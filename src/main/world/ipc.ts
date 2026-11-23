@@ -259,7 +259,8 @@ export function registerWorldIpc(
       }
     }
 
-  ipc.handle('world:get', handler((root) => client.get(root)))
+  // The pane's get: it may draw the first map from the listing while the first world is compiled (WP4a).
+  ipc.handle('world:get', handler((root) => client.get(root, { provisional: true })))
   ipc.handle('world:compile', handler((root) => client.compile(root)))
   ipc.handle('world:relayout', handler((root) => client.relayout(root)))
 
