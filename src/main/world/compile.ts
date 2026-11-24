@@ -222,29 +222,63 @@ function expandCi(runs: TestRun[], testsByMember: Record<string, string[]>): Tes
   return runs.flatMap((r) => (r.source !== 'ci' || TEST_FILE.test(r.file) ? [r] : (testsByMember[r.file] ?? []).map((file) => ({ ...r, file }))))
 }
 
-/** Test files linked to each member: tests that import it, or share its basename stem. */
+/** The folders holding `p`, deepest first, ending with the root (''). */
+function foldersOf(p: string): string[] {
+  const out: string[] = []
+  for (let i = p.lastIndexOf('/'); i > 0; i = p.lastIndexOf('/', i - 1)) out.push(p.slice(0, i))
+  out.push('')
+  return out
+}
+
+/**
+ * Test files linked to each member: tests that import it, and the one member of the test's name (stem) nearest to
+ * it in the tree. Nearest: in the deepest folder that holds the test and a member of that
+ * stem, the member fewest folders down; two equally near is no link. So packages/a/index.test.ts goes with
+ * packages/a/index.ts, never with packages/b/index.ts, and src/foo.ts still goes with tests/foo.test.ts (fix round 3).
+ * Each member is filed under each of its folders once, so the cost grows with the tree's depth, not with how many
+ * files share a name.
+ */
 function linkTests(snap: GraphSnapshot, g: Grouping): Record<string, string[]> {
   const fileSet = new Set(snap.files)
   const tests = [...fileSet].filter((f) => TEST_FILE.test(f)).sort()
   const byTarget = new Map<string, string[]>()
-  const byStem = new Map<string, string[]>()
-  const add = (m: Map<string, string[]>, k: string, t: string): void => {
-    const list = m.get(k)
+  const add = (k: string, t: string): void => {
+    const list = byTarget.get(k)
     if (list) list.push(t)
-    else m.set(k, [t])
+    else byTarget.set(k, [t])
+  }
+  // By stem and folder: the members of that stem fewest folders below it.
+  const near = new Map<string, { depth: number; members: string[] }>()
+  for (const b of g.buildings) {
+    for (const m of b.members) {
+      const stem = baseName(m).replace(/\.[^.]*$/, '')
+      const folders = foldersOf(m)
+      folders.forEach((dir, depth) => {
+        const k = `${stem}\0${dir}`
+        const got = near.get(k)
+        if (!got || depth < got.depth) near.set(k, { depth, members: [m] })
+        else if (depth === got.depth) got.members.push(m)
+      })
+    }
   }
   for (const t of tests) {
     for (const spec of snap.fileImports[t] ?? []) {
       const r = resolveImport(t, spec, fileSet)
-      if (r !== null) add(byTarget, r, t)
+      if (r !== null) add(r, t)
     }
-    add(byStem, baseName(t).replace(TEST_FILE, ''), t)
+    const stem = baseName(t).replace(TEST_FILE, '')
+    for (const dir of foldersOf(t)) {
+      const got = near.get(`${stem}\0${dir}`)
+      if (!got) continue
+      if (got.members.length === 1) add(got.members[0], t)
+      break
+    }
   }
   const out: Record<string, string[]> = {}
   for (const b of g.buildings) {
     for (const m of b.members) {
-      const linked = new Set([...(byTarget.get(m) ?? []), ...(byStem.get(baseName(m).replace(/\.[^.]*$/, '')) ?? [])])
-      if (linked.size > 0) out[m] = [...linked].sort()
+      const linked = byTarget.get(m)
+      if (linked) out[m] = [...new Set(linked)].sort()
     }
   }
   return out

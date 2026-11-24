@@ -442,6 +442,52 @@ describe('compileWorld', () => {
     expect(toApi.map((e) => e.from).sort()).toEqual([owner('src/a/a.ts'), owner('src/b/b.ts')].sort())
   })
 
+  it('links a test by name only to the nearest file of that name: two packages with index.ts and index.test.ts keep their own results (fix round 3)', async () => {
+    const files: Record<string, string> = {
+      'packages/a/src/index.ts': 'export const a = 1\n',
+      'packages/a/src/index.test.ts': 'test\n',
+      'packages/b/src/index.ts': 'export const b = 1\n',
+      'packages/b/test/index.test.ts': 'test\n',
+      'packages/b/src/deep/index.ts': 'export const d = 1\n',
+      'src/foo.ts': 'export const foo = 1\n',
+      'tests/foo.test.ts': 'test\n',
+      'tests/index.test.ts': 'test\n',
+      'tools/index.test.ts': 'test\n'
+    }
+    // tools/index.test.ts names no file but proves itself by import.
+    const imports = { 'tools/index.test.ts': ['../packages/b/src/deep/index'] }
+    const report = JSON.stringify({
+      testResults: [
+        { name: 'packages/a/src/index.test.ts', status: 'passed', endTime: 1 },
+        { name: 'packages/b/test/index.test.ts', status: 'failed', endTime: 1 },
+        { name: 'tests/foo.test.ts', status: 'passed', endTime: 1 },
+        // Equally far from every index.ts: linked to none of them.
+        { name: 'tests/index.test.ts', status: 'failed', endTime: 1 },
+        { name: 'tools/index.test.ts', status: 'passed', endTime: 1 }
+      ]
+    })
+    const deps = mkDeps(files, {
+      readFile: async (p) => (p === REPORT ? report : (files[p.slice(ROOT.length + 1)] ?? null))
+    })
+    const doc = await compileWorld({ snap: snapOf(files, imports), projectKey: 'k', head: HEAD, previous: null }, deps)
+    expectValid(doc)
+    const of = (f: string): WorldDoc['buildings'][number] => doc.buildings.find((b) => b.members.includes(f)) as WorldDoc['buildings'][number]
+    const refs = (f: string): string[] => of(f).claims.flatMap((c) => c.evidence.filter((e) => e.kind === 'test').map((e) => e.ref)).sort()
+    expect(new Set(['packages/a/src/index.ts', 'packages/b/src/index.ts', 'src/foo.ts'].map((f) => of(f).id)).size).toBe(3)
+    // Package a's passing test is its own; package b's failing one (in a sibling test folder) is b's alone.
+    expect(of('packages/a/src/index.ts').status).toBe('verified')
+    expect(refs('packages/a/src/index.ts')).toEqual(['packages/a/src/index.test.ts'])
+    expect(of('packages/b/src/index.ts').status).toBe('built')
+    expect(refs('packages/b/src/index.ts')).toContain('packages/b/test/index.test.ts')
+    expect(refs('packages/b/src/index.ts')).not.toContain('packages/a/src/index.test.ts')
+    // The usual split of src/ and tests/ still links by name, and the root's index test links to no index.ts.
+    expect(of('src/foo.ts').status).toBe('verified')
+    expect(refs('src/foo.ts')).toEqual(['tests/foo.test.ts'])
+    for (const f of ['packages/a/src/index.ts', 'packages/b/src/index.ts', 'src/foo.ts']) expect(refs(f)).not.toContain('tests/index.test.ts')
+    // An import is evidence wherever the test lives.
+    expect(refs('packages/b/src/deep/index.ts')).toContain('tools/index.test.ts')
+  })
+
   it('a deleted file relabels its building and leaves no floor listing it; a building new since previous is labelled', async () => {
     const files: Record<string, string> = { 'src/lib/a.ts': 'export const a = 1\n', 'src/z/z.ts': 'export const z = 1\n' }
     const compile = (previous: WorldDoc | null, changed: string[] | undefined, llm: LabelDeps['llm']): Promise<WorldDoc> =>
