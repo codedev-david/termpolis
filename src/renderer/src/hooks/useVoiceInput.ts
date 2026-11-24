@@ -81,6 +81,9 @@ export function useVoiceInput(
   // stop no-ops and the mic gets stuck "listening" with no way to end it.
   const startingRef = useRef(false)
   const cancelStartRef = useRef(false)
+  // Bumped by dispose (unmount): a start still waiting on the mic or the audio context, or a transcript
+  // still on its way, belongs to a capture that is over, so it lets the mic go and hands nothing on (U1, U2).
+  const genRef = useRef(0)
   const inject = useCallback((text: string, autoSubmit: boolean) => {
     if (!text || !terminalId) return
     window.termpolis.writeToTerminal(terminalId, text + (autoSubmit ? '\r' : ''))
@@ -129,10 +132,12 @@ export function useVoiceInput(
   }, [])
 
   const transcribe = useCallback(async (pcm16k: Float32Array) => {
+    const gen = genRef.current
     setStatus('transcribing')
     try {
       const engine = await ensureEngine()
       const result = await engine.transcribe(pcm16k)
+      if (genRef.current !== gen) return
       // Groq/Whisper returns a phantom when the audio held no real speech — e.g.
       // a mic capturing only background noise. That's either a bare "." (no
       // letters) OR a stock caption filler WORD ("the", "you", "thank you"). NEVER
@@ -216,6 +221,7 @@ export function useVoiceInput(
       return
     }
     setErrorMsg(null) // fresh start — clear any prior failure
+    const gen = genRef.current
     startingRef.current = true
     cancelStartRef.current = false
     // Pre-load the model NOW so it loads while the mic comes up and the user
@@ -240,6 +246,11 @@ export function useVoiceInput(
         if (!wantId) throw devErr
         stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio })
       }
+      // Disposed meanwhile (the pane closed): release this stream and touch nothing a newer start may own.
+      if (genRef.current !== gen) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       // A stop() arrived while the mic was initialising — release it and bail
       // before we ever enter the listening state.
       if (cancelStartRef.current) {
@@ -258,6 +269,8 @@ export function useVoiceInput(
       // Autoplay policy can start the context 'suspended' → onaudioprocess never
       // fires → we'd capture nothing. Resume before wiring the graph.
       await ctx.resume().catch(() => { /* best effort */ })
+      // Disposed during resume: dispose already released this stream and context.
+      if (genRef.current !== gen) return
       // resume() is async, so a stop()/key-release can land DURING it too — not
       // just during getUserMedia. Re-check the cancel flag here or a quick
       // push-to-talk tap (release before the context is up) strands the mic in a
@@ -323,6 +336,9 @@ export function useVoiceInput(
   const clearError = useCallback(() => setErrorMsg(null), [])
 
   const dispose = useCallback(() => {
+    genRef.current++
+    startingRef.current = false
+    listeningRef.current = false
     cleanupCapture()
     engineRef.current?.dispose()
     engineRef.current = null
