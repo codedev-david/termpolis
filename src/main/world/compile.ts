@@ -235,25 +235,30 @@ function foldersOf(p: string): string[] {
  * it in the tree. Nearest: in the deepest folder that holds the test and a member of that
  * stem, the member fewest folders down; two equally near is no link. So packages/a/index.test.ts goes with
  * packages/a/index.ts, never with packages/b/index.ts, and src/foo.ts still goes with tests/foo.test.ts (fix round 3).
- * Each member is filed under each of its folders once, so the cost grows with the tree's depth, not with how many
- * files share a name.
+ * Each member of a stem some test has is filed under each of its folders once, so the cost grows with the tree's
+ * depth and with how many members share a test's stem, never with the members no test is named for: a project with
+ * no test files files nothing (fix round 4, I1, M7).
  */
 function linkTests(snap: GraphSnapshot, g: Grouping): Record<string, string[]> {
+  const tests = [...new Set(snap.files.filter((f) => TEST_FILE.test(f)))].sort()
+  const out: Record<string, string[]> = {}
+  if (tests.length === 0) return out
   const fileSet = new Set(snap.files)
-  const tests = [...fileSet].filter((f) => TEST_FILE.test(f)).sort()
   const byTarget = new Map<string, string[]>()
   const add = (k: string, t: string): void => {
     const list = byTarget.get(k)
     if (list) list.push(t)
     else byTarget.set(k, [t])
   }
+  const stemOf = (t: string): string => baseName(t).replace(TEST_FILE, '')
+  const stems = new Set(tests.map(stemOf))
   // By stem and folder: the members of that stem fewest folders below it.
   const near = new Map<string, { depth: number; members: string[] }>()
   for (const b of g.buildings) {
     for (const m of b.members) {
       const stem = baseName(m).replace(/\.[^.]*$/, '')
-      const folders = foldersOf(m)
-      folders.forEach((dir, depth) => {
+      if (!stems.has(stem)) continue
+      foldersOf(m).forEach((dir, depth) => {
         const k = `${stem}\0${dir}`
         const got = near.get(k)
         if (!got || depth < got.depth) near.set(k, { depth, members: [m] })
@@ -266,7 +271,7 @@ function linkTests(snap: GraphSnapshot, g: Grouping): Record<string, string[]> {
       const r = resolveImport(t, spec, fileSet)
       if (r !== null) add(r, t)
     }
-    const stem = baseName(t).replace(TEST_FILE, '')
+    const stem = stemOf(t)
     for (const dir of foldersOf(t)) {
       const got = near.get(`${stem}\0${dir}`)
       if (!got) continue
@@ -274,7 +279,6 @@ function linkTests(snap: GraphSnapshot, g: Grouping): Record<string, string[]> {
       break
     }
   }
-  const out: Record<string, string[]> = {}
   for (const b of g.buildings) {
     for (const m of b.members) {
       const linked = byTarget.get(m)
@@ -357,13 +361,14 @@ const seenIn = (refs: string[]): Claim[] =>
     .map((r): Claim => ({ text: 'Seen in code', state: 'observed', evidence: r.slice(0, MAX_SEEN).map((ref): Evidence => ({ kind: 'file', ref })) }))
 
 /** Where a line shows in the code: its boundaries (file:line), else the files whose imports reach the other end. */
-function seenInCode(e: Grouping['edges'][number], g: Grouping, snap: GraphSnapshot): Claim[] {
+/** `files` is the snapshot's file set, made once for all the edges: one per edge cost a 50k-entry set each on a big
+ *  project (WP4a fix round 4). */
+function seenInCode(e: Grouping['edges'][number], g: Grouping, snap: GraphSnapshot, files: () => ReadonlySet<string>): Claim[] {
   if (e.via.length > 0) return seenIn(e.via.map((v) => `${v.file}:${v.line}`))
-  const files = new Set(snap.files)
   const target = new Set((g.buildings.find((b) => b.id === e.to) as GroupBuilding).members)
   const importers = (g.buildings.find((b) => b.id === e.from) as GroupBuilding).members.filter((m) =>
     (snap.fileImports[m] ?? []).some((spec) => {
-      const r = resolveImport(m, spec, files)
+      const r = resolveImport(m, spec, files())
       return r !== null && target.has(r)
     })
   )
@@ -854,11 +859,13 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   })
   const ext = externalsOf(g)
   // A line whose reverse the code also makes runs both ways: both lines say so and keep their ids.
+  let fileSet: ReadonlySet<string> | undefined
+  const filesOf = (): ReadonlySet<string> => (fileSet ??= new Set(snap.files))
   const edges: WorldEdge[] = markTwoWay([
     ...g.edges.map((e): WorldEdge => {
       const id = edgeId(e)
       const l = labels.edges[id]
-      return { id, from: e.from, to: e.to, cargo: l.cargo, label: l.label, how: l.how, tech: chips(l.tech), why: l.why, rate: l.rate, twoWay: false, claims: seenInCode(e, g, snap) }
+      return { id, from: e.from, to: e.to, cargo: l.cargo, label: l.label, how: l.how, tech: chips(l.tech), why: l.why, rate: l.rate, twoWay: false, claims: seenInCode(e, g, snap, filesOf) }
     }),
     ...ext.edges
   ]).sort((a, z) => cmp(a.id, z.id))
