@@ -45,7 +45,7 @@ const SUGGESTIONS = [
 const stopSpeech = (): void => { window.speechSynthesis?.cancel() }
 
 export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, proposal }: WorldAskProps): JSX.Element {
-  const { ask, cancel, retry, replay, dismiss, state, answer, cited, revealed, error, playing, cost } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined)
+  const { ask, cancel, retry, replay, dismiss, state, answer, cited, revealed, error, playing, cost } = useWorldAsk(viewer, root, link?.setDoc, proposal ?? undefined, link?.whenComplete)
   const design = isDesignKey(root)
   const [text, setText] = useState('')
   const [speaking, setSpeaking] = useState(false)

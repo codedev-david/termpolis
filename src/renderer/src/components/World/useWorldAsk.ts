@@ -7,6 +7,8 @@
 // An answer arrives whole, so it is revealed one sentence at a time at reading pace and each
 // sentence's steps play as it appears (REVEAL_MS_PER_WORD). Reduced motion reveals it at once; a new
 // question, a replay, a dismissal and unmount all clear the pending reveal first. A design needs no viewer: it can be changed from the 2D view.
+// An answer is computed from the complete world; asked on a first map, its tour waits for `whenComplete`, which
+// resolves once the pane shows the complete world (fix round 2, R1).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { revealMs, type WorldAnswer } from '../../../../shared/world/answerProtocol'
 import type { CitedEvidence, WorldDoc } from '../../../../shared/world/types'
@@ -55,7 +57,7 @@ function reducedMotion(): boolean {
 /** True for a design world's key. */
 export const isDesignKey = (key: string): boolean => key.startsWith('design:')
 
-export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?: (doc: WorldDoc) => void, proposalId?: string): UseWorldAsk {
+export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?: (doc: WorldDoc) => void, proposalId?: string, whenComplete?: () => Promise<void>): UseWorldAsk {
   const [state, setState] = useState<AskState>('idle')
   const [answer, setAnswer] = useState<WorldAnswer | null>(null)
   const [cited, setCited] = useState<Record<string, CitedEvidence>>({})
@@ -69,6 +71,10 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
   const stopCurrent = useRef<() => unknown>(noop)
   const onDesignRef = useRef(onDesign)
   onDesignRef.current = onDesign
+  const whenCompleteRef = useRef(whenComplete)
+  whenCompleteRef.current = whenComplete
+  /** Bumped by every question, a dismissal and a root change: an answer whose tour waited plays only if none came since. */
+  const answerGen = useRef(0)
   /** The design proposal on show; read when a question is sent, so a change of proposal never recreates `ask`. */
   const proposalRef = useRef(proposalId)
   proposalRef.current = proposalId
@@ -129,6 +135,7 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
     cancelCurrent()
     clearTimers()
     viewer?.cancelActions()
+    const gen = ++answerGen.current
     const askId = `ask-${Date.now()}-${++counter.current}`
     current.current = askId
     stopCurrent.current = design ? () => window.termpolis.worldDesignCancel(root) : () => window.termpolis.worldAskCancel(askId)
@@ -178,6 +185,12 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
         setAnswer(r.answer)
         setCited(r.cited)
         setState('answered')
+        // The pane may still show the first map: the tour plays on the world the answer came from, once it is shown.
+        const ready = whenCompleteRef.current
+        if (ready) {
+          await ready()
+          if (answerGen.current !== gen) return
+        }
         reveal(v, r.answer)
       } catch {
         fail(ASK_UNREACHABLE)
@@ -202,6 +215,7 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
   }, [viewer, answer, reveal])
 
   const dismiss = useCallback((): void => {
+    answerGen.current++
     clearTimers()
     setAnswer(null)
     setCited({})
@@ -217,6 +231,7 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
   useEffect(() => {
     if (lastRoot.current === root) return
     lastRoot.current = root
+    answerGen.current++
     cancelCurrent()
     clearTimers()
     summary.current = ''
