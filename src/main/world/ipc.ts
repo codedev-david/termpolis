@@ -53,6 +53,7 @@ import { DESIGN_KEY_RE, DESIGN_NOT_FOUND, DesignFailure } from './designer'
 import { folderKey, forbiddenFolderReal, isProjectFolder } from './folderSafety'
 import type { SourceRegistry } from './sources'
 import type { WorldClient } from './worldClient'
+import { windowMessage } from './windowError'
 import type { WorldSettings, WorldSettingsStore } from './worldSettings'
 
 export interface WorldIpcMain {
@@ -259,7 +260,8 @@ export function registerWorldIpc(
       try {
         return ok(await run(root))
       } catch (e) {
-        return err(e instanceof Error ? e.message : String(e))
+        // WP3 round 3: a failure main met itself before the host call (headOf, snapshotOf) is logged, never shown as it is.
+        return err(windowMessage(e))
       }
     }
 
