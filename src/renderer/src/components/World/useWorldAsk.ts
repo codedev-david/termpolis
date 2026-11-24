@@ -80,12 +80,18 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
   const lastQ = useRef<string | null>(null)
   /** Bumped by every play (and a root change): only the latest play may clear `playing`. */
   const playGen = useRef(0)
+  /** The viewer the hook has now; an answer is played only on it. */
+  const viewerRef = useRef(viewer)
+  viewerRef.current = viewer
+  /** The answer whose steps are playing, on its viewer: let go of when that viewer goes (lost graphics, a 2D map). */
+  const playingOn = useRef<{ v: WorldViewer; a: WorldAnswer } | null>(null)
   /** The pending reveal steps of the answer on show. */
   const timers = useRef<ReturnType<typeof setTimeout>[]>([])
   /** Stops the pending reveal: its timers, and the `playing` it would have cleared when it finished. */
   const clearTimers = useCallback((): void => {
     for (const t of timers.current) clearTimeout(t)
     timers.current = []
+    playingOn.current = null
     playGen.current++
     setPlaying(false)
   }, [])
@@ -107,6 +113,7 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
     const gen = ++playGen.current
     const reduced = reducedMotion()
     const plays: Promise<void>[] = []
+    playingOn.current = { v, a }
     setRevealed(0)
     setPlaying(true)
     // Lifts the fog an earlier answer left; 'reset' would also close the card and move the camera.
@@ -183,7 +190,9 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
         setCited(r.cited)
         setNoMemory(r.noMemory ?? null)
         setState('answered')
-        reveal(v, r.answer)
+        // The viewer went while the question was out: the answer shows whole, with nothing played.
+        if (viewerRef.current === v) reveal(v, r.answer)
+        else setRevealed(r.answer.sentences.length)
       } catch {
         fail(ASK_UNREACHABLE)
       }
@@ -214,6 +223,15 @@ export function useWorldAsk(viewer: WorldViewer | null, root: string, onDesign?:
     setNoMemory(null)
     setState('idle')
   }, [clearTimers])
+
+  // The viewer an answer plays on went (its graphics were lost, the 2D map shows): its steps stop, the rest of its
+  // text shows at once.
+  useEffect(() => {
+    const on = playingOn.current
+    if (!on || on.v === viewer) return
+    clearTimers()
+    setRevealed(on.a.sentences.length)
+  }, [viewer, clearTimers])
 
   useEffect(() => cancelCurrent, [cancelCurrent])
   useEffect(() => clearTimers, [clearTimers])
