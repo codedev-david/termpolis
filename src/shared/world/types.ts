@@ -101,6 +101,9 @@ export interface WorldDoc {
   filesListed?: number
   /** A first map drawn from the file listing while the files are still being read; never stored. Absent on a full world. */
   provisional?: boolean
+  /** The stored world was written by a newer Termpolis: it is opened read-only and never written over, and what this
+   *  version compiles is kept in memory only. Never stored. Absent otherwise. */
+  savedByNewer?: boolean
 }
 export type WorldAction =
   | { type: 'focus'; ids: string[] } | { type: 'highlight'; ids: string[] }
