@@ -443,6 +443,8 @@ export function buildPage(parent: HTMLElement, doc: WorldDoc, meta: PageMeta): P
     flat = on
     map2d.hidden = !on
     viewHost.hidden = on
+    // A running tour stops with the city: a step waiting out its dwell would write its caption over the map.
+    if (on) viewer?.cancelActions()
     viewer?.setPaused(on)
     showCard(null)
   }
