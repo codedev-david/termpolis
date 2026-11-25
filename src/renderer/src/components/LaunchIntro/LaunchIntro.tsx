@@ -163,6 +163,13 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
     try {
       new PerformanceObserver((l) => { for (const e of l.getEntries()) D(`longtask start=${e.startTime.toFixed(1)} dur=${e.duration.toFixed(1)}`) }).observe({ type: 'longtask', buffered: true })
     } catch { D('no longtask observer') }
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries() as unknown as Array<{ startTime: number; duration: number; blockingDuration: number; renderStart: number; scripts: Array<{ invoker: string; invokerType: string; sourceURL: string; sourceFunctionName: string; sourceCharPosition: number; duration: number; startTime: number; forcedStyleAndLayoutDuration: number }> }>) {
+        if (e.startTime > 15000) continue
+        D(`loaf start=${e.startTime.toFixed(1)} dur=${e.duration.toFixed(1)} block=${e.blockingDuration.toFixed(1)} render=${e.renderStart.toFixed(1)}`)
+        for (const sc of e.scripts) if (sc.duration > 20) D(`  script ${sc.invokerType} ${sc.invoker} fn=${sc.sourceFunctionName} src=${sc.sourceURL.slice(-60)}@${sc.sourceCharPosition} start=${sc.startTime.toFixed(1)} dur=${sc.duration.toFixed(1)} layout=${sc.forcedStyleAndLayoutDuration.toFixed(1)}`)
+      } }).observe({ type: 'long-animation-frame', buffered: true })
+    } catch { D('no loaf observer') }
     const onDiagResize = (): void => D(`resize ${window.innerWidth}x${window.innerHeight}`)
     window.addEventListener('resize', onDiagResize)
     let fr = 0
