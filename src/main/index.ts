@@ -836,6 +836,14 @@ function isWebUrl(url: string): boolean {
 }
 
 function createWindow() {
+  {
+    let last = Date.now()
+    const lagTimer = setInterval(() => {
+      const t = Date.now(); const gap = t - last; last = t
+      if (gap > 120) console.log(`[introdiag] main lag ${gap} ms at uptime ${(process.uptime() * 1000).toFixed(0)}`)
+    }, 50)
+    setTimeout(() => clearInterval(lagTimer), 20_000)
+  }
   appQuitting = false
   // If the icon fails to load we leave `icon` undefined so the OS uses the
   // executable's embedded icon, never a blank one.
