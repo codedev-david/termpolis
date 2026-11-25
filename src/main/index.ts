@@ -1577,6 +1577,7 @@ ipcMain.on('launch-intro:should-play', (e) => {
     indexFile: join(__dirname, '../renderer/index.html'),
     platform: process.platform,
   })
+  console.log(`[introdiag] main ask own=${own} url=${e.sender.getURL().slice(0, 80)} uptime=${(process.uptime() * 1000).toFixed(0)}`)
   e.returnValue = own ? introGate.claim() : false
 })
 

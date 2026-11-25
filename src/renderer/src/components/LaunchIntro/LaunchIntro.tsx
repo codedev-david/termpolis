@@ -158,6 +158,16 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       // Backstop: gone by the latest start that can play plus the timeline, whatever the clock reports.
       timers.push(setTimeout(end, INTRO_HARD_CAP_MS))
     }
+    const D = (msg: string): void => console.info(`[introdiag] ${msg} now=${performance.now().toFixed(1)}`)
+    D(`mount vis=${document.visibilityState} focus=${document.hasFocus()} size=${window.innerWidth}x${window.innerHeight} dpr=${window.devicePixelRatio}`)
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) D(`longtask start=${e.startTime.toFixed(1)} dur=${e.duration.toFixed(1)}`) }).observe({ type: 'longtask', buffered: true })
+    } catch { D('no longtask observer') }
+    const onDiagResize = (): void => D(`resize ${window.innerWidth}x${window.innerHeight}`)
+    window.addEventListener('resize', onDiagResize)
+    let fr = 0
+    const diagFrames = (ts: number): void => { fr++; D(`frame#${fr} ts=${ts.toFixed(1)} start=${String(stage.startTime)}`); if (fr < 12 && typeof stage.startTime !== 'number') requestAnimationFrame(diagFrames) }
+    requestAnimationFrame(diagFrames)
     frames.push(requestAnimationFrame(() => firstFrame(now())))
     stage.ready.then((s) => {
       if (disposed) return
@@ -165,6 +175,7 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
       const startedAt = typeof s.startTime === 'number' ? s.startTime : t
       // A start can be reported before the first frame's own callback runs: that frame is on screen,
       // so the page computed it no later than the start.
+      D(`ready start=${startedAt.toFixed(1)} firstFrameAt=${String(firstFrameAt)}`)
       firstFrame(startedAt)
       started = true
       if (startedAt - (firstFrameAt as number) > NOT_PAINTED_MS) { end(); return }

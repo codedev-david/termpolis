@@ -272,15 +272,24 @@ async function launch(base: string, { introSwitch = true, init = [] }: LaunchOpt
   // (a laptop with mixed-scale monitors reported devicePixelRatio 0.99999998 and innerWidth 1281 for
   // a 1280 viewport), the stage lands a fraction of a pixel off, and every image of the artwork is
   // resampled at a different phase. The CI runners are already at 1.
+  const t0 = Date.now()
+  const diag = (line: string): void => { fs.mkdirSync('test-results', { recursive: true }); fs.appendFileSync('test-results/diag-intro.log', `${(Date.now() - t0).toString().padStart(6)} ${line}\n`) }
+  diag(`== ${test.info().title} retry=${test.info().retry} label=${base}`)
   app = await electron.launch({ args: [...e2eLaunchArgs(labelFor(base)), '--force-device-scale-factor=1'], env })
+  diag('launched')
+  app.process().stdout?.on('data', (d: Buffer) => { for (const l of d.toString().split(/\r?\n/)) if (l.includes('[introdiag]')) diag(`main: ${l.trim()}`) })
+  app.on('window', (w) => { diag(`window ${w.url().slice(0, 60)}`); w.on('console', (m) => { if (m.text().includes('[introdiag]')) diag(`page: ${m.text()}`) }) })
   // Before the window exists (it opens a few seconds after the process starts), so the scripts
   // are in the document from its first byte.
   for (const content of init) await app.context().addInitScript({ content })
   const page = await app.firstWindow()
   // A fixed 1280x720 viewport at scale 1, so the overlay and its screenshots are the same everywhere
   // (a real window's content size drifts with the OS's display scaling).
+  diag(`firstWindow page-now=${(await page.evaluate(() => performance.now()).catch(() => -1)).toFixed(1)}`)
   await page.setViewportSize({ width: VIEW_W, height: VIEW_H })
+  diag(`viewport set page-now=${(await page.evaluate(() => performance.now())).toFixed(1)}`)
   await page.waitForLoadState('domcontentloaded')
+  diag('domcontentloaded')
   return page
 }
 

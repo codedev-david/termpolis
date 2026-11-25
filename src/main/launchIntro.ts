@@ -79,6 +79,7 @@ export function createIntroGate(deps: IntroGateDeps): IntroGate {
       return started
     },
     claim(): boolean {
+      console.log(`[introdiag] main claim answer=${String(answer)} claimedBefore=${claimed} started=${started !== null}`)
       if (claimed) return false
       claimed = true
       return answer === true
