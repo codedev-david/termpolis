@@ -844,6 +844,31 @@ function createWindow() {
     }, 50)
     setTimeout(() => clearInterval(lagTimer), 20_000)
     const up = (): string => (process.uptime() * 1000).toFixed(0)
+    {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { contentTracing } = require('electron') as typeof import('electron')
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fsd = require('fs') as typeof import('fs')
+      const out = join(process.cwd(), 'test-results', 'introtrace-first.json')
+      if (process.platform === 'darwin' && !fsd.existsSync(out)) {
+        try { fsd.mkdirSync(join(process.cwd(), 'test-results'), { recursive: true }); fsd.writeFileSync(out, '') } catch { /* diag */ }
+        contentTracing.startRecording({ included_categories: ['cc', 'viz', 'gpu', 'benchmark', 'ui', 'disabled-by-default-cc.debug.scheduler', 'disabled-by-default-cc.debug.scheduler.frames', 'disabled-by-default-cc.debug.scheduler.now'], excluded_categories: ['*'] })
+          .then(() => console.log(`[introdiag] trace on uptime=${up()}`))
+          .catch((e) => console.log(`[introdiag] trace failed ${String(e)}`))
+        let stopping: Promise<unknown> | null = null
+        const stop = (): Promise<unknown> => {
+          stopping ??= contentTracing.stopRecording(out).then((p) => console.log(`[introdiag] trace saved ${p} uptime=${up()}`)).catch((e) => console.log(`[introdiag] trace stop failed ${String(e)}`))
+          return stopping
+        }
+        setTimeout(() => { void stop() }, 14_000)
+        let saved = false
+        app.on('before-quit', (e) => {
+          if (saved) return
+          e.preventDefault()
+          void stop().finally(() => { saved = true; app.quit() })
+        })
+      }
+    }
     try { console.log(`[introdiag] gpu status ${JSON.stringify(app.getGPUFeatureStatus())} uptime=${up()}`) } catch { /* diag */ }
     app.on('gpu-info-update', () => console.log(`[introdiag] gpu-info-update uptime=${up()}`))
     app.on('child-process-gone', (_e, d) => console.log(`[introdiag] child gone ${d.type} ${d.reason} uptime=${up()}`))
