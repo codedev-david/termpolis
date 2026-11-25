@@ -843,6 +843,11 @@ function createWindow() {
       if (gap > 120) console.log(`[introdiag] main lag ${gap} ms at uptime ${(process.uptime() * 1000).toFixed(0)}`)
     }, 50)
     setTimeout(() => clearInterval(lagTimer), 20_000)
+    const up = (): string => (process.uptime() * 1000).toFixed(0)
+    try { console.log(`[introdiag] gpu status ${JSON.stringify(app.getGPUFeatureStatus())} uptime=${up()}`) } catch { /* diag */ }
+    app.on('gpu-info-update', () => console.log(`[introdiag] gpu-info-update uptime=${up()}`))
+    app.on('child-process-gone', (_e, d) => console.log(`[introdiag] child gone ${d.type} ${d.reason} uptime=${up()}`))
+    app.getGPUInfo('basic').then((i) => console.log(`[introdiag] gpu basic ${JSON.stringify(i).slice(0, 400)} uptime=${up()}`)).catch(() => {})
   }
   appQuitting = false
   // If the icon fails to load we leave `icon` undefined so the OS uses the

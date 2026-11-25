@@ -1252,12 +1252,17 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // ones you looked at longest ago. Writes still reach xterm either way: only the GPU
     // renderer is leased, so a background agent's buffer, search and export stay live.
     let releaseWebglPane: (() => void) | null = null
-    if (hasHardwareWebgl()) {
+    const dW = (m: string): void => console.info(`[introdiag] webgl ${m} now=${performance.now().toFixed(1)}`)
+    dW('probe begin')
+    const hwGl = (globalThis as { __diagNoWebgl?: boolean }).__diagNoWebgl === true ? false : hasHardwareWebgl()
+    dW(`probe end hw=${hwGl}`)
+    if (hwGl) {
       try {
         let addon: WebglAddon | null = null
         releaseWebglPane = registerWebglPane(terminalId, {
           acquire: () => {
             if (addon) return
+            dW('acquire begin')
             const a = new WebglAddon()
             a.onContextLoss(() => {
               try { a.dispose() } catch { /* already disposed */ }
@@ -1265,6 +1270,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             })
             term.loadAddon(a)
             addon = a
+            dW('acquire end')
           },
           release: () => {
             const a = addon
