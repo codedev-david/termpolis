@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import logoSvg from '/logo-termpolis.svg?url'
 import { INTRO_ART } from '../../assets/intro/introManifest'
@@ -89,6 +89,7 @@ export function LaunchIntro({ play, reducedMotion, now = defaultNow }: Props) {
   const [scale, setScale] = useState(viewportScale)
 
   const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { console.info(`[introdiag] intro passive now=${performance.now().toFixed(1)}`) }, [])
   const termpolisRef = useRef<HTMLDivElement>(null)
   const lumopolisRef = useRef<HTMLDivElement>(null)
   const ruleRef = useRef<HTMLDivElement>(null)

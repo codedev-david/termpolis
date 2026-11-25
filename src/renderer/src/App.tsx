@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
@@ -107,6 +107,9 @@ async function readScreen(terminalId: string): Promise<string | null> {
 }
 
 export default function App() {
+  if (!(window as any).__appRendered) { (window as any).__appRendered = true; console.info(`[introdiag] app render start now=${performance.now().toFixed(1)}`) }
+  useLayoutEffect(() => { console.info(`[introdiag] app layout now=${performance.now().toFixed(1)}`) }, [])
+  useEffect(() => { console.info(`[introdiag] app passive first now=${performance.now().toFixed(1)}`) }, [])
   // useShallow: App is the ROOT — a bare useTerminalStore() re-ran this whole component (and every
   // non-memoized child: StatusBar, TitleBar, …) on EVERY store write, including the ~twice-a-second
   // cwd churn from each live shell. Select exactly the fields used; actions are stable references and
@@ -1140,6 +1143,7 @@ export default function App() {
     return <TabView />
   }
 
+  useEffect(() => { console.info(`[introdiag] app passive last now=${performance.now().toFixed(1)}`) }, [])
   return (
     <div className="flex flex-col h-screen bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
       <TitleBar />

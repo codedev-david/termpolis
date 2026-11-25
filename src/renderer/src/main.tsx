@@ -32,6 +32,7 @@ seedAutoDefault()
 // v1.56.0: tell main which Claude terminals get a model per message (Settings › Default Models).
 applyRouterSettings()
 
+console.info(`[introdiag] main.tsx render call now=${performance.now().toFixed(1)}`)
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
