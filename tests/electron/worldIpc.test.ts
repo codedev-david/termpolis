@@ -5,6 +5,7 @@ import type { WorldDoc, WorldProgressEvent, WorldUpdatedEvent } from '../../src/
 import type { WorldSettings, WorldSettingsStore } from '../../src/main/world/worldSettings'
 import { shownAsIs, shownError, WORLD_CALL_FAILED } from '../../src/main/world/windowError'
 import { WORLD_SAVE_FAILED, WORLD_SAVED_BY_NEWER } from '../../src/main/world/worldStore'
+import { PROGRESS_MIN_MS } from '../../src/main/world/progressGate'
 
 const DOC = { projectKey: 'k', version: 1 } as unknown as WorldDoc
 
@@ -338,27 +339,63 @@ describe('registerWorldIpc', () => {
   })
 
   it('forwards progress and updated to the window, survives no window or a dead one, and stops on off()', () => {
-    const send = vi.fn()
-    let current: Win | null = null
-    const s = setup(() => current)
-    const p: WorldProgressEvent = { root: 'C:/repo', projectKey: 'k', stage: 'layout', pct: 50 }
-    const u: WorldUpdatedEvent = { root: 'C:/repo', projectKey: 'k' }
-    for (const cb of s.progress) cb(p) // no window: nothing happens
-    current = { webContents: { send } }
-    for (const cb of s.progress) cb(p)
-    for (const cb of s.updated) cb(u)
-    expect(send.mock.calls).toEqual([
-      ['world:progress', p],
-      ['world:updated', u]
-    ])
-    send.mockImplementation(() => {
-      throw new Error('Object has been destroyed')
-    })
-    expect(() => [...s.progress].forEach((cb) => cb(p))).not.toThrow()
-    expect(() => [...s.updated].forEach((cb) => cb(u))).not.toThrow()
-    s.off()
-    expect(s.progress.size).toBe(0)
-    expect(s.updated.size).toBe(0)
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn()
+      let current: Win | null = null
+      const s = setup(() => current)
+      const p: WorldProgressEvent = { root: 'C:/repo', projectKey: 'k', stage: 'layout', pct: 50 }
+      const u: WorldUpdatedEvent = { root: 'C:/repo', projectKey: 'k' }
+      for (const cb of s.progress) cb(p) // no window: nothing happens
+      current = { webContents: { send } }
+      vi.advanceTimersByTime(PROGRESS_MIN_MS) // progress goes through the gate (progressGate.test.ts): one an interval
+      for (const cb of s.progress) cb(p)
+      for (const cb of s.updated) cb(u)
+      expect(send.mock.calls).toEqual([
+        ['world:progress', p],
+        ['world:updated', u]
+      ])
+      send.mockImplementation(() => {
+        throw new Error('Object has been destroyed')
+      })
+      expect(() => [...s.progress].forEach((cb) => cb(p))).not.toThrow()
+      expect(() => [...s.updated].forEach((cb) => cb(u))).not.toThrow()
+      s.off()
+      expect(s.progress.size).toBe(0)
+      expect(s.updated.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends the window at most one progress report a project an interval, the latest, and none after its updated', () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn()
+      const s = setup(() => ({ webContents: { send } }))
+      const at = (pct: number): WorldProgressEvent => ({ root: 'C:/repo', projectKey: 'k', stage: 'boundaries', pct })
+      const push = (e: WorldProgressEvent): void => { for (const cb of s.progress) cb(e) }
+      push(at(5))
+      push(at(6))
+      push(at(7))
+      expect(send.mock.calls).toEqual([['world:progress', at(5)]])
+      vi.advanceTimersByTime(PROGRESS_MIN_MS)
+      expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:progress', at(7)]])
+      // A held report is dropped by the project's updated: the pane cleared its bar on it.
+      push(at(8))
+      const u: WorldUpdatedEvent = { root: 'C:/repo', projectKey: 'k' }
+      for (const cb of s.updated) cb(u)
+      vi.advanceTimersByTime(PROGRESS_MIN_MS * 2)
+      expect(send.mock.calls.slice(2)).toEqual([['world:updated', u]])
+      // And off() drops what is held.
+      push(at(1))
+      push(at(2))
+      s.off()
+      vi.advanceTimersByTime(PROGRESS_MIN_MS * 2)
+      expect(send.mock.calls.slice(3)).toEqual([['world:progress', at(1)]])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

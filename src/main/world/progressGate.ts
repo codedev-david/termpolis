@@ -66,10 +66,11 @@ export function progressGate(send: (e: WorldProgressEvent) => void, deps: Progre
       }
       lane.held = e
       lane.timer ??= setTimer(() => {
+        // The timer runs only while a report is held: drop() clears the two together.
+        const held = lane.held as WorldProgressEvent
         lane.timer = undefined
-        const held = lane.held
         lane.held = undefined
-        if (held !== undefined) out(lane, held)
+        out(lane, held)
       }, wait)
     },
     end(projectKey) {
