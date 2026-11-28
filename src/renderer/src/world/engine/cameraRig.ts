@@ -45,6 +45,12 @@ export interface CameraRig<F> {
   flying(): boolean
   /** The flight under way: how far along it is in time (`t`, 0 to 1) and in distance (`eased`); all zero when none. */
   flight(): FlightState
+  /**
+   * Where the camera is headed: the end of the flight or glide under way, else where it stands. A framing's shot that
+   * keeps the camera's look while its search goes on (threeRenderer lineShot) is this: a glide to it leaves a flight
+   * under way as it is, and a still camera still.
+   */
+  heading(): Pose
   /** Flies to the overview (`instant`: lands at once). Settles when it lands or is cut short. */
   overview(instant: boolean): Promise<void>
   /** Flies to framing `f` and keeps it. Nothing to frame: nothing changes. */
@@ -164,6 +170,7 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
       const t = Math.max(0, Math.min(1, (deps.now() - f.start) / f.dur))
       return { active: true, t, eased: easeInOut(t) }
     },
+    heading: () => flight?.to ?? deps.current(),
     overview(instant) {
       setMode('overview', null)
       return fly(deps.home(), instant, OVERVIEW_FLIGHT_S)

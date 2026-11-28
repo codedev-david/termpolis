@@ -1335,7 +1335,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // Look plan Task 5 (WP2 M-a): a line's close-up is searched once and only re-aimed on each resize, so the drag never
     // waits on a search, while the divider moves 300 px in 40 steps over 2 s, as a hand drags it. The rules and their
     // limits are dragVerdict's and DRAG_LIMITS' (e2e/helpers/dragTrace.ts, unit-tested in tests/scripts/dragTrace.test.ts),
-    // with the numbers behind each in look plan A2.1 note (10), PENDING SIGN-OFF. Each one is judged on the thread's clock,
+    // with the numbers behind each in look plan A2.1 note (10). Each one is judged on the thread's clock,
     // from a trace of the drag (ownTimes): a resize's or a task's own time is the thread time of the work that holds it plus
     // the waits the trace names inside it (the GPU process, an IPC, a blocking call: on the Windows runner SwiftShader's
     // frame presentation takes the CPU from the page, so a task of 200 ms on the wall is 10 to 50 ms of its own), and each

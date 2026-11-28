@@ -25,7 +25,7 @@ import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
 import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
-import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from './bufferFit'
+import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SLICE_MS, RESIZE_MEASURE } from './bufferFit'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -89,6 +89,11 @@ export interface RendererOptions {
    * before firstFrameMs is timed, so a first-frame regression can be staged to prove the e2e guard catches it.
    */
   firstFrameSlowdown?: () => number
+  /**
+   * Test only (never set in use): how many ms of the thread a look check's search takes at a time (LOOK_SLICE_MS when
+   * unset). At 0 each slice tries one look, so a test can step a search through its slices.
+   */
+  lookSliceMs?: number
   /**
    * A window of frame times (look spec §5.1): every WINDOW_FRAMES counted frames, or once they cover WINDOW_MS,
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
@@ -1768,6 +1773,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // ---------------- camera ----------------
   /** Where a framing puts the camera, and what it looks at. */
   interface Shot { pos: THREE.Vector3; target: THREE.Vector3 }
+  type LineSearchOut = Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> }
+  /** A line's search, one look a step (lineSearch). */
+  type LineSearch = Generator<void, LineSearchOut, void>
   /** The side a framing looks from, across the ground: that of `from`, the camera's offset from its target. */
   function sideOf(from: THREE.Vector3): THREE.Vector3 {
     const h = from.clone().setY(0)
@@ -1806,6 +1814,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function frame(ids: string[], instant: boolean, around?: string[]): Promise<void> {
     const from = camera.position.clone().sub(controls.target)
+    dropLook() // a search for the framing before is never applied
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
     endTurn() // a flight ends the idle turn
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
@@ -1814,6 +1823,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
   function reframe(): void {
+    dropLook() // the search under way was for the panels before: the check below starts one for these, under its rules
     wake()
     applyView(false)
     if (!lastModel) return
@@ -2116,12 +2126,90 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const keptBalls = new WeakMap<CachedLineShot, Map<EdgeRec, THREE.Sphere>>()
   /** The box a line end's probe points are measured in, for the ball round them (lineEnds). */
   const endBox = new THREE.Box3()
+  /**
+   * A check's search spread over frames (Round 11b), its state carried in the generator `run` (lineSearch): each slice
+   * tries looks for LOOK_SLICE_MS of the thread, then waits for the next frame, the camera keeping its look (lineShot)
+   * until the search ends and the rig glides to what it found, exactly what the search in one go finds. A resize, a
+   * panel's change, a hidden host, a new framing or layout (a new world drawn), dispose and a new check drop it
+   * (dropLook), and each slice runs only for the generation it was queued for (`gen`), so a dropped search is never
+   * stepped again nor moves the camera; what dropped it starts a new one under the settle's rules. The world measured
+   * again since it began (an open tower's floors still rising: `moved`) starts it over, as the search in one go would
+   * measure the world as it then stands.
+   */
+  let looking: { e: EdgeRec; from: THREE.Vector3; key: string; run: LineSearch; gen: number; moved: number } | null = null
+  let lookGen = 0
+  /**
+   * A search just ended: its shot, given the rig once (lineShot) as the search in one go would have given it. The rig
+   * asks for the shot of the line the search was for: only a new framing (frame, which drops the search) changes it.
+   */
+  let landed: Shot | null = null
+  /** Counts the frames an open or closing tower's floors moved in: a search under way since then starts over. */
+  let floorsMoved = 0
+  const lookSliceMs = opts.lookSliceMs ?? LOOK_SLICE_MS
+  /** Drops the search under way: the slice queued for it finds another generation and does nothing. */
+  function dropLook(): void {
+    lookGen++
+    looking = null
+  }
+  /**
+   * Runs `run` until it ends (its result) or `until` has passed on the thread's clock (null), after at least `least`
+   * of its steps: each step is one look tried (lineSearch).
+   */
+  function sliceOf(run: LineSearch, until: number, least: number): LineSearchOut | null {
+    for (let n = 0; ; n++) {
+      if (n >= least && performance.now() >= until) return null
+      const r = run.next()
+      if (r.done) return r.value
+    }
+  }
+  /** The next slice in a task of its own after the next frame: the frame drawn first, the slice not in its task. */
+  function nextSlice(): void {
+    const gen = lookGen
+    requestAnimationFrame(() => {
+      setTimeout(() => lookSlice(gen), 0)
+    })
+  }
+  /** One slice of the search under way (generation `gen`): named LOOK_CHECK_MEASURE, as the check that started it. */
+  function lookSlice(gen: number): void {
+    const l = looking
+    if (!l || l.gen !== gen) return
+    if (hidden()) {
+      // A host hidden with no resize (visibility hidden): nothing is searched, and the check is owed to the settle. None
+      // is pending while a search is under way (a search starts only with none pending, and a resize drops it), so the
+      // settle is armed afresh: it reads the host again when it runs.
+      dropLook()
+      armSettle()
+      return
+    }
+    if (l.moved !== floorsMoved) {
+      l.moved = floorsMoved
+      l.run = lineSearch(l.e, l.from)
+    }
+    const start = performance.now()
+    const out = sliceOf(l.run, start + lookSliceMs, 1)
+    nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
+    if (!out) {
+      nextSlice()
+      return
+    }
+    looking = null
+    landed = keepLine(l.key, l.e, out)
+    try {
+      rig.refit()
+    } finally {
+      landed = null
+    }
+    wake()
+  }
   function newLayout(): void {
+    dropLook()
     layoutVersion++
     lineShots.clear()
   }
   function lineShot(e: EdgeRec, from: THREE.Vector3): Shot {
+    if (landed) return landed
     const key = lineShotKey(e.id, layoutVersion)
+    const t0 = performance.now()
     const kept = lineShots.get(key)
     const fit = { margin: CLOSE_UP_MARGIN, minDist: CLOSE_UP_MIN, maxDist: controls.maxDistance }
     if (kept) {
@@ -2135,13 +2223,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // a look that already hid an end when it was found.
       if (!recheck || !kept.clear || keptLookHolds(kept, e, shot)) return shot
     }
+    // A new framing or layout (the rig needs its shot at once) searches in one go; a check's search is spread over
+    // frames, the first slice in the check's own task, its time counted from the check's start.
+    // Each call that checks (reframe, resizeNow, the settle's check with none under way) has dropped any search before.
+    if (!recheck) return keepLine(key, e, searchLineShot(e, from))
+    const run = lineSearch(e, from)
+    const out = sliceOf(run, t0 + lookSliceMs, 0)
+    if (out) return keepLine(key, e, out)
+    looking = { e, from, key, run, gen: lookGen, moved: floorsMoved }
+    nextSlice()
+    // Until the search ends the camera keeps its look: where it is headed, so a glide to it changes nothing.
+    const { pos, target } = rig.heading()
+    return { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
+  }
+  /** Keeps the search's result `out` as line `e`'s close-up (`key`), and gives its shot. */
+  function keepLine(key: string, e: EdgeRec, out: LineSearchOut): Shot {
     const { points } = lineFrame(e)
-    const { pos, target: aim, clear, balls } = searchLineShot(e, from)
+    const { pos, target: aim, clear, balls } = out
     const off = pos.clone().sub(aim)
     const dist = Math.max(1e-6, off.length())
     const dir: V3 = [off.x / dist, off.y / dist, off.z / dist]
     const target: V3 = [aim.x, aim.y, aim.z]
-    const fitted = fitDistance(points, target, dir, fitFov(), fitAspect(), fit.margin, fit.minDist)
+    const fitted = fitDistance(points, target, dir, fitFov(), fitAspect(), CLOSE_UP_MARGIN, CLOSE_UP_MIN)
     const entry: CachedLineShot = { dir, target, points, stretch: dist / fitted, clear }
     lineShots.put(key, entry)
     keptBalls.set(entry, balls)
@@ -2184,8 +2287,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     return { pts, names, points: pts.concat(names) }
   }
-  /** The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance against. */
-  function searchLineShot(e: EdgeRec, from: THREE.Vector3): Shot & { clear: boolean; balls: Map<EdgeRec, THREE.Sphere> } {
+  /** The search in one go (lineSearch run to its end). */
+  function searchLineShot(e: EdgeRec, from: THREE.Vector3): LineSearchOut {
+    return sliceOf(lineSearch(e, from), Infinity, 0) as LineSearchOut // an endless slice runs it to its end
+  }
+  /**
+   * The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance
+   * against. A generator: it yields after measuring the world and after each look it tries and turns down, so a slice
+   * (sliceOf) can stop between looks and the next go on from there, the looks tried in the same order.
+   */
+  function* lineSearch(e: EdgeRec, from: THREE.Vector3): LineSearch {
     scene.updateMatrixWorld()
     takePickBalls()
     const balls = new Map<EdgeRec, THREE.Sphere>()
@@ -2199,6 +2310,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const side = new THREE.Vector3(along.z, 0, -along.x).normalize()
       h.copy(side.dot(h) < 0 ? side.negate() : side)
     }
+    yield
     // What must be in clear sight from `eye`: the middle of the arch, and each end building's face
     // toward the camera at 60% of its height (an orb: its top), so the ends are seen, not peeked at.
     const mids = [0.3, 0.5, 0.7].map((t) => e.curve.getPoint(t))
@@ -2223,6 +2335,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         for (const back of LINE_BACKS) {
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
           if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && endsHidden(ends, eye, target, 1) === 0) return { pos: eye, target, clear: true, balls }
+          yield
         }
       }
     }
@@ -2245,13 +2358,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         for (const dist of backOffs(fit.dist, controls.maxDistance, LINE_BACK_STEP, LINE_BACK_MOST)) {
           const eye = target.clone().addScaledVector(dir, dist)
           // Clear of every roof, as in the near search: an eye grazing a roof whites the picture out.
-          if (insideAny(eye) || !clearOf(eye, target, e, balls)) continue
-          // Once a view hides at most one end, only a view hiding none is better: one hidden end is enough to know.
-          const hidden = endsHidden(ends, eye, target, bestScore > 1 ? ends.length : 1)
-          const midSeen = hidden === 0 && mids.some((p) => inSight(eye, p))
-          if (midSeen) return { pos: eye, target, clear: true, balls }
-          const score = hidden === 0 ? 0.5 : hidden
-          if (score < bestScore) { bestShot = { pos: eye, target }; bestScore = score }
+          if (!insideAny(eye) && clearOf(eye, target, e, balls)) {
+            // Once a view hides at most one end, only a view hiding none is better: one hidden end is enough to know.
+            const hidden = endsHidden(ends, eye, target, bestScore > 1 ? ends.length : 1)
+            const midSeen = hidden === 0 && mids.some((p) => inSight(eye, p))
+            if (midSeen) return { pos: eye, target, clear: true, balls }
+            const score = hidden === 0 ? 0.5 : hidden
+            if (score < bestScore) { bestShot = { pos: eye, target }; bestScore = score }
+          }
+          yield
         }
       }
     }
@@ -2262,7 +2377,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const target = new THREE.Vector3(fit.target[0], fit.target[1], fit.target[2])
     const far = Math.max(fit.dist, overviewDist * 0.7)
     let dist = fit.dist
-    while (dist < far && !clearOf(target.clone().addScaledVector(dir, dist), target, e, balls)) dist *= 1.15
+    while (dist < far && !clearOf(target.clone().addScaledVector(dir, dist), target, e, balls)) {
+      dist *= 1.15
+      yield
+    }
     return { pos: target.clone().addScaledVector(dir, Math.min(dist, far)), target, clear: false, balls }
   }
 
@@ -2684,6 +2802,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
   }
   const resizeNow = (drawn: boolean): void => {
+    dropLook() // a search for the size before: the settle checks the look again at the size the view comes to rest at
     solids = null
     ;[width, height] = size()
     applyView()
@@ -3377,7 +3496,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       n.floors.forEach((fl, k) => {
         const d = n.exploded ? fl.userData.explodedY : fl.userData.baseY
         const tr = n.exploded ? (k % 2 ? 0.12 : -0.12) : 0
-        if (Math.abs(d - fl.position.y) > EASED || Math.abs(tr - fl.rotation.y) > EASED) { refill = true; moving = true } // a closing building's floors settle in their batch
+        if (Math.abs(d - fl.position.y) > EASED || Math.abs(tr - fl.rotation.y) > EASED) { refill = true; moving = true; floorsMoved++ } // a closing building's floors settle in their batch
         fl.position.y += (d - fl.position.y) * easeShare(FLOOR_RISE_RATE, dt)
         fl.rotation.y += (tr - fl.rotation.y) * easeShare(FLOOR_TURN_RATE, dt)
         const fLabel = n.floorLabels[k]
@@ -3745,6 +3864,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       dropFence(true)
       ro?.disconnect()
       settleBuffer() // a buffer waiting to be fitted never is
+      dropLook() // nor is a search under way applied
       dropRatioQuery()
       dropContextListeners()
       host.removeEventListener('keydown', onKeyDown)

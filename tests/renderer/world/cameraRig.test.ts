@@ -384,6 +384,30 @@ describe('createCameraRig', () => {
     expect(rig.flight()).toEqual({ active: false, t: 0, eased: 0 })
   })
 
+  it("heading() is the flight's end while one is under way, else where the camera stands; a glide to it leaves either as it is", () => {
+    const { w, deps, rig, run } = rigWith()
+    expect(rig.heading()).toEqual(pose(5, 5, 5))
+    void rig.frame('routes', false)
+    run(100)
+    const mid = w.cam
+    expect(rig.heading()).toEqual(deps.shot('routes'))
+    // A framing whose shot is where the camera is headed: the refit re-aims the flight to the end it already had.
+    const shot = vi.spyOn(deps, 'shot').mockImplementation(() => rig.heading())
+    rig.refit()
+    run(16)
+    const along = w.cam
+    expect(along).not.toEqual(mid)
+    run(FRAME_FLIGHT_S * 1000)
+    expect(rig.flying()).toBe(false)
+    expect(w.cam).toEqual(pose(18, 9, 11, 6, 0, 0)) // the end of the first flight, not the pose the refit was asked at
+    expect(rig.heading()).toEqual(w.cam)
+    // A still camera: the refit leaves it where it stands, no flight started.
+    rig.refit()
+    expect(rig.flying()).toBe(false)
+    expect(w.cam).toEqual(pose(18, 9, 11, 6, 0, 0))
+    shot.mockRestore()
+  })
+
   it('stop ends a flight where the camera is and settles it; step without a flight does nothing', async () => {
     const { w, rig, run } = rigWith()
     rig.step()

@@ -24,7 +24,14 @@ export const RESIZE_MEASURE = 'world-resize'
 
 /**
  * The performance measure each look check after a settle records (threeRenderer's settleCheck in the task after the
- * fit's), so a check of the page's own work can log the look check's own and wall time apart (look plan A2.1 note (10),
- * Round 10): it is a task like any other, under the ordinary limits.
+ * fit's), and each later slice of the search a failed check starts (LOOK_SLICE_MS), so a check of the page's own work
+ * can time them apart (look plan A2.1 note (10), Round 10; Round 11b: each held to the drag check's lookOwn).
  */
 export const LOOK_CHECK_MEASURE = 'world-look-check'
+
+/**
+ * How much of the thread a look check's search takes at a time (threeRenderer lineShot, Round 11b): its looks are
+ * tried until this many ms have passed, then it waits for the next frame, the camera keeping its look until it ends.
+ * A search tries up to some 120 looks, a few ms each in a big world (its raycasts), 200 ms and more in all.
+ */
+export const LOOK_SLICE_MS = 8

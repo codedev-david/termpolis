@@ -5,12 +5,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { BUFFER_SETTLE_MS, createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { LOOK_CHECK_MEASURE, LOOK_SLICE_MS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction'
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import {
-  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, labelsOf, makeHost, orb, resizeHost, sceneOf, smallCity, smallText,
+  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, labelsOf, makeHost, orb, resizeHost, sceneOf, smallCity, smallText,
   withHarness, withData, worldOf,
 } from './threeHarness'
 
@@ -739,13 +740,13 @@ describe('threeRenderer line close-up, kept across resizes', () => {
    * A line 80 long in a 400x600 view, framed under a short card (380x100) from straight across it at lift 0.7 (the
    * search's first look), with `extra` buildings round it. `before` runs just before the framing (an explode).
    */
-  const longLine = async (extra: Array<ReturnType<typeof bldg>>, before?: (r: ThreeRenderer) => void): Promise<ThreeRenderer> => {
-    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+  const longLine = async (extra: Array<ReturnType<typeof bldg>>, before?: (r: ThreeRenderer) => void, opts = DEFAULT_OPTS, lines: Array<ReturnType<typeof conduit>> = []): Promise<ThreeRenderer> => {
+    const r = createThreeRenderer(h.host, opts)
     boxCanvas(r.canvas, 400, 600)
     r.draw({
       districts: [district('d1', [0, 0, 0], 120)],
       buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), ...extra],
-      conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
+      conduits: [conduit('e', [-40, 0, 0], [40, 0, 0]), ...lines],
       orbs: [],
     }, smallText(), false)
     h.frames.step()
@@ -857,10 +858,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
    * close-up searched at that size, or (`late`) on the 400x600 canvas before the observer's first call, which then
    * reports the size as a drag begins (the size never holds before the divider moves on).
    */
-  const dragged = async (w: number, hgt: number, late = false): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
+  const dragged = async (w: number, hgt: number, late = false, opts = DEFAULT_OPTS): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
     const resized = observe()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    const r = createThreeRenderer(h.host, opts)
     canvasOf = r.canvas
     boxCanvas(r.canvas, late ? 400 : w, late ? 600 : hgt)
     r.draw({
@@ -1321,5 +1322,416 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     expect(Math.abs(back.dist - fresh.dist) / fresh.dist).toBeLessThan(0.02)
     expect(angle(back.dir, fresh.dir)).toBeLessThan(3)
     r.dispose()
+  })
+
+  // ---------------- Round 11b: a check's search spread over frames ----------------
+
+  /** Each slice tries one look (lookSliceMs 0): a test steps the search through its slices. */
+  const SLICED = { ...DEFAULT_OPTS, lookSliceMs: 0 }
+  /** The spans named LOOK_CHECK_MEASURE since the spy began: the check's own, and each slice of its search after it. */
+  const slices = (): { count: () => number; spans: () => Array<{ start: number; end: number }> } => {
+    const spy = vi.spyOn(performance, 'measure')
+    const named = (): unknown[][] => spy.mock.calls.filter((c) => c[0] === LOOK_CHECK_MEASURE)
+    return { count: () => named().length, spans: () => named().map((c) => c[1] as { start: number; end: number }) }
+  }
+  /** One frame, then the task it queued: a slice runs in a 0 ms timer the frame before it set (timers faked). */
+  const cycle = (): void => {
+    h.frames.step()
+    vi.advanceTimersByTime(1)
+  }
+  /** Frames until a frame runs no slice (the search ended, or none is under way); how many slices ran. */
+  const drain = (s: { count: () => number }): number => {
+    const from = s.count()
+    let n = from
+    for (let k = 0; k < 3000; k++) {
+      cycle()
+      if (s.count() === n) break
+      n = s.count()
+    }
+    return n - from
+  }
+  /** The close-up the tall card's search lands on, searched in one go: longLine's tower world, the card grown, settled. */
+  const oneGo = async (): Promise<ReturnType<ThreeRenderer['getCamera']>> => {
+    const r = await longLine([TOWER()])
+    r.setCardReserve(380, 420)
+    settle()
+    const c = r.getCamera()
+    r.dispose()
+    return c
+  }
+
+  it('a failed check spreads its search over frames, one look a slice, each slice named as the check: the camera keeps its look until it ends, then glides to what the search in one go finds', async () => {
+    const want = await oneGo()
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const n = searches()
+      const s = slices()
+      const before = r.getCamera()
+      r.setCardReserve(380, 420)
+      expect(s.count()).toBe(0) // the panel's task tried no look (0 ms), and names none
+      expect(n.count()).toBe(0) // nor measured the world for the search
+      expect(r.getCamera()).toEqual(before)
+      // A slice a frame, the camera where it was, until the search ends.
+      let k = 0
+      for (; k < 3000; k++) {
+        cycle()
+        if (s.count() === k) break
+        expect(s.count()).toBe(k + 1)
+        expect(r.getCamera()).toEqual(before)
+      }
+      expect(k).toBeGreaterThan(3) // looks, each in a slice of its own
+      expect(n.count()).toBe(1) // the world measured once, by the first slice
+      settle()
+      expect(r.getCamera()).toEqual(want) // exactly the search in one go's close-up
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} under the tall card`).not.toBeNull()
+      // The look found is kept: the next panel change checks it and it holds, with no search.
+      r.setCardReserve(380, 410)
+      expect(drain(s)).toBe(0)
+      expect(n.count()).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it(`each slice takes about ${LOOK_SLICE_MS} ms of the thread, the check's own task included: a clock that moves 3 ms each time it is read`, async () => {
+    const want = await oneGo()
+    const r = await longLine([TOWER()])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const TICK = 3
+    let t = h.frames.now
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => (t += TICK))
+    try {
+      const s = slices()
+      const start = t
+      r.setCardReserve(380, 420)
+      // The panel's task: the check (it reads no clock) and looks until LOOK_SLICE_MS has passed since it began.
+      expect(t - start).toBeGreaterThanOrEqual(LOOK_SLICE_MS)
+      expect(t - start).toBeLessThanOrEqual(LOOK_SLICE_MS + 3 * TICK)
+      expect(drain(s)).toBeGreaterThanOrEqual(2)
+      for (const { start: a, end: b } of s.spans()) {
+        expect(b - a).toBeGreaterThanOrEqual(LOOK_SLICE_MS)
+        expect(b - a).toBeLessThanOrEqual(LOOK_SLICE_MS + 2 * TICK)
+      }
+      now.mockImplementation(() => h.frames.now)
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      now.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a new check while a search is under way drops it: one search goes on, a slice a frame, never the dropped one too', async () => {
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const n = searches()
+      const s = slices()
+      r.setCardReserve(380, 420)
+      cycle()
+      cycle()
+      expect(s.count()).toBe(2)
+      r.setCardReserve(380, 430) // the card grows again: the kept look checked again (it still fails), a new search
+      const from = s.count()
+      for (let k = 1; k <= 5; k++) {
+        cycle()
+        expect(s.count() - from).toBe(k) // one slice a frame: the dropped search's queued slice does nothing
+      }
+      drain(s)
+      expect(n.count()).toBe(2) // the first search and the second, each measuring the world once
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} under the taller card`).not.toBeNull()
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a panel change while a search is under way drops it: the look kept before is checked again and, holding, stays; the dropped search never moves the camera', async () => {
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const searched = pose(r)
+      const s = slices()
+      r.setCardReserve(380, 420)
+      cycle()
+      cycle()
+      r.setCardReserve(380, 100) // back to the short card: the kept look holds there
+      expect(drain(s)).toBe(0)
+      settle()
+      expect(angle(pose(r).dir, searched.dir)).toBeLessThan(1e-6)
+      expect(Math.abs(pose(r).dist - searched.dist) / searched.dist).toBeLessThan(1e-6)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a new framing or a new layout while a search is under way drops it: no slice runs after', async () => {
+    for (const change of [
+      async (r: ThreeRenderer) => { await r.frame(['e'], true) },
+      async (r: ThreeRenderer) => { r.draw({ districts: [district('d1', [0, 0, 0], 120)], buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER()], conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])], orbs: [] }, smallText(), false) },
+    ]) {
+      const r = await longLine([TOWER()], undefined, SLICED)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const s = slices()
+        r.setCardReserve(380, 420)
+        cycle()
+        await change(r)
+        expect(drain(s)).toBe(0)
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+  })
+
+  it('dispose while a search is under way: its queued slice does nothing', async () => {
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const s = slices()
+      r.setCardReserve(380, 420)
+      cycle()
+      r.dispose()
+      expect(() => { for (let k = 0; k < 5; k++) cycle() }).not.toThrow()
+      expect(s.count()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a resize while a search is under way drops it: the settle checks again once the size holds, and that search lands', async () => {
+    const { r, resized } = await dragged(800, 600, false, SLICED)
+    try {
+      const s = slices()
+      const n = searches()
+      r.setCardReserve(380, 420)
+      cycle()
+      cycle()
+      expect(s.count()).toBe(2)
+      resized(790, 600)
+      for (let k = 0; k < 5; k++) cycle()
+      expect(s.count()).toBe(2) // dropped: no slice while the size has yet to hold
+      vi.advanceTimersByTime(HELD_MS)
+      expect(drain(s)).toBeGreaterThan(5)
+      expect(n.count()).toBe(2)
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 790x600`).not.toBeNull()
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a host hidden by visibility while a search is under way drops it at its next slice and owes the check to the settle: shown again, it checks and searches', async () => {
+    const { r } = await dragged(800, 600, false, SLICED)
+    try {
+      const s = slices()
+      const n = searches()
+      r.setCardReserve(380, 420)
+      cycle()
+      cycle()
+      const camera = r.getCamera()
+      h.host.style.visibility = 'hidden'
+      for (let k = 0; k < 5; k++) cycle()
+      expect(s.count()).toBe(2) // the next slice found the host hidden: nothing searched, nothing named
+      vi.advanceTimersByTime(HELD_MS * 3)
+      expect(s.count()).toBe(2) // the settle, armed again, waits while the host is hidden
+      expect(r.getCamera()).toEqual(camera)
+      h.host.style.visibility = ''
+      vi.advanceTimersByTime(HELD_MS)
+      expect(drain(s)).toBeGreaterThan(5)
+      expect(n.count()).toBe(2)
+      settle()
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} shown again`).not.toBeNull()
+    } finally {
+      h.host.style.visibility = ''
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("a tower's floors still rising while a search is under way start it over: it lands once they stand, on the world as it then stands", async () => {
+    const r = await longLine([bldg('t', [-26, 0, 40], { floors: 10, height: 34 })], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const n = searches()
+      const s = slices()
+      r.setExploded('t') // a new layout: no look kept, so the panel change below searches
+      r.setCardReserve(380, 420)
+      drain(s)
+      expect(n.count()).toBeGreaterThan(1) // started over while the floors rose
+      settle()
+      expect(drain(s)).toBe(0) // and ended
+      for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} under the tall card`).not.toBeNull()
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a search that ended gives its shot once: a panel change after it re-aims the look it kept, exactly as after the search in one go', async () => {
+    const run = async (opts: typeof DEFAULT_OPTS): Promise<Array<ReturnType<ThreeRenderer['getCamera']>>> => {
+      const r = await longLine([TOWER()], undefined, opts)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const s = slices()
+        r.setCardReserve(380, 420)
+        drain(s)
+        settle()
+        const tall = r.getCamera()
+        r.setCardReserve(380, 200) // the look kept holds under the shorter card: only re-aimed, no search
+        drain(s)
+        settle()
+        return [tall, r.getCamera()]
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const once = await run(DEFAULT_OPTS)
+    expect(once[1]).not.toEqual(once[0]) // the shorter card moved the camera along its look
+    expect(await run(SLICED)).toEqual(once)
+  })
+
+  it("a search that ends between the looping motions' frames, drawn in software, is drawn on the next frame: the camera sets off at once", async () => {
+    // Drawn in software, a city whose only motion is its looping ones (the lines' packets) draws a frame every loopGap;
+    // a change is drawn on the next frame. The search's end is a change: the glide to its look starts on the next frame,
+    // wherever it falls between two of the looping motions' frames.
+    gpu.gpuName = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)'
+    const held: number[] = []
+    for (let late = 0; late < 7; late++) {
+      const r = await longLine([TOWER()], undefined, SLICED)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect(r.drawnCounts().software).toBe(true)
+        const s = slices()
+        r.setCardReserve(380, 420)
+        // Frames only, the slices' tasks held back: the panel's change is drawn and settles to the looping motions' pace.
+        h.frames.run(300 + late)
+        const drawn: number[] = []
+        for (let k = 0; k < 3000; k++) {
+          const was = s.count()
+          const n = r.drawnCounts().frames
+          h.frames.step()
+          drawn.push(r.drawnCounts().frames - n)
+          vi.advanceTimersByTime(1)
+          if (s.count() === was) break
+        }
+        held.push(drawn.slice(0, -1).filter((d) => d === 0).length)
+        const from = r.getCamera()
+        expect(drawn[drawn.length - 1], `${late} frames late`).toBe(1) // the frame after it ended was drawn
+        h.frames.step()
+        expect(r.getCamera()).not.toEqual(from) // and the camera is on its way
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    expect(Math.min(...held)).toBeGreaterThan(0) // frames held back to the looping motions' pace while it searched
+  })
+
+  it("a kept look whose check alone takes the slice's time leaves every look to the slices: the check's task is timed from the check's start", async () => {
+    const want = await oneGo()
+    const r = await longLine([TOWER()])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let t = h.frames.now
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => t)
+    // What ran in the panel's task, in order: the world measured where it stands (the check's first step, and the
+    // search's set-up's), here taking the slice's whole time; and each ball round a line (the search's set-up's next).
+    const ran: string[] = []
+    const measure = THREE.Scene.prototype.updateMatrixWorld
+    const world = vi.spyOn(THREE.Scene.prototype, 'updateMatrixWorld').mockImplementation(function (this: THREE.Scene, force?: boolean) {
+      ran.push('world')
+      t += LOOK_SLICE_MS
+      return measure.call(this, force)
+    })
+    const sphere = THREE.Sphere.prototype.setFromPoints
+    const balls = vi.spyOn(THREE.Sphere.prototype, 'setFromPoints').mockImplementation(function (this: THREE.Sphere, ...a: Parameters<typeof sphere>) {
+      ran.push('ball')
+      return sphere.apply(this, a)
+    })
+    try {
+      const s = slices()
+      r.setCardReserve(380, 420)
+      // The check measured the world, and nothing ran after it: the search's set-up waits for its first slice.
+      expect(ran).toEqual(['world'])
+      world.mockRestore()
+      balls.mockRestore()
+      now.mockImplementation(() => h.frames.now)
+      expect(drain(s)).toBeGreaterThan(0)
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      world.mockRestore()
+      balls.mockRestore()
+      now.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a search that starts while the camera glides keeps the glide going to where it was headed: the camera moves frame by frame as with no search', async () => {
+    const glide = async (search: boolean): Promise<Array<ReturnType<ThreeRenderer['getCamera']>>> => {
+      const r = await longLine([TOWER()], undefined, SLICED)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        look(r, [0, 40, 120], [0, 0, 0])
+        void r.frame(['e'], false) // a glide to the line's close-up
+        cycle()
+        const s = slices()
+        const before = s.count()
+        if (search) r.setCardReserve(380, 420) // the tall card: its look fails there, a search a look a slice
+        const seen = [r.getCamera()]
+        for (let k = 0; k < 4; k++) {
+          cycle()
+          seen.push(r.getCamera())
+        }
+        expect(s.count() - before).toBe(search ? 4 : 0) // (still under way)
+        return seen
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const plain = await glide(false)
+    expect(plain[4]).not.toEqual(plain[0]) // gliding
+    expect(await glide(true)).toEqual(plain)
+  })
+
+  it('a line whose ends show nowhere climbs to the overhead look a step a slice, as far back as the lines near it ask: each step is a look of its own', async () => {
+    const climbs = async (z: number): Promise<{ slices: number; camera: ReturnType<ThreeRenderer['getCamera']> }> => {
+      // A tall arch far off, its top at the overhead look's first spot (z > 0, the camera's side) or across the city
+      // from it (z < 0), so the same world's bounds either way.
+      const arch = conduit('f', [-300, 0, z], [300, 0, z], { ctrl: [0, 7046, z] })
+      const r = await longLine([], undefined, SLICED, [arch])
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const s = slices()
+        const before = s.count()
+        r.setCardReserve(700, 590) // no room beside or below it: the whole view free, the look kept (re-aimed)
+        expect(s.count()).toBe(before)
+        r.setRightReserve(785, 0) // 15 px left free: no end shows END_INSET_PX inside it from any look
+        const n = drain(s)
+        settle()
+        return { slices: n, camera: r.getCamera() }
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const away = await climbs(-1696.5)
+    const near = await climbs(1696.5)
+    // Every look tried and turned down either way, then the overhead look: from its first spot with the arch away,
+    // and with the arch there, 5 steps back (1.15 times each) until the camera stands clear of it, a slice a step.
+    expect(near.slices - away.slices).toBe(5)
+    const off = (c: ReturnType<ThreeRenderer['getCamera']>): number => Math.hypot(c.pos[0] - c.target[0], c.pos[1] - c.target[1], c.pos[2] - c.target[2])
+    expect(off(near.camera) / off(away.camera)).toBeCloseTo(1.15 ** 5, 6)
+    expect(near.camera.pos[1] - near.camera.target[1]).toBeCloseTo(2 * Math.abs(near.camera.pos[2] - near.camera.target[2]), 3) // the overhead look's lift
   })
 })

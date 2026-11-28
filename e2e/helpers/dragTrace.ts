@@ -1,5 +1,5 @@
 // The divider-drag check's clock (e2e/world-responsive.spec.ts, "dragging the pane divider with a line card open stays
-// smooth"; look plan A2.1 note (10), PENDING SIGN-OFF). The page times its resizes (RESIZE_MEASURE), its long tasks and
+// smooth"; look plan A2.1 note (10)). The page times its resizes (RESIZE_MEASURE), its long tasks and
 // its fits (BUFFER_FIT_MEASURE) on the wall, and records each into the trace under a name of its own (pageMeasure), so a
 // CDP trace of the drag holds each span on the thread's clock beside the work that holds it. ownTimes finds each by its
 // name and gives each resize, long task and fit its own time: the thread time of the work that holds it plus its waits,
@@ -106,7 +106,7 @@ const inside = (x: TraceEvent, u: Array<{ a: number; b: number }>): number => u.
  * inside, and one that overlaps another counts what the other does not cover), less the thread time in U. `most`, for a
  * wait charged (the waits in a resize's or a task's own time), takes as little thread time to lie in U as the trace
  * allows; `least`, for a wait excused (a fit's waits on the GPU), as much as the trace allows, so neither is ever made
- * out kinder than the trace shows (look plan A2.1 note (10), PENDING SIGN-OFF).
+ * out kinder than the trace shows (look plan A2.1 note (10)).
  *
  * `most`: a wait with no thread time given has none of its own; of a wait's thread time, the part that cannot lie where
  * it was cut off or in the part of U already counted lies in its own part (pieces).
@@ -260,8 +260,7 @@ export type FitTime = {
 export type FitTask = { wall: number; own: number; fits: number; off: number; restWall: number; restOwn: number }
 
 /**
- * The page's own time in each resize and each long task of a trace, and each fit's (look plan A2.1 note (10), PENDING
- * SIGN-OFF): the thread time of the work that holds it (the innermost JS call or task around a resize, less what of its
+ * The page's own time in each resize and each long task of a trace, and each fit's (look plan A2.1 note (10)): the thread time of the work that holds it (the innermost JS call or task around a resize, less what of its
  * thread time is shown to lie outside the resize; the task around a long task), plus the waits inside it (isWait: each
  * one's wall beyond its thread time, waitedIn), at most its time on the wall. The trace's begins and ends are made
  * complete events first (paired), `pairs` counts them on the page's thread by name, and `unpaired` lists those the trace
@@ -442,9 +441,9 @@ export function ownTimes(raw: TraceEvent[], named: PageSpan[], longTasks: PageSp
   // the margin FIT_SLACK keeps, logged by the e2e (Round 7).
   const fitSkew = runs.length ? Math.max(0, ...fitSpans.flatMap(({ span: x }) => (x ? [Math.min(...runs.map((r) => Math.max(0, r.ts - x.s, x.e - end(r)))) / 1000] : []))) : 0
   const fitCpu = fitTimes.reduce((t, f) => t + f.cpu, 0)
-  // Each look check after a settle (LOOK_CHECK_MEASURE) on the page's thread inside the marker, for the log alone (Round
-  // 10, R10-6: a task like any other, judged by the ordinary limits): its wall, and the thread time of the tasks that
-  // hold it to FIT_SLACK (NaN in none).
+  // Each look check after a settle (LOOK_CHECK_MEASURE) on the page's thread inside the marker, and each slice of its
+  // search (Round 11b): its wall, and the thread time of the tasks that hold it to FIT_SLACK (NaN in none). A task like
+  // any other, judged by the ordinary limits (R10-6), and held to DRAG_LIMITS.lookOwn too (R11b, B4).
   const looks = spansOf(LOOK_CHECK_MEASURE).filter((x) => x.key === main && inMark(x.s, x.e)).map((x) => {
     const holding = runs.filter((r) => r.ts <= x.s + FIT_SLACK && end(r) >= x.e - FIT_SLACK)
     return { own: holding.length ? heldAll(holding) / 1000 : NaN, wall: (x.e - x.s) / 1000 }
@@ -454,7 +453,7 @@ export function ownTimes(raw: TraceEvent[], named: PageSpan[], longTasks: PageSp
 }
 
 /**
- * The drag check's limits, in ms (look plan A2.1 note (10), PENDING SIGN-OFF, where each one's numbers are):
+ * The drag check's limits, in ms (look plan A2.1 note (10), where each one's numbers are):
  * - resizeOwn: each resize's own time, and what is left of each task that holds fits, the fits' measured time off (note
  *   (k), Round 11);
  * - resizeWall: each resize on the wall, for a wait the trace does not name, and what is left of each fit's task on it;
@@ -472,11 +471,14 @@ export function ownTimes(raw: TraceEvent[], named: PageSpan[], longTasks: PageSp
  * - tracedResizes: the share of the resizes the page named that the trace holds on the thread's clock, each in the work
  *   around it (a share, not ms; the macOS trace once dropped up to 4 of 39, and one it drops is timed on the wall);
  * - gap: by OS (process.platform), the widest gap between two of the drag's pointer moves the page handled, or between
- *   the last and the pointer's release (the page answers none in it).
+ *   the last and the pointer's release (the page answers none in it);
+ * - lookOwn: each look check's task (LOOK_CHECK_MEASURE: the check after a settle, and each slice of its search), of its
+ *   own, its wall the page clock's grain on when the trace holds it in no task (Round 11b, B4): a search is spread over
+ *   frames about LOOK_SLICE_MS (8 ms) a slice, so one slow or not spread fails here long before taskOwn.
  * A fit the trace does not place fails the drag whatever its numbers (Round 11, R11-3).
  */
-export const DRAG_LIMITS: { resizeOwn: number; resizeWall: number; taskOwn: number; taskWall: number; fitCpu: number; fitWall: number; fitCeiling: Record<string, number>; fitCpuTotal: number; tracedResizes: number; gap: Record<string, number> } = {
-  resizeOwn: 16, resizeWall: 50, taskOwn: 200, taskWall: 350, fitCpu: 200, fitWall: 1000, fitCeiling: { win32: 2000, darwin: 8000, linux: 2000 }, fitCpuTotal: 200, tracedResizes: 0.8, gap: { win32: 5000, darwin: 7000, linux: 2000 },
+export const DRAG_LIMITS: { resizeOwn: number; resizeWall: number; taskOwn: number; taskWall: number; fitCpu: number; fitWall: number; fitCeiling: Record<string, number>; fitCpuTotal: number; tracedResizes: number; gap: Record<string, number>; lookOwn: number } = {
+  resizeOwn: 16, resizeWall: 50, taskOwn: 200, taskWall: 350, fitCpu: 200, fitWall: 1000, fitCeiling: { win32: 2000, darwin: 8000, linux: 2000 }, fitCpuTotal: 200, tracedResizes: 0.8, gap: { win32: 5000, darwin: 7000, linux: 2000 }, lookOwn: 50,
 }
 
 /** What the drag check is handed: the trace, and what the page measured from the first move to DRAG_AFTER_MS after the mouse-up. */
@@ -552,6 +554,7 @@ export function dragVerdict(input: DragInput, limits = DRAG_LIMITS): { checks: D
     { rule: `no fit's measure runs over ${limits.fitWall} ms on the wall beyond its waits on the GPU, the page clock's grain on, any other wait counted (wall/GPU-waited ms)`, fails: placed.filter((f) => f.wall + grain - f.gpu > limits.fitWall).map((f) => `${f.wall.toFixed(0)}/${f.gpu.toFixed(0)}`) },
     { rule: `no fit's measure runs over ${ceiling} ms on the wall on ${input.platform}, the page clock's grain on, its waits on the GPU too (ms)`, fails: placed.filter((f) => f.wall + grain > ceiling).map((f) => f.wall.toFixed(0)) },
     { rule: `the drag's fits take no more than ${limits.fitCpuTotal} ms of the thread in all, each in its measure, one not placed its wall (ms, fits placed/named)`, fails: own.fitCpu > limits.fitCpuTotal ? [`${own.fitCpu.toFixed(0)} (${own.fitsTraced}/${fitCount})`] : [] },
+    { rule: `no look check's task (the check after a settle, or a slice of its search) takes over ${limits.lookOwn} ms of its own, in no task the trace holds its wall, the page clock's grain on (wall/own ms)`, fails: own.looks.filter((x) => (Number.isNaN(x.own) ? x.wall + grain : x.own) > limits.lookOwn).map((x) => `${x.wall.toFixed(1)}/${Number.isNaN(x.own) ? 'in no task' : x.own.toFixed(1)}`) },
     { rule: `the page handles the drag's pointer moves no more than ${gap} ms apart on ${input.platform}, the release too (ms)`, fails: input.widestGap > gap ? [input.widestGap.toFixed(0)] : [] },
   ]
   return { checks, own, others, fits, retagged }

@@ -512,8 +512,8 @@ describe('the drag trace (dragTrace)', () => {
   })
 
   // Round 2, Opus m2-3: the limits are pinned, so a change of one touches a test.
-  it('pins the limits (look plan A2.1 note (10), PENDING SIGN-OFF)', () => {
-    expect(DRAG_LIMITS).toEqual({ resizeOwn: 16, resizeWall: 50, taskOwn: 200, taskWall: 350, fitCpu: 200, fitWall: 1000, fitCeiling: { win32: 2000, darwin: 8000, linux: 2000 }, fitCpuTotal: 200, tracedResizes: 0.8, gap: { win32: 5000, darwin: 7000, linux: 2000 } })
+  it('pins the limits (look plan A2.1 note (10); lookOwn Round 11b)', () => {
+    expect(DRAG_LIMITS).toEqual({ resizeOwn: 16, resizeWall: 50, taskOwn: 200, taskWall: 350, fitCpu: 200, fitWall: 1000, fitCeiling: { win32: 2000, darwin: 8000, linux: 2000 }, fitCpuTotal: 200, tracedResizes: 0.8, gap: { win32: 5000, darwin: 7000, linux: 2000 }, lookOwn: 50 })
   })
 
   // Codex minor: a resize whose measure the page failed to name dropped out of every rule.
@@ -1358,7 +1358,8 @@ describe('the drag trace (dragTrace)', () => {
     })
 
     // R10-6: the look's check after a settle is a task like any other, judged by the ordinary limits; it is logged apart.
-    it('logs each look check the page names, its wall and the thread time of the task it lies in (NaN in none), and judges none of it apart', () => {
+    // R11b (B4): and each is held to DRAG_LIMITS.lookOwn too, far under taskOwn, so a search grown slow fails here first.
+    it('logs each look check the page names, its wall and the thread time of the task it lies in (NaN in none); all three under lookOwn, the drag passes', () => {
       const q = quiet()
       const events = [
         ...q.events,
@@ -1378,6 +1379,33 @@ describe('the drag trace (dragTrace)', () => {
       expect(broken(dragVerdict(input({ events })))).toEqual([])
     })
 
+    // R11b (B4): a look check's search is spread over frames, each slice about LOOK_SLICE_MS (8 ms) of the thread, so
+    // no look check's task comes near taskOwn (200 ms); one over lookOwn (50 ms) of its own fails the drag, the search
+    // grown slow or no longer spread showing long before it breaks the long-task budget. One in no task the trace holds
+    // is judged by its wall, the page clock's grain on (its wall bounds its own work; nothing is let off unmeasured).
+    it(`fails a drag whose look check takes over ${DRAG_LIMITS.lookOwn} ms of its own, or in no task the trace holds over it on the wall, the grain on`, () => {
+      expect(DRAG_LIMITS.lookOwn).toBe(50)
+      expect(DRAG_LIMITS.taskOwn).toBe(200) // the long-task budgets are unchanged
+      expect(DRAG_LIMITS.taskWall).toBe(350)
+      const q = quiet()
+      const rule = 'look check'
+      const look = (own: number, wall: number): TraceEvent[] => [X('ThreadControllerImpl::RunTask', 'toplevel', 2600, wall + 0.2, own), ...named(2600.1, wall, 1, LOOK_CHECK_MEASURE)]
+      const unheld = (wall: number): TraceEvent[] => named(2900, wall, 1, LOOK_CHECK_MEASURE)
+      const verdict = (events: TraceEvent[]): ReturnType<typeof dragVerdict> => dragVerdict(input({ events: [...q.events, ...events] }))
+      // Of its own: 50 passes, 50.5 fails (its wall and own logged), whatever the wall.
+      expect(fails(verdict(look(50, 120)), rule)).toEqual([])
+      expect(fails(verdict(look(50.5, 60)), rule)).toEqual(['60.0/50.5'])
+      // The rest of the drag passes with it: only the look's rule breaks.
+      expect(broken(verdict(look(50.5, 60)))).toHaveLength(1)
+      // In no task the trace holds: its wall, the grain (0.25 ms) on. 49.7 + 0.25 is under 50; 49.8 + 0.25 is not.
+      expect(fails(verdict(unheld(49.7)), rule)).toEqual([])
+      expect(fails(verdict(unheld(49.8)), rule)).toEqual(['49.8/in no task'])
+      // Three looks (one in no task, 3 ms on the wall), one over: only that one is named.
+      expect(fails(verdict([...look(12, 14), ...named(2650, 3, 1, LOOK_CHECK_MEASURE), X('ThreadControllerImpl::RunTask', 'toplevel', 2699.9, 80, 70), ...named(2700.1, 79, 1, LOOK_CHECK_MEASURE)]), rule)).toEqual(['79.0/70.0'])
+      // A limit given: held to it.
+      expect(fails(dragVerdict(input({ events: [...q.events, ...look(20, 22)] }), { ...DRAG_LIMITS, lookOwn: 19.5 }), rule)).toEqual(['22.0/20.0'])
+    })
+
     // The vote's tie (Round 10, withdrawn in Round 11): one page resize against two the trace holds alike, each in a task
     // of its own, gave two votes as well supported, and the later one's offset under 1 ms apart. Its own name now finds
     // the resize at its instant, however near the other.
@@ -1391,7 +1419,7 @@ describe('the drag trace (dragTrace)', () => {
       }
     })
 
-    // Two tasks with the very same bounds (PENDING SIGN-OFF): neither is inside the other but by the trace's order, so the
+    // Two tasks with the very same bounds (R10 (a), approved 2026-11-28): neither is inside the other but by the trace's order, so the
     // first the trace gives is the outer one and the fit's; the fit neither straddles nor goes to the second.
     it('of two tasks with the very same bounds holding a fit, the first the trace gives is its', () => {
       const q = quiet()
@@ -1424,7 +1452,7 @@ describe('the drag trace (dragTrace)', () => {
       expect(v.fitCpu).toBeCloseTo(7 + 0.05, 9)
     })
 
-    // The limit of the page clock's grain (PENDING SIGN-OFF; a guard, as Round 9 did the same with a settled clock): a
+    // The limit of the page clock's grain (approved 2026-11-28 with R11 (i); a guard, as Round 9 did the same with a settled clock): a
     // measure as far as 0.3 ms past the work it times, beyond FIT_SLACK, is charged the task its measure lies in alone.
     it('a measure past the grain is charged only the task it lies in', () => {
       const q = quiet()
