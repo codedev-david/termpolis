@@ -321,15 +321,22 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     // The built Payments rose where its wireframe stood (spec 5.12), and no wireframe is left for it. The
     // wireframe stood on the ring (the folder had no district yet), so the new Payments district moved under it:
     // the part stands on its own slab (round 6 I1).
-    const builtAt = await position((await drawnLists()).outlined[0])
+    const builtId = (await drawnLists()).outlined[0]
+    const builtAt = await position(builtId)
     expect(groundGap(builtAt, wireAt)).toBeLessThan(FOOTPRINT)
     expect(groundGap(builtAt, await position('d-src-payments'))).toBeLessThan(SLAB_REACH)
 
     // The agent adds a test beside it. The world recompiles, and the outline stays: the build still falls short of the plan.
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.test.ts'), "import { charge } from './index'\nconsole.assert(charge(5))\n")
-    // Give the watcher time to recompile with the new file.
-    await page.waitForTimeout(8_000)
-    // (The test joins the Payments building, which takes a new id; the one part is still outlined.)
+    // The test joins the Payments building, which takes a new id; the one part is still outlined. Wait for that recompile
+    // itself: the watcher's debounce, its gap between re-indexes and a recompile still running from the first file put it
+    // at no fixed time, and a fixed wait that ended before it kept the old id, which then never fades (Windows soak).
+    await expect
+      .poll(async () => {
+        const now = (await drawnLists()).outlined
+        return now.length === 1 && now[0] !== builtId ? 'renamed' : now.join(',')
+      }, { timeout: 60_000 })
+      .toBe('renamed')
     const outlined = (await drawnLists()).outlined
     expect(outlined).toHaveLength(1)
     const part = outlined[0]
