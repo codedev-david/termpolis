@@ -14,7 +14,7 @@ import type { ExecAgent, ExecDeps, ExecRequest, ExecResult } from '../headlessEx
 import { isSafeModelId } from '../modelCatalog'
 import { ISOLATION_SETUP_FAILED } from '../readOnlyIsolation'
 import { LUMOPOLIS_RUN } from './agentProfile'
-import { AnnotationFenceLost, cleanClaim, hasPart, mergeDesign, NO_PART, stripNotes, withClaim, type AnnotationStore } from './annotations'
+import { cleanClaim, hasPart, mergeDesign, NO_PART, stripNotes, withClaim, type AnnotationStore } from './annotations'
 import { agentMissingMessage, isMissingCli } from './askRunner'
 import { MAX_PROMPT_CHARS, MAX_SUMMARY_CHARS, summarize } from './askContext'
 import { createKeyedLock } from './keyedLock'
@@ -320,9 +320,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
   const save = async (doc: WorldDoc): Promise<void> => {
     try {
       await deps.store.save(doc)
-    } catch (err) {
-      // A transaction that lost its hold starts again (DSN R5, T1): the fence's error goes to it as it is.
-      if (err instanceof AnnotationFenceLost) throw err
+    } catch {
       throw new DesignFailure(DESIGN_SAVE_FAILED)
     }
     if (doc.savedByNewer) throw new DesignFailure(WORLD_SAVED_BY_NEWER)
@@ -337,7 +335,6 @@ export function createDesigner(deps: DesignerDeps): Designer {
     try {
       doc = await deps.store.load(key)
     } catch (err) {
-      if (err instanceof AnnotationFenceLost) throw err
       throw new DesignFailure(err instanceof WorldReadError ? WORLD_READ_FAILED : DESIGN_OPEN_FAILED)
     }
     if (!doc) throw new DesignFailure(DESIGN_NOT_FOUND)
@@ -345,9 +342,10 @@ export function createDesigner(deps: DesignerDeps): Designer {
   }
 
   /**
-   * DSN R5: runs `work` as the one transaction on the design's notes, claims and names, when the store has one: its writes
-   * are fenced, and a lost hold starts it again from a fresh read. A failure outside a DesignFailure is the save's (the
-   * lock that could not be had included), or, for a design or notes that cannot be read, the read-failure words.
+   * DSN R5, R6: runs `work` as the one transaction on the design's notes, claims and names, when the store has one: main's
+   * one queue for the folder runs it alone (D6-1a), and a note it added is kept only when the design's save records it
+   * (D6-3). A failure outside a DesignFailure is the save's, or, for a design or notes that cannot be read, the read-failure
+   * words.
    */
   const inTx = async <T>(key: string, work: () => Promise<T>): Promise<T> => {
     if (!deps.store.transact) return work()
@@ -450,9 +448,10 @@ export function createDesigner(deps: DesignerDeps): Designer {
     annotate(key, itemId, claim) {
       return designLock(key, async () => {
         const clean = cleanClaim(claim)
-        // One transaction (DSN R5, T2): the store's claim first, the design file second. A save that fails, or that finds
-        // a newer Termpolis saved the design, takes back only what the add added (its undo), never a snapshot, so another
-        // process's edit stays and nothing reported failed shows after a reload.
+        // One transaction (DSN R5, T2; DSN R6, D6-3): the store's claim first, written pending with its op id, the design
+        // file second, recording that op id. A save that fails, or that finds a newer Termpolis saved the design, records
+        // nothing, so the transaction's end takes back exactly that op's claim and puts back what its cap took, never a
+        // snapshot: another edit stays, and nothing reported failed shows, after a reload or a crash.
         const done = await inTx(key, async () => {
           const doc = writable((await open(key)).doc)
           if (!hasPart(doc, itemId)) throw new DesignFailure(NO_PART)
@@ -464,7 +463,6 @@ export function createDesigner(deps: DesignerDeps): Designer {
           try {
             before = (await deps.annotations.listStrict(key)).byItem
           } catch (err) {
-            if (err instanceof AnnotationFenceLost) throw err
             throw new DesignFailure(err instanceof WorldReadError ? WORLD_READ_FAILED : DESIGN_SAVE_FAILED)
           }
           // A new generation, so a pane holding the old one reloads (it skips a doc whose generatedAt it already shows).
@@ -474,19 +472,12 @@ export function createDesigner(deps: DesignerDeps): Designer {
           const saved = isRuntimeText(clean.text)
             ? { ...doc, runtimeNames: { ...doc.runtimeNames, [itemId]: namesOfRuntimeText(clean.text) }, generatedAt }
             : { ...doc, generatedAt }
-          let undo: (() => Promise<void>) | void
           try {
-            undo = await deps.annotations.add(key, itemId, clean)
-          } catch (err) {
-            if (err instanceof AnnotationFenceLost) throw err
+            await deps.annotations.add(key, itemId, clean)
+          } catch {
             throw new DesignFailure(DESIGN_SAVE_FAILED)
           }
-          try {
-            await save(saved)
-          } catch (err) {
-            if (undo) await undo().catch(() => undefined)
-            throw err
-          }
+          await save(saved)
           return { saved, before, clean }
         })
         // The answer is read last, after the transaction: what the store holds then.

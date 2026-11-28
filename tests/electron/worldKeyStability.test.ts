@@ -1,33 +1,27 @@
 // WPA fix M2: what keys on a folder's project key keeps its key for a normal Windows root, and the annotations a person made
 // under a key WPA changed follow the folder to its new key.
 import * as crypto from 'crypto'
-import { mkdtemp, readFile, readdir, rm, mkdir, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Faults the adoption must survive: a rename that fails; lock files that cannot be made (`lock`: the codes, one per try;
-// `lockAlways`: every try); a lock made whose nonce cannot be written (`lockWrite`: how many times, a full disk); a lock file
-// that cannot be removed (`rmLock` 'EPERM'), or that another stale-breaker removed first (`rmLock` 'ENOENT', once); a file
+// Faults the adoption must survive: a rename that fails (`rename`: every one; `renameOnce`: the codes, one per rename); a file
 // another program holds (`busy`: reads of a path ending so refused with EBUSY, `busyReads` times); a rename onto a path ending
-// in `refuseTo` (EIO); a lock another process took over (`lockTaken`: every read of a lock file answers another's nonce; `takeOnRefuse`: taken over
-// while a refused rename waits). `renames` counts every rename tried, so a retry test asserts attempts, never the wall clock, and
+// in `refuseTo` (EIO). `renames` counts every rename tried, so a retry test asserts attempts, never the wall clock, and
 // `renamedTo` lists where each rename that landed went, in order.
 const faults = vi.hoisted(() => ({
-  rename: false, renameOnce: null as string[] | null, lock: null as string[] | null, lockAlways: null as string | null, lockWrite: 0, rmLock: null as 'EPERM' | 'ENOENT' | null,
-  busy: '', busyReads: 0, renames: 0, refuseTo: '', renamedTo: [] as string[], lockTaken: false, takeOnRefuse: false,
+  rename: false, renameOnce: null as string[] | null, busy: '', busyReads: 0, renames: 0, refuseTo: '', renamedTo: [] as string[],
 }))
 const resetFaults = (): void => {
-  Object.assign(faults, { rename: false, renameOnce: null, lock: null, lockAlways: null, lockWrite: 0, rmLock: null, busy: '', busyReads: 0, renames: 0, refuseTo: '', renamedTo: [], lockTaken: false, takeOnRefuse: false })
+  Object.assign(faults, { rename: false, renameOnce: null, busy: '', busyReads: 0, renames: 0, refuseTo: '', renamedTo: [] })
 }
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>()
   const fail = (code: string): Error => (code === 'none' ? new Error('no code at all') : Object.assign(new Error(code), { code }))
-  const isLock = (p: unknown): boolean => String(p).endsWith('.lock')
   return {
     ...real,
     readFile: async (...a: Parameters<typeof real.readFile>) => {
-      if (faults.lockTaken && isLock(a[0])) return 'taken over by another process'
       if (faults.busy && String(a[0]).endsWith(faults.busy) && faults.busyReads > 0) {
         faults.busyReads--
         throw fail('EBUSY')
@@ -37,35 +31,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     rename: async (from: string, to: string) => {
       faults.renames++
       const once = faults.renameOnce?.shift()
-      if (once && faults.takeOnRefuse) faults.lockTaken = true
       if (once || faults.rename) throw fail(once ?? 'EBUSY')
       if (faults.refuseTo && to.endsWith(faults.refuseTo)) throw fail('EIO')
       await real.rename(from, to)
       faults.renamedTo.push(to)
     },
-    open: async (...a: Parameters<typeof real.open>) => {
-      if (!isLock(a[0])) return real.open(...a)
-      const code = faults.lockAlways ?? faults.lock?.shift()
-      if (code) throw fail(code)
-      const made = await real.open(...a)
-      if (faults.lockWrite <= 0) return made
-      faults.lockWrite--
-      return { writeFile: async () => { throw fail('ENOSPC') }, close: () => made.close() }
-    },
-    rm: async (...a: Parameters<typeof real.rm>) => {
-      const code = isLock(a[0]) ? faults.rmLock : null
-      if (!code) return real.rm(...a)
-      if (code === 'ENOENT') { faults.rmLock = null; await real.rm(...a) } // the other breaker's delete landed first
-      throw fail(code)
-    },
   }
 })
 
 import {
-  adoptAnnotationAliases, createAnnotationStore, withAnnotationFileLock, ANNOTATION_LOCK_DEADLINE_MS, ANNOTATION_LOCK_RETRY_MS,
-  ANNOTATION_LOCK_RETRY_MAX_MS, ANNOTATION_LOCK_STALE_MS, MAX_ANNOTATIONS_PER_ITEM, ANNOTATION_RENAME_RETRY_CODES,
+  adoptAnnotationAliases, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, ANNOTATION_RENAME_RETRY_CODES,
   ANNOTATION_RENAME_RETRY_TOTAL_MS, ADOPT_PENDING_SUFFIX, ADOPT_RETRY_BACKOFF_MS, ADOPT_RETRY_OPENS, ADOPT_GIVEN_UP, type PendingKey,
-  pendingAdoptionKeys, AnnotationLockError,
+  pendingAdoptionKeys,
 } from '../../src/main/world/annotations'
 import { CLAIM_TRIES, LOCKED_ATTEMPTS } from '../../src/main/world/storeFiles'
 import { writeFileSync } from 'node:fs'
@@ -532,197 +509,38 @@ describe('adoptAnnotationAliases', () => {
     })
   })
 
-  describe('the annotation store lock holds across processes (R-M2)', () => {
-    it('the copy waits while another process holds the lock on the new key, then merges into the file that one saved, keeping all of it (M3)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      await writeFile(`${fileFor('new-key')}.lock`, '', 'utf8') // the world host is adding to the new key
+  describe('the copy and every write share one queue in main (DSN R6, D6-1a)', () => {
+    it('the copy waits while a write holds the queue, then merges into the file that write saved, keeping all of it (M3)', async () => {
+      const store = createAnnotationStore(dir)
+      await store.add('old-key', 'b1', claim('older'))
+      let release: () => void = () => undefined
+      const held = new Promise<void>((r) => { release = r })
+      let entered: () => void = () => undefined
+      const inside = new Promise<void>((r) => { entered = r })
+      const hold = store.transact('new-key', async () => {
+        entered()
+        await held
+        await store.add('new-key', 'b2', claim('added first'))
+      })
+      await inside
       const adopt = adoptAnnotationAliases(dir, 'new-key', ['old-key'])
-      await ms(ANNOTATION_LOCK_RETRY_MS * 4)
+      await ms(20)
       await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow() // still waiting: nothing written
-      // The host's add lands and lets go: its file is the newer one, and the older claims go in before its own.
-      await writeFile(fileFor('new-key'), JSON.stringify({ b2: [claim('added in the host')] }), 'utf8')
-      await rm(`${fileFor('new-key')}.lock`)
+      release()
+      await hold
       expect(await adopt).toEqual(['old-key'])
       const got = await createAnnotationStore(dir).list('new-key')
       expect(Object.keys(got).sort()).toEqual(['b1', 'b2'])
-      expect(got.b2.map((c) => c.text)).toEqual(['added in the host'])
+      expect(got.b2.map((c) => c.text)).toEqual(['added first'])
     })
-    it('an add waits while the copy holds the lock, then adds on top of the copy', async () => {
+    it('an add sent while the copy runs waits for it, then adds on top of the copy', async () => {
       const store = createAnnotationStore(dir)
       await store.add('old-key', 'b1', claim('older'))
-      await writeFile(`${fileFor('new-key')}.lock`, '', 'utf8') // main is adopting (another process: another store instance)
-      let added = false
-      const add = createAnnotationStore(dir).add('new-key', 'b2', claim('newer')).then(() => { added = true })
-      await ms(ANNOTATION_LOCK_RETRY_MS * 4)
-      expect(added).toBe(false)
-      await writeFile(fileFor('new-key'), JSON.stringify({ b1: [claim('older')] }), 'utf8') // the copy lands
-      await rm(`${fileFor('new-key')}.lock`)
+      const adopt = adoptAnnotationAliases(dir, 'new-key', ['old-key'])
+      const add = createAnnotationStore(dir).add('new-key', 'b2', claim('newer'))
+      expect(await adopt).toEqual(['old-key'])
       await add
       expect(Object.keys(await store.list('new-key')).sort()).toEqual(['b1', 'b2'])
-    })
-    it('a lock older than ANNOTATION_LOCK_STALE_MS (its holder died) is taken over', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      const lock = `${fileFor('new-key')}.lock`
-      await writeFile(lock, '', 'utf8')
-      const past = new Date(Date.now() - ANNOTATION_LOCK_STALE_MS - 1_000)
-      await utimes(lock, past, past)
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'])).toEqual(['old-key'])
-      await expect(readFile(lock, 'utf8')).rejects.toThrow() // released after
-    })
-    it('a lock let go between the try and the look at its age is tried again after a pause, each pause longer than the last (R2-I1)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      faults.lock = ['EEXIST', 'EEXIST'] // two tries see a lock that is gone by the stat
-      const pauses: number[] = []
-      const lock = { sleep: async (ms: number) => { pauses.push(ms) } }
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'], { lock })).toEqual(['old-key'])
-      expect(faults.lock).toEqual([])
-      expect(pauses).toEqual([ANNOTATION_LOCK_RETRY_MS, ANNOTATION_LOCK_RETRY_MS * 2]) // 25 ms, then 50 ms
-      expect(ANNOTATION_LOCK_RETRY_MAX_MS).toBeLessThan(ANNOTATION_LOCK_DEADLINE_MS)
-    })
-    it('EPERM or EACCES on making the lock (what Windows answers for a folder it will not let us write in) means no lock here: the copy and an add write nothing (DSN R5, T1)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      for (const code of ['EPERM', 'EACCES']) {
-        faults.lockAlways = code
-        const pauses: number[] = []
-        expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'], { lock: { sleep: async (ms) => { pauses.push(ms) } } })).toEqual([])
-        expect(pauses).toEqual([]) // no wait for a lock: refused on the first try
-        await expect(createAnnotationStore(dir).add('new-key', 'b2', claim(`an add with ${code}`))).rejects.toBeInstanceOf(AnnotationLockError)
-        // The work itself never runs: no lock, no work, not one left for the fence to catch.
-        let ran = false
-        await expect(withAnnotationFileLock(fileFor('new-key'), async () => { ran = true })).rejects.toBeInstanceOf(AnnotationLockError)
-        expect(ran).toBe(false)
-      }
-      faults.lockAlways = null
-      expect((await readdir(folder())).filter((f) => f.endsWith('.lock'))).toEqual([])
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-      // The older key is tried again later, and copied once a lock can be made.
-      expect(await pendingAdoptionKeys(dir, 'new-key')).toEqual(['old-key'])
-    })
-    it('an error with no code at all is read the same way: no lock, and the copy writes nothing', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      faults.lock = ['none']
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'])).toEqual([])
-      expect(faults.lock).toEqual([])
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-    })
-    it('a lock taken over by another process before the merged file lands: the copy writes nothing, leaves the lock, and is tried again later (DSN R5, T1 fence)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      faults.lockTaken = true
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'])).toEqual([])
-      faults.lockTaken = false
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-      // Not ours, so not removed: the holder lets go of it itself.
-      expect((await readdir(folder())).filter((f) => f.endsWith('.lock'))).toEqual([`${sha256('new-key')}.json.lock`])
-      expect(await pendingAdoptionKeys(dir, 'new-key')).toEqual(['old-key'])
-    })
-    it('a lock taken over while a refused rename waits: the next try is fenced too, and the copy writes nothing (DSN R5, T1 fence)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      faults.renamedTo = []
-      faults.renameOnce = ['EPERM']
-      faults.takeOnRefuse = true
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'])).toEqual([])
-      faults.lockTaken = false
-      // Refused once, then never tried again: the lock was no longer ours (the one rename that landed is the pending note's).
-      expect(faults.renamedTo.map((t) => t.endsWith(ADOPT_PENDING_SUFFIX))).toEqual([true])
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-      expect((await readdir(folder())).filter((f) => f.endsWith('.tmp'))).toEqual([])
-      expect(await pendingAdoptionKeys(dir, 'new-key')).toEqual(['old-key'])
-    })
-    it('a stale lock that cannot be removed means no lock here: the copy writes nothing, and the lock is left as found (R2-I1, DSN R5 T1)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      const lock = `${fileFor('new-key')}.lock`
-      await writeFile(lock, 'a dead holder', 'utf8')
-      const past = new Date(Date.now() - ANNOTATION_LOCK_STALE_MS - 1_000)
-      await utimes(lock, past, past)
-      faults.rmLock = 'EPERM'
-      const pauses: number[] = []
-      expect(await adoptAnnotationAliases(dir, 'new-key', ['old-key'], { lock: { sleep: async (ms) => { pauses.push(ms) } } })).toEqual([])
-      expect(pauses).toEqual([]) // no wait: refused on the first try
-      expect(await readFile(lock, 'utf8')).toBe('a dead holder')
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-    })
-    it('a lock held past ANNOTATION_LOCK_DEADLINE_MS: the world open and an add both give up without writing, and leave the holder its lock (R2-I1, DSN R5 T1)', async () => {
-      await createAnnotationStore(dir).add('old-key', 'b1', claim('older'))
-      const lock = `${fileFor('new-key')}.lock`
-      await writeFile(lock, 'a live holder that never lets go', 'utf8') // fresh: not stale for another 5 s
-      // An injected clock that moves only by the pauses taken: the deadline is reached on it, not on the wall clock.
-      let at = Date.now()
-      const start = at
-      const order: string[] = []
-      const clock = { now: () => at, sleep: async (ms: number) => { order.push(`pause ${ms}`); at += ms } }
-      const [adopted] = await Promise.all([
-        adoptAnnotationAliases(dir, 'new-key', ['old-key'], { lock: clock }).then((r) => { order.push('given up'); return r }),
-        createAnnotationStore(dir).add('other-key', 'b9', claim('unrelated')), // another file's lock: never waits
-      ])
-      expect(adopted).toEqual([])
-      // 25, 50 and 100 ms, then 200 ms each until the deadline has passed, and only then it gives up, writing nothing.
-      const expected = [ANNOTATION_LOCK_RETRY_MS, ANNOTATION_LOCK_RETRY_MS * 2, ANNOTATION_LOCK_RETRY_MS * 4, ...Array<number>(10).fill(ANNOTATION_LOCK_RETRY_MAX_MS)]
-      expect(order).toEqual([...expected.map((ms) => `pause ${ms}`), 'given up'])
-      expect(at - start).toBeGreaterThanOrEqual(ANNOTATION_LOCK_DEADLINE_MS)
-      expect(at - start - ANNOTATION_LOCK_RETRY_MAX_MS).toBeLessThan(ANNOTATION_LOCK_DEADLINE_MS) // the last pause was the first past it
-      let addAt = Date.now()
-      const addClock = { now: () => addAt, sleep: async (ms: number) => { addAt += ms } }
-      await expect(createAnnotationStore(dir, addClock).add('new-key', 'b2', claim('newer'))).rejects.toBeInstanceOf(AnnotationLockError)
-      await expect(readFile(fileFor('new-key'), 'utf8')).rejects.toThrow()
-      expect(await readFile(lock, 'utf8')).toBe('a live holder that never lets go')
-    }, 15_000)
-    it('two writers break the same stale lock: the one whose delete finds it already gone (ENOENT) takes the lock after all, never runs without it (R3-M2)', async () => {
-      await mkdir(folder(), { recursive: true })
-      const file = fileFor('k')
-      const lock = `${file}.lock`
-      await writeFile(lock, 'a dead holder', 'utf8')
-      const past = new Date(Date.now() - ANNOTATION_LOCK_STALE_MS - 1_000)
-      await utimes(lock, past, past)
-      faults.rmLock = 'ENOENT'
-      let inside = ''
-      expect(await withAnnotationFileLock(file, async () => { inside = await readFile(lock, 'utf8'); return 1 })).toBe(1)
-      expect(faults.rmLock).toBeNull()
-      expect(inside).toMatch(/^\d+:\S{8,}$/) // held, with its nonce
-      await expect(readFile(lock, 'utf8')).rejects.toThrow()
-    })
-    it('a lock made but never written (a full disk) is removed and the take tried once more; failing twice, the work never runs and no empty lock is left behind (R3-M2, DSN R5 T1)', async () => {
-      await mkdir(folder(), { recursive: true })
-      const file = fileFor('k')
-      const lock = `${file}.lock`
-      faults.lockWrite = 1
-      let inside = ''
-      await withAnnotationFileLock(file, async () => { inside = await readFile(lock, 'utf8') })
-      expect(faults.lockWrite).toBe(0)
-      expect(inside).toMatch(/^\d+:\S{8,}$/)
-      await expect(readFile(lock, 'utf8')).rejects.toThrow()
-
-      faults.lockWrite = 2
-      const pauses: number[] = []
-      let ran = false
-      await expect(withAnnotationFileLock(file, async () => { ran = true; return 5 }, { sleep: async (ms) => { pauses.push(ms) } })).rejects.toBeInstanceOf(AnnotationLockError)
-      expect(ran).toBe(false)
-      expect(faults.lockWrite).toBe(0)
-      expect(pauses).toEqual([ANNOTATION_LOCK_RETRY_MS]) // one pause, the take tried once more, then no lock: not a wait to the deadline
-      expect((await readdir(folder())).filter((f) => f.endsWith('.lock'))).toEqual([]) // no orphan for others to wait 2 s on
-
-      // An empty lock of ours that cannot be removed either: no lock here, at once (not tried again on top of it).
-      faults.lockWrite = 1
-      faults.rmLock = 'EPERM'
-      await expect(withAnnotationFileLock(file, async () => 6)).rejects.toBeInstanceOf(AnnotationLockError)
-      expect(faults.lockWrite).toBe(0)
-      expect(await readFile(lock, 'utf8')).toBe('')
-    })
-    it('a holder lets go of its lock only while the lock is still its own (its nonce), never a successor that broke it (R2-M2)', async () => {
-      await mkdir(folder(), { recursive: true })
-      const file = fileFor('k')
-      const lock = `${file}.lock`
-      const nonces: string[] = []
-      // Ours: written with a nonce of its own each time, and removed after.
-      for (let n = 0; n < 2; n++) await withAnnotationFileLock(file, async () => { nonces.push(await readFile(lock, 'utf8')) })
-      expect(nonces[0]).toMatch(/\S{8,}/)
-      expect(nonces[0]).not.toBe(nonces[1])
-      await expect(readFile(lock, 'utf8')).rejects.toThrow()
-      // A slow holder: another process found the lock stale, broke it and took its own. The holder leaves that one alone.
-      expect(await withAnnotationFileLock(file, async () => { await writeFile(lock, 'the successor', 'utf8'); return 7 })).toBe(7)
-      expect(await readFile(lock, 'utf8')).toBe('the successor')
-      await rm(lock)
-      // Broken and let go again before the holder ends: nothing to remove, nothing thrown.
-      expect(await withAnnotationFileLock(file, async () => { await rm(lock); return 8 })).toBe(8)
     })
   })
 })

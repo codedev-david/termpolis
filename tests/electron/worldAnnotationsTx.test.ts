@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { minimal } from '../renderer/world/helpers'
-import { AnnotationLockError, createAnnotationStore, MIGRATED_KEY, withAnnotations } from '../../src/main/world/annotations'
+import { adoptAnnotationAliases, createAnnotationStore, MIGRATED_KEY, PENDING_KEY, withAnnotations, type AnnotationStore } from '../../src/main/world/annotations'
 import { createWorldStore, WORLD_READ_FAILED, WorldReadError, worldFileName } from '../../src/main/world/worldStore'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
 import { runtimeText } from '../../src/shared/world/runtimeNames'
@@ -34,11 +34,6 @@ const design = (claims: Record<string, Claim[]>, over: Partial<WorldDoc> = {}): 
 }
 const on = (doc: WorldDoc, id: string): string[] => [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims.map((c) => c.text)
 const exists = async (file: string): Promise<boolean> => readFile(file).then(() => true, () => false)
-/** A clock that a pause moves on at once, for a lock's deadline and age. */
-const clock = (start = Date.now()): { now: () => number; sleep: (ms: number) => Promise<void> } => {
-  let t = start
-  return { now: () => t, sleep: async (ms) => { t += ms; await new Promise<void>((r) => { setImmediate(r) }) } }
-}
 const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
 describe('T3: a read never writes', () => {
@@ -120,125 +115,6 @@ describe('T2: migration is computed inside the transaction, and skipped once the
   })
 })
 
-describe('T1: never a write without the lock', () => {
-  it("a lock another holder keeps past the deadline refuses the add, which writes nothing (no lock, no write)", async () => {
-    const { now, sleep } = clock()
-    const store = createAnnotationStore(dir, { now, sleep })
-    await store.add('k', 'b1', person('note1'))
-    await writeFile(`${annotationsFile('k')}.lock`, 'another holder')
-    await expect(store.add('k', 'b1', person('note2'))).rejects.toBeInstanceOf(AnnotationLockError)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note1'])
-    expect(await readFile(`${annotationsFile('k')}.lock`, 'utf8')).toBe('another holder')
-  })
-
-  it("a writer that waited past the deadline never writes over the holder's note (Codex R2 :108)", async () => {
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    let release = (): void => undefined
-    const gate = new Promise<void>((r) => { release = r })
-    let held = (): void => undefined
-    const holding = new Promise<void>((r) => { held = r })
-    // Process A reads the file under the lock and stops there until released.
-    const a = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        const text = await readFile(file, enc)
-        if (file === annotationsFile('k')) { held(); await gate }
-        return text
-      }
-    })
-    const first = a.add('k', 'b1', person('note1'))
-    await holding
-    const { now, sleep } = clock()
-    const b = createAnnotationStore(dir, { now, sleep })
-    await expect(b.add('k', 'b1', person('note2'))).rejects.toBeInstanceOf(AnnotationLockError)
-    release()
-    await first
-    expect((await b.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'note1'])
-  })
-
-  it('a transaction whose file another writer changed after its read starts again from a fresh read, keeping both notes (the fence)', async () => {
-    const store = createAnnotationStore(dir)
-    await store.add('k', 'b1', person('note0'))
-    let tries = 0
-    await store.transact('k', async () => {
-      tries++
-      if (tries === 1) await writeFile(annotationsFile('k'), JSON.stringify({ b1: [person('note0'), person('foreign')] }))
-      await store.add('k', 'b1', person('mine'))
-    })
-    expect(tries).toBe(2)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'foreign', 'mine'])
-  })
-
-  it('a transaction whose lock was broken and taken by another writes nothing under it, and starts again once it can lock', async () => {
-    const lockFile = `${annotationsFile('k')}.lock`
-    let tries = 0
-    let foreign = false
-    const store = createAnnotationStore(dir, {
-      // The other holder lets go at the first pause.
-      sleep: async () => { if (foreign) { foreign = false; await rm(lockFile, { force: true }) } }
-    })
-    await store.add('k', 'b1', person('note0'))
-    await store.transact('k', async () => {
-      tries++
-      if (tries === 1) { await writeFile(lockFile, 'broken and taken by another'); foreign = true }
-      await store.add('k', 'b1', person('mine'))
-    })
-    expect(tries).toBe(2)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'mine'])
-  })
-
-  it('a lock taken over while the fence reads the files is seen: the lock is checked last, and the write waits for a lock again (interleave seed 199)', async () => {
-    const lockFile = `${annotationsFile('k')}.lock`
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    let writing = false
-    let taken = false
-    let underForeign: string | null = null
-    const store = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        const text = await readFile(file, enc)
-        // The fence's read of the file: another process breaks the lock and takes it just then.
-        if (writing && !taken && file === annotationsFile('k')) {
-          taken = true
-          await writeFile(lockFile, 'broken and taken by another')
-        }
-        return text
-      },
-      writeFileAtomic: async (file, text, write) => {
-        writing = true
-        try { await write(file, text) } finally { writing = false }
-      },
-      // The other holder lets go at the first pause; what the file holds then is what was written under its lock.
-      sleep: async () => {
-        if ((await readFile(lockFile, 'utf8').catch(() => '')) === 'broken and taken by another') {
-          underForeign = await readFile(annotationsFile('k'), 'utf8')
-          await rm(lockFile, { force: true })
-        }
-      }
-    })
-    await store.add('k', 'b1', person('mine'))
-    expect(taken).toBe(true)
-    expect(JSON.parse(underForeign!).b1.map((c: Claim) => c.text)).toEqual(['note0'])
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'mine'])
-  })
-
-  it('a transaction that cannot keep its lock after every try fails with the lock error, its added note taken back', async () => {
-    const store = createAnnotationStore(dir)
-    await store.add('k', 'b1', person('note0'))
-    let tries = 0
-    const run = store.transact('k', async () => {
-      tries++
-      await store.add('k', 'b1', person(`mine${tries}`))
-      // A writer outside the lock changes the file after every add, each time.
-      await writeFile(annotationsFile('k'), JSON.stringify({ b1: [person('note0'), person(`mine${tries}`), person(`foreign${tries}`)] }))
-      await store.add('k', 'b2', person('after'))
-    })
-    await expect(run).rejects.toBeInstanceOf(AnnotationLockError)
-    expect(tries).toBe(3)
-    const left = (await store.list('k')).b1.map((c) => c.text)
-    expect(left).not.toContain('mine3')
-    expect(await store.list('k')).not.toHaveProperty('b2')
-  })
-})
-
 describe('T5: a malformed annotations file reads as empty, and the next write keeps a backup (Opus R5-1)', () => {
   it('an add over `{not json` succeeds and keeps the bytes in a .bad backup', async () => {
     const store = createAnnotationStore(dir)
@@ -310,127 +186,98 @@ describe('NIT R5-4: a marked key ignores the hand-set mark of a file from before
   })
 })
 
-describe('the undo an add answers', () => {
-  it('takes back only the note it added and puts back the runtime-names claim it replaced, never a note the cap evicted (DSN R5, T2)', async () => {
+describe('the move adds a service-names claim only to a part that holds none', () => {
+  it("a design's names for a part the store names already are not added", async () => {
     const store = createAnnotationStore(dir)
-    for (const t of notes(1, 20)) await store.add('k', 'b1', person(t))
-    await store.add('k', 'b1', person(runtimeText(['old'])))
-    const undoNote = await store.add('k', 'b1', person('note21'))
-    const undoNames = await store.add('k', 'b1', person(runtimeText(['new'])))
-    await store.add('k', 'b2', person('another'))
-    expect(typeof undoNote).toBe('function')
-    await undoNames!()
-    await undoNote!()
-    // note1 went past the cap when note21 was added; the undo never brings it back (a compensating intent, no snapshot).
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual([...notes(2, 20), runtimeText(['old'])])
-    expect((await store.list('k')).b2).toEqual([person('another')])
-    // Run again, it changes nothing.
-    const before = await readFile(annotationsFile('k'), 'utf8')
-    await undoNote!()
-    expect(await readFile(annotationsFile('k'), 'utf8')).toBe(before)
-  })
-
-  it('an add of a note the part holds already answers an undo that changes nothing', async () => {
-    const store = createAnnotationStore(dir)
-    await store.add('k', 'b1', person('once'))
-    const undo = await store.add('k', 'b1', person('once'))
-    await undo!()
-    expect(await store.list('k')).toEqual({ b1: [person('once')] })
+    await store.add('design:x', 'b1', person(runtimeText(['stored'])))
+    await store.addMissing('design:x', { b1: [person(runtimeText(['from the file'])), agent('a note')] })
+    expect(await store.listStrict('design:x')).toEqual({ byItem: { b1: [agent('a note'), person(runtimeText(['stored']))] }, migrated: true })
   })
 })
 
-describe('the fence, each way a transaction is lost', () => {
-  it('a file another writer changed between the first fence and the rename loses the write, and the redo keeps both notes', async () => {
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    let changed = false
-    const store = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        if (!changed) {
-          changed = true
-          await writeFile(file, JSON.stringify({ b1: [person('note0'), person('foreign')] }))
-        }
-        await write(file, text)
-      }
-    })
-    await store.add('k', 'b1', person('mine'))
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'foreign', 'mine'])
+describe('D6-1a: one writer, one queue for the folder', () => {
+  it('two adds at once from two stores in this process, on one key, both land: the queue runs one, then the other', async () => {
+    const a = createAnnotationStore(dir)
+    const b = createAnnotationStore(dir)
+    await Promise.all([a.add('k', 'b1', person('from a')), b.add('k', 'b1', person('from b')), a.add('k', 'b2', person('a on b2'))])
+    expect((await a.list('k')).b1.map((c) => c.text).sort()).toEqual(['from a', 'from b'])
+    expect((await a.list('k')).b2).toEqual([person('a on b2')])
   })
 
-  it('a file the fence cannot read loses the write, and the redo lands once it reads again', async () => {
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    let writing = false
-    let failed = 0
-    const store = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        if (writing && failed === 0 && file === annotationsFile('k')) {
-          failed++
-          throw Object.assign(new Error('EIO'), { code: 'EIO' })
-        }
-        return readFile(file, enc)
-      },
-      writeFileAtomic: async (file, text, write) => {
-        writing = true
-        try { await write(file, text) } finally { writing = false }
-      }
+  it('a write a transaction starts runs in it, not behind it (no wait on itself), and one left over after it ends queues again', async () => {
+    const store = createAnnotationStore(dir)
+    let late: Promise<void> = Promise.resolve()
+    await store.transact('k', async () => {
+      await store.add('k', 'b1', person('inside'))
+      late = new Promise<void>((r) => { setTimeout(r, 5) }).then(() => store.add('k', 'b1', person('after')))
     })
-    await store.add('k', 'b1', person('mine'))
-    expect(failed).toBe(1)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'mine'])
+    await late
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside', 'after'])
   })
 
-  it("a design's world file another writer changed before the save's rename loses the save, and the redo saves the design again", async () => {
-    await createWorldStore(dir).save(design({}))
+  it('a write a transaction left running waits, once that transaction ends, behind the next write holding the queue', async () => {
+    const store = createAnnotationStore(dir)
+    let fire: () => void = () => undefined
+    const go = new Promise<void>((r) => { fire = r })
+    let late: Promise<void> = Promise.resolve()
+    await store.transact('k', async () => {
+      late = go.then(() => store.add('k', 'b1', person('left over')))
+    })
+    let release: () => void = () => undefined
+    const held = new Promise<void>((r) => { release = r })
+    let entered: () => void = () => undefined
+    const inside = new Promise<void>((r) => { entered = r })
+    const hold = store.transact('k', async () => {
+      entered()
+      await held
+      await store.add('k', 'b1', person('holder'))
+    })
+    await inside
+    fire()
+    await new Promise<void>((r) => { setTimeout(r, 30) })
+    expect(await exists(annotationsFile('k'))).toBe(false) // the left-over add waits: nothing written yet
+    release()
+    await hold
+    await late
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['holder', 'left over'])
+  })
+
+  it("a write a transaction makes on another key of the folder, or an adoption it runs, runs in it too and never waits on the queue it holds", async () => {
+    const store = createAnnotationStore(dir)
+    await store.add('old', 'b3', person('older'))
+    const done = await Promise.race([
+      store.transact('k', async () => {
+        await store.add('k', 'b1', person('on k'))
+        await store.add('other', 'b2', person('on other'))
+        await adoptAnnotationAliases(dir, 'new', ['old'])
+        return 'done'
+      }),
+      new Promise<string>((r) => { setTimeout(() => r('waited on itself'), 2000) })
+    ])
+    expect(done).toBe('done')
+    expect((await store.list('k')).b1).toEqual([person('on k')])
+    expect((await store.list('other')).b2).toEqual([person('on other')])
+    expect((await store.list('new')).b3).toEqual([person('older')])
+  })
+
+  it('a work that fails after an add on a project world leaves the add: only a design records op ids, so only its adds are pending', async () => {
+    const store = createAnnotationStore(dir)
+    await expect(store.transact('k', async () => {
+      await store.add('k', 'b1', person('mine'))
+      throw new Error('the work failed')
+    })).rejects.toThrow('the work failed')
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['mine'])
+    expect(JSON.parse(await readFile(annotationsFile('k'), 'utf8'))[PENDING_KEY]).toBeUndefined()
+  })
+
+  it("a design's world file that cannot be read when a write's transaction begins refuses it with the read-failure words, writing nothing (D6-4)", async () => {
+    await createWorldStore(dir).save(design({ b1: [agent('note1')] }))
+    await writeFile(worldFile(), '{not json')
     const annotations = createAnnotationStore(dir)
-    const inner = createWorldStore(dir)
-    let saves = 0
-    const store = withAnnotations({
-      ...inner,
-      save: async (doc, opts) => {
-        if (++saves === 1) await writeFile(worldFile(), JSON.stringify(design({}, { title: 'written by another process' })))
-        return inner.save(doc, opts)
-      }
-    }, annotations)
-    await store.save(design({}, { title: 'mine' }))
-    expect(saves).toBe(2)
-    expect((await raw()).title).toBe('mine')
-  })
-
-  it("a design's world file that cannot be read back after its write loses the transaction: the next fence starts it again", async () => {
-    await createWorldStore(dir).save(design({}))
-    let failDesign = false
-    const annotations = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        if (failDesign && file === worldFile()) throw Object.assign(new Error('EIO'), { code: 'EIO' })
-        return readFile(file, enc)
-      }
-    })
-    let runs = 0
-    await annotations.transact('design:x', async (tx) => {
-      runs++
-      failDesign = runs === 1
-      await tx.track()
-      failDesign = false
-      await tx.fence()
-    })
-    expect(runs).toBe(2)
-    // One that cannot be read back and is then gone is lost all the same: an unread file is not a missing one.
-    let goneRuns = 0
-    await annotations.transact('design:x', async (tx) => {
-      goneRuns++
-      if (goneRuns === 1) {
-        failDesign = true
-        await tx.track()
-        failDesign = false
-        await rm(worldFile(), { force: true })
-      }
-      await tx.fence()
-    })
-    expect(goneRuns).toBe(2)
-    // Any other key has no world file to follow: nothing is read, and nothing lost.
-    await annotations.transact('k', async (tx) => {
-      await tx.track()
-      await tx.fence()
-    })
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    await expect(store.transact!('design:x', async () => annotations.add('design:x', 'b1', person('mine')))).rejects.toMatchObject({ name: 'WorldReadError', message: WORLD_READ_FAILED })
+    expect(await exists(annotationsFile())).toBe(false)
+    expect(await readFile(worldFile(), 'utf8')).toBe('{not json')
   })
 
   it("two saves of a design in one transaction: the first save's own write does not lose the second", async () => {
@@ -446,137 +293,106 @@ describe('the fence, each way a transaction is lost', () => {
     expect(runs).toBe(1)
     expect((await raw()).title).toBe('second')
   })
+})
 
-  it("a design's world file that cannot be read when the transaction begins refuses it with the read-failure words, writing nothing", async () => {
+describe('D6-2, D6-3: a pending add the design never records is taken back by its op id', () => {
+  /** A design transaction that runs `add` and saves nothing, so no save records its op ids. */
+  const unrecorded = async (annotations: AnnotationStore, add: () => Promise<void>): Promise<void> => {
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    await store.transact!('design:x', async () => {
+      await add()
+    })
+  }
+  /** A design transaction that runs `add` and saves the design, which records its op ids. */
+  const recorded = async (annotations: AnnotationStore, add: () => Promise<void>): Promise<void> => {
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    await store.transact!('design:x', async () => {
+      await add()
+      await store.save(design({}))
+    })
+  }
+
+  it('takes back the note and the names it added and puts back what they replaced and what the cap took (the 21st note)', async () => {
     await createWorldStore(dir).save(design({}))
-    const annotations = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        if (file === worldFile()) throw Object.assign(new Error('EIO'), { code: 'EIO' })
-        return readFile(file, enc)
-      }
-    })
-    const warn = quiet()
-    await expect(annotations.add('design:x', 'b1', person('mine'))).rejects.toMatchObject({ name: 'WorldReadError', message: WORLD_READ_FAILED })
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('a design could not be read, so nothing was changed'))
-    warn.mockRestore()
-    expect(await exists(annotationsFile())).toBe(false)
-  })
-
-  it('a work that fails after an add takes the add back, and a take-back that fails too leaves the work its own error', async () => {
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    let fail = false
-    const store = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        if (fail && file === annotationsFile('k')) throw Object.assign(new Error('EIO'), { code: 'EIO' })
-        return readFile(file, enc)
-      }
-    })
-    const warn = quiet()
-    await expect(store.transact('k', async () => {
-      await store.add('k', 'b1', person('mine'))
-      fail = true
-      throw new Error('the work failed')
-    })).rejects.toThrow('the work failed')
-    warn.mockRestore()
-    fail = false
-    // Best effort: the take-back could not read the file, so the add stays.
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0', 'mine'])
-  })
-
-  it('a lock taken over at every write fails with the lock error after every try, writing nothing, when nothing was added to take back', async () => {
-    await createAnnotationStore(dir).add('k', 'b1', person('note0'))
-    const lockFile = `${annotationsFile('k')}.lock`
-    let writes = 0
-    const store = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        writes++
-        await writeFile(lockFile, 'taken over by another')
-        await write(file, text)
-      },
-      // The other holder lets go at the next pause, so each try gets the lock again, and loses it again at its write.
-      sleep: async () => {
-        if ((await readFile(lockFile, 'utf8').catch(() => '')) === 'taken over by another') await rm(lockFile, { force: true })
-      }
-    })
-    await expect(store.add('k', 'b1', person('mine'))).rejects.toBeInstanceOf(AnnotationLockError)
-    expect(writes).toBe(3)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['note0'])
-  })
-})
-
-describe('the undo, when the store moved on', () => {
-  it('an undo runs once: called again after the same note was added once more, it leaves that add alone', async () => {
-    const store = createAnnotationStore(dir)
-    const undo = await store.add('k', 'b1', person('mine'))
-    await undo!()
-    await store.add('k', 'b1', person('mine'))
-    await undo!()
-    expect(await store.list('k')).toEqual({ b1: [person('mine')] })
-  })
-
-  it('an undo whose claim is gone from the store writes nothing, and is done', async () => {
-    const store = createAnnotationStore(dir)
-    const undo = await store.add('k', 'b1', person('mine'))
-    await store.add('k', 'b2', person('other'))
-    await writeFile(annotationsFile('k'), JSON.stringify({ b2: [person('other')] }))
-    const before = await readFile(annotationsFile('k'), 'utf8')
-    await undo!()
-    expect(await readFile(annotationsFile('k'), 'utf8')).toBe(before)
-  })
-
-  it('an undo of a note added again to the part it was copied away from hides it there again, keeping the copy', async () => {
-    const store = createAnnotationStore(dir)
-    await store.add('k', 'a', person('X'))
-    await store.add('k', 'a', person('Y'))
-    await store.copyRenamed('k', { a: 'b' })
-    expect(await store.list('k')).toEqual({ b: [person('X'), person('Y')] })
-    const undoX = await store.add('k', 'a', person('X'))
-    expect(await store.list('k')).toEqual({ a: [person('X')], b: [person('X'), person('Y')] })
-    await undoX!()
-    expect(await store.list('k')).toEqual({ b: [person('X'), person('Y')] })
-    // Hidden again, not dropped: the file keeps it under the old id, as the rename left it.
-    expect((JSON.parse(await readFile(annotationsFile('k'), 'utf8')) as Record<string, Claim[]>).a.map((c) => c.text).sort()).toEqual(['X', 'Y'])
-    // A part whose every claim was copied away: the undo starts its record again.
-    await store.add('k', 'c', person('Z'))
-    await store.copyRenamed('k', { c: 'd' })
-    const undoZ = await store.add('k', 'c', person('Z'))
-    expect((await store.list('k')).c).toEqual([person('Z')])
-    await undoZ!()
-    expect((await store.list('k')).c).toBeUndefined()
-    expect((await store.list('k')).d).toEqual([person('Z')])
-    // Hidden again by a rename before the undo runs: nothing to write.
-    const undoAgain = await store.add('k', 'a', person('X'))
-    await store.copyRenamed('k', { a: 'b' })
-    const before = await readFile(`${annotationsFile('k')}.moved`, 'utf8')
-    await undoAgain!()
-    expect(await readFile(`${annotationsFile('k')}.moved`, 'utf8')).toBe(before)
-    expect(await store.list('k')).toEqual({ b: [person('X'), person('Y')], d: [person('Z')] })
-  })
-})
-
-describe('the move adds a service-names claim only to a part that holds none', () => {
-  it("a design's names for a part the store names already are not added", async () => {
-    const store = createAnnotationStore(dir)
-    await store.add('design:x', 'b1', person(runtimeText(['stored'])))
-    await store.addMissing('design:x', { b1: [person(runtimeText(['from the file'])), agent('a note')] })
-    expect(await store.listStrict('design:x')).toEqual({ byItem: { b1: [agent('a note'), person(runtimeText(['stored']))] }, migrated: true })
-  })
-})
-
-describe('loadForWrite through the design wrapper', () => {
-  it("shows the store's notes as load does, from the store's own loadForWrite, and a store without one is read with load", async () => {
-    await createWorldStore(dir).save(design({ b1: [agent('in the file')] }))
     const annotations = createAnnotationStore(dir)
-    const inner = createWorldStore(dir)
-    const loadForWrite = vi.fn(inner.loadForWrite!)
-    const store = withAnnotations({ ...inner, loadForWrite }, annotations)
-    expect(on((await store.loadForWrite!('design:x'))!, 'b1')).toEqual(['in the file'])
-    expect(loadForWrite).toHaveBeenCalledWith('design:x')
-    const load = vi.fn(inner.load)
-    const plain = withAnnotations({ ...inner, load, loadForWrite: undefined }, annotations)
-    expect(on((await plain.loadForWrite!('design:x'))!, 'b1')).toEqual(['in the file'])
-    await plain.save((await plain.load('design:x'))!)
-    expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b1: [agent('in the file')] }, migrated: true })
-    expect(load.mock.calls.length).toBeGreaterThanOrEqual(3)
+    for (const t of notes(1, 20)) await recorded(annotations, () => annotations.add('design:x', 'b1', person(t)))
+    await recorded(annotations, () => annotations.add('design:x', 'b1', person(runtimeText(['old']))))
+    await unrecorded(annotations, async () => {
+      await annotations.add('design:x', 'b1', person('note21'))
+      await annotations.add('design:x', 'b1', person(runtimeText(['new'])))
+      await annotations.add('design:x', 'b2', person('another'))
+    })
+    expect((await annotations.list('design:x')).b1.map((c) => c.text)).toEqual([...notes(1, 20), runtimeText(['old'])])
+    expect((await annotations.list('design:x')).b2).toBeUndefined()
+    expect(JSON.parse(await readFile(annotationsFile(), 'utf8'))[PENDING_KEY]).toBeUndefined()
+  })
+
+  it('an add of a note the part holds already adds nothing, so nothing is pending and nothing is taken back', async () => {
+    await createWorldStore(dir).save(design({}))
+    const annotations = createAnnotationStore(dir)
+    await annotations.add('design:x', 'b1', person('once'))
+    await unrecorded(annotations, () => annotations.add('design:x', 'b1', person('once')))
+    expect(await annotations.list('design:x')).toEqual({ b1: [person('once')] })
+  })
+
+  it('a pending note whose claim is gone from the file already takes back nothing more', async () => {
+    await createWorldStore(dir).save(design({}))
+    const annotations = createAnnotationStore(dir)
+    await unrecorded(annotations, async () => {
+      await annotations.add('design:x', 'b1', person('mine'))
+      // The file rewritten without it: the claim is gone, its pending entry stays.
+      const file = JSON.parse(await readFile(annotationsFile(), 'utf8')) as Record<string, unknown>
+      delete file.b1
+      await writeFile(annotationsFile(), JSON.stringify(file))
+    })
+    expect(await annotations.list('design:x')).toEqual({})
+  })
+
+  it('a note added again to the part it was copied away from is hidden there again, keeping the copy', async () => {
+    await createWorldStore(dir).save(design({}))
+    const annotations = createAnnotationStore(dir)
+    await annotations.add('design:x', 'a', person('X'))
+    await annotations.add('design:x', 'a', person('Y'))
+    await annotations.copyRenamed('design:x', { a: 'b' })
+    expect(await annotations.list('design:x')).toEqual({ b: [person('X'), person('Y')] })
+    await unrecorded(annotations, async () => {
+      await annotations.add('design:x', 'a', person('X'))
+      expect((await annotations.listStrict('design:x')).byItem).toEqual({ a: [person('X')], b: [person('X'), person('Y')] })
+    })
+    expect(await annotations.list('design:x')).toEqual({ b: [person('X'), person('Y')] })
+    // Hidden again, not dropped: the file keeps it under the old id, as the rename left it.
+    expect((JSON.parse(await readFile(annotationsFile(), 'utf8')) as Record<string, Claim[]>).a.map((c) => c.text).sort()).toEqual(['X', 'Y'])
+    // A part whose every claim was copied away: the take-back starts its record again.
+    await annotations.add('design:x', 'c', person('Z'))
+    await annotations.copyRenamed('design:x', { c: 'd' })
+    await unrecorded(annotations, () => annotations.add('design:x', 'c', person('Z')))
+    expect((await annotations.list('design:x')).c).toBeUndefined()
+    expect((await annotations.list('design:x')).d).toEqual([person('Z')])
+  })
+
+  it('a take-back that cannot write is logged, never thrown: the transaction keeps its answer, and the next one settles it first', async () => {
+    await createWorldStore(dir).save(design({}))
+    let failWrites = false
+    const annotations = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (failWrites) throw Object.assign(new Error('disk'), { code: 'EIO', syscall: 'rename' })
+        await write(file, text)
+      }
+    })
+    const warn = quiet()
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    expect(await store.transact!('design:x', async () => {
+      await annotations.add('design:x', 'b1', person('mine'))
+      failWrites = true
+      return 'answer'
+    })).toBe('answer')
+    expect(warn).toHaveBeenCalled()
+    // A reader outside a transaction never shows the unrecorded note, though the file still holds it pending.
+    expect(await annotations.list('design:x')).toEqual({})
+    expect(JSON.parse(await readFile(annotationsFile(), 'utf8'))[PENDING_KEY]).toHaveLength(1)
+    failWrites = false
+    await annotations.add('design:x', 'b2', person('next'))
+    expect(await annotations.list('design:x')).toEqual({ b2: [person('next')] })
+    expect(JSON.parse(await readFile(annotationsFile(), 'utf8'))[PENDING_KEY]).toBeUndefined()
   })
 })

@@ -9,6 +9,7 @@ import { createAnnotationStore, withAnnotations, type AnnotationStore } from '..
 import { createDesigner, DESIGN_SAVE_FAILED, DesignFailure, layoutPlacer } from '../../src/main/world/designer'
 import { createWorldStore, WORLD_READ_FAILED, worldFileName, type WorldStore, type WorldStoreDeps } from '../../src/main/world/worldStore'
 import { applyDesignPatch, emptyDesignDoc } from '../../src/shared/world/designPatch'
+import { runtimeText } from '../../src/shared/world/runtimeNames'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
 
 const KEY = 'design:probe'
@@ -201,7 +202,7 @@ describe('DSN R6, D6-2 and D6-3: op ids and pending claims', () => {
     })), a)
     await store.save(design())
     const designer = designerOn(store, a)
-    const names = (list: string[]): Claim => ({ text: `Runtime names: ${list.join(', ')}`, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+    const names = (list: string[]): Claim => ({ text: runtimeText(list), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
     await designer.annotate(KEY, 'api', names(['orders']))
     fail = true
     await expect(designer.annotate(KEY, 'api', names(['billing']))).rejects.toBeInstanceOf(DesignFailure)
