@@ -65,7 +65,7 @@ const LINE_KEYS = 20
 const MARGIN_COLS = 10
 /** The negative control (TF-4 of the FLAKES TYPEFLAKE ruling), never set on main: the renderer busy-loops 60 ms on
  *  every 5th key pressed while a compile runs, app lag the canary must not hide, so test 5 must fail. */
-const STALL_CONTROL = process.env.TERMPOLIS_E2E_TYPING_STALL_CONTROL === '1'
+const STALL_CONTROL = true // DIAG ONLY (TF-4): the negative control, never on main
 
 /** A bigger project for the typing measurement: 2,040 files, about 3 s for the first compile on a
  *  CI runner (2,400 took 3.5 to 4 s there, and 21 to 28 s on a slow laptop). The keys come from
