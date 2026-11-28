@@ -20,7 +20,7 @@ import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { MAX_WEBGL_CONTEXTS, resetWebglBudget } from '../../src/renderer/src/lib/webglBudget'
-import { resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
+import { forgetHardwareWebgl, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 import { __setHomedirForTests } from '../../src/renderer/src/lib/platform'
 
 // ---------------------------------------------------------------------------
@@ -507,6 +507,7 @@ function stubWebgl(opts: { renderer?: string | null; noDebugExt?: boolean; throw
     if (opts.throws) throw new Error('getContext blew up')
     if (type !== 'webgl2') return null
     return {
+      isContextLost: () => false,
       getExtension: () => (opts.noDebugExt ? null : { UNMASKED_RENDERER_WEBGL: 37446 }),
       getParameter: () => opts.renderer,
     }
@@ -554,6 +555,7 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         terminate = vi.fn()
         constructor() { ProbeWorker.made.push(this) }
         answer(data: unknown): void { this.onmessage?.({ data } as MessageEvent) }
+        fail(): void { this.onerror?.(new Event('error')) }
       }
       const answered = (): Promise<void> => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
       beforeEach(() => {
@@ -602,6 +604,43 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         expect(H.webglAddons).toHaveLength(0)
         pane.rerender(<TerminalPane {...defaultProps} isVisible />)
         expect(H.webglAddons).toHaveLength(1)
+      })
+
+      // FLAKES R1 (FR-3, Codex webglSupport.ts:46/:104/:124): every pane still on the DOM renderer when an answer
+      // comes is offered it, whether it mounted before the first answer or after a none.
+      it('every pane waiting takes its lease when the answer comes', async () => {
+        render(<TerminalPane {...defaultProps} />)
+        render(<TerminalPane {...defaultProps} terminalId="term-2" />)
+        expect(ProbeWorker.made).toHaveLength(1)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        expect(H.webglAddons).toHaveLength(2)
+      })
+
+      it('panes left on the DOM by a none take their lease when a context lost in the page brings a hardware answer, once each', async () => {
+        render(<TerminalPane {...defaultProps} />)
+        ProbeWorker.made[0].fail()
+        await answered()
+        render(<TerminalPane {...defaultProps} terminalId="term-2" />) // the kept none: on the DOM, no worker of its own
+        expect(H.webglAddons).toHaveLength(0)
+        expect(ProbeWorker.made).toHaveLength(1)
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(2) // panes wait: asked again at once
+        ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+        await answered()
+        expect(H.webglAddons).toHaveLength(2)
+        // A pane that has its lease watches no more: a later answer leases nothing twice.
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(2)
+      })
+
+      it('a pane closed while it waits watches no more', async () => {
+        const pane = render(<TerminalPane {...defaultProps} />)
+        ProbeWorker.made[0].fail()
+        await answered()
+        pane.unmount()
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(1) // nobody waits, so nothing is asked
       })
     })
 
