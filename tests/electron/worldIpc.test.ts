@@ -384,6 +384,125 @@ describe('registerWorldIpc', () => {
   })
 })
 
+// FLAKES R1 (FR-1): progress is paced per run. A call's run settles before its answer goes, dropping what its lane
+// held, so no progress of a run reaches the page after the run's answer or its world's updated message.
+describe('registerWorldIpc progress runs (FR-1)', () => {
+  const at = (pct: number, stage = 'structure'): WorldProgressEvent => ({ root: 'C:/repo', projectKey: 'k', stage, pct })
+  const emit = (s: ReturnType<typeof setup>, e: WorldProgressEvent) => {
+    for (const cb of s.progress) cb(e)
+  }
+  const paced = async (body: (send: ReturnType<typeof vi.fn>, s: ReturnType<typeof setup>) => Promise<void>) => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn()
+      await body(send, setup(() => ({ webContents: { send } })))
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  // Codex probe (progress.test.ts).
+  it('does not replay progress after an error response or update', async () => {
+    await paced(async (send, s) => {
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
+        emit(s, at(5))
+        emit(s, at(6))
+        throw new Error('graph missing')
+      })
+      expect(await s.invoke('world:compile', { root: 'C:/repo' })).toMatchObject({ success: false })
+      for (const cb of s.updated) cb({ root: 'C:/repo', projectKey: 'k' })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send.mock.calls.at(-1)?.[0]).toBe('world:updated')
+      expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:updated', { root: 'C:/repo', projectKey: 'k' }]])
+    })
+  })
+
+  // Codex probe (progress.test.ts).
+  it('sends the first event of a new same-stage run immediately', async () => {
+    await paced(async (send, s) => {
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
+        emit(s, at(0))
+        emit(s, at(1))
+        throw new Error('graph missing')
+      })
+      await s.invoke('world:compile', { root: 'C:/repo' })
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
+        emit(s, at(0))
+        return DOC
+      })
+      await s.invoke('world:compile', { root: 'C:/repo' })
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(send.mock.calls).toEqual([['world:progress', at(0)], ['world:progress', at(0)]])
+    })
+  })
+
+  // Opus F1: an event held inside the interval when the call answers was sent after the answer.
+  it.each(['world:get', 'world:compile', 'world:relayout'] as const)('%s: an event held when the call settles is never sent after it', async (ch) => {
+    await paced(async (send, s) => {
+      const work = async () => {
+        emit(s, at(5))
+        emit(s, at(6))
+        return DOC
+      }
+      vi.mocked(s.client.get).mockImplementationOnce(work)
+      vi.mocked(s.client.compile).mockImplementationOnce(work)
+      vi.mocked(s.client.relayout).mockImplementationOnce(work)
+      expect(await s.invoke(ch, { root: 'C:/repo' })).toEqual({ success: true, data: DOC })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(5)]])
+    })
+  })
+
+  it("a run is the folder's: progress keyed by the folder's project key is held to it as well", async () => {
+    await paced(async (send, s) => {
+      const root = 'C:/elsewhere'
+      const mine = { root: '', projectKey: (await import('../../src/main/projectKey')).projectKeyOf(root) as string, stage: 'structure', pct: 5 }
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
+        emit(s, mine)
+        emit(s, { ...mine, pct: 6 })
+        return DOC
+      })
+      await s.invoke('world:compile', { root })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', mine]])
+    })
+  })
+
+  it('a bare name (no project key) is a run by its folder', async () => {
+    await paced(async (send, s) => {
+      const bare = { root: 'repo', projectKey: 'kb', stage: 'structure', pct: 5 }
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
+        emit(s, bare)
+        emit(s, { ...bare, pct: 6 })
+        return DOC
+      })
+      await s.invoke('world:compile', { root: 'repo' })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', bare]])
+    })
+  })
+
+  it("a cancel is not a run: it leaves the compile's lane alone", async () => {
+    await paced(async (send, s) => {
+      emit(s, at(5))
+      emit(s, at(6))
+      await s.invoke('world:compile-cancel', { root: 'C:/repo' })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:progress', at(6)]])
+    })
+  })
+
+  it("an updated message drops what the project's lane held before it goes", async () => {
+    await paced(async (send, s) => {
+      emit(s, at(5))
+      emit(s, at(6))
+      for (const cb of s.updated) cb({ root: 'C:/repo', projectKey: 'k' })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:updated', { root: 'C:/repo', projectKey: 'k' }]])
+    })
+  })
+})
+
 describe('registerWorldIpc ask handlers', () => {
   const GOOD = { askId: 'a1', root: 'C:/repo', question: 'What?', selection: ['b1'], cameraRegion: [], summary: 'S' }
   const result = { askId: 'a1', ok: true, answer: { text: 'x', actions: [], evidence: [], dropped: 0 }, summary: 'S2' }

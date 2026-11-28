@@ -13,13 +13,14 @@ import { BAD_REF_MESSAGE, BAD_URL_MESSAGE } from '../../src/shared/world/gitUrl'
 import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, TIMEOUT_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE, cloneKey } from '../../src/main/world/gitSource'
 import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE } from '../../src/shared/world/repoAccess'
 import { createSourceRegistry } from '../../src/main/world/sources'
-import type { WorldDoc, WorldEntry, WorldSource } from '../../src/shared/world/types'
+import type { WorldDoc, WorldEntry, WorldProgressEvent, WorldSource } from '../../src/shared/world/types'
+import { PROGRESS_PACE_MS } from '../../src/main/world/progressPace'
 import type { WorldSettingsStore } from '../../src/main/world/worldSettings'
 
 const DOC = { projectKey: 'design:d1', version: 1 } as unknown as WorldDoc
 const entryOf = (source: WorldSource, title = 't'): WorldEntry => ({ key: source.kind === 'design' ? `design:${source.id}` : `k-${source.root}`, source, title, lastOpened: 1 })
 
-function setup(over: Partial<WorldSourcesDeps> = {}, designer?: WorldDesigner, clientOver: Partial<WorldIpcClient> = {}) {
+function setup(over: Partial<WorldSourcesDeps> = {}, designer?: WorldDesigner, clientOver: Partial<WorldIpcClient> = {}, send?: (...a: unknown[]) => void) {
   const handlers = new Map<string, (e: unknown, args?: unknown) => unknown>()
   const ipc = { handle: vi.fn((ch: string, fn: (e: unknown, args?: unknown) => unknown) => { handlers.set(ch, fn) }) }
   const client = {
@@ -48,7 +49,7 @@ function setup(over: Partial<WorldSourcesDeps> = {}, designer?: WorldDesigner, c
     isProject: vi.fn(async () => true),
     ...over
   }
-  registerWorldIpc(ipc, client, () => null, settings, undefined, designer, deps)
+  registerWorldIpc(ipc, client, () => (send ? { webContents: { send } } : null), settings, undefined, designer, deps)
   const invoke = (ch: string, args?: unknown) => (handlers.get(ch) as (e: unknown, a?: unknown) => Promise<unknown>)({}, args)
   return { handlers, invoke, deps, registry }
 }
@@ -152,6 +153,30 @@ describe('registerWorldIpc sources handlers', () => {
     expect(s.registry.upsert).not.toHaveBeenCalled()
   })
 
+  // FLAKES R1 (FR-1): the clone is a run of its own progress (the host's key: clone:<cloneKey>), settled before its answer.
+  it.each([
+    ['answers', async () => ({ ok: true as const, root: 'C:/ud/world/repos/abc' })],
+    ['fails', async () => { throw new Error('spawn') }]
+  ])('world:clone drops its held progress when it %s', async (_how, after) => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn()
+      let emit: (e: WorldProgressEvent) => void = () => undefined
+      const at = (pct: number): WorldProgressEvent => ({ root: '', projectKey: `clone:${cloneKey('https://example.com/a/shop.git', 'main')}`, stage: 'cloning', pct })
+      const clone = vi.fn(async () => {
+        emit(at(0))
+        emit(at(50))
+        return after()
+      })
+      const s = setup({ clone }, undefined, { onProgress: (cb) => { emit = cb; return () => undefined } }, send)
+      await s.invoke('world:clone', { url: 'https://example.com/a/shop.git', ref: 'main' })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(0)]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('world:clone clones, then registers a git source with its url and branch', async () => {
     const s = setup()
     const root = 'C:/ud/world/repos/abc'
@@ -214,6 +239,24 @@ describe('registerWorldIpc sources handlers', () => {
     s.registry.remove.mockRejectedValueOnce(new Error('disk'))
     expect(await s.invoke('world:remove-source', { key: 'k2' })).toEqual({ success: false, error: SOURCES_FAILED })
     expect(cancelLabelling).toHaveBeenCalledTimes(1)
+  })
+
+  // FLAKES R1 (FR-1): a removed world's held progress never reaches the page after the remove's answer.
+  it("world:remove-source drops what the removed world's progress lane held", async () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn()
+      let emit: (e: WorldProgressEvent) => void = () => undefined
+      const s = setup({}, undefined, { onProgress: (cb) => { emit = cb; return () => undefined } }, send)
+      const at = (pct: number): WorldProgressEvent => ({ root: 'C:/a', projectKey: 'k-C:/a', stage: 'structure', pct })
+      emit(at(5))
+      emit(at(6))
+      expect(await s.invoke('world:remove-source', { key: 'k-C:/a' })).toEqual({ success: true, data: true })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(5)]])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('world:touch-source marks a world opened now and answers it (null for an unknown key)', async () => {

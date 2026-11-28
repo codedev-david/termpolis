@@ -1,27 +1,64 @@
-// Paces a compile's progress on its way to the page (TYPEFLAKE).
+// Paces a compile's progress on its way to the page (TYPEFLAKE), one run at a time (FLAKES R1, FR-1).
 //
 // A compile's reads post progress in twentieths of a point, up to 700 a pass, so the bar keeps moving on a big
 // folder read slowly. On a project read in half a second that is some 1,400 events a second, and each one was an
 // IPC to the page and a render of the whole world pane, while a person types on a machine with nothing to spare
 // (macOS CI: three cores, the compile on one, GPU drawing in software). The page shows one bar; ten moves a second
-// is all it can use. So: a project's first event, a new stage and the end (100) go at once; within a stage, at most
+// is all it can use. So: a lane's first event, a new stage and the end (100) go at once; within a stage, at most
 // one event an interval, and the latest one at the interval's end, so the bar never stops short of where it got to.
+//
+// Each run (a compile, a relayout, a clone the page asked for) owns its lane. The run's settling, a new run of the
+// same project, the project's removal, its updated message and stop each drop the lane: what it held is thrown away
+// and its timer cleared, before the caller sends the settle or updated message, so no progress of a run reaches the
+// page after the run has settled. Progress no run claims (a watcher's recompile) gets a lane of its project.
 import type { WorldProgressEvent } from '../../shared/world/types'
 
 export const PROGRESS_PACE_MS = 100
 
-interface Lane {
+/** Whose progress a run is: its folder (empty for a clone, which has none yet) and its project key. */
+export interface ProgressOwner {
+  root: string
+  key: string
+}
+
+export interface ProgressPacer {
+  push: (e: WorldProgressEvent) => void
+  /** Opens a run: drops the project's lanes and returns the run's id. */
+  begin: (owner: ProgressOwner) => number
+  /** Closes a run (it settled): drops its lane. A run ended twice, or never begun, does nothing. */
+  end: (run: number) => void
+  /** Drops the project's lanes (its updated message, its removal). */
+  drop: (key: string, root?: string) => void
+  stop: () => void
+}
+
+interface Lane extends ProgressOwner {
   stage: string
   at: number
   pending: WorldProgressEvent | null
   timer: ReturnType<typeof setTimeout> | null
 }
 
-export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRESS_PACE_MS): { push: (e: WorldProgressEvent) => void; stop: () => void } {
+// An empty folder or key names nothing: a clone has no folder yet, a bare name no key.
+const same = (a: ProgressOwner, b: ProgressOwner): boolean => (a.root !== '' && a.root === b.root) || (a.key !== '' && a.key === b.key)
+
+export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRESS_PACE_MS): ProgressPacer {
+  let seq = 0
+  const runs: Array<ProgressOwner & { id: number }> = []
+  // A run's lane is `r<id>`; progress no run claims has `k<project key>`.
   const lanes = new Map<string, Lane>()
+  const close = (id: string): void => {
+    const lane = lanes.get(id)
+    if (!lane) return
+    if (lane.timer) clearTimeout(lane.timer)
+    lanes.delete(id)
+  }
+  const dropOwned = (owner: ProgressOwner): void => {
+    for (const [id, lane] of [...lanes]) if (same(lane, owner)) close(id)
+  }
   const flush = (lane: Lane): void => {
     lane.timer = null
-    // Only ever set with a pending event, and a newer lane clears it, so there is always one to send.
+    // Only ever set with a pending event, and closing the lane clears it, so there is always one to send.
     const e = lane.pending as WorldProgressEvent
     lane.pending = null
     lane.at = Date.now()
@@ -30,19 +67,44 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
   return {
     push: (e) => {
       const now = Date.now()
-      const lane = lanes.get(e.projectKey)
-      if (!lane || lane.stage !== e.stage || e.pct >= 100 || now - lane.at >= ms) {
-        if (lane?.timer) clearTimeout(lane.timer)
-        lanes.set(e.projectKey, { stage: e.stage, at: now, pending: null, timer: null })
+      const from: ProgressOwner = { root: e.root, key: e.projectKey }
+      let run: (typeof runs)[number] | undefined
+      for (let i = runs.length - 1; i >= 0 && !run; i--) if (same(runs[i], from)) run = runs[i]
+      const id = run ? `r${run.id}` : `k${e.projectKey}`
+      const lane = lanes.get(id)
+      if (!lane) {
+        lanes.set(id, { ...(run ? { root: run.root, key: run.key } : from), stage: e.stage, at: now, pending: null, timer: null })
+        send(e)
+        return
+      }
+      if (lane.stage !== e.stage || e.pct >= 100 || now - lane.at >= ms) {
+        if (lane.timer) clearTimeout(lane.timer)
+        lane.timer = null
+        lane.pending = null
+        lane.stage = e.stage
+        lane.at = now
         send(e)
         return
       }
       lane.pending = e
       if (!lane.timer) lane.timer = setTimeout(() => flush(lane), ms - (now - lane.at))
     },
+    begin: (owner) => {
+      dropOwned(owner)
+      runs.push({ ...owner, id: ++seq })
+      return seq
+    },
+    end: (run) => {
+      const i = runs.findIndex((r) => r.id === run)
+      if (i >= 0) runs.splice(i, 1)
+      close(`r${run}`)
+    },
+    drop: (key, root = '') => {
+      dropOwned({ root, key })
+    },
     stop: () => {
-      for (const lane of lanes.values()) if (lane.timer) clearTimeout(lane.timer)
-      lanes.clear()
+      for (const id of [...lanes.keys()]) close(id)
+      runs.length = 0
     }
   }
 }

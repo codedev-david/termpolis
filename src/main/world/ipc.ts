@@ -52,7 +52,7 @@ import { isSafeModelId } from '../modelCatalog'
 import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc } from '../../shared/world/types'
 import { BAD_REF_MESSAGE, BAD_URL_MESSAGE, validateGitUrl, validGitRef } from '../../shared/world/gitUrl'
 import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE, type CloneNeedsLogin, type NeedsLogin, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
-import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE } from './gitSource'
+import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE, cloneKey } from './gitSource'
 import { DESIGN_KEY_RE, DESIGN_NOT_FOUND, DesignFailure } from './designer'
 import { folderKey, forbiddenFolderReal, isProjectFolder } from './folderSafety'
 import type { SourceRegistry } from './sources'
@@ -60,7 +60,8 @@ import type { WorldClient } from './worldClient'
 import { MAX_QUESTION_CHARS, cleanQuestion, questionFits } from '../../shared/world/askLimits'
 import { isShownAsIs, windowMessage } from './windowError'
 import { isWorldQuality, type WorldSettings, type WorldSettingsStore } from './worldSettings'
-import { paceProgress } from './progressPace'
+import { paceProgress, type ProgressPacer } from './progressPace'
+import { projectKeyOf } from '../projectKey'
 
 export interface WorldIpcMain {
   handle(channel: string, listener: (event: unknown, args?: unknown) => unknown): void
@@ -292,16 +293,30 @@ export function registerWorldIpc(
   designer?: WorldDesigner,
   sources?: WorldSourcesDeps
 ): () => void {
+  // A closed or reloading window must never break the host's event stream. Progress is paced (progressPace.ts): a
+  // compile posts up to 1,400 events a second, and the page's one bar can use ten.
+  const pace = paceProgress((e) => {
+    try {
+      win()?.webContents.send('world:progress', e)
+    } catch {
+      // window gone
+    }
+  })
+  // A call that runs a compile is a run of its own progress (FR-1): its lane goes before its answer does, so nothing
+  // it held reaches the page after the answer. The key is the world's project key (graphKeyForRoot's rule).
   const handler =
-    (run: (root: string) => Promise<unknown>) =>
+    (run: (root: string) => Promise<unknown>, paced = true) =>
     async (_event: unknown, args?: unknown) => {
       const root = rootOf(args)
       if (!root) return err('root required')
+      const id = paced ? pace.begin({ root, key: projectKeyOf(root) ?? '' }) : 0
       try {
         return ok(await run(root))
       } catch (e) {
         // WP3 round 3: a failure main met itself before the host call (headOf, snapshotOf) is logged, never shown as it is.
         return err(windowMessage(e))
+      } finally {
+        if (paced) pace.end(id)
       }
     }
 
@@ -315,7 +330,7 @@ export function registerWorldIpc(
     return doc && Array.isArray(aliasKeys) && aliasKeys.length > 0 ? { ...doc, aliasKeys } : doc
   }))
   ipc.handle('world:compile', handler((root) => client.compile(root)))
-  ipc.handle('world:compile-cancel', handler(async (root) => (client.cancelCompile ? client.cancelCompile(root) : false)))
+  ipc.handle('world:compile-cancel', handler(async (root) => (client.cancelCompile ? client.cancelCompile(root) : false), false))
   ipc.handle('world:relayout', handler((root) => client.relayout(root)))
 
   // A person's confirmation: the only writer of person evidence. The claim is built here, never taken from the pane.
@@ -405,19 +420,12 @@ export function registerWorldIpc(
     })
   }
 
-  if (sources) registerSourceHandlers(ipc, sources, client)
+  if (sources) registerSourceHandlers(ipc, sources, client, pace)
 
-  // A closed or reloading window must never break the host's event stream. Progress is paced (progressPace.ts): a
-  // compile posts up to 1,400 events a second, and the page's one bar can use ten.
-  const pace = paceProgress((e) => {
-    try {
-      win()?.webContents.send('world:progress', e)
-    } catch {
-      // window gone
-    }
-  })
   const offProgress = client.onProgress(pace.push)
   const offUpdated = client.onUpdated((e) => {
+    // The world is new: what its lane held is older than this, and never follows it (FR-1).
+    pace.drop(e.projectKey, e.root)
     try {
       win()?.webContents.send('world:updated', e)
     } catch {
@@ -432,7 +440,7 @@ export function registerWorldIpc(
 }
 
 /** The Lumopolis home's handlers. Every failure is a fixed friendly string; nothing raw reaches the renderer. */
-function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, client: WorldIpcClient): void {
+function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, client: WorldIpcClient, pace: ProgressPacer): void {
   const { registry } = deps
   const home = deps.homeDir
   const forbidden = (root: string): Promise<string | null> => forbiddenFolderReal(root, { home, userData: deps.userDataDir }, deps.realpath)
@@ -505,10 +513,14 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     if (!asked) return err(BAD_ACCESS)
     const { access } = asked
     let res: Awaited<ReturnType<WorldSourcesDeps['clone']>>
+    // The clone's progress is a run too (the host's key for it: clone:<cloneKey>), settled before its answer (FR-1).
+    const run = pace.begin({ root: '', key: `clone:${cloneKey(target.url, target.ref)}` })
     try {
       res = access ? await deps.clone(target.url, target.ref, access) : await deps.clone(target.url, target.ref)
     } catch {
       return err(CLONE_FAILED)
+    } finally {
+      pace.end(run)
     }
     if (!res.ok) return res.needsLogin ? ok(needsLoginOf(res.needsLogin, access)) : err(res.error === CANCELLED_MESSAGE ? CLONE_STOPPED_MESSAGE : res.error)
     try {
@@ -556,6 +568,8 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     if (!nonEmpty(key) || key.length > MAX_KEY) return err('key required')
     try {
       await registry.remove(key)
+      // Nothing it held reaches the page after (FR-1).
+      pace.drop(key)
       // Its labelling calls still waiting for a slot never start a CLI (the registry key is the world's project key).
       client.cancelLabelling?.(key)
       const root = watched.get(key)
