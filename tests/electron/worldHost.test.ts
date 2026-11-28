@@ -2891,4 +2891,37 @@ describe('giving way to typing', () => {
     expect(sleeps.length).toBeGreaterThan(0)
     expect(sleeps.every((ms) => ms === GIVE_WAY_REST_MS)).toBe(true)
   })
+  it('a read that comes back once the slice is used up hands its text over only after a rest, so the work done with it waits too', async () => {
+    // A rest's end lets every waiting read start at once; without this gate on the way back, each file's scan would
+    // then run straight after its read, back to back, however long they took together (TYPEFLAKE, trace diag 6).
+    let t = 1_000_000
+    const sleeps: number[] = []
+    let wake: (() => void) | null = null
+    let land: ((text: string) => void) | null = null
+    const read = vi.fn(() => new Promise<string>((r) => { land = r }))
+    const compile = vi.fn(async (input: CompileInput, deps: CompileDeps) => {
+      const rs = deps.readSource as (p: string) => Promise<string | null>
+      await h.send({ kind: 'typing' } as WorldHostRequest)
+      let handed = false
+      const a = rs('/a').then((text) => { handed = true; return text })
+      expect(read).toHaveBeenCalledTimes(1)
+      t += GIVE_WAY_SLICE_MS
+      ;(land as unknown as (text: string) => void)('x')
+      await new Promise((r) => setTimeout(r, 0))
+      expect(handed).toBe(false)
+      expect(sleeps).toEqual([GIVE_WAY_REST_MS])
+      ;(wake as unknown as () => void)()
+      expect(await a).toBe('x')
+      return doc(input.projectKey)
+    })
+    const h = harness({
+      compile,
+      readSource: read,
+      now: () => t,
+      sleep: (ms) => new Promise<void>((r) => { sleeps.push(ms); wake = r })
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+  })
 })
