@@ -639,9 +639,15 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const sourceRead = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES))
   // With no rest due the read is called straight through, so a reader that throws outright still throws in this turn
   // (fileSnapshot ends on that, fix round 1 M2); after a rest it can only reject (the real reader is async either way).
+  // The text is handed over only when the slice allows too: a rest's end lets every waiting read start at once, and
+  // without this each file's scan would run straight after its read, back to back, however long they took together.
+  const handOver = (text: string | null): string | null | Promise<string | null> => {
+    const turn = giveWay.turn()
+    return turn === null ? text : turn.then(() => text)
+  }
   const readSource = (p: string): Promise<string | null> => {
     const turn = giveWay.turn()
-    return turn === null ? sourceRead(p) : turn.then(() => sourceRead(p))
+    return (turn === null ? sourceRead(p) : turn.then(() => sourceRead(p))).then(handOver)
   }
   const provisionalMin = deps.provisionalMinFiles ?? PROVISIONAL_MIN_FILES
   const firstMapWait = deps.firstMapWaitMs ?? FIRST_MAP_WAIT_MS

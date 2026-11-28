@@ -23,7 +23,7 @@ export interface GiveWay {
   /** Someone typed (main said so). */
   typed(): void
   /**
-   * When a read may start: null for now (nobody typed lately, or the slice has time left), else the rest to wait out.
+   * When a read may start, or its text be handed over: null for now (nobody typed lately, or the slice has time left), else the rest to wait out.
    * Null rather than a resolved promise, so a caller with nothing to wait for calls straight through, in this turn.
    */
   turn(): Promise<void> | null
