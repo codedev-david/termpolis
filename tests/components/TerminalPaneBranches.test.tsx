@@ -556,6 +556,7 @@ describe('TerminalPane — defensive branches', () => {
   describe('hardware WebGL gate', () => {
     const stubGl = (renderer: string | null): void => {
       const gl = {
+        isContextLost: () => false,
         getExtension: (name: string) => (renderer === null || name !== 'WEBGL_debug_renderer_info' ? null : { UNMASKED_RENDERER_WEBGL: 0x9246 }),
         getParameter: () => renderer,
       }
