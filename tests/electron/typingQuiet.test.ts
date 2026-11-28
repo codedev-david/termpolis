@@ -135,4 +135,21 @@ describe('onTypingNoted', () => {
     noteTyping(9)
     expect(seen).toEqual([1, 1, 2])
   })
+
+  // FLAKES R1 (FR-2, Opus L3): a write nobody typed (an xterm answer, a keyed write) still holds main's work back, but
+  // is not passed on to the world compile.
+  it('passes on only what a person typed, and still notes the rest for the quiet period', async () => {
+    const { onTypingNoted } = await import('../../src/main/typingQuiet')
+    const seen: number[] = []
+    try {
+      onTypingNoted(() => seen.push(1))
+      noteTyping(20, false)
+      expect(seen).toEqual([])
+      expect(msSinceTyping(25)).toBe(5)
+      noteTyping(30, true)
+      expect(seen).toEqual([1])
+    } finally {
+      onTypingNoted(null)
+    }
+  })
 })

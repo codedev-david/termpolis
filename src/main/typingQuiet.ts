@@ -21,10 +21,14 @@ let lastTyping = Number.NEGATIVE_INFINITY
 const stats = { waits: 0, waitedMs: 0, capped: 0 }
 let forward: (() => void) | null = null
 
-/** Called from the terminal-write handler. O(1), allocation-free. */
-export function noteTyping(at: number = Date.now()): void {
+/**
+ * Called from the terminal-write handler. O(1), allocation-free. `typed`: a person's own keys or paste, the only input
+ * passed on to the listener (FLAKES R1, FR-2); a terminal's automatic answer or a program's write still holds main's
+ * background work back, as before.
+ */
+export function noteTyping(at: number = Date.now(), typed = true): void {
   lastTyping = at
-  if (forward === null) return
+  if (forward === null || !typed) return
   try {
     forward()
   } catch {

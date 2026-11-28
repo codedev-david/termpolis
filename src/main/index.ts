@@ -1304,7 +1304,9 @@ ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: str
  * come here unwritten (ptyHost.ts).
  */
 function handleTerminalWrite(id: string, data: string, key: string | undefined, written = false): void {
-  noteTyping() // background work (conversation ingest, the indexer) stands aside for 500 ms after this
+  // Background work (conversation ingest, the indexer) stands aside for 500 ms after this. Only a person's keys or paste
+  // make the world compile give way too: never xterm's answer to a query nor a keyed write (FLAKES R1, FR-2, Opus L3).
+  noteTyping(Date.now(), key === undefined && !isTerminalAnswer(data))
   if (process.env.NODE_ENV === 'test') __testTerminalWrites.push({ id, data })
   // A switch is typing into it itself (accountSwitch.ts, R7): nothing else may meanwhile. The model
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor

@@ -197,10 +197,25 @@ export async function whyNoFiles(root: string, deps: WhyNoFilesDeps = {}): Promi
  */
 export type FileListing = string[] | { files: string[]; capped: boolean; unreadable?: string[]; nestedCapped?: boolean }
 
+const failures = new WeakSet<object>()
+
+/**
+ * Marks what a reader threw outright, so that passed on as a rejection (by a read that waited its turn, typingGiveWay.ts)
+ * it still ends the snapshot as the throw does, where any other rejection reads as an absent file (FLAKES R1, FR-2).
+ */
+export function readerFailure(e: unknown): Error {
+  const err = e instanceof Error ? e : new Error(String(e))
+  failures.add(err)
+  return err
+}
+
+const isReaderFailure = (e: unknown): boolean => typeof e === 'object' && e !== null && failures.has(e)
+
 export interface FileSnapshotDeps {
   /** Folder-relative files under `root` (default: listSourceFiles). */
   listFiles?: (root: string) => Promise<FileListing>
-  /** Reads one file by its absolute path; null or a rejection reads as absent. */
+  /** Reads one file by its absolute path; null or a rejection reads as absent. A reader that throws outright, or
+   *  rejects with readerFailure(e) (a throw it could only pass on later), ends the snapshot with that error. */
   read: (p: string) => Promise<string | null>
   /** Files read at once (default READ_CONCURRENCY). */
   concurrency?: number
@@ -283,7 +298,10 @@ export async function snapshotFromFiles(root: string, deps: FileSnapshotDeps): P
   // main.py in a new project) is not a folder Lumopolis can't read.
   let readAny = false
   await eachLimit(toRead, deps.concurrency ?? READ_CONCURRENCY, async (rel, i) => {
-    const content = await deps.read(`${base}/${rel}`).catch(() => null)
+    const content = await deps.read(`${base}/${rel}`).catch((e: unknown) => {
+      if (isReaderFailure(e)) throw e
+      return null
+    })
     deps.onRead?.(++done, toRead.length)
     if (content === null) return
     readAny = true

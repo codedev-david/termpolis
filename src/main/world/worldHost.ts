@@ -22,7 +22,7 @@ import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
 import { createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
-import { snapshotFromFiles, type FileListing } from './fileSnapshot'
+import { readerFailure, snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
 import { RUNS_WAIT_MS, type TestRun } from './testStatus'
 import { cleanTranscriptFiles, readTranscriptRuns, TRANSCRIPT_CACHE_MS } from './transcriptRuns'
@@ -46,7 +46,7 @@ import { normalizeToken, TOKEN_REJECTED_MESSAGE } from '../../shared/world/repoA
 import { resolveGitBin } from '../binPath'
 import { LABEL_ANSWER_LIMIT_MS, type LabelDeps } from './label'
 import { createWorldStore, WORLD_SAVE_FAILED, WorldSavedByNewerError, type WorldStore } from './worldStore'
-import { createGiveWay } from './typingGiveWay'
+import { createGiveWay, GiveWayCancelled, type GiveWayOwner } from './typingGiveWay'
 import { validateWorld } from '../../shared/world/validate'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
@@ -637,18 +637,33 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   // a busy machine the compile leaves the keyboard's processes the CPU (TYPEFLAKE). Nobody typing: it goes at once.
   const giveWay = createGiveWay({ now, ...(deps.sleep ? { sleep: deps.sleep } : {}) })
   const sourceRead = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES))
-  // With no rest due the read is called straight through, so a reader that throws outright still throws in this turn
-  // (fileSnapshot ends on that, fix round 1 M2); after a rest it can only reject (the real reader is async either way).
-  // The text is handed over only when the slice allows too: a rest's end lets every waiting read start at once, and
-  // without this each file's scan would run straight after its read, back to back, however long they took together.
-  const handOver = (text: string | null): string | null | Promise<string | null> => {
-    const turn = giveWay.turn()
-    return turn === null ? text : turn.then(() => text)
+  // One gate for every read (FLAKES R1, FR-2): the read's start and its text's hand-back each wait their turn, so a
+  // rest's end never lets every held text go at once (each file's scan straight after its read, back to back). The
+  // reader is called in the turn the gate lets it go; what it throws outright is passed on as readerFailure, which ends
+  // a snapshot as the throw does with no rest (fix round 1 M2), whereas a rejection reads as an absent file. When the
+  // read went at once, that failure is thrown in the caller's own turn, as with no gate, so the snapshot stops before
+  // its other readers start their next reads (fix round 1 M9); after a rest it rejects, and ends the snapshot the same
+  // way. A read of a run (`owner`, its Stop) that the person stopped while it waited reads nothing: it answers null,
+  // never starting.
+  const gatedRead = (owner?: GiveWayOwner) => (p: string): Promise<string | null> => {
+    let outright = null as Error | null
+    const started = giveWay.run(() => {
+      try {
+        return sourceRead(p)
+      } catch (e) {
+        outright = readerFailure(e)
+        return Promise.reject(outright)
+      }
+    }, owner)
+    if (outright) {
+      started.catch(() => undefined)
+      throw outright
+    }
+    return started
+      .then((text) => giveWay.pass(text, owner))
+      .catch((e: unknown) => (e instanceof GiveWayCancelled ? null : Promise.reject(e)))
   }
-  const readSource = (p: string): Promise<string | null> => {
-    const turn = giveWay.turn()
-    return (turn === null ? sourceRead(p) : turn.then(() => sourceRead(p))).then(handOver)
-  }
+  const readSource = gatedRead()
   const provisionalMin = deps.provisionalMinFiles ?? PROVISIONAL_MIN_FILES
   const firstMapWait = deps.firstMapWaitMs ?? FIRST_MAP_WAIT_MS
   /**
@@ -1019,11 +1034,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   /** `llm` is main's model, the label cache only, or none (labelling off). `stopped`: given to the label run's pass only,
    *  which a removal stops (LabelDeps.stopped, checked before a batch reads its excerpts). A cache-only pass is never
    *  stopped, so a world compiled while removed still takes its labels from the cache. */
-  const depsFor = (st: HostState, projectKey: string, snap: GraphSnapshot, head: WorldHead, llm: LabelDeps['llm'], stopped?: () => boolean): CompileDeps => {
+  const depsFor = (st: HostState, projectKey: string, snap: GraphSnapshot, head: WorldHead, llm: LabelDeps['llm'], stopped?: () => boolean, owner?: Stop): CompileDeps => {
     const root = String(snap.root).replace(/\/+$/, '')
     const cloned = isCloneRoot(st.userDataPath, root)
     const rf = cloned ? confinedTo(root, readFile) : readFile
-    const rs = cloned ? confinedTo(root, readSource) : readSource
+    // A person's run (`owner`, its Stop) owns its source reads in the give-way gate, which a stop drains (FR-2).
+    const gr = owner ? gatedRead(owner) : readSource
+    const rs = cloned ? confinedTo(root, gr) : gr
     const label: LabelDeps = {
       llm,
       ...(stopped ? { stopped } : {}),
@@ -1193,7 +1210,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           const cache = await stagesOf(st, key)
           st.checked.delete(key)
           const input = { snap, projectKey: key, head, previous, ...stagedArg(cache), ...plan, ...(drawn ? { layoutFrom: drawn } : {}) }
-          const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null), scans), stop))
+          const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null, undefined, stop), scans), stop))
           // Stopped while it ran: what it built from the reads it got is never saved.
           if (stop.stopped()) throw stoppedError()
           // The run's own progress is over: a label run after it reports from its own start.
@@ -1225,6 +1242,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       stopLines.delete(key)
       line.cut = true
       line.fire()
+      // Its reads still waiting their turn settle now, and none of them starts (FLAKES R1, FR-2).
+      giveWay.drain()
       return true
     },
     // The stored world; before the first one is saved, and only for the pane (`provisional`), the first map drawn
@@ -1287,7 +1306,6 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // map before they finish (drawFirst).
     snapshotFromFiles: async (root: unknown, opts?: { projectKey?: unknown; head?: unknown }) => {
       if (!isStr(root) || root === '') throw new Error('worldHost: root required')
-      const read = isCloneRoot(st.userDataPath, root) ? confinedTo(root, readSource) : readSource
       const early = opts && isStr(opts.projectKey) && opts.projectKey !== '' ? opts.projectKey : null
       const head = isHead(opts?.head) ? opts.head : { head: '', dirty: false }
       const scans = new Map<string, StageFile | null>()
@@ -1296,6 +1314,9 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       let reads: ReturnType<typeof readProgress> | null = null
       // A person's run can be stopped (WP4b F-R6): it answers at once, and no file is read after.
       const stop = early !== null ? stopFor(early) : null
+      // The run's reads are its own in the give-way gate: a stop drains those still waiting (FLAKES R1, FR-2).
+      const own = stop ? gatedRead(stop) : readSource
+      const read = isCloneRoot(st.userDataPath, root) ? confinedTo(root, own) : own
       sweepRuns()
       if (early !== null) {
         // A run already going for this project keeps its percentage: a second snapshot never takes it back (M1).

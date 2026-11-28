@@ -9,6 +9,7 @@ import {
   LIST_TIMEOUT_MS,
   MAX_LIST_BYTES,
   MAX_SNAPSHOT_FILE_CHARS,
+  readerFailure,
   snapshotFromFiles,
   type CaptureFn,
   type CaptureResult
@@ -2480,6 +2481,13 @@ describe('fileSnapshot', () => {
     expect(failing.files).toEqual([])
     // Except git missing from a repository: that is said, not mapped as an empty world.
     await expect(snapshotFromFiles('/r', { read, listFiles: async () => { throw new Error(NO_GIT_MESSAGE) } })).rejects.toThrow(NO_GIT_MESSAGE)
+    // A reader's own failure passed on as a rejection (readerFailure, FR-2) ends the snapshot as a throw does; a thrown
+    // value that is no Error becomes one.
+    const failed = readerFailure(new Error('reader broke'))
+    await expect(snapshotFromFiles('/r', { read: async () => { throw failed }, listFiles: async () => ['src/a.ts'] })).rejects.toBe(failed)
+    const notError = readerFailure('odd')
+    expect(notError).toBeInstanceOf(Error)
+    await expect(snapshotFromFiles('/r', { read: () => Promise.reject(notError), listFiles: async () => ['src/a.ts'] })).rejects.toThrow('odd')
     // A listing object: a capped one records how many files are mapped; an uncapped one adds nothing.
     const capped = await snapshotFromFiles('/r', { read, listFiles: async () => ({ files: ['src/a.ts', 'src/b.ts', 'README.md'], capped: true, unreadable: [] }) })
     expect(capped).toMatchObject({ files: ['src/a.ts', 'src/b.ts'], filesCapped: 2 })
@@ -2923,5 +2931,157 @@ describe('giving way to typing', () => {
     await h.init(false)
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
     expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+  })
+
+  // FLAKES R1 (FR-2), Codex probe (typing.test.ts): what a read does depends on the read, never on whether a rest came
+  // first. A reader that throws outright ends the snapshot as it does with no rest; a stop drains the reads still
+  // waiting, and none of them starts after it.
+  it.each(['throw', 'cancel'])('preserves reader semantics during a rest: %s', async (mode) => {
+    let t = 0
+    let wake!: () => void
+    let resting!: () => void
+    const startedRest = new Promise<void>((resolve) => { resting = resolve })
+    const readSource = vi.fn((p: string) => {
+      if (p.endsWith('/b.ts')) {
+        if (mode === 'throw') throw new Error('synchronous failure')
+        return Promise.resolve('export const b = 1')
+      }
+      t += GIVE_WAY_SLICE_MS
+      return Promise.resolve('export const a = 1')
+    })
+    const h = harness({
+      readSource, listFiles: async () => ['a.ts', 'b.ts'], now: () => t,
+      sleep: () => new Promise<void>((resolve) => { wake = resolve; resting() })
+    })
+    await h.init(false)
+    await h.send({ kind: 'typing' } as WorldHostRequest)
+    const run = h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1' }] })
+    await startedRest
+    if (mode === 'cancel') {
+      await h.send({ kind: 'call', id: 2, fn: 'cancelCompile', args: ['k1'] })
+      await run
+    }
+    wake()
+    if (mode === 'throw') {
+      await run
+      expect(h.results().find((m) => m.id === 1)).toMatchObject({ ok: false, error: { message: 'synchronous failure' } })
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(readSource.mock.calls.map(([p]) => p)).toEqual(['/repo/a.ts'])
+    }
+  })
+
+  it('a reader that throws outright ends the snapshot the same way with nobody typing', async () => {
+    const h = harness({
+      readSource: (p: string) => {
+        if (p.endsWith('/b.ts')) throw new Error('synchronous failure')
+        return Promise.resolve('export const a = 1')
+      },
+      listFiles: async () => ['a.ts', 'b.ts']
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1' }] })
+    expect(h.last()).toMatchObject({ id: 1, ok: false, error: { message: 'synchronous failure' } })
+  })
+
+  it("a read that rejects is an absent file, rest or none, and a compile's read that throws outright throws", async () => {
+    let t = 0
+    const sleeps: number[] = []
+    const h = harness({
+      readSource: (p: string) => {
+        t += GIVE_WAY_SLICE_MS
+        return p.endsWith('/b.ts') ? Promise.reject(new Error('gone')) : Promise.resolve('export const a = 1')
+      },
+      listFiles: async () => ['a.ts', 'b.ts'],
+      now: () => t,
+      sleep: async (ms) => { sleeps.push(ms) }
+    })
+    await h.init(false)
+    await h.send({ kind: 'typing' } as WorldHostRequest)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo'] })
+    expect(sleeps.length).toBeGreaterThan(0)
+    expect(h.last()).toMatchObject({ id: 1, ok: true, result: { files: ['a.ts'] } })
+    const throws = harness({
+      readSource: () => { throw new Error('synchronous failure') },
+      compile: async (input: CompileInput, deps: CompileDeps) => {
+        // Nobody typing: it went at once, so it throws in the caller's turn, as with no gate.
+        expect(() => (deps.readSource as (p: string) => Promise<string | null>)('/a')).toThrow('synchronous failure')
+        return doc(input.projectKey)
+      }
+    })
+    await throws.init(false)
+    await throws.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
+    expect(throws.last()).toMatchObject({ id: 1, ok: true })
+  })
+
+  // FLAKES R1 (FR-2), Opus F2: a rest's end let every text held during it go at once, and every scan made from them ran
+  // back to back in one task (up to 32). Now each waiter, once let go, yields and checks the slice again: only the
+  // texts the slice has room for are handed over before the next rest.
+  it('of the reads held across one rest, only those the slice has room for hand over before the next rest', async () => {
+    let t = 1_000_000
+    const sleeps: number[] = []
+    const wakes: (() => void)[] = []
+    const handed: string[] = []
+    const settle = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)) }
+    const compile = vi.fn(async (input: CompileInput, deps: CompileDeps) => {
+      const rs = deps.readSource as (p: string) => Promise<string | null>
+      await h.send({ kind: 'typing' } as WorldHostRequest)
+      const scan = (p: string) => rs(p).then(() => { t += 4; handed.push(p) })
+      const first = scan('/a')
+      t += GIVE_WAY_SLICE_MS
+      const rest = ['/b', '/c', '/d', '/e'].map(scan)
+      await settle()
+      expect(sleeps).toEqual([GIVE_WAY_REST_MS])
+      expect(handed).toEqual([])
+      wakes[0]()
+      await settle()
+      expect(sleeps).toEqual([GIVE_WAY_REST_MS, GIVE_WAY_REST_MS])
+      expect(handed).toEqual(['/a', '/b', '/c'])
+      wakes[1]()
+      await Promise.all([first, ...rest])
+      expect(handed).toEqual(['/a', '/b', '/c', '/d', '/e'])
+      return doc(input.projectKey)
+    })
+    const h = harness({
+      compile,
+      readSource: async () => 'x',
+      now: () => t,
+      sleep: (ms) => new Promise<void>((r) => { sleeps.push(ms); wakes.push(r) })
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+  })
+
+  it("a stop drains its compile's waiting reads: they read nothing, and none starts after it", async () => {
+    let t = 1_000_000
+    let wake: (() => void) | null = null
+    const read = vi.fn(async (p: string) => p)
+    let stopNow: () => Promise<unknown> = async () => undefined
+    let got: Array<string | null> = []
+    const compile = vi.fn(async (input: CompileInput, deps: CompileDeps) => {
+      const rs = deps.readSource as (p: string) => Promise<string | null>
+      await h.send({ kind: 'typing' } as WorldHostRequest)
+      await rs('/a')
+      t += GIVE_WAY_SLICE_MS
+      const waiting = [rs('/b'), rs('/c')]
+      await stopNow()
+      // They answer at the stop (its reads are cut and the gate drained), before the rest is even over.
+      got = await Promise.all(waiting)
+      ;(wake as unknown as () => void)()
+      await new Promise((r) => setTimeout(r, 0))
+      return doc(input.projectKey)
+    })
+    const h = harness({
+      compile,
+      readSource: read,
+      now: () => t,
+      sleep: () => new Promise<void>((r) => { wake = r })
+    })
+    await h.init(false)
+    stopNow = () => h.send({ kind: 'call', id: 2, fn: 'cancelCompile', args: ['k1'] })
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
+    expect(got).toEqual([null, null])
+    expect(read.mock.calls.map(([p]) => p)).toEqual(['/a'])
   })
 })

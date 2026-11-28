@@ -520,6 +520,8 @@ let auditInit: unknown[] | undefined
 let onBeforeQuit: (() => void) | undefined
 /** How often index.ts told the world host the settings during startup (they load off the main thread). */
 let settingsAppliedAtStart = 0
+/** index.ts's terminal:write listener, captured at startup. */
+let terminalWrite: ((...a: unknown[]) => void) | undefined
 
 beforeAll(async () => {
   vi.resetModules()
@@ -529,6 +531,7 @@ beforeAll(async () => {
   await import('../../src/main/index')
   auditInit = mneme.initMemoryAudit.mock.calls[0]
   onBeforeQuit = ((await import('electron')) as any).app.on.mock.calls.find((c: unknown[]) => c[0] === 'before-quit')?.[1]
+  terminalWrite = ((await import('electron')) as any).ipcMain.on.mock.calls.find((c: unknown[]) => c[0] === 'terminal:write')?.[1]
   // Same post-reset registry index.ts loaded from — a statically imported ledger would be a
   // different module object holding a different Map.
   recalls = await import('../../src/main/recallLedger')
@@ -4241,6 +4244,20 @@ describe('Lumopolis world wiring in index.ts', () => {
     world.client.noteTyping.mockClear()
     noteTyping()
     expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
+  })
+
+  // FLAKES R1 (FR-2, Opus L3): only what a person types or pastes is typing for the world compile. xterm's answers to a
+  // terminal's queries and a keyed (programmatic) write are not, so an agent that keeps querying never slows it.
+  it('only keys or a paste from the page are passed on as typing, never an xterm answer or a keyed write', async () => {
+    const write = terminalWrite as (...a: unknown[]) => void
+    world.client.noteTyping.mockClear()
+    write({}, { id: 'tw-1', data: 'a' })
+    expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
+    write({}, { id: 'tw-1', data: '[12;5R' })
+    write({}, { id: 'tw-1', data: 'x', key: 'hold-1' })
+    expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
+    write({}, { id: 'tw-1', data: '[200~pasted[201~' })
+    expect(world.client.noteTyping).toHaveBeenCalledTimes(2)
   })
 
   it('names userData, reads the labelling setting, and stamps the git head with a dirty flag', async () => {
