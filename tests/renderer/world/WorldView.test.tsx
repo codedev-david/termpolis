@@ -1289,6 +1289,8 @@ describe('WorldView', () => {
       expect(probe().cameraState()).toEqual({ pos: [1, 2, 3], target: [4, 5, 6] })
       expect(probe().position('b1')).toEqual(minimal().layout.positions.b1)
       expect(probe().position('zz')).toBeNull()
+      expect(probe().members('b1')).toEqual(['src/main/index.ts'])
+      expect(probe().members('zz')).toBeNull()
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
       expect(probe().drawn()).toEqual({ layers: expect.objectContaining({ processes: false }), processShells: 0, conduits: 4, software: false })

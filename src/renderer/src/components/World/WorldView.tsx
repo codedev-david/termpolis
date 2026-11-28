@@ -122,6 +122,8 @@ export interface WorldProbe {
   cameraState(): CameraState | null
   /** Where the loaded world lays out building `id` (x, y, z), or null. */
   position(id: string): number[] | null
+  /** The files building `id` holds in the loaded world, or null when it holds none or is no building. */
+  members(id: string): string[] | null
   /** Runs one world action (focus, tour step...) as the agent would. */
   apply(a: WorldAction): Promise<void>
 }
@@ -801,7 +803,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (!viewer || !doc || !exposesWorldProbe()) return
     const w = window as unknown as { __termpolis_world?: WorldProbe }
     const positions = doc.layout.positions
-    const probe: WorldProbe = { screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a) }
+    const probe: WorldProbe = { screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, members: (id) => { const b = doc.buildings.find((x) => x.id === id); return b ? [...b.members] : null }, apply: (a) => viewer.apply(a) }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
   }, [viewer, doc])

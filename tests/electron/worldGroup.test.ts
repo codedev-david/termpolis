@@ -2,6 +2,7 @@ import { posix } from 'path'
 import { describe, expect, it } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
 import type { Boundary } from '../../src/main/world/detectors'
+import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
 import {
   DEFAULT_MAX_BUILDINGS,
   DEFAULT_MAX_DISTRICTS,
@@ -1444,5 +1445,30 @@ describe('how a building grew', () => {
     const tool = home(g, 'src/tool/main.ts')
     expect(tool.members).toEqual(['src/tool/main.ts', 'src/tool/spare.ts', 'src/tool/stray.ts', 'src/tool/x.ts'])
     expect(tool.growth).toEqual({ start: 'process', seed: 'tool', folder: 'src/tool', merged: 0, mergedFiles: 0, reached: 1, inFolder: 2, folded: 0, cap: DEFAULT_MAX_BUILDINGS })
+  })
+})
+
+// FLAKES R1 (FR-4), Codex probe (payments.test.ts): the e2e's Build it test waits for the Payments building to hold the
+// agent's test file AND to have a new id. This is the grouping that wait stands on: the test joins the building, whose
+// id changes with it.
+describe('the Build it fixture', () => {
+  it('the Payments fixture changes its building id after the test is added', async () => {
+    const entry = 'src/payments/index.ts'
+    const testFile = 'src/payments/index.test.ts'
+    const building = async (files: string[]) => {
+      const snap = await snapshotFromFiles('/repo', {
+        listFiles: async () => files,
+        read: async (p: string) => p.endsWith(testFile)
+          ? "import { charge } from './index'\nconsole.assert(charge(5))\n"
+          : 'export function charge(cents: number): boolean { return cents > 0 }',
+      })
+      return groupProject(snap, []).buildings.find((b) => b.members.includes(entry))
+    }
+    const before = await building([entry])
+    const after = await building([entry, testFile])
+    expect(before).toBeDefined()
+    expect(before?.members).not.toContain(testFile)
+    expect(after?.members).toContain(testFile)
+    expect(after?.id).not.toBe(before?.id)
   })
 })

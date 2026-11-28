@@ -175,6 +175,14 @@ async function position(id: string): Promise<number[] | null> {
   }, id)
 }
 
+/** The files the loaded world's building `id` holds, or null. */
+async function members(id: string): Promise<string[] | null> {
+  return await page.evaluate((want) => {
+    const probe = (window as unknown as { __termpolis_world?: { members(id: string): string[] | null } }).__termpolis_world
+    return probe ? probe.members(want) : null
+  }, id)
+}
+
 /** Ground distance between two laid-out spots; Infinity when either is missing. */
 const groundGap = (a: number[] | null, b: number[] | null): number => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : Infinity)
 
@@ -331,12 +339,16 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     // The test joins the Payments building, which takes a new id; the one part is still outlined. Wait for that recompile
     // itself: the watcher's debounce, its gap between re-indexes and a recompile still running from the first file put it
     // at no fixed time, and a fixed wait that ended before it kept the old id, which then never fades (Windows soak).
+    // Done means the outlined Payments building holds the test file AND has a new id: a new id alone could be another
+    // recompile's (FLAKES R1, FR-4, Codex Low).
     await expect
       .poll(async () => {
         const now = (await drawnLists()).outlined
-        return now.length === 1 && now[0] !== builtId ? 'renamed' : now.join(',')
+        if (now.length !== 1) return now.join(',')
+        const holds = (await members(now[0]))?.includes('src/payments/index.test.ts') === true
+        return holds && now[0] !== builtId ? 'renamed, holding the test' : `${now[0]} (holds the test: ${holds})`
       }, { timeout: 60_000 })
-      .toBe('renamed')
+      .toBe('renamed, holding the test')
     const outlined = (await drawnLists()).outlined
     expect(outlined).toHaveLength(1)
     const part = outlined[0]
