@@ -702,10 +702,6 @@ export function createWorldClient(
       }
     },
     /**
-     * The world settings changed: tell a running host so its next compile or watcher recompile
-     * honours them. Never starts a host (one that starts later reads the settings in its init).
-     */
-    /**
      * Someone typed in a terminal (typingQuiet's listener): a running host is told, at most every TYPING_NOTE_MS, so
      * its compile's reads give way to the keyboard (typingGiveWay.ts, TYPEFLAKE). On the typing path: one clock read
      * and, now and then, one message. Never starts a host.
@@ -722,6 +718,10 @@ export function createWorldClient(
         // the host is going away; the next one is told at the next keystroke
       }
     },
+    /**
+     * The world settings changed: tell a running host so its next compile or watcher recompile
+     * honours them. Never starts a host (one that starts later reads the settings in its init).
+     */
     applySettings(): void {
       // Labelling turned off: no waiting call may start, and a running one is answered null now.
       if (labelling() === false) cancelLlm(() => true)
