@@ -72,7 +72,7 @@ import { useSessionRecording } from '../../hooks/useSessionRecording'
 import type { ShellType } from '../../types'
 import '@xterm/xterm/css/xterm.css'
 
-import { askHardwareWebgl, hardwareWebglNow } from '../../lib/webglSupport'
+import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
@@ -1278,11 +1278,15 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         })
       } catch { /* WebGL load failed late — DOM renderer stays */ }
     }
-    const hardwareNow = hardwareWebglNow()
-    if (hardwareNow) leaseWebgl()
-    else if (hardwareNow === null) {
-      void askHardwareWebgl().then((ok) => {
-        if (!ok || disposed) return
+    // A pane on the DOM renderer is offered each answer that comes after it mounts (the worker's first, or the one asked
+    // for after a context lost in the page), until it takes its lease or closes (FLAKES R1, FR-3).
+    let stopWatchingWebgl: (() => void) | null = null
+    if (hardwareWebglNow()) leaseWebgl()
+    else {
+      stopWatchingWebgl = watchHardwareWebgl((ok) => {
+        if (!ok) return
+        stopWatchingWebgl?.()
+        stopWatchingWebgl = null
         leaseWebgl()
         // Registered after the visibility effect's first report, so it reports here (a pane registers unseen).
         setWebglPaneVisible(terminalId, isVisibleRef.current)
@@ -2103,6 +2107,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // instance, and leaving a dead pane in the budget would hold a slot that a live
       // terminal needs for TERMINAL_DISPOSE_DELAY_MS.
       releaseWebglPane?.()
+      stopWatchingWebgl?.()
       hiddenSelectionHold?.dispose()
       if (hiddenSelectionHoldRef.current === hiddenSelectionHold) hiddenSelectionHoldRef.current = null
       // Everything above is synchronous, so `disposed` is already true and every pending
