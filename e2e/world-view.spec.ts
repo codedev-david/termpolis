@@ -15,7 +15,9 @@
  *      compile of the load project takes a few seconds on a fast runner, so compiles run back to
  *      back (the first a compile, then forced recompiles, as Re-layout does) until 60 keys fell
  *      inside one, at most MAX_COMPILES of them and within a 60 s typing deadline; only keys whose keydown falls inside a compile
- *      count, so the warm-up keys before the first one never do.
+ *      count, so the warm-up keys before the first one never do. A stall canary (e2e/helpers/stallCanary.ts, the
+ *      FLAKES TYPEFLAKE ruling) watches the runner from outside the app: a key that a canary gap of 15 ms or more
+ *      overlaps is left out of the p95, at most 10% of the keys may be, and the p99 of every key stays under 150 ms.
  *   6. Last, over the whole session (compiles, clicks, tour, typing): the renderer logged no console
  *      error and threw no page error.
  *
@@ -27,7 +29,13 @@
  * e2e/helpers/world.ts, which e2e/world-export.spec.ts shares.
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import fs from 'fs'
+import path from 'path'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
+import {
+  P99_ALL_BUDGET_MS, clockOffset, hrNowMs, judgeSamples, memoryReader, memorySummary, stallReport, stallsOf, startCanary,
+  startMemoryWatch, stalledMessage, type ClockPair,
+} from './helpers/stallCanary'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 
@@ -55,6 +63,9 @@ const LINE_KEYS = 20
  *  is wrapped by the shell or by xterm, and the key at the edge may never show on the cursor line
  *  (a CI prompt is 56 to 58 columns, user@host:/tmp/termpolis-world-notes-XXXXXX$). */
 const MARGIN_COLS = 10
+/** The negative control (TF-4 of the FLAKES TYPEFLAKE ruling), never set on main: the renderer busy-loops 60 ms on
+ *  every 5th key pressed while a compile runs, app lag the canary must not hide, so test 5 must fail. */
+const STALL_CONTROL = process.env.TERMPOLIS_E2E_TYPING_STALL_CONTROL === '1'
 
 /** A bigger project for the typing measurement: 2,040 files, about 3 s for the first compile on a
  *  CI runner (2,400 took 3.5 to 4 s there, and 21 to 28 s on a slow laptop). The keys come from
@@ -251,6 +262,10 @@ test.describe.serial('Lumopolis in the real app', () => {
     // runner: setup, then at most the 60 s typing deadline (a first compile of 2 to 5 s and up to 24
     // recompiles of about 350 ms fit well inside it), then the tail.
     test.setTimeout(90_000)
+    // A runner that stalled for too many keys is not retried (the ruling): an earlier attempt's verdict stands. The
+    // marker is per repeat (a soak's --repeat-each), and a retry keeps its repeat's index.
+    const stalledMarker = path.join(test.info().project.outputDir, `typing-stalled-${test.info().testId}-${test.info().repeatEachIndex}.txt`)
+    if (fs.existsSync(stalledMarker)) throw new Error(`${fs.readFileSync(stalledMarker, 'utf8')} (an earlier attempt; a stalled runner is not retried)`)
     // Stop the tour (it may still be running) by closing its card, then close the pane. The tour may end between
     // the look and the click, taking its card with it; any other failure (two cards, a close that is not there) is
     // thrown with its own message (HOLD-B #106, landing m1).
@@ -274,16 +289,16 @@ test.describe.serial('Lumopolis in the real app', () => {
     // within MARGIN_COLS of the terminal's width, so it never wraps. The spec then clears it and
     // starts a new one (`newLine()`), so the line's redraw stays the same size all the way through.
     const marker = '~#~'
-    await page.evaluate((marker) => {
+    await page.evaluate(({ marker, control }) => {
       interface Echo {
         down: number[]; echo: number[]; lineBase: number; lineKeys: string; done: boolean
-        compiling: boolean; runs: { start: number; end: number }[]; compileError?: string
+        compiling: boolean; runs: { start: number; end: number }[]; compileError?: string; controlKeys: number
       }
       const w = window as unknown as {
         __termpolis_cursor_line?: () => string; __termpolis_terminal_text?: () => string
         __echo: Echo; __echoLine: () => void; __echoText: () => string
       }
-      const s: Echo = { down: [], echo: [], lineBase: 0, lineKeys: '', done: false, compiling: false, runs: [] }
+      const s: Echo = { down: [], echo: [], lineBase: 0, lineKeys: '', done: false, compiling: false, runs: [], controlKeys: 0 }
       w.__echo = s
       w.__echoLine = () => { s.lineBase = s.down.length; s.lineKeys = '' }
       // The text an echo is looked for in: the cursor line, else the terminal's text with its newlines removed.
@@ -297,6 +312,11 @@ test.describe.serial('Lumopolis in the real app', () => {
         s.down.push(performance.now())
         s.echo.push(0)
         s.lineKeys += e.key
+        // The negative control: the renderer busy for 60 ms before the key goes on to the terminal.
+        if (control && s.compiling && ++s.controlKeys % 5 === 0) {
+          const t = performance.now()
+          while (performance.now() - t < 60) { /* busy: app lag the canary must not hide */ }
+        }
       }, true)
       const poll = (): void => {
         if (s.done) return
@@ -313,7 +333,7 @@ test.describe.serial('Lumopolis in the real app', () => {
         setTimeout(poll, 1)
       }
       poll()
-    }, marker)
+    }, { marker, control: STALL_CONTROL })
 
     const letters = 'abcdefghijklmnoprstuvwxy'
     let typed = 0
@@ -485,6 +505,25 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop = () => { clearInterval(lagTimer); clearInterval(cpuTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
     })
 
+    // The stall canary (TF-1): a plain Node child process outside the app, ticking every 5 ms, its late ticks in a file
+    // on process.hrtime. Its clock is mapped onto the page's performance.now() by reading the page between two hrtime
+    // reads here (the shortest round trip of 15), before the typing and after it. Memory is read every second (TF-5).
+    const clockPairs = async (): Promise<ClockPair[]> => {
+      const pairs: ClockPair[] = []
+      for (let i = 0; i < 15; i++) {
+        const before = hrNowMs()
+        const at = await page.evaluate(() => performance.now())
+        pairs.push({ before, page: at, after: hrNowMs() })
+      }
+      return pairs
+    }
+    const clockBefore = clockOffset(await clockPairs())
+    const canaryFile = test.info().outputPath('stall-canary.txt')
+    const canary = startCanary(canaryFile)
+    await expect.poll(() => fs.existsSync(canaryFile) && fs.readFileSync(canaryFile, 'utf8').startsWith('start '), { message: 'the stall canary to start' }).toBe(true)
+    const memory = startMemoryWatch(memoryReader(process.platform), 1_000)
+    if (STALL_CONTROL) console.log('[typing while compiling] NEGATIVE CONTROL (TF-4): the renderer busy-loops 60 ms on every 5th key pressed while a compile runs, so this test must fail')
+
     // The load: main builds the bigger project's code graph, then its utility process compiles it.
     // As each compile ends the next starts at once (a forced recompile, world:relayout, the call
     // Re-layout makes), until MIN_SAMPLES keys fell inside a compile or MAX_COMPILES ran. The typing
@@ -526,6 +565,9 @@ test.describe.serial('Lumopolis in the real app', () => {
     for (let i = 0; i < 5; i++) await lineKey()
     await until('every key to echo', allEchoed)
     await clearLine()
+    const canaryRecord = await canary.stop()
+    const memorySamples = memory.stop()
+    const clockAfter = clockOffset(await clockPairs())
 
     const r = await page.evaluate(() => {
       const s = (window as unknown as { __echo: { down: number[]; echo: number[]; compiling: boolean; runs: { start: number; end: number }[]; compileError?: string; done: boolean } }).__echo
@@ -612,11 +654,21 @@ test.describe.serial('Lumopolis in the real app', () => {
     // Only keys pressed while a compile ran count: that leaves out the warm-up, the gaps between
     // compiles and the tail.
     const runOf = (d: number): number => r.runs.findIndex((w) => d >= w.start && d < w.end)
-    const during = r.down.map((d, i) => ({ d, ms: r.echo[i] - d, run: runOf(d) })).filter((x) => x.run >= 0)
+    const during = r.down.map((d, i) => ({ d, e: r.echo[i], ms: r.echo[i] - d, run: runOf(d) })).filter((x) => x.run >= 0)
     const lat = during.map((x) => x.ms).sort((a, b) => a - b)
     const n = lat.length
-    const p95 = lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)]
     const p50 = lat[Math.floor(n / 2)]
+    // The canary's verdict (TF-2, TF-3): a key is left out only when a gap of 15 ms or more overlaps its [keydown,
+    // echo] window; the p95 is the kept keys'. The clock offset is the mean of the two calibrations.
+    const offset = (clockBefore.offset + clockAfter.offset) / 2
+    const stalls = canaryRecord ? stallsOf(canaryRecord, offset) : []
+    const verdict = judgeSamples(during.map((x) => ({ down: x.d, echo: x.e })), stalls, P95_BUDGET_MS)
+    const p95 = verdict.p95
+    const typing = { start: Math.min(...during.map((x) => x.d)), end: Math.max(...during.map((x) => x.e)) }
+    const canaryText = canaryRecord
+      ? `${stallReport(verdict, stalls, typing, P95_BUDGET_MS)}; canary ${canaryRecord.ticks} ticks at a ${canaryRecord.stepMs} ms median step, ${canaryRecord.late.length} late; clock offset drift ${(clockAfter.offset - clockBefore.offset).toFixed(2)} ms (round trips ${clockBefore.rtt.toFixed(2)}/${clockAfter.rtt.toFixed(2)} ms)`
+      : 'canary: no record'
+    const memoryText = memorySummary(memorySamples, { start: typing.start + offset, end: typing.end + offset })
     const runs = r.runs.map((w, k) => `${(w.end - w.start).toFixed(0)} ms/${during.filter((x) => x.run === k).length} keys`).join(', ')
     // For comparison only (not asserted): the keys pressed with no compile running (the warm-up, the
     // gaps between compiles and the tail), so a slow machine's own echo shows apart from the compiles' cost.
@@ -635,9 +687,20 @@ test.describe.serial('Lumopolis in the real app', () => {
     // And the first compile (main also builds the project's code graph then) apart from the forced recompiles.
     const worst = (xs: typeof during): string => xs.length ? `${xs.length} keys max ${Math.max(...xs.map((x) => x.ms)).toFixed(1)} ms` : '0 keys'
     const firstVsRest = `first compile ${worst(during.filter((x) => x.run === 0))}, recompiles ${worst(during.filter((x) => x.run > 0))}`
-    const summary = `samples=${n} (of ${r.down.length} keys, ${WARMUP_KEYS} warm-up) over ${r.runs.length} compiles [${runs}], p50=${p50?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms; by quarter of the compile: ${quarters}; ${firstVsRest}; no compile running: ${idleStats}`
+    const p95All = lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)]
+    const summary = `samples=${n} (of ${r.down.length} keys, ${WARMUP_KEYS} warm-up) over ${r.runs.length} compiles [${runs}], p50=${p50?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms (kept keys; ${p95All?.toFixed(1)} ms over all) max=${lat[n - 1]?.toFixed(1)} ms; by quarter of the compile: ${quarters}; ${firstVsRest}; no compile running: ${idleStats}; ${canaryText}; ${memoryText}`
     console.log(`[typing while compiling] ${summary}`)
     expect(n, `too few keys pressed during the compiles: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
+    // The canary watched the whole typing, so a key with no gap over it truly had none.
+    expect(canaryRecord !== null && canaryRecord.start - offset <= typing.start && canaryRecord.end - offset >= typing.end,
+      `the stall canary did not watch the whole typing: ${summary}`).toBe(true)
+    if (verdict.stalledTooOften) {
+      const stalled = `${stalledMessage(verdict.excluded.length, n)}: ${summary}`
+      fs.mkdirSync(path.dirname(stalledMarker), { recursive: true })
+      fs.writeFileSync(stalledMarker, stalled)
+      throw new Error(stalled)
+    }
+    expect(verdict.p99All, `p99 of all keys (the left-out ones too) over ${P99_ALL_BUDGET_MS} ms: ${summary}`).toBeLessThan(P99_ALL_BUDGET_MS)
     expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
   })
 
