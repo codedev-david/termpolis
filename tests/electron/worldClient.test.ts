@@ -19,7 +19,8 @@ import { createLlmGate, GATE_SETTLE_GRACE_MS, WORLD_LLM_HOST_LIMIT } from '../..
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS, LABEL_PREP_ALLOWANCE_MS } from '../../src/main/world/label'
 import { LLM_TIMEOUT_MS } from '../../src/main/world/worldHost'
 import type { WorldHostRequest, WorldHostResponse } from '../../src/main/world/worldHost'
-import { WORLD_READ_FAILED, worldFileName } from '../../src/main/world/worldStore'
+import { WORLD_READ_FAILED, WORLD_SAVE_FAILED, worldFileName } from '../../src/main/world/worldStore'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import type { CiAnswer } from '../../src/main/world/worldRuns'
 import { WORLD_CALL_FAILED, windowMessage } from '../../src/main/world/windowError'
 import { captureConsole, clearAppLog, readAppLog, type ConsoleLike } from '../../src/main/appLog'
@@ -1793,5 +1794,46 @@ describe('WPA: a step with a signal that fails or is refused', () => {
     const posted = setup({}, (t) => { t.throwOnPost = true })
     await expect(posted.client.read(ROOT, { text: 'x' }, { signal: ctl.signal })).rejects.toThrow('port closed')
     expect(remove).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("DSN R6 (D6-1a): main makes a host's notes write in its one store and answers it", () => {
+  const claim = { text: 'Front door', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] } as const
+  let notes = ''
+  beforeEach(async () => { notes = await mkdtemp(join(tmpdir(), 'world-client-notes-')) })
+  afterEach(async () => { await rm(notes, { recursive: true, force: true }) })
+  const answers = (t: FakeTransport) => t.posted.filter((m) => m.kind === 'annotations-result')
+
+  it("writes an add with main's store and answers yes; with no store, or an intent main does not make, answers no", async () => {
+    const annotations = createAnnotationStore(notes)
+    const { client, spawned } = setup({ annotations })
+    await client.compile(ROOT)
+    const t = spawned[0]
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', key: KEY, itemId: 'b1', claim } })
+    t.emit({ kind: 'annotations', id: 2, intent: { op: 'add', key: 'design:d1', itemId: 'b1', claim } })
+    await vi.waitFor(() => expect(answers(t)).toHaveLength(2))
+    expect(answers(t)).toEqual(expect.arrayContaining([
+      { kind: 'annotations-result', id: 1, answer: { ok: true } },
+      { kind: 'annotations-result', id: 2, answer: { ok: false, error: { message: 'annotation intent is not one main makes', name: 'Error' } } }
+    ]))
+    expect(await annotations.list(KEY)).toEqual({ b1: [claim] })
+
+    const none = setup()
+    await none.client.compile(ROOT)
+    none.spawned[0].emit({ kind: 'annotations', id: 3, intent: { op: 'add', key: KEY, itemId: 'b1', claim } })
+    await vi.waitFor(() => expect(answers(none.spawned[0])).toEqual([
+      { kind: 'annotations-result', id: 3, answer: { ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } } }
+    ]))
+  })
+
+  it('a host gone before the answer leaves the write made and throws nothing', async () => {
+    const annotations = createAnnotationStore(notes)
+    const { client, spawned } = setup({ annotations })
+    await client.compile(ROOT)
+    const t = spawned[0]
+    t.throwOnPost = true
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', key: KEY, itemId: 'b1', claim } })
+    await vi.waitFor(async () => expect(await annotations.list(KEY)).toEqual({ b1: [claim] }))
+    expect(answers(t)).toEqual([])
   })
 })

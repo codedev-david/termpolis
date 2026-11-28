@@ -85,6 +85,9 @@ export interface WorldDoc {
   runtimeNames: Record<string, string[]>             // §5.11 hook
   /** Ids of the parts whose service names a person set by hand (they replace the detected ones). Absent when none. */
   runtimeHandSet?: string[]
+  /** DSN R6 (D6-3), a design's only: the op ids of the notes its last save added, which makes them final in the annotation
+   *  store (a note added pending shows only once its design records its op id). Absent when that save added none. */
+  annotationOps?: string[]
   layers: { plan: Proposal[]; live?: unknown }       // plan authoring arrives in 2.x; live in §5.11
   /** Estimated tokens the last labelling run spent on model calls (cached replies cost none). Absent on older worlds. */
   labelTokens?: number

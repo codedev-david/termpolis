@@ -20,7 +20,7 @@ import type { GraphSnapshot } from '../codeGraph'
 import { lowerHostPriority } from '../hostPriority'
 import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
-import { createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationStore } from './annotations'
+import { annotationClient, createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
 import { snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
@@ -122,7 +122,14 @@ export interface WorldRunsResultMsg {
   head?: string | null
   age?: number
 }
+/** DSN R6 (D6-1a): main's answer to an `annotations` intent, once its one queue made the write (or found it could not). */
+export interface WorldAnnotationsResultMsg {
+  kind: 'annotations-result'
+  id: number
+  answer: AnnotationAnswer
+}
 export type WorldHostRequest =
+  | WorldAnnotationsResultMsg
   | WorldInitMsg
   | WorldCallMsg
   | WorldLlmResultMsg
@@ -151,7 +158,10 @@ export interface WorldLlmCancelMsg { kind: 'llm-cancel'; id: number }
 export interface WorldContextMsg { kind: 'context'; id: number; projectKey: string; members: string[] }
 /** The host asks main for test runs: the agent transcripts' (`transcript`) or the newest CI conclusion's (`ci`). */
 export interface WorldRunsMsg { kind: 'runs'; id: number; projectKey: string; source: 'transcript' | 'ci' }
+/** DSN R6 (D6-1a): the host asks main to make a write on a project world's notes; main is their only writer. */
+export interface WorldAnnotationsMsg { kind: 'annotations'; id: number; intent: AnnotationIntent }
 export type WorldHostResponse =
+  | WorldAnnotationsMsg
   | WorldReadyMsg
   | WorldInitErrorMsg
   | WorldOkMsg
@@ -461,7 +471,7 @@ export interface WorldHostDeps {
   /** Lists a folder's files for snapshotFromFiles (default: listSourceFiles, git's listing or a walk). */
   listFiles?: (root: string) => Promise<FileListing>
   createStore?: (dir: string) => WorldStore
-  /** The annotation store for a userData folder (default: annotations.ts's). */
+  /** The annotation store for a userData folder (default: annotations.ts's, its writes asked of main: DSN R6, D6-1a). */
   createAnnotations?: (dir: string) => AnnotationStore
   /** Reads test reports (default: readCapped up to MAX_READ_BYTES); also source when `readSource` is absent. */
   readFile?: (p: string) => Promise<string | null>
@@ -634,7 +644,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const compile = async (input: StagedInput, d: CompileDeps): Promise<{ doc: WorldDoc; cache: StageCache | null }> =>
     plain ? { doc: await plain(input, d), cache: null } : compileWorldStaged(input, d)
   const createStore = deps.createStore ?? createWorldStore
-  const createAnnotations = deps.createAnnotations ?? createAnnotationStore
+  const createAnnotations = deps.createAnnotations ?? ((dir: string) => annotationClient(createAnnotationStore(dir), askAnnotations))
   const readFile = deps.readFile ?? ((p: string) => readCapped(p))
   const readSource = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES))
   const readWorldText = deps.readWorldText ?? ((file: string) => fsp.readFile(file, 'utf8'))
@@ -726,6 +736,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   let llmSeq = 0
   const contextWaiting = new Map<number, (evidence: Evidence[]) => void>()
   const runsWaiting = new Map<number, (msg: RunsAnswer) => void>()
+  const annotationsWaiting = new Map<number, (answer: AnnotationAnswer) => void>()
   /** cloneKey → the running clone and its abort controller: a repeat call joins it, cancel aborts it. */
   const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: boolean }>()
   // Calls waiting behind a different run, and how many cancels came while any waited, by clone key.
@@ -798,6 +809,26 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         })
         post({ kind: 'context', id, projectKey, members })
       })
+
+  /**
+   * DSN R6 (D6-1a): asks main to make a write on a project world's notes and waits for its answer, with no limit, as a
+   * write main has started must be heard out (its queue may be behind a design's save). A post that fails, main gone,
+   * is WORLD_SAVE_FAILED and nothing is written; a host whose main is gone is stopped with it.
+   */
+  const askAnnotations = (intent: AnnotationIntent): Promise<AnnotationAnswer> =>
+    new Promise((resolve) => {
+      const id = ++llmSeq
+      annotationsWaiting.set(id, (answer) => {
+        annotationsWaiting.delete(id)
+        resolve(answer)
+      })
+      try {
+        post({ kind: 'annotations', id, intent })
+      } catch {
+        annotationsWaiting.delete(id)
+        resolve({ ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+      }
+    })
 
   /** Asks main about test runs from `source`; null: no answer in time, so the runs are not known (fix round 3, N2). */
   const askRunsMain = (projectKey: string, source: 'transcript' | 'ci'): Promise<RunsAnswer | null> =>
@@ -1520,6 +1551,12 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           const { labeller } = labellerIn(msg)
           state.labeller = labeller
         }
+        return
+      }
+      if (msg.kind === 'annotations-result') {
+        // Anything but a plain yes is a no: the client rebuilds the error, WORLD_SAVE_FAILED when it carries none.
+        const answer = msg.answer as Partial<{ ok: boolean; error: { message: string; name: string; code?: string } }> | undefined
+        annotationsWaiting.get(msg.id)?.(answer?.ok === true ? { ok: true } : { ok: false, error: answer?.error as { message: string; name: string } })
         return
       }
       if (msg.kind === 'context-result') {

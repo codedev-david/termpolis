@@ -1,21 +1,23 @@
 // Lumopolis annotations: what a person confirmed in the pane, kept apart from the compiled world so a
 // recompile never loses it. One JSON file per world under `<dir>/world/annotations/`, named by the
-// sha256 of the world key (any key is safe as a file name), written atomically with async fs under a lock file
-// that holds across processes. A display read shows nothing when the file cannot be read; a writer never writes after a
-// failed read: a held file is read again, any other read error refuses the add (a fixed, path-free WorldReadError), and a
-// file that does not parse reads as none and is moved aside to a numbered .bad backup by the next write (DSN R5, T5).
-// Every write runs in one transaction under both locks, fenced just before its rename (DSN R5, T1).
+// sha256 of the world key (any key is safe as a file name), written atomically with async fs.
+// DSN R6 (D6-1a): main is the one writer. Every write runs in one queue per annotations folder, shared by every store on
+// that folder in the process (adoption included); the world host sends main its adds and copies (annotationClient) and
+// waits for the answer. No lock file decides who wins. Each change carries an op id (D6-2), and an add inside a design's
+// transaction is written pending until the design's save records its op id (D6-3).
+// A display read shows nothing when the file cannot be read; a writer never writes after a failed read: a held file is read
+// again, any other read error refuses the add (a fixed, path-free WorldReadError), and a file that does not parse reads as
+// none and is moved aside to a numbered .bad backup by the next write (DSN R5, T5).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, mkdir, open, readFile, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Claim, ClaimState, Evidence, EvidenceKind, WorldDoc } from '../../shared/world/types'
 import { isRuntimeText, namesOfRuntimeText, runtimeText } from '../../shared/world/runtimeNames'
-import { createKeyedLock } from './keyedLock'
 import { copyClaims } from './idMigration'
 import { copyAside, moveAside, retryLocked, type Sleep } from './storeFiles'
-import { WorldReadError, worldFileName, type StoreTx, type WorldStore } from './worldStore'
+import { WORLD_SAVE_FAILED, WorldReadError, worldFileName, type StoreTx, type WorldStore } from './worldStore'
 
 export const MAX_ANNOTATION_TEXT = 400
 export const MAX_ANNOTATION_EVIDENCE = 8
@@ -32,9 +34,11 @@ export interface AnnotationStore {
   list(key: string): Promise<Record<string, Claim[]>>
   /** Adds one annotation: text capped at MAX_ANNOTATION_TEXT, evidence at MAX_ANNOTATION_EVIDENCE, the oldest dropped past MAX_ANNOTATIONS_PER_ITEM.
    *  Rejects with WorldReadError (code ANNOTATIONS_READ_FAILED) when the stored annotations cannot be read, writing nothing.
-   *  DSN R5 (T2): answers its undo, which takes back only this claim (and puts back the runtime-names claim it replaced),
-   *  never a note the cap took; an add that changed nothing answers one that changes nothing. */
-  add(key: string, itemId: string, claim: Claim): Promise<AnnotationUndo | void>
+   *  The same note on the part already, shown there, is not added again (DSN R4, D4-6).
+   *  DSN R6 (D6-2, D6-3): the claim carries the op id of its add. Inside a transaction on a design (the designer's annotate)
+   *  the add is written pending, with what its cap took: the transaction's end keeps it when the design's save recorded the
+   *  op id, and otherwise takes back exactly that op's claim and puts back what it took, never acting by value. */
+  add(key: string, itemId: string, claim: Claim): Promise<void>
   /**
    * Copies each renamed item's annotations (old id -> new id) to its new id, after any it already has, a claim held under
    * both kept once and the item capped as an add caps it (idMigration.ts). The old ids keep theirs (WP5 fix I2) but no longer
@@ -59,10 +63,10 @@ export interface AnnotationStore {
   listStrict(key: string, missing?: Record<string, Claim[]>): Promise<{ byItem: Record<string, Claim[]>; migrated: boolean }>
   /** DSN R5: runs `work` as one transaction on the key's annotations (createAnnotationStore says how). */
   transact<T>(key: string, work: (tx: StoreTx) => Promise<T>): Promise<T>
+  /** DSN R6 (D6-3): at start-up, settles every file's pending adds as a transaction would (createAnnotationStore says how).
+   *  Never rejects: a file that cannot be settled now is logged, and the next transaction on its key settles it first. */
+  recover(): Promise<void>
 }
-
-/** Takes back what one add added (AnnotationStore.add). */
-export type AnnotationUndo = () => Promise<void>
 
 const STATES = new Set<string>(['proposed', 'observed', 'inferred', 'verified'])
 export const EVIDENCE_KINDS = new Set<string>(['file', 'symbol', 'test', 'transcriptStep', 'memory', 'commit', 'trace', 'metric', 'log', 'deploy', 'person'])
@@ -93,132 +97,125 @@ function capClaims(list: Claim[]): Claim[] {
   return [...list.filter((c) => !isRuntime(c)).slice(-MAX_ANNOTATIONS_PER_ITEM), ...list.filter(isRuntime).slice(-1)]
 }
 
+/**
+ * DSN R6 (D6-2): the op id each stored claim was written by, as its file keeps it (`op`). Kept beside the claim objects, not
+ * in them, so a claim compares, dedupes and is recorded as moved by its value alone (claimKey), and a caller is handed plain
+ * claims. A claim read back from a file without one (written before DSN R6) has none.
+ */
+const opOf = new WeakMap<Claim, string>()
+
 /** DSN R4 (D4-4): the file's mark (its value `true`) that a design's notes were moved into it; never an item id. */
 export const MIGRATED_KEY = '#migrated'
+/** DSN R6 (D6-3): the file's list of adds not final yet (PendingOp); never an item id. */
+export const PENDING_KEY = '#pending'
+
+/**
+ * DSN R6 (D6-3): an add written inside a design's transaction, not final until the design's save records its op id. It
+ * holds the world key (file names are hashes: start-up recovery finds the design by it), the part, what the add's cap took
+ * (`evicted`: the oldest note, the runtime-names claim it replaced, or the copy it moved to the end), and, for a note copied
+ * away from the part and added there again, its claimKey (`moved`), which a rollback copies away again.
+ */
+interface PendingOp {
+  op: string
+  key: string
+  itemId: string
+  evicted: Claim[]
+  moved?: string
+}
+
 /** Whether a parsed file carries the mark. */
 const markedIn = (parsed: unknown): boolean => isRec(parsed) && parsed[MIGRATED_KEY] === true
-/** The file's text: the claims, and the mark when `migrated`. */
-const fileText = (all: Record<string, Claim[]>, migrated: boolean): string => JSON.stringify(migrated ? { ...all, [MIGRATED_KEY]: true } : all)
+/** A claim as its file keeps it: with the op id that made it, when it has one. */
+const onDisk = (c: Claim): Claim => {
+  const op = opOf.get(c)
+  return op === undefined ? c : ({ ...c, op } as Claim)
+}
+/** The file's text: the claims (each with its op id), the mark when `migrated`, and the pending adds when there are any. */
+const fileText = (all: Record<string, Claim[]>, migrated: boolean, pending: readonly PendingOp[] = []): string => {
+  const out: Record<string, unknown> = Object.create(null)
+  for (const [id, list] of Object.entries(all)) out[id] = list.map(onDisk)
+  if (migrated) out[MIGRATED_KEY] = true
+  if (pending.length > 0) {
+    out[PENDING_KEY] = pending.map((p) => ({ op: p.op, key: p.key, itemId: p.itemId, evicted: p.evicted.map(onDisk), ...(p.moved !== undefined ? { moved: p.moved } : {}) }))
+  }
+  return JSON.stringify(out)
+}
+
+/** A claim read from a file, with the op id the file gives it. */
+const readClaim = (raw: unknown): Claim | null => {
+  const claim = cleanClaim(raw)
+  if (claim && isRec(raw) && typeof raw.op === 'string' && raw.op !== '') opOf.set(claim, raw.op)
+  return claim
+}
+const isClaim = (c: Claim | null): c is Claim => c !== null
 
 /** The file holds `{ [itemId]: Claim[] }`; anything malformed in it is dropped rather than trusted. */
 function cleanFile(parsed: unknown): Record<string, Claim[]> {
   const out: Record<string, Claim[]> = Object.create(null)
   if (!isRec(parsed)) return out
   for (const [id, list] of Object.entries(parsed)) {
-    if (!Array.isArray(list)) continue
-    const claims = capClaims(list.map(cleanClaim).filter((c): c is Claim => c !== null))
+    if (id === PENDING_KEY || !Array.isArray(list)) continue
+    const claims = capClaims(list.map(readClaim).filter(isClaim))
     if (claims.length > 0) out[id] = claims
   }
   return out
 }
 
+/** The file's pending adds; an entry of another shape is dropped (and the next write keeps a copy of the file first). */
+function cleanPending(parsed: unknown): PendingOp[] {
+  const list = isRec(parsed) ? parsed[PENDING_KEY] : undefined
+  if (!Array.isArray(list)) return []
+  return list.flatMap((p: unknown): PendingOp[] => {
+    if (!isRec(p) || typeof p.op !== 'string' || typeof p.key !== 'string' || typeof p.itemId !== 'string' || !Array.isArray(p.evicted)) return []
+    const evicted = p.evicted.map(readClaim).filter(isClaim)
+    return [{ op: p.op, key: p.key, itemId: p.itemId, evicted, ...(typeof p.moved === 'string' ? { moved: p.moved } : {}) }]
+  })
+}
+
 const annotationsFolder = (dir: string): string => join(dir, 'world', 'annotations')
 const annotationsFileOf = (dir: string, key: string): string => join(annotationsFolder(dir), `${createHash('sha256').update(key).digest('hex')}.json`)
 
-/** The annotation lock's timings. A writer that finds another's lock looks again after ANNOTATION_LOCK_RETRY_MS, each pause
- *  twice the last, up to ANNOTATION_LOCK_RETRY_MAX_MS. A lock older than ANNOTATION_LOCK_STALE_MS is taken over (its holder died
- *  mid-write: every write under it is a read, a small write and a rename). Past ANNOTATION_LOCK_DEADLINE_MS a writer stops
- *  waiting and fails, writing nothing (DSN R5, T1), so a world open or an add always ends. */
-export const ANNOTATION_LOCK_RETRY_MS = 25
-export const ANNOTATION_LOCK_RETRY_MAX_MS = 200
-export const ANNOTATION_LOCK_STALE_MS = 5_000
-export const ANNOTATION_LOCK_DEADLINE_MS = 2_000
 const pause = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms) })
 const codeOf = (e: unknown): string => String((e as { code?: unknown } | null)?.code ?? '')
 
-/** DSN R5 (T1): no lock could be had on a world's annotations, after the wait or at all, so nothing was written. */
-export class AnnotationLockError extends Error {
-  constructor() {
-    super('the annotations lock could not be had')
-    this.name = 'AnnotationLockError'
-  }
+/**
+ * DSN R6 (D6-1a): the writes running in this async context, by annotations folder: each one's transactions open on its
+ * files. `open` goes false when the queued write that made it ends, so work it left running joins nothing.
+ */
+interface Writing {
+  open: boolean
+  txs: Map<string, Tx>
 }
-
-/** DSN R5 (T1): a transaction's lock was broken and taken, or a file it holds changed under it. It writes nothing more, and
- *  the transaction starts again from a fresh read (AnnotationStore.transact). */
-export class AnnotationFenceLost extends Error {
-  constructor() {
-    super('the annotations lock was lost')
-    this.name = 'AnnotationFenceLost'
-  }
-}
-
-/** The lock a writer holds on one annotations file: its lock file and the nonce written in it. */
-export interface AnnotationLockHold {
-  lockFile: string
-  nonce: string
-}
-
-/** Whether the lock file still holds the writer's nonce (nobody broke the lock and took it). */
-const stillHeld = async (hold: AnnotationLockHold): Promise<boolean> => (await readFile(hold.lockFile, 'utf8').catch(() => null)) === hold.nonce
+const writing = new AsyncLocalStorage<ReadonlyMap<string, Writing>>()
+/** Each annotations folder's queue in this process: the tail of the writes queued on it. */
+const queues = new Map<string, Promise<void>>()
+const folderId = (folder: string): string => resolve(folder)
 
 /**
- * WPA fix round 2 (R-M2): the annotation store's lock on one file, across processes. The world host adds annotations through
- * its own store and main adopts older keys' files, so the in-process keyed lock alone cannot keep them apart: each takes this
- * one too, a `<file>.lock` made with O_EXCL (`wx`) that holds a nonce of its own.
- * Fix round 3 (R2-I1): it always ends. Only EEXIST is another holder: it is looked at again after a pause that doubles each
- * time. DSN R5 (T1): never a write without the lock. Past ANNOTATION_LOCK_DEADLINE_MS, on any other error making the lock
- * (EPERM and EACCES are what Windows answers for a folder it will not let us write in), and for a stale lock that cannot be
- * removed, it rejects with AnnotationLockError and the work never runs.
- * Fix round 3 (R2-M2): the holder removes the lock only while it still holds its nonce, so a holder slower than
- * ANNOTATION_LOCK_STALE_MS never removes the lock of the one that broke its own. DSN R5 (T1): such a holder learns it
- * through its fence (the nonce checked again just before each rename) and writes nothing more.
- * Final minors (R3-M2): two writers that break the same stale lock both try again, since the one whose delete finds it gone
- * (ENOENT) lost only the race to delete it. A lock made whose nonce cannot be written (a full disk) is ours and empty: it is
- * removed, so nobody waits on it, and the take is tried once more; a second such failure means no lock here.
+ * DSN R6 (D6-1a): runs `work` alone among this process's writes to the folder. Inside a write already running on the folder
+ * it runs at once (that write holds the queue); otherwise after every write queued on the folder before it, whether it
+ * failed or not. Main is the one process that writes annotations, so this one queue decides the order of every write.
  */
-/** Seams for tests: the pause between looks at a held lock, and the clock its deadline and a lock's age are read on. */
-export interface AnnotationLockDeps {
-  sleep?: Sleep
-  now?: () => number
-}
-
-export async function withAnnotationFileLock<T>(file: string, work: (hold: AnnotationLockHold) => Promise<T>, deps: AnnotationLockDeps = {}): Promise<T> {
-  const sleep = deps.sleep ?? pause
-  const now = deps.now ?? Date.now
-  const lockFile = `${file}.lock`
-  const nonce = `${process.pid}:${randomUUID()}`
-  const deadline = now() + ANNOTATION_LOCK_DEADLINE_MS
-  let wait = ANNOTATION_LOCK_RETRY_MS
-  let unwritten = false
-  for (;;) {
-    let made: FileHandle | null = null
-    try {
-      made = await open(lockFile, 'wx')
-    } catch (err) {
-      if (codeOf(err) !== 'EEXIST') throw new AnnotationLockError() // no lock can be made here
-    }
-    if (made) {
-      let wrote = false
-      try { await made.writeFile(nonce, 'utf8'); wrote = true } catch { /* a full disk: made, but empty */ }
-      try { await made.close() } catch { /* the lock file stands, written or not */ }
-      if (wrote) break
-      // Made but not written: the empty lock is ours. Remove it either way, so nobody waits on it.
-      let removed = true
-      try { await rm(lockFile, { force: true }) } catch { removed = false }
-      if (unwritten || !removed) throw new AnnotationLockError() // the second time, or it cannot be removed: no lock here
-      unwritten = true
-    } else {
-      let age = -1
-      try { age = now() - (await stat(lockFile)).mtimeMs } catch { /* let go meanwhile: try again after the pause */ }
-      if (age >= ANNOTATION_LOCK_STALE_MS) {
-        try { await rm(lockFile) } catch (err) {
-          if (codeOf(err) !== 'ENOENT') throw new AnnotationLockError() // a stale lock that cannot be removed
-        } // ENOENT: another writer broke it first; try again
+function serialized<T>(folder: string, work: () => Promise<T>): Promise<T> {
+  const id = folderId(folder)
+  const outer = writing.getStore()
+  if (outer?.get(id)?.open) return work()
+  const mine: Writing = { open: true, txs: new Map() }
+  const run = (): Promise<T> =>
+    writing.run(new Map([...(outer ?? []), [id, mine]]), async () => {
+      try {
+        return await work()
+      } finally {
+        mine.open = false
       }
-    }
-    if (now() >= deadline) throw new AnnotationLockError()
-    await sleep(wait)
-    wait = Math.min(wait * 2, ANNOTATION_LOCK_RETRY_MAX_MS)
-  }
-  const hold = { lockFile, nonce }
-  try {
-    return await work(hold)
-  } finally {
-    try {
-      if (await stillHeld(hold)) await rm(lockFile, { force: true })
-    } catch { /* gone already: broken by another and let go */ }
-  }
+    })
+  const next = (queues.get(id) ?? Promise.resolve()).then(run)
+  const tail = next.then(() => undefined, () => undefined)
+  queues.set(id, tail)
+  void tail.then(() => {
+    if (queues.get(id) === tail) queues.delete(id)
+  })
+  return next
 }
 
 /** The rename errors a virus scanner or the indexer holding the file causes on Windows, for a moment. A rename refused with
@@ -228,10 +225,8 @@ export const ANNOTATION_RENAME_RETRY_CODES: readonly string[] = ['EPERM', 'EACCE
 const ANNOTATION_RENAME_ATTEMPTS = 5
 export const ANNOTATION_RENAME_RETRY_TOTAL_MS = 100 * ((ANNOTATION_RENAME_ATTEMPTS - 1) * ANNOTATION_RENAME_ATTEMPTS) / 2
 
-async function renameRetrying(from: string, to: string, before?: () => Promise<void>): Promise<void> {
+async function renameRetrying(from: string, to: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
-    // DSN R5 (T1): asked again before each try, so a rename that waited out a held file never lands after its lock was lost.
-    await before?.()
     try {
       return await rename(from, to)
     } catch (err) {
@@ -242,14 +237,12 @@ async function renameRetrying(from: string, to: string, before?: () => Promise<v
 }
 
 /** Write `text` to `target` whole or not at all: a temp file beside it, then a rename (tried again while Windows refuses it
- *  for a moment). The temp file never outlives a failure, and `fence`, when given, rejects to stop it before the rename. */
-async function writeAtomic(target: string, text: string, fence?: () => Promise<void>): Promise<void> {
+ *  for a moment). The temp file never outlives a failure. */
+async function writeAtomic(target: string, text: string): Promise<void> {
   const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
   try {
     await writeFile(tmp, text, 'utf8')
-    // DSN R5 (T1): a writer under a lock checks it still holds it just before each try of the rename, and writes nothing
-    // when not.
-    await renameRetrying(tmp, target, fence)
+    await renameRetrying(tmp, target)
   } catch (err) {
     await rm(tmp, { force: true })
     throw err
@@ -344,8 +337,8 @@ async function keepPending(file: string, keys: PendingKey[]): Promise<boolean> {
  * WPA fix M2: a world key is its root's project key, and WPA gave a few spellings of a folder (Git Bash `/c/...`, Cygwin, WSL
  * `/mnt/c/...`, doubled separators) the canonical key instead of their own. A normal Windows root keeps its key, so this is a
  * no-op for it. For a root whose key changed, the annotations a person made under its older keys follow it to the new key the
- * first time the world opens. Fix round 2 (R-M2): it runs under the annotation store's lock on the new key's file (so an add
- * in the world host cannot replace the copy, nor the copy an add); every older key that has a file is merged in, in the order
+ * first time the world opens. Fix round 2 (R-M2), DSN R6 (D6-1a): it runs in the annotations folder's queue, as every write
+ * there does (so an add cannot replace the copy, nor the copy an add); every older key that has a file is merged in, in the order
  * given, a claim found under two keys kept once, each item capped as an add caps it; the file is written whole (a temp file,
  * then a rename). A file the new key already has keeps every claim it holds (they are the newer ones), no older file is
  * ever deleted, and it never throws. Resolves with the older keys it merged, or an empty list.
@@ -364,7 +357,7 @@ async function keepPending(file: string, keys: PendingKey[]): Promise<boolean> {
  * ADOPT_RETRY_BACKOFF_MS). An open before any key is due reads only the record; a key tried ADOPT_RETRY_OPENS times is
  * given up on, with a log line, and stays in the record so that no later open reads it again.
  */
-export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys: readonly string[], deps: { sleep?: Sleep; now?: () => number; lock?: AnnotationLockDeps } = {}): Promise<string[]> {
+export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys: readonly string[], deps: { sleep?: Sleep; now?: () => number } = {}): Promise<string[]> {
   const others = aliasKeys.filter((k, i) => k && k !== key && aliasKeys.indexOf(k) === i)
   if (!key || others.length === 0) return []
   const sleep = deps.sleep ?? pause
@@ -373,7 +366,7 @@ export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys
   const pendingFile = `${target}${ADOPT_PENDING_SUFFIX}`
   const exists = (f: string): Promise<boolean> => access(f).then(() => true, () => false)
   const had = await exists(target)
-  // The common case, every open after the first: one look for a record, no lock taken.
+  // The common case, every open after the first: one look for a record, nothing queued.
   const pending = await readPending(pendingFile)
   if (had && !pending) return []
   const at = now()
@@ -383,7 +376,7 @@ export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys
   // With a file of its own, the new key needs only the keys in the record; without one (nothing merged yet, or a crash
   // came between the record and the merged file) every key but those waiting out a back-off.
   const wanted = had ? prior.filter((p) => !waits(p.key)).map((p) => p.key) : others.filter((k) => !waits(k))
-  if (wanted.length === 0 && later.length > 0) return [] // none due yet: no read, no lock (M5)
+  if (wanted.length === 0 && later.length > 0) return [] // none due yet: no read, nothing queued (M5)
   /** M5: the record's entries for `keys`, tried once more now: due again after a longer back-off, or given up on. */
   const triedNow = (keys: string[]): PendingKey[] => keys.map((k): PendingKey => {
     const tries = (prior.find((p) => p.key === k)?.tries ?? 0) + 1
@@ -400,7 +393,7 @@ export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys
   }
   if (!had && !pending && found.length === 0 && unread.length === 0) return []
   try {
-    return await withAnnotationFileLock(target, async (hold) => {
+    return await serialized(annotationsFolder(dir), async () => {
       let own: Record<string, Claim[]> | null = null
       if (await exists(target)) {
         // The new key's own claims, newer than any older key's; when `had` is false, the world host saved them while we read.
@@ -427,11 +420,11 @@ export async function adoptAnnotationAliases(dir: string, key: string, aliasKeys
           }
         }
         for (const id of Object.keys(merged)) merged[id] = capClaims(merged[id])
-        await writeAtomic(target, JSON.stringify(merged), async () => { if (!(await stillHeld(hold))) throw new AnnotationFenceLost() })
+        await writeAtomic(target, fileText(merged, false))
       }
       if (!first) await keepPending(pendingFile, record) // no key added: after the merged file
       return found.map(([old]) => old)
-    }, deps.lock)
+    })
   } catch {
     // The file could not be written: every older key's file stays as it was. HOLD-B #17 (WP5 N1): every key this open wanted
     // goes in the record, tried once more, so a later open tries it again after its back-off. The record is also what tells a
@@ -534,10 +527,13 @@ function movedAfter(shown: Record<string, Claim[]>, map: ReadonlyMap<string, str
   return JSON.stringify(out) === JSON.stringify(moved) ? null : out
 }
 
-/** A world's stored annotations as read: the claims, and whether its design notes were moved in (MIGRATED_KEY). */
+
+/** A world's stored annotations as read: the claims, whether its design notes were moved in (MIGRATED_KEY), and the adds
+ *  not final yet (PENDING_KEY). */
 interface Stored {
   all: Record<string, Claim[]>
   migrated: boolean
+  pending: PendingOp[]
 }
 
 /** What a transaction read, and the backup its next write of the file needs first: none, the file moved aside (it does not
@@ -546,8 +542,8 @@ interface StoredForWrite extends Stored {
   backup: 'move' | 'copy' | null
 }
 
-/** Seams for tests: the file read, the wait between reads of a held file, the clock that stamps a backup and times the lock,
- *  and the write of the annotations file (handed the real write, to make it or fail it). */
+/** Seams for tests: the file read, the wait between reads of a held file, the clock that stamps a backup, and the write of
+ *  the annotations file (handed the real write, to make it or fail it). */
 export interface AnnotationStoreDeps {
   readFile?: (file: string, encoding: 'utf8') => Promise<string>
   sleep?: Sleep
@@ -555,33 +551,42 @@ export interface AnnotationStoreDeps {
   writeFileAtomic?: (file: string, text: string, write: (file: string, text: string) => Promise<void>) => Promise<void>
 }
 
-/** DSN R5 (T1): how many times a transaction that lost its lock, or found a file it holds changed, starts again from a fresh
- *  read before it fails with AnnotationLockError. */
-export const ANNOTATION_TX_TRIES = 3
-
-/** One transaction on a world's annotations: the files it read and holds, and how to take back what it wrote. */
+/** One transaction on a world's annotations, inside its folder's queued write: the adds it wrote pending, and the op ids a
+ *  design's save recorded in it. */
 interface Tx {
+  key: string
   file: string
-  /** The design's world file, read with the annotations and fenced with them; null for any other key. */
-  design: string | null
-  hold: AnnotationLockHold
-  text: string | null
-  designText: string | null
-  lost: boolean
-  closed: boolean
-  undos: Array<{ done: boolean; run: AnnotationUndo }>
+  ops: string[]
+  recorded: Set<string>
 }
-
-/** The transaction running in this async context. Shared by every store in the process, so a store made on the same
- *  folder joins a transaction another began on the same file instead of waiting for its lock (tx.file is the path). */
-const transactions = new AsyncLocalStorage<Tx>()
 
 /** No such file: a missing file reads as none. */
 const isMissing = (err: unknown): boolean => codeOf(err) === 'ENOENT'
 
+/**
+ * DSN R6 (D6-2, D6-3): the claims with every pending add that is not kept taken back, newest first: exactly the claims its
+ * op wrote go, and what its cap took comes back (oldest first, as it was); a note it showed again that had been copied away
+ * from the part (`moved`) is copied away again. `moved` is null when the record is unchanged.
+ */
+function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[], record: Moved, keep: (op: string) => boolean): { all: Record<string, Claim[]>; moved: Moved | null } {
+  const out: Record<string, Claim[]> = Object.assign(Object.create(null), all)
+  let moved: Moved | null = null
+  for (const p of [...pending].reverse()) {
+    if (keep(p.op)) continue
+    const next = capClaims([...p.evicted, ...(out[p.itemId] ?? []).filter((c) => opOf.get(c) !== p.op)])
+    if (next.length > 0) out[p.itemId] = next
+    else delete out[p.itemId]
+    if (p.moved !== undefined) {
+      moved ??= Object.assign(Object.create(null), record) as Moved
+      const away = moved[p.itemId] ?? []
+      if (!away.includes(p.moved)) moved[p.itemId] = [...away, p.moved]
+    }
+  }
+  return { all: out, moved }
+}
+
 export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {}): AnnotationStore {
   const folder = annotationsFolder(dir)
-  const lock = createKeyedLock()
   const fileOf = (key: string): string => annotationsFileOf(dir, key)
   const movedOf = (key: string): string => `${fileOf(key)}${MOVED_SUFFIX}`
   const designOf = (key: string): string | null => (key.startsWith('design:') ? join(dir, 'world', worldFileName(key)) : null)
@@ -603,7 +608,7 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
   /** What a file's text holds: none for no file, and for one that does not parse (DSN R5, T5: read as empty, and moved
    *  aside by the next write), which `backup` says. */
   const parse = (text: string | null): StoredForWrite => {
-    const none = (backup: StoredForWrite['backup']): StoredForWrite => ({ all: cleanFile(undefined), migrated: false, backup })
+    const none = (backup: StoredForWrite['backup']): StoredForWrite => ({ all: cleanFile(undefined), migrated: false, pending: [], backup })
     if (text === null) return none(null)
     let parsed: unknown
     try {
@@ -612,174 +617,161 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
       return none('move')
     }
     const cleaned = cleanFile(parsed)
+    const pending = cleanPending(parsed)
+    const migrated = markedIn(parsed)
     // N1: a write keeps only what this version reads. A file holding more (an evidence kind or claim state it does not
     // know, a field or shape of a later version, past a cap) goes into the backups first, untouched.
-    return { all: cleaned, migrated: markedIn(parsed), backup: loses(cleaned, parsed) ? 'copy' : null }
+    return { all: cleaned, migrated, pending, backup: fileText(cleaned, migrated, pending) !== JSON.stringify(parsed) ? 'copy' : null }
   }
 
-  /** For display: what can be read, nothing when the file is missing, unreadable or broken. */
-  const read = async (key: string): Promise<Stored> => {
+  /** The stored annotations, read strictly: a file that cannot be read rejects (ANNOTATIONS_READ_FAILED). */
+  const readStrict = async (file: string, what: string): Promise<StoredForWrite> => {
     try {
-      return parse(await readRaw(fileOf(key)))
-    } catch {
-      return { all: cleanFile(undefined), migrated: false }
+      return parse(await readRaw(file))
+    } catch (err) {
+      console.warn(`[world annotations] a world's annotations could not be read${what}: ${String(err)}`)
+      throw new WorldReadError('ANNOTATIONS_READ_FAILED')
     }
+  }
+
+  /**
+   * DSN R6 (D6-3): the op ids the key's design records (WorldDoc.annotationOps); none for a key that is not a design's or a
+   * design not saved. Rejects (WORLD_READ_FAILED) when the design cannot be read or is not a world: then no pending add can
+   * be settled.
+   */
+  const recordedOps = async (key: string): Promise<Set<string>> => {
+    const design = designOf(key)
+    if (design === null) return new Set()
+    let parsed: unknown
+    try {
+      const text = await readRaw(design)
+      if (text === null) return new Set()
+      parsed = JSON.parse(text)
+    } catch (err) {
+      console.warn(`[world annotations] a design could not be read, so its pending notes stay pending: ${String(err)}`)
+      throw new WorldReadError('WORLD_READ_FAILED')
+    }
+    if (!isRec(parsed) || !Array.isArray(parsed.buildings)) {
+      console.warn('[world annotations] a design is not a world, so its pending notes stay pending')
+      throw new WorldReadError('WORLD_READ_FAILED')
+    }
+    const ops = parsed.annotationOps
+    return new Set(Array.isArray(ops) ? ops.filter((o): o is string => typeof o === 'string') : [])
+  }
+
+  /**
+   * DSN R6 (D6-3): what a reader outside a transaction is shown: the stored annotations with every pending add the design
+   * does not record taken back (in memory; nothing is written), all of them when the design cannot be read. With pending
+   * adds, the file is read again after the design, so what the design says is never older than the file it is applied to: a
+   * pending add read then was not settled yet, so a design without its op id was saved before its op was recorded.
+   */
+  const visible = async (key: string): Promise<{ stored: Stored; moved: Moved }> => {
+    const file = fileOf(key)
+    let stored = parse(await readRaw(file))
+    if (stored.pending.length === 0) return { stored, moved: await readMoved(movedOf(key)) }
+    const inDesign = await recordedOps(key).catch(() => new Set<string>())
+    stored = parse(await readRaw(file))
+    const record = await readMoved(movedOf(key))
+    const back = rolledBack(stored.all, stored.pending, record, (op) => inDesign.has(op))
+    return { stored: { all: back.all, migrated: stored.migrated, pending: [] }, moved: back.moved ?? record }
   }
 
   /** The transaction running here on the key's file, if any (one begun by any store on the same folder). */
   const current = (key: string): Tx | undefined => {
-    const tx = transactions.getStore()
-    return tx && !tx.closed && tx.file === fileOf(key) ? tx : undefined
+    const w = writing.getStore()?.get(folderId(folder))
+    return w?.open ? w.txs.get(resolve(fileOf(key))) : undefined
   }
 
-  /** Marks the transaction lost: it writes nothing more, and starts again. */
-  const lose = (tx: Tx): never => {
-    tx.lost = true
-    throw new AnnotationFenceLost()
-  }
+  /** The stored annotations as the transaction holds them. Rejects (ANNOTATIONS_READ_FAILED) when they cannot be read. */
+  const readTx = (tx: Tx): Promise<StoredForWrite> => readStrict(tx.file, ', so nothing was added')
 
-  /** DSN R5 (T1): the fence, just before each write. The lock still holds this transaction's nonce, and the files it read
-   *  are as it last read or wrote them; otherwise it is lost. */
-  const fenceTx = async (tx: Tx): Promise<void> => {
-    if (tx.lost) lose(tx)
-    const textOf = async (file: string): Promise<string | null | undefined> => readRaw(file).catch(() => undefined)
-    if ((await textOf(tx.file)) !== tx.text) lose(tx)
-    if (tx.design !== null && (await textOf(tx.design)) !== tx.designText) lose(tx)
-    // The lock last, read straight from the disk, so nothing waits between it and the rename: a lock taken over while
-    // the files were read is still seen.
-    if (!(await stillHeld(tx.hold))) lose(tx)
-  }
-
-  /** The stored annotations as the transaction holds them, read again: a file changed since loses the transaction. */
-  const readTx = async (tx: Tx): Promise<StoredForWrite> => {
-    if (tx.lost) lose(tx)
-    let text: string | null
-    try {
-      text = await readRaw(tx.file)
-    } catch (err) {
-      console.warn(`[world annotations] a world's annotations could not be read, so nothing was added: ${String(err)}`)
-      throw new WorldReadError('ANNOTATIONS_READ_FAILED')
-    }
-    if (text !== tx.text) lose(tx)
-    return parse(text)
-  }
-
-  /** Writes the claims under the transaction's lock, fenced, after the backup the read asked for. Without that backup it
-   *  writes nothing. */
-  const writeTx = async (tx: Tx, all: Record<string, Claim[]>, migrated: boolean, backup: StoredForWrite['backup']): Promise<void> => {
-    await fenceTx(tx)
+  /** Writes the claims and the pending adds, after the backup the read asked for. Without that backup it writes nothing. */
+  const writeTx = async (tx: Tx, all: Record<string, Claim[]>, migrated: boolean, backup: StoredForWrite['backup'], pending: readonly PendingOp[]): Promise<void> => {
     if (backup === 'move') {
       // Kept for inspection, never written over: without the backup nothing is written.
       if (!(await moveAside(tx.file, { now, sleep }))) {
         console.warn("[world annotations] a world's annotations do not parse and could not be moved aside, so nothing was added")
         throw new WorldReadError('ANNOTATIONS_READ_FAILED')
       }
-      tx.text = null
     } else if (backup === 'copy' && !(await copyAside(tx.file, { now, sleep }))) {
       console.warn("[world annotations] a world's annotations hold notes this version cannot read and could not be backed up, so nothing was added")
       throw new WorldReadError('ANNOTATIONS_READ_FAILED')
     }
-    const text = fileText(all, migrated)
-    await writeFileAtomic(tx.file, text, (file, t) => writeAtomic(file, t, () => fenceTx(tx)))
-    tx.text = text
-  }
-
-  /** The record of claims copied away, written under the transaction's lock once its fence holds. */
-  const writeMovedTx = async (tx: Tx, key: string, moved: Moved): Promise<void> => {
-    await fenceTx(tx)
-    await writeMoved(movedOf(key), moved)
-  }
-
-  /** The transaction's first read, under the lock: the annotations, and a design's world file. Rejects, writing nothing,
-   *  when either cannot be read. */
-  const begin = async (key: string, hold: AnnotationLockHold, undos: Tx['undos']): Promise<Tx> => {
-    const file = fileOf(key)
-    const design = designOf(key)
-    let text: string | null
-    try {
-      text = await readRaw(file)
-    } catch (err) {
-      console.warn(`[world annotations] a world's annotations could not be read, so nothing was added: ${String(err)}`)
-      throw new WorldReadError('ANNOTATIONS_READ_FAILED')
-    }
-    let designText: string | null = null
-    if (design !== null) {
-      try {
-        designText = await readRaw(design)
-      } catch (err) {
-        console.warn(`[world annotations] a design could not be read, so nothing was changed: ${String(err)}`)
-        throw new WorldReadError('WORLD_READ_FAILED')
-      }
-    }
-    return { file, design, hold, text, designText, lost: false, closed: false, undos }
+    await writeFileAtomic(tx.file, fileText(all, migrated, pending), (file, t) => writeAtomic(file, t))
   }
 
   /**
-   * DSN R5: the one transaction for every change to a world's notes, claims or names. Under the keyed lock and the file
-   * lock, it reads the annotations (and a design's world file) and runs `work`, whose reads and writes in this store go
-   * through it. Each write is fenced (fenceTx): a lost lock or a file changed under it stops the write, and the whole
-   * transaction starts again from a fresh read, after taking back what its writes so far added, up to ANNOTATION_TX_TRIES
-   * times; then it fails with AnnotationLockError. Any other failure of `work` takes back what it added and rejects.
-   * A call from inside a transaction on the same key joins it.
+   * DSN R6 (D6-3): settles the file's pending adds as one commit: each one whose op id is in `kept` is final (it leaves the
+   * list), every other one is taken back (rolledBack). The record of claims copied away is written first, so a failure
+   * between the two leaves the add pending and hidden, and settling it again changes the record no further. Rejects when a
+   * write fails, leaving the adds pending.
+   */
+  const settle = async (tx: Tx, kept: ReadonlySet<string>): Promise<void> => {
+    const { all, migrated, backup, pending } = await readTx(tx)
+    if (pending.length === 0) return
+    const record = await readMoved(movedOf(tx.key))
+    const back = rolledBack(all, pending, record, (op) => kept.has(op))
+    if (back.moved !== null) await writeMoved(movedOf(tx.key), back.moved)
+    await writeTx(tx, back.all, migrated, backup, [])
+  }
+
+  /** A transaction's first read: the annotations, with any pending adds an earlier transaction left (a crash, a failed
+   *  commit) settled first by what the design records. Rejects, writing nothing, when the annotations cannot be read, or the
+   *  design cannot be while adds are pending; rejects when the settling write fails. */
+  const begin = async (key: string): Promise<Tx> => {
+    await mkdir(folder, { recursive: true })
+    const tx: Tx = { key, file: fileOf(key), ops: [], recorded: new Set() }
+    const { pending } = await readTx(tx)
+    if (pending.length > 0) await settle(tx, await recordedOps(key))
+    return tx
+  }
+
+  /**
+   * DSN R6: the one transaction for every change to a world's notes, claims and names. It runs in the folder's queue
+   * (serialized), so no other write of this process to the folder runs meanwhile, and main is the one process that writes.
+   * It settles what an earlier one left pending (begin), runs `work`, whose reads and writes in this store go through it,
+   * and then settles the adds it wrote pending: final when the design's save recorded their op ids (StoreTx.recorded, or
+   * the design file says so), taken back otherwise, whether `work` resolved or rejected. A settling write that fails is
+   * logged and left pending, to be settled by the next transaction or start-up; it does not change the answer. A call from
+   * inside a transaction on the same key joins it.
    */
   const transact = <T>(key: string, work: (tx: StoreTx) => Promise<T>): Promise<T> => {
-    const joined = current(key)
     const handle = (tx: Tx): StoreTx => ({
-      fence: () => fenceTx(tx),
-      track: async () => {
-        // The design's world file as this transaction just wrote it; one that cannot be read loses it.
+      pending: () => [...tx.ops],
+      recorded: (ops) => { for (const op of ops) tx.recorded.add(op) }
+    })
+    const joined = current(key)
+    if (joined) return work(handle(joined))
+    return serialized(folder, async () => {
+      const w = writing.getStore()?.get(folderId(folder)) as Writing
+      const tx = await begin(key)
+      const id = resolve(tx.file)
+      w.txs.set(id, tx)
+      const end = async (): Promise<void> => {
+        w.txs.delete(id)
+        if (tx.ops.length === 0) return
         try {
-          tx.designText = tx.design === null ? null : await readRaw(tx.design)
-        } catch {
-          tx.lost = true
+          const onDisk = await recordedOps(key).catch(() => new Set<string>())
+          await settle(tx, new Set([...tx.recorded, ...[...onDisk].filter((op) => tx.ops.includes(op))]))
+        } catch (err) {
+          console.warn(`[world annotations] a transaction's pending notes could not be settled now; the next one settles them: ${String(err)}`)
         }
       }
-    })
-    if (joined) return work(handle(joined))
-    const takeBack = async (undos: Tx['undos']): Promise<void> => {
-      for (const undo of [...undos].reverse()) if (!undo.done) await undo.run()
-    }
-    return lock(key, async () => {
-      await mkdir(folder, { recursive: true })
-      let carried: Tx['undos'] = []
-      for (let attempt = 1; ; attempt++) {
-        let tx: Tx | null = null
-        try {
-          return await withAnnotationFileLock(fileOf(key), async (hold) => {
-            const started = await begin(key, hold, carried)
-            tx = started
-            try {
-              return await transactions.run(started, async () => {
-                // What a lost try added is taken back first, under this try's lock.
-                await takeBack(started.undos)
-                if (attempt > ANNOTATION_TX_TRIES) throw new AnnotationLockError()
-                try {
-                  return await work(handle(started))
-                } catch (err) {
-                  if (!started.lost && !(err instanceof AnnotationFenceLost)) await takeBack(started.undos).catch(() => undefined)
-                  throw err
-                }
-              })
-            } finally {
-              started.closed = true
-            }
-          }, { sleep, now })
-        } catch (err) {
-          // Only a fence loses a transaction, and only one begun: anything else, a failed first read included, rejects.
-          const lostTx = tx as Tx | null
-          if (lostTx === null || (!(err instanceof AnnotationFenceLost) && !lostTx.lost)) throw err
-          carried = lostTx.undos
-          const pending = carried.some((u) => !u.done)
-          if (attempt >= ANNOTATION_TX_TRIES && (!pending || attempt >= 2 * ANNOTATION_TX_TRIES)) throw new AnnotationLockError()
-        }
+      try {
+        const out = await work(handle(tx))
+        await end()
+        return out
+      } catch (err) {
+        await end()
+        throw err
       }
     })
   }
 
   /** Adds each claim of `byItem` a part does not hold yet, after its own, in the order given: one held, or copied away from
    *  the part (`moved`), is left out, and a runtime-names claim only when the part holds none (the store's is newer). The
-   *  part is capped as an add caps it. True when one was added. */
-  const addInto = (all: Record<string, Claim[]>, moved: Moved, byItem: Record<string, Claim[]>): boolean => {
+   *  part is capped as an add caps it, and each claim added carries `op`. True when one was added. */
+  const addInto = (all: Record<string, Claim[]>, moved: Moved, byItem: Record<string, Claim[]>, op?: string): boolean => {
     let added = false
     for (const [id, list] of Object.entries(byItem)) {
       const have = all[id] ?? []
@@ -793,6 +785,7 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
           named = true
         }
         held.add(claimKey(claim))
+        if (op !== undefined) opOf.set(claim, op)
         more.push(claim)
       }
       if (more.length === 0) continue
@@ -802,54 +795,31 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
     return added
   }
 
-  /** The undo of one add: it takes back only that claim, puts back the runtime-names claim it replaced when the part holds
-   *  none, and never a note the cap took (DSN R5, T2). Run again, it changes nothing. */
-  const undoOf = (key: string, itemId: string, clean: Claim, replaced: Claim | undefined, wasMoved: boolean): Tx['undos'][number] => {
-    const entry: Tx['undos'][number] = {
-      done: false,
-      run: () => transact(key, async () => {
-        if (entry.done) return
-        const tx = current(key) as Tx
-        const { all, migrated, backup } = await readTx(tx)
-        const mine = claimKey(clean)
-        const have = all[itemId] ?? []
-        if (!have.some((c) => claimKey(c) === mine)) {
-          entry.done = true
-          return
-        }
-        if (wasMoved) {
-          // The add showed again a claim copied away from the id: copied away again, and the file keeps it, as before.
-          const moved = await readMoved(movedOf(key))
-          if (!moved[itemId]?.includes(mine)) await writeMovedTx(tx, key, { ...moved, [itemId]: [...(moved[itemId] ?? []), mine] })
-          entry.done = true
-          return
-        }
-        let next = have.filter((c) => claimKey(c) !== mine)
-        if (replaced && !next.some(isRuntime)) next = capClaims([...next, replaced])
-        if (next.length > 0) all[itemId] = next
-        else delete all[itemId]
-        await writeTx(tx, all, migrated, backup)
-        entry.done = true
-      })
-    }
-    return entry
-  }
-
   return {
-    list: async (key) => shownClaims((await read(key)).all, await readMoved(movedOf(key))),
+    list: async (key) => {
+      try {
+        const { stored, moved } = await visible(key)
+        return shownClaims(stored.all, moved)
+      } catch {
+        return cleanFile(undefined)
+      }
+    },
     listStrict: async (key, missing) => {
       const tx = current(key)
       let stored: Stored
-      if (tx) stored = await readTx(tx)
-      else {
+      let moved: Moved
+      if (tx) {
+        // Inside its transaction a writer sees every add, its own pending ones included.
+        stored = await readTx(tx)
+        moved = await readMoved(movedOf(key))
+      } else {
         try {
-          stored = parse(await readRaw(fileOf(key)))
+          ;({ stored, moved } = await visible(key))
         } catch (err) {
           console.warn(`[world annotations] a world's annotations could not be read: ${String(err)}`)
           throw new WorldReadError('ANNOTATIONS_READ_FAILED')
         }
       }
-      const moved = await readMoved(movedOf(key))
       // DSN R5 (T3): an unmarked key shows, in memory, what moving `missing` into it would hold. Nothing is written.
       if (missing && !stored.migrated) addInto(stored.all, moved, missing)
       return { byItem: shownClaims(stored.all, moved), migrated: stored.migrated }
@@ -858,42 +828,43 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
     add: async (key, itemId, claim) => {
       const clean = cleanClaim(claim)
       if (clean === null) throw new Error('annotation needs text, a state and evidence')
-      return transact(key, async () => {
+      // D6-3: an add inside a design's running transaction (the designer's annotate) is pending until its save records it.
+      const pends = key.startsWith('design:') && current(key) !== undefined
+      await transact(key, async () => {
         const tx = current(key) as Tx
-        const { all, migrated, backup } = await readTx(tx)
-        let have = all[itemId] ?? []
+        const { all, migrated, backup, pending } = await readTx(tx)
+        const before = all[itemId] ?? []
         const moved = await readMoved(movedOf(key))
         const mine = claimKey(clean)
         const wasMoved = moved[itemId]?.includes(mine) ?? false
         // DSN R4 (D4-6): the same note on the part already, shown there, is not added again: no second slot under the cap.
-        if (!wasMoved && have.some((c) => claimKey(c) === mine)) return async () => undefined
+        if (!wasMoved && before.some((c) => claimKey(c) === mine)) return
+        const op = randomUUID()
+        opOf.set(clean, op)
+        // HOLD-B #37: a note copied away from this id and added here again is this part's now: shown, once, as the newest.
+        const next = capClaims([...(wasMoved ? before.filter((c) => claimKey(c) !== mine) : before), clean])
+        const kept = new Set(next)
+        all[itemId] = next
+        const entry: PendingOp[] = pends ? [{ op, key, itemId, evicted: before.filter((c) => !kept.has(c)), ...(wasMoved ? { moved: mine } : {}) }] : []
+        await writeTx(tx, all, migrated, backup, [...pending, ...entry])
+        if (pends) tx.ops.push(op)
         if (wasMoved) {
-          // HOLD-B #37: a note copied away from this id and added here again is this part's now: shown, once, as the newest.
-          // The record goes first: when it cannot be written, nothing is. On purpose the other way round is not covered: when
-          // the record lands and the file write below fails, the add rejects, yet the note shows under the id at its old place
-          // (holdb-review M5). It is the note the person just added there, so that loses nothing, and the add can be retried.
+          // After the file: a failure between the two leaves the note copied away, so an add that rejected shows nothing.
           const left = moved[itemId].filter((k) => k !== mine)
           if (left.length > 0) moved[itemId] = left
           else delete moved[itemId]
-          await writeMovedTx(tx, key, moved)
-          have = have.filter((c) => claimKey(c) !== mine)
+          await writeMoved(movedOf(key), moved)
         }
-        const replaced = isRuntime(clean) ? have.filter(isRuntime).slice(-1)[0] : undefined
-        all[itemId] = capClaims([...have, clean])
-        await writeTx(tx, all, migrated, backup)
-        const undo = undoOf(key, itemId, clean, replaced, wasMoved)
-        tx.undos.push(undo)
-        return undo.run
       })
     },
     addMissing: (key, byItem) =>
       transact(key, async () => {
         const tx = current(key) as Tx
-        const { all, migrated, backup } = await readTx(tx)
+        const { all, migrated, backup, pending } = await readTx(tx)
         // DSN R5 (T2): computed in the transaction, from the store as it is now, and skipped once the key is marked.
         if (migrated) return
-        addInto(all, await readMoved(movedOf(key)), byItem)
-        await writeTx(tx, all, true, backup)
+        addInto(all, await readMoved(movedOf(key)), byItem, randomUUID())
+        await writeTx(tx, all, true, backup, pending)
       }),
     copyRenamed: async (key, renames) => {
       const map = new Map(Object.entries(renames))
@@ -904,21 +875,39 @@ export function createAnnotationStore(dir: string, deps: AnnotationStoreDeps = {
         const next = copyClaims(all, map, shown)
         return { next: next === all ? null : next, moved: movedAfter(shown, map, record) }
       }
-      const first = plan((await read(key)).all, await readMoved(movedOf(key)))
-      // The common case: nothing to copy and nothing to record, no lock taken.
+      // The common case: nothing to copy and nothing to record, nothing queued. A file that cannot be read has nothing to copy.
+      const first = await visible(key).then(({ stored, moved }) => plan(stored.all, moved), () => ({ next: null, moved: null }))
       if (first.next === null && first.moved === null) return
       await transact(key, async () => {
         const tx = current(key) as Tx
-        const { all, migrated, backup } = await readTx(tx)
+        const { all, migrated, backup, pending } = await readTx(tx)
         const { next, moved } = plan(all, await readMoved(movedOf(key)))
         if (next !== null) {
           for (const id of Object.keys(next)) next[id] = capClaims(next[id])
-          await writeTx(tx, next, migrated, backup)
+          await writeTx(tx, next, migrated, backup, pending)
         }
         // HOLD-B #37: after the copy, so a failure between the two leaves the old id's claims shown, as before the record.
         // A record that cannot be written rejects, so the compile saves nothing and the next one copies and records again.
-        if (moved !== null) await writeMovedTx(tx, key, moved)
+        if (moved !== null) await writeMoved(movedOf(key), moved)
       })
+    },
+    recover: async () => {
+      let names: string[]
+      try {
+        names = await readdir(folder)
+      } catch {
+        return
+      }
+      for (const name of names.filter((n) => /^[0-9a-f]{64}\.json$/.test(n))) {
+        try {
+          const { pending } = parse(await readRaw(join(folder, name)))
+          const key = pending.find((p) => resolve(fileOf(p.key)) === resolve(folder, name))?.key
+          // The empty transaction's begin settles the file's pending adds by what its design records.
+          if (key !== undefined) await transact(key, async () => undefined)
+        } catch (err) {
+          console.warn(`[world annotations] a world's pending notes could not be settled at start-up; the next write settles them: ${String(err)}`)
+        }
+      }
     }
   }
 }
@@ -1096,7 +1085,7 @@ export const hasPart = (doc: WorldDoc, id: string): boolean => doc.buildings.som
  * load merges them in, and a save leaves them out of the file (DSN R3-2), so the store's cap and a failed store write
  * decide what shows. A design file saved before that carried its notes; they move into the store once per key, across
  * restarts, the key marked in the same write (DSN R4, D4-4).
- * DSN R5: every change goes through one transaction (AnnotationStore.transact, `transact` here). A load only reads (T3): a
+ * DSN R5, R6: every change goes through one transaction (AnnotationStore.transact, `transact` here). A load only reads (T3): a
  * key not marked yet shows, in memory, the store's notes and what the move would add, and writes nothing, and a store that
  * cannot be read fails the load (T4), whether the key is marked or not. The move happens in a write's transaction, computed
  * there from the design and the store as they are then, and is skipped once the key is marked (T2); a design a newer
@@ -1105,16 +1094,21 @@ export const hasPart = (doc: WorldDoc, id: string): boolean => doc.buildings.som
  */
 export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationStore, 'listStrict' | 'addMissing' | 'transact'>): WorldStore {
   const isDesign = (key: string): boolean => key.startsWith('design:')
-  const loadMerged = async (key: string, forWrite: boolean): Promise<WorldDoc | null> => {
-    const doc = await (forWrite && store.loadForWrite ? store.loadForWrite(key) : store.load(key))
+  // DSN R6 (D6-4): every load of a design only reads, a write's included: one that does not read rejects (WORLD_READ_FAILED)
+  // and nothing is moved aside or written. Only a save's own load, about to replace a file it found broken, moves it aside.
+  const loadMerged = async (key: string): Promise<WorldDoc | null> => {
+    const doc = await store.load(key)
     if (!doc || !isDesign(key)) return doc
     const { byItem, migrated } = await annotations.listStrict(key, fileNotes(doc))
-    return mergeDesign(withoutNotes(doc), byItem, doc.runtimeHandSet, !migrated)
+    const out = mergeDesign(withoutNotes(doc), byItem, doc.runtimeHandSet, !migrated)
+    // The op ids a save recorded are the store's business (D6-3): each save records its own.
+    delete out.annotationOps
+    return out
   }
   /** The move of a design's notes into the store (D4-4), inside a write's transaction: once per key, never for a newer
    *  Termpolis's design, and from the design and store as they are now. */
   const migrate = async (key: string): Promise<void> => {
-    const doc = await (store.loadForWrite ?? store.load)(key)
+    const doc = await store.load(key)
     if (!doc || doc.savedByNewer) return
     if ((await annotations.listStrict(key)).migrated) return
     await annotations.addMissing(key, fileNotes(doc))
@@ -1126,8 +1120,7 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
     })
   return {
     ...store,
-    load: (key) => loadMerged(key, false),
-    loadForWrite: (key) => loadMerged(key, true),
+    load: loadMerged,
     transact,
     save: async (doc, opts) => {
       if (!isDesign(doc.projectKey)) return store.save(doc, opts)
@@ -1135,10 +1128,16 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
       await transact(key, async (tx) => {
         const { byItem } = await annotations.listStrict(key)
         const out = withoutStored(withoutNotes(doc), byItem)
-        await store.save(out, { ...opts, fence: tx.fence })
-        await tx.track()
-        // A design key saves a copy: the newer-world mark the store puts on it belongs to the caller's doc too.
+        // DSN R6 (D6-3): the design records the op ids of the notes this transaction added, so they are final once it lands.
+        const ops = tx.pending()
+        if (ops.length > 0) out.annotationOps = [...ops]
+        else delete out.annotationOps
+        delete out.savedByNewer
+        await store.save(out, opts)
+        // A design key saves a copy: the newer-world mark the store puts on it belongs to the caller's doc too. A refused
+        // save recorded nothing, so the notes are taken back.
         if (out.savedByNewer) doc.savedByNewer = true
+        else tx.recorded(ops)
       })
     }
   }
@@ -1146,3 +1145,85 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
 
 /** The claim a person's hand-set service names are stored as (ipc.ts makes the same one). */
 const handMade = (names: string[]): Claim => ({ text: runtimeText(names), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+
+// ── DSN R6 (D6-1a): one writer ───────────────────────────────────────────────────────────────────
+
+/** A write a world host asks main to make on its notes: main's queue makes every write, the host makes none. */
+export type AnnotationIntent =
+  | { op: 'add'; key: string; itemId: string; claim: Claim }
+  | { op: 'copyRenamed'; key: string; renames: Record<string, string> }
+
+/** Main's answer to an intent, as it crosses the process boundary (an Error does not survive structured clone). */
+export type AnnotationAnswer = { ok: true } | { ok: false; error: { message: string; name: string; code?: string } }
+
+/** The fixed answer when main has no writer to make a write, or the write failed on the disk: WORLD_SAVE_FAILED's words. */
+const saveFailedError = { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' }
+const saveFailed = (): AnnotationAnswer => ({ ok: false, error: { ...saveFailedError } })
+
+/** The intent `raw` carries when it is well formed: a project world's key (a design is written by its designer, in main). */
+function intentOf(raw: unknown): AnnotationIntent | null {
+  if (!isRec(raw) || typeof raw.key !== 'string' || raw.key === '' || raw.key.startsWith('design:')) return null
+  if (raw.op === 'add' && typeof raw.itemId === 'string') return { op: 'add', key: raw.key, itemId: raw.itemId, claim: raw.claim as Claim }
+  if (raw.op === 'copyRenamed' && isRec(raw.renames) && Object.values(raw.renames).every((v) => typeof v === 'string')) {
+    return { op: 'copyRenamed', key: raw.key, renames: raw.renames as Record<string, string> }
+  }
+  return null
+}
+
+/**
+ * DSN R6 (D6-1a): main makes a host's write in its one queue and answers. With no store (main has none, so nothing can be
+ * written) the answer is WORLD_SAVE_FAILED and nothing is written. A read failure keeps its code (ANNOTATIONS_READ_FAILED);
+ * a failure on the disk goes out as WORLD_SAVE_FAILED, so no path on this computer leaves main, and the log gets the error.
+ */
+export async function answerAnnotationIntent(store: AnnotationStore | undefined, raw: unknown): Promise<AnnotationAnswer> {
+  const intent = intentOf(raw)
+  if (intent === null) return { ok: false, error: { message: 'annotation intent is not one main makes', name: 'Error' } }
+  if (!store) return saveFailed()
+  try {
+    if (intent.op === 'add') await store.add(intent.key, intent.itemId, intent.claim)
+    else await store.copyRenamed(intent.key, intent.renames)
+    return { ok: true }
+  } catch (err) {
+    if (err instanceof WorldReadError) return { ok: false, error: { message: err.message, name: err.name, code: err.code } }
+    if (err instanceof Error && typeof (err as NodeJS.ErrnoException).syscall !== 'string') return { ok: false, error: { message: err.message, name: err.name } }
+    console.warn('[annotations] a write failed:', err)
+    return saveFailed()
+  }
+}
+
+/** The error an answer carries, as the store would have thrown it (a read failure is a WorldReadError again). */
+function answerError(e: { message?: unknown; name?: unknown; code?: unknown } | undefined): Error {
+  const code = typeof e?.code === 'string' ? e.code : undefined
+  if (code === 'WORLD_READ_FAILED' || code === 'ANNOTATIONS_READ_FAILED' || code === 'SOURCES_READ_FAILED') return new WorldReadError(code)
+  // An answer with no words (a malformed one) is the save's failure.
+  if (typeof e?.message !== 'string' || e.message === '') return answerError(saveFailedError)
+  const err: Error & { code?: string } = new Error(e.message)
+  err.name = typeof e.name === 'string' && e.name !== '' ? e.name : 'Error'
+  if (code !== undefined) err.code = code
+  return err
+}
+
+/**
+ * DSN R6 (D6-1a): a world host's annotation store. Its reads are `local`'s, which only read; each write is an intent `ask`
+ * sends to main, resolving or rejecting as main's answer says, so the host never writes a notes file itself. A host has no
+ * transaction, no move of a design's notes and no start-up settling of its own: those are main's, and reject here.
+ */
+export function annotationClient(local: Pick<AnnotationStore, 'list' | 'listStrict'>, ask: (intent: AnnotationIntent) => Promise<AnnotationAnswer>): AnnotationStore {
+  const send = async (intent: AnnotationIntent): Promise<void> => {
+    const answer = await ask(intent)
+    if (!answer.ok) throw answerError(answer.error)
+  }
+  const mainOnly = async (): Promise<never> => {
+    throw new Error('annotations: only main writes this')
+  }
+  return {
+    list: (key) => local.list(key),
+    listStrict: (key, missing) => local.listStrict(key, missing),
+    add: (key, itemId, claim) => send({ op: 'add', key, itemId, claim }),
+    // Nothing renamed: nothing to copy, so nothing is asked (every compile calls it).
+    copyRenamed: async (key, renames) => (Object.keys(renames).length > 0 ? send({ op: 'copyRenamed', key, renames }) : undefined),
+    addMissing: mainOnly,
+    transact: mainOnly,
+    recover: mainOnly
+  }
+}

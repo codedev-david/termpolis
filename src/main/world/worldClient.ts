@@ -15,6 +15,7 @@ import { graphKeyForRoot, graphSnapshot, type GraphSnapshot } from '../codeGraph
 import { killUtility } from '../utilityKill'
 import { abortError } from '../hostLane'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type WorldDoc, type WorldProgressEvent, type WorldQuery, type WorldReadResult, type WorldUpdatedEvent } from '../../shared/world/types'
+import { answerAnnotationIntent, type AnnotationStore } from './annotations'
 import type { CloneSourceResult, SerializedError, UpdateSourceResult, WorldHead, WorldHostRequest, WorldHostResponse } from './worldHost'
 import { hideValue, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import type { TestRun } from './testStatus'
@@ -70,6 +71,9 @@ export interface WorldClientOptions {
   /** Evidence about a building's files (commit subjects, docs lines, memory decisions) for labelling, for the project at
    *  `root`. Absent, or throwing: labelling uses file excerpts alone. */
   context?: (root: string, members: string[]) => Promise<Evidence[]>
+  /** DSN R6 (D6-1a): main's annotation store, the one writer of every notes file: a host's write is an intent made here, in
+   *  its one queue, and answered. Absent: every such write is answered WORLD_SAVE_FAILED and nothing is written. */
+  annotations?: AnnotationStore
   /** The agent transcript files of the project at `root` (at most the 20 newest). The world host reads and parses them, never main. Absent, or throwing: none. */
   transcriptFiles?: (root: string) => Promise<string[]>
   /** The newest CI conclusion of the project at `root`, as runs of the files the commit changed, with the commit it
@@ -280,6 +284,15 @@ export function createWorldClient(
     }
   }
 
+  const answerAnnotations = async (tr: WorldHostTransport, id: number, intent: unknown): Promise<void> => {
+    const answer = await answerAnnotationIntent(opts.annotations, intent)
+    try {
+      tr.postMessage({ kind: 'annotations-result', id, answer })
+    } catch {
+      // the host went away while main wrote; the write stands, as any write main made
+    }
+  }
+
   const answerContext = async (tr: WorldHostTransport, id: number, projectKey: string, members: unknown): Promise<void> => {
     let evidence: Evidence[] = []
     const root = roots.get(projectKey)
@@ -387,6 +400,9 @@ export function createWorldClient(
         return
       case 'llm-cancel':
         cancelLlm((c) => c.tr === tr && c.id === m.id)
+        return
+      case 'annotations':
+        void answerAnnotations(tr, m.id, m.intent)
         return
       case 'context':
         void answerContext(tr, m.id, m.projectKey, m.members)

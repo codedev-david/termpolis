@@ -46,6 +46,14 @@ afterEach(async () => {
 const hashOf = (key: string): string => createHash('sha256').update(key).digest('hex')
 const folder = (): string => join(dir, 'world', 'annotations')
 const fileFor = (key: string): string => join(folder(), `${hashOf(key)}.json`)
+/** A key's notes file as stored, each claim's op id (DSN R6, D6-2) left out: the ids are random. */
+const storedFile = async (key: string): Promise<Record<string, Claim[]>> => {
+  const out = JSON.parse(await readFile(fileFor(key), 'utf8')) as Record<string, Claim[]>
+  for (const list of Object.values(out)) {
+    if (Array.isArray(list)) for (const c of list) if (c && typeof c === 'object') delete (c as { op?: unknown }).op
+  }
+  return out
+}
 
 
 /** Takes the next CLAIM_TRIES backup names after the last one there, as a backup's clock is read: every name a claim tries
@@ -87,7 +95,7 @@ describe('annotation store', () => {
       evidence: [{ kind: 'test', ref: 'a.test.ts', excerpt: 'from a test report' }, { kind: 'file', ref: 'a.ts:1', excerpt: 'x' }],
     })
     expect((await store.list('k')).b1[0].evidence).toEqual([{ kind: 'test', ref: 'a.test.ts' }, { kind: 'file', ref: 'a.ts:1', excerpt: 'x' }])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).b1[0].evidence[0]).toEqual({ kind: 'test', ref: 'a.test.ts' })
+    expect((await storedFile('k')).b1[0].evidence[0]).toEqual({ kind: 'test', ref: 'a.test.ts' })
     // One an older build wrote is read back without it.
     await writeFile(fileFor('k'), JSON.stringify({ b2: [{ text: 'old', state: 'verified', evidence: [{ kind: 'test', ref: 't', excerpt: 'from CI (gh)' }] }] }))
     expect((await store.list('k')).b2[0].evidence).toEqual([{ kind: 'test', ref: 't' }])
@@ -409,7 +417,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.add('k', 'b-keep', person('untouched'))
     await store.copyRenamed('k', { 'x-api-foo-com': 'x-api-foo-com--abc123', 'b-gone': 'b-new' })
     // The file keeps the old id's claims (an older build still finds them); HOLD-B #37: this build no longer shows them there.
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))).toEqual({
+    expect(await storedFile('k')).toEqual({
       'x-api-foo-com': [person('old note'), person('shared')],
       'x-api-foo-com--abc123': [person('shared'), person('old note')],
       'b-keep': [person('untouched')],
@@ -441,14 +449,14 @@ describe('annotation store copyRenamed (WP5)', () => {
     const list = (await store.list('k')).new
     expect(list).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
     expect(list[list.length - 1]).toEqual(person('o19'))
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).old).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+    expect((await storedFile('k')).old).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
   })
 
   it('copies once when another writer (the other world host store) copies at the same time', async () => {
     await createAnnotationStore(dir).add('k', 'old', person('n'))
     const [a, b] = [createAnnotationStore(dir), createAnnotationStore(dir)]
     await Promise.all([a.copyRenamed('k', { old: 'new' }), b.copyRenamed('k', { old: 'new' })])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))).toEqual({ old: [person('n')], new: [person('n')] })
+    expect(await storedFile('k')).toEqual({ old: [person('n')], new: [person('n')] })
     expect(await a.list('k')).toEqual({ new: [person('n')] })
   })
 
@@ -462,7 +470,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.add('k', 'b-foo--b2', person('about B'))
     await store.copyRenamed('k', { 'b-foo--b2': 'b-foo' }) // A goes: B takes the plain id back
     expect((await store.list('k'))['b-foo']).toEqual([person('about B')])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo']).toEqual([person('about A'), person('about B')])
+    expect((await storedFile('k'))['b-foo']).toEqual([person('about A'), person('about B')])
   })
 
   // holdb-codex-review MAJOR: a rename copies only the claims the old id shows. Those the record hides under it were copied
@@ -475,7 +483,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.copyRenamed('k', { foo: 'foo--b' }) // and B moves off foo too
     expect(await store.list('k')).toEqual({ 'foo--a': [person('about A')], 'foo--b': [person('about B')] })
     // The old id keeps both in the file, for an older build.
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).foo).toEqual([person('about A'), person('about B')])
+    expect((await storedFile('k')).foo).toEqual([person('about A'), person('about B')])
     // A third part moved off foo, with nothing of its own, takes nothing, and nothing is written.
     const before = await readFile(fileFor('k'), 'utf8')
     await store.copyRenamed('k', { foo: 'foo--c' })
@@ -685,7 +693,7 @@ describe('a design file without the notes the store holds (DSN R3-2)', () => {
       expect((await readdir(folder())).length).toBe(writes)
       // A world with no annotations yet: the move writes only the mark.
       await store.addMissing('fresh', { b1: [] })
-      expect(JSON.parse(await readFile(fileFor('fresh'), 'utf8'))).toEqual({ [MIGRATED_KEY]: true })
+      expect(await storedFile('fresh')).toEqual({ [MIGRATED_KEY]: true })
       expect(await store.listStrict('fresh')).toEqual({ byItem: {}, migrated: true })
     })
 
@@ -856,7 +864,7 @@ describe("a design's notes move into the store once, and the store is then their
     it('is written by addMissing with the claims, kept through an add and a copy, with no backup made, and is never a part', async () => {
       const store = createAnnotationStore(dir)
       await store.addMissing('k', { b1: [person('one')] })
-      expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))).toEqual({ b1: [person('one')], [MIGRATED_KEY]: true })
+      expect(await storedFile('k')).toEqual({ b1: [person('one')], [MIGRATED_KEY]: true })
       await store.add('k', 'b1', person('two'))
       await store.copyRenamed('k', { b1: 'b1--a' })
       expect(await store.listStrict('k')).toEqual({ byItem: { 'b1--a': [person('one'), person('two')] }, migrated: true })

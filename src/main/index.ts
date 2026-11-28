@@ -2852,6 +2852,10 @@ const worldSources = createSourceRegistry(worldUserData, {
 // Design worlds are written in main only, by the designer, annotations included (DSN D1); the world host refuses design keys.
 const worldDesignAnnotations = createAnnotationStore(worldUserData)
 const worldDesignStore = withAnnotations(createWorldStore(worldUserData), worldDesignAnnotations)
+// DSN R6 (D6-3): at start-up, before any write, each notes file's pending adds are kept when their design recorded them and
+// taken back when it did not (a crash between the two writes). It never rejects; a file it cannot settle now is settled
+// by the next write on its key, first.
+void worldDesignAnnotations.recover()
 const worldDesigner = createDesigner({
   exec: runHeadless,
   execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
@@ -2895,6 +2899,8 @@ const worldRuns = createWorldRuns({
   now: () => Date.now(),
 })
 const worldClient = createWorldClient(undefined, {
+  // DSN R6 (D6-1a): main writes every notes file, a project world's too; the host sends its writes here.
+  annotations: worldDesignAnnotations,
   transcriptFiles: worldRuns.transcriptFiles,
   ciRuns: worldRuns.ciRuns,
   userDataPath: () => app.getPath('userData'),

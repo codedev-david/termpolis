@@ -2965,3 +2965,51 @@ describe('the staged compile in the host', () => {
     expect(h.store.saves).toHaveLength(1)
   })
 })
+
+describe('DSN R6 (D6-1a): a host asks main for every notes write and makes none itself', () => {
+  const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+  const asked = (out: WorldHostResponse[]) => out.filter((m) => m.kind === 'annotations') as Extract<WorldHostResponse, { kind: 'annotations' }>[]
+  const notesDir = () => join(dir, 'world', 'annotations')
+
+  it("an annotate sends the add as an intent, waits for main's answer, and on yes answers the saved world", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const call = h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
+    for (let i = 0; i < 50 && asked(h.out).length === 0; i++) await tick()
+    const [ask] = asked(h.out)
+    expect(ask).toMatchObject({ kind: 'annotations', intent: { op: 'add', key: 'k1', itemId: 'b-api', claim: person('Front door') } })
+    expect(h.results()).toEqual([]) // still waiting on main
+    await h.send({ kind: 'annotations-result', id: 999, answer: { ok: true } }) // unknown id: ignored
+    expect(h.results()).toEqual([])
+    await h.send({ kind: 'annotations-result', id: ask.id, answer: { ok: true } })
+    await call
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+    // The host wrote no notes file of its own.
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it("main's no, or an answer that is neither, fails the annotate with the save words and nothing written", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    for (const [id, answer] of [[1, { ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } }], [2, { ok: 'yes' }], [3, undefined]] as const) {
+      const call = h.send({ kind: 'call', id, fn: 'annotate', args: ['k1', 'b-api', person('x')] })
+      for (let i = 0; i < 50 && asked(h.out).length < id; i++) await tick()
+      await h.send({ kind: 'annotations-result', id: asked(h.out)[id - 1].id, answer } as unknown as WorldHostRequest)
+      await call
+      expect(h.last()).toMatchObject({ kind: 'result', id, ok: false, error: { message: WORLD_SAVE_FAILED } })
+    }
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it('a post to main that throws (main gone) fails the write with the save words at once', async () => {
+    const out: WorldHostResponse[] = []
+    const host = createWorldHost((m) => {
+      if (m.kind === 'annotations') throw new Error('channel closed')
+      out.push(m)
+    }, { createStore: () => memStore({ k1: doc() }), runsTimeoutMs: 5 })
+    await host.handle({ kind: 'init', userDataPath: dir, labelling: true })
+    await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('x')] })
+    expect(out.filter((m) => m.kind === 'result').pop()).toMatchObject({ id: 1, ok: false, error: { message: WORLD_SAVE_FAILED } })
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+})

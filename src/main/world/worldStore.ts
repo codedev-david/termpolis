@@ -40,9 +40,6 @@ export interface WorldStore {
    *  other save is refused and leaves that copy as it was (DSN R4 D4-2, DSN R5 T6). A file this store
    *  has not loaded is loaded first, so a save rejects (WorldReadError) wherever that load would. */
   save(doc: WorldDoc, opts?: WorldSaveOptions): Promise<void>
-  /** DSN R5 (T3): load for a write about to happen. A design's load only reads; this one may also make the backup or the
-   *  move-aside a save would make first. Elsewhere it is load. */
-  loadForWrite?(projectKey: string): Promise<WorldDoc | null>
   /** DSN R5: runs `work` as the one transaction on the world's notes, claims and names (withAnnotations). */
   transact?<T>(projectKey: string, work: (tx: StoreTx) => Promise<T>): Promise<T>
   labelCache: LabelCache
@@ -52,19 +49,17 @@ export interface WorldStore {
   saveStages?(projectKey: string, cache: StageCache): Promise<void>
 }
 
-/** How a world is saved: `compiled` for the world a compile made (WorldStore.save), and `fence`, asked just before the
- *  rename (after the look for a newer world), which rejects to stop the write: a transaction's check that it still holds
- *  its lock and the files it read (DSN R5, T1). */
+/** How a world is saved: `compiled` for the world a compile made (WorldStore.save). */
 export interface WorldSaveOptions {
   compiled?: boolean
-  fence?: () => Promise<void>
 }
 
-/** DSN R5: a transaction's hold on the files it read. `fence` rejects (AnnotationFenceLost) once its lock was lost or a file
- *  changed under it; `track` takes the design's world file as the transaction just wrote it. */
+/** DSN R6 (D6-3): a transaction on a world's notes. `pending` gives the op ids of the notes it added that are not final yet,
+ *  for the design's save to record (WorldDoc.annotationOps); `recorded` says a save landed with those op ids, so they are
+ *  kept when the transaction ends (any other is taken back). */
 export interface StoreTx {
-  fence(): Promise<void>
-  track(): Promise<void>
+  pending(): readonly string[]
+  recorded(ops: readonly string[]): void
 }
 
 export interface WorldStoreDeps {
@@ -283,6 +278,10 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     // DSN R5 (T3, T5): a design's load that is not a save's only reads. A backup or a move-aside is a write's, so a design
     // that leaves items out is handed out unmarked (the save's own load backs it up first), and one that does not read is
     // reported, never moved aside.
+    // DSN R6 (D6-5): a project world is derived data, rebuilt by the next compile from the project itself, so any load of
+    // one may keep a backup of a file whose items it left out, or move aside one that does not read, as a load did before.
+    // A design is a person's work: only a save's own load (beforeSave), about to replace a file it found it cannot read,
+    // backs it up or moves it aside, and every other load of it, a write transaction's included, only reads (D6-4).
     const readOnly = design && !beforeSave
     // Looked up before the read: a file changed in between is read again by the next save, never taken as unchanged.
     const at = await look(file)
@@ -336,7 +335,6 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
 
   return {
     load: (projectKey) => load(projectKey),
-    loadForWrite: (projectKey) => load(projectKey, true),
 
     async save(doc, opts) {
       const name = worldFileName(doc.projectKey)
@@ -358,7 +356,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
       // it. Once the temp copy is written, just before the rename, the file is looked at again: read only when its size or
       // modified time changed since then (DSN R2, F4). A newer world found there is kept as it is, and this copy is not
       // kept in memory either (DSN R2, F2): a change refused there never shows later in the session. A compile's copy kept
-      // before stays as it was (DSN R5, T6). Then the caller's fence, if any, is asked (DSN R5, T1). DSN R4 (D4-1): that look comes before every try of the rename,
+      // before stays as it was (DSN R5, T6). DSN R4 (D4-1): that look comes before every try of the rename,
       // a try after a held file's wait included, and a load that found a newer file meanwhile (during the temp copy's
       // look, the file's, its read, or the wait) refuses the save too, asked last with no wait before the rename.
       // Two gaps are accepted. A newer file of the same size and modified time as this store last saw is not read, so it
@@ -375,10 +373,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
       await writeAtomic(file, JSON.stringify(clean), async (tmp) => {
         // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
         wrote = await look(tmp)
-        if (same(await look(file), seen.get(name))) {
-          await opts?.fence?.()
-          return true
-        }
+        if (same(await look(file), seen.get(name))) return true
         let text: string | null = null
         try {
           text = await readText(file)
@@ -386,7 +381,6 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read before a save: ${String(err)}`)
         }
         if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
-        await opts?.fence?.()
         return true
       }, () => newerOnDisk.get(name) !== true || refused())
       if (wrote) seen.set(name, wrote)
