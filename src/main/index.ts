@@ -3908,6 +3908,8 @@ registerAccountsIpc(ipcMain, {
     inputHolder: (terminalId) => terminalInputHolder(terminalId),
     promptState: (terminalId) => terminalPromptState(terminalId),
     conpty: process.platform === 'win32',
+    // Why the gate refused a key, in app.log, which the account-chooser e2e prints when a switch fails (HOLD-C R6 H6-5).
+    log: (line) => { console.warn(line) },
   },
   checkCwd: () => {
     const dir = join(app.getPath('userData'), 'account-checks')

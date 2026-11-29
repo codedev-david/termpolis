@@ -13,7 +13,7 @@ import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState } from '../../src/main/shellIntegration'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
-import { PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST } from '../../src/main/shellIntegration'
+import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, acceptedAfter, lastPromptMark } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
 
 const E = '\x1b'
@@ -38,6 +38,10 @@ export interface TermScript {
   /** The shell's integration prints its verified prompt mark after its report (shellIntegration.ts PROMPT_MARK, HOLD-C R4), as bash and
    *  PowerShell do; cmd has none. Default true wherever it reports, but cmd. */
   marks?: boolean
+  /** The shell's integration has its accepted-line hook (HOLD-C R6 H6-1, H6-3): bash and PowerShell print `;H` in their prompt mark and an
+   *  accepted mark as they take each line; cmd with Termpolis's own PROMPT prints its folder in the mark (`;P;C:\repo`). False: a shell
+   *  without it (PowerShell with no PSReadLine, bash 3.2, cmd with a PROMPT of its own), whose mark is plain. Default true. */
+  hooked?: boolean
   start: Start
   /** What the agent does with its exit command: exits with its hint, exits with none, ignores it,
    *  or never shows what is typed into its box. */
@@ -194,7 +198,7 @@ export class FakeTerminal {
     this.email = s.email ?? 'home.user@example.test'
     this.mode = s.start === 'gone-hint' || s.start === 'gone-quiet' ? 'shell' : 'agent'
     this.agentState = s.start
-    this.out = this.prompt() + this.launchLine() + '\r\n'
+    this.out = this.prompt() + this.launchLine() + '\r\n' + this.accepted()
     this.launchedAt = this.prompt().length
     if (this.mode === 'shell') this.goneAt = s.teardownMs ?? 0
     if (s.start === 'gone-hint' || s.start === 'gone-quiet') {
@@ -218,6 +222,13 @@ export class FakeTerminal {
     return out + `${E}[2;1H${E}[K`
   }
 
+  /** What this terminal's own shell prints as it takes a line (HOLD-C R6): its accepted mark, where its integration has the hook (not
+   *  cmd's, and not a nested shell's, which was given no nonce). */
+  accepted(): string {
+    const nested = this.s.nestedReport !== undefined && this.mode === 'shell' && this.exits > 0
+    return this.s.marks !== false && this.s.hooked !== false && this.s.family !== 'cmd' && this.s.reports !== false && !nested ? ACCEPT_MARK : ''
+  }
+
   /** Where the launch line was typed, and the line: what main records as the agent's start. */
   launchedAt: number
 
@@ -236,7 +247,9 @@ export class FakeTerminal {
     // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), at the end of its prompt
     // (shellIntegration.ts, HOLD-C R5); cmd's PROMPT ends it with ST.
     // A theme that writes only another family's report (reportsOnly) leaves Termpolis's own hook, which prints the mark, in place.
-    const mark = (reports || only) && !asked && family === this.s.family && this.s.marks !== false ? (family === 'cmd' ? PROMPT_MARK_ST : PROMPT_MARK) : ''
+    const own = (reports || only) && !asked && family === this.s.family && this.s.marks !== false
+    const hooked = this.s.hooked !== false
+    const mark = !own ? '' : family === 'cmd' ? (hooked ? CMD_MARK : PROMPT_MARK_ST) : hooked ? HOOKED_MARK : PROMPT_MARK
     if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ ${mark}`
     if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> ${mark}`
     return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>${mark}`
@@ -414,7 +427,7 @@ export class FakeTerminal {
           this.flushSlowEcho()
           const line = this.line
           this.line = ''
-          this.out += '\r\n'
+          this.out += '\r\n' + this.accepted()
           this.runLine(line)
         } else if (c === '\u0015' || c === E) {
           // The slow shell reads the Ctrl+U after what came before it: nothing of that was drawn.
@@ -553,16 +566,16 @@ export class FakeTerminal {
   }
 }
 
-/** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, and whether a line
- *  feed or a 133;C followed the latest. */
+/** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, whether an accepted
+ *  mark followed the latest (HOLD-C R6: never a line feed), and what the latest says. */
 export function promptStateOf(raw: string): PromptState {
-  const at = raw.lastIndexOf(PROMPT_MARK_HEAD)
-  if (at < 0) return { marks: 0, entered: false }
-  const marks = raw.split(PROMPT_MARK_HEAD).length - 1
-  const rest = raw.slice(at + PROMPT_MARK_HEAD.length)
-  const after = rest.startsWith('\x07') ? rest.slice(1) : rest.slice(2)
-  return { marks, entered: after.includes('\n') || after.includes(`${E}]133;C`) }
+  const m = lastPromptMark(raw)
+  if (!m) return { marks: 0, entered: false, hooked: false, path: null }
+  return { marks: raw.split(PROMPT_MARK_HEAD).length - 1, entered: acceptedAfter(raw, m.at + m.len), hooked: m.hooked, path: m.path }
 }
+
+/** cmd's verified prompt mark under Termpolis's own PROMPT, carrying its folder, ended by ST (HOLD-C R6 H6-2). */
+export const CMD_MARK = PROMPT_MARK_HEAD + ';P;C:\\repo' + '\x1b\\'
 
 /** The OS's answer as inputHolder gives it (shellAlone.ts), from a shellAlone-style word: true the shell alone, false a program (the
  *  foreground group's leader, the shell's child, under the name a script's interpreter runs as, which names any agent), null none. */
@@ -593,6 +606,7 @@ export function openGate(io: SwitchWiring, id: string): SwitchGate {
     },
     get wrote() { return wrote },
     get lastAt() { return lastAt },
+    lastRefusal: null,
   }
 }
 

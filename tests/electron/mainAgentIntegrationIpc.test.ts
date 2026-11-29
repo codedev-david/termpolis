@@ -121,7 +121,7 @@ const H = vi.hoisted(() => {
     terminalShellAlone: vi.fn(async (_id: string): Promise<boolean | null> => null),
     shellAloneSince: vi.fn((_id: string, _since: number): boolean | null => null),
     terminalInputHolder: vi.fn(async (_id: string): Promise<{ shell: boolean } | null> => null),
-    terminalPromptState: vi.fn((_id: string): { marks: number; entered: boolean } | null => null),
+    terminalPromptState: vi.fn((_id: string): { marks: number; entered: boolean; hooked: boolean; path: string | null } | null => null),
     takeLease: vi.fn((_id: string, _kind: string, _now?: number, _until?: number): null | { held: () => boolean } => null),
     releaseLease: vi.fn(),
     mcpHandlers: null as null | Record<string, (...a: any[]) => any>,
@@ -1097,10 +1097,15 @@ describe('Settings ▸ Accounts wiring', () => {
     H.terminalInputHolder.mockResolvedValueOnce({ shell: false })
     expect(await io.inputHolder!('t-sw')).toEqual({ shell: false })
     expect(H.terminalInputHolder).toHaveBeenLastCalledWith('t-sw')
-    H.terminalPromptState.mockReturnValueOnce({ marks: 2, entered: true })
-    expect(io.promptState!('t-sw')).toEqual({ marks: 2, entered: true })
+    H.terminalPromptState.mockReturnValueOnce({ marks: 2, entered: true, hooked: true, path: null })
+    expect(io.promptState!('t-sw')).toEqual({ marks: 2, entered: true, hooked: true, path: null })
     expect(H.terminalPromptState).toHaveBeenLastCalledWith('t-sw')
     expect(io.conpty).toBe(process.platform === 'win32')
+    // Why the gate refused a key goes to main's log, which app.log keeps (HOLD-C R6 H6-5).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    io.log!('[switch gate] t-sw: shell key refused: no-hook')
+    expect(warn).toHaveBeenCalledWith('[switch gate] t-sw: shell key refused: no-hook')
+    warn.mockRestore()
     vi.useFakeTimers()
     const slept = io.sleep(250)
     vi.advanceTimersByTime(250)
