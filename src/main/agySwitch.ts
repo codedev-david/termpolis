@@ -15,11 +15,11 @@
 // can't be driven safely, it says why and types nothing more: the user's terminal is never handed a
 // command to type. Every key goes out through the switch's one gate (switchGate.ts, HOLD-C R4), which
 // also records the resumed agy's start as its line's Enter goes out.
-import { EXIT_COMMAND, carryForSwitch, relaunchCommand } from '../shared/accountSwitch'
+import { EXIT_COMMAND, carryForSwitch, refusalWords, relaunchCommand } from '../shared/accountSwitch'
 import type { AgyStepOutcome, AgyStepRequest } from '../shared/accountSwitch'
 import { familyOf } from '../shared/agentAccounts'
 import {
-  LOCK_MS, OUTCOME_MS, agentAtFoot, agentPrograms, atIdleBox, byDeadline, exitConfirmed, exitVetoed, hintAtFoot, leaseForSwitch, livenessNow, locks,
+  LOCK_MS, OUTCOME_MS, agentAtFoot, atIdleBox, byDeadline, exitConfirmed, exitVetoed, gateSays, hintAtFoot, leaseForSwitch, livenessNow, locks,
   look, relaunchLockReason, releaseLease, typeAtPrompt, typeIntoBox, watchOutcome,
 } from './accountSwitch'
 import type { AgentStartRecord, Lease, OsMemo, SwitchIO } from './accountSwitch'
@@ -71,10 +71,17 @@ async function locked(io: SwitchIO, id: string, late: AgyStepOutcome, run: (leas
   }
 }
 
+/** A step's reason, with the sentences for the gate's refusal and what it left typed (H7-6). The card shows `why` after "agy didn't
+ *  ...:", so the sentences follow it as their own. */
+function withWords(why: string, says: { refusal?: Parameters<typeof refusalWords>[0]['refusal']; left?: string }): string {
+  const words = refusalWords(says)
+  return words ? `${why}. ${words.replace(/\.$/, '')}` : why
+}
+
 /** The gate for an agy step's keys (switchGate.ts), under its lease. */
 function agyGate(io: SwitchIO, id: string, lease: Lease, os: OsMemo, start?: AgentStartRecord, record?: (r: { start: AgentStartRecord }) => void): SwitchGate {
   return switchGate(io, id, {
-    ...(start ? { start } : {}), os, ...(record ? { record } : {}), lease, programs: agentPrograms('agy', start), atFoot: () => agentAtFoot(look(io, id), 'agy'),
+    ...(start ? { start } : {}), os, ...(record ? { record } : {}), lease, atFoot: () => agentAtFoot(look(io, id), 'agy'),
   })
 }
 
@@ -102,8 +109,8 @@ async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undef
   // Each key is agy's, through the gate: the OS, asked right before it, sees agy running (H4-1).
   const gate = agyGate(io, id, lease, os, start)
   const typed = await typeIntoBox(io, id, EXIT_COMMAND.agy, idle, gate, mark)
-  if (typed === 'withheld' && gate.wrote === 0) return { kind: 'unknown-exit' }
-  if (typed !== 'entered') return { kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more' }
+  if (typed === 'withheld' && gate.wrote === 0) return { kind: 'unknown-exit', ...gateSays(gate) }
+  if (typed !== 'entered') return { kind: 'not-exited', why: withWords('Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more', typed === 'withheld' ? gateSays(gate) : {}) }
   const shown = await exitConfirmed(io, id, 'agy', mark, os)
   if (!shown) return { kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' }
   return { kind: 'exited', conversationId: shown.hint?.id ?? null }
@@ -154,9 +161,10 @@ export async function runAgyStep(req: AgyStepRequest, ctx: AgyContext): Promise<
     const gate = agyGate(io, id, lease, os, ctx.start, ctx.record)
     const typed = await typeAtPrompt(io, id, family, line, at, until, false, gate, { start: { at, commands: [line] } })
     if (typed.outcome === 'unauthorized') {
-      if (gate.wrote > 0) return { kind: 'not-resumed', why: NOT_TYPED['didnt-start'] }
+      const says = gateSays(typed)
+      if (gate.wrote > 0) return { kind: 'not-resumed', why: withWords(NOT_TYPED['didnt-start'], says) }
       if (!os.known && io.inputHolder) os.known = (await io.inputHolder(id).catch(() => null))?.shell === false
-      return os.known ? { kind: 'not-resumed', why: NOT_TYPED['agent-alive'] } : { kind: 'unknown-exit' }
+      return os.known ? { kind: 'not-resumed', why: withWords(NOT_TYPED['agent-alive'], says) } : { kind: 'unknown-exit', ...says }
     }
     if (typed.outcome !== 'entered') return { kind: 'not-resumed', why: NOT_TYPED[typed.outcome] }
     const watched = await watchOutcome(io, id, 'agy', typed.enterAt, line, Math.min(until, io.now() + OUTCOME_MS))

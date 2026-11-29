@@ -7,6 +7,7 @@
 // or off an account not offered automatically (work), a second confirmation first (D14).
 import { useEffect, useRef, useState } from 'react'
 import type { AccountRowView } from '../../../../shared/agentAccounts'
+import { refusalWords } from '../../../../shared/accountSwitch'
 import type { AgyStepOutcome } from '../../../../shared/accountSwitch'
 import { useTerminalStore } from '../../store/terminalStore'
 import type { TerminalSession } from '../../types'
@@ -44,7 +45,7 @@ type Phase =
   | { kind: 'confirm' }
   | { kind: 'confirm-work'; question: string; yes: string }
   | { kind: 'exiting' }
-  | { kind: 'ask'; terminalId: string }
+  | { kind: 'ask'; terminalId: string; words?: string }
   | { kind: 'stopped'; why: string }
   | { kind: 'signing-in' }
   | { kind: 'interrupted' }
@@ -156,7 +157,8 @@ function SwitchAll({ target, close }: { target: AccountRowView; close: () => voi
           continue
         }
         if (r.kind === 'unknown-exit') {
-          setPhase({ kind: 'ask', terminalId: l.terminal.id })
+          const words = refusalWords(r)
+          setPhase({ kind: 'ask', terminalId: l.terminal.id, ...(words ? { words } : {}) })
           const exited = await new Promise<boolean>((resolve) => { answer.current = resolve })
           if (!exited) return finishStopped(done, `agy may still be running in ${l.terminal.name}.`)
           assume = true
@@ -275,6 +277,7 @@ function SwitchAll({ target, close }: { target: AccountRowView; close: () => voi
       body = (
         <div className="flex flex-col gap-2" data-testid="agy-switch-ask">
           <p>Termpolis can&apos;t tell whether agy still runs in {t.name}, so it typed nothing there.</p>
+          {phase.words && <p className="text-xs text-[#9ca3af]" data-testid="agy-switch-refusal">{phase.words}</p>}
           <div className="flex gap-2">
             <button type="button" className={SHEET_PRIMARY} onClick={() => answer.current?.(true)} data-testid="agy-switch-exited">It has exited, go on</button>
             <button type="button" className={SHEET_SECONDARY} data-autofocus="" onClick={() => answer.current?.(false)} data-testid="agy-switch-stop">Stop</button>

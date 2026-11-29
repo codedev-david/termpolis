@@ -343,6 +343,9 @@ function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): Sw
     wrote: 0,
     lastAt: io.end(id),
     lastRefusal: null,
+    typed: '',
+    left: '',
+    async proveLaunch(): Promise<void> {},
     async write(_kind: KeyKind, data: string): Promise<boolean> {
       gate.lastAt = io.end(id)
       write(data)

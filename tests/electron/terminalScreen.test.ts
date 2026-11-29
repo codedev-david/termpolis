@@ -200,33 +200,35 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
   })
 
   it('the text from the mark to the cursor, on one row', () => {
-    expect(marked(`user@host:~$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true })
-    expect(marked(`$ ${HOOKED}`).promptLine()).toEqual({ text: '', oneLine: true })
+    expect(marked(`user@host:~$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true, after: '' })
+    expect(marked(`$ ${HOOKED}`).promptLine()).toEqual({ text: '', oneLine: true, after: '' })
     // An accepted mark ('c' nonce letters) or another 7378 is no prompt mark.
     expect(marked(`$ ${E}]7378;${'c'.repeat(32)};C\x07x`).promptLine()).toBeNull()
     expect(marked(`$ ${E}]7379;${'v'.repeat(32)}\x07x`).promptLine()).toBeNull()
   })
 
   it('the latest mark counts; a backspace and an erase take text back', () => {
-    expect(marked(`$ ${MARK}old\r\n$ ${MARK}ne\b \bw`).promptLine()).toEqual({ text: 'nw', oneLine: true })
-    expect(marked(`$ ${MARK}abcdef${E}[3D${E}[K`).promptLine()).toEqual({ text: 'abc', oneLine: true })
+    expect(marked(`$ ${MARK}old\r\n$ ${MARK}ne\b \bw`).promptLine()).toEqual({ text: 'nw', oneLine: true, after: '' })
+    expect(marked(`$ ${MARK}abcdef${E}[3D${E}[K`).promptLine()).toEqual({ text: 'abc', oneLine: true, after: '' })
   })
 
   it('a line typed past the last column wraps: one logical line, its text joined', () => {
     // 20 columns: "$ " then 25 letters, the row filled and autowrapped.
-    expect(marked(`$ ${MARK}${'a'.repeat(18)}bcdefgh`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bcdefgh', oneLine: true })
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}bcdefgh`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bcdefgh', oneLine: true, after: '' })
     // The prompt itself wraps (bash 3.2's long prompt): the mark is on the second row.
-    expect(marked(`${'p'.repeat(25)}$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true })
+    expect(marked(`${'p'.repeat(25)}$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true, after: '' })
   })
 
-  it('readline moving down into its own wrapped row with a line feed is still a wrap: the row above is filled to the last column', () => {
-    // The letters fill the row; readline then writes "\r\n" (or " \r") and goes on: xterm clears isWrapped on a line feed.
-    expect(marked(`$ ${MARK}${'a'.repeat(18)}\r\nbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
-    expect(marked(`$ ${MARK}${'a'.repeat(18)} \rbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
+  it('rows join only through a real autowrap (HOLD-C R7 H7-1 (d), Opus R6 L3): a line feed after a full row is a new line', () => {
+    // The letters fill the row; a line feed then moves down. xterm clears isWrapped on it, and so does the gate: not one logical line,
+    // so a key there is refused (screen-mismatch), never written on a guess that readline moved into its own row.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}\r\nbc`).promptLine()!.oneLine).toBe(false)
+    // A space written with the wrap pending autowraps (readline's " \r"): that is a real wrap, and the text is joined.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)} \rbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true, after: '' })
   })
 
   it('a line feed after a row that is not full is a line entered: not one logical line', () => {
-    expect(marked(`$ ${MARK}claude\r\nWelcome`).promptLine()).toEqual({ text: 'claude' + ' '.repeat(12) + 'Welcome', oneLine: false })
+    expect(marked(`$ ${MARK}claude\r\nWelcome`).promptLine()).toEqual({ text: 'claude' + ' '.repeat(12) + 'Welcome', oneLine: false, after: '' })
     // bash 3.2's long prompt wrapped, a line entered at it: the break after the typed text is a line feed.
     expect(marked(`${'p'.repeat(25)}$ ${MARK}ls\r\nx`).promptLine()!.oneLine).toBe(false)
   })
@@ -237,19 +239,19 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
   })
 
   it('a mark drawn with a wrap pending (the prompt filling its row) starts on the next row', () => {
-    expect(marked(`${'p'.repeat(20)}${MARK}ab`).promptLine()).toEqual({ text: 'ab', oneLine: true })
-    expect(marked(`${'p'.repeat(20)}${MARK}`).promptLine()).toEqual({ text: '', oneLine: true })
+    expect(marked(`${'p'.repeat(20)}${MARK}ab`).promptLine()).toEqual({ text: 'ab', oneLine: true, after: '' })
+    expect(marked(`${'p'.repeat(20)}${MARK}`).promptLine()).toEqual({ text: '', oneLine: true, after: '' })
   })
 
   it('a cursor with a wrap pending is after the last column', () => {
-    expect(marked(`$ ${MARK}${'a'.repeat(18)}`).promptLine()).toEqual({ text: 'a'.repeat(18), oneLine: true })
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}`).promptLine()).toEqual({ text: 'a'.repeat(18), oneLine: true, after: '' })
   })
 
   it('scrolling keeps the mark\'s place, until it scrolls off the screen', () => {
-    expect(marked(`${'x\r\n'.repeat(5)}$ ${MARK}${'a'.repeat(18)}bc`, 20, 6).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
+    expect(marked(`${'x\r\n'.repeat(5)}$ ${MARK}${'a'.repeat(18)}bc`, 20, 6).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true, after: '' })
     expect(marked(`$ ${MARK}ls\r\n${'x\r\n'.repeat(5)}`, 20, 6).promptLine()).toBeNull()
     // A full-screen scroll (CSI S) moves it up with the rest.
-    expect(marked(`\r\n\r\n$ ${MARK}ab${E}[1S`).promptLine()).toEqual({ text: 'ab' + ' '.repeat(20), oneLine: false })
+    expect(marked(`\r\n\r\n$ ${MARK}ab${E}[1S`).promptLine()).toEqual({ text: 'ab' + ' '.repeat(20), oneLine: false, after: '' })
   })
 
   it('the alternate screen, a wipe, a reset, inserted or deleted lines or a region scroll lose the mark', () => {
@@ -269,7 +271,7 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
     expect(marked(`$ ${MARK}x${E}M`).promptLine()).toBeNull()
     expect(marked(`$ ${MARK}x${E}[2;4r${E}[4;1H\n`).promptLine()).toBeNull()
     // An erase below the cursor keeps it.
-    expect(marked(`$ ${MARK}x${E}[J`).promptLine()).toEqual({ text: 'x', oneLine: true })
+    expect(marked(`$ ${MARK}x${E}[J`).promptLine()).toEqual({ text: 'x', oneLine: true, after: '' })
   })
 
   it('wrap flags follow xterm\'s isWrapped: set by an autowrap, cleared by a line feed into the row, carried by a scroll', async () => {
@@ -301,17 +303,18 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
 
   it('cursorLine: the cursor\'s logical line, joined across wraps, before the cursor and after it', () => {
     const s = (raw: string): TerminalScreen => { const t = new TerminalScreen({ cols: 20, rows: 6 }); t.write(raw); return t }
-    expect(s('C:\\repo>').cursorLine()).toEqual({ before: 'C:\\repo>', after: '' })
-    expect(s('out\r\n\r\nC:\\repo>ab').cursorLine()).toEqual({ before: 'C:\\repo>ab', after: '' })
-    expect(s(`C:\\repo>${'a'.repeat(20)}b`).cursorLine()).toEqual({ before: `C:\\repo>${'a'.repeat(20)}b`, after: '' })
-    expect(s('C:\\repo>abc\b\b').cursorLine()).toEqual({ before: 'C:\\repo>a', after: 'bc' })
-    // ConPTY repainting a wrapped line with a cursor move: the row above is filled to its last column.
-    expect(s(`C:\\${'r'.repeat(17)}${E}[2;1H>x`).cursorLine()).toEqual({ before: `C:\\${'r'.repeat(17)}>x`, after: '' })
+    expect(s('C:\\repo>').cursorLine()).toMatchObject({ before: 'C:\\repo>', after: '' })
+    expect(s('out\r\n\r\nC:\\repo>ab').cursorLine()).toMatchObject({ before: 'C:\\repo>ab', after: '' })
+    expect(s(`C:\\repo>${'a'.repeat(20)}b`).cursorLine()).toMatchObject({ before: `C:\\repo>${'a'.repeat(20)}b`, after: '' })
+    expect(s('C:\\repo>abc\b\b').cursorLine()).toMatchObject({ before: 'C:\\repo>a', after: 'bc' })
+    // A row filled to its last column, then a cursor move to the next (ConPTY repainting): no autowrap, so two lines (HOLD-C R7 H7-1 (d),
+    // Opus R6 L3). The gate then finds no prompt at the line's start and refuses; it never joins rows on a guess.
+    expect(s(`C:\\${'r'.repeat(17)}${E}[2;1H>x`).cursorLine()).toEqual({ before: '>x', after: '', top: 1 })
     // What follows on a wrapped row after the cursor.
-    expect(s(`C:\\repo>${'a'.repeat(15)}${E}[1;9H`).cursorLine()).toEqual({ before: 'C:\\repo>', after: 'a'.repeat(15) })
-    expect(s('x').cursorLine()).toEqual({ before: 'x', after: '' })
+    expect(s(`C:\\repo>${'a'.repeat(15)}${E}[1;9H`).cursorLine()).toMatchObject({ before: 'C:\\repo>', after: 'a'.repeat(15) })
+    expect(s('x').cursorLine()).toMatchObject({ before: 'x', after: '' })
     // A wrap pending: the cursor is after the last column.
-    expect(s(`C:\\repo>${'a'.repeat(12)}`).cursorLine()).toEqual({ before: `C:\\repo>${'a'.repeat(12)}`, after: '' })
+    expect(s(`C:\\repo>${'a'.repeat(12)}`).cursorLine()).toMatchObject({ before: `C:\\repo>${'a'.repeat(12)}`, after: '' })
   })
 
   it('cursorLine on the alternate screen is null', () => {
