@@ -180,7 +180,7 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
     mkdirSync(home)
     const nonce = promptNonce()
     // A scratch HOME, so the developer's own .bashrc is not what is under test.
-    const base = { ...plainEnv(), HOME: home }
+    const base: Record<string, string> = { ...plainEnv(), HOME: home }
     delete base.PROMPT_COMMAND
     delete base.PS1
     const env = { ...base, ...integrationEnv('bash', base, null, nonce), [PROMPT_NONCE_ENV]: nonce }

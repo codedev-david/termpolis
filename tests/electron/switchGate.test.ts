@@ -112,7 +112,7 @@ const heldLease = (): GateLease => ({ held: () => true, deadline: Infinity, wrot
 
 /** A gate over `io` with what a switch gives it: a held lease, Claude Code's program name, its UI at the foot. */
 function gateOf(io: SwitchIO, opts: Partial<GateOptions<object>> = {}): SwitchGate {
-  return switchGate(io, 'probe', { os: { known: false }, lease: heldLease(), programs: ['claude'], atFoot: () => true, ...opts })
+  return switchGate(io, 'probe', { os: { known: false }, lease: heldLease(), atFoot: () => true, ...opts })
 }
 
 function switchOf(io: SwitchIO, agent: AccountAgent = 'claude', start: SwitchContext['start'] = { at: 0, commands: [agent] }, assumeExited = false): Promise<SwitchOutcome> {
@@ -1296,7 +1296,7 @@ describe('property: no byte reaches the pty without a fresh authorizer of its ki
       const rnd = mulberry32(seed)
       const gate = switchGate<object>(w.io, 't', {
         ...(rnd() < 0.8 ? { start: w.start } : {}), os: { known: false }, record: () => {},
-        lease: heldLease(), programs: ['claude'], atFoot: () => agentAtFoot(look(w.io, 't'), 'claude'),
+        lease: heldLease(), atFoot: () => agentAtFoot(look(w.io, 't'), 'claude'),
       })
       for (let i = 0; i < 6; i++) {
         const kind = rnd() < 0.5 ? 'agent' : 'shell'
