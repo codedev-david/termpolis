@@ -15,10 +15,10 @@
 // thread the way kill() does and waits until it has ended.
 import { afterAll, describe, expect, it } from 'vitest'
 import { createRequire } from 'module'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile, integrationFileSet } from '../../src/main/shellIntegration'
 import type { PromptState } from '../../src/main/shellIntegration'
 import { promptRule } from '../../src/main/switchGate'
 import type { SwitchIO } from '../../src/main/accountSwitch'
@@ -183,8 +183,13 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
     const base: Record<string, string> = { ...plainEnv(), HOME: home }
     delete base.PROMPT_COMMAND
     delete base.PS1
-    const env = { ...base, ...integrationEnv('bash', base, null, nonce), [PROMPT_NONCE_ENV]: nonce }
-    const sh = start(GIT_BASH, ['--login', ...integrationArgs('bash', null)], env, root)
+    // As terminalManager: bash's integration file on disk, its --login read by that rcfile instead (HOLD-C R8 H8-5).
+    const file = integrationFile('bash')!
+    const script = join(root, 'data', file.name)
+    mkdirSync(join(script, '..'), { recursive: true })
+    for (const f of integrationFileSet(file, script)) writeFileSync(f.path, f.content, 'utf8')
+    const env = { ...base, ...integrationEnv('bash', base, script, nonce), [PROMPT_NONCE_ENV]: nonce, [BASH_LOGIN_ENV]: '1' }
+    const sh = start(GIT_BASH, integrationArgs('bash', script), env, root)
     try {
       await promptMarksEndToEnd(sh, nonce, {
         say: 'echo R5-"ok"',
@@ -194,6 +199,39 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
         envDone: 'R5-end',
         continuations: [{ open: 'for x in 1; do', close: ': ; done' }, { open: "echo 'R7", close: "'" }, { open: 'cat <<R7EOF', close: 'R7EOF' }],
       }, { size: SIZE, hooked: true })
+    } finally { await sh.end() }
+  }, 120_000)
+
+  // HOLD-C R8 H8-5, startup-child leak: the nonce is out of the environment before the person's .bash_profile and the .bashrc it reads
+  // run, so a child either starts (here `env`, writing what it was given) never has it.
+  it.runIf(existsSync(GIT_BASH))('Git Bash: no child of .bash_profile or .bashrc has the prompt nonce (startup-child leak)', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-leak-')))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    const outs = ['profile', 'rc'].map((n) => join(home, `${n}.env`))
+    // Git Bash reads a Windows path with forward slashes.
+    const sh0 = (o: string): string => o.replace(/\\/g, '/')
+    writeFileSync(join(home, '.bash_profile'), `env > '${sh0(outs[0])}'\n. "$HOME/.bashrc"\n`, 'utf8')
+    writeFileSync(join(home, '.bashrc'), `env > '${sh0(outs[1])}'\n`, 'utf8')
+    const nonce = promptNonce()
+    const base: Record<string, string> = { ...plainEnv(), HOME: home }
+    delete base.PROMPT_COMMAND
+    delete base.PS1
+    const file = integrationFile('bash')!
+    const script = join(root, 'data', file.name)
+    mkdirSync(join(script, '..'), { recursive: true })
+    for (const f of integrationFileSet(file, script)) writeFileSync(f.path, f.content, 'utf8')
+    const env = { ...base, ...integrationEnv('bash', base, script, nonce), [PROMPT_NONCE_ENV]: nonce, [BASH_LOGIN_ENV]: '1' }
+    const sh = start(GIT_BASH, integrationArgs('bash', script), env, root)
+    try {
+      await waitFor(sh.out, /\x1b\]7;file:\/\//, 'the first prompt (its OSC 7)')
+      for (const out of outs) {
+        const seen = readFileSync(out, 'utf8')
+        expect(seen, out).toMatch(/^HOME=/m)
+        expect(seen, out).not.toContain(nonce)
+        expect(seen, out).not.toContain(PROMPT_NONCE_ENV)
+      }
     } finally { await sh.end() }
   }, 120_000)
 

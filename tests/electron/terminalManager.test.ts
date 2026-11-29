@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { join } from 'path'
 
 // --- Mocks ---
 
@@ -103,7 +104,7 @@ describe('terminalManager', () => {
 
     expect(pty.spawn).toHaveBeenCalledWith(
       '/bin/bash',
-      ['--login'],
+      ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')],
       expect.objectContaining({
         name: 'xterm-256color',
         cols: 80,
@@ -122,15 +123,26 @@ describe('terminalManager', () => {
 
     expect(pty.spawn).toHaveBeenCalledWith(
       '/bin/bash',
-      ['--login'],
+      ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')],
       expect.objectContaining({ cwd: homedir() })
     )
   })
 
-  // 3. spawnTerminal passes --login for bash/zsh, empty for others
-  it('spawnTerminal passes --login args for bash', () => {
+  // 3. spawnTerminal passes --login for zsh, its rcfile for bash (which reads the login files for it), empty for others
+  it('spawnTerminal hands bash its rcfile in place of --login, and tells the rcfile it is a login shell (HOLD-C R8 H8-5)', () => {
     spawnTerminal('t3a', '/bin/bash', '/tmp', vi.fn())
-    expect(pty.spawn).toHaveBeenCalledWith('/bin/bash', ['--login'], expect.any(Object))
+    expect(pty.spawn).toHaveBeenCalledWith('/bin/bash', ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')], expect.any(Object))
+    const env = vi.mocked(pty.spawn).mock.calls[0][2]?.env as Record<string, string>
+    expect(env.TERMPOLIS_BASH_LOGIN).toBe('1')
+    expect(env.TERMPOLIS_PROMPT_NONCE).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  it('spawnTerminal keeps --login, and sets no login flag, for bash started as sh (it reads no rcfile)', () => {
+    spawnTerminal('t3s', '/bin/sh', '/tmp', vi.fn())
+    const [file, args, opts] = vi.mocked(pty.spawn).mock.calls[0]
+    expect(file).toBe('/bin/sh')
+    expect(args).not.toContain('--rcfile')
+    expect(opts?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_BASH_LOGIN')
   })
 
   it('spawnTerminal passes --login args for zsh', () => {
@@ -158,9 +170,10 @@ describe('terminalManager', () => {
   it('spawnTerminal dot-sources the integration script for PowerShell', () => {
     spawnTerminal('si1', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '/tmp', vi.fn())
     const args = vi.mocked(pty.spawn).mock.calls[0][1] as string[]
-    expect(args[0]).toBe('-NoExit')
-    expect(args[1]).toBe('-Command')
-    expect(args[2]).toContain('termpolis-shell-integration.ps1')
+    expect(args[0]).toBe('-NoProfile') // the script runs the profiles, once the nonce is out of the environment (HOLD-C R8 H8-5)
+    expect(args[1]).toBe('-NoExit')
+    expect(args[2]).toBe('-Command')
+    expect(args[3]).toContain('termpolis-shell-integration.ps1')
   })
 
   it('keeps the integration script in Termpolis\'s data folder, never the temp dir', async () => {
@@ -169,15 +182,16 @@ describe('terminalManager', () => {
     const { join } = await vi.importActual<typeof import('path')>('path')
     spawnTerminal('si-dir', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '/tmp', vi.fn())
     const args = vi.mocked(pty.spawn).mock.calls[0][1] as string[]
-    expect(args[2]).toBe(`. '${join(USER_DATA, 'termpolis-shell-integration.ps1')}'`)
-    expect(args[2]).not.toContain(join(tmpdir(), 'termpolis-shell-integration.ps1'))
+    expect(args[3]).toBe(`. '${join(USER_DATA, 'termpolis-shell-integration.ps1')}'`)
+    expect(args[3]).not.toContain(join(tmpdir(), 'termpolis-shell-integration.ps1'))
   })
 
-  it('spawnTerminal gives bash a prompt hook without touching its argv', () => {
+  it('spawnTerminal gives bash a prompt hook, and its rcfile in place of --login', () => {
     spawnTerminal('si2', '/bin/bash', '/tmp', vi.fn())
     const call = vi.mocked(pty.spawn).mock.calls[0]
-    // --login must survive: losing it would stop the user's profile from loading.
-    expect(call[1]).toEqual(['--login'])
+    // --login goes only because the rcfile reads the login files when TERMPOLIS_BASH_LOGIN says so: the profile still loads.
+    expect(call[1]).toEqual(['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')])
+    expect((call[2]?.env as Record<string, string>).TERMPOLIS_BASH_LOGIN).toBe('1')
     expect((call[2]?.env as Record<string, string>).PROMPT_COMMAND).toContain(']7;file://')
   })
 
@@ -358,7 +372,8 @@ describe('terminalManager', () => {
   it('asks the OS who holds the terminal\'s input, for its own shell and pts; null with no such terminal or no pid', async () => {
     spawnTerminal('holder-1', '/bin/zsh', '/tmp', vi.fn())
     vi.mocked(inputHolder).mockClear()
-    expect(await terminalInputHolder('holder-1')).toEqual({ shell: true })
+    // Stamped with the proof epoch the ask began at (HOLD-C R8 H8-1): an answer from before a prompt moves no proof on.
+    expect(await terminalInputHolder('holder-1')).toEqual({ shell: true, epoch: 0 })
     expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', null, process.platform)
     const pts = mockPty as unknown as { ptsName?: string }
     try {
@@ -808,9 +823,10 @@ describe('terminalManager', () => {
       // PowerShell is the one shell with no environment-side prompt hook, so the
       // directory reporter has to be dot-sourced from argv. -NoExit is what keeps the
       // session interactive after the script runs.
-      expect(call[1][0]).toBe('-NoExit')
-      expect(call[1][1]).toBe('-Command')
-      expect(call[1][2]).toContain('termpolis-shell-integration.ps1')
+      expect(call[1][0]).toBe('-NoProfile')
+      expect(call[1][1]).toBe('-NoExit')
+      expect(call[1][2]).toBe('-Command')
+      expect(call[1][3]).toContain('termpolis-shell-integration.ps1')
       const env = (call[2]?.env as Record<string, string>)
       expect(env.PATH).toContain('C:\\Windows\\System32\\WindowsPowerShell\\v1.0')
     })
@@ -839,7 +855,10 @@ describe('terminalManager', () => {
       const env = lastCall()[2]!.env as Record<string, string>
       const nonce = env.TERMPOLIS_PROMPT_NONCE
       expect(nonce).toMatch(/^[0-9a-f]{32}$/)
-      expect(env.PROMPT_COMMAND).toContain('${TERMPOLIS_PROMPT_NONCE-}')
+      // The rcfile takes the nonce before ~/.bashrc runs (HOLD-C R8 H8-5): PROMPT_COMMAND only keeps it out of the environment.
+      expect(env.PROMPT_COMMAND).toContain('builtin unset TERMPOLIS_PROMPT_NONCE')
+      expect(env.PROMPT_COMMAND).not.toContain('${TERMPOLIS_PROMPT_NONCE-}')
+      expect(lastCall()[1][0]).toBe('--rcfile')
       expect(env.PROMPT_COMMAND).toContain(String.raw`\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a`)
       expect(env.PROMPT_COMMAND).not.toContain(nonce)
       expect(terminalShellKind('sv-pn-bash')).toBe('bash')
@@ -870,8 +889,8 @@ describe('terminalManager', () => {
       spawnTerminal('sv-ps7', ps7, 'C:\\tmp', vi.fn())
       const call = lastCall()
       expect(call[0]).toBe(ps7)
-      expect(call[1][0]).toBe('-NoExit')
-      expect(call[1][2]).toContain('termpolis-shell-integration.ps1')
+      expect(call[1][1]).toBe('-NoExit')
+      expect(call[1][3]).toContain('termpolis-shell-integration.ps1')
       const env = (call[2]?.env as Record<string, string>)
       // System32 still injected — pwsh needs it for net/wmi helpers
       expect(env.PATH).toContain('C:\\Windows\\System32')
@@ -881,12 +900,14 @@ describe('terminalManager', () => {
       // Deliberately NOT --login: users with broken .bash_profile->/.bashrc
       // chains would land in a login shell missing /usr/bin. We sidestep
       // that by launching as interactive non-login + injecting usr\\bin.
+      // Its rcfile reads ~/.bashrc as bash would have (HOLD-C R8 H8-5), and is told it is no login shell.
       const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
       spawnTerminal('sv-gitbash', gitBash, 'C:\\tmp', vi.fn())
       const call = lastCall()
       expect(call[0]).toBe(gitBash)
-      expect(call[1]).toEqual([])
+      expect(call[1]).toEqual(['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')])
       const env = (call[2]?.env as Record<string, string>)
+      expect(env).not.toHaveProperty('TERMPOLIS_BASH_LOGIN')
       expect(env.PATH).toContain('C:\\Program Files\\Git\\usr\\bin')
       // And System32 stays reachable for win32-native binaries
       expect(env.PATH).toContain('C:\\Windows\\System32')

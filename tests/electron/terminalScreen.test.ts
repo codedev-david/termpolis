@@ -306,26 +306,41 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
       expect(s.wrappedRows(), JSON.stringify(raw)).toEqual(want)
     }
   })
+})
+// HOLD-C R8 H8-4: under ConPTY the mark passes through ahead of the prompt text ConPTY paints, so the line is read from the mark's cell or
+// from the start of a row after it, whichever first begins with the prompt's last line as the mark carries it (`head`).
+describe('promptLine(head): the line read where the prompt was drawn (HOLD-C R8 H8-4)', () => {
+  const NONCE = 'v'.repeat(32)
+  const T = (tail: string): string => `${E}]7378;${NONCE};H;${tail}\x07`
+  const HEAD = 'PS C:\\r> '
+  const marked = (raw: string, cols = 20, rows = 6): TerminalScreen => {
+    const s = new TerminalScreen({ cols, rows }, { mark: `7378;${NONCE}` })
+    s.write(raw)
+    return s
+  }
 
-  it('cursorLine: the cursor\'s logical line, joined across wraps, before the cursor and after it', () => {
-    const s = (raw: string): TerminalScreen => { const t = new TerminalScreen({ cols: 20, rows: 6 }); t.write(raw); return t }
-    expect(s('C:\\repo>').cursorLine()).toMatchObject({ before: 'C:\\repo>', after: '' })
-    expect(s('out\r\n\r\nC:\\repo>ab').cursorLine()).toMatchObject({ before: 'C:\\repo>ab', after: '' })
-    expect(s(`C:\\repo>${'a'.repeat(20)}b`).cursorLine()).toMatchObject({ before: `C:\\repo>${'a'.repeat(20)}b`, after: '' })
-    expect(s('C:\\repo>abc\b\b').cursorLine()).toMatchObject({ before: 'C:\\repo>a', after: 'bc' })
-    // A row filled to its last column, then a cursor move to the next (ConPTY repainting): no autowrap, so two lines (HOLD-C R7 H7-1 (d),
-    // Opus R6 L3). The gate then finds no prompt at the line's start and refuses; it never joins rows on a guess.
-    expect(s(`C:\\${'r'.repeat(17)}${E}[2;1H>x`).cursorLine()).toEqual({ before: '>x', after: '', top: 1 })
-    // What follows on a wrapped row after the cursor.
-    expect(s(`C:\\repo>${'a'.repeat(15)}${E}[1;9H`).cursorLine()).toMatchObject({ before: 'C:\\repo>', after: 'a'.repeat(15) })
-    expect(s('x').cursorLine()).toMatchObject({ before: 'x', after: '' })
-    // A wrap pending: the cursor is after the last column.
-    expect(s(`C:\\repo>${'a'.repeat(12)}`).cursorLine()).toMatchObject({ before: `C:\\repo>${'a'.repeat(12)}`, after: '' })
+  it('the prompt painted after the mark at its own cell: read from the mark', () => {
+    expect(marked(`${T(HEAD)}${HEAD}ls`).promptLine(HEAD)).toEqual({ text: `${HEAD}ls`, oneLine: true, after: '' })
+    // No head asked for (Unix): the mark's cell, as before.
+    expect(marked(`${HEAD}${T(HEAD)}ls`).promptLine()).toEqual({ text: 'ls', oneLine: true, after: '' })
   })
 
-  it('cursorLine on the alternate screen is null', () => {
-    const t = new TerminalScreen({ cols: 20, rows: 6 })
-    t.write(`C:\\repo>${E}[?1049hx`)
-    expect(t.cursorLine()).toBeNull()
+  it('conpty-hard-row: the mark at the end of a row, the prompt painted from the start of the next by a cursor move, is one line', () => {
+    // ConPTY moves the cursor (no autowrap) to the next row and paints the prompt there: read from that row's start.
+    expect(marked(`out${T(HEAD)}${E}[2;1H${HEAD}ls`).promptLine(HEAD)).toEqual({ text: `${HEAD}ls`, oneLine: true, after: '' })
+    // Several rows on: the first row after the mark that starts with the head.
+    expect(marked(`${T(HEAD)}${E}[3;1H${HEAD}`).promptLine(HEAD)).toEqual({ text: HEAD, oneLine: true, after: '' })
+    // The line itself wrapping: still one logical line.
+    expect(marked(`out${T(HEAD)}${E}[2;1H${HEAD}${'a'.repeat(15)}`).promptLine(HEAD)).toEqual({ text: HEAD + 'a'.repeat(15), oneLine: true, after: '' })
+  })
+
+  it('no place the head starts, or the prompt drawn twice below its mark: not one line, which no rule accepts', () => {
+    const none = { text: '', oneLine: false, after: '' }
+    expect(marked(`${T(HEAD)}${E}[2;1Hsomething else`).promptLine(HEAD)).toEqual(none)
+    // A repaint (a second prompt, no mark of its own) below the first: found first at the old one, and two rows are not one line.
+    expect(marked(`${T(HEAD)}${HEAD}\r\n${HEAD}ls`).promptLine(HEAD)!.oneLine).toBe(false)
+    // The head at the start of a row an autowrap reached is not a place the prompt starts.
+    const wrapped = marked(`${T(HEAD)}${'x'.repeat(20)}${HEAD}`).promptLine(HEAD)
+    expect(wrapped).toEqual(none)
   })
 })

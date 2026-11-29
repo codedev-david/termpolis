@@ -674,9 +674,11 @@ export interface RemoteOrigin {
 
 export interface McpToolHandlers {
   listTerminals: () => { id: string; name: string; shellType: string; cwd: string }[]
-  /** An adapter's word on the agent that started it (POST /mcp/agent, HOLD-C R7 H7-5): the terminal it runs in and its pid, which the
-   *  account switch counts only where the OS shows that pid holding the terminal's input (agentProof.ts). False for no such terminal. */
-  noteAgent?: (terminalId: string, pid: number) => boolean
+  /** An adapter's word on the agent that started it (POST /mcp/agent, HOLD-C R7 H7-5, R8 H8-3): the terminal it runs in, the per-spawn
+   *  value it inherited there, and its parent's pid, kept only where the value is that terminal's and the OS shows the pid as the
+   *  terminal's (terminalManager.ts announceAgent). 'no-terminal' for no such terminal or another value; 'unproven' where the OS does
+   *  not show it so. */
+  noteAgent?: (terminalId: string, spawn: string, pid: number) => Promise<'ok' | 'no-terminal' | 'unproven'>
   /** `remote` is passed only for a phone's request. Its terminal is the user's own, shown in
    *  the sidebar; an agent's is a swarm worker, which the renderer keeps hidden. */
   createTerminal: (name: string, shell: string, cwd: string, remote?: RemoteOrigin) => Promise<string>
@@ -1988,9 +1990,10 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
       return
     }
 
-    // An adapter's word on its agent (HOLD-C R7 H7-5): the terminal the agent runs in (the TERMPOLIS_TERMINAL_ID it inherited) and its
-    // pid, the adapter's parent. A local adapter's key only (the file's, or a session's): the bridge speaks for a phone. It proves
-    // nothing alone: the switch counts it only where the OS shows that pid holding the terminal's input.
+    // An adapter's word on its agent (HOLD-C R7 H7-5, R8 H8-3): the terminal the agent runs in (the TERMPOLIS_TERMINAL_ID it inherited),
+    // that spawn's random value (TERMPOLIS_TERMINAL_SPAWN) and its pid, the adapter's parent. A local adapter's key only (the file's, or
+    // a session's): the bridge speaks for a phone. It is kept only where the value is the terminal's and the OS shows the pid as the
+    // terminal's, and proves nothing alone: the switch counts it only where the OS shows that pid holding the terminal's input.
     if (req.method === 'POST' && req.url === '/mcp/agent') {
       const deny = (status: number, error: string, why: string): void => {
         logMcpRequest('POST', null, status === 429 ? 'rate_limited' : 'denied', why, device)
@@ -2012,15 +2015,21 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
       })
       req.on('end', () => {
         if (overflow) return
-        let note: { terminal?: unknown; pid?: unknown } = {}
+        let note: { terminal?: unknown; spawn?: unknown; pid?: unknown } = {}
         try { note = JSON.parse(body) } catch { /* answered below */ }
-        const { terminal, pid } = note ?? {}
-        if (typeof terminal !== 'string' || terminal === '' || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+        const { terminal, spawn, pid } = note ?? {}
+        if (typeof terminal !== 'string' || terminal === '' || typeof spawn !== 'string' || spawn === '' ||
+          typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
           return deny(400, 'Bad request', 'agent note malformed')
         }
-        if (!handlers.noteAgent!(terminal, pid)) return deny(404, 'Not found', 'agent note for no terminal')
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: true }))
+        // 404 for no such terminal (or not this spawn of it), 409 where the OS does not show the pid as the terminal's: the adapter may
+        // ask again once its agent is up.
+        handlers.noteAgent!(terminal, spawn, pid).then((said) => {
+          if (said === 'no-terminal') return deny(404, 'Not found', 'agent note for no terminal')
+          if (said === 'unproven') return deny(409, 'Conflict', 'agent note not shown by the OS')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true }))
+        }, () => deny(500, 'Internal error', 'agent note failed'))
       })
       return
     }

@@ -32,7 +32,18 @@ import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import type { DirectSpawn } from './ptyHost'
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
-import { clearAgentProof } from './agentProof'
+import {
+  acceptedSeen,
+  announceClaim,
+  clearAgentProof,
+  launchClaim,
+  observeHolder,
+  promptSeen,
+  proofToken,
+  registerSpawn,
+  spawnMatches,
+  TERMINAL_SPAWN_ENV,
+} from './agentProof'
 import {
   detectShellKind,
   integrationArgs,
@@ -41,6 +52,7 @@ import {
   integrationFile,
   integrationFileSet,
   lumopolisWay,
+  BASH_LOGIN_ENV,
   createPromptMarkFilter,
   nonceShell,
   PROMPT_NONCE_ENV,
@@ -281,6 +293,8 @@ export function spawnTerminal(
   const testShimPath = process.env.TERMPOLIS_TEST_SHIM_DIR
     ? `${process.env.TERMPOLIS_TEST_SHIM_DIR}${sep}`
     : ''
+  const spawnValue = randomBytes(16).toString('hex')
+  registerSpawn(id, spawnValue)
   const baseEnv = {
     ...process.env,
     PATH: `${testShimPath}${extraPathStr}${basePath}${winAppsSuffix}`,
@@ -292,6 +306,9 @@ export function spawnTerminal(
     // Names this pane to the memory hook's first-prompt call (v1.55.0 early re-route), so the
     // header can offer a better-fitting model even in a session started by hand.
     TERMPOLIS_TERMINAL_ID: id,
+    // This spawn's own value (HOLD-C R8 H8-3 (a)): the agent's MCP adapter repeats it when it says which pid is the agent, which a
+    // terminal id alone, no secret, could not prove.
+    [TERMINAL_SPAWN_ENV]: spawnValue,
   } as Record<string, string>
 
   // Shell integration: teach the shell to announce its working directory every time it
@@ -306,24 +323,38 @@ export function spawnTerminal(
   // does not update is a small loss, a terminal that does not open is a broken app.
   const shellKind = detectShellKind(executable)
   const integrate = !integrationDisabled()
-  const file = integrate ? integrationFile(shellKind) : null
+  // bash started as sh reads no rcfile (it reads $ENV, in POSIX mode), so it gets none, and no nonce with it.
+  const bashAsSh = shellKind === 'bash' && /^sh(\.exe)?$/i.test(executable.replace(/\\/g, '/').split('/').pop() ?? '')
+  const file = integrate && !bashAsSh ? integrationFile(shellKind) : null
   const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
   // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
   // The prompt mark's nonce (shellIntegration.ts PROMPT_MARK, HOLD-C R4 H4-3), for a shell whose integration prints it: one per shell.
-  // bash integrates through its environment alone (PROMPT_COMMAND), so it has no file (HOLD-C R5 H5-2); the nonce travels in
-  // PROMPT_NONCE_ENV, which each integration reads once and takes out. cmd gets none (R7 H7-3): its PROMPT is every program's to read.
-  const promptNonce = integrate && nonceShell(shellKind) && (scriptPath !== null || shellKind === 'bash')
+  // It travels in PROMPT_NONCE_ENV, which each integration's file takes out before any startup file of the person's runs (R8 H8-5),
+  // so only a shell whose file is on disk gets one. cmd gets none (R7 H7-3): its PROMPT is every program's to read. Nor does fish with
+  // a Windows path (MSYS2, Cygwin), which XDG_DATA_DIRS cannot lead to the file that takes it early.
+  const promptNonce = integrate && nonceShell(shellKind) && scriptPath !== null && !(shellKind === 'fish' && /^[A-Za-z]:[\\/]/.test(scriptPath))
     ? randomBytes(16).toString('hex') : null
+  // bash reads an rcfile only when it is no login shell: where it would have been one, the rcfile reads the login files instead.
+  const shellArgs = getShellArgs(executable)
+  const rcLogin = integrate && shellKind === 'bash' && scriptPath !== null && shellArgs.includes('--login')
   const env = {
     ...baseEnv,
     ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath, promptNonce), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
     ...(promptNonce !== null ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
+    ...(rcLogin ? { [BASH_LOGIN_ENV]: '1' } : {}),
   } as Record<string, string>
-  // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints.
-  const marks = createPromptMarkFilter(promptNonce)
+  // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints. Its verified prompts
+  // and accepted lines move the agent proof on (agentProof.ts), this spawn's only: a late mark from a shell gone since is no one's.
+  const marks = createPromptMarkFilter(promptNonce, (kind) => {
+    if (!spawnMatches(id, spawnValue)) return
+    if (kind === 'prompt') {
+      promptSeen(id)
+      if (process.platform === 'win32') askBaseline(id)
+    } else if (kind === 'accepted') acceptedSeen(id)
+  })
   promptFilters.set(id, { filter: marks, marked: promptNonce !== null })
   const args = [
-    ...getShellArgs(executable),
+    ...(rcLogin ? shellArgs.filter((a) => a !== '--login') : shellArgs),
     ...(integrate ? integrationArgs(shellKind, scriptPath) : []),
   ]
 
@@ -358,7 +389,7 @@ export function spawnTerminal(
     try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
     // Only this terminal's own entry: a close can end the shell a moment after it was asked (the tree goes first),
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
-    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) } }
+    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id); clearAgentProof(id) } }
   })
   processes.set(id, entry)
   return Promise.resolve()
@@ -395,7 +426,7 @@ function spawnHosted(
   proc.onExit((e) => {
     shellExited(shell)
     try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
-    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) } }
+    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id); clearAgentProof(id) } }
   })
   processes.set(id, entry)
   const started = proc.spawned.then(
@@ -403,7 +434,7 @@ function spawnHosted(
     (e: Error) => {
       shellExited(shell)
       try { coalescer.dispose() } catch {}
-      if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) }
+      if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id); clearAgentProof(id) }
       console.error(`[pty host] Failed to spawn "${executable}" in "${resolvedCwd}": ${e.message}`)
       throw new Error(`Failed to open terminal: ${e.message}`)
     },
@@ -646,13 +677,58 @@ export function terminalShellKind(id: string): ShellKind | null {
 }
 
 /** Who holds terminal `id`'s input, as the OS tells (shellAlone.ts inputHolder): its own shell, or a program; null for no such terminal,
- *  or where that can't be told. Asked fresh each time; nothing is kept. */
+ *  or where that can't be told. Asked fresh each time. The answer is stamped with the proof epoch the ask began at, and the agent proof
+ *  weighs it (agentProof.ts observeHolder: claims it shows gone end; on Windows it can be the prompt's baseline). */
 export function terminalInputHolder(id: string): Promise<InputHolder | null> {
   const proc = processes.get(id)
   if (!proc?.pty.pid) return Promise.resolve(null)
+  const shellPid = proc.pty.pid
+  const token = proofToken(id)
   let tty: string | null = null
   try { tty = (proc.pty as unknown as { ptsName?: string }).ptsName ?? null } catch { tty = null }
-  return inputHolder(proc.pty.pid, proc.executable, tty, process.platform)
+  return inputHolder(shellPid, proc.executable, tty, process.platform).then((h) => {
+    if (!h) return h
+    if (processes.get(id) === proc) observeHolder(id, token, h, shellPid)
+    return { ...h, epoch: token.epoch }
+  })
+}
+
+/** Terminals whose baseline ask is in flight, and those owed another once it ends (a prompt came meanwhile). */
+const baselineAsks = new Set<string>()
+const baselineAgain = new Set<string>()
+
+/** Windows (HOLD-C R8 H8-7 (a)): at each verified prompt the console is read once, so an answer with the shell alone there becomes that
+ *  prompt's baseline when its line is accepted. One ask per terminal at a time; prompts that come during it are owed one more. */
+function askBaseline(id: string): void {
+  if (baselineAsks.has(id)) {
+    baselineAgain.add(id)
+    return
+  }
+  baselineAsks.add(id)
+  void terminalInputHolder(id).catch(() => null).then(() => {
+    baselineAsks.delete(id)
+    if (baselineAgain.delete(id) && processes.has(id)) askBaseline(id)
+  })
+}
+
+/** An MCP adapter in terminal `id` says `pid` is its agent (HOLD-C R8 H8-3): kept only where `spawn` is the value this spawn of the
+ *  terminal's shell was given and the OS shows `pid` as that terminal's (agentProof.ts announceClaim). 'no-terminal' where there is no
+ *  such terminal or the value is not its own; 'unproven' where the OS does not show it so. */
+export async function announceAgent(id: string, spawn: unknown, pid: unknown): Promise<'ok' | 'no-terminal' | 'unproven'> {
+  const proc = processes.get(id)
+  if (!proc?.pty.pid || !spawnMatches(id, spawn)) return 'no-terminal'
+  if (typeof pid !== 'number') return 'unproven'
+  const token = proofToken(id)
+  const h = await terminalInputHolder(id).catch(() => null)
+  if (processes.get(id) !== proc || !proc.pty.pid) return 'no-terminal'
+  return announceClaim(id, token, h, proc.pty.pid, pid) ? 'ok' : 'unproven'
+}
+
+/** The switch's launch Enter brought `h` into terminal `id` (switchGate.ts proveLaunch, macOS and Linux): its leader is kept as the
+ *  agent where no prompt came since the ask that found it began (agentProof.ts launchClaim). */
+export function noteLaunch(id: string, h: InputHolder): void {
+  if (h.epoch === undefined || !processes.has(id)) return
+  launchClaim(id, { epoch: h.epoch, accepted: true }, h)
 }
 
 /** The OS's last answer for terminal `id`'s shell, if it was asked at `since` or later; null otherwise. Never asks: the usage-limit
@@ -780,7 +856,7 @@ export function ensureIntegrationScript(file: IntegrationFile, io: Partial<SyncW
       return false
     }
     if (known === undefined || !set.map(whole).every(Boolean)) {
-      mkdirSync(dirname(p), { recursive: true })
+      for (const d of new Set(set.map((f) => dirname(f.path)))) mkdirSync(d, { recursive: true }) // fish's vendor file has its own folder
       for (const f of set) {
         if (writeWholeFileSync(f.path, f.content, io) === 'kept') { kept = true; logRenameRefusal(f.path) }
       }
