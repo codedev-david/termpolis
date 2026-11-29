@@ -1586,7 +1586,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Enter') {
         e.preventDefault()
         const seq = agent.agentDetectedRef.current ? '\x1b\r' : '\\\r'
-        window.termpolis.writeToTerminal(terminalId, seq)
+        window.termpolis.typeToTerminal(terminalId, seq) // a person's key: counts as typing (FLAKES R2, FX-3)
         return false
       }
 
@@ -1650,7 +1650,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       const macro = matchCustomKeybinding(e, useTerminalStore.getState().customKeybindings)
       if (macro) {
         e.preventDefault()
-        window.termpolis.writeToTerminal(terminalId, macro.text + (macro.runOnSend ? '\r' : ''))
+        // A person's key combo: tagged, so main counts it as typing (FLAKES R2, FX-3).
+        window.termpolis.typeToTerminal(terminalId, macro.text + (macro.runOnSend ? '\r' : ''))
         return false
       }
 

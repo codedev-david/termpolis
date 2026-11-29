@@ -33,6 +33,8 @@ export interface PtyHostInput {
   key: number | null
   id: string
   data: string
+  /** The page's keyboard or paste handler wrote it: main counts it as typing (FLAKES R2, FX-3). */
+  user?: true
 }
 
 /** Shown in a terminal whose shell lived in the host when the host went away. */
@@ -273,7 +275,9 @@ function onReply(t: PtyHostTransport, m: PtyHostReply): void {
   }
   if (m.kind === 'typed' || m.kind === 'via-main') {
     if (typeof m.id !== 'string' || typeof m.data !== 'string') return
-    fire(inputListeners, { kind: m.kind, key: typeof m.key === 'number' ? m.key : null, id: m.id, data: m.data }, 'input')
+    fire(inputListeners, {
+      kind: m.kind, key: typeof m.key === 'number' ? m.key : null, id: m.id, data: m.data, ...(m.user === true ? { user: true as const } : {}),
+    }, 'input')
     return
   }
   const entry = live.get(m.key)

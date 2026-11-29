@@ -32,6 +32,10 @@ vi.mock('electron', () => ({
 
 // Import preload — side effect registers everything
 await import('../../src/preload/index')
+// The direct typing line's own registrations, kept before beforeEach clears the mock's calls.
+const lineHandler = (channel: string) => mockIpcRenderer.on.mock.calls.find((c) => c[0] === channel)![1] as (ev?: unknown) => void
+const directPort = lineHandler('pty:direct-port')
+const directReset = lineHandler('pty:direct-reset')
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -139,6 +143,39 @@ describe('preload: termpolis API', () => {
     exposed.termpolis.writeToTerminal('id1', 'x', undefined, '')
     expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:write', { id: 'id1', data: 'x' })
     expect(Object.keys(mockIpcRenderer.send.mock.calls[mockIpcRenderer.send.mock.calls.length - 1][1])).toEqual(['id', 'data'])
+  })
+
+  // FLAKES R2 (FX-3): typing is opt-in at the source. typeToTerminal is the page's keyboard and paste handlers' write:
+  // it tags the write origin 'user' (main counts only that as typing), with the echo trace stamp when it has one.
+  // writeToTerminal, everyone else's write, carries no tag.
+  it('typeToTerminal tags the write as a person\'s, with the echo stamp only when given one; writeToTerminal never does', () => {
+    exposed.termpolis.typeToTerminal('id1', 'a')
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:write', { id: 'id1', data: 'a', origin: 'user' })
+    exposed.termpolis.typeToTerminal('id1', 'b', 1_700_000_000_123)
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:write', { id: 'id1', data: 'b', t: 1_700_000_000_123, origin: 'user' })
+    exposed.termpolis.writeToTerminal('id1', 'claude --version\r')
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:write', { id: 'id1', data: 'claude --version\r' })
+  })
+
+  // Down the direct line the tag goes too, and a person's write that went through main is noted, so the line's next
+  // write to that terminal waits behind it (a mark).
+  it("typeToTerminal sends a person's write down the direct line tagged, and notes one that went through main", () => {
+    const port = { postMessage: vi.fn(), start: vi.fn(), close: vi.fn(), onmessage: null as null | ((ev: unknown) => void) }
+    directPort({ ports: [port] })
+    try {
+      port.onmessage!({ data: { t: 'bind', id: 'd1' } })
+      exposed.termpolis.typeToTerminal('d1', 'a')
+      expect(port.postMessage).toHaveBeenLastCalledWith({ t: 'w', id: 'd1', data: 'a', user: true })
+      expect(mockIpcRenderer.send).not.toHaveBeenCalled()
+      exposed.termpolis.typeToTerminal('d2', 'b') // not on the line yet: through main
+      expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:write', { id: 'd2', data: 'b', origin: 'user' })
+      port.onmessage!({ data: { t: 'bind', id: 'd2' } })
+      exposed.termpolis.typeToTerminal('d2', 'c')
+      expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:direct-sync', { id: 'd2', n: expect.any(Number) })
+      expect(port.postMessage).toHaveBeenLastCalledWith({ t: 'w', id: 'd2', data: 'c', sync: expect.any(Number), user: true })
+    } finally {
+      directReset()
+    }
   })
 
   it('resizeTerminal sends terminal:resize', () => {

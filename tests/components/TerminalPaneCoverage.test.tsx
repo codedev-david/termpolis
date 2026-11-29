@@ -261,6 +261,8 @@ vi.mock('../../src/renderer/src/components/PastAISessions/PastAISessions', () =>
 
 // --- window bridges --------------------------------------------------------
 const mockWriteToTerminal = vi.fn()
+// A person's keys and paste go through typeToTerminal (FLAKES R2, FX-3); it lands where every write does.
+const mockTypeToTerminal = vi.fn((...a: unknown[]) => mockWriteToTerminal(...a))
 const mockReadTerminalBuffer = vi.fn()
 const mockOnTerminalData = vi.fn()
 const mockAppendHistory = vi.fn()
@@ -439,6 +441,7 @@ beforeEach(() => {
 
   ;(window as any).termpolis = {
     writeToTerminal: mockWriteToTerminal,
+    typeToTerminal: mockTypeToTerminal,
     readTerminalBuffer: mockReadTerminalBuffer,
     onTerminalData: mockOnTerminalData,
     appendHistory: mockAppendHistory,

@@ -25,7 +25,8 @@ export const DIRECT_SYNC_CHANNEL = 'terminal:direct-sync'
 export const NO_DIRECT_TYPING_ENV = 'TERMPOLIS_NO_DIRECT_TYPING'
 
 export type DirectToHost =
-  | { t: 'w'; id: string; data: string; sync?: number }
+  /** `user`: the page's keyboard or paste handler wrote it, so main counts it as typing (FLAKES R2, FX-3). */
+  | { t: 'w'; id: string; data: string; sync?: number; user?: true }
   | { t: 'sub'; id: string }
   | { t: 'unsub'; id: string }
 

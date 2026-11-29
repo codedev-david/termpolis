@@ -162,13 +162,25 @@ describe('installDirectTyping', () => {
   it('a write the host made runs the watchers only; one it handed back runs the whole handler, then frees the host', () => {
     const s = setup()
     s.input({ kind: 'typed', key: 1, id: 't', data: 'a' })
-    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'a', undefined, true)
+    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'a', undefined, true, false)
     expect(s.deps.routed).not.toHaveBeenCalled()
     s.input({ kind: 'via-main', key: 2, id: 't', data: 'gemini\r' })
-    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'gemini\r', undefined, false)
+    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'gemini\r', undefined, false, false)
     expect(s.deps.routed).toHaveBeenCalledWith(2)
     s.input({ kind: 'via-main', key: null, id: 't', data: 'x' }) // a closed terminal's leftovers: nobody waits
     expect(s.deps.routed).toHaveBeenCalledTimes(1)
+  })
+
+  // FLAKES R2 (FX-3): typing is opt-in at the source. A write the page's keyboard or paste handler tagged keeps its tag
+  // through the host, written there or handed back, and only that one counts as typing in main.
+  it("passes a person's tag on with the write, written by the host or handed back, and no tag as none", () => {
+    const s = setup()
+    s.input({ kind: 'typed', key: 1, id: 't', data: 'a', user: true })
+    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'a', undefined, true, true)
+    s.input({ kind: 'via-main', key: 2, id: 't', data: 'gemini\r', user: true })
+    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'gemini\r', undefined, false, true)
+    s.input({ kind: 'typed', key: 1, id: 't', data: 'claude --version\r' })
+    expect(s.deps.handleWrite).toHaveBeenLastCalledWith('t', 'claude --version\r', undefined, true, false)
   })
 
   it('the host is freed even when the handler throws', () => {

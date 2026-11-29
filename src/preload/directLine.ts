@@ -23,8 +23,9 @@ export interface DirectPortLike {
 }
 
 export interface DirectLine {
-  /** Send `data` to terminal `id` down the line; false = not sent, the caller writes through main (then wentViaMain). */
-  write(id: string, data: string, key?: string): boolean
+  /** Send `data` to terminal `id` down the line; false = not sent, the caller writes through main (then wentViaMain).
+   *  `user`: the page's keyboard or paste handler wrote it, tagged so main counts it as typing (FLAKES R2, FX-3). */
+  write(id: string, data: string, key?: string, user?: boolean): boolean
   /** A write to `id` went through main. */
   wentViaMain(id: string): void
   /** Whether a port is held, and how many terminals it serves (for tests and the stats). */
@@ -105,7 +106,7 @@ export function createDirectLine(
   })
 
   return {
-    write(id, data, key) {
+    write(id, data, key, user) {
       // A keyed write is a relaunch's own: main checks the key against its hold, so it always goes through main.
       if (key || !port || !bound.has(id) || typeof data !== 'string') return false
       let sync: number | undefined
@@ -118,7 +119,8 @@ export function createDirectLine(
           return false // the mark could not go; this write goes through main, behind the others
         }
       }
-      if (!post(sync === undefined ? { t: 'w', id, data } : { t: 'w', id, data, sync })) return false
+      const tag = user === true ? { user: true as const } : {}
+      if (!post(sync === undefined ? { t: 'w', id, data, ...tag } : { t: 'w', id, data, sync, ...tag })) return false
       viaMain.delete(id)
       return true
     },

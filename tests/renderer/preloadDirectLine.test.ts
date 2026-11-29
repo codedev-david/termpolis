@@ -297,6 +297,20 @@ describe('directLine', () => {
     expect(line.state()).toEqual({ port: true, bound: 0 })
   })
 
+  // FLAKES R2 (FX-3): a person's keys or paste carry their tag down the line, with or without a mark; nothing else does.
+  it("a person's write carries its tag down the line, with a mark or without, and no other write does", () => {
+    const { line, port, fromHost, give } = setup()
+    give()
+    fromHost({ t: 'bind', id: 't' })
+    expect(line.write('t', 'a', undefined, true)).toBe(true)
+    expect(port.posted.at(-1)).toEqual({ t: 'w', id: 't', data: 'a', user: true })
+    expect(line.write('t', 'b')).toBe(true)
+    expect(port.posted.at(-1)).toEqual({ t: 'w', id: 't', data: 'b' })
+    line.wentViaMain('t')
+    expect(line.write('t', 'c', undefined, true)).toBe(true)
+    expect(port.posted.at(-1)).toEqual({ t: 'w', id: 't', data: 'c', sync: 1_000_000, user: true })
+  })
+
   it('the first direct write after one through main carries a mark that also goes to main, behind it', () => {
     const { line, port, fromHost, give, sent, setNow } = setup()
     give()

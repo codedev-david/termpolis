@@ -113,6 +113,33 @@ describe('ptyHost direct line: writes', () => {
     expect(s.ofKind('typed')).toEqual([{ kind: 'typed', key: 5, id: 'term', data: 'l' }])
   })
 
+  // FLAKES R2 (FX-3): a person's tag rides with the write: on the copy main gets of a write made here, on a write handed
+  // to main (held, a possible strict-mode launch, a terminal not here), and through the queue behind a mark. An untagged
+  // write gets no tag; only `user: true` is one.
+  it("a person's tag rides with the write to main, written here or handed back, and only true is a tag", () => {
+    const s = setup()
+    const p = s.spawn(5)
+    s.host.fromRenderer({ t: 'w', id: 'term', data: 'l', user: true })
+    s.host.fromRenderer({ t: 'w', id: 'term', data: 'm' })
+    s.host.fromRenderer({ t: 'w', id: 'term', data: 'n', user: 'yes' as unknown as true })
+    expect(p.write.mock.calls.map((c) => c[0])).toEqual(['l', 'm', 'n'])
+    expect(s.ofKind('typed')).toEqual([
+      { kind: 'typed', key: 5, id: 'term', data: 'l', user: true },
+      { kind: 'typed', key: 5, id: 'term', data: 'm' },
+      { kind: 'typed', key: 5, id: 'term', data: 'n' },
+    ])
+    s.host.fromRenderer({ t: 'w', id: 'term', data: 'gemini\r', user: true })
+    s.host.fromRenderer({ t: 'w', id: 'term', data: 'b', user: true, sync: 1 })
+    s.host.fromRenderer({ t: 'w', id: 'nope', data: 'x', user: true })
+    expect(s.ofKind('via-main')).toEqual([
+      { kind: 'via-main', key: 5, id: 'term', data: 'gemini\r', user: true },
+      { kind: 'via-main', key: null, id: 'nope', data: 'x', user: true },
+    ])
+    s.host.handle({ kind: 'routed', key: 5 })
+    s.host.handle({ kind: 'sync', id: 'term', n: 1 })
+    expect(s.ofKind('typed').at(-1)).toEqual({ kind: 'typed', key: 5, id: 'term', data: 'b', user: true })
+  })
+
   it('a write to a terminal the host does not hold goes to main, with no key to wait on', () => {
     const s = setup()
     s.host.fromRenderer({ t: 'w', id: 'nope', data: 'x' })

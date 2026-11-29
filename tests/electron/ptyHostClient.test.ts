@@ -359,10 +359,17 @@ describe('ptyHostClient: the direct typing line (1.61.0)', () => {
     t.reply({ kind: 'via-main', key: 'k' as unknown as number, id: 'c', data: 'z' })
     t.reply({ kind: 'typed', key: 1, id: 5 as unknown as string, data: 'x' })
     t.reply({ kind: 'typed', key: 1, id: 'a', data: null as unknown as string })
+    // FLAKES R2 (FX-3): a person's tag is passed on; only `user: true` is one.
+    t.reply({ kind: 'typed', key: 3, id: 'a', data: 'k', user: true })
+    t.reply({ kind: 'via-main', key: 3, id: 'a', data: 'g', user: true })
+    t.reply({ kind: 'typed', key: 3, id: 'a', data: 'q', user: 1 as unknown as true })
     expect(got).toEqual([
       { kind: 'typed', key: 3, id: 'a', data: 'x' },
       { kind: 'via-main', key: null, id: 'b', data: 'y' },
       { kind: 'via-main', key: null, id: 'c', data: 'z' },
+      { kind: 'typed', key: 3, id: 'a', data: 'k', user: true },
+      { kind: 'via-main', key: 3, id: 'a', data: 'g', user: true },
+      { kind: 'typed', key: 3, id: 'a', data: 'q' },
     ])
   })
 

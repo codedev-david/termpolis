@@ -230,6 +230,8 @@ vi.mock('../../src/renderer/src/components/PinnedOutput/PinnedOutput', () => ({
 
 // --- window.termpolis ---
 const mockWriteToTerminal = vi.fn()
+// A person's keys and paste go through typeToTerminal (FLAKES R2, FX-3); it lands where every write does.
+const mockTypeToTerminal = vi.fn((...a: unknown[]) => mockWriteToTerminal(...a))
 const mockReadTerminalBuffer = vi.fn(() => Promise.resolve({ success: true, data: { output: '' } }))
 const mockClearTerminalBuffer = vi.fn(() => Promise.resolve({ success: true }))
 const mockAppendHistory = vi.fn()
@@ -243,6 +245,7 @@ const mockDetectAgents = vi.fn(async () => ({ success: true, data: { claude: tru
 beforeAll(() => {
   ;(window as any).termpolis = {
     writeToTerminal: mockWriteToTerminal,
+    typeToTerminal: mockTypeToTerminal,
     readTerminalBuffer: mockReadTerminalBuffer,
     clearTerminalBuffer: mockClearTerminalBuffer,
     onTerminalData: mockOnTerminalData,

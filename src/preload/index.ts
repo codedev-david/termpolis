@@ -54,6 +54,18 @@ const api: TermpolisAPI = {
     })
     directLine.wentViaMain(id)
   },
+  // FLAKES R2 (FX-3): typing is opt-in at the source. Only the terminal pane's keyboard and paste handlers write
+  // through here; the write is tagged origin 'user' (down the direct line too), and main counts only that as typing.
+  typeToTerminal: (id, data, t) => {
+    if (directLine.write(id, data, undefined, true)) return
+    ipcRenderer.send('terminal:write', {
+      id,
+      data,
+      ...(t === undefined ? {} : { t }),
+      origin: 'user',
+    })
+    directLine.wentViaMain(id)
+  },
 
   resizeTerminal: (id, cols, rows) =>
     ipcRenderer.send('terminal:resize', { id, cols, rows }),

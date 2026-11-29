@@ -212,9 +212,10 @@ export function createEchoTrace(deps: EchoTraceDeps = {}): EchoTrace {
   const clearIntervalFn = deps.clearInterval ?? ((h: unknown): void => nativeClearInterval(h as ReturnType<typeof setInterval>))
   const rafFn = deps.raf ?? ((fn: () => void): unknown => window.requestAnimationFrame(fn))
   const heapUsed = deps.heapUsed ?? defaultHeapUsed
+  // The pane's keys and paste: tagged as a person's, so main counts them as typing (FLAKES R2, FX-3).
   const writeTo = deps.writeToTerminal ?? ((id: string, data: string, t?: number): void => {
-    if (t === undefined) window.termpolis.writeToTerminal(id, data)
-    else window.termpolis.writeToTerminal(id, data, t)
+    if (t === undefined) window.termpolis.typeToTerminal(id, data)
+    else window.termpolis.typeToTerminal(id, data, t)
   })
   const log = deps.log ?? ((line: string): void => { console.info(line) })
 

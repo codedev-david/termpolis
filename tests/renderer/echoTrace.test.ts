@@ -582,14 +582,18 @@ describe('echoTrace: the real xterm still has the counter this reads', () => {
 
 // ---------------------------------------------------------------------------------------------
 describe('echoTrace: the shared instance TerminalPane calls', () => {
-  it('forwards through window.termpolis, stamps 1 in 10, and honours the localStorage switch', () => {
+  // FLAKES R2 (FX-3): the pane's keys and paste are a person's, so they go through typeToTerminal (tagged origin
+  // 'user'), never the untagged writeToTerminal every other caller uses.
+  it('forwards through window.termpolis as a person\'s typing, stamps 1 in 10, and honours the localStorage switch', () => {
     const writeToTerminal = vi.fn()
-    ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal }
+    const typeToTerminal = vi.fn()
+    ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal, typeToTerminal }
     const pane = echoTraceAttach('shared-1', fakeTerm(11), { throttle: () => 22 })
     for (let i = 0; i < 20; i++) pane.write('a')
-    expect(writeToTerminal).toHaveBeenCalledTimes(20)
-    expect(writeToTerminal.mock.calls.filter((c) => c.length === 3).length).toBe(2)
-    expect(writeToTerminal.mock.calls[0]).toEqual(['shared-1', 'a']) // two arguments, as always
+    expect(writeToTerminal).not.toHaveBeenCalled()
+    expect(typeToTerminal).toHaveBeenCalledTimes(20)
+    expect(typeToTerminal.mock.calls.filter((c) => c.length === 3).length).toBe(2)
+    expect(typeToTerminal.mock.calls[0]).toEqual(['shared-1', 'a']) // two arguments, as always
     expect(getEchoTraceSnapshot().enabled).toBe(true)
     expect(getEchoTraceSnapshot().panes).toBe(1)
     pane.detach()
@@ -599,7 +603,7 @@ describe('echoTrace: the shared instance TerminalPane calls', () => {
     const fn = (): void => undefined
     expect(off.tap(fn)).toBe(fn)
     off.write('b')
-    expect(writeToTerminal).toHaveBeenLastCalledWith('shared-2', 'b')
+    expect(typeToTerminal).toHaveBeenLastCalledWith('shared-2', 'b')
     off.detach()
     window.localStorage.removeItem('termpolis.echoTrace')
 
@@ -610,7 +614,7 @@ describe('echoTrace: the shared instance TerminalPane calls', () => {
 
   it('treats unreadable storage as "on"', () => {
     const writeToTerminal = vi.fn()
-    ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal }
+    ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal, typeToTerminal: vi.fn() }
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
     const pane = echoTraceAttach('shared-4', fakeTerm())
     const fn = (): void => undefined

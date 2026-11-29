@@ -4248,17 +4248,21 @@ describe('Lumopolis world wiring in index.ts', () => {
     expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
   })
 
-  // FLAKES R1 (FR-2, Opus L3): only what a person types or pastes is typing for the world compile. xterm's answers to a
-  // terminal's queries and a keyed (programmatic) write are not, so an agent that keeps querying never slows it.
-  it('only keys or a paste from the page are passed on as typing, never an xterm answer or a keyed write', async () => {
+  // FLAKES R1 (FR-2, Opus L3) and R2 (FX-3): typing is opt-in at the source. Only a write the page's keyboard and paste
+  // handlers tag origin 'user' is typing for the world compile. xterm's answers to a terminal's queries, a keyed write
+  // and every untagged write (the conductor's `claude --version`, the auto-primer, an intervention) are not.
+  it("only writes tagged as a person's keys or paste are passed on as typing, never an untagged, keyed or answer write (Codex R2)", async () => {
     const write = terminalWrite as (...a: unknown[]) => void
     world.client.noteTyping.mockClear()
+    write({}, { id: 'tw-1', data: 'a', origin: 'user' })
+    expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
+    write({}, { id: 'tw-1', data: 'claude --version\r' }) // conductorManager's probe: untagged
     write({}, { id: 'tw-1', data: 'a' })
+    write({}, { id: 'tw-1', data: 'a', origin: 'agent' })
+    write({}, { id: 'tw-1', data: '[12;5R', origin: 'user' })
+    write({}, { id: 'tw-1', data: 'x', key: 'hold-1', origin: 'user' })
     expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
-    write({}, { id: 'tw-1', data: '[12;5R' })
-    write({}, { id: 'tw-1', data: 'x', key: 'hold-1' })
-    expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
-    write({}, { id: 'tw-1', data: '[200~pasted[201~' })
+    write({}, { id: 'tw-1', data: '[200~pasted[201~', origin: 'user' })
     expect(world.client.noteTyping).toHaveBeenCalledTimes(2)
   })
 

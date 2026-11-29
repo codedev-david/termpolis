@@ -518,6 +518,9 @@ export interface TermpolisAPI {
    *  `key`: the model picker's hold on the terminal (§7.5), which lets its own writes through
    *  while main holds the terminal for it. */
   writeToTerminal: (id: string, data: string, t?: number, key?: string) => void
+  /** The terminal pane's keyboard and paste handlers' write: tagged as a person's, so main counts it as typing
+   *  (FLAKES R2, FX-3). Every other caller uses writeToTerminal. `t` as above. */
+  typeToTerminal: (id: string, data: string, t?: number) => void
   resizeTerminal: (id: string, cols: number, rows: number) => void
   /** `end` is where the chunk ends in the terminal's output stream — absent for output main
    *  never buffered (a Strict-Mode banner). Comparable with readTerminalBuffer's `nextOffset`. */

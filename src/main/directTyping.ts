@@ -42,7 +42,8 @@ export interface DirectTypingDeps<P extends DirectPortLike = DirectPortLike> {
   routed: (key: number) => void
   sync: (id: string, n: number) => void
   /** terminal:write's handler: `written` = the host already wrote it, so only what watches writes runs. */
-  handleWrite: (id: string, data: string, key: string | undefined, written: boolean) => void
+  /** `user`: the page's keyboard or paste handler wrote it (FLAKES R2, FX-3); only that write counts as typing. */
+  handleWrite: (id: string, data: string, key: string | undefined, written: boolean, user: boolean) => void
   /** ipcMain.on for the renderer's mark. */
   onMark: (cb: (msg: { id?: unknown; n?: unknown } | undefined) => void) => void
   onLockChange: (cb: (id: string, hold: { until: number } | undefined) => void) => void
@@ -70,11 +71,11 @@ export function installDirectTyping<P extends DirectPortLike>(deps: DirectTyping
 
   deps.onHostInput((input) => {
     if (input.kind === 'typed') {
-      deps.handleWrite(input.id, input.data, undefined, true)
+      deps.handleWrite(input.id, input.data, undefined, true, input.user === true)
       return
     }
     try {
-      deps.handleWrite(input.id, input.data, undefined, false)
+      deps.handleWrite(input.id, input.data, undefined, false, input.user === true)
     } finally {
       // Always: a host left waiting on main would hold every later write to the terminal.
       if (input.key !== null) deps.routed(input.key)

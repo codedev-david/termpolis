@@ -1293,8 +1293,8 @@ ipcMain.handle('ai-security:sensitive-reads', async (_, { terminalId }: { termin
 // Test-only: record raw terminal writes so e2e can assert the compaction re-prime
 // paste actually reached a terminal. Only populated under NODE_ENV=test.
 const __testTerminalWrites: Array<{ id: string; data: string }> = []
-ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: string; data: string; key?: string; t?: number }) => {
-  handleTerminalWrite(id, data, typeof key === 'string' ? key : undefined)
+ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key, origin }: { id: string; data: string; key?: string; t?: number; origin?: string }) => {
+  handleTerminalWrite(id, data, typeof key === 'string' ? key : undefined, false, origin === 'user')
 }))
 
 /**
@@ -1303,10 +1303,13 @@ ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: str
  * runs. The host never writes one the gates could stop: a held terminal's writes and a possible strict-mode refusal
  * come here unwritten (ptyHost.ts).
  */
-function handleTerminalWrite(id: string, data: string, key: string | undefined, written = false): void {
+function handleTerminalWrite(id: string, data: string, key: string | undefined, written = false, user = false): void {
   // Background work (conversation ingest, the indexer) stands aside for 500 ms after this. Only a person's keys or paste
-  // make the world compile give way too: never xterm's answer to a query nor a keyed write (FLAKES R1, FR-2, Opus L3).
-  noteTyping(Date.now(), key === undefined && !isTerminalAnswer(data))
+  // make the world compile give way too, and that is opt-in at the source (FLAKES R2, FX-3): `user` is set only for a
+  // write the page's keyboard or paste handlers tagged origin 'user' (preload typeToTerminal). Every other write is
+  // untagged and never counts: the conductor's `claude --version`, the auto-primer, an intervention, MCP, any future
+  // caller. Nor does xterm's answer to a query or a keyed write, even tagged (FLAKES R1, FR-2, Opus L3).
+  noteTyping(Date.now(), user && key === undefined && !isTerminalAnswer(data))
   if (process.env.NODE_ENV === 'test') __testTerminalWrites.push({ id, data })
   // A switch is typing into it itself (accountSwitch.ts, R7): nothing else may meanwhile. The model
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor

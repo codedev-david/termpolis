@@ -113,6 +113,7 @@ const realMatchMedia = (window as { matchMedia?: unknown }).matchMedia
 beforeAll(() => {
   ;(window as unknown as { termpolis: unknown }).termpolis = {
     writeToTerminal: vi.fn(),
+    typeToTerminal: vi.fn(),
     readTerminalBuffer: mockReadTerminalBuffer,
     onTerminalData: vi.fn((cb: (id: string, data: string, end?: number) => void) => { dataCbs.push(cb); return vi.fn() }),
     appendHistory: vi.fn(),

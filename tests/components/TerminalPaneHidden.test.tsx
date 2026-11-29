@@ -178,6 +178,7 @@ const realMatchMedia = (window as { matchMedia?: unknown }).matchMedia
 beforeAll(() => {
   ;(window as unknown as { termpolis: unknown }).termpolis = {
     writeToTerminal: vi.fn(),
+    typeToTerminal: vi.fn(),
     readTerminalBuffer: (...a: unknown[]) => { h.log.push(`replay:${String(a[0])}`); return mockReadTerminalBuffer(...a) },
     onTerminalData: (cb: (id: string, data: string, end?: number) => void) => router.onAll((id, data, end) => { paneRuns++; cb(id, data, end) }),
     onTerminalDataFor: (id: string, cb: (id: string, data: string, end?: number) => void) => router.onFor(id, (tid, data, end) => { paneRuns++; cb(tid, data, end) }),

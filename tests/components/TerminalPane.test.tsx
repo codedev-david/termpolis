@@ -307,6 +307,8 @@ vi.mock('../../src/renderer/src/components/PinnedOutput/PinnedOutput', () => ({
 
 // --- Global window.termpolis mock ---
 const mockWriteToTerminal = vi.fn()
+// A person's keys and paste go through typeToTerminal (FLAKES R2, FX-3); it lands where every write does.
+const mockTypeToTerminal = vi.fn((...a: unknown[]) => mockWriteToTerminal(...a))
 const mockSetMemoryNotice = vi.fn()
 const mockReadTerminalBuffer = vi.fn(() =>
   Promise.resolve({ success: true, data: { output: '' } })
@@ -329,6 +331,7 @@ const mockGetPathForFile = vi.fn((_file: File) => '')
 beforeAll(() => {
   ;(window as any).termpolis = {
     writeToTerminal: mockWriteToTerminal,
+    typeToTerminal: mockTypeToTerminal,
     readTerminalBuffer: mockReadTerminalBuffer,
     clearTerminalBuffer: mockClearTerminalBuffer,
     onTerminalData: mockOnTerminalData,
@@ -3041,6 +3044,7 @@ describe('TerminalPane', () => {
       const result = mockKeyHandlerCb?.(event)
       expect(result).toBe(false)
       expect(mockWriteToTerminal).toHaveBeenCalledWith('term-1', '\\\r')
+      expect(mockTypeToTerminal).toHaveBeenCalledWith('term-1', '\\\r')
       // CRITICAL: must preventDefault, or xterm's hidden textarea will also
       // fire an `input` event and inject a second \r — cancelling line continuation.
       expect(event.defaultPrevented).toBe(true)
@@ -3058,6 +3062,7 @@ describe('TerminalPane', () => {
       const result = mockKeyHandlerCb?.(event)
       expect(result).toBe(false)
       expect(mockWriteToTerminal).toHaveBeenCalledWith('term-1', '\x1b\r')
+      expect(mockTypeToTerminal).toHaveBeenCalledWith('term-1', '\x1b\r')
       expect(event.defaultPrevented).toBe(true)
 
       // Reset for subsequent tests in this describe.
@@ -3286,6 +3291,7 @@ describe('TerminalPane', () => {
       const result = mockKeyHandlerCb?.(ev)
       expect(result).toBe(false)
       expect(mockWriteToTerminal).toHaveBeenCalledWith('term-1', 'git status\r')
+      expect(mockTypeToTerminal).toHaveBeenCalledWith('term-1', 'git status\r') // a person's key (FLAKES R2, FX-3)
     })
   })
 

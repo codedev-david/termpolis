@@ -74,10 +74,11 @@ export type PtyHostReply =
   | { kind: 'spawn-error'; key: number; message: string }
   | { kind: 'data'; key: number; data: string }
   | { kind: 'exit'; key: number; code: number }
-  /** A write this host made straight from the renderer, copied to main for what watches writes. */
-  | { kind: 'typed'; key: number; id: string; data: string }
+  /** A write this host made straight from the renderer, copied to main for what watches writes. `user`: the page's
+   *  keyboard or paste handler wrote it, kept so main counts it as typing (FLAKES R2, FX-3). */
+  | { kind: 'typed'; key: number; id: string; data: string; user?: true }
   /** A write main must make itself (terminal:write's handler); key null when no terminal here holds `id`. */
-  | { kind: 'via-main'; key: number | null; id: string; data: string }
+  | { kind: 'via-main'; key: number | null; id: string; data: string; user?: true }
 
 /** The part of node-pty's IPty this host drives. */
 export interface HostedPty {
@@ -109,7 +110,7 @@ interface Direct {
   /** Writes handed to main and not yet done. */
   waiting: number
   /** Writes waiting behind them, or for a mark. */
-  queue: Array<{ data: string; sync?: number }>
+  queue: Array<{ data: string; sync?: number; user?: true }>
   out: OutputCoalescer
 }
 
@@ -160,14 +161,15 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
     try { port.postMessage(msg) } catch { /* the page is going; main still sends everything */ }
   }
 
-  const take = (d: Direct, data: string): void => {
+  const take = (d: Direct, data: string, user: boolean): void => {
+    const tag = user ? { user: true as const } : {}
     if (now() < d.gateUntil || directWriteNeedsMain(data)) {
       d.waiting++
-      post({ kind: 'via-main', key: d.key, id: d.id, data })
+      post({ kind: 'via-main', key: d.key, id: d.id, data, ...tag })
       return
     }
     try { ptys.get(d.key)?.write(data) } catch { /* closed */ }
-    post({ kind: 'typed', key: d.key, id: d.id, data })
+    post({ kind: 'typed', key: d.key, id: d.id, data, ...tag })
   }
 
   const drain = (d: Direct): void => {
@@ -175,7 +177,7 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
       const next = d.queue[0]
       if (next.sync !== undefined && (synced.get(d.id) ?? -Infinity) < next.sync) return
       d.queue.shift()
-      take(d, next.data)
+      take(d, next.data, next.user === true)
     }
   }
 
@@ -291,13 +293,15 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
     switch (msg.t) {
       case 'w': {
         if (typeof msg.data !== 'string') return
+        // Only a person's keys or paste carry the tag, and only `true` is one (FLAKES R2, FX-3).
+        const tag = msg.user === true ? { user: true as const } : {}
         const d = directById.get(msg.id)
         if (!d) {
           // Not here (it ended, or a new one under the id opened in main): main writes it to whatever holds the id.
-          post({ kind: 'via-main', key: null, id: msg.id, data: msg.data })
+          post({ kind: 'via-main', key: null, id: msg.id, data: msg.data, ...tag })
           return
         }
-        d.queue.push(typeof msg.sync === 'number' ? { data: msg.data, sync: msg.sync } : { data: msg.data })
+        d.queue.push(typeof msg.sync === 'number' ? { data: msg.data, sync: msg.sync, ...tag } : { data: msg.data, ...tag })
         drain(d)
         return
       }
