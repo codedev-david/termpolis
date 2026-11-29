@@ -333,7 +333,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphSweeping, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -2953,9 +2953,11 @@ const worldClient = createWorldClient(undefined, {
     const key = graphKeyForRoot(root)
     // graphSnapshot reads the in-memory graph only: no file or database access on this path. While a sweep of
     // the project is under way the graph holds only the files read so far (a terminal opened in the folder
-    // starts one), and a world compiled from that would map part of the project: the world lists it itself.
+    // starts one), and a world compiled from that would map part of the project: the world lists it itself. A graph
+    // saved before this format (WP6 W2-3: an oversized file left out, a file linked out of the folder kept) is never
+    // the world's either: the world lists the folder, and the graph is built again in the background below.
     const snap = graphSnapshot(key, root, { structureOnly: true })
-    if (snap.files.length > 0 && !graphSweeping(key)) return snap
+    if (snap.files.length > 0 && !graphSweeping(key) && !graphStale(key)) return snap
     const built = await worldClient.snapshotFromFiles(root)
     void worldClient.whenCompiled(root).then(() => indexInBackground(root))
     // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.

@@ -72,6 +72,13 @@ export const ALL_REPOS = '*'
 const GRAPH_FILE = 'code-graph.json' // the default (unkeyed) graph
 const graphFileFor = (key: string): string => (key ? `code-graph-${key}.json` : GRAPH_FILE)
 const GRAPH_FILE_RE = /^code-graph(?:-([0-9a-f]{16}))?\.json$/
+/**
+ * The saved graph's format. BUMP THIS whenever what a full build keeps changes, so every graph saved before is built
+ * again. 2 (WP6, P19 and F09): an oversized file is kept as a path with no symbols, and a file whose real path leaves
+ * its folder is never read. A graph saved before (no version) left the one out and could hold the other, and the world
+ * compiles from it.
+ */
+export const CODE_GRAPH_VERSION = 2
 
 interface GraphState {
   symbolsById: Map<string, SymbolRec>
@@ -82,6 +89,9 @@ interface GraphState {
   callEdges: CodeGraphEdge[]
   /** normFileKey(file) -> the file key in idsByFile: an O(1) lookup for paths spelled another way. */
   fileKeys: Map<string, string>
+  /** Loaded from a graph saved in another format (CODE_GRAPH_VERSION): kept for the code tools until a full build
+   *  replaces it, but never the project's whole graph. */
+  stale: boolean
 }
 function newState(): GraphState {
   return {
@@ -92,6 +102,7 @@ function newState(): GraphState {
     fileImports: new Map(),
     callEdges: [],
     fileKeys: new Map(),
+    stale: false,
   }
 }
 
@@ -199,10 +210,12 @@ export function initCodeGraph(d: string): void {
       // this try/catch could NOT save it); skip it as if corrupt, and a later re-index rebuilds it.
       if (fs.statSync(file).size > MAX_SINGLE_STRING_BYTES) continue
       const data = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+        version?: unknown
         symbols?: SymbolRec[]
         imports?: Array<[string, string[]]>
       }
       const st = stateFor(key)
+      st.stale = data.version !== CODE_GRAPH_VERSION
       for (const s of data.symbols ?? []) addSymbolRec(st, s)
       for (const [f, specs] of data.imports ?? []) st.fileImports.set(f, specs)
       rebuildEdges(key)
@@ -376,6 +389,15 @@ export function graphSweeping(projectKey: string): boolean {
   return sweeping.has(projectKey)
 }
 
+/**
+ * Whether `projectKey`'s graph was loaded from one saved in another format (CODE_GRAPH_VERSION) and no full build has
+ * replaced it yet: a reader that needs the whole project (the world's map) must not take it for the project, and should
+ * build it again. A project with no graph saved is not stale (it has no graph to take).
+ */
+export function graphStale(projectKey: string): boolean {
+  return graphs.get(projectKey)?.stale === true
+}
+
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
   activeKey = projectKey
   const st = stateFor(projectKey)
@@ -422,6 +444,7 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
     const ex = (await extractFileTS(file, content)) ?? extractFile(file, content)
     if (ex) indexExtract(st, ex, content)
   }
+  st.stale = false // every file listed was read again: the graph is this format's
   rebuildEdges(projectKey)
   await persistCodeGraph(projectKey)
   return statsOf(st)
@@ -513,7 +536,10 @@ export async function persistCodeGraph(projectKey?: string): Promise<void> {
   // that pumps every PTY. Atomicity is unchanged: still temp-file + rename, just without blocking.
   // JSON.stringify is still synchronous, but it is bounded by graph size rather than by disk.
   try {
-    const data = { symbols: [...st.symbolsById.values()], imports: [...st.fileImports.entries()] }
+    // A stale graph is saved without the version, so an edit's re-index never makes an old graph pass for current.
+    const symbols = [...st.symbolsById.values()]
+    const imports = [...st.fileImports.entries()]
+    const data = st.stale ? { symbols, imports } : { version: CODE_GRAPH_VERSION, symbols, imports }
     const target = path.join(dir!, graphFileFor(key))
     const tmp = `${target}.tmp`
     await fs.promises.writeFile(tmp, JSON.stringify(data))
