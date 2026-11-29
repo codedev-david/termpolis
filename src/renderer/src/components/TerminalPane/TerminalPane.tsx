@@ -71,7 +71,8 @@ import { useSessionRecording } from '../../hooks/useSessionRecording'
 import type { ShellType } from '../../types'
 import '@xterm/xterm/css/xterm.css'
 
-import { hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
+import { askHardwareWebgl, hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
+import { watchInputOrigin, type InputOrigin } from '../../lib/inputOrigin'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
@@ -428,6 +429,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // This mount's hold on xterm's selection repaints while the pane is hidden (hiddenSelectionHold.ts); null with the
   // hidden-pane kill switch off, or on an xterm without the internals it wraps.
   const hiddenSelectionHoldRef = useRef<HiddenSelectionHold | null>(null)
+  /** Whether the data xterm emits now is a person's input in this pane (FLAKES R3, FR3-3; inputOrigin.ts). */
+  const inputOriginRef = useRef<InputOrigin | null>(null)
   const [skipHiddenRender] = useState(() => switchEnabled(SWITCH_HIDDEN_PANES))
   // The current mount's count of history writes still being parsed (see writeHistory) — so a
   // Clear's mode restore, made outside the mount effect, is counted where onData looks.
@@ -1227,6 +1230,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     // 3. Open terminal (attach to DOM) — must come before WebGL
     term.open(containerRef.current)
+    // Which of the data xterm emits is a person's: their keys, paste, IME and drop in this pane (FR3-3).
+    const origin = watchInputOrigin(containerRef.current)
+    inputOriginRef.current = origin
     // A hidden pane's renderer is paused, but xterm still repaints its whole viewport on every scroll through the
     // selection path; hold that while the pane is hidden (the kill switch off = 1.54.4's behaviour).
     const hiddenSelectionHold = skipHiddenRender ? holdHiddenSelectionRepaints(term) : null
@@ -1259,6 +1265,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // under the budget, which hands the context out and takes it back. Closed: the pane is gone. A context loss releases
     // the lease and the pane watches again; acquire takes WebGL only while the page's current answer is hardware, and
     // any other answer (none, or still being asked) means the DOM, and the pane watches for the next one.
+    // FLAKES R3 (FR3-2): taking WebGL is all or nothing. An addon whose making or activation throws (xterm registers it
+    // before activate runs) is disposed, the lease is handed back once, and the pane stays on the DOM watching for a new
+    // answer, never asking the budget again with the answer that just failed. A context the browser restores is checked
+    // against the page's answer as it stands then: an answer of none (the GPU back in software) drops it to the DOM.
     let webglState: 'watching' | 'leased' | 'closed' = 'watching'
     let releaseWebglPane: (() => void) | null = null
     let stopWatchingWebgl: (() => void) | null = null
@@ -1276,35 +1286,72 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (hardwareWebglNow() === true) leaseWebgl(report)
       else watchWebgl()
     }
-    /** Back to the DOM renderer: the lease handed back, and the pane offered the page's answer again. */
-    const toDom = (): void => {
+    /**
+     * Back to the DOM renderer: the lease handed back, and the pane offered the page's answer again (`offer`), or, after
+     * an activation that threw, only watching for the next answer, so the one that failed is not tried again.
+     */
+    const handBack = (offer: boolean): void => {
       if (webglState !== 'leased') return
       webglState = 'watching'
+      restoreCheck = null
       const release = releaseWebglPane
       releaseWebglPane = null
       release?.()
-      offerWebgl(true)
+      if (offer) offerWebgl(true)
+      else watchWebgl()
     }
+    const toDom = (): void => handBack(true)
+    /** The lease's check of a restored context, while it holds one. */
+    let restoreCheck: (() => void) | null = null
+    const host = containerRef.current
+    // webglcontextrestored does not bubble; a capture listener on the pane's host still sees it for the addon's canvas.
+    const onContextRestored = (): void => { restoreCheck?.() }
+    host.addEventListener('webglcontextrestored', onContextRestored, true)
     const leaseWebgl = (report: boolean): void => {
       stopWatching()
       webglState = 'leased'
       let addon: WebglAddon | null = null
+      // Set when an activation threw: the budget may ask again in the same pass, and gets a refusal, not a retry.
+      let broken = false
+      const drop = (a: WebglAddon): void => {
+        if (addon !== a) return
+        addon = null
+        try { a.dispose() } catch { /* already disposed */ }
+        toDom()
+      }
+      restoreCheck = () => {
+        const a = addon
+        if (!a) return
+        const now = hardwareWebglNow()
+        if (now === false) drop(a)
+        else if (now === null) void askHardwareWebgl().then((hardware) => { if (!hardware) drop(a) })
+      }
       releaseWebglPane = registerWebglPane(terminalId, {
         // The budget asks only a pane whose lease is not held, so there is never an addon here already.
         acquire: () => {
+          if (broken) throw new Error('WebGL activation failed')
           if (hardwareWebglNow() !== true) {
             // Thrown, so the budget does not mark the lease held; handed back after this pass, never inside it.
             queueMicrotask(toDom)
             throw new Error('no hardware WebGL answer')
           }
-          const a = new WebglAddon()
-          a.onContextLoss(() => {
-            try { a.dispose() } catch { /* already disposed */ }
-            if (addon !== a) return
-            addon = null
-            toDom()
-          })
-          term.loadAddon(a)
+          let a: WebglAddon | null = null
+          try {
+            a = new WebglAddon()
+            const made = a
+            made.onContextLoss(() => {
+              try { made.dispose() } catch { /* already disposed */ }
+              if (addon !== made) return
+              addon = null
+              toDom()
+            })
+            term.loadAddon(made)
+          } catch (e) {
+            broken = true
+            if (a) { try { a.dispose() } catch { /* half made */ } }
+            queueMicrotask(() => handBack(false))
+            throw e
+          }
           addon = a
         },
         release: () => {
@@ -1621,7 +1668,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         e.preventDefault()
         window.termpolis.clipboardReadText().then(res => {
           const text = res?.success ? res.data : ''
-          if (text) term.paste(text)
+          // The clipboard answers in a later turn: the paste is still the person's (FR3-3).
+          if (text) origin.during(() => term.paste(text))
         }).catch(() => {})
         return false
       }
@@ -1677,7 +1725,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         e.preventDefault()
         window.termpolis.clipboardReadText().then(res => {
           const text = res?.success ? res.data : ''
-          if (text) term.paste(text)
+          if (text) origin.during(() => term.paste(text))
         }).catch(() => {})
         return false
       }
@@ -1689,8 +1737,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
-      // Pass data to PTY
-      echo.write(data)
+      // Pass data to PTY: as a person's typing only when it came from their key, paste, IME or drop in this pane, never
+      // by what its bytes look like (FLAKES R3, FR3-3).
+      echo.write(data, origin.active())
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
 
       // Record input if recording
@@ -2117,6 +2166,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       untrackEffects?.()
       paneEffectsRef.current = null
       echo.detach()
+      origin.dispose()
+      inputOriginRef.current = null // set by this effect alone, so it is this one's
       throttledWrite.detach() // the write scheduler stops handing output to this pane's xterm
       if (paneOutputRef.current === throttledWrite) paneOutputRef.current = null
       promptParse.cancel()
@@ -2133,6 +2184,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // instance, and leaving a dead pane in the budget would hold a slot that a live
       // terminal needs for TERMINAL_DISPOSE_DELAY_MS.
       webglState = 'closed'
+      restoreCheck = null
+      host.removeEventListener('webglcontextrestored', onContextRestored, true)
       releaseWebglPane?.()
       stopWatching()
       hiddenSelectionHold?.dispose()
@@ -2334,7 +2387,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             .map(f => window.termpolis.getPathForFile(f))
             .filter(Boolean)
           if (paths.length > 0) {
-            window.termpolis.writeToTerminal(terminalId, paths.map(p => `"${p}"`).join(' '))
+            // A person's drop: tagged, so main counts it as typing (FLAKES R3, FR3-4).
+            window.termpolis.typeToTerminal(terminalId, paths.map(p => `"${p}"`).join(' '))
           }
         }}
       >
@@ -2795,8 +2849,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               onClick={() => {
                 window.termpolis.clipboardReadText().then(res => {
                   const text = res?.success ? res.data : ''
-                  // Through term.paste(), like every paste — see the Ctrl+Shift+V handler.
-                  if (text) termRef.current?.paste(text)
+                  // Through term.paste(), like every paste — see the Ctrl+Shift+V handler. A person's paste (FR3-4).
+                  const term = termRef.current
+                  if (text && term) inputOriginRef.current?.during(() => term.paste(text))
                 }).catch(() => {})
                 setContextMenu({ visible: false, x: 0, y: 0 })
               }}
@@ -2919,7 +2974,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           <CommandFixBanner
             suggestion={fixSuggestion}
             onAccept={() => {
-              window.termpolis.writeToTerminal(terminalId, fixSuggestion + '\r')
+              // The fix the person accepted, as if they had typed it: tagged (FLAKES R3, FR3-4).
+              window.termpolis.typeToTerminal(terminalId, fixSuggestion + '\r')
               setFixSuggestion(null)
             }}
             onDismiss={() => setFixSuggestion(null)}

@@ -104,6 +104,13 @@ const rootOf = (args: unknown): string | null => {
   return typeof root === 'string' && root.trim() !== '' ? root : null
 }
 
+/** The page's own number for a call it waits on (FR3-1): a positive whole number, or none. The call's args are an
+ *  object here: rootOf found its root. */
+const askOf = (args: { ask?: unknown }): number | undefined => {
+  const ask = args.ask
+  return typeof ask === 'number' && Number.isSafeInteger(ask) && ask > 0 ? ask : undefined
+}
+
 /** The allowlisted fields of a settings patch from the renderer; null when it is not an object. */
 const settingsPatchOf = (args: unknown): Partial<WorldSettings> | null => {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null
@@ -306,13 +313,15 @@ export function registerWorldIpc(
   // A call that runs a compile is a run of its own progress (FR-1): its lane goes before its answer does, so nothing
   // it held reaches the page after the answer. The key is the world's project key (graphKeyForRoot's rule). The run's id
   // goes to the client with the call, and the host's progress for it carries it back: the pacer routes by that id
-  // alone, never by which run of the project is newest (FLAKES R2, FX-1).
+  // alone, never by which run of the project is newest (FLAKES R2, FX-1). The page's ask for the call, when it sent one,
+  // goes on each of the run's events, so the page shows the run it waits on and no other (FLAKES R3, FR3-1).
   const handler =
     (run: (root: string, id: number) => Promise<unknown>, paced = true) =>
     async (_event: unknown, args?: unknown) => {
       const root = rootOf(args)
       if (!root) return err('root required')
-      const id = paced ? pace.begin({ root, key: projectKeyOf(root) ?? '' }) : 0
+      const ask = askOf(args as { ask?: unknown })
+      const id = paced ? pace.begin({ root, key: projectKeyOf(root) ?? '', ...(ask !== undefined ? { ask } : {}) }) : 0
       try {
         return ok(await run(root, id))
       } catch (e) {

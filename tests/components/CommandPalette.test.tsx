@@ -301,14 +301,18 @@ describe('CommandPalette', () => {
     expect(screen.getByText('No matching command')).toBeInTheDocument()
   })
 
-  it('inserts prompt template text into active terminal when selected', () => {
+  // FLAKES R3 (FR3-4): the person's own template is their input, so it is sent tagged as typing.
+  it('inserts prompt template text into active terminal when selected, as typing', () => {
     const writeToTerminal = vi.fn()
+    const typeToTerminal = vi.fn()
     ;(window as any).termpolis.writeToTerminal = writeToTerminal
+    ;(window as any).termpolis.typeToTerminal = typeToTerminal
     const onClose = vi.fn()
     render(<CommandPalette onAction={vi.fn()} onClose={onClose} />)
     // Click on our custom prompt template
     fireEvent.click(screen.getByText('My Custom'))
-    expect(writeToTerminal).toHaveBeenCalledWith('t1', 'Custom prompt text')
+    expect(typeToTerminal).toHaveBeenCalledWith('t1', 'Custom prompt text')
+    expect(writeToTerminal).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -372,7 +376,9 @@ describe('CommandPalette', () => {
 
   it('types a prompt template nowhere when no terminal is active, and still closes', () => {
     const writeToTerminal = vi.fn()
+    const typeToTerminal = vi.fn()
     ;(window as any).termpolis.writeToTerminal = writeToTerminal
+    ;(window as any).termpolis.typeToTerminal = typeToTerminal
     activeTerminalId = null
     try {
       const onAction = vi.fn()
@@ -380,6 +386,7 @@ describe('CommandPalette', () => {
       render(<CommandPalette onAction={onAction} onClose={onClose} />)
       fireEvent.click(screen.getByText('My Custom'))
       expect(writeToTerminal).not.toHaveBeenCalled()
+      expect(typeToTerminal).not.toHaveBeenCalled()
       expect(onAction).not.toHaveBeenCalled()
       expect(onClose).toHaveBeenCalled()
     } finally {

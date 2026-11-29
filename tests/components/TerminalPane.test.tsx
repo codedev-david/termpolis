@@ -3788,7 +3788,8 @@ describe('TerminalPane', () => {
 
       fireEvent.click(screen.getByTestId('fix-accept'))
 
-      expect(mockWriteToTerminal).toHaveBeenCalledWith('term-1', 'git pull\r')
+      // The fix the person accepted is their input: tagged as typing (FLAKES R3, FR3-4).
+      expect(mockTypeToTerminal).toHaveBeenCalledWith('term-1', 'git pull\r')
     })
 
     it('dismissing fix banner hides it', async () => {

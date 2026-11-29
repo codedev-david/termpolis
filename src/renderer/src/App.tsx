@@ -612,7 +612,8 @@ export default function App() {
       const customMatch = matchCustomKeybinding(e, cst.customKeybindings)
       if (customMatch && cst.activeTerminalId && !isEditableTarget(e.target)) {
         e.preventDefault()
-        window.termpolis.writeToTerminal(cst.activeTerminalId, customMatch.text + (customMatch.runOnSend ? '\r' : ''))
+        // A person's key combo: tagged, as the same macro pressed in a terminal is (FLAKES R3, FR3-4).
+        window.termpolis.typeToTerminal(cst.activeTerminalId, customMatch.text + (customMatch.runOnSend ? '\r' : ''))
         return
       }
     }
@@ -1082,7 +1083,8 @@ export default function App() {
       }
       case 'run_command':
         if (captured && state.activeTerminalId) {
-          window.termpolis.writeToTerminal(state.activeTerminalId, captured + '\r')
+          // The command the person typed into the palette: their input, tagged (FLAKES R3, FR3-4).
+          window.termpolis.typeToTerminal(state.activeTerminalId, captured + '\r')
         }
         break
       case 'goto_terminal':

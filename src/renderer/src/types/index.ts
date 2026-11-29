@@ -696,10 +696,10 @@ export interface TermpolisAPI {
   codeGraphBuild: (repoRoot: string) => Promise<IpcResponse<CodeGraphStats>>
   /** Lumopolis: the stored world for a project root, or null when none was compiled yet. */
   worldGet: (root: string) => Promise<IpcResponse<WorldDoc | null>>
-  /** Lumopolis: compile (or incrementally refresh) the world for a project root. */
-  worldCompile: (root: string) => Promise<IpcResponse<WorldDoc>>
+  /** Lumopolis: compile (or incrementally refresh) the world for a project root. `ask`: the page's number for the call, carried on its progress (FR3-1). */
+  worldCompile: (root: string, ask?: number) => Promise<IpcResponse<WorldDoc>>
   /** Lumopolis: compile again, throwing away the previous layout. */
-  worldRelayout: (root: string) => Promise<IpcResponse<WorldDoc>>
+  worldRelayout: (root: string, ask?: number) => Promise<IpcResponse<WorldDoc>>
   /** Lumopolis: ask one question about the world; the user's own agent answers, hidden and read-only. */
   worldAsk: (req: AskRequest) => Promise<IpcResponse<AskResult>>
   /** Lumopolis: cancel a running ask by its id. */

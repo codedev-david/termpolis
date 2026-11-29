@@ -124,7 +124,8 @@ export function useVoiceInput(
   const capTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const inject = useCallback((text: string, autoSubmit: boolean) => {
     if (!text || !terminalId) return
-    window.termpolis.writeToTerminal(terminalId, text + (autoSubmit ? '\r' : ''))
+    // Dictation types for the person: tagged, so main counts it as typing (FLAKES R3, FR3-4).
+    window.termpolis.typeToTerminal(terminalId, text + (autoSubmit ? '\r' : ''))
   }, [terminalId])
 
   const cleanupCapture = useCallback(() => {

@@ -81,7 +81,7 @@ export function PromptTemplates({ onClose }: PromptTemplatesProps) {
       alert('No active terminal. Open a terminal first.')
       return
     }
-    window.termpolis.writeToTerminal(activeTerminalId, template.text)
+    window.termpolis.typeToTerminal(activeTerminalId, template.text) // the person's own template: tagged (FLAKES R3, FR3-4)
     onClose()
   }
 

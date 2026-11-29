@@ -536,6 +536,58 @@ describe('registerWorldIpc progress runs (FR-1, FX-1)', () => {
     })
   })
 
+  // FLAKES R3 (FR3-1): the page's number for the call it waits on rides on that run's progress, so the page shows only
+  // the run it waits on; a number that is not a positive whole one is no number. Progress no run claims, while a run of
+  // its project is open, is not that run's: dropped, never queued to go after it (Opus L4).
+  it.each([
+    ['world:compile', 7, 7],
+    ['world:relayout', 9, 9],
+    ['world:compile', 0, undefined],
+    ['world:compile', -2, undefined],
+    ['world:relayout', 1.5, undefined],
+    ['world:compile', '7', undefined],
+    ['world:relayout', Number.MAX_SAFE_INTEGER + 1, undefined]
+  ] as const)("%s with ask %s: the run's progress carries %s", async (ch, ask, carried) => {
+    await paced(async (send, s) => {
+      const going = later()
+      let run = -1
+      const work = async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        return going.done
+      }
+      vi.mocked(s.client.compile).mockImplementationOnce(work)
+      vi.mocked(s.client.relayout).mockImplementationOnce(work)
+      const call = s.invoke(ch, { root: 'C:/repo', ask })
+      await Promise.resolve()
+      emit(s, at(5, run))
+      emit(s, at(50)) // no run claims it, the project's run is open: dropped
+      going.settle(DOC)
+      await call
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', { ...at(5, run), ...(carried !== undefined ? { ask: carried } : {}) }]])
+    })
+  })
+
+  it("a call for a folder with no project key (a bare name) still carries the page's ask on its run's progress", async () => {
+    await paced(async (send, s) => {
+      const going = later()
+      let run = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        return going.done
+      })
+      const call = s.invoke('world:compile', { root: 'shop', ask: 3 })
+      await Promise.resolve()
+      const e = (): WorldProgressEvent => ({ root: 'shop', projectKey: '', stage: 'structure', pct: 5, run })
+      emit(s, e())
+      going.settle(DOC)
+      await call
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(run).toBeGreaterThan(0)
+      expect(send.mock.calls).toEqual([['world:progress', { ...e(), ask: 3 }]])
+    })
+  })
+
   it("a cancel is not a run: it leaves the project's lane alone", async () => {
     await paced(async (send, s) => {
       emit(s, at(5))

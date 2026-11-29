@@ -804,6 +804,218 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         act(() => setWebglPaneVisible('term-a', true)) // a closed pane is not under the budget
         expect(H.webglAddons).toHaveLength(0)
       })
+
+      // FLAKES R3 (FR3-2, Codex R3 Medium TerminalPane.tsx:1307, probe webglActivation): xterm registers an addon before
+      // its activate runs, so an activation that throws left the failed addon in the terminal and the budget asked the
+      // pane again with the same answer. Now the addon is disposed, the lease is handed back once, and the pane stays on
+      // the DOM until a new answer comes.
+      describe('WebGL activation is all or nothing (FR3-2)', () => {
+        const host = (): HTMLElement => H.term.open.mock.calls[H.term.open.mock.calls.length - 1][0] as HTMLElement
+
+        it('an activation that throws disposes the addon, hands the lease back once and leaves the pane on the DOM until a new answer', async () => {
+          H.term.loadAddon.mockImplementation((a: unknown) => {
+            if (H.webglAddons.includes(a)) throw new Error('activate: no context')
+          })
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(1)
+          expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+          // Reported again and again with the same answer: no second try, and no place held in the budget.
+          act(() => { setWebglPaneVisible('term-a', false); setWebglPaneVisible('term-a', true) })
+          a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+          a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          await answered()
+          expect(H.webglAddons).toHaveLength(1)
+          expect(ProbeWorker.made).toHaveLength(1) // watching, not asking: the answer it has is kept
+          // A new answer: the pane tries again, once, and takes WebGL when it works.
+          H.term.loadAddon.mockImplementation(() => undefined)
+          act(() => forgetHardwareWebgl())
+          expect(ProbeWorker.made).toHaveLength(2)
+          ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(2)
+          expect(H.term.loadAddon).toHaveBeenLastCalledWith(H.webglAddons[1])
+          expect(H.webglAddons[1].dispose).not.toHaveBeenCalled()
+          a.unmount()
+          expect(H.webglAddons[1].dispose).toHaveBeenCalledTimes(1)
+        })
+
+        it('a pane whose activation failed holds no place in the budget', async () => {
+          H.term.loadAddon.mockImplementation((a: unknown) => {
+            if (H.webglAddons.length === 1 && H.webglAddons[0] === a) throw new Error('activate: no context')
+          })
+          render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          const others = Array.from({ length: MAX_WEBGL_CONTEXTS }, (_, i) => render(<TerminalPane {...defaultProps} terminalId={`term-b${i}`} />))
+          expect(H.webglAddons).toHaveLength(1 + MAX_WEBGL_CONTEXTS) // every other pane on screen has a context
+          for (const o of others) o.unmount()
+        })
+
+        it('an addon that cannot be made hands the lease back once and waits for a new answer', async () => {
+          H.webglThrows.on = true
+          render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          act(() => { setWebglPaneVisible('term-a', false); setWebglPaneVisible('term-a', true) })
+          await answered()
+          expect(ProbeWorker.made).toHaveLength(1)
+          H.webglThrows.on = false
+          expect(H.webglAddons).toHaveLength(0)
+          act(() => forgetHardwareWebgl())
+          expect(ProbeWorker.made).toHaveLength(2) // it waits for the next answer
+          ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(1)
+        })
+
+        it('a failed addon whose loss is reported after it was disposed changes nothing', async () => {
+          H.term.loadAddon.mockImplementation((a: unknown) => {
+            if (H.webglAddons.includes(a)) throw new Error('activate: no context')
+          })
+          render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          act(() => H.webglAddons[0].contextLossCb())
+          await answered()
+          expect(H.webglAddons).toHaveLength(1)
+          expect(ProbeWorker.made).toHaveLength(1)
+        })
+
+        it('a failed addon whose dispose throws still hands the lease back', async () => {
+          H.term.loadAddon.mockImplementation((a: any) => {
+            if (H.webglAddons.includes(a)) {
+              a.dispose.mockImplementation(() => { throw new Error('half made') })
+              throw new Error('activate: no context')
+            }
+          })
+          render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          H.term.loadAddon.mockImplementation(() => undefined)
+          act(() => forgetHardwareWebgl())
+          expect(ProbeWorker.made).toHaveLength(2) // watching again
+          ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(2)
+        })
+
+        // Opus R3 L2: a context the browser restores after a loss keeps WebGL only while the page's answer is hardware.
+        it('a context restored when the page answers none drops to the DOM, and one restored on hardware keeps WebGL', async () => {
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          const first = H.webglAddons[0]
+          // Restored with the answer still hardware: kept.
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          await answered()
+          expect(first.dispose).not.toHaveBeenCalled()
+          // The GPU restarts: the page forgets its answer, the context comes back before the new answer, which is none.
+          act(() => forgetHardwareWebgl())
+          void askHardwareWebgl()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          expect(first.dispose).not.toHaveBeenCalled() // still asking
+          ProbeWorker.made[1].answer('Google SwiftShader')
+          await answered()
+          expect(first.dispose).toHaveBeenCalledTimes(1)
+          expect(H.webglAddons).toHaveLength(1)
+          // On the DOM, watching: a hardware answer gives it WebGL again.
+          act(() => forgetHardwareWebgl())
+          ProbeWorker.made[2].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(2)
+          // A restore with the answer known to be none drops at once.
+          act(() => forgetHardwareWebgl())
+          void askHardwareWebgl()
+          ProbeWorker.made[3].fail()
+          await answered()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          expect(H.webglAddons[1].dispose).toHaveBeenCalledTimes(1)
+          // Closed: a restore reaches nothing.
+          a.unmount()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          expect(ProbeWorker.made).toHaveLength(4)
+        })
+
+        it('a restore whose none comes after the context was given back leaves the pane alone', async () => {
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          act(() => forgetHardwareWebgl())
+          void askHardwareWebgl()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          // Lost again before the answer: the addon goes with its loss, and the pane waits on the DOM.
+          const taken = H.webglAddons[0]
+          act(() => taken.contextLossCb())
+          expect(taken.dispose).toHaveBeenCalledTimes(1)
+          ProbeWorker.made[1].answer('Google SwiftShader')
+          await answered()
+          expect(taken.dispose).toHaveBeenCalledTimes(1)
+          expect(H.webglAddons).toHaveLength(1)
+          a.unmount()
+        })
+
+        it('a restore while the pane holds no context does nothing', async () => {
+          render(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) }) // leased, never seen: no addon
+          expect(H.webglAddons).toHaveLength(0)
+          expect(ProbeWorker.made).toHaveLength(1)
+        })
+
+        it('a restore while the pane holds no context asks nothing, even with no answer to check', async () => {
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(0) // leased, never seen: no addon
+          act(() => forgetHardwareWebgl())
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          await answered()
+          expect(ProbeWorker.made).toHaveLength(1) // no context, so nothing to check and no question
+          a.unmount()
+        })
+
+        it('a context restored before the answer keeps WebGL when the answer comes back hardware', async () => {
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          const first = H.webglAddons[0]
+          act(() => forgetHardwareWebgl())
+          void askHardwareWebgl()
+          act(() => { host().dispatchEvent(new Event('webglcontextrestored')) })
+          ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(first.dispose).not.toHaveBeenCalled()
+          expect(H.webglAddons).toHaveLength(1)
+          a.unmount()
+          expect(first.dispose).toHaveBeenCalledTimes(1)
+        })
+
+        it('a budget pass that asks again before the failed lease is handed back is refused, with no second addon', async () => {
+          H.term.loadAddon.mockImplementation((a: unknown) => {
+            if (!H.webglAddons.includes(a)) return
+            // Queued before the pane's hand-back: a pass runs while the lease that failed is still out.
+            queueMicrotask(() => { setWebglPaneVisible('term-a', false); setWebglPaneVisible('term-a', true) })
+            throw new Error('activate: no context')
+          })
+          render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+          await answered()
+          expect(H.webglAddons).toHaveLength(1)
+          expect(H.term.loadAddon.mock.calls.filter(([x]: unknown[]) => H.webglAddons.includes(x))).toHaveLength(1)
+          expect(ProbeWorker.made).toHaveLength(1)
+          H.term.loadAddon.mockImplementation(() => undefined)
+        })
+
+        it('a closed pane takes its restore listener off its host', async () => {
+          const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+          const off = vi.spyOn(host(), 'removeEventListener')
+          a.unmount()
+          expect(off).toHaveBeenCalledWith('webglcontextrestored', expect.any(Function), true)
+        })
+      })
     })
 
     it('disposes the WebGL addon on context loss so xterm falls back to the DOM renderer', () => {

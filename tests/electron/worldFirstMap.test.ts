@@ -167,6 +167,146 @@ describe('the first map of a big project (WP4a)', () => {
     for (const p of g.progress()) expect(p).not.toHaveProperty('run')
   })
 
+  // FLAKES R3 (FR3-1): progress is per run (its lane), the first map per project. A run that ends (swept, or its
+  // snapshot failed) drops the first map only if it drew it, and never from under another run's compile.
+  describe('runs of one project (FR3-1)', () => {
+    it("a run swept while another run's snapshot still reads leaves that run's first map up", async () => {
+      const held = gate()
+      const h = setup({
+        readSource: async (p: string) => {
+          if (p.replace(/\\/g, '/').startsWith('/r/')) await held.wait
+          return Object.hasOwn(TEXTS, relOf(p)) ? TEXTS[relOf(p)] : null
+        }
+      })
+      await h.init()
+      // Run 31 lists /r and draws the first map; its reads are held.
+      const reading = h.call('snapshotFromFiles', '/r', { ...early(), run: 31 })
+      await until(() => h.updated() === 1)
+      // Run 32 snapshots /r2 for the same project: no second map, and it ends at once.
+      await h.call('snapshotFromFiles', '/r2', { ...early(), run: 32 })
+      h.state.clock += PRESCAN_TTL_MS + 1
+      // Run 32 is swept; the map is run 31's, still reading: it stays, and nobody is told anything.
+      expect((await h.pane()).provisional).toBe(true)
+      expect(h.failures()).toEqual([])
+      held.open()
+      await reading
+      expect((await h.pane()).provisional).toBe(true)
+    })
+
+    it("a run's snapshot that fails leaves another run's first map up", async () => {
+      let lists = 0
+      const h = setup({
+        listFiles: async () => {
+          if (++lists === 2) throw new Error(NO_GIT_MESSAGE)
+          return FILES
+        }
+      })
+      await h.init()
+      await h.call('snapshotFromFiles', '/r', { ...early(), run: 51 })
+      await until(() => h.updated() === 1)
+      await expect(h.call('snapshotFromFiles', '/r', { ...early(), run: 52 })).rejects.toThrow()
+      expect(h.failures()).toEqual([])
+      expect((await h.pane()).provisional).toBe(true)
+      // The run that drew it, failing, drops it and tells the pane.
+      lists = 0
+      await h.call('snapshotFromFiles', '/r', { ...early(), run: 53 })
+      await expect(h.call('snapshotFromFiles', '/r', { ...early(), run: 51 })).rejects.toThrow()
+      expect(h.failures()).toEqual([NO_GIT_MESSAGE])
+    })
+
+    it("a run swept while another run's compile starts from its first map leaves the map to that compile", async () => {
+      const h = setup()
+      await h.init()
+      const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: 41 })
+      await until(() => h.updated() === 1)
+      // Run 42's compile is held at its first store read; meanwhile run 41's time runs out.
+      const held = gate()
+      let holding = true
+      h.state.loadHook = () => (holding ? ((holding = false), held.wait) : undefined)
+      const compiling = h.call<WorldDoc>('compile', 'k1', snap, HEAD, { run: 42 })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(holding).toBe(false)
+      h.state.clock += PRESCAN_TTL_MS + 1
+      expect((await h.pane()).provisional).toBe(true)
+      expect(h.failures()).toEqual([])
+      held.open()
+      const doc = await compiling
+      expect(doc).not.toHaveProperty('provisional')
+      expect(h.failures()).toEqual([])
+      expect(h.updated()).toBe(2)
+    })
+
+    /** Run `run`'s progress as the pane saw it rises and never falls. */
+    const rising = (h: ReturnType<typeof setup>, run: number): number[] => {
+      const pcts = h.progress().filter((p) => p.run === run).map((p) => p.pct)
+      for (let i = 1; i < pcts.length; i++) expect(pcts[i]).toBeGreaterThanOrEqual(pcts[i - 1])
+      return pcts
+    }
+
+    /** Snapshots run `run`, then holds its compile at the first store read; `open` lets it go. */
+    const compileHeld = async (h: ReturnType<typeof setup>, run: number) => {
+      const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run })
+      await until(() => h.updated() === 1)
+      const held = gate()
+      let holding = true
+      h.state.loadHook = () => (holding ? ((holding = false), held.wait) : undefined)
+      const done = h.call<WorldDoc>('compile', 'k1', snap, HEAD, { run })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(holding).toBe(false)
+      return { done, open: held.open, top: Math.max(...h.progress().filter((p) => p.run === run).map((p) => p.pct)) }
+    }
+
+    it("a run's snapshot that fails while that run's compile goes leaves the run's progress and first map to the compile", async () => {
+      let lists = 0
+      const h = setup({
+        listFiles: async () => {
+          if (++lists === 2) throw new Error(NO_GIT_MESSAGE)
+          return FILES
+        }
+      })
+      await h.init()
+      const c = await compileHeld(h, 61)
+      expect(c.top).toBeGreaterThan(0)
+      // Another snapshot on the same run fails meanwhile: the map stays up and nobody is told.
+      await expect(h.call('snapshotFromFiles', '/r', { ...early(), run: 61 })).rejects.toThrow()
+      expect(h.failures()).toEqual([])
+      expect((await h.pane()).provisional).toBe(true)
+      c.open()
+      expect(await c.done).not.toHaveProperty('provisional')
+      expect(h.failures()).toEqual([])
+      // The compile's progress went on from where the run got to.
+      expect(rising(h, 61).slice(-1)[0]).toBeGreaterThanOrEqual(c.top)
+    })
+
+    it("a run's snapshot that ends while that run's compile goes is never swept from under it", async () => {
+      const h = setup()
+      await h.init()
+      const c = await compileHeld(h, 62)
+      await h.call('snapshotFromFiles', '/r', { ...early(), run: 62 })
+      h.state.clock += PRESCAN_TTL_MS + 1
+      expect((await h.pane()).provisional).toBe(true) // the pane's look sweeps
+      c.open()
+      expect(await c.done).not.toHaveProperty('provisional')
+      expect(h.failures()).toEqual([])
+      rising(h, 62)
+    })
+
+    it("a project's untagged run, once its compile ends, is swept again: the next one starts from 0", async () => {
+      const h = setup()
+      await h.init()
+      const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', early())
+      await h.call<WorldDoc>('compile', 'k1', snap, HEAD)
+      // A later untagged snapshot whose compile never comes: its lane is swept once its time runs out.
+      const before = h.progress().length
+      await h.call('snapshotFromFiles', '/r', early())
+      expect(Math.max(...h.progress().slice(before).map((p) => p.pct))).toBeGreaterThan(0)
+      h.state.clock += PRESCAN_TTL_MS + 1
+      const next = h.progress().length
+      await h.call('snapshotFromFiles', '/r', early())
+      expect(h.progress()[next].pct).toBe(0)
+    })
+  })
+
   it('a read that runs past PRESCAN_TTL_MS keeps its first map up, says nothing, and the world grows from it (N1)', async () => {
     const h = setup()
     await h.init()

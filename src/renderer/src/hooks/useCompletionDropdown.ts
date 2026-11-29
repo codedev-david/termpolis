@@ -109,7 +109,7 @@ export function useCompletionDropdown(
     }
 
     if (textToInsert) {
-      window.termpolis.writeToTerminal(terminalId, textToInsert)
+      window.termpolis.typeToTerminal(terminalId, textToInsert) // a completion the person took: tagged (FLAKES R3, FR3-4)
       if (suggestion.source === 'history') {
         inputBufferRef.current = suggestion.text
       } else {
@@ -145,7 +145,7 @@ export function useCompletionDropdown(
             }
           }
           if (textToInsert) {
-            window.termpolis.writeToTerminal(terminalId, textToInsert)
+            window.termpolis.typeToTerminal(terminalId, textToInsert) // the person's Tab: tagged (FR3-4)
             if (selected.source === 'history') {
               inputBufferRef.current = selected.text
             } else {

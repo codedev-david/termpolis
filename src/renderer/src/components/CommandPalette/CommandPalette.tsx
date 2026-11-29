@@ -163,7 +163,7 @@ export function CommandPalette({ onAction, onClose }: Props) {
     if (match.action.startsWith('insert_prompt:') && match.captured) {
       const terminalId = useTerminalStore.getState().activeTerminalId
       if (terminalId) {
-        window.termpolis.writeToTerminal(terminalId, match.captured)
+        window.termpolis.typeToTerminal(terminalId, match.captured) // the person's own template: tagged (FLAKES R3, FR3-4)
       }
       onClose()
       return

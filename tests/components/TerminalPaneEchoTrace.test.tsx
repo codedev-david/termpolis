@@ -2,6 +2,7 @@ import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { SoMenu } from '../../src/renderer/src/lib/secondOpinion'
+import { trustScriptEventsForTests } from '../../src/renderer/src/lib/inputOrigin'
 
 // The echo trace's wiring inside TerminalPane (1.54.5, plan package P0). src/renderer/src/lib/echoTrace.ts
 // has its own unit tests; this file pins that the pane calls it where it must and changes nothing else:
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => {
     onData: vi.fn(),
     attachCustomKeyEventHandler: vi.fn(),
     attachCustomWheelEventHandler: vi.fn(),
+    paste: vi.fn(),
     getSelection: vi.fn(() => ''),
     hasSelection: vi.fn(() => false),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
@@ -394,8 +396,143 @@ describe('TerminalPane: echo trace wiring', () => {
     await renderPane()
     onDataCb()('a')
     onDataCb()('\r')
-    expect(mocks.mockEchoPane.write.mock.calls).toEqual([['a'], ['\r']])
+    expect(mocks.mockEchoPane.write.mock.calls).toEqual([['a', false], ['\r', false]]) // no key being handled
     expect(mockWriteToTerminal).not.toHaveBeenCalled() // the trace's write is the one that forwards
+  })
+
+  // FLAKES R3 (FR3-3, Codex R3 High preload/index.ts:59): the pane tags its data a person's by where it came from, never
+  // by its bytes. xterm emits a key, a paste or an IME's text while it handles the browser's event for it; it emits a
+  // focus report from a focus event, a mouse report from a mouse event, and an answer while parsing the program's
+  // output, with no event at all. One case per form the ruling names, each emitted the way xterm emits it.
+  describe('typing is tagged by where it came from, never by its bytes (FR3-3)', () => {
+    // The browser's `window.event` as Chromium has it. vitest copies each jsdom window key onto the global as an
+    // accessor whose setter keeps the value for good, and React's development build assigns `window.event` back after
+    // each event it handles, so the copy would answer that event forever after. Chromium's own accessor is restored by
+    // React (it redefines the descriptor it read), which this getter with a no-op setter stands for.
+    let eventDescriptor: PropertyDescriptor | undefined
+    beforeEach(() => {
+      trustScriptEventsForTests(true)
+      eventDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'event')
+      const dom = (globalThis as unknown as { jsdom: { window: { event?: Event } } }).jsdom.window
+      Object.defineProperty(globalThis, 'event', { get: () => dom.event, set: () => undefined, configurable: true })
+    })
+    afterEach(() => {
+      trustScriptEventsForTests(false)
+      if (eventDescriptor) Object.defineProperty(globalThis, 'event', eventDescriptor)
+    })
+    const host = (): HTMLElement => mocks.mockTerminal.open.mock.calls[mocks.mockTerminal.open.mock.calls.length - 1][0] as HTMLElement
+    const textarea = (): HTMLTextAreaElement => {
+      const h = host()
+      let t = h.querySelector('textarea')
+      if (!t) { t = document.createElement('textarea'); h.appendChild(t) }
+      return t
+    }
+    /** xterm's onData, called from its own listener while the browser handles `event` on its textarea. */
+    const emitDuring = (event: Event, data: string, target: EventTarget = textarea()): void => {
+      const emit = (): void => { onDataCb()(data) }
+      target.addEventListener(event.type, emit)
+      target.dispatchEvent(event)
+      target.removeEventListener(event.type, emit)
+    }
+    const lastTag = (): unknown => mocks.mockEchoPane.write.mock.calls[mocks.mockEchoPane.write.mock.calls.length - 1]
+
+    it('a focus report (CSI I, CSI O) is never typing', async () => {
+      await renderPane()
+      emitDuring(new FocusEvent('focus'), '\x1b[I')
+      expect(lastTag()).toEqual(['\x1b[I', false])
+      emitDuring(new FocusEvent('blur'), '\x1b[O')
+      expect(lastTag()).toEqual(['\x1b[O', false])
+    })
+
+    it('an SGR mouse report, a press or the wheel, is never typing', async () => {
+      await renderPane()
+      emitDuring(new MouseEvent('mousedown', { bubbles: true }), '\x1b[<0;1;1M')
+      expect(lastTag()).toEqual(['\x1b[<0;1;1M', false])
+      emitDuring(new WheelEvent('wheel', { bubbles: true }), '\x1b[<64;1;1M')
+      expect(lastTag()).toEqual(['\x1b[<64;1;1M', false])
+    })
+
+    it('an X10 mouse report is never typing', async () => {
+      await renderPane()
+      emitDuring(new MouseEvent('mouseup', { bubbles: true }), '\x1b[M#!!')
+      expect(lastTag()).toEqual(['\x1b[M#!!', false])
+    })
+
+    it("a cursor-position reply, xterm's answer while it parses output, is never typing", async () => {
+      await renderPane()
+      onDataCb()('\x1b[5;1R') // no event: the program's query was parsed
+      expect(lastTag()).toEqual(['\x1b[5;1R', false])
+    })
+
+    it('Shift+F3, the same bytes as a cursor reply, is typing when a key in the pane made it', async () => {
+      await renderPane()
+      emitDuring(new KeyboardEvent('keydown', { key: 'F3', shiftKey: true, bubbles: true }), '\x1b[1;2R')
+      expect(lastTag()).toEqual(['\x1b[1;2R', true])
+      onDataCb()('\x1b[1;2R') // NEGATIVE CONTROL: the same bytes with no key are a reply
+      expect(lastTag()).toEqual(['\x1b[1;2R', false])
+    })
+
+    it('F-keys are typing', async () => {
+      await renderPane()
+      emitDuring(new KeyboardEvent('keydown', { key: 'F1', bubbles: true }), '\x1bOP')
+      expect(lastTag()).toEqual(['\x1bOP', true])
+      emitDuring(new KeyboardEvent('keydown', { key: 'F5', bubbles: true }), '\x1b[15~')
+      expect(lastTag()).toEqual(['\x1b[15~', true])
+    })
+
+    it("a paste is typing: the browser's paste event, and the pane's own after the clipboard answers", async () => {
+      await renderPane()
+      emitDuring(new Event('paste', { bubbles: true }), '\x1b[200~hi\x1b[201~')
+      expect(lastTag()).toEqual(['\x1b[200~hi\x1b[201~', true])
+      // Ctrl+V: the pane reads the clipboard and pastes in a later turn, with no event being handled.
+      mocks.mockTerminal.paste.mockImplementation((text: string) => { onDataCb()('\x1b[200~' + text + '\x1b[201~') })
+      const handler = mocks.mockTerminal.attachCustomKeyEventHandler.mock.calls[0][0] as (e: KeyboardEvent) => boolean
+      expect(handler(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))).toBe(false)
+      await waitFor(() => expect(mocks.mockTerminal.paste).toHaveBeenCalledWith('pasted-text'))
+      expect(lastTag()).toEqual(['\x1b[200~pasted-text\x1b[201~', true])
+      onDataCb()('\x1b[I') // and the pane's replay is over once the paste returns
+      expect(lastTag()).toEqual(['\x1b[I', false])
+    })
+
+    it("the pane's other pastes, Ctrl+Shift+V and the menu's Paste, are typing after the clipboard answers", async () => {
+      const { container } = await renderPane()
+      mocks.mockTerminal.paste.mockImplementation((text: string) => { onDataCb()('\x1b[200~' + text + '\x1b[201~') })
+      const handler = mocks.mockTerminal.attachCustomKeyEventHandler.mock.calls[0][0] as (e: KeyboardEvent) => boolean
+      expect(handler(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true }))).toBe(false)
+      await waitFor(() => expect(mocks.mockTerminal.paste).toHaveBeenCalledTimes(1))
+      expect(lastTag()).toEqual(['\x1b[200~pasted-text\x1b[201~', true])
+      onDataCb()('\x1b[O')
+      expect(lastTag()).toEqual(['\x1b[O', false])
+      fireEvent.contextMenu(container.querySelector('.flex-1.relative')!, { clientX: 100, clientY: 200, shiftKey: true })
+      fireEvent.click(screen.getByText('Paste').closest('button')!)
+      await waitFor(() => expect(mocks.mockTerminal.paste).toHaveBeenCalledTimes(2))
+      expect(lastTag()).toEqual(['\x1b[200~pasted-text\x1b[201~', true])
+      onDataCb()('\x1b[I')
+      expect(lastTag()).toEqual(['\x1b[I', false])
+    })
+
+    it("an IME's committed text, which xterm hands over in a timer of its own, is typing", async () => {
+      await renderPane()
+      const t = textarea()
+      const committed = new Promise<void>((resolve) => {
+        t.addEventListener('compositionend', () => { setTimeout(() => { onDataCb()('ni'); resolve() }, 0) }, { once: true })
+      })
+      t.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'ni' }))
+      await committed
+      expect(lastTag()).toEqual(['ni', true])
+    })
+
+    it("a key in another pane, or a script's key, is not this pane's typing", async () => {
+      await renderPane()
+      const elsewhere = document.createElement('textarea')
+      document.body.appendChild(elsewhere)
+      emitDuring(new KeyboardEvent('keydown', { key: 'a', bubbles: true }), 'a', elsewhere)
+      expect(lastTag()).toEqual(['a', false])
+      elsewhere.remove()
+      trustScriptEventsForTests(false)
+      emitDuring(new KeyboardEvent('keydown', { key: 'a', bubbles: true }), 'a')
+      expect(lastTag()).toEqual(['a', false])
+    })
   })
 
   it('hands the throttle a tap around its xterm write, and a chunk still reaches xterm through it', async () => {

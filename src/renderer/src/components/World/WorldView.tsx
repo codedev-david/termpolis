@@ -169,6 +169,11 @@ const labelCostLine = (tokens: number): string =>
 
 /** True while the 2D map is chosen (kept between sessions). */
 const MAP2D_KEY = 'termpolis.world.map2d'
+/**
+ * The last number given to a compile a pane waits on (FLAKES R3, FR3-1). Main carries it on that run's progress, so a
+ * pane shows the run it waits on and no other. One counter for the window, so two panes never share a number.
+ */
+let lastAsk = 0
 const readMap2d = (): boolean => {
   try { return localStorage.getItem(MAP2D_KEY) === '1' } catch { return false }
 }
@@ -409,6 +414,26 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   useEffect(() => releaseWaiters, [])
   /** Bumped by every opening of a world (and Try again): a pushed failure read for an earlier one is dropped (m2). */
   const runGenRef = useRef(0)
+  /**
+   * The compiles this pane waits on, oldest first, by the number it gave each (FR3-1), and the one whose progress the
+   * bar shows. A run's progress shows only while the pane waits on it, and an older run never takes the bar back from a
+   * newer one that reported; progress no run claims shows as before (main drops it while a run of the project is open).
+   */
+  const asksRef = useRef<number[]>([])
+  const shownAskRef = useRef<number | null>(null)
+  const askFor = (): number => {
+    const ask = ++lastAsk
+    asksRef.current.push(ask)
+    return ask
+  }
+  /** A compile the pane waited on settled: true when the bar showed it (or nothing), so the bar may clear. */
+  const settleAsk = (ask: number): boolean => {
+    asksRef.current = asksRef.current.filter((a) => a !== ask)
+    const shown = shownAskRef.current
+    if (shown !== null && shown !== ask) return false
+    shownAskRef.current = null
+    return true
+  }
   const [askLink] = useState<WorldAskLink>(() => ({
     onEscape: (fn) => { askEscRef.current = fn },
     setBusy: (b) => {
@@ -522,17 +547,23 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     }
     if (worldRoot === null) return
     const at = worldRoot
+    let ask: number | null = null
     api.worldGet(at)
       .then((res) => {
         if (!live) return
         if (!res.success) { setError(res.error); return }
         if (res.data) { setDoc(res.data); return }
         setMapping(true)
-        return api.worldCompile(at).then((c) => {
+        const mine = askFor()
+        ask = mine
+        return api.worldCompile(at, mine).then((c) => {
+          ask = null
+          const shown = settleAsk(mine)
           if (!live) return
           setMapping(false)
-          // The compile is over, whatever it ended with: its last progress is not a run still going.
-          setProgress(null)
+          // The compile is over, whatever it ended with: its last progress is not a run still going (unless the bar
+          // shows another run the pane still waits on).
+          if (shown) setProgress(null)
           // A first map drawn while it ran goes with it: the error and its Try again show, never that map for good.
           if (!c.success) { setDoc((d) => (d && d.provisional === true ? null : d)); setError(c.error); return }
           setDoc(c.data)
@@ -542,6 +573,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         })
       })
       .catch((e: unknown) => {
+        if (ask !== null) settleAsk(ask)
         if (!live) return
         setMapping(false)
         setDoc((d) => (d && d.provisional === true ? null : d))
@@ -558,12 +590,14 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setRecompileError(null)
     // A recompile that fails pushes no world: its last progress must not read as a run still going. A world
     // opened meanwhile has its own runs, so only this folder's progress is cleared, and only it hears the failure.
+    const ask = askFor()
     const settled = (): boolean => {
+      const shown = settleAsk(ask)
       if (!mountedRef.current || rootRef.current !== at) return false
-      setProgress(null)
+      if (shown) setProgress(null)
       return true
     }
-    window.termpolis.worldCompile(at).then(
+    window.termpolis.worldCompile(at, ask).then(
       (c) => { if (settled() && !c.success) setRecompileError({ at, message: c.error }) },
       (e: unknown) => { if (settled()) setRecompileError({ at, message: messageOf(e) }) },
     )
@@ -579,7 +613,16 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const mine = (e: { root: string; projectKey: string }): boolean =>
       e.root === rootRef.current || (docRef.current !== null && e.projectKey === docRef.current.projectKey)
     const offProgress = window.termpolis.onWorldProgress((e) => {
-      if (mine(e)) setProgress({ stage: e.stage, pct: e.pct })
+      if (!mine(e)) return
+      if (e.ask !== undefined) {
+        // A run the pane waits on, and no older than the one the bar shows (FR3-1).
+        const asks = asksRef.current
+        const at = asks.indexOf(e.ask)
+        const shown = shownAskRef.current === null ? -1 : asks.indexOf(shownAskRef.current)
+        if (at < 0 || at < shown) return
+        shownAskRef.current = e.ask
+      } else if (e.run !== undefined) return // a run someone else waits on (another window, a clone)
+      setProgress({ stage: e.stage, pct: e.pct })
     })
     const offUpdated = window.termpolis.onWorldUpdated((e) => {
       const at = rootRef.current
@@ -1066,14 +1109,19 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setConfirmRelayout(false)
     setBusy(true)
     setNotice(null)
-    window.termpolis.worldRelayout(at)
+    const ask = askFor()
+    window.termpolis.worldRelayout(at, ask)
       .then((res) => {
         if (!current()) return
         if (res.success) setDoc(res.data)
         else setNotice(res.error)
       })
       .catch((e: unknown) => { if (current()) { messageOf(e); setNotice(RELAYOUT_FAILED) } })
-      .finally(() => { if (mountedRef.current) setBusy(false) })
+      .finally(() => {
+        // Its progress, when the bar showed it, is over with it (FR3-1).
+        if (settleAsk(ask) && current()) setProgress(null)
+        if (mountedRef.current) setBusy(false)
+      })
   }
 
   useEffect(() => {

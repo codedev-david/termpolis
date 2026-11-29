@@ -296,9 +296,10 @@ const api: TermpolisAPI = {
   codeGraphCallers: (name: string) => ipcRenderer.invoke('code-graph:callers', { name }),
   codeGraphBuild: (repoRoot: string) => ipcRenderer.invoke('code-graph:build', { repoRoot }),
   // Lumopolis (the world view): compiled in a utility process; main pushes progress and updates.
+  // `ask`: the page's own number for a call it waits on, carried on the run's progress (FR3-1).
   worldGet: (root: string) => ipcRenderer.invoke('world:get', { root }),
-  worldCompile: (root: string) => ipcRenderer.invoke('world:compile', { root }),
-  worldRelayout: (root: string) => ipcRenderer.invoke('world:relayout', { root }),
+  worldCompile: (root: string, ask?: number) => ipcRenderer.invoke('world:compile', ask === undefined ? { root } : { root, ask }),
+  worldRelayout: (root: string, ask?: number) => ipcRenderer.invoke('world:relayout', ask === undefined ? { root } : { root, ask }),
   worldSettingsGet: () => ipcRenderer.invoke('world:settings-get'),
   worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }) => ipcRenderer.invoke('world:settings-set', patch),
   worldAsk: (req) => ipcRenderer.invoke('world:ask', req),

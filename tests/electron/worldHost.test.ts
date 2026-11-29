@@ -2157,15 +2157,20 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       const e = call(h.send, 5, 'updateSource', [URL1, undefined, 'machine', { mode: 'machine' }])
       await tick()
       expect(progress(h.out)).toEqual([])
-      // The open that turned it on is the run its 0 and 100 carry (FX-1): main's id for that call, not the next joiner's.
+      // Each open that joins is told under its own id (main's id for that call), from its 0 to the clone's 100: main shows
+      // each id only to its own caller, so one caller's id never stands for another's (FX-1; FR3-1 cloneProgress, Opus L3).
+      // The same id joining again is told nothing twice.
       const f = call(h.send, 6, 'cloneSource', [URL1, undefined, { mode: 'machine' }, 11])
       const g = call(h.send, 7, 'cloneSource', [URL1, undefined, { mode: 'machine' }, 12])
+      const g2 = call(h.send, 8, 'cloneSource', [URL1, undefined, { mode: 'machine' }, 12])
       await tick()
       expect(runs).toHaveLength(4)
       releases[3]({ ok: true, root: '/r', changed: true })
-      await Promise.all([e, f, g])
-      expect(progress(h.out).map((m) => [(m as { pct: number }).pct, (m as { run?: number }).run])).toEqual([[0, 11], [100, 11]])
-      expect(h.results().map((m) => (m as { id: number }).id).sort()).toEqual([5, 6, 7])
+      await Promise.all([e, f, g, g2])
+      const told = progress(h.out).map((m) => [(m as { pct: number }).pct, (m as { run?: number }).run])
+      expect(told).toEqual([[0, 11], [0, 12], [100, 11], [100, 12]])
+      expect(told.filter(([, run]) => run === 12).map(([pct]) => pct)).toEqual([0, 100])
+      expect(h.results().map((m) => (m as { id: number }).id).sort()).toEqual([5, 6, 7, 8])
     })
 
     it('a failure that needs a sign-in passes through cloneSource and updateSource with its needsLogin', async () => {
@@ -3155,5 +3160,39 @@ describe('giving way to typing', () => {
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
     expect(got).toEqual([null, null])
     expect(read.mock.calls.map(([p]) => p)).toEqual(['/a'])
+  })
+})
+
+// FLAKES R3 (FR3-1, Codex R3 High worldHost.ts:742): each run's percentage is its own (its lane). A person's run that
+// starts while another run of the project compiles starts at 0, never at the other run's high-water mark.
+describe("each run's progress is its own (FR3-1)", () => {
+  it('starts a new snapshot at zero even while another run compiles the project', async () => {
+    let finish!: () => void
+    let began!: () => void
+    const started = new Promise<void>((resolve) => { began = resolve })
+    const h = harness({
+      compile: async (input, deps) => {
+        deps.onProgress?.('layout', 90)
+        await new Promise<void>((resolve) => { finish = resolve; began() })
+        deps.onProgress?.('layout', 95)
+        return doc(input.projectKey) as never
+      },
+      listFiles: async () => ['a.ts'],
+      readSource: async () => 'export const a = 1'
+    })
+    await h.init(false)
+    const first = h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD, { run: 21 }] })
+    await started
+    try {
+      await h.send({ kind: 'call', id: 2, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 22 }] })
+      const next = h.out.filter((m) => m.kind === 'progress' && m.run === 22) as Array<{ stage: string; pct: number }>
+      expect(next[0]).toMatchObject({ stage: 'structure', pct: 0 })
+      expect(Math.max(...next.map((m) => m.pct))).toBeLessThan(90)
+    } finally {
+      finish()
+      await first
+    }
+    // Run 21 rose on its own: 90, then 95.
+    expect(h.out.filter((m) => m.kind === 'progress' && m.run === 21).map((m) => (m as { pct: number }).pct)).toEqual([90, 95])
   })
 })

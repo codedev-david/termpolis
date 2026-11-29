@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // Control the engine + terminal write from the tests.
 const h = vi.hoisted(() => ({
   transcribe: vi.fn(async () => ({ text: 'hello world' })),
-  writeToTerminal: vi.fn(),
+  typeToTerminal: vi.fn(),
   focusActiveTerminal: vi.fn(),
   // Mutable so a test can set inputDeviceId before calling start().
   settings: {
@@ -61,13 +61,13 @@ class FakeAudioContext {
 beforeEach(() => {
   h.transcribe.mockClear()
   h.transcribe.mockResolvedValue({ text: 'hello world' })
-  h.writeToTerminal.mockClear()
+  h.typeToTerminal.mockClear()
   h.focusActiveTerminal.mockClear()
   createdProcessor = null
   resumeGate = null
   h.settings.inputDeviceId = ''
   ;(window as unknown as { termpolis: unknown }).termpolis = {
-    writeToTerminal: h.writeToTerminal,
+    typeToTerminal: h.typeToTerminal,
     voiceTranscribe: vi.fn(async () => ({ success: true, data: { text: 'hello world' } })),
   }
   vi.stubGlobal('AudioContext', FakeAudioContext)
@@ -164,7 +164,7 @@ describe('useVoiceInput (orchestration)', () => {
     feedAudio()
     await act(async () => { await result.current.stop() })
     expect(h.transcribe).toHaveBeenCalledTimes(1)
-    expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'hello world') // no trailing \r
+    expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'hello world') // no trailing \r
     expect(result.current.confirm).toBeNull()
     // Focus returns to the terminal input line so the user can keep typing/talking.
     expect(h.focusActiveTerminal).toHaveBeenCalled()
@@ -175,7 +175,7 @@ describe('useVoiceInput (orchestration)', () => {
     await act(async () => { await result.current.start() })
     feedAudio()
     await act(async () => { await result.current.stop() })
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
     expect(result.current.confirm?.text).toBe('hello world')
     // Confirm bar is pending — focus stays on it, NOT yanked back to the terminal yet.
     expect(h.focusActiveTerminal).not.toHaveBeenCalled()
@@ -187,7 +187,7 @@ describe('useVoiceInput (orchestration)', () => {
     feedAudio()
     await act(async () => { await result.current.stop() })
     act(() => { result.current.confirmRun(true) })
-    expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'hello world\r')
+    expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'hello world\r')
     expect(result.current.confirm).toBeNull()
     // After resolving the confirm bar, focus goes back to the terminal input line.
     expect(h.focusActiveTerminal).toHaveBeenCalled()
@@ -199,7 +199,7 @@ describe('useVoiceInput (orchestration)', () => {
     feedAudio()
     await act(async () => { await result.current.stop() })
     act(() => { result.current.confirmRun(false) })
-    expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'hello world') // inserted, no \r
+    expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'hello world') // inserted, no \r
   })
 
   it('empty/blank transcript injects nothing', async () => {
@@ -208,7 +208,7 @@ describe('useVoiceInput (orchestration)', () => {
     await act(async () => { await result.current.start() })
     feedAudio()
     await act(async () => { await result.current.stop() })
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
     // Even with nothing to inject, stopping returns focus to the terminal.
     expect(h.focusActiveTerminal).toHaveBeenCalled()
   })
@@ -222,7 +222,7 @@ describe('useVoiceInput (orchestration)', () => {
     feedAudio()
     await act(async () => { await result.current.stop() })
     expect(h.transcribe).toHaveBeenCalledTimes(1) // audio DID reach the engine
-    expect(h.writeToTerminal).not.toHaveBeenCalled() // but the "." is never injected
+    expect(h.typeToTerminal).not.toHaveBeenCalled() // but the "." is never injected
     expect(result.current.status).toBe('error')
     expect(result.current.errorMsg).toMatch(/no speech|microphone/i)
     expect(h.focusActiveTerminal).toHaveBeenCalled()
@@ -239,7 +239,7 @@ describe('useVoiceInput (orchestration)', () => {
     feedAudio()
     await act(async () => { await result.current.stop() })
     expect(h.transcribe).toHaveBeenCalledTimes(1) // audio DID reach the engine
-    expect(h.writeToTerminal).not.toHaveBeenCalled() // but "The" is never injected
+    expect(h.typeToTerminal).not.toHaveBeenCalled() // but "The" is never injected
     expect(result.current.status).toBe('error')
     expect(result.current.errorMsg).toMatch(/no speech|microphone/i)
     expect(h.focusActiveTerminal).toHaveBeenCalled()
@@ -255,7 +255,7 @@ describe('useVoiceInput (orchestration)', () => {
     })
     await act(async () => { await result.current.stop() })
     expect(h.transcribe).not.toHaveBeenCalled()
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
     expect(result.current.status).toBe('error')
     expect(result.current.errorMsg).toMatch(/no speech/i)
   })
@@ -327,7 +327,7 @@ describe('useVoiceInput (orchestration)', () => {
     })
     await act(async () => { await result.current.stop() })
     expect(h.transcribe).not.toHaveBeenCalled()
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
     expect(result.current.status).toBe('error')
     expect(result.current.errorMsg).toMatch(/background noise/i)
     expect(result.current.lastCapture?.verdict).toBe('noise')
@@ -359,7 +359,7 @@ describe('useVoiceInput (orchestration)', () => {
     expect(result.current.confirm?.text).toBe('hello world')
     act(() => { result.current.cancelConfirm() })
     expect(result.current.confirm).toBeNull()
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
   })
 })
 
@@ -370,12 +370,12 @@ describe('useVoiceInput onTranscript sink', () => {
     await act(async () => { await result.current.stop() })
   }
 
-  it('with onTranscript, transcript goes to the sink and writeToTerminal is never called', async () => {
+  it('with onTranscript, transcript goes to the sink and typeToTerminal is never called', async () => {
     const sink = vi.fn()
     const { result } = renderHook(() => useVoiceInput('term-1', true, { onTranscript: sink }))
     await speak(result)
     expect(sink).toHaveBeenCalledWith('hello world')
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
     expect(result.current.confirm).toBeNull()
     expect(h.focusActiveTerminal).not.toHaveBeenCalled()
     expect(result.current.status).toBe('idle')
@@ -387,13 +387,13 @@ describe('useVoiceInput onTranscript sink', () => {
     await speak(result)
     expect(sink).toHaveBeenCalledWith('hello world')
     expect(result.current.confirm).toBeNull()
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
   })
 
   it('terminalId null without a sink drops the transcript', async () => {
     const { result } = renderHook(() => useVoiceInput(null, true))
     await speak(result)
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
   })
 
   it('sink path keeps the no-speech handling and does not touch terminal focus', async () => {
@@ -473,7 +473,7 @@ describe('useVoiceInput cancel, generations and mic lifetime', () => {
     await act(async () => { pending.reject(new Error('boom')); await stopCall })
     expect(result.current.status).toBe('idle')
     expect(result.current.errorMsg).toBeNull()
-    expect(h.writeToTerminal).not.toHaveBeenCalled()
+    expect(h.typeToTerminal).not.toHaveBeenCalled()
   })
 
   it('cancel() right after stop() keeps the audio from ever reaching Groq', async () => {
@@ -546,7 +546,7 @@ describe('useVoiceInput cancel, generations and mic lifetime', () => {
     await act(async () => { firstStop = result.current.stop() })
     await record(result)
     await act(async () => { first.resolve({ text: 'first words' }); await firstStop })
-    expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'first words')
+    expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'first words')
   })
 
   it('dispose() during a transcription drops it with a sink, and still delivers it to a terminal', async () => {
@@ -569,7 +569,7 @@ describe('useVoiceInput cancel, generations and mic lifetime', () => {
     await act(async () => { termStop = term.result.current.stop() })
     term.unmount()
     await act(async () => { b.resolve({ text: 'still typed' }); await termStop })
-    expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'still typed')
+    expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'still typed')
   })
 
   it('dispose() during a pending getUserMedia stops the late stream at once and opens no AudioContext', async () => {
@@ -730,7 +730,7 @@ describe('useVoiceInput cancel, generations and mic lifetime', () => {
       expect(result.current.listening).toBe(false)
       expect(h.transcribe).toHaveBeenCalledTimes(1)
       if (mode === 'sink') expect(sink).toHaveBeenCalledWith('hello world')
-      else expect(h.writeToTerminal).toHaveBeenCalledWith('term-1', 'hello world')
+      else expect(h.typeToTerminal).toHaveBeenCalledWith('term-1', 'hello world')
       expect(result.current.status).toBe('idle')
       expect(result.current.notice).toBe(RECORDING_CAP_MESSAGE)
       expect(result.current.errorMsg).toBeNull()

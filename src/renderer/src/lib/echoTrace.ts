@@ -73,8 +73,12 @@ export interface EchoPaneProbes {
 }
 
 export interface EchoPane {
-  /** The keystroke path. Forwards the write; 1 printable key in 10 carries the wall-clock stamp. */
-  write(data: string): void
+  /**
+   * The keystroke path. Forwards the write; 1 printable key in 10 carries the wall-clock stamp. `user`: the pane's
+   * origin says a person typed or pasted it (inputOrigin.ts), so it goes as typing; anything else xterm sends (its
+   * focus and mouse reports, its answers to the program) goes untagged (FLAKES R3, FR3-3).
+   */
+  write(data: string, user?: boolean): void
   /** Wraps the function that hands a flushed chunk to xterm, counting the chars it hands over. */
   tap(fn: (data: string) => void): (data: string) => void
   /** A terminal:data message for this pane arrived. */
@@ -101,7 +105,7 @@ export interface EchoTraceDeps {
   raf?: (fn: () => void) => unknown
   PerformanceObserverCtor?: ObserverCtor | undefined
   heapUsed?: () => number | null
-  writeToTerminal?: (id: string, data: string, t?: number) => void
+  writeToTerminal?: (id: string, data: string, t?: number, user?: boolean) => void
   log?: (line: string) => void
 }
 
@@ -212,11 +216,19 @@ export function createEchoTrace(deps: EchoTraceDeps = {}): EchoTrace {
   const clearIntervalFn = deps.clearInterval ?? ((h: unknown): void => nativeClearInterval(h as ReturnType<typeof setInterval>))
   const rafFn = deps.raf ?? ((fn: () => void): unknown => window.requestAnimationFrame(fn))
   const heapUsed = deps.heapUsed ?? defaultHeapUsed
-  // The pane's keys and paste: tagged as a person's, so main counts them as typing (FLAKES R2, FX-3).
-  const writeTo = deps.writeToTerminal ?? ((id: string, data: string, t?: number): void => {
-    if (t === undefined) window.termpolis.typeToTerminal(id, data)
-    else window.termpolis.typeToTerminal(id, data, t)
+  // A person's keys and paste: tagged, so main counts them as typing (FLAKES R2, FX-3). What the pane's origin does
+  // not call a person's goes untagged (FLAKES R3, FR3-3).
+  const writeTo = deps.writeToTerminal ?? ((id: string, data: string, t?: number, user?: boolean): void => {
+    const send = user === true ? window.termpolis.typeToTerminal : window.termpolis.writeToTerminal
+    if (t === undefined) send(id, data)
+    else send(id, data, t)
   })
+  // Only the arguments a write has: an untagged, unstamped write is still the plain two-argument call.
+  const forward = (id: string, data: string, stamp: number | undefined, user: boolean | undefined): void => {
+    if (user === true) writeTo(id, data, stamp, true)
+    else if (stamp === undefined) writeTo(id, data)
+    else writeTo(id, data, stamp)
+  }
   const log = deps.log ?? ((line: string): void => { console.info(line) })
 
   const panes = new Set<PaneState>()
@@ -413,7 +425,7 @@ export function createEchoTrace(deps: EchoTraceDeps = {}): EchoTrace {
   function attach(id: string, term: unknown, probes: EchoPaneProbes = {}): EchoPane {
     if (!isEnabled()) {
       return {
-        write: (data) => { writeTo(id, data) },
+        write: (data, user) => { forward(id, data, undefined, user) },
         tap: (fn) => fn,
         received: () => undefined,
         resize: () => undefined,
@@ -424,11 +436,10 @@ export function createEchoTrace(deps: EchoTraceDeps = {}): EchoTrace {
     panes.add(pane)
     ensureRunning()
     return {
-      write: (data) => {
+      write: (data, user) => {
         let stamp: number | undefined
         try { stamp = sampleKey(pane, data) } catch { stamp = undefined }
-        if (stamp === undefined) writeTo(id, data)
-        else writeTo(id, data, stamp)
+        forward(id, data, stamp, user)
       },
       tap: (fn) => (data) => {
         pane.handed += data.length

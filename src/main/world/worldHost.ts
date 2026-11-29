@@ -702,7 +702,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    * Per project: the first map drawn from the listing while its files are read. Served by get while the files are
    * read and the compile after them runs (or, once the read ends with no compile, for PRESCAN_TTL_MS); never stored.
    */
-  const provisional = new Map<string, { doc: WorldDoc }>()
+  const provisional = new Map<string, { doc: WorldDoc; lane: string }>()
   /** Per project: the line a person's stop cuts (cancelCompile), and how many runs hold it. A snapshot or compile takes the
    *  line in place when it is asked for, so a stop reaches it while it waits in the queue too; a stop starts a new line,
    *  so a run asked for after it is not stopped (WP4b F-R6). */
@@ -733,17 +733,25 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const running = new Set<string>()
   /** Per project: the first map being drawn now, which its compile waits for (bounded) before it starts (M4). */
   const drawing = new Map<string, Promise<void>>()
-  /** Per project: when a person's run's snapshot ended, so a run whose compile never came stops counting (M5). */
-  const snapAt = new Map<string, number>()
   /**
-   * Per project: the highest progress posted in the run a person started (its snapshot, then its compile), so the
-   * pane's percentage only ever rises while that run goes on.
+   * A run's lane (FLAKES R3, FR3-1): a person's run is main's id for its call (`r<id>`); one with no id is its project's
+   * (`k<key>`). Each lane's progress is its own: a run that starts while another of the project compiles starts at 0.
+   */
+  const laneOf = (key: string, run?: number): string => (run === undefined ? `k${key}` : `r${run}`)
+  /** Per lane: when its snapshot ended, so a run whose compile never came stops counting (M5). */
+  const snapAt = new Map<string, { key: string; at: number }>()
+  /**
+   * Per lane: the highest progress posted in the run a person started (its snapshot, then its compile), so the pane's
+   * percentage only ever rises while that run goes on, and never takes another run's (FR3-1, Codex R3 High).
    */
   const runPct = new Map<string, number>()
+  /** Lanes whose compile is running: their snapshot neither ends nor drops them. */
+  const compiling = new Set<string>()
   const postProgress = (projectKey: string, stage: CompileStage, pct: number, run?: number): void => {
-    const top = runPct.get(projectKey)
+    const lane = laneOf(projectKey, run)
+    const top = runPct.get(lane)
     const shown = top === undefined ? pct : Math.max(top, pct)
-    if (top !== undefined) runPct.set(projectKey, shown)
+    if (top !== undefined) runPct.set(lane, shown)
     post({ kind: 'progress', projectKey, stage, pct: shown, ...(run !== undefined ? { run } : {}) })
   }
   const llmTimeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS
@@ -767,7 +775,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const contextWaiting = new Map<number, (evidence: Evidence[]) => void>()
   const runsWaiting = new Map<number, (msg: RunsAnswer) => void>()
   /** cloneKey → the running clone and its abort controller: a repeat call joins it, cancel aborts it. */
-  const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: CloneProgress }>()
+  const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; watchers: Array<{ run?: number }> }>()
   // Calls waiting behind a different run, and how many cancels came while any waited, by clone key.
   // Both are dropped when the last waiter of a key is done.
   const queued = new Map<string, number>()
@@ -1091,14 +1099,14 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    * and replaces it. Nothing is drawn when a world is already stored or the run ended first. A failure here leaves
    * only the full compile.
    */
-  const drawFirst = (st: HostState, key: string, paths: GraphSnapshot, head: WorldHead): void => {
+  const drawFirst = (st: HostState, key: string, lane: string, paths: GraphSnapshot, head: WorldHead): void => {
     const run = (async (): Promise<void> => {
       try {
         if (await st.store.load(key)) return
         const doc = firstMap(paths, key, head, now())
         // The run ended first (its compile saved a world, or the snapshot failed): nothing to draw.
-        if (!runPct.has(key)) return
-        provisional.set(key, { doc })
+        if (!runPct.has(lane)) return
+        provisional.set(key, { doc, lane })
         post({ kind: 'updated', projectKey: key })
       } catch (e) {
         console.warn('[world] first map from the listing failed:', e)
@@ -1111,10 +1119,12 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
 
   /**
    * The run ended without a world while its first map was up: the map goes, and the pane is told why, so it shows the
-   * error and its Try again rather than the first map for good (fix round 1, I2).
+   * error and its Try again rather than the first map for good (fix round 1, I2). With a lane, only a map that run drew.
    */
-  const dropFirst = (key: string, e: unknown): void => {
-    if (!provisional.delete(key)) return
+  const dropFirst = (key: string, e: unknown, lane?: string): void => {
+    const shown = provisional.get(key)
+    if (!shown || (lane !== undefined && shown.lane !== lane)) return
+    provisional.delete(key)
     post({ kind: 'updated', projectKey: key, error: e instanceof Error ? e.message : String(e) })
   }
 
@@ -1125,13 +1135,14 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    *  A pane still on that map is told, as dropFirst tells it (fix round 2, m3). */
   const sweepRuns = (only?: string): void => {
     const at = now()
-    for (const [k, t] of snapAt) {
-      // A compile that came took its key out (and a snapshot made while one runs never puts it in). The clock starts
-      // when the read ENDED: a read still going has no entry, so its first map stays however long the read takes (N1).
-      if ((only !== undefined && k !== only) || at - t <= PRESCAN_TTL_MS) continue
-      snapAt.delete(k)
-      runPct.delete(k)
-      dropFirst(k, new Error(UNFINISHED))
+    for (const [lane, t] of snapAt) {
+      // A compile that came took its lane out (and a snapshot made while its run compiles never puts it in). The clock
+      // starts when the read ENDED: a read still going has no entry, so its first map stays however long the read takes
+      // (N1). The map goes only if this run drew it, and never from under another run's compile, which starts from it.
+      if ((only !== undefined && t.key !== only) || at - t.at <= PRESCAN_TTL_MS) continue
+      snapAt.delete(lane)
+      runPct.delete(lane)
+      if (!running.has(t.key)) dropFirst(t.key, new Error(UNFINISHED), lane)
     }
   }
 
@@ -1198,9 +1209,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         // The scans the snapshot just made for this folder, if it made them: then its progress is this run's too, and
         // only rises from where it got to; otherwise the run starts from 0.
         const scans = takePrescan(snap.root)
-        runPct.set(key, scans ? runPct.get(key) ?? 0 : 0)
+        const lane = laneOf(key, run)
+        runPct.set(lane, scans ? runPct.get(lane) ?? 0 : 0)
         running.add(key)
-        snapAt.delete(key)
+        compiling.add(lane)
+        snapAt.delete(lane)
         try {
           // A first map still being drawn is waited for (bounded), so this run starts from where its parts are drawn.
           // The wait is inside this project's queue on purpose: whatever is queued behind the compile (another
@@ -1232,7 +1245,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           // Stopped while it ran: what it built from the reads it got is never saved.
           if (stop.stopped()) throw stoppedError()
           // The run's own progress is over: a label run after it reports from its own start.
-          runPct.delete(key)
+          runPct.delete(lane)
           await saveCompiled(st, key, out, { snap, head, ...plan })
           // Saved and pushed: the first map has been replaced.
           provisional.delete(key)
@@ -1247,7 +1260,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           throw why
         } finally {
           running.delete(key)
-          runPct.delete(key)
+          compiling.delete(lane)
+          runPct.delete(lane)
         }
       }).finally(stop.release)
     },
@@ -1341,9 +1355,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       const own = gatedRead({ stopped: () => ended || (stop?.stopped() ?? false) })
       const read = isCloneRoot(st.userDataPath, root) ? confinedTo(root, own) : own
       sweepRuns()
+      // This run's lane: a snapshot of a run already going keeps its percentage, a second one never takes it back (M1);
+      // another run of the project, compiling or not, starts its own at 0 (FR3-1).
+      const lane = early !== null ? laneOf(early, run) : ''
       if (early !== null) {
-        // A run already going for this project keeps its percentage: a second snapshot never takes it back (M1).
-        runPct.set(early, runPct.get(early) ?? 0)
+        runPct.set(lane, runPct.get(lane) ?? 0)
         postProgress(early, 'structure', 0, run)
       }
       try {
@@ -1358,7 +1374,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
                 onListed: (paths: GraphSnapshot) => {
                   // One first map per run: none while one is drawn, shown or its compile runs (M1), or once it stopped.
                   if (stop.stopped() || paths.files.length < provisionalMin || drawing.has(early) || provisional.has(early) || running.has(early)) return
-                  drawFirst(st, early, paths, head)
+                  drawFirst(st, early, lane, paths, head)
                 },
                 onRead: (...a: Parameters<typeof beat.read>) => (stop.stopped() ? undefined : beat.read(...a))
               }
@@ -1370,13 +1386,14 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         for (const [k, p] of prescans) if (at - p.at > PRESCAN_TTL_MS) prescans.delete(k)
         prescans.delete(slashRoot(root))
         prescans.set(slashRoot(root), { at, scans, forRun: early !== null })
-        if (early !== null && !running.has(early)) snapAt.set(early, at)
+        if (early !== null && !compiling.has(lane)) snapAt.set(lane, { key: early, at })
         while (prescans.size > MAX_PRESCANS) prescans.delete(prescans.keys().next().value as string)
         return snap
       } catch (e) {
-        if (early !== null && !running.has(early)) {
-          runPct.delete(early)
-          dropFirst(early, e)
+        if (early !== null) {
+          // Its run ends here unless its compile runs; a first map it drew goes, never from under a compile.
+          if (!compiling.has(lane)) runPct.delete(lane)
+          if (!running.has(early)) dropFirst(early, e, lane)
         }
         throw e
       } finally {
@@ -1460,15 +1477,17 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
             return next
           })
       }
-      if (progress && !running.progress) {
-        running.progress = progress
+      // Each call joining with progress is told under its own id, from its 0 to the clone's 100 (FR3-1, Opus L3, Codex
+      // R3 M): main's pacer shows each id only to its own caller, so one caller's id never stands for another's.
+      if (progress && !running.watchers.some((w) => w.run === progress.run)) {
+        running.watchers.push(progress)
         post(cloneProgress(projectKey, 0, progress))
       }
       return running.done
     }
     const ctl = new AbortController()
     if (progress) post(cloneProgress(projectKey, 0, progress))
-    const entry = { ctl, run, progress } as { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: CloneProgress }
+    const entry = { ctl, run, watchers: progress ? [progress] : [] } as { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; watchers: Array<{ run?: number }> }
     // The askpass check runs inside the registered entry: a cancel during it aborts ctl, and the run answers
     // Cancelled, whether the askpass was found (the clone stops before it looks for git) or not.
     const done = askpassReady(st, run)
@@ -1495,7 +1514,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
             : Promise.resolve({ ok: false, error: ctl.signal.aborted ? CANCELLED_MESSAGE : TOKEN_REJECTED_MESSAGE })
       )
       .then((res) => {
-        if (res.ok && entry.progress) post(cloneProgress(projectKey, 100, entry.progress))
+        if (res.ok) for (const w of entry.watchers) post(cloneProgress(projectKey, 100, w))
         return res
       })
       .finally(() => clones.delete(hash))

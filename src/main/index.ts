@@ -1308,8 +1308,11 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // make the world compile give way too, and that is opt-in at the source (FLAKES R2, FX-3): `user` is set only for a
   // write the page's keyboard or paste handlers tagged origin 'user' (preload typeToTerminal). Every other write is
   // untagged and never counts: the conductor's `claude --version`, the auto-primer, an intervention, MCP, any future
-  // caller. Nor does xterm's answer to a query or a keyed write, even tagged (FLAKES R1, FR-2, Opus L3).
-  noteTyping(Date.now(), user && key === undefined && !isTerminalAnswer(data))
+  // caller. Nor does a keyed write, even tagged (FLAKES R1, FR-2, Opus L3). The tag is the whole answer, read from
+  // where the data came from and never from its bytes (FLAKES R3, FR3-3): the pane tags only what a person's key,
+  // paste, IME or drop made, so xterm's answers and focus and mouse reports come untagged, and Shift+F3 (CSI 1;2R, the
+  // bytes of a cursor reply) comes tagged.
+  noteTyping(Date.now(), user && key === undefined)
   if (process.env.NODE_ENV === 'test') __testTerminalWrites.push({ id, data })
   // A switch is typing into it itself (accountSwitch.ts, R7): nothing else may meanwhile. The model
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor

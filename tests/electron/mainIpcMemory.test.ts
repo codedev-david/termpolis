@@ -4248,10 +4248,12 @@ describe('Lumopolis world wiring in index.ts', () => {
     expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
   })
 
-  // FLAKES R1 (FR-2, Opus L3) and R2 (FX-3): typing is opt-in at the source. Only a write the page's keyboard and paste
-  // handlers tag origin 'user' is typing for the world compile. xterm's answers to a terminal's queries, a keyed write
-  // and every untagged write (the conductor's `claude --version`, the auto-primer, an intervention) are not.
-  it("only writes tagged as a person's keys or paste are passed on as typing, never an untagged, keyed or answer write (Codex R2)", async () => {
+  // FLAKES R1 (FR-2, Opus L3), R2 (FX-3) and R3 (FR3-3): typing is opt-in at the source. Only a write the page tags
+  // origin 'user', which it does for what a person's key, paste, IME or drop made, is typing for the world compile, and
+  // main reads no bytes to decide: Shift+F3 is CSI 1;2R, the bytes of a cursor reply, and the page tags it. A keyed
+  // write and every untagged write (the conductor's `claude --version`, the auto-primer, an intervention, xterm's own
+  // answers and reports, which the page leaves untagged) are not.
+  it("only writes tagged as a person's input are passed on as typing, whatever their bytes, never an untagged or keyed write (Codex R3)", async () => {
     const write = terminalWrite as (...a: unknown[]) => void
     world.client.noteTyping.mockClear()
     write({}, { id: 'tw-1', data: 'a', origin: 'user' })
@@ -4259,11 +4261,16 @@ describe('Lumopolis world wiring in index.ts', () => {
     write({}, { id: 'tw-1', data: 'claude --version\r' }) // conductorManager's probe: untagged
     write({}, { id: 'tw-1', data: 'a' })
     write({}, { id: 'tw-1', data: 'a', origin: 'agent' })
-    write({}, { id: 'tw-1', data: '[12;5R', origin: 'user' })
+    write({}, { id: 'tw-1', data: '\x1b[1;2R' }) // a cursor reply: the page leaves it untagged
+    write({}, { id: 'tw-1', data: '\x1b[I' }) // a focus report: untagged
+    write({}, { id: 'tw-1', data: '\x1b[<0;1;1M' }) // a mouse report: untagged
     write({}, { id: 'tw-1', data: 'x', key: 'hold-1', origin: 'user' })
     expect(world.client.noteTyping).toHaveBeenCalledTimes(1)
-    write({}, { id: 'tw-1', data: '[200~pasted[201~', origin: 'user' })
+    write({}, { id: 'tw-1', data: '\x1b[1;2R', origin: 'user' }) // Shift+F3, typed: the same bytes, tagged
     expect(world.client.noteTyping).toHaveBeenCalledTimes(2)
+    write({}, { id: 'tw-1', data: '\x1bOP', origin: 'user' }) // F1
+    write({}, { id: 'tw-1', data: '\x1b[200~pasted\x1b[201~', origin: 'user' })
+    expect(world.client.noteTyping).toHaveBeenCalledTimes(4)
   })
 
   it('names userData, reads the labelling setting, and stamps the git head with a dirty flag', async () => {

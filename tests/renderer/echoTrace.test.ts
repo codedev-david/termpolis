@@ -589,7 +589,7 @@ describe('echoTrace: the shared instance TerminalPane calls', () => {
     const typeToTerminal = vi.fn()
     ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal, typeToTerminal }
     const pane = echoTraceAttach('shared-1', fakeTerm(11), { throttle: () => 22 })
-    for (let i = 0; i < 20; i++) pane.write('a')
+    for (let i = 0; i < 20; i++) pane.write('a', true)
     expect(writeToTerminal).not.toHaveBeenCalled()
     expect(typeToTerminal).toHaveBeenCalledTimes(20)
     expect(typeToTerminal.mock.calls.filter((c) => c.length === 3).length).toBe(2)
@@ -602,14 +602,37 @@ describe('echoTrace: the shared instance TerminalPane calls', () => {
     const off = echoTraceAttach('shared-2', fakeTerm())
     const fn = (): void => undefined
     expect(off.tap(fn)).toBe(fn)
-    off.write('b')
+    off.write('b', true)
     expect(typeToTerminal).toHaveBeenLastCalledWith('shared-2', 'b')
+    off.write('\x1b[I') // switched off, xterm's own reports still go untagged
+    expect(writeToTerminal).toHaveBeenLastCalledWith('shared-2', '\x1b[I')
     off.detach()
     window.localStorage.removeItem('termpolis.echoTrace')
 
     const on = echoTraceAttach('shared-3', fakeTerm())
     expect(on.tap(fn)).not.toBe(fn)
     on.detach()
+  })
+
+  // FLAKES R3 (FR3-3): what the pane's origin does not call a person's goes untagged, stamped or not, so main never
+  // counts it as typing; a person's write is tagged whatever its bytes.
+  it("sends a write the pane's origin calls a person's as typing and every other write untagged, stamp kept", () => {
+    const writeToTerminal = vi.fn()
+    const typeToTerminal = vi.fn()
+    ;(window as unknown as { termpolis: unknown }).termpolis = { writeToTerminal, typeToTerminal }
+    const pane = echoTraceAttach('shared-5', fakeTerm(), { throttle: () => 0 })
+    for (let i = 0; i < 10; i++) pane.write('a') // the 10th is stamped
+    expect(typeToTerminal).not.toHaveBeenCalled()
+    expect(writeToTerminal).toHaveBeenCalledTimes(10)
+    expect(writeToTerminal.mock.calls[9]).toEqual(['shared-5', 'a', expect.any(Number)])
+    pane.write('\x1b[1;2R', true) // Shift+F3: the bytes of a cursor reply, typed
+    pane.write('\x1b[1;2R', false) // the same bytes, answered: untagged
+    expect(typeToTerminal.mock.calls).toEqual([['shared-5', '\x1b[1;2R']])
+    expect(writeToTerminal).toHaveBeenLastCalledWith('shared-5', '\x1b[1;2R')
+    for (let i = 0; i < 10; i++) pane.write('b', true) // the 20th printable key: typed, and it keeps its stamp
+    expect(typeToTerminal.mock.calls[10]).toEqual(['shared-5', 'b', expect.any(Number)])
+    expect(typeToTerminal.mock.calls[9]).toEqual(['shared-5', 'b'])
+    pane.detach()
   })
 
   it('treats unreadable storage as "on"', () => {

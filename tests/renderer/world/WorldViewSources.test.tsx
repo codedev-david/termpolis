@@ -835,13 +835,13 @@ describe('WorldView sign in needed', () => {
     const api = gitBridge(ok({ changed: true }))
     await openGit()
     expect(screen.queryByTestId('world-sign-in-needed')).toBeNull()
-    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r')
+    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r', expect.any(Number))
   })
 
   it('a recompile that fails after a changed update leaves the saved world showing', async () => {
     const api = gitBridge(ok({ changed: true }), { worldCompile: vi.fn(async () => { throw new Error('down') }) })
     await openGit()
-    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r')
+    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r', expect.any(Number))
     expect(screen.getByTestId('world-view')).toBeInTheDocument()
   })
 
@@ -857,7 +857,7 @@ describe('WorldView sign in needed', () => {
     expect(screen.queryByTestId('world-recompile-error')).toBeNull()
     await settle()
     expect(api.worldCompile).toHaveBeenCalledTimes(2)
-    expect(api.worldCompile).toHaveBeenLastCalledWith('C:/data/r')
+    expect(api.worldCompile).toHaveBeenLastCalledWith('C:/data/r', expect.any(Number))
     expect(screen.queryByTestId('world-recompile-error')).toBeNull()
   })
 
@@ -931,6 +931,128 @@ describe('WorldView sign in needed', () => {
     fireEvent.click(screen.getByTestId('world-export-world'))
     await settle()
     expect(screen.getByTestId('world-export-saved-at')).toBeInTheDocument()
+  })
+
+  /** A progress event for C:/data/r, with the pane's number for the run when it has one. */
+  const runEv = (ask: number | undefined, stage: string, pct: number, run = 1): WorldProgressEvent => ({ root: 'C:/data/r', projectKey: 'k', stage, pct, run, ...(ask !== undefined ? { ask } : {}) })
+  /** What the export dialog says of a run going on: 'describing' (labelling), 'updating' (any other stage), or null. */
+  const runSaid = async (): Promise<string | null> => {
+    fireEvent.click(screen.getByTestId('world-export'))
+    fireEvent.click(screen.getByTestId('world-export-world'))
+    await settle()
+    const line = screen.queryByTestId('world-export-saved-at')?.textContent ?? null
+    fireEvent.keyDown(screen.getByTestId('world-export-dialog'), { key: 'Escape' })
+    await settle()
+    return line === null ? null : /describing/.test(line) ? 'describing' : 'updating'
+  }
+
+  // FLAKES R3 (FR3-1): the pane shows the run it waits on. With a recompile and a re-layout of the world both going, it
+  // follows the newer one that reported; the older never takes it back while the newer goes on, and takes it again once
+  // the newer is over. A run the pane does not wait on (no number, or another pane's) is never shown.
+  it('with a recompile and a re-layout both going, the pane follows the newer run, never an older one or a run it does not wait on (FR3-1)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const relayout = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = gitBridge(ok({ changed: true }), { worldCompile: vi.fn(() => compile.promise), worldRelayout: vi.fn(() => relayout.promise), onWorldProgress: p.on, ...exportBits() })
+    await openGit()
+    const c = api.worldCompile.mock.calls[0][1] as number
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const r = (api.worldRelayout as ReturnType<typeof vi.fn>).mock.calls[0][1] as number
+    expect(r).toBeGreaterThan(c)
+    const ev = runEv
+    const said = runSaid
+    p.emit(ev(c, 'labelling', 65))
+    expect(await said()).toBe('describing')
+    p.emit(ev(r, 'layout', 30, 2))
+    expect(await said()).toBe('updating')
+    p.emit(ev(c, 'labelling', 70)) // older than the run shown: not shown
+    p.emit(ev(undefined, 'labelling', 50, 9)) // a run someone else waits on
+    p.emit(ev(r + 1000, 'labelling', 50, 10)) // another pane's
+    expect(await said()).toBe('updating')
+    await act(async () => { relayout.resolve(ok(minimal())) })
+    await settle()
+    expect(await said()).toBeNull()
+    p.emit(ev(c, 'labelling', 80)) // the recompile is the run waited on now
+    expect(await said()).toBe('describing')
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(await said()).toBeNull()
+  })
+
+  it('a recompile that ends while the bar shows the newer re-layout leaves the bar to the re-layout (FR3-1)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const relayout = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = gitBridge(ok({ changed: true }), { worldCompile: vi.fn(() => compile.promise), worldRelayout: vi.fn(() => relayout.promise), onWorldProgress: p.on, ...exportBits() })
+    await openGit()
+    const c = api.worldCompile.mock.calls[0][1] as number
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const r = (api.worldRelayout as ReturnType<typeof vi.fn>).mock.calls[0][1] as number
+    p.emit(runEv(c, 'labelling', 65))
+    p.emit(runEv(r, 'layout', 30, 2))
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBe('updating')
+    await act(async () => { relayout.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+  })
+
+  it('a run that ends after the shown one ended clears the bar, and a run that ended is never shown again (FR3-1)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const relayout = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = gitBridge(ok({ changed: true }), { worldCompile: vi.fn(() => compile.promise), worldRelayout: vi.fn(() => relayout.promise), onWorldProgress: p.on, ...exportBits() })
+    await openGit()
+    const c = api.worldCompile.mock.calls[0][1] as number
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const r = (api.worldRelayout as ReturnType<typeof vi.fn>).mock.calls[0][1] as number
+    p.emit(runEv(r, 'layout', 30, 2))
+    await act(async () => { relayout.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+    // Progress no run claims shows as before; the recompile, ending, clears it (the bar shows no run it waits on).
+    p.emit({ root: 'C:/data/r', projectKey: 'k', stage: 'layout', pct: 50 })
+    expect(await runSaid()).toBe('updating')
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+    // A late event of a run the pane no longer waits on is not shown.
+    p.emit(runEv(c, 'labelling', 90))
+    p.emit(runEv(r, 'layout', 90, 2))
+    expect(await runSaid()).toBeNull()
+  })
+
+  it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {
+    const first = deferred<Res<WorldDoc>>()
+    const again = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = gitBridge(ok({ changed: true }), {
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => again.promise),
+      onWorldProgress: p.on,
+      ...exportBits(),
+    })
+    const answer = hangNext(api)
+    await openGit()
+    expect(api.worldCompile).toHaveBeenCalledTimes(1)
+    const a = api.worldCompile.mock.calls[0][1] as number
+    await answer(ok({ changed: true }))
+    await settle()
+    expect(api.worldCompile).toHaveBeenCalledTimes(2)
+    const b = api.worldCompile.mock.calls[1][1] as number
+    expect(b).toBeGreaterThan(a)
+    p.emit(runEv(a, 'labelling', 40))
+    p.emit(runEv(b, 'layout', 20, 2))
+    await act(async () => { first.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBe('updating')
+    await act(async () => { again.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
   })
 
   it('Sign in retries interactively and the notice goes away', async () => {

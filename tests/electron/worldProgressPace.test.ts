@@ -142,17 +142,49 @@ describe('paceProgress', () => {
     it("a new run drops what the project's lane with no run held, never another open run's lane", () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      const a = p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(of(a, 5))
-      p.push(of(a, 6)) // held in a's lane
-      p.push(ev(50, 'boundaries')) // no run: the project's lane, at once
+      p.push(ev(50, 'boundaries')) // no run open: the project's lane, at once
       p.push(ev(51, 'boundaries')) // held there
       const other = (pct: number): WorldProgressEvent => ({ root: 'C:/other', projectKey: 'other', stage: 'structure', pct })
       p.push(other(5)) // another project's lane with no run
       p.push(other(6))
-      p.begin({ root: 'C:/repo', key: 'k' }) // drops the project's lane with no run (51), keeps a's (6) and other's
+      const a = p.begin({ root: 'C:/repo', key: 'k' }) // drops the project's lane with no run (51), keeps other's
+      p.push(of(a, 5))
+      p.push(of(a, 6)) // held in a's lane
+      p.begin({ root: 'C:/repo', key: 'k' }) // a second run keeps a's lane
       vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[of(a, 5)], [ev(50, 'boundaries')], [other(5)], [of(a, 6)], [other(6)]])
+      expect(send.mock.calls).toEqual([[ev(50, 'boundaries')], [other(5)], [of(a, 5)], [other(6)], [of(a, 6)]])
+    })
+
+    // FLAKES R3 (FR3-1, Opus L4): progress no run claims is not an open run's. While a run of its project is open it is
+    // dropped, so nothing of it is queued to go after the run settles; once no run is open it goes as before.
+    it('progress no run claims is dropped while a run of its project is open, and nothing of it goes after the run settles (Opus L4)', () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const run = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(ev(30)) // no run, its project's run open: dropped
+      p.push(ev(31))
+      p.push({ root: 'C:/elsewhere', projectKey: 'k', stage: 'structure', pct: 32 }) // the project by its key
+      p.push({ root: 'C:/repo', projectKey: 'renamed', stage: 'structure', pct: 33 }) // the project by its folder
+      const other = (pct: number): WorldProgressEvent => ({ root: 'C:/other', projectKey: 'other', stage: 'structure', pct })
+      p.push(other(5)) // another project's: sent
+      p.end(run)
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([[other(5)]])
+      p.push(ev(34)) // no run open now: at once
+      expect(send).toHaveBeenLastCalledWith(ev(34))
+    })
+
+    // FR3-1: the page's own number for the call it waits on rides on each of that run's events, and on no other run's.
+    it("a run begun with the page's ask carries it on every event it sends, and a run with none carries none", () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const asked = p.begin({ root: 'C:/repo', key: 'k', ask: 7 })
+      const plain = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(asked, 5))
+      p.push(of(plain, 1))
+      p.push(of(asked, 6)) // held, then sent with the ask
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send.mock.calls).toEqual([[{ ...of(asked, 5), ask: 7 }], [of(plain, 1)], [{ ...of(asked, 6), ask: 7 }]])
     })
 
     it('ending a run twice, or one never begun, does nothing', () => {
@@ -171,17 +203,21 @@ describe('paceProgress', () => {
     it("drop (an updated message, a removed project) ends the project's lanes, its open runs' too: held dropped, the next at once", () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      const run = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(ev(7)) // no run open: the project's lane
+      p.push(ev(8))
+      const run = p.begin({ root: 'C:/repo', key: 'k' }) // drops the lane with no run (8)
+      p.push(ev(7)) // no run claims it while one is open: the project's lane gets nothing
       p.push(of(run, 5))
       p.push(of(run, 6))
-      p.push(ev(7)) // no run: the project's lane
-      p.push(ev(8))
       p.drop('none') // another project's: kept
       p.drop('k')
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([[of(run, 5)], [ev(7)]])
+      expect(send.mock.calls).toEqual([[ev(7)], [of(run, 5)]])
       p.push(of(run, 9)) // the run is still open: a new lane, at once
       expect(send).toHaveBeenLastCalledWith(of(run, 9))
+      p.end(run)
+      p.push(ev(10)) // no run open: its lane again, at once
+      expect(send.mock.calls).toEqual([[ev(7)], [of(run, 5)], [of(run, 9)], [ev(10)]])
     })
 
     it("drop finds a run's lanes by its folder too, and a clone's (no folder) by its key only", () => {

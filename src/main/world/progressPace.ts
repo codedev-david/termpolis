@@ -14,6 +14,11 @@
 // away and its timer cleared, before the caller sends the settle or updated message, so no progress of a run reaches
 // the page after the run has settled. Progress no run claims (a watcher's recompile, a background refresh) has a lane
 // of its project, which a new run of the project drops too.
+//
+// FLAKES R3 (FR3-1): progress no run claims shows only while no run of its project is open, so it never moves the bar
+// of a run the page waits on, and a run's lane is the only one of its project that can hold anything while it is open:
+// its end leaves nothing of the project's to go after it (Opus L4). A run begun with the page's ask (its own number
+// for the call it waits on) carries the ask on every event it sends, so the page shows that call's run and no other.
 import type { WorldProgressEvent } from '../../shared/world/types'
 
 export const PROGRESS_PACE_MS = 100
@@ -22,6 +27,8 @@ export const PROGRESS_PACE_MS = 100
 export interface ProgressOwner {
   root: string
   key: string
+  /** The page's number for the call that began the run, carried on each of its events (FR3-1). */
+  ask?: number
 }
 
 export interface ProgressPacer {
@@ -48,6 +55,8 @@ const same = (a: ProgressOwner, b: ProgressOwner): boolean => (a.root !== '' && 
 export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRESS_PACE_MS): ProgressPacer {
   let seq = 0
   const runs: Array<ProgressOwner & { id: number }> = []
+  /** Whether a run of this project (by folder or key) is open. */
+  const open = (owner: ProgressOwner): boolean => runs.some((r) => same(r, owner))
   // A run's lane is `r<id>`; progress no run claims has `k<project key>`.
   const lanes = new Map<string, Lane>()
   const close = (id: string): void => {
@@ -68,11 +77,14 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
     send(e)
   }
   return {
-    push: (e) => {
+    push: (pushed) => {
       const now = Date.now()
       // A run's progress is its own run's only, while that run is open; progress of no run is its project's.
-      const run = e.run === undefined ? undefined : runs.find((r) => r.id === e.run)
-      if (e.run !== undefined && !run) return
+      const run = pushed.run === undefined ? undefined : runs.find((r) => r.id === pushed.run)
+      if (pushed.run !== undefined && !run) return
+      // Progress of no run, while a run of its project is open, is not that run's: dropped (FR3-1, Opus L4).
+      if (!run && open({ root: pushed.root, key: pushed.projectKey })) return
+      const e = run?.ask !== undefined ? { ...pushed, ask: run.ask } : pushed
       const id = run ? `r${run.id}` : `k${e.projectKey}`
       const lane = lanes.get(id)
       if (!lane) {

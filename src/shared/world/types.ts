@@ -131,8 +131,9 @@ export interface WorldReadResult {
 }
 /** A compile stage's progress, pushed while a world compiles. `root` is the folder the renderer asked about. `run`: main's
  *  id for the call it belongs to (a compile, re-layout or clone the page asked for), carried from the host's source of
- *  it (FLAKES R2, FX-1); none for a run no call asked for (a watcher's recompile, a background refresh). */
-export interface WorldProgressEvent { root: string; projectKey: string; stage: string; pct: number; run?: number }
+ *  it (FLAKES R2, FX-1); none for a run no call asked for (a watcher's recompile, a background refresh). `ask`: the page's
+ *  own number for the call, when it gave one (FLAKES R3, FR3-1), so it shows the run it waits on and no other. */
+export interface WorldProgressEvent { root: string; projectKey: string; stage: string; pct: number; run?: number; ask?: number }
 /** A stored world changed after files changed (the watcher's recompile finished). */
 /** A world was saved; with `error`, the run that drew a first map ended without one (the pane shows the error). */
 export interface WorldUpdatedEvent {

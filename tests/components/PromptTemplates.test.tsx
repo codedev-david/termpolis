@@ -8,10 +8,13 @@ let mockPromptTemplates: any[] = []
 const mockAddPromptTemplate = vi.fn()
 const mockRemovePromptTemplate = vi.fn()
 const mockWriteToTerminal = vi.fn()
+// FLAKES R3 (FR3-4): the person's own template is their input, sent tagged as typing.
+const mockTypeToTerminal = vi.fn()
 
 beforeAll(() => {
   ;(window as any).termpolis = {
     writeToTerminal: mockWriteToTerminal,
+    typeToTerminal: mockTypeToTerminal,
   }
 })
 
@@ -21,6 +24,7 @@ beforeEach(() => {
   mockAddPromptTemplate.mockClear()
   mockRemovePromptTemplate.mockClear()
   mockWriteToTerminal.mockClear()
+  mockTypeToTerminal.mockClear()
 })
 
 vi.mock('../../src/renderer/src/store/terminalStore', () => ({
@@ -114,7 +118,8 @@ describe('PromptTemplates', () => {
     const onClose = vi.fn()
     render(<PromptTemplates onClose={onClose} />)
     fireEvent.click(screen.getByText('Fix Tests'))
-    expect(mockWriteToTerminal).toHaveBeenCalledWith(
+    expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    expect(mockTypeToTerminal).toHaveBeenCalledWith(
       'test-terminal-1',
       'Fix the failing tests and explain what was wrong'
     )
@@ -129,6 +134,7 @@ describe('PromptTemplates', () => {
     fireEvent.click(screen.getByText('Fix Tests'))
     expect(alertSpy).toHaveBeenCalledWith('No active terminal. Open a terminal first.')
     expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    expect(mockTypeToTerminal).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
     alertSpy.mockRestore()
   })
@@ -214,6 +220,7 @@ describe('PromptTemplates', () => {
     expect(mockRemovePromptTemplate).toHaveBeenCalledWith('custom-1')
     // Should NOT have triggered insert
     expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    expect(mockTypeToTerminal).not.toHaveBeenCalled()
   })
 
   it('does not show delete button on default templates', () => {

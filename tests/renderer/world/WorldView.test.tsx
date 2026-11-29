@@ -49,6 +49,7 @@ import { CONFIRM_FAILED, NAMES_FAILED, RELAYOUT_FAILED, UI_FAILED } from '../../
 import { savedByNewerNotice } from '../../../src/renderer/src/components/World/worldNotes'
 import { FOLDER_EMPTY_MESSAGE, FOLDER_UNREADABLE_MESSAGE } from '../../../src/shared/world/types'
 import { FRAME_RATE_EVENT } from '../../../src/renderer/src/components/World/worldOpen'
+import { paceProgress } from '../../../src/main/world/progressPace'
 
 type Res<T> = { success: true; data: T } | { success: false; error: string }
 const ok = <T,>(data: T): Res<T> => ({ success: true, data })
@@ -160,7 +161,7 @@ describe('WorldView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose another folder' }))
     await settle()
     expect(b.api.worldOpenFolder).toHaveBeenCalledTimes(1)
-    expect(b.api.worldCompile).toHaveBeenLastCalledWith('/picked')
+    expect(b.api.worldCompile).toHaveBeenLastCalledWith('/picked', expect.any(Number))
     expect(b.api.worldSourcesList.mock.calls.length).toBeGreaterThan(lists)
     // Home again later: the picker does not open by itself a second time.
     fireEvent.change(screen.getByTestId('world-switcher'), { target: { value: '__home' } })
@@ -191,6 +192,69 @@ describe('WorldView', () => {
     expect(c.api.worldOpenFolder).not.toHaveBeenCalled()
   })
 
+  // FLAKES R3 (FR3-1, Codex R3 probe worldProgressView): the pane shows the run it waits on and no other. Main's pacer
+  // carries the pane's number for the compile on that run's events; a newer run of the project someone else waits on
+  // (another pane's number, or none) never moves the bar, and the run the pane waits on is never hidden behind it.
+  it('shows only the run it waits on: a newer run of the project for another caller never moves the bar (FR3-1)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
+    await mount()
+    const ask = b.api.worldCompile.mock.calls[0][1] as number
+    expect(Number.isSafeInteger(ask) && ask > 0).toBe(true)
+    const pace = paceProgress(b.progress)
+    const owner = { root: '/repo', key: 'k' }
+    const mine = pace.begin({ ...owner, ask })
+    const newer = pace.begin(owner) // another caller's run, with no number of this pane's
+    const foreign = pace.begin({ ...owner, ask: ask + 1000 }) // another pane's
+    const at = (run: number, pct: number): WorldProgressEvent => ({ root: '/repo', projectKey: 'k', stage: 'layout', pct, run })
+    const bar = () => screen.getByRole('progressbar')
+    pace.push(at(newer, 40))
+    pace.push(at(foreign, 60))
+    expect(screen.getByTestId('world-progress-text')).toHaveTextContent('Starting…')
+    pace.push(at(mine, 12))
+    expect(bar()).toHaveAttribute('aria-valuenow', '12')
+    pace.push(at(newer, 80))
+    pace.push(at(foreign, 90))
+    expect(bar()).toHaveAttribute('aria-valuenow', '12')
+    // Progress of a run of no number and no id (another project's watcher) is not this pane's either.
+    b.progress({ root: '/other', projectKey: 'other', stage: 'layout', pct: 70 })
+    expect(bar()).toHaveAttribute('aria-valuenow', '12')
+    pace.stop()
+    await act(async () => { compile.resolve(fail('down')) })
+    await settle()
+  })
+
+  it('a first mapping that throws lets go of its run: after Try again, the new mapping ending clears the bar (FR3-1)', async () => {
+    const first = deferred<Res<WorldDoc>>()
+    const again = deferred<Res<WorldDoc>>()
+    const b = bridge({
+      worldGet: vi.fn(async () => ok(null)),
+      worldCompile: vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => again.promise),
+      worldExportInfo: vi.fn(async () => ok({ title: 'repo', savedAt: 1, smartDefault: false, buildings: 1, lines: 1, smartBytes: 1024, keywordBytes: 1024, smartAvailable: true, proposals: [] })),
+      worldExport: vi.fn(() => new Promise(() => undefined)),
+      worldExportCancel: vi.fn(async () => ok(true)),
+      onWorldExportProgress: vi.fn(() => () => undefined),
+    })
+    await mount()
+    const ask = b.api.worldCompile.mock.calls[0][1] as number
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 30, run: 1, ask })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '30')
+    await act(async () => { first.reject(new Error('gone')) })
+    await settle()
+    fireEvent.click(screen.getByTestId('world-retry'))
+    await settle()
+    expect(b.api.worldCompile).toHaveBeenCalledTimes(2)
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+    await act(async () => { again.resolve(ok(minimal())) })
+    await settle()
+    fireEvent.click(screen.getByTestId('world-export'))
+    fireEvent.click(screen.getByTestId('world-export-world'))
+    await settle()
+    expect(screen.getByTestId('world-export-dialog')).toBeInTheDocument()
+    expect(screen.queryByTestId('world-export-saved-at')).toBeNull() // no run going: the map is the saved one
+  })
+
   it('shows "Mapping your project…" with progress while worldGet returns null and progress events arrive', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
@@ -202,7 +266,7 @@ describe('WorldView', () => {
     const stage = (): HTMLElement => screen.getByTestId('world-progress-stage')
     expect(stage()).toHaveAttribute('role', 'status')
     expect(stage()).toHaveTextContent(/^Mapping started$/)
-    expect(b.api.worldCompile).toHaveBeenCalledWith('/repo')
+    expect(b.api.worldCompile).toHaveBeenCalledWith('/repo', expect.any(Number))
 
     b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40 })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
@@ -716,7 +780,7 @@ describe('WorldView', () => {
     const { rerender, onClose } = await mount()
     fireEvent.click(screen.getByTestId('world-relayout'))
     fireEvent.click(screen.getByTestId('world-relayout-go'))
-    expect(b.api.worldRelayout).toHaveBeenCalledWith('/repo')
+    expect(b.api.worldRelayout).toHaveBeenCalledWith('/repo', expect.any(Number))
     rerender(<WorldView root="/next" onClose={onClose} />)
     await settle()
     expect(b.api.worldGet).toHaveBeenLastCalledWith('/next')
@@ -731,7 +795,7 @@ describe('WorldView', () => {
     b.api.worldRelayout.mockReturnValueOnce(broken.promise)
     fireEvent.click(screen.getByTestId('world-relayout'))
     fireEvent.click(screen.getByTestId('world-relayout-go'))
-    expect(b.api.worldRelayout).toHaveBeenLastCalledWith('/next')
+    expect(b.api.worldRelayout).toHaveBeenLastCalledWith('/next', expect.any(Number))
     rerender(<WorldView root="/third" onClose={onClose} />)
     await settle()
     await act(async () => { broken.reject(new Error('late')) })
@@ -1207,7 +1271,7 @@ describe('WorldView', () => {
 
     fireEvent.click(screen.getByTestId('world-relayout'))
     fireEvent.click(screen.getByTestId('world-relayout-go'))
-    expect(b.api.worldRelayout).toHaveBeenCalledWith('/repo')
+    expect(b.api.worldRelayout).toHaveBeenCalledWith('/repo', expect.any(Number))
     expect(screen.getByTestId('world-notice')).toHaveTextContent('Re-laying out…')
     expect(screen.getByTestId('world-relayout')).toBeDisabled()
     await act(async () => { run.resolve(ok(relaid)) })
@@ -1647,7 +1711,7 @@ describe('WorldView', () => {
     await mount()
     fireEvent.change(screen.getByRole('combobox', { name: 'Worlds' }), { target: { value: 'o' } })
     await settle()
-    expect(b.api.worldCompile).toHaveBeenCalledWith('/other')
+    expect(b.api.worldCompile).toHaveBeenCalledWith('/other', expect.any(Number))
     expect(b.api.worldMapProject).not.toHaveBeenCalled()
   })
 
@@ -2567,7 +2631,7 @@ describe('WorldView asked for a folder', () => {
     const utils = render(<WorldView root="/repo/src" onClose={onClose} request={{ folder: '/other/pkg', seq: 1 }} />)
     await settle()
     expect(b.api.gitFindRoot).toHaveBeenCalledWith('/other/pkg')
-    expect(b.api.worldCompile).toHaveBeenCalledWith('/other')
+    expect(b.api.worldCompile).toHaveBeenCalledWith('/other', expect.any(Number))
     expect(b.api.worldMapProject).toHaveBeenCalledWith('/other')
     utils.rerender(<WorldView root="/repo/lib" onClose={onClose} request={{ folder: '/other/pkg', seq: 1 }} />)
     await settle()
@@ -3130,7 +3194,7 @@ describe('WorldView export', () => {
     b.api.worldCompile.mockResolvedValue(ok(minimal()))
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await settle()
-    expect(b.api.worldCompile).toHaveBeenCalledWith('/repo')
+    expect(b.api.worldCompile).toHaveBeenCalledWith('/repo', expect.any(Number))
     expect(screen.queryByTestId('world-error')).toBeNull()
     expect(screen.getByTestId('world-export')).toBeInTheDocument()
   })
