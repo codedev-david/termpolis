@@ -161,10 +161,17 @@ describe('annotationClient: a host asks main for every read and every write (D6-
     }
   })
 
-  it("a host has no transaction, no move and no start-up settling: those are main's", async () => {
-    const client = annotationClient(async () => ({ ok: true }))
+  it("a host has no transaction, no design's move and no start-up settling: those are main's", async () => {
+    const asked: AnnotationIntent[] = []
+    const client = annotationClient(async (intent) => {
+      asked.push(intent)
+      return { ok: true }
+    })
     await expect(client.transact('k', async () => 1)).rejects.toThrow('annotations: only main writes this')
-    await expect(client.addMissing('k', {})).rejects.toThrow('annotations: only main writes this')
+    await expect(client.addMissing('design:k', {})).rejects.toThrow('annotations: only main writes this')
+    // DSN R10 (D10-2): a project world's old notes are moved by main, asked for by the host.
+    await client.addMissing('k', { b1: [person('old')] })
+    expect(asked).toEqual([{ op: 'import', key: 'k', byItem: { b1: [person('old')] } }])
     await expect(client.recover()).rejects.toThrow('annotations: only main writes this')
     await expect(client.settleOp('k', 'o1')).rejects.toThrow('annotations: only main writes this')
     // Its reads of a design and its notes together run at once (a host holds no queue).

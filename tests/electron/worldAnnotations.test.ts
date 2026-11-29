@@ -355,7 +355,7 @@ describe('annotation store', () => {
 const doc = (): WorldDoc =>
   ({
     buildings: [
-      { id: 'b1', claims: [{ text: 'seen', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }, person('stale')] },
+      { id: 'b1', claims: [{ text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }, person('stale')] },
       { id: 'b2', claims: [] }
     ],
     edges: [{ id: 'e1', claims: [] }]
@@ -364,20 +364,25 @@ const doc = (): WorldDoc =>
 describe('mergeAnnotations and hasPart', () => {
   it('replaces person claims with the stored ones, by item id, idempotently', () => {
     const once = mergeAnnotations(doc(), { b1: [person('fresh')], e1: [person('edge')] })
-    expect(once.buildings[0].claims.map((c) => c.text)).toEqual(['seen', 'fresh'])
+    expect(once.buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code', 'fresh'])
     expect(once.buildings[1].claims).toEqual([])
     expect(once.edges[0].claims).toEqual([person('edge')])
     expect(mergeAnnotations(once, { b1: [person('fresh')], e1: [person('edge')] })).toEqual(once)
-    expect(mergeAnnotations(once, {}).buildings[0].claims.map((c) => c.text)).toEqual(['seen'])
+    expect(mergeAnnotations(once, {}).buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code'])
   })
 
-  it('drops only a claim exactly equal to a stored one: the same words with other evidence or another state stay (DSN R2, F1)', () => {
+  it('keeps of the doc\'s own claims only the compiled ones, each once beside an equal stored note (DSN R2, F1; DSN R10, D10-2)', () => {
     const agent: Claim = { text: 'Calls the bank.', state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent' }] }
+    const seen: Claim = { text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'bank.ts:1' }] }
     const inFile: Claim = { text: 'Calls the bank.', state: 'observed', evidence: [{ kind: 'file', ref: 'bank.ts:1' }] }
     const otherState: Claim = { ...agent, state: 'inferred' }
     const d = doc()
-    d.buildings[1].claims = [inFile, otherState, agent, { ...agent, evidence: [{ ...agent.evidence[0] }] }]
-    expect(mergeAnnotations(d, { b2: [agent] }).buildings[1].claims).toEqual([inFile, otherState, agent])
+    d.buildings[1].claims = [seen, inFile, otherState, agent, { ...agent, evidence: [{ ...agent.evidence[0] }] }]
+    // A note on the doc is never shown from it: only the store's.
+    expect(mergeAnnotations(d, { b2: [agent] }).buildings[1].claims).toEqual([seen, agent])
+    expect(mergeAnnotations(d, {}).buildings[1].claims).toEqual([seen])
+    // A compiled claim the store holds as a note too shows once.
+    expect(mergeAnnotations(d, { b2: [seen] }).buildings[1].claims).toEqual([seen])
   })
 
   it('an id like "constructor" or "__proto__" picks up nothing from the prototype', () => {
@@ -420,7 +425,7 @@ describe('runtime-names claims', () => {
     d.runtimeNames = { b1: ['from-otel'], b2: ['keep'] }
     const m = mergeAnnotations(d, { b1: [person('n'), rt('hand-1,hand-2')], b2: [rt('')], e1: [rt('edge-x')] })
     expect(m.runtimeNames).toEqual({ b1: ['hand-1', 'hand-2'], e1: ['edge-x'] })
-    expect(m.buildings[0].claims.map((c) => c.text)).toEqual(['seen', 'n'])
+    expect(m.buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code', 'n'])
     expect(m.buildings[1].claims).toEqual([])
     expect(mergeAnnotations(m, { b1: [person('n'), rt('hand-1,hand-2')], b2: [rt('')], e1: [rt('edge-x')] })).toEqual(m)
     expect(d.runtimeNames.b1).toEqual(['from-otel'])
@@ -692,22 +697,31 @@ describe('a design file without the notes the store holds (DSN R3-2)', () => {
   describe('addMissing', () => {
     it('adds after a part its own the claims it lacks, each once, and leaves out a held, a copied-away or a malformed one', async () => {
       const store = createAnnotationStore(dir)
-      await store.add('k', 'b1', person('one'))
-      await writeFile(`${fileFor('k')}${MOVED_SUFFIX}`, JSON.stringify({ b1: [JSON.stringify(person('gone'))] }))
+      await store.add('design:k', 'b1', person('one'))
+      await writeFile(`${fileFor('design:k')}${MOVED_SUFFIX}`, JSON.stringify({ b1: [JSON.stringify(person('gone'))] }))
       const malformed = { text: 'x', state: 'verified', evidence: [] } as unknown as Claim
-      await store.addMissing('k', { b1: [person('one'), person('two'), person('two'), person('gone'), malformed], b2: [agent('three')], e1: [] })
-      expect(await store.list('k')).toEqual({ b1: [person('one'), person('two')], b2: [agent('three')] })
-      expect(await readFile(fileFor('k'), 'utf8')).not.toContain('gone')
+      await store.addMissing('design:k', { b1: [person('one'), person('two'), person('two'), person('gone'), malformed], b2: [agent('three')], e1: [] })
+      expect(await store.list('design:k')).toEqual({ b1: [person('one'), person('two')], b2: [agent('three')] })
+      expect(await readFile(fileFor('design:k'), 'utf8')).not.toContain('gone')
+      // DSN R10 (D10-2): a project world's are older than its own, so they go before them.
+      await store.add('k', 'b1', person('one'))
+      await store.addMissing('k', { b1: [person('two'), person('one')] })
+      expect(await store.list('k')).toEqual({ b1: [person('two'), person('one')] })
     })
 
     it('caps a part as an add caps it, keeping the newest', async () => {
       const store = createAnnotationStore(dir)
-      for (let n = 1; n < MAX_ANNOTATIONS_PER_ITEM; n++) await store.add('k', 'b1', agent(`n${n}`))
-      await store.addMissing('k', { b1: [agent('a'), agent('b'), agent('c')] })
-      const texts = (await store.list('k')).b1.map((c) => c.text)
+      for (let n = 1; n < MAX_ANNOTATIONS_PER_ITEM; n++) await store.add('design:k', 'b1', agent(`n${n}`))
+      await store.addMissing('design:k', { b1: [agent('a'), agent('b'), agent('c')] })
+      const texts = (await store.list('design:k')).b1.map((c) => c.text)
       expect(texts).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
       expect(texts.slice(0, 2)).toEqual(['n3', 'n4'])
       expect(texts.slice(-3)).toEqual(['a', 'b', 'c'])
+      // DSN R10 (D10-2): a project world's, older than its own, are the ones the cap drops first.
+      for (let n = 1; n < MAX_ANNOTATIONS_PER_ITEM; n++) await store.add('k', 'b1', agent(`n${n}`))
+      await store.addMissing('k', { b1: [agent('a'), agent('b'), agent('c')] })
+      const project = (await store.list('k')).b1.map((c) => c.text)
+      expect(project).toEqual(['c', ...Array.from({ length: MAX_ANNOTATIONS_PER_ITEM - 1 }, (_, i) => `n${i + 1}`)])
     })
 
     it('writes nothing when every claim is held already and the key is marked; a first move marks it, even with nothing to add (DSN R4, D4-4)', async () => {
@@ -811,12 +825,16 @@ describe('a design file without the notes the store holds (DSN R3-2)', () => {
       expect(((await store.load('design:x')) as WorldDoc).runtimeNames.b1).toEqual(['set-in-the-design'])
     })
 
-    it('passes a project world through on a load and a save, untouched', async () => {
+    it('saves a project world with its compiled claims only, and a load moves nothing when it holds no note (DSN R10, D10-2)', async () => {
       const inner = createWorldStore(dir)
-      const store = withAnnotations(inner, createAnnotationStore(dir))
-      const project = { ...design({ b1: [agent('kept')] }), projectKey: 'C:/proj' }
+      const annotations = createAnnotationStore(dir)
+      const store = withAnnotations(inner, annotations)
+      const seen: Claim = { text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }
+      const project = { ...design({ b1: [seen, agent('not the store\'s'), person('nor this')] }), projectKey: 'C:/proj' }
       await store.save(project)
-      expect(((await store.load('C:/proj')) as WorldDoc).buildings.find((b) => b.id === 'b1')!.claims).toEqual([agent('kept')])
+      expect(((await inner.load('C:/proj')) as WorldDoc).buildings.find((b) => b.id === 'b1')!.claims).toEqual([seen])
+      expect(((await store.load('C:/proj')) as WorldDoc).buildings.find((b) => b.id === 'b1')!.claims).toEqual([seen])
+      expect(await annotations.listStrict('C:/proj')).toEqual({ byItem: {}, migrated: false })
     })
   })
 })

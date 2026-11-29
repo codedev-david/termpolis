@@ -127,10 +127,13 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
       if (ts.isCallExpression(n) && n.expression.getText() === 'store.save') saves.push(`${chainOf(n).join(' > ')}: ${n.arguments.map((a) => a.getText()).join(', ')}`)
     })
     expect(saves).toEqual([
-      'withAnnotations > save: doc, opts',
+      // DSN R10 (D10-2): a project world saved with its compiled claims only, on the caller's handle as given.
+      'withAnnotations > saveProject: out, opts',
       'withAnnotations > save: out, { ...opts, tx }'
     ])
-    expect(readFileSync('src/main/world/annotations.ts', 'utf8')).toContain("if (!isDesign(doc.projectKey)) return store.save(doc, opts)")
+    const src = readFileSync('src/main/world/annotations.ts', 'utf8')
+    expect(src).toContain('if (!isDesign(doc.projectKey)) return saveProject(doc, opts)')
+    expect(src).toContain('const keep = <T extends { claims: Claim[] }>(item: T): T => ({ ...item, claims: item.claims.filter(isCompiledClaim) })')
   })
 
   it('every call the store makes with a handle queues on that handle\'s chain (onChain), reads included', () => {
