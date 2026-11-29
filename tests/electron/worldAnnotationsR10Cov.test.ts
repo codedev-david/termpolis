@@ -90,6 +90,14 @@ describe('DSN R10: the changed lines, each by what it must do', () => {
     const failed: Claim = { text: '2 of 5 linked tests failed (CI)', state: 'observed', evidence: [{ kind: 'test', ref: 't1', excerpt: 'from CI' }] }
     expect(isCompiledClaim(failed)).toBe(true)
     expect(isCompiledClaim({ ...failed, state: 'verified' })).toBe(false)
+    // A test status citing a person as well is a note.
+    expect(isCompiledClaim({ ...failed, evidence: [...failed.evidence, { kind: 'person', ref: 'review' }] })).toBe(false)
+    // "Seen in code" is compiled only observed, citing files with no excerpt.
+    const seen: Claim = { text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'src/a.ts' }] }
+    expect(isCompiledClaim(seen)).toBe(true)
+    expect(isCompiledClaim({ ...seen, state: 'verified' })).toBe(false)
+    expect(isCompiledClaim({ ...seen, evidence: [{ kind: 'file', ref: 'src/a.ts', excerpt: 'const a = 1' }] })).toBe(false)
+    expect(isCompiledClaim({ ...seen, evidence: [...seen.evidence, { kind: 'person', ref: 'review' }] })).toBe(false)
   })
 
   it('D10-4: an op the file marks applied is answered applied beside another op\'s pending add, and one both marked and pending is not', () => sandbox(async (dir) => {
