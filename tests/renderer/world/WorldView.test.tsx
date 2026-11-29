@@ -1889,6 +1889,25 @@ describe('WorldView card actions', () => {
     expect(viewer().load).toHaveBeenLastCalledWith(returned, expect.anything())
   })
 
+  // Opus R8-2 (D8-2): main answers success with no world when the note is stored but the world could not be read back; the
+  // pane keeps what it shows (the next read shows the note) and says nothing failed.
+  it('Confirm or Edit stored with no world to show keeps the doc and reports no failure', async () => {
+    const doc = infer()
+    const worldAnnotate = vi.fn(async () => ok(null))
+    await open(doc, { worldAnnotate })
+    const loads = viewer().load.mock.calls.length
+    fireEvent.click(screen.getByTestId('world-card').querySelector('[data-confirm="b1|0"]') as Element)
+    await settle()
+    fireEvent.click(screen.getByTestId('world-card').querySelector('[data-runtime-edit="b1"]') as Element)
+    fireEvent.change(screen.getByLabelText(/Service names/), { target: { value: 'orders-api' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await settle()
+    expect(worldAnnotate).toHaveBeenCalledTimes(2)
+    expect(viewer().load.mock.calls.length).toBe(loads)
+    expect(screen.queryByTestId('world-notice')?.textContent ?? '').toBe('')
+    expect(screen.getByTestId('world-card')).toBeTruthy()
+  })
+
   // M3: one sentence of the pane's own for a confirmation that was not saved, by an answer or a throw; only a world a newer
   // Termpolis saved is named as the reason, since Try again would not help there.
   it('Confirm that fails, by an answer or a throw, says so in one sentence and keeps the doc', async () => {

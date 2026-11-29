@@ -1901,26 +1901,56 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
     expect(await annotations.list(KEY)).toEqual({})
   })
 
-  it('an applied op whose world cannot be read again (none stored, or the host fails to read it) answers the read failure', async () => {
-    for (const get of [null, 'fails'] as const) {
-      const annotations = createAnnotationStore(notes)
-      const { result } = await stopped(annotations, `${KEY}`, async (t, op) => {
-        t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
-        await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
-      }, get)
-      expect('err' in result && result.err).toMatchObject({ code: 'WORLD_READ_FAILED' })
+  it('Opus R8-2 (D8-2): an applied op whose world cannot be read again (none stored, or the host fails to read it) answers success with no world, and logs it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      for (const get of [null, 'fails'] as const) {
+        const annotations = createAnnotationStore(notes)
+        const { result } = await stopped(annotations, `${KEY}`, async (t, op) => {
+          t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
+          await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
+        }, get)
+        expect(result).toEqual({ doc: null })
+        expect(await annotations.list(KEY)).toEqual({ b1: [claim] })
+      }
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
     }
   })
 
-  it("main that cannot answer for the op, a design's key, or no store in main: the host's own failure", async () => {
+  it('Opus R8-2 (D8-2): an applied op whose notes cannot be listed again answers the stored world with the note, and logs it', async () => {
+    const real = createAnnotationStore(notes)
+    const annotations = { ...real, list: vi.fn(async () => { throw new Error('locked') }) }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const { result } = await stopped(annotations, KEY, async (t, op) => {
+        t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
+        await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
+      })
+      expect('doc' in result && result.doc?.buildings[0].claims).toEqual([claim])
+      expect(warn.mock.calls.some((c) => String(c.join(' ')).includes('locked'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("Opus R8-3 (D8-2): main that cannot answer for the op reports the save failed (WORLD_SAVE_FAILED), never the host's stop", async () => {
     const real = createAnnotationStore(notes)
     const broken = { ...real, settleOp: vi.fn(async () => { throw new Error('disk gone') }) }
-    for (const [annotations, key] of [[broken, KEY], [broken, 'design:d1'], [undefined, KEY]] as const) {
+    const { result } = await stopped(broken, KEY)
+    expect('err' in result && result.err).toMatchObject({ code: 'WORLD_SAVE_FAILED' })
+  })
+
+  it("a design's key, or no store in main: the host's own failure", async () => {
+    const real = createAnnotationStore(notes)
+    const broken = { ...real, settleOp: vi.fn(async () => { throw new Error('disk gone') }) }
+    for (const [annotations, key] of [[broken, 'design:d1'], [undefined, KEY]] as const) {
       const { result } = await stopped(annotations, key)
       expect('err' in result && result.err.message).toBe(HOST_STOPPED_MESSAGE)
     }
-    // Asked only for the project world's op: a design is written by its designer in main.
-    expect(broken.settleOp).toHaveBeenCalledTimes(1)
+    // Never asked: a design is written by its designer in main.
+    expect(broken.settleOp).not.toHaveBeenCalled()
   })
 
   it("a host's own error is answered as it is, never asked about", async () => {
