@@ -9,7 +9,7 @@
 
 import { promises as fsp } from 'fs'
 import { homedir } from 'os'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { app } from 'electron'
 import { logToApp } from './appLog'
 import { detectShellKind, integrationDisabled, integrationFile, integrationFileSet, INTEGRATION_FILES, type IntegrationFile } from './shellIntegration'
@@ -315,9 +315,12 @@ export function ensureIntegrationScriptAsync(
     queue.recorded = undefined // said again below only if this job records the file too
     try {
       const known = integrationScriptState[file.name]
-      const p = known ?? join(app.getPath('userData'), file.name)
+      const data = app.getPath('userData')
+      // A data folder that is not a full path would put the file in whatever folder the app runs in: none, the spawn goes as before.
+      if (!isAbsolute(data)) return null
+      const p = known ?? join(data, file.name)
       // Never awaited by this job: a sweep that somehow rejected would be an unhandled rejection, so it answers [].
-      if (!tempSweep) tempSweep = sweepStaleIntegrationTemps(app.getPath('userData')).catch(() => [])
+      if (!tempSweep) tempSweep = sweepStaleIntegrationTemps(data).catch(() => [])
       const set = integrationFileSet(file, p) // zsh's .zshenv brings three siblings; every other shell one file
       let present = false
       // The job just ahead in the queue recorded this file a moment ago (terminals restored at start-up queue up
@@ -332,7 +335,7 @@ export function ensureIntegrationScriptAsync(
       }
       let kept = false
       if (!present) {
-        await fsp.mkdir(dirname(p), { recursive: true })
+        for (const d of new Set(set.map((f) => dirname(f.path)))) await fsp.mkdir(d, { recursive: true }) // fish's vendor file has its own folder
         for (const f of set) {
           if ((await writeWholeFile(f.path, f.content, io)) === 'kept') { kept = true; logRenameRefusal(f.path) }
         }

@@ -17,14 +17,15 @@ import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
 import { ACCEPT_MARK, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastPromptMark } from '../../src/main/shellIntegration'
-import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, promptRule, switchGate } from '../../src/main/switchGate'
+import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
 import type { SwitchWiring } from '../../src/main/accountSwitch'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState } from '../../src/main/shellIntegration'
-import { AGENT_PID, FakeTerminal, arm, holderOf, promptStateOf } from './_switchTerminal'
+import { AGENT_CLAIM, AGENT_PID, AGENT_START, FakeTerminal, SHELL_PID, agentInForeground, agentRows, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
+import type { AgentClaim } from '../../src/main/agentProof'
 import type { TermScript } from './_switchTerminal'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
@@ -75,7 +76,7 @@ function probe(initial: string, opts: {
   cols?: number
   rows?: number
   /** The pids proven to be the agent's (H7-5): its MCP server's word. Absent: the agent's, AGENT_PID. */
-  proofs?: number[]
+  proofs?: AgentClaim[]
 } = {}): Probe {
   let raw = initial
   let now = 0
@@ -102,7 +103,7 @@ function probe(initial: string, opts: {
     ...(opts.alone ? { shellAlone: async (_id: string, fresh?: boolean) => opts.alone!(fresh) } : {}),
     ...(holder ? { inputHolder: (_id: string) => holder() } : {}),
     promptState: () => (opts.marks !== undefined ? opts.marks : promptStateOf(raw)),
-    agentPids: () => opts.proofs ?? [AGENT_PID],
+    agentProof: () => proofViewOf(opts.proofs ?? [AGENT_CLAIM]),
   }
   return { io: arm(wiring), wiring, keys, raw: () => raw }
 }
@@ -268,7 +269,9 @@ describe('Opus R4', () => {
 describe('the gate', () => {
   const at = (raw: string): SwitchIO => probe(raw).io
   /** The agent as the OS names it on macOS and Linux: the foreground group's leader, the shell's child, Claude Code. */
-  const AGENT: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }
+  const AGENT: InputHolder = agentInForeground('claude')
+  /** The OS's answer with `pid`, the shell's child started at the agent's time, leading the foreground. */
+  const inForeground = (pid: number, comm = 'claude'): InputHolder => ({ shell: false, leader: pid, comm, child: true, group: [pid], fg: pid, rows: agentRows(comm, pid) })
   /** Claude Code at its box, started at this shell's marked prompt: a mark, then an entered line. */
   const UP = prompted('$ ') + LIVE
   /** A prompt waiting: the shell's mark the latest thing, nothing entered after it. */
@@ -299,7 +302,7 @@ describe('the gate', () => {
     expect(lease.wrote).toBe(1)
     expect(memo).toMatchObject({ known: true, runs: 1 })
     // Windows tells no names: processes on the console beside the shell's own, the same in both answers.
-    const win = probe(UP, { holder: async () => ({ shell: false, pids: [10, AGENT_PID], own: 1 }) })
+    const win = probe(UP, { holder: async () => ({ shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 }) })
     expect(await gateOf(win.io).write('agent', ESC)).toBe(true)
     // A name authorizes nothing (H7-5): the proven pid does, under any name a script's interpreter runs as.
     const node = probe(UP, { holder: async () => ({ ...AGENT, comm: 'node' }) })
@@ -318,11 +321,11 @@ describe('the gate', () => {
       ['the OS can\'t answer', UP, { holder: async () => null }, {}],
       ['no OS to ask', UP, {}, {}],
       ['the OS\'s ask fails', UP, { holder: () => Promise.reject(new Error('ps failed')) }, {}],
-      ['a pager in the foreground (Codex R4 4)', UP, { holder: async () => ({ ...AGENT, leader: 77, comm: 'less', group: [77] }) }, {}],
-      ['a foreground program no proof names (Codex R4 4, H7-5)', UP, { holder: async () => ({ ...AGENT, leader: 78, child: false, group: [78] }) }, {}],
+      ['a pager in the foreground (Codex R4 4)', UP, { holder: async () => inForeground(77, 'less') }, {}],
+      ['a foreground program no proof names (Codex R4 4, H7-5)', UP, { holder: async () => ({ ...inForeground(78), child: false }) }, {}],
       ['the agent\'s pid proven by nothing (H7-5)', UP, { holder: async () => AGENT, proofs: [] }, {}],
-      ['a proof of another pid than the one holding the input (H7-5)', UP, { holder: async () => AGENT, proofs: [5151] }, {}],
-      ['Windows answers sharing no more than the shell\'s own', UP, { holder: async () => ({ shell: false, pids: [10], own: 1 }) }, {}],
+      ['a proof of another pid than the one holding the input (H7-5)', UP, { holder: async () => AGENT, proofs: [{ pid: 5151, start: AGENT_START }] }, {}],
+      ['Windows answers sharing no more than the shell\'s own', UP, { holder: async () => ({ shell: false, pids: [SHELL_PID], own: 1 }) }, {}],
       ['no verified mark (no integration)', LIVE, { alone: () => false }, {}],
       ['the mark with nothing entered after it', WAITING + 'claude', { alone: () => false }, {}],
       ['no mark state (a Windows shell with no integration)', UP, { alone: () => false, marks: null }, {}],
@@ -359,14 +362,16 @@ describe('the gate', () => {
     expect(await gateOf(ok.io).write('agent', ESC, { since: UP.length })).toBe(true)
   })
 
-  it('Codex R4 2: an agent key\'s two answers must name the same program; a leader changed between them is asked again', async () => {
-    const o = osOf([AGENT, { ...AGENT, leader: 5151, group: [5151] }, AGENT, AGENT])
-    const p = probe(UP, { holder: o.holder })
+  it('different-brackets (Codex R4 2, H8-1): an agent key\'s two answers must name the same proven pid; two proven pids, one in each, are asked again', async () => {
+    // Both pids proven (each announced), each the holder in one of the answers: neither answer alone is wrong, the pair is.
+    const both = [AGENT_CLAIM, { pid: 5151, start: AGENT_START }]
+    const o = osOf([AGENT, inForeground(5151), AGENT, AGENT])
+    const p = probe(UP, { holder: o.holder, proofs: both })
     expect(await gateOf(p.io).write('agent', ESC)).toBe(true)
     expect(o.asks).toBe(4)
     // Disagreeing every time: FRESH_TRIES pairs, then nothing.
     let leader = 0
-    const flip = probe(UP, { holder: async () => { const l = leader++; return { ...AGENT, leader: l, group: [l] } } })
+    const flip = probe(UP, { holder: async () => inForeground(leader++) })
     expect(await gateOf(flip.io).write('agent', ESC)).toBe(false)
     expect(leader).toBe(2 * FRESH_TRIES)
     expect(flip.keys).toEqual([])
@@ -487,7 +492,7 @@ describe('the gate', () => {
   it('Codex R4 4: the gate asks who holds the input, never whether a program is present: shellAlone is never asked', async () => {
     let alones = 0
     // shellAlone would say a program runs; the foreground program is an editor: no agent key.
-    const p = probe(UP, { alone: () => { alones++; return false }, holder: async () => ({ ...AGENT, leader: 99, comm: 'vim', group: [99] }) })
+    const p = probe(UP, { alone: () => { alones++; return false }, holder: async () => inForeground(99, 'vim') })
     expect(await gateOf(p.io).write('agent', ESC)).toBe(false)
     // shellAlone would say only the shell; the foreground is a program the shell did not start: no shell key.
     const q = probe(WAITING, { alone: () => { alones++; return true }, holder: async () => ({ ...AGENT, child: false, comm: 'top' }) })
@@ -557,7 +562,7 @@ describe('the gate', () => {
   })
 
   it('ConPTY, PowerShell (H6-1): an agent key needs an accepted mark after the latest prompt mark', async () => {
-    const AGENT: InputHolder = { shell: false, pids: [10, AGENT_PID], own: 1 }
+    const AGENT: InputHolder = { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 }
     const up = REPORT + HOOKED_MARK + CONPTY_PROMPT + 'claude\r\n' + ACCEPT_MARK + FRAME + '\r\n' + FOOTER
     const p = win(up, { holder: async () => AGENT })
     expect(lineEntered(p.io, 'probe')).toBe(true)
@@ -776,6 +781,8 @@ function allowing(io: SwitchIO, id: string, n: number): SwitchGate & { asked: nu
       g.lastAt = io.end(id)
       io.write(id, data)
       g.wrote++
+      // What the gate's keys left typed, as switchGate.ts keeps it (gate.left, H8-6).
+      g.left = nextDraft(g.left, data)
       return true
     },
   }
@@ -806,13 +813,31 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
     }
   })
 
-  it('typeIntoBox: the clear of a draft refused is withheld, nothing typed', async () => {
+  it('take-back with user text (H8-6): the probe in a live agent box, the user typing after it, gets no clear; the card says what was left', async () => {
     const t = new FakeTerminal(claude({ start: 'idle' }))
     const io = t.io()
-    // A box not shown empty (here no rows at all): what is in it is cleared first.
+    const gate = allowing(io, 't1', Infinity)
+    // The user types into the box as the probe lands: the box no longer holds exactly what the gate typed.
+    const typing: SwitchGate & { asked: number } = { ...gate, async write(kind: string, data: string) { const ok = await gate.write(kind, data); io.write('t1', 'mine'); return ok } } as never
+    Object.defineProperty(typing, 'left', { get: () => gate.left })
+    Object.defineProperty(typing, 'wrote', { get: () => gate.wrote })
+    const r = await typeAtPrompt(io, 't1', 'posix', LINE, 0, Infinity, false, typing, {})
+    expect(r.outcome).toBe('unauthorized')
+    expect(r.left).toBe(gate.left)
+    expect(gate.left).not.toBe('')
+    expect(t.writes).not.toContain(CLEAR_BOX_KEYS)
+    // Without the user's text the same probe is taken back (the it.each above: agent-alive).
+  })
+
+  it('typeIntoBox: a box not shown empty is withheld with no key at all, even where the gate would allow every one (H8-6)', async () => {
+    const t = new FakeTerminal(claude({ start: 'idle' }))
+    const io = t.io()
+    // A box not shown empty (here no rows at all): what is in it may be the user's, and is never cleared.
     const drafted = { ...look(io, 't1'), lines: [] }
-    expect(await typeIntoBox(io, 't1', '/exit', drafted, allowing(io, 't1', 0))).toBe('withheld')
+    const gate = allowing(io, 't1', Infinity)
+    expect(await typeIntoBox(io, 't1', '/exit', drafted, gate)).toBe('withheld')
     expect(t.writes).toEqual([])
+    expect(gate.asked).toBe(0)
   })
 
   // The OS answers as the terminal's until the asks the gate makes for the first key (an agent key's pair; a shell key's one), then can't
@@ -1090,7 +1115,7 @@ describe('static: no byte reaches a user\'s terminal except through the gate', (
     // The write is `put`'s, and `put` is called only as the last of a key's checks, in the turn they pass.
     expect([...src.matchAll(/\bput\(\)/g)]).toHaveLength(2)
     expect([...src.matchAll(/const veto = mayWrite\(\)\n\s*return veto === null \? put\(\) : refuse\(/g)]).toHaveLength(1)
-    expect([...src.matchAll(/const veto = rule\(\) \?\? mayWrite\(\)\n\s*if \(veto !== null\) return refuse\('shell', veto\)\n\s*shellPids = h\.pids \?\? null\n\s*return put\(\)/g)]).toHaveLength(1)
+    expect([...src.matchAll(/const veto = rule\(\) \?\? mayWrite\(\)\n\s*if \(veto !== null\) return refuse\('shell', veto\)\n\s*return put\(\)/g)]).toHaveLength(1)
     expect(src.indexOf('writer!(')).toBeGreaterThan(src.indexOf('const put = (): true => {'))
     // The writer is read from the armed IO in one place, by the symbol only this file holds.
     expect([...src.matchAll(/\[WRITER\]/g)]).toHaveLength(2)
@@ -1199,7 +1224,7 @@ function world(seed: number): World {
   let sleeps = 0
   let now = 0
   /** Who holds the input as the OS tells it: the agent (Claude Code, the shell's child), or only the shell. */
-  const holderFor = (t: Truth): InputHolder => (t === 'shell' ? { shell: true } : windows ? { shell: false, pids: [10, AGENT_PID], own: 1 } : { shell: false, leader: AGENT_PID, comm: 'claude', child: true, group: [AGENT_PID] })
+  const holderFor = (t: Truth): InputHolder => (t === 'shell' ? { shell: true } : windows ? { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 } : agentInForeground('claude'))
   let snapshot: Truth = truth
   let asks = 0
   // Since the last write: an answer naming the agent; an answer of "only the shell" with no output while it was asked.
@@ -1262,7 +1287,7 @@ function world(seed: number): World {
     },
     promptState: () => (integrated ? filter.state() : null),
     // The agent's pid, as its MCP server reports it (H7-5).
-    agentPids: () => [AGENT_PID],
+    agentProof: () => proofViewOf([AGENT_CLAIM]),
     // Present, as main's is, and never the gate's word (Codex R4 4): a program present is not a program holding the input.
     shellAlone: async () => truth === 'shell',
     ...(osKind === 'none' ? {} : {

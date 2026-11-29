@@ -213,44 +213,39 @@ export class TerminalScreen {
 
   /** What lies from the latest verified prompt mark to the cursor (HOLD-C R6 H6-3): null where no mark was seen (or the screen was
    *  made without its prefix), the alternate screen is up, the mark has scrolled off, or a wipe, a reset, inserted or deleted lines or a
-   *  scroll of a region or downward has lost its place. */
-  promptLine(): PromptLine | null {
+   *  scroll of a region or downward has lost its place.
+   *
+   *  `head`, the prompt's last line as the mark carries it (ConPTY, HOLD-C R8 H8-4): ConPTY passes the mark through ahead of the text it
+   *  paints, so the prompt is drawn at the mark's cell or at the start of a row after it. The line is then read from the first of those
+   *  places (the mark's cell, then each row after it that no autowrap reached, up to the cursor's) whose cells to the cursor start with
+   *  `head`; none: an empty line that is not one logical line, which no rule accepts. A prompt drawn again below its mark (a repaint, a
+   *  second prompt with no mark of its own) is found first at the old one and is not one line. */
+  promptLine(head = ''): PromptLine | null {
     const mark = this.markCell
     if (!mark) return null
     const top = mark.row - this.scrolled
     if (top < 0) return null
-    const grid = this.main.grid
+    const none: PromptLine = { text: '', oneLine: false, after: '' }
     const endX = this.wrapPending ? this.cols : this.x
-    if (this.y < top || (this.y === top && endX < mark.x)) return { text: '', oneLine: false, after: '' }
-    let text = ''
-    let oneLine = true
-    for (let r = top; r <= this.y; r++) {
-      if (r > top && !this.wraps(r)) oneLine = false
-      text += grid[r].slice(r === top ? mark.x : 0, r === this.y ? endX : this.cols).join('')
+    if (this.y < top || (this.y === top && endX < mark.x)) return none
+    const grid = this.main.grid
+    const from = (row: number, x: number): PromptLine => {
+      let text = ''
+      let oneLine = true
+      for (let r = row; r <= this.y; r++) {
+        if (r > row && !this.wraps(r)) oneLine = false
+        text += grid[r].slice(r === row ? x : 0, r === this.y ? endX : this.cols).join('')
+      }
+      return { text, oneLine, after: this.afterCursor() }
     }
-    return { text, oneLine, after: this.afterCursor() }
-  }
-
-  /** The visible row the latest verified prompt mark was drawn on; null where promptLine has no mark (H7-1 (a): on the visible screen). */
-  markRow(): number | null {
-    const mark = this.markCell
-    if (!mark) return null
-    const top = mark.row - this.scrolled
-    return top < 0 ? null : top
-  }
-
-  /** The logical line the cursor is on, its rows joined across wraps (H6-2): the cells before the cursor, untrimmed, and those after it,
-   *  trailing blanks trimmed, and the row it starts on (`top`). Null on the alternate screen. */
-  cursorLine(): { before: string; after: string; top: number } | null {
-    if (this.inAlt) return null
-    const grid = this.main.grid
-    const endX = this.wrapPending ? this.cols : this.x
-    let start = this.y
-    while (start > 0 && this.wraps(start)) start--
-    let before = ''
-    for (let r = start; r < this.y; r++) before += grid[r].join('')
-    before += grid[this.y].slice(0, endX).join('')
-    return { before, after: this.afterCursor(), top: start }
+    const atMark = from(top, mark.x)
+    if (head === '' || atMark.text.startsWith(head)) return atMark
+    for (let r = top + 1; r <= this.y; r++) {
+      if (this.wraps(r)) continue
+      const line = from(r, 0)
+      if (line.text.startsWith(head)) return line
+    }
+    return none
   }
 
   /** The cells from the cursor to the end of its logical line, rows joined across wraps, trailing blanks trimmed. */

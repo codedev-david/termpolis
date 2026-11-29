@@ -34,7 +34,7 @@ import { endProcessTree, killProcessTree } from '../../src/main/processTree'
 import { shellAlone } from '../../src/main/shellAlone'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
-import { arm, holderOf } from './_switchTerminal'
+import { AGENT_CLAIM, arm, holderOf, proofViewOf } from './_switchTerminal'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -130,7 +130,7 @@ const running = (pid: number): boolean => {
 function ioOf(t: RealTerminal, h: ChooserHome, writes: string[] = []): SwitchIO {
   const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
   // Asked both ways main asks it (HOLD-C R5 H5-1W/U): a mock agent is a script run by node, the name inputHolder gives it.
-  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentPids: () => [4242] }
+  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentProof: () => proofViewOf([AGENT_CLAIM]) }
 }
 
 describe('the e2e fixture', () => {

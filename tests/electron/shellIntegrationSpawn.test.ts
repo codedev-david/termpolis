@@ -23,6 +23,7 @@ import {
   PROMPT_NONCE_ENV,
   ACCEPT_MARK,
   PROMPT_MARK_HEAD,
+  BASH_LOGIN_ENV,
   createPromptMarkFilter,
 } from '../../src/main/shellIntegration'
 import type { PromptState } from '../../src/main/shellIntegration'
@@ -95,6 +96,25 @@ function writeIntegration(root: string, shell: 'zsh' | 'fish', dataDir: string):
   mkdirSync(join(main, '..'), { recursive: true })
   for (const f of integrationFileSet(file, main)) writeFileSync(f.path, f.content, 'utf8')
   return main
+}
+
+/** A shell started as terminalManager.spawnTerminal starts it: its integration file (and the files beside it) written to a data folder,
+ *  `--login` for zsh, bash's login read by its rcfile instead (BASH_LOGIN_ENV), and the prompt nonce, if any, in PROMPT_NONCE_ENV. */
+function asTerminalManager(shell: 'bash' | 'zsh' | 'fish' | 'pwsh', root: string, env0: Record<string, string>, nonce: string | null): { args: string[]; env: Record<string, string> } {
+  const kind = detectShellKind(shell)
+  const file = integrationFile(kind)!
+  const script = join(root, 'data', file.name)
+  for (const f of integrationFileSet(file, script)) {
+    mkdirSync(join(f.path, '..'), { recursive: true })
+    writeFileSync(f.path, f.content, 'utf8')
+  }
+  const env = {
+    ...env0,
+    ...integrationEnv(kind, env0, script, nonce),
+    ...(nonce !== null ? { [PROMPT_NONCE_ENV]: nonce } : {}),
+    ...(kind === 'bash' ? { [BASH_LOGIN_ENV]: '1' } : {}),
+  }
+  return { args: [...(kind === 'zsh' ? ['--login'] : []), ...integrationArgs(kind, script)], env }
 }
 
 const OSC7_TMP = /\x1b\]7;file:\/\/[^\x07/]*\/(private\/)?tmp\x07/
@@ -325,10 +345,9 @@ describe('bash, started for real with the integration', () => {
     const belDir = belFolder(root)
     const spacedDir = spacedFolder(root)
     const env0 = baseEnv(home, belDir, spacedDir)
-    const env = { ...env0, ...integrationEnv('bash', env0, null) }
-    // As terminalManager: --login (getShellArgs, for a path ending in bash), then the integration's own args (none).
-    expect(integrationFile('bash')).toBeNull()
-    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root)
+    // As terminalManager: bash's --login (getShellArgs) read by its rcfile instead (HOLD-C R8 H8-5).
+    const { args, env } = asTerminalManager('bash', root, env0, null)
+    const sh = start(bashPath!, args, env, root)
     try {
       await waitFor(sh.out, /\x1b\]7;file:\/\//, 'the first prompt (its OSC 7)')
       expect(readFileSync(join(home, 'order.log'), 'utf8').trim()).toBe('profile')
@@ -403,8 +422,8 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     mkdirSync(home)
     const env0 = baseEnv(home, null, spacedFolder(root))
     const nonce = promptNonce()
-    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
-    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root)
+    const { args, env } = asTerminalManager('bash', root, env0, nonce)
+    const sh = start(bashPath!, args, env, root)
     try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
   }, 60_000)
 
@@ -422,9 +441,9 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     writeFileSync(join(home, '.bash_profile'), `PS1='${'p'.repeat(57)} \\$ '\n`)
     const env0 = baseEnv(home, null, spacedFolder(root))
     const nonce = promptNonce()
-    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const { args, env } = asTerminalManager('bash', root, env0, nonce)
     const size = { cols: 40, rows: 20 }
-    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root, size)
+    const sh = start(bashPath!, args, env, root, size)
     try {
       const filter = createPromptMarkFilter(nonce)
       let fed = 0
@@ -548,8 +567,8 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     writeFileSync(join(home, '.bash_profile'), "PS1='$ '\n")
     const env0 = baseEnv(home, null, spacedFolder(root))
     const nonce = promptNonce()
-    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
-    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root, NARROW)
+    const { args, env } = asTerminalManager('bash', root, env0, nonce)
+    const sh = start(bashPath!, args, env, root, NARROW)
     try { await promptMarksEndToEnd(sh, nonce, narrowMarks(CONTINUATIONS.posix), { size: NARROW, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
   }, 90_000)
 
@@ -582,4 +601,75 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     const sh = start(fishPath!, integrationArgs('fish', script), env, root, NARROW)
     try { await promptMarksEndToEnd(sh, nonce, narrowMarks(CONTINUATIONS.fish), { size: NARROW, hooked: true }) } finally { sh.kill() }
   }, 90_000)
+})
+
+// HOLD-C R8 H8-5: the prompt nonce leaves the environment before any startup file of the person's runs, so no program one starts (a
+// child of .bashrc, of config.fish, of a PowerShell profile) ever has it. Each shell is started as terminalManager starts it, with a
+// home of startup files that each run a real child (`env`) writing the environment it was given; none of them holds the nonce.
+const pwshPath = process.platform === 'win32' ? null : onPath('pwsh')
+const pwshSkip = skipReason('pwsh', pwshPath)
+if (pwshSkip) console.log(`[shellIntegrationSpawn] pwsh skipped: ${pwshSkip}`)
+
+describe('startup-child leak (HOLD-C R8 H8-5): no child of a startup file has the prompt nonce', () => {
+  if (CI_POSIX) {
+    it('pwsh is on this CI runner (a missing one fails here, never skips)', () => {
+      expect(pwshPath).toBeTruthy()
+    })
+  }
+
+  async function noLeak(shell: 'bash' | 'zsh' | 'fish' | 'pwsh', path: string, files: Record<string, (out: string) => string>, xdg: boolean): Promise<void> {
+    const root = mkdtempSync(join(tmpdir(), `tp-leak-${shell}-`))
+    roots.push(root)
+    const home = join(root, 'home')
+    const config = join(home, '.config')
+    const outs: string[] = []
+    for (const [rel, body] of Object.entries(files)) {
+      const at = join(home, rel)
+      mkdirSync(join(at, '..'), { recursive: true })
+      const out = join(home, `${rel.replace(/[\\/.]/g, '_')}.env`)
+      outs.push(out)
+      writeFileSync(at, body(out), 'utf8')
+    }
+    const env0 = { ...baseEnv(home, null, spacedFolder(root)), ...(xdg ? { XDG_CONFIG_HOME: config } : {}) }
+    const nonce = promptNonce()
+    const { args, env } = asTerminalManager(shell, root, env0, nonce)
+    const sh = start(path, args, env, root)
+    try {
+      // The shell's first prompt mark, under this terminal's nonce: every startup file has run by then.
+      await waitFor(sh.out, new RegExp(`\\x1b\\]7378;${nonce}`), 'the first prompt mark')
+      for (const out of outs) {
+        const t0 = Date.now()
+        while (!existsSync(out) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 50))
+        const seen = readFileSync(out, 'utf8')
+        // The child ran, with the environment the startup file had.
+        expect(seen, out).toContain(`HOME=${home}`)
+        expect(seen, out).not.toContain(nonce)
+        expect(seen, out).not.toContain(PROMPT_NONCE_ENV)
+      }
+    } finally { sh.kill() }
+  }
+
+  it.skipIf(!!bashSkip)('bash: /etc/profile aside, .bash_profile and the .bashrc it reads', async () => {
+    await noLeak('bash', bashPath!, {
+      '.bash_profile': (o) => `env > '${o}'\n. "$HOME/.bashrc"\n`,
+      '.bashrc': (o) => `env > '${o}'\n`,
+    }, false)
+  }, 60_000)
+
+  it.skipIf(!!zshSkip)('zsh: .zshenv, .zprofile, .zshrc and .zlogin', async () => {
+    await noLeak('zsh', zshPath!, Object.fromEntries(['.zshenv', '.zprofile', '.zshrc', '.zlogin'].map((f) => [f, (o: string) => `env > '${o}'\n`])), false)
+  }, 60_000)
+
+  it.skipIf(!!fishSkip)('fish: config.fish', async () => {
+    await noLeak('fish', fishPath!, { '.config/fish/config.fish': (o) => `env > '${o}'\n` }, false)
+  }, 60_000)
+  // Not covered (a residual of H8-5, which names config.fish): fish reads the person's own conf.d snippets before any vendor_conf.d
+  // file, so a program one of those starts still has the nonce.
+
+  it.skipIf(!!pwshSkip)('pwsh: both of the person\'s profiles (XDG_CONFIG_HOME)', async () => {
+    await noLeak('pwsh', pwshPath!, {
+      '.config/powershell/profile.ps1': (o) => `& env | Out-File -Encoding utf8 '${o}'\n`,
+      '.config/powershell/Microsoft.PowerShell_profile.ps1': (o) => `& env | Out-File -Encoding utf8 '${o}'\n`,
+    }, true)
+  }, 60_000)
 })

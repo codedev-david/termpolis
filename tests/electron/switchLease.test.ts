@@ -16,7 +16,7 @@ import type { McpToolHandlers, SubmitClock, TerminalHold } from '../../src/main/
 import type { InputHolder } from '../../src/main/shellAlone'
 import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
-import { FakeTerminal, arm } from './_switchTerminal'
+import { FakeTerminal, agentInForeground, arm } from './_switchTerminal'
 
 const TARGET: AgentAccount = { id: 'g2', agent: 'claude', label: 'work', profile: null, autoOffer: true, order: 1, connect: false, origin: 'label', links: [] }
 
@@ -209,7 +209,7 @@ function claudeAtBox(holder: () => Promise<InputHolder | null>, start: 'idle' | 
 
 describe('a switch behind a prompt that outlives its time (H5-4)', () => {
   it('waits for it, then refuses with its words, typing nothing and leaving its hold to it', async () => {
-    const { t, io } = claudeAtBox(async () => ({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }))
+    const { t, io } = claudeAtBox(async () => agentInForeground('claude'))
     const send = Symbol('submit')
     locks.set('t1', { until: io.now() + 2 * POLL_MS, kind: 'submit', owner: send })
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {
@@ -238,9 +238,9 @@ describe('the switch\'s deadline (H5-4)', () => {
     expect(await run).toEqual({ kind: 'unknown-exit', osSees: true })
     expect(locks.get('t1')).toBeUndefined()
     // The answer comes at last, the agent's: the gate's next ask and its write find the lease gone.
-    answer({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] })
+    answer(agentInForeground('claude'))
     await vi.advanceTimersByTimeAsync(10_000)
-    answer({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] })
+    answer(agentInForeground('claude'))
     await vi.advanceTimersByTimeAsync(10_000)
     expect(t.writes).toEqual([])
   })
@@ -262,7 +262,7 @@ describe('the switch\'s deadline (H5-4)', () => {
   it('Opus R5 5: Esc written, then the deadline: exit-unconfirmed, never "as you left it"', async () => {
     vi.useFakeTimers()
     let asks = 0
-    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }
+    const agent: InputHolder = agentInForeground('claude')
     // The OS answers at once for the Esc that closes the limit menu (two asks, a bracketed pair), then never again.
     const { t, io } = claudeAtBox(() => (++asks <= 2 ? Promise.resolve(agent) : new Promise(() => {})), 'menu')
     const run = runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {
@@ -277,7 +277,7 @@ describe('the switch\'s deadline (H5-4)', () => {
 
   it('Opus R5 5: Esc written, then the gate refuses the next key: exit-unconfirmed, never "as you left it"', async () => {
     let asks = 0
-    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }
+    const agent: InputHolder = agentInForeground('claude')
     // The agent's for the Esc; then the OS sees only the shell, where the agent's key is no key.
     const { t, io } = claudeAtBox(async () => (++asks <= 2 ? agent : { shell: true }), 'menu')
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {

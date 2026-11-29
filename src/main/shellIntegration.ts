@@ -159,6 +159,9 @@ export interface PromptState { marks: number; entered: boolean; hooked: boolean;
 
 type MarkKind = { kind: 'prompt'; hooked: boolean } | { kind: 'accepted' } | { kind: 'continuation' }
 
+/** Which verified mark the shell printed, as createPromptMarkFilter's onMark hears it. */
+export type PromptMarkKind = MarkKind['kind']
+
 /** What a mark's body (between `ESC ] 7378 ;` and its end) is under `nonce`: a prompt mark (plain, hooked, or hooked with its prompt's
  *  last line), an accepted mark, a continuation mark, or nothing (void). */
 function markKind(body: string, nonce: string | null): MarkKind | null {
@@ -182,8 +185,9 @@ function mayBeMark(body: string, nonce: string): boolean {
 
 /** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). Each
  *  verified mark is rewritten to the same length (PROMPT_MARK_HEAD, ACCEPT_MARK_HEAD or CONT_MARK_HEAD and its suffix), every other
- *  7378 to 7379. */
-export function createPromptMarkFilter(nonce: string | null): PromptMarkFilter {
+ *  7378 to 7379. `onMark` hears each verified prompt mark, and each accepted or continuation mark after the first prompt mark, as it
+ *  is read (HOLD-C R8: the agent proof's prompts and accepted lines, agentProof.ts). */
+export function createPromptMarkFilter(nonce: string | null, onMark?: (kind: PromptMarkKind) => void): PromptMarkFilter {
   let held = ''
   const state: PromptState = { marks: 0, entered: false, hooked: false, continuation: false }
   const check = (text: string, end: boolean): string => {
@@ -216,16 +220,21 @@ export function createPromptMarkFilter(nonce: string | null): PromptMarkFilter {
         if (state.marks > 0) {
           state.entered = true
           state.continuation = false
+          onMark?.('accepted')
         }
       } else if (mark.kind === 'continuation') {
         out += CONT_MARK_HEAD + ';2' + term
-        if (state.marks > 0) state.continuation = true
+        if (state.marks > 0) {
+          state.continuation = true
+          onMark?.('continuation')
+        }
       } else {
         out += PROMPT_MARK_HEAD + body.slice(PROMPT_NONCE_CHARS) + term
         state.marks++
         state.entered = false
         state.continuation = false
         state.hooked = mark.hooked
+        onMark?.('prompt')
       }
       from = stop + term.length
     }
@@ -281,8 +290,8 @@ export function detectShellKind(executable: string): ShellKind {
 /**
  * The PowerShell prompt wrapper, dot-sourced at startup.
  *
- * Runs AFTER the user's $PROFILE (because -Command runs after profile load), so it
- * wraps whatever prompt they ended up with rather than fighting it. Re-entrant by
+ * PowerShell is started with -NoProfile, and this runs the user's four $PROFILE files itself once it has taken the prompt mark's
+ * nonce out of the environment (HOLD-C R8 H8-5), then wraps whatever prompt they ended up with rather than fighting it. Re-entrant by
  * design: a nested PowerShell inside an integrated one must not wrap twice, or every
  * prompt would emit the sequence N times.
  *
@@ -292,12 +301,20 @@ export function detectShellKind(executable: string): ShellKind {
  * path at all it comes back empty and we simply say nothing that prompt.
  */
 export const POWERSHELL_INTEGRATION_SCRIPT = `# Termpolis shell integration — reports the working directory to the app.
-# Loaded with -NoExit -Command; safe to dot-source twice.
+# Loaded with -NoProfile -NoExit -Command, and runs the profiles itself; safe to dot-source twice.
 if (-not $global:__termpolis_wrapped) {
   $global:__termpolis_wrapped = $true
   # The prompt mark's nonce in script scope (HOLD-C R7 H7-4): a variable no program PowerShell starts can read, out of the environment.
   $script:__termpolis_pn = $env:${PROMPT_NONCE_ENV}
   Remove-Item Env:${PROMPT_NONCE_ENV} -ErrorAction SilentlyContinue
+  # The person's four profiles, in PowerShell's own order (HOLD-C R8 H8-5): it was started with -NoProfile, so none ran with the nonce
+  # in the environment. Dot-sourced here, in the global scope, each error printed as PowerShell prints a profile's.
+  foreach ($__termpolis_profile in @($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost)) {
+    if ($__termpolis_profile -and (Test-Path -LiteralPath $__termpolis_profile -PathType Leaf)) {
+      try { . $__termpolis_profile } catch { [Console]::Error.WriteLine("$_") }
+    }
+  }
+  Remove-Variable __termpolis_profile -ErrorAction SilentlyContinue
   $global:__termpolis_inner_prompt = $function:prompt
   function global:prompt {
     $rendered = ''
@@ -349,6 +366,31 @@ if (-not $global:__termpolis_wrapped) {
     }
   }
 }
+`
+
+/** Set by terminalManager beside bash's rcfile where bash would have been started with --login, which ignores an rcfile: the rcfile
+ *  then reads the login files itself (HOLD-C R8 H8-5). */
+export const BASH_LOGIN_ENV = 'TERMPOLIS_BASH_LOGIN'
+
+/**
+ * bash's rcfile (--rcfile), which bash reads in place of ~/.bashrc (HOLD-C R8 H8-5): it takes the prompt mark's nonce out of the
+ * environment into a variable that is never exported before any file of the person's runs, so nothing their startup files start can
+ * read it, then reads the files bash would have: as a login shell (BASH_LOGIN_ENV) /etc/profile and the first of ~/.bash_profile,
+ * ~/.bash_login and ~/.profile, otherwise ~/.bashrc. Everything else (the folder report, the marks) is still PROMPT_COMMAND's.
+ */
+export const BASH_RCFILE = `# Termpolis shell integration for bash, written by Termpolis on each run.
+__termpolis_pn="\${${PROMPT_NONCE_ENV}-}"; builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null
+if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then
+  builtin unset ${BASH_LOGIN_ENV}
+  if [ -r /etc/profile ]; then builtin source /etc/profile; fi
+  if [ -r ~/.bash_profile ]; then builtin source ~/.bash_profile
+  elif [ -r ~/.bash_login ]; then builtin source ~/.bash_login
+  elif [ -r ~/.profile ]; then builtin source ~/.profile
+  fi
+elif [ -r ~/.bashrc ]; then
+  builtin source ~/.bashrc
+fi
+builtin true
 `
 
 /**
@@ -481,8 +523,11 @@ export const ZSH_ZLOGIN = ZSH_HEADER + `${ZSH_RESTORE}\n${zshSource('.zlogin')}\
 export const FISH_INTEGRATION_SCRIPT = `# Termpolis shell integration for fish, written by Termpolis on each run.
 if not builtin set -q __termpolis_wrapped
     builtin set -g __termpolis_wrapped 1
-    # The prompt mark's nonce in a global that is never exported (HOLD-C R7 H7-4), out of the environment.
-    builtin set -gu __termpolis_pn "$${PROMPT_NONCE_ENV}"
+    # The prompt mark's nonce was taken out of the environment, into a global that is never exported, by FISH_VENDOR_SCRIPT before
+    # config.fish ran (HOLD-C R8 H8-5). A fish that never ran that file has none: its marks are void, and the environment's copy goes.
+    if not builtin set -q __termpolis_pn
+        builtin set -gu __termpolis_pn ''
+    end
     builtin set -e ${PROMPT_NONCE_ENV}
     function __termpolis_report_cwd --on-event fish_prompt
         builtin printf '\\e]7;file://%s%s\\a' "$hostname" "$PWD"
@@ -544,6 +589,36 @@ if not builtin set -q __termpolis_wrapped
 end
 `
 
+/** Where fish finds FISH_VENDOR_SCRIPT, beside its integration file: XDG_DATA_DIRS names FISH_DATA_DIR, whose fish/vendor_conf.d
+ *  fish reads before config.fish. */
+export const FISH_DATA_DIR = 'termpolis-fish'
+export const FISH_VENDOR_FILE = `${FISH_DATA_DIR}/fish/vendor_conf.d/termpolis-prompt-nonce.fish`
+
+/** The XDG_DATA_DIRS fish was to inherit, put back by FISH_VENDOR_SCRIPT; absent where it had none. */
+export const FISH_XDG_ENV = 'TERMPOLIS_FISH_XDG_DATA_DIRS'
+
+/** What XDG_DATA_DIRS means where it is not set (the XDG base directory spec), kept after Termpolis's folder so fish still reads the
+ *  vendor_conf.d of what is installed. */
+export const XDG_DATA_DIRS_DEFAULT = '/usr/local/share:/usr/share'
+
+/**
+ * fish's vendor_conf.d file (HOLD-C R8 H8-5): fish reads it before config.fish (after the conf.d snippets of the person's and the
+ * system's own), so the prompt mark's nonce leaves the environment, into a global that is never exported, before config.fish starts
+ * anything. It also puts back the XDG_DATA_DIRS that brought fish here, so no program the terminal runs sees Termpolis's folder in it.
+ */
+export const FISH_VENDOR_SCRIPT = `# Termpolis shell integration for fish, written by Termpolis on each run.
+if not builtin set -q __termpolis_pn
+    builtin set -gu __termpolis_pn "$${PROMPT_NONCE_ENV}"
+end
+builtin set -e ${PROMPT_NONCE_ENV}
+if builtin set -q ${FISH_XDG_ENV}
+    builtin set -gx XDG_DATA_DIRS "$${FISH_XDG_ENV}"
+    builtin set -e ${FISH_XDG_ENV}
+else
+    builtin set -e XDG_DATA_DIRS
+end
+`
+
 /** A file a shell's integration reads at start-up, kept in Termpolis's own data folder; siblings go beside it. */
 export interface IntegrationFile { name: string; content: string; siblings?: IntegrationFile[] }
 
@@ -559,7 +634,12 @@ export const INTEGRATION_FILES = {
       { name: '.zlogin', content: ZSH_ZLOGIN },
     ],
   },
-  fish: { name: 'termpolis-integration.fish', content: FISH_INTEGRATION_SCRIPT },
+  fish: {
+    name: 'termpolis-integration.fish',
+    content: FISH_INTEGRATION_SCRIPT,
+    siblings: [{ name: FISH_VENDOR_FILE, content: FISH_VENDOR_SCRIPT }],
+  },
+  bash: { name: 'termpolis-bash.rc', content: BASH_RCFILE },
 } satisfies Record<string, IntegrationFile>
 
 /** Every file to put on disk for `file` once its own path is known: itself, then each sibling in the same folder. */
@@ -574,6 +654,7 @@ export function integrationFile(kind: ShellKind): IntegrationFile | null {
   if (kind === 'cmd') return INTEGRATION_FILES.cmd
   if (kind === 'zsh') return INTEGRATION_FILES.zsh
   if (kind === 'fish') return INTEGRATION_FILES.fish
+  if (kind === 'bash') return INTEGRATION_FILES.bash
   return null
 }
 
@@ -593,14 +674,19 @@ const unixish = (p: string): string => (/^[A-Za-z]:\\/.test(p) ? p.replace(/\\/g
  * quotes a path with spaces needs if they were in argv.
  *
  * fish sources its file with --init-command, which fish runs after config.fish, so the person's own setup
- * comes first. (A vendor_conf.d folder on XDG_DATA_DIRS would also work, but that variable would then reach
- * every program the terminal runs and change where each looks for its data.)
+ * comes first. (Its nonce is taken earlier, by a vendor_conf.d file that XDG_DATA_DIRS leads it to and that puts
+ * XDG_DATA_DIRS back: integrationEnv.)
+ *
+ * bash reads its rcfile (BASH_RCFILE) in place of ~/.bashrc, and the PowerShell family is started with -NoProfile
+ * and reads the profiles from its file (HOLD-C R8 H8-5), so each takes its nonce before any startup file of the
+ * person's runs.
  *
  * Returns [] for every other shell, so the caller can concatenate unconditionally.
  */
 export function integrationArgs(kind: ShellKind, scriptPath: string | null): string[] {
   if (!scriptPath) return []
   if (kind === 'cmd') return ['/k', 'doskey', `/macrofile=%${CMD_MACROS_ENV}%`]
+  if (kind === 'bash') return ['--rcfile', unixish(scriptPath)]
   if (kind === 'fish') {
     // A fish single-quoted string: backslash and quote are the only escapes.
     const quoted = unixish(scriptPath).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
@@ -610,7 +696,7 @@ export function integrationArgs(kind: ShellKind, scriptPath: string | null): str
   // Single quotes are PowerShell's literal string; a quote inside a path is escaped by
   // doubling it. Paths under a user profile can contain almost anything.
   const quoted = scriptPath.replace(/'/g, "''")
-  return ['-NoExit', '-Command', `. '${quoted}'`]
+  return ['-NoProfile', '-NoExit', '-Command', `. '${quoted}'`]
 }
 
 /**
@@ -644,9 +730,10 @@ export function integrationEnv(
       // reaches printf through a JS string and an env var.
       // `builtin printf`: an alias or function of the person's named printf (a .bashrc can have either) is never run in
       // its place, which would stop the report and leave the globe, the git dot and the file tree on an old folder.
-      // The prompt mark's nonce (H4-3) is read from the environment at the first prompt and taken out of it, kept in a variable that is
-      // never exported (allexport would), and printed after the report at every prompt.
-      const report = `__termpolis_pn=\${__termpolis_pn-\${${PROMPT_NONCE_ENV}-}}; builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
+      // The prompt mark's nonce (H4-3) is taken by the rcfile (BASH_RCFILE) before any startup file of the person's runs (R8 H8-5),
+      // never here: a bash started without the rcfile has none to print. At every prompt it is out of the environment again and its
+      // variable unexported (allexport would export it).
+      const report = `builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
         `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
       // The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
       // person's own command, which may set PS1 (a prompt theme). What follows the nonce is in __termpolis_ht, worked out at each prompt.
@@ -700,7 +787,17 @@ export function integrationEnv(
       if (theirs && theirs !== dir) out[ZSH_USER_ZDOTDIR_ENV] = theirs
       break
     }
-    // fish's file travels in argv (integrationArgs), so it needs nothing here.
+    case 'fish': {
+      // fish's own file travels in argv (integrationArgs). XDG_DATA_DIRS leads fish to its vendor_conf.d file (FISH_VENDOR_SCRIPT), which
+      // takes the nonce and puts XDG_DATA_DIRS back as it was (FISH_XDG_ENV). Not for a Windows path: MSYS2's and Cygwin's fish would not
+      // read it in a list, and terminalManager gives such a fish no nonce.
+      if (!scriptPath || /^[A-Za-z]:[\\/]/.test(scriptPath)) break
+      const dir = scriptPath.slice(0, scriptPath.lastIndexOf('/') + 1) + FISH_DATA_DIR
+      const theirs = existing.XDG_DATA_DIRS
+      out.XDG_DATA_DIRS = `${dir}:${theirs || XDG_DATA_DIRS_DEFAULT}`
+      if (theirs !== undefined) out[FISH_XDG_ENV] = theirs
+      break
+    }
     default:
       break
   }
@@ -730,8 +827,8 @@ export function integrationDisabled(env: Record<string, string | undefined> = pr
 
 /**
  * Does this shell need a file on disk before it can be integrated?
- * The PowerShell family (its prompt wrapper), cmd (its doskey macro), zsh (its ZDOTDIR) and fish (its sourced file);
- * bash and unknown shells are env-only.
+ * The PowerShell family (its prompt wrapper), cmd (its doskey macro), zsh (its ZDOTDIR), fish (its sourced file) and bash
+ * (its rcfile, HOLD-C R8 H8-5); unknown shells have none.
  */
 export function needsScriptFile(kind: ShellKind): boolean {
   return integrationFile(kind) !== null

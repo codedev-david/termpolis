@@ -28,6 +28,7 @@ import { redactSecrets } from '../shared/appLog'
 import { EXIT_CONFIRM_MS, atIdleBox, typeIntoBox, waitFor } from './accountSwitch'
 import type { SwitchIO } from './accountSwitch'
 import type { KeyKind, SwitchGate } from './switchGate'
+import { nextDraft } from './switchGate'
 import { shownEmail } from './agySwitch'
 
 /** The PTY a session runs in: node-pty's, as far as a session uses it. */
@@ -326,7 +327,7 @@ function loginTick(s: Session, deps: SessionDeps, screen: SignInScreen): void {
 
 /** Types `text` into the hidden agy's own box, as a switch types into an agent's (accountSwitch.ts):
  *  entered only once its box shows it. */
-function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'entered' | 'not-shown' | 'held' | 'withheld'> {
+function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'entered' | 'not-shown' | 'withheld'> {
   const io = ioOf(s, deps)
   // Called on agy's idle box only (agy-ready reads the same screen the same way); were it gone,
   // nothing is typed.
@@ -350,6 +351,8 @@ function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): Sw
       gate.lastAt = io.end(id)
       write(data)
       gate.wrote++
+      // What its keys left in agy's box, which only a take-back of exactly it clears (accountSwitch.ts takeBackFromBox, H8-6).
+      gate.left = nextDraft(gate.left, data)
       return true
     },
   }
