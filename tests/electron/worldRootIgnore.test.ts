@@ -139,6 +139,41 @@ describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', 
     expect(await foldsCaseAt('/r', ids({}))).toBe(byPlatform)
   })
 
+  // WP6 fix round 2, W2-1 (F09): the .gitignore is read as a source file is, so one linked to a file outside the folder
+  // applies none of that file's rules; one linked to a file inside the folder (or the outer project) still applies.
+  it('W2-1: a .gitignore whose real path leaves the folder is not read, one inside it (or inside `within`) is', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'root-ignore-link-'))
+    try {
+      const root = path.join(dir, 'repo')
+      fs.mkdirSync(path.join(root, 'nested'), { recursive: true })
+      fs.writeFileSync(path.join(root, '.gitignore'), 'secret-rules/\n')
+      fs.writeFileSync(path.join(root, 'nested', '.gitignore'), 'nested-rules/\n')
+      const outside = path.join(dir, 'elsewhere', '.gitignore')
+      const linkedOut = async (p: string): Promise<string> => (p.endsWith('.gitignore') ? outside : p)
+      expect(await readRootIgnore(root, { real: linkedOut })).toBeUndefined()
+      expect((await readRootIgnore(root, { real: async (p) => p }))?.('secret-rules', true)).toBe(true)
+      // A nested folder's .gitignore linked to the outer project's: inside the project, so it applies.
+      const toOuter = async (p: string): Promise<string> => (p === path.join(root, 'nested', '.gitignore') ? path.join(root, '.gitignore') : p)
+      expect(await readRootIgnore(path.join(root, 'nested'), { real: toOuter })).toBeUndefined()
+      const outer = await readRootIgnore(path.join(root, 'nested'), { real: toOuter, within: root })
+      expect(outer?.('secret-rules', true)).toBe(true)
+      expect(outer?.('nested-rules', true)).toBe(false)
+      // A real link on disk, where this machine can make one.
+      fs.mkdirSync(path.dirname(outside))
+      fs.writeFileSync(outside, 'src/\n')
+      fs.rmSync(path.join(root, '.gitignore'))
+      let linked = true
+      try {
+        fs.symlinkSync(outside, path.join(root, '.gitignore'), 'file')
+      } catch {
+        linked = false // Windows without developer mode cannot make file links; the injected cases cover it
+      }
+      if (linked) expect(await readRootIgnore(root)).toBeUndefined()
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reads a real folder\'s case rule into its matcher', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'root-ignore-case-'))
     try {
@@ -147,7 +182,7 @@ describe('rootIgnore: the plain patterns of a walked folder\'s own .gitignore', 
       expect(folds).toBe(fs.existsSync(path.join(dir, '.GITIGNORE')))
       expect((await readRootIgnore(dir))?.('dist', true)).toBe(folds)
       const same = async () => ({ dev: 1n, ino: 5n })
-      expect((await readRootIgnore(dir, same))?.('dist', true)).toBe(true)
+      expect((await readRootIgnore(dir, { fileId: same }))?.('dist', true)).toBe(true)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

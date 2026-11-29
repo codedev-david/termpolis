@@ -23,6 +23,7 @@ import { dirname, join, resolve } from 'node:path'
 import { walkFolder, type WalkResult } from './folderWalk'
 import { cappedReads, eachLimit, READ_CONCURRENCY, readOrder, SOURCE_TOO_LARGE, type SourceText } from './readCap'
 import { readRootIgnore } from './rootIgnore'
+import { confinedReader } from './folderSafety'
 import { configEnv, inheritedEnv, loginConfig, loginEnv } from './gitLogin'
 import { NO_GIT_MESSAGE, nodeExecFile } from './gitSource'
 
@@ -58,7 +59,11 @@ export const captureExec: CaptureFn = async (cmd, args, opts) => {
 
 const exists = (p: string): Promise<boolean> => access(p).then(() => true, () => false)
 const isFileOnDisk = (p: string): Promise<boolean> => stat(p).then((st) => st.isFile(), () => false)
-const textOnDisk = (p: string): Promise<string | null> => readFile(p, 'utf8').then((t) => t, () => null)
+/** A file's text, read only when its real path stays inside `root` (confinedReader); null when it cannot be read. */
+const confinedText = (root: string): ((p: string) => Promise<string | null>) => {
+  const read = confinedReader(root, (p) => readFile(p, 'utf8'))
+  return (p) => read(p).then((t) => t, () => null)
+}
 
 /**
  * The files git lists under `root`, relative to it, by the code index's own listing (repoFileList.ts listRepo:
@@ -78,8 +83,10 @@ export async function gitListFiles(
   gitBin: () => Promise<string | null> = resolveGitBin,
   has: (path: string) => Promise<boolean> = exists,
   isFile: (path: string) => Promise<boolean> = isFileOnDisk,
-  walk: (absDir: string, cap: number) => Promise<NestedWalk> = walkSources,
-  readText: (path: string) => Promise<string | null> = textOnDisk
+  // A nested folder walked on its own reads its .gitignore inside the folder listed, and the .git file of a nested
+  // repository is read there too (WP6 W2-1): a link to a file elsewhere is never read.
+  walk: (absDir: string, cap: number) => Promise<NestedWalk> = (absDir, cap) => walkSources(absDir, cap, root),
+  readText: (path: string) => Promise<string | null> = confinedText(root)
 ): Promise<RepoListing | null> {
   const bin = await gitBin()
   if (bin === null) throw new Error(NO_GIT_MESSAGE)
@@ -124,11 +131,11 @@ export interface SourceListing extends WalkResult {
 
 /**
  * The capped walk of `root` (a plain folder, or a nested repository git refuses): source files the world shows,
- * minus what the folder's own .gitignore names.
+ * minus what the folder's own .gitignore names, read inside `within` (default `root`: the folder listed).
  */
-async function walkSources(root: string, cap?: number): Promise<WalkResult> {
+async function walkSources(root: string, cap?: number, within?: string): Promise<WalkResult> {
   const base = slashBase(root)
-  const ignored = await readRootIgnore(root)
+  const ignored = await readRootIgnore(root, within === undefined ? {} : { within })
   return walkFolder(root, {
     keep: (rel) => !isIgnored(rel) && isSourceFile(`${base}/${rel}`),
     ...(ignored ? { ignored } : {}),
