@@ -228,6 +228,31 @@ const sessionId = resumeId || (agent === 'claude' ? flag(['--session-id']) : und
 
 log({ event: 'start', pid: process.pid, profile: profileName, profileDir, args: argv, session: sessionId, resume: resumeId || null, limitChooser: process.env.TERMPOLIS_LIMIT_CHOOSER || null, cwd: process.cwd() })
 
+// What a real agent's Termpolis MCP server does as it starts (stdio-adapter.cjs announceAgent, HOLD-C R7 H7-5): it posts the terminal
+// it inherited (TERMPOLIS_TERMINAL_ID) and its parent's pid, the agent's, to POST /mcp/agent. The real adapter finds the app's key in
+// the default data folder; the spec's app keeps its own (--user-data-dir), which MOCK_AGENTS_USERDATA names. Without either, nothing is
+// posted, and the account switch refuses its keys as agent-unproven, as it does for a real agent run without Termpolis's MCP server.
+function announce() {
+  const terminal = process.env.TERMPOLIS_TERMINAL_ID
+  const dir = process.env.MOCK_AGENTS_USERDATA
+  if (printOnly || !terminal || !dir) return
+  let key = ''
+  let port = 0
+  try {
+    key = fs.readFileSync(path.join(dir, 'mcp-token'), 'utf8').trim()
+    port = parseInt(fs.readFileSync(path.join(dir, 'mcp-port'), 'utf8').trim(), 10)
+  } catch { /* no server: nothing to tell */ }
+  if (!key || !(port > 0)) return log({ event: 'announce', status: 0 })
+  const data = JSON.stringify({ terminal, pid: process.pid })
+  const req = require('http').request({
+    hostname: '127.0.0.1', port, path: '/mcp/agent', method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}`, 'Content-Length': Buffer.byteLength(data) },
+  }, (res) => { res.resume(); res.on('end', () => log({ event: 'announce', status: res.statusCode, pid: process.pid })) })
+  req.on('error', () => log({ event: 'announce', status: -1 }))
+  req.end(data)
+}
+announce()
+
 // agy keeps ONE Google sign-in for the computer user. Signed out (or signing in, in Termpolis's
 // hidden session), it is the sign-in mock the session tests drive.
 const SIGN_IN_MOCK = path.join(__dirname, '..', '..', 'tests', 'electron', 'mocks', 'mockAgy.cjs')

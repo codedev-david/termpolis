@@ -255,6 +255,34 @@ describe('Opus R6 M1 and L1-L5', () => {
     expect(rule(REPORT + '$ ' + PROMPT_MARK + '123456\r\n7890', '123456')).toBe('screen-mismatch')
   })
 
+  // The real-PTY runs (a32de506) on macOS and Ubuntu: zsh's ZLE, a line filling its row to the last column, draws its margin as a space
+  // that wraps, a carriage return and an erase from the new row's first cell, which clears that row's wrap flag as xterm's does
+  // (terminalScreen.test.ts 'wrap flags'). The rows are not joined by a real autowrap, so the gate's Enter is refused, never typed on a
+  // guess; the same line one cell shorter is one logical line and its Enter is written.
+  it('L3: zsh\'s margin redraw after a full row is no real autowrap, so the Enter is refused', async () => {
+    const line = 'for' + ' '.repeat(25) + 'x in 1; do'
+    for (const [margin, want] of [[` \r${E}[K`, false], ['', true]] as const) {
+      const typed = margin ? line : line.slice(1)
+      const p = probe(REPORT + '$ ' + HOOKED_MARK, { cols: 40, onWrite: (key, raw) => raw + (key === '\r' ? '' : key + margin) })
+      const gate = gateOf(p.io)
+      expect(await gate.write('shell', typed)).toBe(true)
+      expect(await gate.write('shell', '\r')).toBe(want)
+      expect(gate.lastRefusal).toBe(want ? null : 'screen-mismatch')
+      expect(p.keys).toEqual(want ? [typed, '\r'] : [typed])
+    }
+  })
+
+  // bash 3.2 on macOS (the real-PTY run's bytes): readline breaks a prompt wider than the pane with a line feed of its own and moves
+  // the cursor on over the mark's bytes, so the screen is not one logical line ending at the cursor and the gate types nothing there.
+  it('L3: bash 3.2\'s long prompt broken by readline\'s own line feed: the gate types nothing', async () => {
+    const p = probe(REPORT + `${E}[?1034h${'p'.repeat(40)}\r\n\r${'p'.repeat(17)} $ ` + PROMPT_MARK + `${E}[C`.repeat(40), { cols: 40 })
+    expect(promptRule(p.io, 'probe', 0, '')).toBe('screen-mismatch')
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', 'echo R7')).toBe(false)
+    expect(gate.lastRefusal).toBe('screen-mismatch')
+    expect(p.keys).toEqual([])
+  })
+
   it('L4: a refusal is the gate\'s lastRefusal, said with each refused key; a key written clears it', async () => {
     const lines: string[] = []
     const p = probe(REPORT + '$ ' + PROMPT_MARK + 'typed by the person')
@@ -435,6 +463,27 @@ describe('OSC 3008 (systemd context tracking) interleaved with OSC 133 and 633 a
     expect(f.state().marks).toBe(1)
     expect(forged).not.toContain(PROMPT_MARK_HEAD)
     expect(forged).toContain(`${E}]7379;`)
+  })
+  // The bytes bash 5.3 printed on david-linux (systemd 257's 80-systemd-osc-context.sh): an ST-ended 3008 between the echoed line and the
+  // accepted mark, and the line's own output after it. Whole or a byte at a time, the filter passes the output on and reads the line as
+  // taken (the real-PTY test's "no the line running" was its own look at a stale copy, never the filter).
+  it('bash 5.3 under systemd 257: an ST-ended 3008 before the accepted mark, whole or a byte at a time', async () => {
+    const line = `echo ${'x'.repeat(30)} R6-"wr"; read R6v; echo R6-"done" "$R6v"`
+    const raw = `${E}]7;file://david-linux/tmp/tp\x07` + ctx('start=85cb;type=shell;pid=449466;cwd=/tmp/tp') + `${E}[?2004h${'p'.repeat(57)} $ ` +
+      `${E}]7378;${nonce};H\x07${line}\r\n${E}[?2004l\r` + ctx('start=7da4;type=command;cwd=/tmp/tp') + `${E}]7378;${nonce};C\x07${'x'.repeat(30)} R6-wr\r\n`
+    for (const chunks of [[raw], Array.from(raw)]) {
+      const f = createPromptMarkFilter(nonce)
+      const out = chunks.map((c) => f.push(c)).join('')
+      expect(out).toContain(`${'x'.repeat(30)} R6-wr\r\n`)
+      expect(out).toContain(ctx('start=7da4;type=command;cwd=/tmp/tp'))
+      expect(out).not.toContain(nonce)
+      expect(f.state()).toEqual({ marks: 1, entered: true, hooked: true, continuation: false })
+      const p = probe(out, { cols: 40 })
+      expect(lineEntered(p.io, 'probe')).toBe(true)
+      expect(promptRule(p.io, 'probe', 0, '')).toBe('accepted-after-prompt')
+      expect(await gateOf(p.io).write('shell', 'R7\r')).toBe(false)
+      expect(p.keys).toEqual([])
+    }
   })
   it('ConPTY: a 3008 between the hooked mark and the prompt it paints changes nothing', () => {
     const p = probe(REPORT + hooked('PS C:\\x> ') + ctx('start=3;type=shell') + `${E}]633;A\x07` + 'PS C:\\x> ' + ctx('end=3'), { conpty: true })
