@@ -187,31 +187,94 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
   })
 })
 
-describe('DSN R9 (D9-5): only visible notes decide', () => {
-  it('every read of a part\'s raw claims list goes through visibleClaims (or shownClaims/capShown, built on it), or is listed as carrying the list whole', () => {
-    const src = parse('src/main/world/annotations.ts')
-    const helpers = ['visibleClaims', 'shownClaims', 'capShown']
-    const readers: string[] = []
-    walk(src, (n) => {
-      // A raw read: `all[id]` / `all[itemId]` read (not written), or `stored.all` / `x.all` handed on.
-      const isAllIndex = ts.isElementAccessExpression(n) && /\ball\b/.test(n.expression.getText())
-      const isAllProp = ts.isPropertyAccessExpression(n) && n.name.getText() === 'all' && !ts.isPropertyAccessExpression(n.parent)
-      if (!isAllIndex && !isAllProp) return
-      const p = n.parent
-      if (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) return // a write
-      if (ts.isPropertyAssignment(p) && p.name === n) return
-      const via = helpers.find((h) => inCallTo(n, [h]))
-      readers.push(`${chainOf(n).join(' > ')}: ${n.getText()}${via ? ` via ${via}` : ''}`)
+describe('DSN R9 (D9-5), R10 (D10-8): only visible notes decide, and a raw claims list is reachable through one helper only', () => {
+  it('Codex R7 LOW annotations.ts:781 (D10-8): a stored claims record (StoredClaims) is read by claimsAt alone, and never handed on as anything else, aliases included (type-checked)', () => {
+    const file = 'src/main/world/annotations.ts'
+    const program = ts.createProgram([file], {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true, skipLibCheck: true, noEmit: true, types: ['node']
     })
-    expect(readers.sort()).toEqual(Object.keys(EXPECTED_RAW_READERS).sort())
+    const checker = program.getTypeChecker()
+    const src = program.getSourceFile(file) as ts.SourceFile
+    const isStored = (t: ts.Type | undefined): boolean =>
+      t !== undefined && (t.aliasSymbol?.name === 'StoredClaims' || (t.isUnion() && t.types.some((u) => u.aliasSymbol?.name === 'StoredClaims')))
+    // The type a place expects of what is put there: a parameter's, a declared variable's, a typed literal's property.
+    const expected = (n: ts.Expression): ts.Type | undefined => {
+      const p = n.parent
+      if (ts.isShorthandPropertyAssignment(p)) {
+        const literal = checker.getContextualType(p.parent as ts.ObjectLiteralExpression)
+        const prop = literal?.getProperty(p.name.text)
+        return prop === undefined ? undefined : checker.getTypeOfSymbolAtLocation(prop, p)
+      }
+      if (ts.isVariableDeclaration(p)) return checker.getTypeAtLocation(p.name)
+      return checker.getContextualType(n)
+    }
+    const uses: string[] = []
+    walk(src, (n) => {
+      if (!ts.isExpression(n) || !isStored(checker.getTypeAtLocation(n))) return
+      const p = n.parent
+      // A name declared, or the name part of `stored.all` (the access itself is the use, checked as a whole).
+      if (ts.isIdentifier(n) && (ts.isParameter(p) || ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isPropertyAccessExpression(p) || ts.isPropertySignature(p)) && (p as { name?: ts.Node }).name === n) return
+      // A type's name, not a value.
+      if (ts.isIdentifier(n) && (ts.isTypeReferenceNode(p) || ts.isTypeAliasDeclaration(p))) return
+      // A value assigned to (the new record, made by a copy) or not used.
+      if (ts.isExpressionStatement(p) || (ts.isBinaryExpression(p) && p.left === n && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken].includes(p.operatorToken.kind))) return
+      const at = `${chainOf(n).join(' > ')}: ${n.getText()}`
+      if (ts.isElementAccessExpression(p) && p.expression === n) {
+        // A write of an id's list (the new list, made by the helper) or its removal is not a read.
+        const written = (ts.isBinaryExpression(p.parent) && p.parent.left === p && p.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) || ts.isDeleteExpression(p.parent)
+        if (!written) uses.push(`read ${at}`)
+        return
+      }
+      if (ts.isCallExpression(p) && p.arguments.includes(n)) {
+        // Its ids (Object.keys), or the record copied whole into a new one, are not a list read.
+        const callee = p.expression.getText()
+        if (callee === 'Object.keys' || (callee === 'Object.assign' && p.arguments[0] !== n)) return
+      }
+      // Kept as a stored record: an alias, a parameter, a typed literal's property, a return, an operand of one.
+      if (ts.isParenthesizedExpression(p)) return
+      // Whether there is one (a test of the record, not of a list).
+      if ((ts.isIfStatement(p) && p.expression === n) || (ts.isConditionalExpression(p) && p.condition === n)) return
+      if ((ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) || (ts.isConditionalExpression(p) && p.condition !== n)) {
+        if (isStored(checker.getTypeAtLocation(p))) return
+      }
+      if (isStored(expected(n))) return
+      uses.push(`handed on ${at} (${ts.SyntaxKind[p.kind]})`)
+    })
+    expect(uses.sort()).toEqual(['read claimsAt: all'])
+  }, 60_000)
+
+  it('Codex R7 LOW annotations.ts:781 (D10-8): the helper keeps the list in its closure, every decision and dedupe goes through it (copyInto, addInto, add, adopt), and the view is the only caller of visibleClaims and capShown', () => {
+    const src = readFileSync('src/main/world/annotations.ts', 'utf8')
+    const body = (from: string, end = '\n}\n'): string => src.slice(src.indexOf(from), src.indexOf(end, src.indexOf(from)))
+    expect(body('function claimsAt')).toContain('return idView(all[id] ?? [], hidden)')
+    const calls: string[] = []
+    walk(parse('src/main/world/annotations.ts'), (n) => {
+      if (ts.isCallExpression(n) && ['visibleClaims', 'capShown', 'idView'].includes(n.expression.getText())) calls.push(`${chainOf(n).join(' > ')}: ${n.expression.getText()}`)
+    })
+    expect(calls.sort()).toEqual([
+      'capShown: visibleClaims',
+      'claimsAt: idView',
+      'idView > capped: capShown',
+      'idView > visible: visibleClaims',
+      'idView > without: idView'
+    ])
+    // Dedupe asks the view whether a key is held, never a list of its own.
+    expect(body('function copyInto')).toContain('.holds(')
+    expect(body('  const addInto = ', '\n  }\n')).toContain('.holds(')
+    expect(body('    add: async ', '\n    },\n')).toMatch(/claimsAt\(all, itemId, away\)/)
+    expect(body('          const merged: StoredClaims', '\n          await commit')).toContain('.missingFrom(')
+    expect(body('function copyInto')).not.toContain('have.map(')
+    expect(body('  const addInto = ', '\n  }\n')).not.toContain('have.map(')
+    expect(body('          const merged: StoredClaims', '\n          await commit')).not.toContain('JSON.stringify(c)')
   })
 
-  it('capShown caps by what shows: built on visibleClaims', () => {
+  it('capShown caps by what shows: built on visibleClaims, and shownClaims shows the view\'s visible claims', () => {
     const src = readFileSync('src/main/world/annotations.ts', 'utf8')
     const body = src.slice(src.indexOf('function capShown'), src.indexOf('\n}\n', src.indexOf('function capShown')))
     expect(body).toContain('visibleClaims(')
     const shown = src.slice(src.indexOf('function shownClaims'), src.indexOf('\n}\n', src.indexOf('function shownClaims')))
-    expect(shown).toContain('visibleClaims(')
+    expect(shown).toContain('claimsAt(all, id, new Set(moved[id] ?? [])).visible()')
   })
 })
 
@@ -249,22 +312,4 @@ const EXPECTED_STORE_WRITES: Record<string, string> = {
   'createWorldStore > writeAtomic > fsp.writeFile': 'writeAtomic itself',
   'createWorldStore > writeAtomic > rename': 'writeAtomic itself, after ready() (tx.check)',
   'pruneLabelCache > fsp.rm': 'the label cache pruned'
-}
-
-/** Every read of stored claims in annotations.ts, and how what it decides is decided on the visible ones only. */
-const EXPECTED_RAW_READERS: Record<string, string> = {
-  'buildStore > add: all[itemId]': 'dedupe by visibleClaims(before, away), cap by capShown: the hidden ones are kept, never counted',
-  'buildStore > addInto: all[id]': 'runtime check by visibleClaims, cap by capShown; a key is held once in the list, so one hidden is not stored twice',
-  'buildStore > addMissing: stored.all': 'handed whole to addInto',
-  'buildStore > adopt: own.stored.all': "the new key's own notes merged whole, then capped by capShown under the carried record",
-  'buildStore > adopt: stored.all via shownClaims': 'an older key copies only what it shows',
-  'buildStore > list: stored.all via shownClaims': 'a reader sees what shows',
-  'buildStore > listStrict: stored.all': 'handed whole to addInto (migration)',
-  'buildStore > listStrict: stored.all via shownClaims': 'a reader sees what shows',
-  'buildStore > settlePending: back.all': 'a rollback puts the file back whole: no decision',
-  'buildStore > settlePending: stored.all': 'the same',
-  'buildStore > snapshot: back.all': 'a snapshot rolled back whole, then shown by shownClaims',
-  'buildStore > snapshot: stored.all': 'the same',
-  'copyInto: (out ?? all)[to]': 'room by visibleClaims under the record (less what this copy shows again); dedupe keeps a key once',
-  'fileText: n.all': 'the file written whole'
 }
