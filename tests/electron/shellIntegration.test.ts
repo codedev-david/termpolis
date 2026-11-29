@@ -108,7 +108,9 @@ describe('integrationEnv', () => {
     expect(env.PROMPT_COMMAND).toContain(']7;file://')
     expect(env.PROMPT_COMMAND).toContain('$PWD')
     // Through `builtin`, so an alias or function of the person's named printf cannot stop the report.
-    expect(env.PROMPT_COMMAND).toBe(String.raw`builtin printf '\033]7;file://%s%s\007' "${'$'}{HOSTNAME:-}" "$PWD"`)
+    // HOLD-C R4 (H4-3): the prompt mark's nonce taken from the environment at the first prompt, kept unexported, and printed after it.
+    expect(env.PROMPT_COMMAND).toBe(String.raw`__termpolis_pn=${'$'}{__termpolis_pn-${'$'}{TERMPOLIS_PROMPT_NONCE-}}; builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null; ` +
+      String.raw`builtin printf '\033]7;file://%s%s\007\033]7378;%s\007' "${'$'}{HOSTNAME:-}" "$PWD" "$__termpolis_pn"`)
     expect(env[INTEGRATION_MARKER]).toBe('1')
   })
 
@@ -252,6 +254,10 @@ describe('needsScriptFile', () => {
 })
 
 describe('POWERSHELL_INTEGRATION_SCRIPT', () => {
+  it('reads the prompt mark\'s nonce once and takes it out of the environment, so nothing it starts inherits it (H4-3)', () => {
+    expect(POWERSHELL_INTEGRATION_SCRIPT).toContain('$global:__termpolis_pn = $env:TERMPOLIS_PROMPT_NONCE\n  Remove-Item Env:TERMPOLIS_PROMPT_NONCE -ErrorAction SilentlyContinue\n')
+  })
+
   it('guards against wrapping the prompt twice', () => {
     // A nested PowerShell inside an integrated one would otherwise emit the
     // sequence once per nesting level, every prompt.
@@ -395,7 +401,7 @@ describe('zsh start-up files', () => {
       source('.zshrc'),
       `if [[ -o login ]]; then ${HANDBACK}; else ${DONE}; fi`,
       // The report, then Termpolis's ready mark (#29): this file ran to its end, so lumopolis is defined here.
-      String.raw`function __termpolis_report_cwd { builtin printf '\033]7;file://%s%s\007\033]7377;ready\007' "${'$'}{HOST-}" "$PWD"; }`,
+      String.raw`function __termpolis_report_cwd { builtin printf '\033]7;file://%s%s\007\033]7377;ready\007\033]7378;%s\007' "${'$'}{HOST-}" "$PWD" "${'$'}{__termpolis_pn-}"; }`,
       'builtin autoload -Uz add-zsh-hook',
       'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi',
       `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi`,
@@ -420,7 +426,9 @@ describe('the fish integration file', () => {
     expect(f).toContain('if not builtin set -q __termpolis_wrapped')
     expect(f).toContain('builtin set -g __termpolis_wrapped 1')
     expect(f).toContain('function __termpolis_report_cwd --on-event fish_prompt')
-    expect(f).toContain(String.raw`builtin printf '\e]7;file://%s%s\a' "$hostname" "$PWD"`)
+    expect(f).toContain(String.raw`builtin printf '\e]7;file://%s%s\a\e]7378;%s\a' "$hostname" "$PWD" "$__termpolis_pn"`)
+    // The prompt mark's nonce, read once and out of the environment before anything is started (HOLD-C R4, H4-3).
+    expect(f).toContain('builtin set -g __termpolis_pn "$TERMPOLIS_PROMPT_NONCE"\n    builtin set -e TERMPOLIS_PROMPT_NONCE')
   })
 
   it('lumopolis: never over one of the person\'s own; -h; made absolute; refused unless a folder; then the sequence', () => {

@@ -27,6 +27,7 @@ import { AGY_SIGNED_IN, EXIT_COMMAND } from '../shared/accountSwitch'
 import { redactSecrets } from '../shared/appLog'
 import { EXIT_CONFIRM_MS, atIdleBox, typeIntoBox, waitFor } from './accountSwitch'
 import type { SwitchIO } from './accountSwitch'
+import type { KeyKind, SwitchGate } from './switchGate'
 import { shownEmail } from './agySwitch'
 
 /** The PTY a session runs in: node-pty's, as far as a session uses it. */
@@ -331,7 +332,23 @@ function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'enter
   // Called on agy's idle box only (agy-ready reads the same screen the same way); were it gone,
   // nothing is typed.
   const idle = atIdleBox(io, s.id)
-  return idle ? typeIntoBox(io, s.id, text, idle) : Promise.resolve('not-shown')
+  return idle ? typeIntoBox(io, s.id, text, idle, ownPtyGate(io, s.id)) : Promise.resolve('not-shown')
+}
+
+/** The gate for the hidden session's own PTY (typeIntoBox types through one, switchGate.ts): no user types in it and no shell runs in it,
+ *  so the agy it started is all that can take a key, and every key goes out. */
+function ownPtyGate(io: SwitchIO, id: string): SwitchGate {
+  const gate = {
+    wrote: 0,
+    lastAt: io.end(id),
+    async write(_kind: KeyKind, data: string): Promise<boolean> {
+      gate.lastAt = io.end(id)
+      io.write(id, data)
+      gate.wrote++
+      return true
+    },
+  }
+  return gate
 }
 
 /** Types `text` into the hidden agy's box, then moves on to `next`. */

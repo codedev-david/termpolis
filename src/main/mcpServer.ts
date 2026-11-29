@@ -872,7 +872,10 @@ export function promptsIn(text: string): number[] {
   let last = -1
   for (const m of text.matchAll(PROMPT_REPORT)) {
     const at = m.index!
-    if (last < 0 || text.slice(last, at).includes('\n')) starts.push(at)
+    // A semantic B (133 or 633) ends the prompt its A started, a multi-line one too: never a prompt of its own after the first report
+    // (HOLD-C R4 F1, H4-4). Nothing drawn after it, or only what is typed there, keeps that prompt the latest thing.
+    const end = m[0].endsWith('B')
+    if (last < 0 || (!end && text.slice(last, at).includes('\n'))) starts.push(at)
     last = at
   }
   return starts
@@ -969,14 +972,20 @@ export function promptLatest(raw: string, from: number, size: ScreenSize | null)
   const since = raw.slice(from)
   const prompts = promptsIn(since)
   if (prompts.length === 0) return false
-  const after = since.slice(prompts[prompts.length - 1])
+  return promptDrawnLast(since.slice(prompts[prompts.length - 1]), size)
+}
+
+/** Whether `after`, the output from a prompt's report (or its mark, switchGate.ts) on, is that prompt and nothing more: drawn, not ended by a
+ *  line break, on the main screen, in at most PROMPT_ROWS rows and `typedRows` more for what was typed at it, with no input box and no
+ *  busy line in them (promptLatest's reading, HOLD-C R4 H4-4). */
+export function promptDrawnLast(after: string, size: ScreenSize | null, typedRows = 0): boolean {
   const text = after.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]/g, '')
   if (text.trim() === '' || /\n[ \t\r]*$/.test(text)) return false
   const switches = [...after.matchAll(ALT_SCREEN)]
   if (switches.length > 0 && switches[switches.length - 1][1] === 'h') return false
   const { lines, title } = drawn(after, size)
   const shown = lines.filter((row) => row.trim() !== '')
-  return shown.length <= PROMPT_ROWS && inputBoxRow(shown) < 0 && !isBusyOnScreen(shown, title)
+  return shown.length <= PROMPT_ROWS + typedRows && inputBoxRow(shown) < 0 && !isBusyOnScreen(shown, title)
 }
 
 /** What a terminal shows, and what the agent in it is doing; null for a terminal with no output.

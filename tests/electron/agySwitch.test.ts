@@ -13,6 +13,7 @@ import { AGY_ENV_AUTH, agyEnvAuth, runAgyStep, shownEmail } from '../../src/main
 import { LOCK_MS, _resetSwitchLocksForTest, locks, relaunchLockReason } from '../../src/main/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import type { AgyStepRequest } from '../../src/shared/accountSwitch'
+import { PROMPT_MARK } from '../../src/main/shellIntegration'
 import { FakeTerminal, ID, keys } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 
@@ -22,7 +23,8 @@ function step(t: FakeTerminal, req: Partial<AgyStepRequest>, env: Record<string,
   const recorded: unknown[] = []
   const p = runAgyStep(
     { terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit', ...req },
-    { io: t.io(), start: { at: t.launchedAt, commands: [t.launchLine()] }, env, record: (r) => recorded.push(r) },
+    // seenUpAt: main's record of the start once agy was seen running (limitLook), what lets the OS's "only the shell" count (F4).
+    { io: t.io(), start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, env, record: (r) => recorded.push(r) },
   )
   return { p, recorded }
 }
@@ -283,15 +285,21 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
   const DRAFT = 'delete the build folder and push'
 
   describe.each([['powershell'], ['cmd'], ['posix']] as const)('(%s)', (family) => {
-    it('submits no draft of a live agy, and takes the first part of the line back out of its box', async () => {
+    // HOLD-C R4 (H4-1): the first part of the line is a shell key too, and the OS, asked right before it, sees agy running: nothing
+    // at all is typed into its box.
+    it('submits no draft of a live agy, and types nothing into its box', async () => {
       const t = new FakeTerminal(agy({ family }))
       t.box = DRAFT
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
       expect(out).toEqual({ kind: 'not-resumed', why: 'agy is running in this terminal again' })
       expect(t.sentPrompts).toEqual([])
-      expect(t.writes).not.toContain('\r')
-      expect(t.writes).not.toContain('\x1b')
-      expect(t.writes[0]).toHaveLength(16)
+      expect(t.writes).toEqual([])
+      expect(t.box).toBe(DRAFT)
+      // With no OS to ask either, nothing tells who holds the terminal (unknown-exit), and still nothing is typed.
+      const blind = new FakeTerminal(agy({ family, os: 'none' }))
+      blind.box = DRAFT
+      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual({ kind: 'unknown-exit' })
+      expect(blind.writes).toEqual([])
     })
 
     it('declines no dialog of a live agy with Esc: a question it asks stays unanswered', async () => {
@@ -328,7 +336,8 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
    *  the rest `restMs` after that (never, when it is Infinity). agy itself never comes back. */
   function slowest(probeMs: [number, number], restMs: number) {
     let now = 0
-    let raw = 'me@host MINGW64 /c/repo\r\n$ '
+    // The shell's own verified prompt mark (HOLD-C R4, H4-3), and an OS that sees only the shell: the gate's word for each key.
+    let raw = `${PROMPT_MARK}me@host MINGW64 /c/repo\r\n$ `
     let probes = 0
     const later: Array<{ at: number; text: string }> = []
     const settle = (): void => {
@@ -346,12 +355,13 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       size: () => ({ cols: 120, rows: 30 }),
       write: (_id, d) => {
         settle()
-        if (d === '\r') later.push({ at: now + 30, text: '\r\n$ ' })
+        if (d === '\r') later.push({ at: now + 30, text: `\r\n${PROMPT_MARK}$ ` })
         else if (d === PROBE) echo(d, probeMs[Math.min(probes++, 1)])
         else if (d === REST) echo(d, restMs)
       },
       sleep: async (ms) => { now += ms },
       now: () => now,
+      shellAlone: async () => true,
     }
     return { io, clock: () => now }
   }

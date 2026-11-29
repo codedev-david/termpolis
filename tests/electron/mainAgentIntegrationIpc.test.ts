@@ -1052,7 +1052,11 @@ describe('Settings ▸ Accounts wiring', () => {
     // its exit and the model switch and submit ask at theirs; main hands it the terminal's own.
     H.terminalShellAlone.mockResolvedValueOnce(true)
     expect(await io.shellAlone!('t-sw')).toBe(true)
-    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw')
+    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', undefined)
+    // The switch's gate asks for a fresh answer, never the Windows helper's cached one (HOLD-C R4, H4-2).
+    H.terminalShellAlone.mockResolvedValueOnce(false)
+    expect(await io.shellAlone!('t-sw', true)).toBe(false)
+    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', true)
     H.terminalShellAlone.mockResolvedValueOnce(null)
     expect(await io.shellAlone!('t-sw')).toBeNull()
     // The last of those answers, kept with when it was asked, which the usage-limit look reads and never asks for (HOLD-C R1).
