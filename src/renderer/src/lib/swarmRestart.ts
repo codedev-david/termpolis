@@ -28,6 +28,7 @@ import type { AccountRowView, AccountsView, ProfileAgent } from '../../../shared
 import { limitKindOf, limitTargets, parseResetsAt, resetTextOf, unofferedLoginOwner } from '../../../shared/accountLimits'
 import type { LimitKind, LimitTarget, TargetCheck } from '../../../shared/accountLimits'
 import type { AgentStatusResult } from '../../../shared/agentStatusDetector'
+import { refusalWords } from '../../../shared/accountSwitch'
 import type { SwitchOutcome } from '../../../shared/accountSwitch'
 import { checkSignIn, runSwitch } from './accountSwitchFlow'
 import { workerBlocker } from './accountsView'
@@ -636,6 +637,12 @@ export async function restartOn(groupId: string, targetId: string, deps: Restart
   }
 }
 
+/** A worker's line with the gate's reason and what it left typed after it (HOLD-C R7 H7-6). */
+function withRefusal(text: string, o: Parameters<typeof refusalWords>[0]): string {
+  const words = refusalWords(o)
+  return words ? `${text} ${words}` : text
+}
+
 /** What a restart that didn't happen says of a worker, for the offer's line. A worker has no pane of
  *  its own (it is hidden) and the offer has no buttons for it: so this is a statement of what happened
  *  and where the worker is now, never a question or something for the user to do in a terminal. */
@@ -643,8 +650,8 @@ export function failureText(o: SwitchOutcome, agent: ProfileAgent, target: Accou
   const name = ACCOUNT_AGENT_LABEL[agent]
   switch (o.kind) {
     case 'busy': return `${name} was working, so Termpolis typed nothing and left it as it was.`
-    case 'unknown-exit': return o.osSees ? 'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`
-    case 'exit-unconfirmed': return o.osSees ? `${name} didn't confirm it exited, and the operating system still shows a program running in this worker's terminal, so Termpolis typed nothing more.` : `${name} didn't confirm it exited, so Termpolis typed nothing more.`
+    case 'unknown-exit': return withRefusal(o.osSees ? 'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`, o)
+    case 'exit-unconfirmed': return withRefusal(o.osSees ? `${name} didn't confirm it exited, and the operating system still shows a program running in this worker's terminal, so Termpolis typed nothing more.` : `${name} didn't confirm it exited, so Termpolis typed nothing more.`, o)
     case 'agent-alive': return `${name} didn't exit: the account line showed in its own input, so Termpolis took it back out and entered nothing.`
     case 'didnt-start': return o.otherShell ? 'This worker\'s shell is of another kind than the one Termpolis types for, so nothing was entered.' : 'The account line never showed, so nothing was entered.'
     case 'resume-not-found': return `${target.label} can't see that conversation.`

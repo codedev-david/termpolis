@@ -355,6 +355,63 @@ export interface SwitchRequest {
   reason?: string
 }
 
+/** Why the switch's gate typed nothing into a terminal (main's switchGate.ts, HOLD-C R6 H6-5, R7 H7-6): the card says what to do. */
+export type SwitchRefusal =
+  /** The OS could not tell who holds the input. */
+  | 'no-os'
+  /** The OS sees a program holding it where a shell key needs the shell. */
+  | 'os-program'
+  /** The OS says the shell holds it, where an agent key needs the agent. */
+  | 'os-shell'
+  /** No verified prompt mark since the agent's start (or this gate's launch), or none at all. */
+  | 'mark-stale'
+  /** The shell took a line after its latest prompt mark (an accepted mark after it). */
+  | 'accepted-after-prompt'
+  /** The prompt's line is not exactly what the switch typed there (text typed by someone else, text right of the cursor, a line the
+   *  prompt broke). */
+  | 'screen-mismatch'
+  /** A shell that prints no accepted mark under ConPTY (PowerShell without PSReadLine, bash before 4.4). */
+  | 'no-hook'
+  /** The shell's screen never stayed quiet long enough to be read. */
+  | 'unsettled'
+  /** Output arrived each time the OS was asked. */
+  | 'output-during-ask'
+  /** No line was entered at the shell's latest prompt: the agent key would go to the shell. */
+  | 'not-entered'
+  /** The shell reported a prompt, or printed a mark, since the step began. */
+  | 'prompt-since'
+  /** The agent's own UI is not at the screen's foot. */
+  | 'not-at-foot'
+  /** The switch's hold on the terminal is gone. */
+  | 'lease'
+  /** The switch's deadline has passed. */
+  | 'deadline'
+  /** No terminal state to judge by: a shell given no nonce, or an IO with no writer. */
+  | 'no-marks'
+  /** cmd: the switch types nothing into it, ever (R7 H7-3). */
+  | 'cmd-unsupported'
+  /** Nothing proves the program holding the input is the agent (R7 H7-5). */
+  | 'agent-unproven'
+  /** The shell is at its continuation prompt: the line typed at its prompt is not done (R7 H7-2). */
+  | 'continuation'
+
+/** What a card says for a refusal the user can act on (HOLD-C R7 H7-6): what happened and what to do. The other reasons are moments
+ *  (output arriving, the OS slow to answer) that Try again covers. */
+export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
+  'no-hook': 'This terminal\'s shell doesn\'t tell Termpolis when it takes a line (PowerShell without PSReadLine, or bash older than 4.4), so Termpolis types nothing into it. Quit the agent yourself, or open a new terminal.',
+  'cmd-unsupported': 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.',
+  'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
+  'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',
+  'screen-mismatch': 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again.',
+}
+
+/** The sentences a card adds for a gate's refusal and for what its keys left typed (H7-6); '' for neither. */
+export function refusalWords(o: { refusal?: SwitchRefusal; left?: string }): string {
+  const says = o.refusal ? REFUSAL_SAYS[o.refusal] : undefined
+  const left = o.left ? `Termpolis left this typed and not entered: "${o.left}". Remove it before you type there.` : ''
+  return [says, left].filter((w) => !!w).join(' ')
+}
+
 /** How a switch ended. Every kind but `switched` and `fresh` typed no account line, or typed one
  *  that was never entered. */
 export type SwitchOutcome =
@@ -368,12 +425,12 @@ export type SwitchOutcome =
   | { kind: 'busy' }
   /** Termpolis can't tell whether the agent still runs: has it exited? Nothing was typed. `osSees`: the operating system
    *  itself still showed a program running in the terminal (not merely nothing readable on the screen). */
-  | { kind: 'unknown-exit'; osSees?: true }
+  | { kind: 'unknown-exit'; osSees?: true; refusal?: SwitchRefusal; left?: string }
   /** The exit command went in, but no exit showed within 8 s; or the resume line went in, the target couldn't see the
    *  conversation, and nothing proves the program that said so exited: nothing more was typed. `osSees` as above. Or a draft
    *  in the agent's box that the clear sent did not remove (HOLD-C R2, Codex MINOR 5). `relaunched`: the relaunch on the target
    *  went out (the terminal is recorded on the target's account), so what may still be running is on the target (HOLD-C R2-1). */
-  | { kind: 'exit-unconfirmed'; osSees?: true; relaunched?: true }
+  | { kind: 'exit-unconfirmed'; osSees?: true; relaunched?: true; refusal?: SwitchRefusal; left?: string }
   /** The line landed in the agent's own box (it never exited): it was cleared, and not entered. */
   | { kind: 'agent-alive' }
   /** The line never showed: nothing was entered. `line` is what to type by hand. `otherShell`: the
@@ -419,8 +476,8 @@ export type AgyStepOutcome =
   | { kind: 'exited'; conversationId: string | null; alreadyGone?: true }
   /** agy is at work, or asks something: its turn is waited for. Nothing was typed. */
   | { kind: 'busy' }
-  /** Termpolis can't tell whether agy still runs here. Nothing was typed. */
-  | { kind: 'unknown-exit' }
+  /** Termpolis can't tell whether agy still runs here. Nothing was typed. `refusal`, `left`: the gate's (H7-6). */
+  | { kind: 'unknown-exit'; refusal?: SwitchRefusal; left?: string }
   | { kind: 'not-exited'; why: string }
   /** On the new sign-in, with the conversation (or a new one agy started, `fresh`). `shownEmail` is
    *  the address agy's own header shows, for the user to read; never what decided anything. */

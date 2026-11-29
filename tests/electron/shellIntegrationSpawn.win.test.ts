@@ -15,13 +15,14 @@
 // thread the way kill() does and waits until it has ended.
 import { afterAll, describe, expect, it } from 'vitest'
 import { createRequire } from 'module'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
 import type { PromptState } from '../../src/main/shellIntegration'
 import { promptRule } from '../../src/main/switchGate'
-import { promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
+import type { SwitchIO } from '../../src/main/accountSwitch'
+import { gateOn, promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
 import { powershellPath } from '../../src/main/secondOpinion'
 
@@ -134,14 +135,18 @@ describe.runIf(process.platform === 'win32')('Windows shells started for real wi
   }
 })
 
-// HOLD-C R5 (Opus R5 6c), R6: from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce beside
-// the integration (Windows PowerShell's in PROMPT_NONCE_ENV, which it reads once and takes out; cmd's in its PROMPT, a documented limit).
-// ConPTY passes the marks through ahead of the text it paints (R5's false "entered"): the gate's rule reads accepted marks for
-// PowerShell and cmd's settled screen, never a line feed, so it holds at each settled prompt and refuses while a line runs (H6-5).
+// HOLD-C R5 (Opus R5 6c), R6, R7: from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce beside
+// the integration (PROMPT_NONCE_ENV, which Windows PowerShell and Git Bash read once and take out). ConPTY passes the marks through ahead
+// of the text it paints (R5's false "entered"): the gate's rule reads the accepted marks and the prompt's last line the mark carries,
+// never a line feed, so it holds at each settled prompt and refuses while a line runs (H6-5). Every key goes through the gate and its
+// write log is asserted (H7-7). cmd gets no mark and no shell key (H7-3).
 const SIZE = { cols: 200, rows: 50 }
 
-describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windows shell to main\'s filter (Opus R5 6c, HOLD-C R6)', () => {
-  it('Windows PowerShell: accepted marks under ConPTY, and a typed-ahead Read-Host refused', async () => {
+/** Git for Windows' bash, where it is installed (the CI runners have it). */
+const GIT_BASH = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe')
+
+describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windows shell to main\'s filter (Opus R5 6c, HOLD-C R6, R7)', () => {
+  it('Windows PowerShell: accepted marks under ConPTY, a typed-ahead Read-Host refused, and no nonce in any child\'s environment', async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
     roots.push(root)
     const file = integrationFile('powershell')!
@@ -158,55 +163,79 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
         reads: "Read-Host ('R6-' + 'q')",
         waits: 'R6-q',
         forge: `[Console]::Write("$([char]27)]7378;${'e'.repeat(PROMPT_NONCE_CHARS)}$([char]7)\`n")`,
-        envCheck: `$env:${PROMPT_NONCE_ENV}; echo ('R5-' + 'end')`,
+        // H7-4: PowerShell's own environment drive, then a real child's whole environment (cmd's set), and the variable itself.
+        envCheck: `Get-ChildItem env: | Out-String -Width 4096; cmd /d /c set; $env:${PROMPT_NONCE_ENV}; echo ('R5-' + 'end')`,
         envDone: 'R5-end',
       }, { size: SIZE, hooked: true })
     } finally { await sh.end() }
   }, 90_000)
 
-  it('cmd: its own PROMPT\'s folder read off the settled screen', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
+  // Opus R6 M1: Git Bash under ConPTY. Its prompt mark carries the prompt's last line (R7 H7-1), its PS2 carries the continuation mark
+  // (H7-2): `for x in 1; do` is typed and entered by the gate at the prompt, every key after it is refused at the continuation prompt, and
+  // once `done` returns to a prompt the rule holds there again. No program it runs sees the nonce, an exported PS1 included (H7-4).
+  it.runIf(existsSync(GIT_BASH))('Git Bash: the prompt line under ConPTY, a loop\'s continuation refused, and a prompt again after done', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-gitbash-')))
     roots.push(root)
-    const file = integrationFile('cmd')!
-    const script = join(root, file.name)
-    writeFileSync(script, file.content, 'utf8')
+    const home = join(root, 'home')
+    mkdirSync(home)
     const nonce = promptNonce()
-    const base = plainEnv()
-    const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
-    expect(env[PROMPT_NONCE_ENV]).toBeUndefined()
-    const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
-    const sh = start(cmd, integrationArgs('cmd', script), env, root)
+    // A scratch HOME, so the developer's own .bashrc is not what is under test.
+    const base = { ...plainEnv(), HOME: home }
+    delete base.PROMPT_COMMAND
+    delete base.PS1
+    const env = { ...base, ...integrationEnv('bash', base, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(GIT_BASH, ['--login', ...integrationArgs('bash', null)], env, root)
     try {
-      // cmd's echo prints no ESC, so no forged mark; and its nonce is in PROMPT, which what it runs inherits.
-      await promptMarksEndToEnd(sh, nonce, { say: 'echo R5-^ok', said: 'R5-ok' }, { size: SIZE, hooked: false })
+      await promptMarksEndToEnd(sh, nonce, {
+        say: 'echo R5-"ok"',
+        said: 'R5-ok',
+        forge: `printf '\\033]7378;%s\\007\\n' ${'e'.repeat(PROMPT_NONCE_CHARS)}`,
+        envCheck: `export PS1 PS2; env; printenv ${PROMPT_NONCE_ENV}; echo R5-"end"`,
+        envDone: 'R5-end',
+        continuations: [{ open: 'for x in 1; do', close: ': ; done' }, { open: "echo 'R7", close: "'" }, { open: 'cat <<R7EOF', close: 'R7EOF' }],
+      }, { size: SIZE, hooked: true })
     } finally { await sh.end() }
-  }, 90_000)
+  }, 120_000)
 
-  it('cmd with a PROMPT of its own: no shell key (no-hook)', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
-    roots.push(root)
-    const file = integrationFile('cmd')!
-    const script = join(root, file.name)
-    writeFileSync(script, file.content, 'utf8')
-    const nonce = promptNonce()
-    const base = { ...plainEnv(), PROMPT: '[$P]$G' }
-    const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
-    const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
-    const sh = start(cmd, integrationArgs('cmd', script), env, root)
-    try {
-      const filter = createPromptMarkFilter(nonce)
-      let fed = 0
-      let shown = ''
-      const state = (): PromptState => {
-        shown += filter.push(sh.out().slice(fed))
-        fed = sh.out().length
-        return filter.state()
-      }
-      const view = viewOf(() => (state(), shown), SIZE, state)
-      await waitFor(() => (state(), shown), new RegExp(`\\[${escapeRe(root)}\\]>`), 'the custom prompt')
-      expect(state()).toMatchObject({ entered: false, hooked: false, path: null })
-      expect(state().marks).toBeGreaterThan(0)
-      expect(promptRule(view, 't', 0, '')).toBe('no-hook')
-    } finally { await sh.end() }
-  }, 90_000)
+  // H7-3: cmd has no prompt mark and no nonce: its PROMPT is in the environment of every program it runs. Its integration keeps the folder
+  // report (the git dot) and the prompt's start and end; the gate refuses every key to it, shell and agent, as cmd-unsupported.
+  for (const own of [null, '[$P]$G']) {
+    it(`cmd${own ? ' with a PROMPT of its own' : ''}: the folder report, no mark, no nonce, and no key (cmd-unsupported)`, async () => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
+      roots.push(root)
+      const file = integrationFile('cmd')!
+      const script = join(root, file.name)
+      writeFileSync(script, file.content, 'utf8')
+      const nonce = promptNonce()
+      const base = own ? { ...plainEnv(), PROMPT: own } : plainEnv()
+      const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
+      expect(env[PROMPT_NONCE_ENV]).toBeUndefined()
+      expect(JSON.stringify(env)).not.toContain(nonce)
+      expect(env.PROMPT).not.toContain('7378')
+      const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+      const sh = start(cmd, integrationArgs('cmd', script), env, root)
+      try {
+        const filter = createPromptMarkFilter(nonce)
+        let fed = 0
+        let shown = ''
+        const state = (): PromptState => {
+          shown += filter.push(sh.out().slice(fed))
+          fed = sh.out().length
+          return filter.state()
+        }
+        const view = viewOf(() => (state(), shown), SIZE, state)
+        await waitFor(() => (state(), shown), new RegExp(`\\x1b\\]9;9;${escapeRe(root)}`), "the prompt's folder report")
+        if (own) await waitFor(() => (state(), shown), new RegExp(`\\[${escapeRe(root)}\\]>`), 'the custom prompt')
+        expect(shown).toContain('\x1b]133;A')
+        expect(state()).toEqual({ marks: 0, entered: false, hooked: false, continuation: false })
+        expect(promptRule(view, 't', 0, '')).toBe('mark-stale')
+        const { gate, log } = gateOn(sh, { ...view, shell: () => 'cmd' } as SwitchIO)
+        expect(await gate.write('shell', 'echo R7')).toBe(false)
+        expect(gate.lastRefusal).toBe('cmd-unsupported')
+        expect(await gate.write('agent', '/exit', { since: 0 })).toBe(false)
+        expect(gate.lastRefusal).toBe('cmd-unsupported')
+        expect(log).toEqual([])
+      } finally { await sh.end() }
+    }, 90_000)
+  }
 })

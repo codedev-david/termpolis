@@ -204,11 +204,12 @@ async function aloneInForeground(pid: number, executable: string): Promise<boole
 
 /** Who holds a terminal's input, as the OS tells (HOLD-C R5 H5-1W/U): its own shell, or a program. Unix: the foreground process
  *  group's leader, `leader` its pid, `comm` the base name of its program, `child` whether the shell started it (missing all three
- *  where the group's leader has gone). Windows has no foreground: `pids` are every process on the console, the shell's among them,
- *  and `own` how many of them are the shell's own (ownConsoleProcesses). */
+ *  where the group's leader has gone), and `group` every pid in that group (HOLD-C R7 H7-5: the agent's proof is a pid in it). Windows
+ *  has no foreground: `pids` are every process on the console, the shell's among them (with the shell's answer too, so the switch can
+ *  tell the program its launch started, R7 H7-5), and `own` how many of them are the shell's own (ownConsoleProcesses). */
 export type InputHolder =
-  | { shell: true }
-  | { shell: false; leader?: number; comm?: string; child?: boolean; pids?: number[]; own?: number }
+  | { shell: true; pids?: number[] }
+  | { shell: false; leader?: number; comm?: string; child?: boolean; group?: number[]; pids?: number[]; own?: number }
 
 /** Asked fresh each time, never shared with another ask: Windows reads the console with the helper the shell's answer above uses (no
  *  names, no parents); Unix runs one `ps` for this terminal's own tty alone (`-t`), nothing else on the machine. Null where it can't
@@ -222,7 +223,7 @@ async function holderOnConsole(pid: number, executable: string): Promise<InputHo
   if (own === null) return null
   const pids = await readConsole(pid)
   if (pids === null || !pids.includes(pid)) return null
-  return pids.length <= own ? { shell: true } : { shell: false, pids, own }
+  return pids.length <= own ? { shell: true, pids } : { shell: false, pids, own }
 }
 
 /** One row of `ps -o pid=,ppid=,pgid=,tpgid=,comm=`. */
@@ -249,29 +250,9 @@ async function holderInForeground(pid: number, executable: string, tty: string |
     if (!shell || basename(shell.comm).replace(/^-/, '') !== name || shell.tpgid <= 0) return null
     if (shell.tpgid === shell.pgid) return { shell: true }
     const leader = rows.find((r) => r.pid === shell.tpgid)
-    return leader ? { shell: false, leader: leader.pid, comm: basename(leader.comm), child: leader.ppid === pid } : { shell: false }
+    const group = rows.filter((r) => r.pgid === shell.tpgid).map((r) => r.pid)
+    return leader ? { shell: false, leader: leader.pid, comm: basename(leader.comm), child: leader.ppid === pid, group } : { shell: false, group }
   } catch {
     return null
   }
-}
-
-/** Whether two answers name the same program (an agent key's bracketed pair, HOLD-C R5 H5-3): Unix, the same foreground leader; Windows,
- *  more of the same processes on the console in both than the shell's own (one agent seen gone and another started between is two). */
-export function sameProgram(a: InputHolder | null, b: InputHolder | null): boolean {
-  if (!a || !b || a.shell || b.shell) return false
-  if (a.leader !== undefined) return a.leader === b.leader
-  if (!a.pids || !b.pids || a.own === undefined) return false
-  const later = new Set(b.pids)
-  return a.pids.filter((p) => later.has(p)).length > a.own
-}
-
-/** The programs an agent runs as, beside the one it was started by: a script's interpreter. */
-const AGENT_HOSTS = ['node', 'bun']
-
-/** Whether an answer names the agent (HOLD-C R5 H5-1W/U): Unix, a program the shell started whose name is one of `programs` or a script
- *  interpreter, so a pager or an editor in the foreground is not it; Windows tells no names, and a program on the console is all it says. */
-export function namesAgent(h: InputHolder | null, programs: readonly string[]): boolean {
-  if (!h || h.shell) return false
-  if (h.pids) return true
-  return h.child === true && h.comm !== undefined && (programs.includes(h.comm) || AGENT_HOSTS.includes(h.comm))
 }

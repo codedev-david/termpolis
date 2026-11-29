@@ -15,7 +15,7 @@ vi.mock('../../src/main/consoleListHelper', () => ({ ensureConsoleListHelper: h.
 // The 1.54.4 in-process read (TERMPOLIS_CONSOLE_LIST_INPROC=1): its fork faked, the switch read as it is.
 vi.mock('../../src/main/consoleListInProc', async (orig) => ({ ...(await orig<typeof import('../../src/main/consoleListInProc')>()), forkConsoleList: h.fork }))
 
-import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests, inputHolder, parsePsRows, sameProgram, namesAgent } from '../../src/main/shellAlone'
+import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
 
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
@@ -386,13 +386,13 @@ describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
 
   it('names the foreground leader: its pid, its program\'s base name, and whether the shell started it', async () => {
     PS(`${SHELL} 1 ${SHELL} 250 -zsh\n250 ${SHELL} 250 250 /usr/local/bin/claude\n251 250 250 250 node\n`)
-    expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).toEqual({ shell: false, leader: 250, comm: 'claude', child: true })
+    expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).toEqual({ shell: false, leader: 250, comm: 'claude', child: true, group: [250, 251] })
     // A leader the shell did not start (a grandchild's group): not its child.
     PS(`${SHELL} 1 ${SHELL} 300 bash\n300 299 300 300 less\n`)
-    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({ shell: false, leader: 300, comm: 'less', child: false })
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({ shell: false, leader: 300, comm: 'less', child: false, group: [300] })
     // The foreground group's leader has gone: a program, unnamed.
     PS(`${SHELL} 1 ${SHELL} 400 bash\n401 400 400 400 sleep\n`)
-    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({ shell: false })
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({ shell: false, group: [401] })
   })
 
   it.each([
@@ -419,14 +419,14 @@ describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
 describe('inputHolder on Windows: the console\'s processes, fresh', () => {
   it('is the shell with only its own processes on the console; a program with any other, every pid and the shell\'s count kept', async () => {
     h.exec.mockResolvedValue(printed([HELPER, SHELL]))
-    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toEqual({ shell: true })
+    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toEqual({ shell: true, pids: [SHELL] })
     _resetShellAloneForTests()
     h.exec.mockResolvedValue(printed([HELPER, SHELL, 4242]))
     expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toEqual({ shell: false, pids: [SHELL, 4242], own: 1 })
     // Git Bash keeps two of its own on the console: two is still only the shell.
     _resetShellAloneForTests()
     h.exec.mockResolvedValue(printed([HELPER, SHELL, 101]))
-    expect(await inputHolder(SHELL, GIT_BASH, null, 'win32')).toEqual({ shell: true })
+    expect(await inputHolder(SHELL, GIT_BASH, null, 'win32')).toEqual({ shell: true, pids: [SHELL, 101] })
   })
 
   it('never shares an answer: two asks, two reads', async () => {
@@ -452,46 +452,5 @@ describe('parsePsRows', () => {
       { pid: 10, ppid: 1, pgid: 10, tpgid: -1, comm: 'bash' },
       { pid: 20, ppid: 10, pgid: 20, tpgid: 20, comm: 'Google Chrome Helper' },
     ])
-  })
-})
-
-describe('sameProgram: an agent key\'s two answers name one program', () => {
-  it('Unix: the same foreground leader', () => {
-    expect(sameProgram({ shell: false, leader: 5, comm: 'claude', child: true }, { shell: false, leader: 5, comm: 'claude', child: true })).toBe(true)
-    // The agent gone and another program started between the two: two leaders.
-    expect(sameProgram({ shell: false, leader: 5, comm: 'claude', child: true }, { shell: false, leader: 6, comm: 'claude', child: true })).toBe(false)
-  })
-
-  it('Windows: more of the same processes on the console in both than the shell\'s own', () => {
-    expect(sameProgram({ shell: false, pids: [100, 7], own: 1 }, { shell: false, pids: [100, 7, 8], own: 1 })).toBe(true)
-    expect(sameProgram({ shell: false, pids: [100, 7], own: 1 }, { shell: false, pids: [100, 8], own: 1 })).toBe(false)
-    expect(sameProgram({ shell: false, pids: [100, 7] }, { shell: false, pids: [100, 7], own: 1 })).toBe(false)
-    expect(sameProgram({ shell: false, pids: [100, 7], own: 1 }, { shell: false })).toBe(false)
-  })
-
-  it('never with the shell, or no answer', () => {
-    expect(sameProgram({ shell: true }, { shell: true })).toBe(false)
-    expect(sameProgram({ shell: false, leader: 5 }, { shell: true })).toBe(false)
-    expect(sameProgram(null, { shell: false, leader: 5 })).toBe(false)
-    expect(sameProgram({ shell: false, leader: 5 }, null)).toBe(false)
-  })
-})
-
-describe('namesAgent', () => {
-  const P = ['claude']
-  it('Unix: a program the shell started, under the agent\'s name or a script interpreter\'s; nothing else', () => {
-    expect(namesAgent({ shell: false, leader: 5, comm: 'claude', child: true }, P)).toBe(true)
-    expect(namesAgent({ shell: false, leader: 5, comm: 'node', child: true }, P)).toBe(true)
-    expect(namesAgent({ shell: false, leader: 5, comm: 'bun', child: true }, P)).toBe(true)
-    expect(namesAgent({ shell: false, leader: 5, comm: 'less', child: true }, P)).toBe(false)
-    expect(namesAgent({ shell: false, leader: 5, comm: 'claude', child: false }, P)).toBe(false)
-    expect(namesAgent({ shell: false, leader: 5, child: true }, P)).toBe(false)
-    expect(namesAgent({ shell: false }, P)).toBe(false)
-  })
-
-  it('Windows: any program on the console (it tells no names); never the shell or no answer', () => {
-    expect(namesAgent({ shell: false, pids: [100, 7], own: 1 }, P)).toBe(true)
-    expect(namesAgent({ shell: true }, P)).toBe(false)
-    expect(namesAgent(null, P)).toBe(false)
   })
 })

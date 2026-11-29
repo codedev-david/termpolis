@@ -130,7 +130,7 @@ const running = (pid: number): boolean => {
 function ioOf(t: RealTerminal, h: ChooserHome, writes: string[] = []): SwitchIO {
   const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
   // Asked both ways main asks it (HOLD-C R5 H5-1W/U): a mock agent is a script run by node, the name inputHolder gives it.
-  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()) }
+  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentPids: () => [4242] }
 }
 
 describe('the e2e fixture', () => {
