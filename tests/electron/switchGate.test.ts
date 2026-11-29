@@ -16,15 +16,15 @@ import { runAgyStep } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
-import { PROMPT_MARK, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter } from '../../src/main/shellIntegration'
-import { FRESH_TRIES, MARK_WAIT_MS, afterMark, markFloor, markLatest, onlyDraftAfter, switchGate } from '../../src/main/switchGate'
+import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastPromptMark } from '../../src/main/shellIntegration'
+import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, promptRule, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
 import type { SwitchWiring } from '../../src/main/accountSwitch'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState } from '../../src/main/shellIntegration'
-import { FakeTerminal, arm, holderOf, promptStateOf } from './_switchTerminal'
+import { CMD_MARK, FakeTerminal, arm, holderOf, promptStateOf } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
@@ -313,8 +313,7 @@ describe('the gate', () => {
       ['no verified mark (no integration)', LIVE, { alone: () => false }, {}],
       ['the mark with nothing entered after it', WAITING + 'claude', { alone: () => false }, {}],
       ['no mark state (a Windows shell with no integration)', UP, { alone: () => false, marks: null }, {}],
-      // The filter's word alone, the screen showing the launch line: the mark's state is a condition of its own (H5-1W/U b).
-      ['main\'s filter saw no line entered after the mark, whatever the screen shows', UP, { alone: () => false, marks: { marks: 1, entered: false } }, {}],
+      // Under ConPTY only an accepted mark tells a line entered (H6-1): the ConPTY tests below.
       ['the agent\'s UI not at the foot', UP, { alone: () => false }, { atFoot: () => false }],
       ['the lease let go', UP, { alone: () => false }, { lease: { held: () => false, deadline: Infinity, wrote: 0 } }],
       ['the deadline passed', UP, { alone: () => false }, { lease: { held: () => true, deadline: -1, wrote: 0 } }],
@@ -338,7 +337,7 @@ describe('the gate', () => {
     const back = probe(UP + '\r\n' + WAITING, { alone: () => false })
     expect(await gateOf(back.io).write('agent', ESC)).toBe(false)
     // The same screen, though main's filter still counts a line entered after a mark: the screen's veto stands on its own.
-    const backEntered = probe(UP + '\r\n' + WAITING, { alone: () => false, marks: { marks: 2, entered: true } })
+    const backEntered = probe(UP + '\r\n' + WAITING, { alone: () => false, marks: { marks: 2, entered: true, hooked: false, path: null } })
     expect(await gateOf(backEntered.io).write('agent', ESC)).toBe(false)
     expect(backEntered.keys).toEqual([])
     expect([...reported.keys, ...marked.keys, ...back.keys]).toEqual([])
@@ -484,30 +483,171 @@ describe('the gate', () => {
     expect(p.keys).toEqual([ESC])
   })
 
-  // As Windows PowerShell's output reached main, from a real ConPTY (shellIntegrationSpawn.win.test.ts): the mark, then the line break
-  // painted before the prompt. Without the ConPTY reading no shell key could go out on Windows after any output.
+  // Windows (ConPTY, HOLD-C R6): marks keep their order among themselves, but not against the text they come with, so a line feed is
+  // read for nothing. As Windows PowerShell's output reached main from a real ConPTY (shellIntegrationSpawn.win.test.ts): the mark, then
+  // the line break painted before the prompt.
   const CONPTY_PROMPT = `${E}[m\r\nPS C:\\x> `
-  it('ConPTY: a line break ahead of any text after the mark is the prompt\'s own; one after text is a line entered', async () => {
-    expect(onlyDraftAfter(CONPTY_PROMPT)).toBe(false)
-    expect(onlyDraftAfter(CONPTY_PROMPT, true)).toBe(true)
-    expect(onlyDraftAfter('', true)).toBe(true)
-    expect(onlyDraftAfter(`\r\n${E}]0;t\x07\r\n`, true)).toBe(true)
-    expect(onlyDraftAfter(CONPTY_PROMPT + 'echo hi', true)).toBe(true)
-    expect(onlyDraftAfter(CONPTY_PROMPT + 'echo hi\r\n', true)).toBe(false)
-    expect(onlyDraftAfter('PS C:\\x> \r\n', true)).toBe(false)
-    // The wipe and the alternate screen are refused either way.
-    expect(onlyDraftAfter(`\r\n${E}[2J` + 'PS> ', true)).toBe(false)
-    expect(onlyDraftAfter(`\r\n${E}[?1049h`, true)).toBe(false)
-    // The IO says which: markLatest reads it, and the gate's shell key goes out on Windows as it does elsewhere.
-    const io = at(MARKED + CONPTY_PROMPT)
-    expect(markLatest(io, 'probe', 0)).toBe(false)
-    expect(markLatest({ ...io, conpty: true }, 'probe', 0)).toBe(true)
-    const p = probe(MARKED + CONPTY_PROMPT, { alone: () => true })
-    expect(await gateOf({ ...p.io, conpty: true }).write('shell', 'x')).toBe(true)
+  const win = (raw: string, opts: ProbeOpts = {}): Probe => {
+    const p = probe(raw, opts)
+    return { ...p, io: { ...p.io, conpty: true } }
+  }
+  it('ConPTY, PowerShell (H6-1): a hooked prompt mark with no accepted mark after it is current, whatever line feeds come with it', async () => {
+    const rule = (raw: string, draft: string | null = ''): string | null => promptRule(win(raw).io, 'probe', 0, draft)
+    expect(rule(REPORT + HOOKED_MARK + CONPTY_PROMPT)).toBeNull()
+    // ConPTY's reorder: the mark ahead of the prompt's text, a line feed after both. Nothing was taken.
+    expect(rule(REPORT + HOOKED_MARK + 'PS C:\\x> \r\n')).toBeNull()
+    expect(rule(REPORT + HOOKED_MARK + CONPTY_PROMPT + 'echo hi\r\n', null)).toBeNull()
+    // A line taken: the accepted mark after the prompt's, wherever its text went.
+    expect(rule(REPORT + HOOKED_MARK + CONPTY_PROMPT + 'Read-Host\r\n' + ACCEPT_MARK)).toBe('accepted-after-prompt')
+    expect(rule(REPORT + HOOKED_MARK + ACCEPT_MARK + CONPTY_PROMPT)).toBe('accepted-after-prompt')
+    // An accepted mark before the latest prompt mark is history.
+    expect(rule(REPORT + HOOKED_MARK + ACCEPT_MARK + 'out\r\n' + HOOKED_MARK + CONPTY_PROMPT)).toBeNull()
+    // No PSReadLine (or Git Bash's bash before 4.4): the prompt mark is plain, and the shell key is refused, the reason said.
+    expect(rule(REPORT + PROMPT_MARK + CONPTY_PROMPT)).toBe('no-hook')
+    // The gate: a shell key at the hooked prompt.
+    const p = win(REPORT + HOOKED_MARK + CONPTY_PROMPT, { alone: () => true })
+    expect(await gateOf(p.io).write('shell', 'x')).toBe(true)
     expect(p.keys).toEqual(['x'])
-    const q = probe(MARKED + CONPTY_PROMPT, { alone: () => true })
-    expect(await gateOf(q.io).write('shell', 'x')).toBe(false)
-    expect(q.keys).toEqual([])
+    // A line typed ahead and taken (one that runs Read-Host): the OS sees only the shell, the accepted mark refuses (H6-1).
+    for (const [raw, why] of [
+      [REPORT + HOOKED_MARK + CONPTY_PROMPT + 'Read-Host\r\n' + ACCEPT_MARK + 'Input: ', 'accepted-after-prompt'],
+      [REPORT + PROMPT_MARK + CONPTY_PROMPT, 'no-hook'],
+    ] as const) {
+      const lines: string[] = []
+      const q = win(raw, { alone: () => true })
+      const gate = gateOf({ ...q.io, log: (l) => lines.push(l) })
+      expect(await gate.write('shell', LINE_CLEAR.powershell)).toBe(false)
+      expect(q.keys).toEqual([])
+      expect(gate.lastRefusal).toBe(why)
+      expect(lines).toEqual([`[switch gate] probe: shell key refused: ${why}`])
+    }
+  })
+
+  it('ConPTY, PowerShell (H6-1): an agent key needs an accepted mark after the latest prompt mark', async () => {
+    const AGENT: InputHolder = { shell: false, pids: [10, 20], own: 1 }
+    const up = REPORT + HOOKED_MARK + CONPTY_PROMPT + 'claude\r\n' + ACCEPT_MARK + FRAME + '\r\n' + FOOTER
+    const p = win(up, { holder: async () => AGENT })
+    expect(lineEntered(p.io, 'probe')).toBe(true)
+    expect(await gateOf(p.io).write('agent', ESC)).toBe(true)
+    // ConPTY's line feeds after the mark are no line entered.
+    const fed = win(REPORT + HOOKED_MARK + 'claude\r\n' + FRAME + '\r\n' + FOOTER, { holder: async () => AGENT })
+    expect(lineEntered(fed.io, 'probe')).toBe(false)
+    const gate = gateOf(fed.io)
+    expect(await gate.write('agent', ESC)).toBe(false)
+    expect(gate.lastRefusal).toBe('not-entered')
+    // main's filter counting a line entered with the output showing no accepted mark after the latest prompt: the output vetoes.
+    const told = win(REPORT + HOOKED_MARK + CONPTY_PROMPT, { holder: async () => AGENT, marks: { marks: 1, entered: true, hooked: true, path: null } })
+    expect(lineEntered(told.io, 'probe')).toBe(false)
+    // The output showing an accepted mark main's filter did not count: the filter vetoes.
+    const unseen = win(REPORT + HOOKED_MARK + CONPTY_PROMPT + 'claude\r\n' + ACCEPT_MARK, { holder: async () => AGENT, marks: { marks: 1, entered: false, hooked: true, path: null } })
+    expect(lineEntered(unseen.io, 'probe')).toBe(false)
+    // Without PSReadLine no accepted mark ever comes: no agent key.
+    const plain = win(REPORT + PROMPT_MARK + 'claude\r\n' + FRAME, { holder: async () => AGENT })
+    expect(lineEntered(plain.io, 'probe')).toBe(false)
+    expect([...fed.keys, ...plain.keys]).toEqual([])
+    expect(p.keys).toEqual([ESC])
+  })
+
+  it('ConPTY, cmd (H6-2): only its own PROMPT, its settled cursor row exactly the mark\'s folder, ">" and what the gate typed', async () => {
+    const rule = (raw: string, draft: string | null = ''): string | null => promptRule(win(raw).io, 'probe', 0, draft)
+    expect(rule('C:\\repo>' + CMD_MARK)).toBeNull()
+    // The screen, not the byte order: the mark ahead of the prompt's text reads the same.
+    expect(rule(CMD_MARK + '\r\nC:\\repo>')).toBeNull()
+    expect(rule('C:\\repo>' + CMD_MARK + 'dir', 'dir')).toBeNull()
+    expect(rule('C:\\repo>' + CMD_MARK + 'dir', null)).toBeNull()
+    // Typed by someone else, or not yet echoed: not exactly what the gate wrote.
+    expect(rule('C:\\repo>' + CMD_MARK + 'dir', '')).toBe('screen-mismatch')
+    expect(rule('C:\\repo>' + CMD_MARK, 'dir')).toBe('screen-mismatch')
+    // The line taken and its output drawn; the cursor moved back into the line; another folder's prompt.
+    expect(rule('C:\\repo>' + CMD_MARK + 'dir\r\n Volume in drive C')).toBe('screen-mismatch')
+    expect(rule('C:\\repo>' + CMD_MARK + 'dir' + `${E}[2D`, 'dir')).toBe('screen-mismatch')
+    // The draft before the cursor, with more after it: not exactly the draft.
+    expect(rule('C:\\repo>' + CMD_MARK + 'dirXY' + `${E}[2D`, 'dir')).toBe('screen-mismatch')
+    expect(rule('D:\\other>' + CMD_MARK)).toBe('screen-mismatch')
+    expect(rule('D:\\other>' + CMD_MARK, null)).toBe('screen-mismatch')
+    // A PROMPT of the person's own: a plain mark, no shell key.
+    expect(rule('[C:\\repo]>' + PROMPT_MARK_ST)).toBe('no-hook')
+    // lineEntered reads the screen: on the prompt, nothing entered; off it, a line was.
+    expect(lineEntered(win('C:\\repo>' + CMD_MARK + 'claude').io, 'probe')).toBe(false)
+    expect(lineEntered(win('C:\\repo>' + CMD_MARK + 'claude\r\n' + FRAME).io, 'probe')).toBe(true)
+    // The gate waits for a quiet spell of QUIET_MS after the output last changed, then asks the OS.
+    const p = win('C:\\repo>' + CMD_MARK, { alone: () => true, onWrite: (key, raw) => raw + key })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', 'claude')).toBe(true)
+    expect(p.io.now()).toBeGreaterThanOrEqual(QUIET_MS)
+    // What it typed is the draft the next key's check reads.
+    expect(await gate.write('shell', ' --resume')).toBe(true)
+    expect(p.keys).toEqual(['claude', ' --resume'])
+    // Output that never settles: refused once SETTLE_MAX_MS has passed, nothing typed.
+    const busy = win('C:\\repo>' + CMD_MARK, { alone: () => true, onSleep: (raw) => raw + `${E}[0m` })
+    const g2 = gateOf(busy.io)
+    expect(await g2.write('shell', 'x')).toBe(false)
+    expect(g2.lastRefusal).toBe('unsettled')
+    expect(busy.io.now()).toBeGreaterThanOrEqual(SETTLE_MAX_MS)
+    expect(busy.keys).toEqual([])
+    // Someone typed at the prompt before the switch did: refused, the reason said.
+    const typed = win('C:\\repo>' + CMD_MARK + 'del *', { alone: () => true })
+    const g3 = gateOf(typed.io)
+    expect(await g3.write('shell', LINE_CLEAR.cmd)).toBe(false)
+    expect(g3.lastRefusal).toBe('screen-mismatch')
+    // A line run while the screen settled: the key's own turn reads the screen again, and nothing is typed (H5-3).
+    let once = false
+    const late = win('C:\\repo>' + CMD_MARK, { alone: () => true, onSleep: (raw) => (once ? raw : ((once = true), raw + 'dir\r\n Volume in drive C\r\n')) })
+    const g4 = gateOf(late.io)
+    expect(await g4.write('shell', 'x')).toBe(false)
+    expect(g4.lastRefusal).toBe('screen-mismatch')
+    expect(late.keys).toEqual([])
+    // The terminal closed while the OS was asked: no key, the OS's silence the reason.
+    let gone = false
+    const shut = win('C:\\repo>' + CMD_MARK)
+    const g5 = gateOf({ ...shut.io, output: (id: string) => (gone ? null : shut.io.output(id)), inputHolder: async () => { gone = true; return null } })
+    expect(await g5.write('shell', 'x')).toBe(false)
+    expect(g5.lastRefusal).toBe('no-os')
+    expect(shut.keys).toEqual([])
+  })
+
+  it('macOS and Linux (H6-3): the screen from the mark to the cursor one logical line ending in the draft; an accepted mark vetoes', async () => {
+    const narrow = (raw: string, cols = 40): SwitchIO => probe(raw, { cols, rows: 10 }).io
+    const rule = (raw: string, draft: string | null = '', cols = 40): string | null => promptRule(narrow(raw, cols), 'probe', 0, draft)
+    const long = 'p'.repeat(57) + ' $ '
+    // bash 3.2's readline: a prompt longer than the pane, a line feed where a row fills, then the line typed, wrapped again.
+    const typed = 'echo ' + 'x'.repeat(50)
+    const drawn = REPORT + long.slice(0, 40) + '\r\n' + long.slice(40) + PROMPT_MARK + typed.slice(0, 20) + '\r\n' + typed.slice(20)
+    expect(rule(drawn)).toBeNull()
+    expect(rule(drawn, typed)).toBeNull()
+    expect(rule(REPORT + PROMPT_MARK + long + typed, typed)).toBeNull()
+    // A row break that is no wrap (the row above not full): a line entered.
+    expect(rule(REPORT + PROMPT_MARK + '$ ls\r\nfile')).toBe('screen-mismatch')
+    // The draft must end the line.
+    expect(rule(REPORT + PROMPT_MARK + '$ claude', 'claude')).toBeNull()
+    expect(rule(REPORT + PROMPT_MARK + '$ claud', 'claude')).toBe('screen-mismatch')
+    // An accepted mark after the latest prompt mark refuses, whatever the screen shows.
+    expect(rule(REPORT + HOOKED_MARK + '$ ' + ACCEPT_MARK)).toBe('accepted-after-prompt')
+    expect(rule(REPORT + HOOKED_MARK + '$ ' + ACCEPT_MARK + '\r\n' + HOOKED_MARK + '$ ')).toBeNull()
+    // lineEntered: an accepted mark the filter and the output both show; or no longer one logical line; or the mark gone.
+    expect(lineEntered(probe(REPORT + HOOKED_MARK + '$ claude\r\n' + ACCEPT_MARK).io, 'probe')).toBe(true)
+    expect(lineEntered(probe(REPORT + PROMPT_MARK + '$ claude\r\n' + FRAME).io, 'probe')).toBe(true)
+    expect(lineEntered(probe(REPORT + PROMPT_MARK + '$ claude').io, 'probe')).toBe(false)
+    expect(lineEntered(probe('', { marks: { marks: 1, entered: true, hooked: true, path: null } }).io, 'probe')).toBe(true)
+    expect(lineEntered({ ...probe('', { marks: { marks: 1, entered: true, hooked: true, path: null } }).io, output: () => null }, 'probe')).toBe(true)
+    expect(lineEntered(probe(REPORT + PROMPT_MARK, { marks: { marks: 0, entered: false, hooked: false, path: null } }).io, 'probe')).toBeNull()
+    expect(lineEntered(probe(REPORT + PROMPT_MARK, { marks: null }).io, 'probe')).toBeNull()
+    // The gate's own echo keeps its key's check: a draft typed in two writes.
+    const p = probe(WAITING, { alone: () => true, onWrite: (key, raw) => (key === '\x7f' ? raw.slice(0, -1) : raw + key.replace(/[\x00-\x1f]/g, '')) })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(await gate.write('shell', 'claude')).toBe(true)
+    expect(await gate.write('shell', ' --x')).toBe(true)
+    // A Backspace takes one character off the draft; a key the shell did not echo leaves the screen short of it.
+    expect(await gate.write('shell', '\x7f')).toBe(true)
+    expect(await gate.write('shell', 'y')).toBe(true)
+    expect(p.keys).toEqual([LINE_CLEAR.posix, 'claude', ' --x', '\x7f', 'y'])
+    const q = probe(WAITING, { alone: () => true })
+    const g2 = gateOf(q.io)
+    expect(await g2.write('shell', 'abc')).toBe(true)
+    expect(await g2.write('shell', 'd')).toBe(false)
+    expect(g2.lastRefusal).toBe('screen-mismatch')
+    expect(q.keys).toEqual(['abc'])
   })
 
   it('a mark followed by the agent\'s drawing, or a wipe, is not latest', () => {
@@ -809,85 +949,82 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
     }
   })
 
-  it('state(): verified marks, BEL or ST, counted; a line feed or a 133;C after the latest is a line entered (H5-1W/U (b))', () => {
+  it('state(): verified prompt marks, BEL or ST, counted; only an accepted mark after the latest is a line entered (HOLD-C R6)', () => {
     const st = `${E}]7378;${nonce}${E}\\`
+    const accepted = `${E}]7378;${nonce};C\x07`
     const f = createPromptMarkFilter(nonce)
-    expect(f.state()).toEqual({ marks: 0, entered: false })
-    // Before any mark, nothing is entered.
-    f.push('banner\r\n')
-    expect(f.state()).toEqual({ marks: 0, entered: false })
+    expect(f.state()).toEqual({ marks: 0, entered: false, hooked: false, path: null })
+    // Before any mark, nothing is entered, an accepted mark included.
+    f.push('banner\r\n' + accepted)
+    expect(f.state()).toEqual({ marks: 0, entered: false, hooked: false, path: null })
     expect(f.push('$ ' + st)).toBe('$ ' + PROMPT_MARK_ST)
     expect(PROMPT_MARK_ST).toHaveLength(PROMPT_MARK.length + 1)
-    expect(f.state()).toEqual({ marks: 1, entered: false })
-    f.push('ls')
+    expect(f.state()).toEqual({ marks: 1, entered: false, hooked: false, path: null })
+    // Line feeds and a 133;C are read for nothing (ConPTY's order, readline's wraps).
+    f.push('ls\r\n' + `${E}]133;C\x07`)
     expect(f.state().entered).toBe(false)
-    f.push('\r\n')
-    expect(f.state()).toEqual({ marks: 1, entered: true })
-    f.push(genuine)
-    expect(f.state()).toEqual({ marks: 2, entered: false })
-    f.push(`${E}]133;C\x07`)
-    expect(f.state()).toEqual({ marks: 2, entered: true })
-    // A forged mark neither counts nor makes the latest one latest again.
-    f.push(`${E}]7378;${'e'.repeat(32)}\x07`)
-    expect(f.state()).toEqual({ marks: 2, entered: true })
+    expect(f.push(accepted)).toBe(ACCEPT_MARK)
+    expect(ACCEPT_MARK).toHaveLength(accepted.length)
+    expect(f.state()).toEqual({ marks: 1, entered: true, hooked: false, path: null })
+    // A hooked prompt mark: counted, nothing entered at it yet.
+    expect(f.push(`${E}]7378;${nonce};H\x07`)).toBe(HOOKED_MARK)
+    expect(f.state()).toEqual({ marks: 2, entered: false, hooked: true, path: null })
+    // A forged mark, or a forged accepted mark, neither counts nor enters.
+    f.push(`${E}]7378;${'e'.repeat(32)}\x07` + `${E}]7378;${'e'.repeat(32)};C\x07` + ACCEPT_MARK)
+    expect(f.state()).toEqual({ marks: 2, entered: false, hooked: true, path: null })
+    f.push(accepted)
+    expect(f.state().entered).toBe(true)
+    // cmd's own prompt: its folder, ended by ST, the same length out.
+    const cmd = `${E}]7378;${nonce};P;C:\\Users\\a b${E}\\`
+    const out = f.push('C:\\Users\\a b>' + cmd)
+    expect(out).toBe('C:\\Users\\a b>' + PROMPT_MARK_HEAD + ';P;C:\\Users\\a b' + `${E}\\`)
+    expect(out).toHaveLength(('C:\\Users\\a b>' + cmd).length)
+    expect(f.state()).toEqual({ marks: 3, entered: false, hooked: false, path: 'C:\\Users\\a b' })
     // A copy: what the caller does with it leaves the filter as it was.
     const s1 = f.state()
-    s1.entered = false
-    expect(f.state().entered).toBe(true)
+    s1.entered = true
+    expect(f.state().entered).toBe(false)
   })
 
-  it('ConPTY (Windows): a line break ahead of any text after the mark is the prompt\'s own repaint; one after text is a line entered', () => {
-    // As Windows PowerShell's output reached main (shellIntegrationSpawn.win.test.ts): the mark, then the line break before the prompt.
-    const posix = createPromptMarkFilter(nonce)
-    posix.push(`R5-ok${E}]9;9;C:\\x\x07${genuine}\r\nPS C:\\x> `)
-    expect(posix.state().entered).toBe(true)
-    const f = createPromptMarkFilter(nonce, { conpty: true })
-    f.push(`R5-ok${E}]9;9;C:\\x\x07${genuine}${E}[m\r\nPS C:\\x> `)
-    expect(f.state()).toEqual({ marks: 1, entered: false })
-    f.push(`${E}[?25l${E}[93mecho${E}[?25h`)
-    expect(f.state().entered).toBe(false)
-    f.push('\r\n')
-    expect(f.state().entered).toBe(true)
-    // Escape sequences are not text, split over chunks or not (CSI, OSC by BEL or ST, DCS, a two-byte ESC).
-    for (const noise of [`${E}[1;67H`, `${E}]0;title\x07`, `${E}]0;ti${E}\\`, `${E}Pq#0${E}\\`, `${E}7`, '\r', '\x7f', `${E}_x\x07`, `${E}^x\x07`]) {
-      for (let cut = 0; cut <= noise.length; cut++) {
-        const g = createPromptMarkFilter(nonce, { conpty: true })
-        g.push(genuine + noise.slice(0, cut))
-        g.push(noise.slice(cut) + '\n')
-        expect(g.state(), JSON.stringify(noise) + ' cut ' + cut).toEqual({ marks: 1, entered: false })
-        g.push('x\n')
-        expect(g.state().entered, JSON.stringify(noise)).toBe(true)
+  it('a mark\'s suffix: ";H", ";C" or ";P;" and a folder with no control character; anything else is void, split over chunks or not', () => {
+    for (const bad of [';X', ';HH', ';C;', ';P;', ';P', ';Px', `;P;a${'\x01'}b`, ';h', ';c', 'H']) {
+      const g = createPromptMarkFilter(nonce)
+      expect(g.push(`${E}]7378;${nonce}${bad}\x07`) + g.flush(), JSON.stringify(bad)).toContain(`${E}]7379;`)
+      expect(g.state().marks, JSON.stringify(bad)).toBe(0)
+    }
+    for (const good of [';H\x07', ';C\x07', `;P;D:\\x y${E}\\`]) {
+      const text = 'a' + `${E}]7378;${nonce}${good}` + 'b'
+      for (let cut = 0; cut <= text.length; cut++) {
+        const g = createPromptMarkFilter(nonce)
+        const out = g.push(text.slice(0, cut)) + g.push(text.slice(cut)) + g.flush()
+        expect(out, JSON.stringify(good) + ' cut ' + cut).not.toContain(`${E}]7379;`)
+        expect(out).toHaveLength(text.length)
       }
     }
-    // A 133;C always counts; a void mark's rest is the sequence's, not text; each mark starts over.
-    const c = createPromptMarkFilter(nonce, { conpty: true })
-    c.push(genuine + `${E}]133;C\x07`)
-    expect(c.state().entered).toBe(true)
-    const v = createPromptMarkFilter(nonce, { conpty: true })
-    v.push(genuine + `${E}]7378;${'e'.repeat(32)}\x07\n`)
-    expect(v.state().entered).toBe(false)
-    v.push('PS> ls\r\n')
-    expect(v.state().entered).toBe(true)
-    v.push(`out${E}[3`)
-    v.push(genuine)
-    expect(v.state()).toEqual({ marks: 2, entered: false })
-    v.push('\r\n')
-    expect(v.state().entered).toBe(false)
-    // An ESC inside a string that is not its ST leaves the string open: what follows, up to its end, is still the sequence's.
-    const s = createPromptMarkFilter(nonce, { conpty: true })
-    s.push(genuine + `${E}]0;a${E}Xb\n`)
-    expect(s.state().entered).toBe(false)
-    s.push(`c\x07\n`)
-    expect(s.state().entered).toBe(false)
-    s.push('d\n')
-    expect(s.state().entered).toBe(true)
-    // Before the first mark nothing is scanned, so nothing carries over to it.
-    const b = createPromptMarkFilter(nonce, { conpty: true })
-    b.push(`text${E}]0;unterminated`)
-    b.push(genuine + '\n')
-    expect(b.state()).toEqual({ marks: 1, entered: false })
-    b.push('a\n')
-    expect(b.state().entered).toBe(true)
+    // A folder's mark cut at the chunk's end is held while it may still end, and voided once it can no longer be one.
+    const h = createPromptMarkFilter(nonce)
+    expect(h.push(`>${E}]7378;${nonce};P;C:\\re`)).toBe('>')
+    expect(h.push(`po${E}\\`)).toBe(PROMPT_MARK_HEAD + ';P;C:\\repo' + `${E}\\`)
+    const k = createPromptMarkFilter(nonce)
+    expect(k.push(`${E}]7378;${nonce};Q`)).toContain(`${E}]7379;`)
+    for (const open of [';Xyzw', `;P;a${'\x01'}bc`]) {
+      const g = createPromptMarkFilter(nonce)
+      expect(g.push(`${E}]7378;${nonce}${open}`), JSON.stringify(open)).toContain(`${E}]7379;`)
+    }
+    const n = createPromptMarkFilter(nonce)
+    expect(n.push(`${E}]7378;${nonce}`.slice(0, 5) + 'zz')).not.toContain(PROMPT_MARK_HEAD)
+  })
+
+  it('lastPromptMark reads a folder\'s mark to its BEL or ST, whichever comes first; a cut or empty one gives no folder', () => {
+    const H = PROMPT_MARK_HEAD
+    const bel = `${H};P;C:\\a\x07`
+    expect(lastPromptMark('x' + bel)).toEqual({ at: 1, len: bel.length, hooked: false, path: 'C:\\a' })
+    expect(lastPromptMark(bel + `b${E}\\`)).toEqual({ at: 0, len: bel.length, hooked: false, path: 'C:\\a' })
+    const st = `${H};P;C:\\a${E}\\`
+    expect(lastPromptMark(st + 'b\x07')).toEqual({ at: 0, len: st.length, hooked: false, path: 'C:\\a' })
+    expect(lastPromptMark(`${H};P;C:\\a`)).toEqual({ at: 0, len: H.length, hooked: false, path: null })
+    expect(lastPromptMark(`${H};P;\x07`)).toEqual({ at: 0, len: H.length, hooked: false, path: null })
+    expect(lastPromptMark(H)).toEqual({ at: 0, len: H.length, hooked: false, path: null })
   })
 })
 
@@ -920,7 +1057,7 @@ describe('static: no byte reaches a user\'s terminal except through the gate', (
     expect([...src.matchAll(/\bwriter!\(/g)]).toHaveLength(1)
     // The write is `put`'s, and `put` is called only as the last of a key's checks, in the turn they pass.
     expect([...src.matchAll(/\bput\(\)/g)]).toHaveLength(2)
-    expect([...src.matchAll(/&& mayWrite\(\) && put\(\)/g)]).toHaveLength(2)
+    expect([...src.matchAll(/const veto = (?:rule\(\) \?\? )?mayWrite\(\)\n\s*return veto === null \? put\(\) : refuse\(/g)]).toHaveLength(2)
     expect(src.indexOf('writer!(')).toBeGreaterThan(src.indexOf('const put = (): true => {'))
     // The writer is read from the armed IO in one place, by the symbol only this file holds.
     expect([...src.matchAll(/\[WRITER\]/g)]).toHaveLength(2)

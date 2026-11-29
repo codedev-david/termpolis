@@ -109,10 +109,15 @@ describe('integrationEnv', () => {
     expect(env.PROMPT_COMMAND).toContain('$PWD')
     // Through `builtin`, so an alias or function of the person's named printf cannot stop the report.
     // HOLD-C R4 (H4-3): the prompt mark's nonce taken from the environment at the first prompt, kept unexported. HOLD-C R5: the mark
-    // ends PS1 (after the person's own command, which may set it), named by its variable, and is put there once.
+    // ends PS1 (after the person's own command, which may set it), named by its variable, and is put there once. HOLD-C R6 (H6-3): bash
+    // 4.4 and later print the accepted mark in PS0 as they take a line, and say so in the prompt mark (";H"); bash 3.2 has no PS0.
     expect(env.PROMPT_COMMAND).toBe(String.raw`__termpolis_pn=${'$'}{__termpolis_pn-${'$'}{TERMPOLIS_PROMPT_NONCE-}}; builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null; ` +
       String.raw`builtin printf '\033]7;file://%s%s\007' "${'$'}{HOSTNAME:-}" "$PWD"; ` +
-      String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn}\a\]'; case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac`)
+      String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn}\a\]'; ` +
+      String.raw`if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then ` +
+      String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn};H\a\]'; __termpolis_p0='\e]7378;${'$'}{__termpolis_pn};C\a'; ` +
+      String.raw`case "${'$'}{PS0-}" in *"$__termpolis_p0") ;; *) PS0="${'$'}{PS0-}$__termpolis_p0";; esac; fi; ` +
+      String.raw`case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac`)
     expect(env[INTEGRATION_MARKER]).toBe('1')
   })
 
@@ -155,7 +160,10 @@ describe('integrationEnv', () => {
 
   it('HOLD-C R5 H5-2: cmd\'s prompt ends in the prompt mark with its nonce, ended by ST, only when it has one', () => {
     const n = 'ab'.repeat(16)
-    expect(integrationEnv('cmd', {}, null, n).PROMPT).toBe(`$e]133;A$e\\$e]9;9;$p$e\\$p$g$e]133;B$e\\$e]7378;${n}$e\\`)
+    // HOLD-C R6 (H6-2): Termpolis's own PROMPT (none set, or $P$G in any case) carries its folder, which the gate reads the screen
+    // against; a PROMPT of the person's own has the plain mark, and no shell key.
+    expect(integrationEnv('cmd', {}, null, n).PROMPT).toBe(`$e]133;A$e\\$e]9;9;$p$e\\$p$g$e]133;B$e\\$e]7378;${n};P;$p$e\\`)
+    expect(integrationEnv('cmd', { PROMPT: ' $P$G ' }, null, n).PROMPT!.endsWith(`$e]7378;${n};P;$p$e\\`)).toBe(true)
     expect(integrationEnv('cmd', { PROMPT: '$t$g' }, null, n).PROMPT!.endsWith(`$t$g$e]133;B$e\\$e]7378;${n}$e\\`)).toBe(true)
     expect(integrationEnv('cmd', {}, null, '').PROMPT).not.toContain('7378')
   })
@@ -412,11 +420,14 @@ describe('zsh start-up files', () => {
       source('.zshrc'),
       `if [[ -o login ]]; then ${HANDBACK}; else ${DONE}; fi`,
       // The report, then Termpolis's ready mark (#29): this file ran to its end, so lumopolis is defined here.
-      // The prompt mark (HOLD-C R5) put back at the end of PS1 at every prompt, once.
+      // The prompt mark (HOLD-C R5) put back at the end of PS1 at every prompt, once; it says ";H": zsh has preexec (HOLD-C R6 H6-3).
       String.raw`function __termpolis_report_cwd { builtin printf '\033]7;file://%s%s\007\033]7377;ready\007' "${'$'}{HOST-}" "$PWD"; ` +
-        String.raw`builtin local __termpolis_m=$'%{\e]7378;'"${'$'}{__termpolis_pn-}"$'\a%}'; PS1="${'$'}{PS1%"$__termpolis_m"}$__termpolis_m"; }`,
+        String.raw`builtin local __termpolis_m=$'%{\e]7378;'"${'$'}{__termpolis_pn-}"$';H\a%}'; PS1="${'$'}{PS1%"$__termpolis_m"}$__termpolis_m"; }`,
+      // The accepted mark, printed as zsh takes a line to run it.
+      String.raw`function __termpolis_accepted { builtin printf '\033]7378;%s;C\007' "${'$'}{__termpolis_pn-}"; }`,
       'builtin autoload -Uz add-zsh-hook',
       'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi',
+      'if ! add-zsh-hook preexec __termpolis_accepted 2>/dev/null; then preexec_functions+=(__termpolis_accepted); fi',
       `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi`,
     ])
     // Appended to, never replacing, a precmd of the person's (oh-my-zsh, powerlevel10k, starship).
@@ -442,7 +453,9 @@ describe('the fish integration file', () => {
     expect(f).toContain(String.raw`builtin printf '\e]7;file://%s%s\a' "$hostname" "$PWD"`)
     // The prompt mark (HOLD-C R5) ends the prompt: the person's own prompt kept under another name, then the mark.
     expect(f).toContain('builtin functions -c fish_prompt __termpolis_user_prompt')
-    expect(f).toContain(String.raw`        builtin printf '\e]7378;%s\a' "$__termpolis_pn"` + '\n    end')
+    expect(f).toContain(String.raw`        builtin printf '\e]7378;%s;H\a' "$__termpolis_pn"` + '\n    end')
+    // The accepted mark (HOLD-C R6 H6-3), as fish takes a line to run it.
+    expect(f).toContain('function __termpolis_accepted --on-event fish_preexec\n' + String.raw`        builtin printf '\e]7378;%s;C\a' "$__termpolis_pn"`)
     // The prompt mark's nonce, read once and out of the environment before anything is started (HOLD-C R4, H4-3).
     expect(f).toContain('builtin set -g __termpolis_pn "$TERMPOLIS_PROMPT_NONCE"\n    builtin set -e TERMPOLIS_PROMPT_NONCE')
   })
