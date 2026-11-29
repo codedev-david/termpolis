@@ -6,6 +6,7 @@
 // waits for its turn to end (the store's queuedSwitches): it never interrupts one.
 import { ACCOUNT_AGENT_LABEL } from '../../../shared/agentAccounts'
 import type { AccountAgent, AccountRowView } from '../../../shared/agentAccounts'
+import { refusalWords } from '../../../shared/accountSwitch'
 import type { SwitchOutcome, SwitchProgress } from '../../../shared/accountSwitch'
 import type { AccountsAPI, TermpolisAPI, TerminalSession } from '../types'
 import { v4 as uuid } from 'uuid'
@@ -144,16 +145,17 @@ export function cardFor(o: SwitchOutcome, run: Pick<SwitchRun, 'agent' | 'to' | 
       return null
     // Where the operating system itself still showed a program running, the card says so before it offers the user's word
     // that the agent has exited: that word is for a terminal sitting at its prompt (SAFETY-R2-4).
+    // The gate's reason for typing nothing, and what it left typed, in plain words (HOLD-C R7 H7-6).
     case 'unknown-exit':
       return {
         what: o.osSees ? 'The operating system still shows a program running in this terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`,
-        now: `${name} is as you left it, on ${from}. Quit ${name} yourself, then press Try again.${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
+        now: `${name} is as you left it, on ${from}. ${refusalWords(o) || `Quit ${name} yourself, then press Try again.`}${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
         actions: [TRY_AGAIN, { kind: 'exited', label: 'It has exited, switch now' }, ...newTerminal, CLOSE],
       }
     case 'exit-unconfirmed':
       return {
         what: o.osSees ? `${name} didn't confirm it exited, and the operating system still shows a program running in this terminal, so Termpolis typed nothing more.` : `${name} didn't confirm it exited, so Termpolis typed nothing more.`,
-        now: `${name} may still be running here, on ${o.relaunched ? to : from}.${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
+        now: `${name} may still be running here, on ${o.relaunched ? to : from}.${refusalWords(o) ? ` ${refusalWords(o)}` : ''}${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
         actions: [TRY_AGAIN, { kind: 'exited', label: 'It has exited, switch now' }, ...newTerminal, CLOSE],
       }
     case 'agent-alive':

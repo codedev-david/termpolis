@@ -71,6 +71,7 @@ function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => 
     now: () => now,
     ...(opts.alone ? { shellAlone: async () => opts.alone!(), inputHolder: async () => holderOf(opts.alone!()) } : {}),
     promptState: () => promptStateOf(raw),
+    agentPids: () => [4242],
   }
   return { io, keys, raw: () => raw }
 }
@@ -148,13 +149,14 @@ describe('H3-1, H3-2: a stale frame, and the Enter after /exit (Codex R2 :79)', 
   it('H3-2: the OS seeing the agent at the start and only the shell once /exit is typed: no Enter', async () => {
     let typed = false
     const p = probe(AT_PROMPT + LIVE, { alone: () => typed, onWrite: (key, raw) => { if (key === '/exit') { typed = true; return raw + LIVE_EXIT } return raw } })
-    expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true })
+    // The card says why, and that /exit sits typed and not entered (HOLD-C R7 H7-6).
+    expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true, refusal: 'os-shell', left: '/exit' })
     expect(p.keys).toEqual(['/exit'])
   })
 
   it('H3-2: the OS still seeing a program, but the shell\'s report arriving with the echo: no Enter', async () => {
     const p = probe(AT_PROMPT + LIVE, { alone: () => false, onWrite: (key, raw) => (key === '/exit' ? raw + LIVE_EXIT + '\r\n' + marked('user@host:~$ ') : raw) })
-    expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true })
+    expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true, refusal: 'not-entered', left: '/exit' })
     expect(p.keys).toEqual(['/exit'])
   })
 
@@ -164,7 +166,7 @@ describe('H3-1, H3-2: a stale frame, and the Enter after /exit (Codex R2 :79)', 
     const base = t.io()
     const io = { ...base, shellAlone: async () => (typed ? true : base.shellAlone!('t1')), inputHolder: async () => (typed ? { shell: true as const } : base.inputHolder!('t1')), write: (id: string, key: string) => { base.write(id, key); if (key === '/exit') typed = true } }
     const outcome = await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit' }, { io, start: { at: t.launchedAt, commands: [t.launchLine()] }, env: {}, record: () => {} })
-    expect(outcome).toEqual({ kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more' })
+    expect(outcome).toEqual({ kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more. Termpolis left this typed and not entered: "/exit". Remove it before you type there' })
     expect(t.writes).toEqual(['/exit'])
   })
 })
@@ -343,7 +345,7 @@ describe('the shell\'s word: its verified mark the latest thing there, with the 
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
     // The same screen with no OS answer: the OS can't tell, so nothing is typed (H5-1W/U).
     const blind = probe(before + 'claude\r\n' + FRAME + '\r\n' + marked('user@host:~$ '))
-    expect(await switchOf(blind.io, 'claude', { at: before.length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit' })
+    expect(await switchOf(blind.io, 'claude', { at: before.length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit', refusal: 'no-os' })
     expect(blind.keys).toEqual([])
     // The same report with no mark (printed by anything: a nested shell, a log, the agent) is no word of this shell's (H4-3).
     const bare = probe(REPORT + '$ ' + 'claude\r\n' + FRAME + '\r\n' + REPORT + 'user@host:~$ ', { alone: () => true })

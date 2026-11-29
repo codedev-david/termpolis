@@ -114,6 +114,9 @@ export interface PromptLine {
   text: string
   /** One logical line: the cursor at or after the mark, and every row break between them a wrap. */
   oneLine: boolean
+  /** The cells from the cursor to the end of its logical line (rows joined across wraps only), trailing blanks trimmed: text right of the
+   *  cursor (HOLD-C R7 H7-1 (c)). */
+  after: string
 }
 
 export class TerminalScreen {
@@ -218,19 +221,27 @@ export class TerminalScreen {
     if (top < 0) return null
     const grid = this.main.grid
     const endX = this.wrapPending ? this.cols : this.x
-    if (this.y < top || (this.y === top && endX < mark.x)) return { text: '', oneLine: false }
+    if (this.y < top || (this.y === top && endX < mark.x)) return { text: '', oneLine: false, after: '' }
     let text = ''
     let oneLine = true
     for (let r = top; r <= this.y; r++) {
       if (r > top && !this.wraps(r)) oneLine = false
       text += grid[r].slice(r === top ? mark.x : 0, r === this.y ? endX : this.cols).join('')
     }
-    return { text, oneLine }
+    return { text, oneLine, after: this.afterCursor() }
+  }
+
+  /** The visible row the latest verified prompt mark was drawn on; null where promptLine has no mark (H7-1 (a): on the visible screen). */
+  markRow(): number | null {
+    const mark = this.markCell
+    if (!mark) return null
+    const top = mark.row - this.scrolled
+    return top < 0 ? null : top
   }
 
   /** The logical line the cursor is on, its rows joined across wraps (H6-2): the cells before the cursor, untrimmed, and those after it,
-   *  trailing blanks trimmed. Null on the alternate screen. */
-  cursorLine(): { before: string; after: string } | null {
+   *  trailing blanks trimmed, and the row it starts on (`top`). Null on the alternate screen. */
+  cursorLine(): { before: string; after: string; top: number } | null {
     if (this.inAlt) return null
     const grid = this.main.grid
     const endX = this.wrapPending ? this.cols : this.x
@@ -239,16 +250,22 @@ export class TerminalScreen {
     let before = ''
     for (let r = start; r < this.y; r++) before += grid[r].join('')
     before += grid[this.y].slice(0, endX).join('')
-    let after = grid[this.y].slice(endX).join('')
-    for (let r = this.y + 1; r < this.rows && this.wraps(r); r++) after += grid[r].join('')
-    return { before, after: after.trimEnd() }
+    return { before, after: this.afterCursor(), top: start }
   }
 
-  /** Whether row `r` continues the one above: wrapped into, or that row filled to its last column (readline moves into its own wrapped
-   *  row with a line feed, which clears the flag). */
-  private wraps(r: number): boolean {
+  /** The cells from the cursor to the end of its logical line, rows joined across wraps, trailing blanks trimmed. */
+  private afterCursor(): string {
     const grid = this.main.grid
-    return grid[r].wrapped === true || grid[r - 1][this.cols - 1] !== ' '
+    let after = grid[this.y].slice(this.wrapPending ? this.cols : this.x).join('')
+    for (let r = this.y + 1; r < this.rows && this.wraps(r); r++) after += grid[r].join('')
+    return after.trimEnd()
+  }
+
+  /** Whether row `r` continues the one above: reached by a real autowrap, with no line feed into it since (HOLD-C R7 H7-1 (d), Opus R6
+   *  L3). A row above that is merely full does not join them: a hard line break after a full row is a new line (readline 5's line feed
+   *  where a row fills breaks the line here, and the switch refuses). */
+  private wraps(r: number): boolean {
+    return this.main.grid[r].wrapped === true
   }
 
   private get buf(): ScreenBuffer {

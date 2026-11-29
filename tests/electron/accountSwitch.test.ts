@@ -130,14 +130,15 @@ describe('Claude Code: the whole switch (§7.2)', () => {
     expect(relaunchLockReason('t1', r.t.clock)).toBeNull()
   })
 
-  it('in PowerShell and cmd, clears the line with Esc and types the line in their own form', async () => {
+  it('in PowerShell, clears the line with Esc and types the line in its own form; in cmd, types nothing at all (HOLD-C R7 H7-3)', async () => {
     const ps = await run(claude({ family: 'powershell' }))
     const psLine = `& { $env:CLAUDE_CONFIG_DIR = 'C:\\Users\\me\\.claude-b'; claude --model opus --resume ${ID} }`
     expect(ps.t.writes.slice(2, 6)).toEqual(['\u001b', '\r', psLine.slice(0, ECHO_PROBE_CHARS), psLine.slice(ECHO_PROBE_CHARS)])
     expect(ps.outcome.kind).toBe('switched')
     const cmd = await run(claude({ family: 'cmd' }))
-    expect(cmd.t.ran[1]).toBe(`set "CLAUDE_CONFIG_DIR=C:\\Users\\me\\.claude-b" && call claude --model opus --resume ${ID}`)
-    expect(cmd.outcome.kind).toBe('switched')
+    expect(cmd.outcome).toEqual({ kind: 'unknown-exit', osSees: true, refusal: 'cmd-unsupported' })
+    expect(cmd.t.writes).toEqual([])
+    expect(cmd.t.ran).toEqual([])
   })
 
   // The hint names the session but is no word that the agent is gone: in a shell that reports no prompt, the OS's word carries
@@ -153,7 +154,7 @@ describe('Claude Code: the whole switch (§7.2)', () => {
     expect(blind.t.ran).toEqual([])
     // HOLD-C R5 (H5-1W/U (b)): a shell whose integration did not load marks no prompt, and the OS's word alone types nothing either.
     const bare = await run(claude({ reports: true, os: 'tells', marks: false }))
-    expect(bare.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+    expect(bare.outcome).toEqual({ kind: 'unknown-exit', osSees: true, refusal: 'no-marks' })
     expect(bare.t.writes).toEqual([])
     expect(bare.t.ran).toEqual([])
   })
@@ -410,7 +411,13 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
 
     // A hint at the foot alone is no word from the shell (HOLD-C): the line goes on there as at a box, its first part looked at.
     it('still sends it where the shell\'s own prompt since the start shows it is back, and not on a hint at the foot alone', async () => {
-      // cmd marks its prompt too since HOLD-C R5 (H5-2, by PROMPT), so it goes as the others do.
+      // cmd gets no key at all (HOLD-C R7 H7-3): its marks authorize nothing.
+      if (family === 'cmd') {
+        const none = await run(claude({ family, start: 'gone-hint' }), { start: undefined }, { assumeExited: true })
+        expect(none.outcome).toMatchObject({ refusal: 'cmd-unsupported' })
+        expect(none.t.writes).toEqual([])
+        return
+      }
       const hint = await run(claude({ family, start: 'gone-hint' }), { start: undefined }, { assumeExited: true })
       expect(hint.outcome).toMatchObject({ kind: 'switched', resumed: true })
       expect(hint.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
@@ -441,7 +448,8 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   // Backspaces that would take back a first part the shell never drew are refused too, and the switch types nothing more.
   it('enters nothing when the line never shows, and types nothing more where the screen does not show what it typed', async () => {
     const r = await run(claude({ start: 'gone-hint', shellDead: true }))
-    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed' })
+    // The card says why, and what is left typed (HOLD-C R7 H7-6).
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', refusal: 'screen-mismatch', left: 'export CLAUDE_CO' })
     expect(r.t.writes.slice(-1)).toEqual([`export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}`.slice(0, ECHO_PROBE_CHARS)])
     expect(r.t.writes.join('')).not.toContain('\x7f')
     expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
@@ -616,7 +624,7 @@ describe('Codex', () => {
 
   it("types nothing more when the new session's line never showed (HOLD-C R6 H6-3: its take-back is refused)", async () => {
     const r = await run(codex({ relaunch: ['not-found', 'box'], deadAfterRelaunches: 1 }))
-    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true })
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true, refusal: 'screen-mismatch', left: '& { $env:CODEX_H' })
     expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
     expect(r.t.writes.join('')).not.toContain('\x7f')
   })
@@ -1857,7 +1865,7 @@ describe("the user's word that the agent exited, and nothing proves it (SW3-8, M
     // the start and no OS to ask, or an OS that sees the agent's program, nothing at all is typed.
     it('a blank one: nothing is typed, not even the first part of the line, with no word from the shell or the OS', async () => {
       const r = await run(claude({ family, os: 'none', start: 'blank' }), { start: undefined }, { assumeExited: true })
-      expect(r.outcome).toEqual({ kind: 'unknown-exit' })
+      expect(r.outcome).toEqual({ kind: 'unknown-exit', refusal: family === 'cmd' ? 'cmd-unsupported' : 'accepted-after-prompt' })
       expect(r.t.writes).toEqual([])
       const running = await run(claude({ family, start: 'blank' }), {}, { assumeExited: true })
       expect(running.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
@@ -1867,8 +1875,13 @@ describe("the user's word that the agent exited, and nothing proves it (SW3-8, M
 
     it('a screen that shows the shell back (a prompt since the start) still gets the ordinary steps, sacrificial Enter and all', async () => {
       const r = await run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true })
+      // cmd gets no key at all (HOLD-C R7 H7-3).
+      if (family === 'cmd') {
+        expect(r.outcome).toEqual({ kind: 'unknown-exit', refusal: 'cmd-unsupported' })
+        expect(r.t.writes).toEqual([])
+        return
+      }
       expect(r.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
-      // cmd marks its prompt too since HOLD-C R5 (H5-2), so it gets the ordinary steps as the others do.
       expect(r.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : ESC, '\r'])
     })
   })

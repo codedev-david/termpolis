@@ -53,6 +53,9 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
       inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
       promptState: (id) => term.io().promptState?.(id) ?? null,
+      shell: (id) => term.io().shell?.(id) ?? null,
+      agentPids: (id) => term.io().agentPids?.(id) ?? [],
+      noteAgentPids: (id, pids) => term.io().noteAgentPids?.(id, pids),
     },
     ...over,
   })
@@ -1025,12 +1028,12 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     expect(term.writes).toEqual([])
     // Never seen running, and no prompt mark in this terminal: the OS's "only the shell" may be the moment before Codex starts, and the
     // user's word types nothing either (HOLD-C R4, F4).
-    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
     expect(term.writes).toEqual([])
     // Seen running by the usage-limit look before it exited (limitLook.ts LiveStart.seenUpAt): since HOLD-C R5 (H5-1W/U) the OS's word
     // alone still types nothing; a shell key needs this shell's mark, latest.
     terminalAgentStart('t1')!.seenUpAt = term.launchedAt
-    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
     expect(term.writes).toEqual([])
     // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
     term.s.reports = true
@@ -1053,11 +1056,11 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     expect(await switchTo(b)).toEqual({ kind: 'unknown-exit' })
     expect(term.writes).toEqual([])
-    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
     expect(term.writes).toEqual([])
     // Seen running by the usage-limit look before it exited (limitLook.ts): the OS's word alone still types nothing since HOLD-C R5 (H5-1W/U).
     terminalAgentStart('t1')!.seenUpAt = term.launchedAt
-    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
     expect(term.writes).toEqual([])
     // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
     term.s.reports = true

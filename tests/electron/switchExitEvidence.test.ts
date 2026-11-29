@@ -18,6 +18,7 @@ import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
 import { FakeTerminal, ID, arm, holderOf, promptStateOf } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { QUIET_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
@@ -67,7 +68,7 @@ function probe(initial: string, repaint: (raw: string, now: number) => string = 
 
 /** `io` with the OS's word, given both ways main asks it: shellAlone and inputHolder (HOLD-C R5). */
 function withOs(io: SwitchIO, alone: boolean): SwitchIO {
-  return { ...io, shellAlone: async () => alone, inputHolder: async () => holderOf(alone) }
+  return { ...io, shellAlone: async () => alone, inputHolder: async () => holderOf(alone), agentPids: () => [4242] }
 }
 
 function switchOf(io: SwitchIO, agent: AccountAgent = 'claude', start: SwitchContext['start'] = { at: 0, commands: [agent] }): Promise<SwitchOutcome> {
@@ -124,8 +125,9 @@ describe('Opus R3-3: a boxed clock prompt', () => {
   const exited = before + 'claude\r\n' + WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE + '\r\n' + '\r\nGoodbye!\r\n' + RULED_SHELL + PROMPT_MARK
 
   it.each([false, true])('reads the shell back where its report came after the agent ran and the OS sees only the shell (the clock ticking: %s), and types the relaunch', async (ticks) => {
-    let tick = 0
-    const p = probe(exited, (raw) => (ticks ? raw + `\x1b7${E}[2;1H12:00:0${++tick % 10}\x1b8` : raw))
+    // The clock ticks once a second, so the output goes quiet between ticks for the quiet spell every shell key waits for (H7-1 (e)).
+    let second = 0
+    const p = probe(exited, (raw, now) => (ticks && Math.floor(now / 1000) !== second ? raw + `\x1b7${E}[2;1H12:00:0${(second = Math.floor(now / 1000)) % 10}\x1b8` : raw))
     // The agent seen running since its start (main's limit look sets seenUpAt): only then is the OS's "only the shell" its exit (HOLD-C R4, F4).
     await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'], seenUpAt: 0 })
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
@@ -344,8 +346,8 @@ describe('Opus R3-1: a static agent screen reads as running', () => {
   })
 })
 
-describe('a real shell with integration whose agent exited still switches with no wait', () => {
-  it.each(['posix', 'powershell', 'cmd'] as const)('%s: the relaunch is typed with no sleep before it', async (family) => {
+describe('a real shell with integration whose agent exited still switches with no wait but the quiet spell', () => {
+  it.each(['posix', 'powershell', 'cmd'] as const)('%s: the relaunch is typed after only the quiet spell (cmd: never, H7-3)', async (family) => {
     const t = new FakeTerminal({ agent: 'claude', family, start: 'gone-hint', exit: 'hint' })
     const writeAt: number[] = []
     const base = t.io()
@@ -354,8 +356,14 @@ describe('a real shell with integration whose agent exited still switches with n
       // cmd prints no prompt mark: its word is the OS's, which counts once the agent was seen running (HOLD-C R4, F4).
       io, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, target: TARGET, newSessionId: () => NEW_ID, record: () => {},
     })
+    if (family === 'cmd') {
+      expect(outcome).toEqual({ kind: 'unknown-exit', refusal: 'cmd-unsupported' })
+      expect(writeAt).toEqual([])
+      return
+    }
     expect(outcome).toMatchObject({ kind: 'switched', sessionId: ID })
-    expect(writeAt[0]).toBe(0)
+    // The output quiet for QUIET_MS before the first key, and no other wait (H7-1 (e)).
+    expect(writeAt[0]).toBe(QUIET_MS)
     expect(t.ran.filter((line) => line !== '')).toHaveLength(1)
   })
 })

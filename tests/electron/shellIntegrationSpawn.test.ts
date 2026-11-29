@@ -22,12 +22,13 @@ import {
   PROMPT_NONCE_CHARS,
   PROMPT_NONCE_ENV,
   ACCEPT_MARK,
+  PROMPT_MARK_HEAD,
   createPromptMarkFilter,
 } from '../../src/main/shellIntegration'
 import type { PromptState } from '../../src/main/shellIntegration'
 import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
-import { promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
+import { gateOn, promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
 import type { MarkCommands } from './_promptMarkRoundTrip'
 
 interface Pty { onData(cb: (d: string) => void): void; write(s: string): void; kill(): void }
@@ -368,14 +369,32 @@ function bashHooked(path: string): boolean {
   return major > 4 || (major === 4 && minor >= 4)
 }
 
-describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD-C R6)', () => {
+/** Lines a shell takes as not done (H7-2), each with what finishes it: a loop, a quote and a heredoc. fish has no heredoc and no PS2: an
+ *  open block stands for the heredoc, and its Enter binding prints the continuation mark. */
+const CONTINUATIONS = {
+  posix: [{ open: 'for x in 1; do', close: ': ; done' }, { open: "echo 'R7", close: "'" }, { open: 'cat <<R7EOF', close: 'R7EOF' }],
+  fish: [{ open: 'for x in 1', close: 'end' }, { open: "echo 'R7", close: "'" }, { open: 'begin; echo R7', close: 'end' }],
+}
+
+/** `open` with spaces after its first word, `width` characters long: typed after a prompt `cols - width` wide, it fills the row exactly,
+ *  so the continuation prompt comes after a full row (Codex R5 :52). */
+const fill = (open: string, width: number): string => open.replace(' ', ' '.repeat(width - open.length + 1))
+
+describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD-C R6, R7)', () => {
   const POSIX_MARKS: MarkCommands = {
     say: 'echo R5-"ok"',
     said: 'R5-ok',
     forge: `printf '\\033]7378;%s\\007\\n' ${'e'.repeat(PROMPT_NONCE_CHARS)}`,
-    envCheck: `printenv ${PROMPT_NONCE_ENV}; echo R5-"end"`,
+    // H7-4: a real child prints its whole environment, the prompts exported first (fish has none), and the nonce is in none of it.
+    envCheck: `export PS1 PS2; env; printenv ${PROMPT_NONCE_ENV}; echo R5-"end"`,
     envDone: 'R5-end',
+    continuations: CONTINUATIONS.posix,
   }
+  const FISH_MARKS: MarkCommands = { ...POSIX_MARKS, envCheck: `env; printenv ${PROMPT_NONCE_ENV}; echo R5-"end"`, continuations: CONTINUATIONS.fish }
+  /** The narrow pane for the continuations after a full row: a two-column prompt ("$ "), each line filling the rest of the row. */
+  const NARROW = { cols: 40, rows: 20 }
+  const narrowMarks = (cont: Array<{ open: string; close: string }>): MarkCommands =>
+    ({ say: 'echo R7-"ok"', said: 'R7-ok', continuations: cont.map((c) => ({ ...c, open: fill(c.open, NARROW.cols - 2) })) })
 
   it.skipIf(!!bashSkip)('bash', async () => {
     const root = mkdtempSync(join(tmpdir(), 'tp-mark-bash-'))
@@ -389,9 +408,12 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
   }, 60_000)
 
-  // The R5 regression on macOS: a prompt longer than the pane, and a line typed at it that wraps again, as bash 3.2's readline draws
-  // them (a line feed where a row fills). The screen from the mark to the cursor is still one logical line, so the rule holds; with the
-  // line entered and running it is not, and the rule refuses. Read with the accepted marks taken out, it is the rule bash 3.2 gets.
+  // The R5 regression on macOS: a prompt longer than the pane, and a line typed at it that wraps again. Where the terminal's own wrap
+  // joins the rows, the screen from the mark to the cursor is one logical line and the rule holds; where readline breaks the row with a
+  // line feed (bash 3.2 does), the rows are not joined by a real wrap and the rule refuses (Opus R6 L3): nothing is typed on a guess.
+  // With the line entered and running the rule refuses either way. Read with the accepted marks taken out, it is the rule bash 3.2 gets.
+  // The keys go through the gate and its write log is asserted (H7-7); the running line waits on `read`, which the test answers, never a
+  // fixed sleep.
   it.skipIf(!!bashSkip)('bash: a long prompt and a long line, wrapped on a narrow pane (the screen rule)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'tp-mark-wrap-'))
     roots.push(root)
@@ -423,17 +445,38 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
           await new Promise((r) => setTimeout(r, 50))
         }
       }
+      /** Until the output has not grown for `ms`. */
+      const quiet = async (ms: number): Promise<void> => {
+        for (let n = sh.out().length, t = Date.now(); Date.now() - t < ms; await new Promise((r) => setTimeout(r, 50))) {
+          if (sh.out().length !== n) { n = sh.out().length; t = Date.now() }
+        }
+      }
+      const { gate, log } = gateOn(sh, full)
       await until(() => state().marks > 0 && both('').every((r) => r === null), 'the first prompt, the rule holding')
-      const line = `echo ${'x'.repeat(30)} R6-"wr"; sleep 4; echo R6-"done"`
-      sh.write(line)
-      await until(() => both(line).every((r) => r === null), `the typed line, the rule holding (last: ${both(line)})`)
-      expect(lineEntered(full, 't')).toBe(false)
-      expect(lineEntered(old, 't')).toBe(false)
+      const line = `echo ${'x'.repeat(30)} R6-"wr"; read R6v; echo R6-"done" "$R6v"`
+      expect(await gate.write('shell', line), `the gate typing the line (refused: ${gate.lastRefusal})`).toBe(true)
+      expect(log).toEqual([line])
+      await quiet(500)
+      state()
+      // How readline joined the rows of the typed line: by the terminal's own wrap, or by a line feed of its own.
+      const fed = shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')
+      expect(both(line), `the rule on the typed line (rows joined by ${fed ? 'line feeds' : 'the terminal\'s wrap'})`)
+        .toEqual(fed ? ['screen-mismatch', 'screen-mismatch'] : [null, null])
+      expect(lineEntered(full, 't')).toBe(fed)
       // A line that is not what was typed: refused.
       expect(both(line + 'z')).toEqual(['screen-mismatch', 'screen-mismatch'])
       const at = state().marks
-      sh.write('\r')
+      if (fed) {
+        expect(await gate.write('shell', '\r')).toBe(false)
+        expect(gate.lastRefusal).toBe('screen-mismatch')
+        expect(log).toEqual([line])
+        sh.write('\r') // entered by the test itself, to see the rule while it runs
+      } else {
+        expect(await gate.write('shell', '\r'), `the gate entering the line (refused: ${gate.lastRefusal})`).toBe(true)
+        expect(log).toEqual([line, '\r'])
+      }
       await until(() => shown.includes(`${'x'.repeat(30)} R6-wr`), 'the line running')
+      await quiet(300)
       expect(state().marks).toBe(at)
       expect(promptRule(old, 't', 0, '')).toBe('screen-mismatch')
       expect(lineEntered(old, 't')).toBe(true)
@@ -441,7 +484,13 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
         expect(promptRule(full, 't', 0, '')).toBe('accepted-after-prompt')
         expect(lineEntered(full, 't')).toBe(true)
       }
-      await until(() => shown.includes('R6-done') && state().marks > at, 'the next prompt')
+      // `read` waits for a line: the gate sends it nothing.
+      const sent = [...log]
+      expect(await gate.write('shell', 'R7\r')).toBe(false)
+      expect(gate.lastRefusal).toBe(bashHooked(bashPath!) ? 'accepted-after-prompt' : 'screen-mismatch')
+      expect(log).toEqual(sent)
+      sh.write('R6ans\r')
+      await until(() => shown.includes('R6-done R6ans') && state().marks > at, 'the next prompt')
       await until(() => both('').every((r) => r === null), 'the rule holding again')
     } finally { sh.kill() }
   }, 60_000)
@@ -473,6 +522,51 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     const nonce = promptNonce()
     const env = { ...env0, ...integrationEnv('fish', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
     const sh = start(fishPath!, integrationArgs('fish', script), env, root)
-    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: true }) } finally { sh.kill() }
+    try { await promptMarksEndToEnd(sh, nonce, FISH_MARKS, { size: SIZE, hooked: true }) } finally { sh.kill() }
   }, 60_000)
+
+  // H7-2, after a full row: each not-done line fills the row to its last column, so the continuation prompt starts the next row, where
+  // a screen alone could take it for the line wrapping. The continuation mark says it is not; every shell key is refused there.
+  it.skipIf(!!bashSkip)('bash: a loop, a quote and a heredoc after a full row (continuation marks)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-cont-bash-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    writeFileSync(join(home, '.bash_profile'), "PS1='$ '\n")
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root, NARROW)
+    try { await promptMarksEndToEnd(sh, nonce, narrowMarks(CONTINUATIONS.posix), { size: NARROW, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
+  }, 90_000)
+
+  it.skipIf(!!zshSkip)('zsh: a loop, a quote and a heredoc after a full row (continuation marks)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-cont-zsh-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    writeFileSync(join(home, '.zshenv'), 'skip_global_compinit=1\n')
+    writeFileSync(join(home, '.zshrc'), "PROMPT='$ '\nRPROMPT=''\n")
+    const script = writeIntegration(root, 'zsh', DATA_DIRS[0])
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('zsh', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(zshPath!, ['--login', ...integrationArgs('zsh', script)], env, root, NARROW)
+    try { await promptMarksEndToEnd(sh, nonce, narrowMarks(CONTINUATIONS.posix), { size: NARROW, hooked: true }) } finally { sh.kill() }
+  }, 90_000)
+
+  it.skipIf(!!fishSkip)('fish: a loop, a quote and a block after a full row (continuation marks)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-cont-fish-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    const conf = join(home, '.config', 'fish')
+    mkdirSync(conf, { recursive: true })
+    writeFileSync(join(conf, 'config.fish'), "set -g fish_greeting\nfunction fish_prompt; printf '$ '; end\n")
+    const script = writeIntegration(root, 'fish', DATA_DIRS[0])
+    const env0 = { ...baseEnv(home, null, spacedFolder(root)), XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local', 'share') }
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('fish', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(fishPath!, integrationArgs('fish', script), env, root, NARROW)
+    try { await promptMarksEndToEnd(sh, nonce, narrowMarks(CONTINUATIONS.fish), { size: NARROW, hooked: true }) } finally { sh.kill() }
+  }, 90_000)
 })

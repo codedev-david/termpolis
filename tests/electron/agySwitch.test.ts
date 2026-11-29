@@ -34,6 +34,11 @@ function step(t: FakeTerminal, req: Partial<AgyStepRequest>, env: Record<string,
 
 beforeEach(() => _resetSwitchLocksForTest())
 
+
+// The card's sentences for the gate's refusal (REFUSAL_SAYS, HOLD-C R7 H7-6), after a step's why.
+const SCREEN_MISMATCH = 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again'
+const CMD_UNSUPPORTED = 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash'
+
 describe('exit: agy out of the terminal, by its own /exit', () => {
   it('exits the live agy with /exit, entered once its box shows it, and reads its conversation\'s id', async () => {
     const t = new FakeTerminal(agy())
@@ -150,7 +155,7 @@ describe('resume: the conversation by its exact id', () => {
 
   it('says why it didn\'t resume: the line never showed, agy still signed out, nothing came back, another shell', async () => {
     const dead = await exited({ shellDead: true })
-    expect(await step(dead, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'the line never showed in the terminal, so nothing was entered' })
+    expect(await step(dead, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: `the line never showed in the terminal, so nothing was entered. ${SCREEN_MISMATCH}. Termpolis left this typed and not entered: "agy --conversati". Remove it before you type there` })
     const signedOut = await exited({ relaunch: ['sign-in'] })
     expect(await step(signedOut, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'agy shows its sign-in in the terminal: it isn\'t signed in' })
     const quiet = await exited({ relaunch: ['nothing'] })
@@ -338,7 +343,7 @@ describe('agy: the step\'s deadline (H5-4, H5-6)', () => {
     io.inputHolder = () => Promise.reject(new Error('the OS could not be asked'))
     const out = await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'resume', conversationId: ID },
       { io, start: { at: t.launchedAt, commands: [t.launchLine()] }, env: {}, record: () => undefined })
-    expect(out).toEqual({ kind: 'unknown-exit' })
+    expect(out).toEqual({ kind: 'unknown-exit', refusal: 'no-os' })
     expect(t.writes).toEqual([])
   })
 })
@@ -356,14 +361,14 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
       const t = new FakeTerminal(agy({ family }))
       t.box = DRAFT
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
-      expect(out).toEqual({ kind: 'not-resumed', why: 'agy is running in this terminal again' })
+      expect(out).toEqual({ kind: 'not-resumed', why: family === 'cmd' ? `agy is running in this terminal again. ${CMD_UNSUPPORTED}` : 'agy is running in this terminal again' })
       expect(t.sentPrompts).toEqual([])
       expect(t.writes).toEqual([])
       expect(t.box).toBe(DRAFT)
       // With no OS to ask either, nothing tells who holds the terminal (unknown-exit), and still nothing is typed.
       const blind = new FakeTerminal(agy({ family, os: 'none' }))
       blind.box = DRAFT
-      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual({ kind: 'unknown-exit' })
+      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual({ kind: 'unknown-exit', refusal: family === 'cmd' ? 'cmd-unsupported' : 'mark-stale' })
       expect(blind.writes).toEqual([])
     })
 
@@ -382,6 +387,12 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
       await step(t, { shellType: family === 'posix' ? 'gitbash' : family }).p
       t.writes.length = 0
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
+      // cmd gets no key at all (HOLD-C R7 H7-3), and the card says so.
+      if (family === 'cmd') {
+        expect(out).toMatchObject({ kind: 'not-resumed', why: expect.stringContaining(CMD_UNSUPPORTED) })
+        expect(t.writes).toEqual([])
+        return
+      }
       expect(out).toMatchObject({ kind: 'resumed', fresh: false, conversationId: ID })
       expect(t.ran).toContain(`agy --conversation=${ID}`)
       expect(t.writes[0]).toHaveLength(16)
@@ -405,14 +416,20 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
     // The shell's own verified prompt mark (HOLD-C R4, H4-3), and an OS that sees only the shell: the gate's word for each key.
     let raw = `me@host MINGW64 /c/repo\r\n$ ${PROMPT_MARK}`
     let probes = 0
-    const later: Array<{ at: number; text: string }> = []
+    // What the line shows of what was typed since its prompt: the line clear (^E^U) Backspaces over it and erases to the end, as readline.
+    let shown = 0
+    const later: Array<{ at: number; text: string; typed?: true }> = []
     const settle = (): void => {
       later.sort((a, b) => a.at - b.at)
-      while (later.length > 0 && later[0].at <= now) raw += later.shift()!.text
+      while (later.length > 0 && later[0].at <= now) {
+        const l = later.shift()!
+        raw += l.text
+        shown = l.typed ? shown + l.text.length : l.text.includes(PROMPT_MARK) ? 0 : shown
+      }
     }
     const echo = (d: string, after: number): void => {
       for (let t = 4000; t < after && t < 200_000; t += 4000) later.push({ at: now + t, text: '\x1b]0;.\x07' })
-      if (after !== Infinity) later.push({ at: now + after, text: d })
+      if (after !== Infinity) later.push({ at: now + after, text: d, typed: true })
     }
     const io: SwitchIO = {
       output: () => { settle(); return { raw, end: raw.length } },
@@ -422,6 +439,10 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       write: (_id, d) => {
         settle()
         if (d === '\r') later.push({ at: now + 30, text: `\r\n$ ${PROMPT_MARK}` })
+        else if (d === '\u0005\u0015') {
+          raw += '\b'.repeat(shown) + '\x1b[K'
+          shown = 0
+        }
         else if (d === PROBE) echo(d, probeMs[Math.min(probes++, 1)])
         else if (d === REST) echo(d, restMs)
       },
@@ -440,7 +461,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
 
   it('ends the typing at the lock, not after it, and lets the terminal go', async () => {
     const s = slowest([5000, 29_000], Infinity)
-    expect(await resume(s)).toEqual({ kind: 'not-resumed', why: 'the line never showed in the terminal, so nothing was entered' })
+    expect(await resume(s)).toEqual({ kind: 'not-resumed', why: `the line never showed in the terminal, so nothing was entered. ${SCREEN_MISMATCH}. Termpolis left this typed and not entered: "${LINE}". Remove it before you type there` })
     expect(s.clock()).toBeLessThanOrEqual(LOCK_MS)
     expect(relaunchLockReason('t1', s.clock())).toBeNull()
   })
