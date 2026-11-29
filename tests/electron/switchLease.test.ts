@@ -7,7 +7,7 @@
 // included) and Opus R5 5 (Esc written, then the deadline).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
-  HELD_UNTIL_RELEASED, LOCK_MS, POLL_MS, _resetSwitchLocksForTest, agentPrograms, byDeadline, holdsLease, leaseForSwitch, locks, relaunchLockReason,
+  HELD_UNTIL_RELEASED, LOCK_MS, POLL_MS, _resetSwitchLocksForTest, byDeadline, gateSays, holdsLease, leaseForSwitch, locks, relaunchLockReason,
   releaseLease, runAccountSwitch, takeLease,
 } from '../../src/main/accountSwitch'
 import type { SwitchIO, SwitchWiring } from '../../src/main/accountSwitch'
@@ -152,13 +152,13 @@ describe('byDeadline', () => {
   })
 })
 
-describe('agentPrograms', () => {
-  it('names the agent, and the first word of each line that started it by its base name', () => {
-    expect(agentPrograms('claude')).toEqual(['claude'])
-    expect(agentPrograms('agy')).toEqual(['agy', 'antigravity'])
-    expect(agentPrograms('claude', { at: 0, commands: ['FOO=1 BAR=x cc --resume abc', '"C:\\tools\\claude.exe" --model opus', '/usr/local/bin/claude', 'codex.cmd', 'x.ps1', 'y.bat'] }))
-      .toEqual(['claude', 'cc', 'codex', 'x', 'y'])
-    expect(agentPrograms('codex', { at: 0, commands: ['', '   '] })).toEqual(['codex'])
+// A program's name proves nothing (HOLD-C R7 H7-5): agentPrograms is gone. What a stopped switch's card is told of its gate instead (H7-6).
+describe('gateSays', () => {
+  it('carries the reason of the refused line over the last of the gate, and what was left typed, and nothing more', () => {
+    expect(gateSays({ lastRefusal: null })).toEqual({})
+    expect(gateSays({ lastRefusal: 'agent-unproven' })).toEqual({ refusal: 'agent-unproven' })
+    expect(gateSays({ lastRefusal: 'lease', refusal: 'continuation', left: 'cl' })).toEqual({ refusal: 'continuation', left: 'cl' })
+    expect(gateSays({ left: '' })).toEqual({})
   })
 })
 
@@ -209,7 +209,7 @@ function claudeAtBox(holder: () => Promise<InputHolder | null>, start: 'idle' | 
 
 describe('a switch behind a prompt that outlives its time (H5-4)', () => {
   it('waits for it, then refuses with its words, typing nothing and leaving its hold to it', async () => {
-    const { t, io } = claudeAtBox(async () => ({ shell: false, leader: 4242, comm: 'claude', child: true }))
+    const { t, io } = claudeAtBox(async () => ({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }))
     const send = Symbol('submit')
     locks.set('t1', { until: io.now() + 2 * POLL_MS, kind: 'submit', owner: send })
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {
@@ -238,9 +238,9 @@ describe('the switch\'s deadline (H5-4)', () => {
     expect(await run).toEqual({ kind: 'unknown-exit', osSees: true })
     expect(locks.get('t1')).toBeUndefined()
     // The answer comes at last, the agent's: the gate's next ask and its write find the lease gone.
-    answer({ shell: false, leader: 4242, comm: 'claude', child: true })
+    answer({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] })
     await vi.advanceTimersByTimeAsync(10_000)
-    answer({ shell: false, leader: 4242, comm: 'claude', child: true })
+    answer({ shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] })
     await vi.advanceTimersByTimeAsync(10_000)
     expect(t.writes).toEqual([])
   })
@@ -262,7 +262,7 @@ describe('the switch\'s deadline (H5-4)', () => {
   it('Opus R5 5: Esc written, then the deadline: exit-unconfirmed, never "as you left it"', async () => {
     vi.useFakeTimers()
     let asks = 0
-    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true }
+    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }
     // The OS answers at once for the Esc that closes the limit menu (two asks, a bracketed pair), then never again.
     const { t, io } = claudeAtBox(() => (++asks <= 2 ? Promise.resolve(agent) : new Promise(() => {})), 'menu')
     const run = runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {
@@ -277,7 +277,7 @@ describe('the switch\'s deadline (H5-4)', () => {
 
   it('Opus R5 5: Esc written, then the gate refuses the next key: exit-unconfirmed, never "as you left it"', async () => {
     let asks = 0
-    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true }
+    const agent: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true, group: [4242] }
     // The agent's for the Esc; then the OS sees only the shell, where the agent's key is no key.
     const { t, io } = claudeAtBox(async () => (++asks <= 2 ? agent : { shell: true }), 'menu')
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {

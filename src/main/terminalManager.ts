@@ -32,6 +32,7 @@ import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import type { DirectSpawn } from './ptyHost'
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
+import { clearAgentProof } from './agentProof'
 import {
   detectShellKind,
   integrationArgs,
@@ -47,6 +48,7 @@ import {
   type LumopolisWay,
   type PromptMarkFilter,
   type PromptState,
+  type ShellKind,
 } from './shellIntegration'
 
 /** What a terminal's pty is to this module: node-pty's own (in this process), or one in the pty host (ptyHostClient.ts). */
@@ -308,14 +310,14 @@ export function spawnTerminal(
   const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
   // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
   // The prompt mark's nonce (shellIntegration.ts PROMPT_MARK, HOLD-C R4 H4-3), for a shell whose integration prints it: one per shell.
-  // bash and cmd integrate through their environment alone (PROMPT_COMMAND, PROMPT), so they have no file (HOLD-C R5 H5-2); cmd's
-  // nonce is in its PROMPT, the others' in PROMPT_NONCE_ENV, which their integration reads once and takes out.
-  const promptNonce = integrate && nonceShell(shellKind) && (scriptPath !== null || shellKind === 'bash' || shellKind === 'cmd')
+  // bash integrates through its environment alone (PROMPT_COMMAND), so it has no file (HOLD-C R5 H5-2); the nonce travels in
+  // PROMPT_NONCE_ENV, which each integration reads once and takes out. cmd gets none (R7 H7-3): its PROMPT is every program's to read.
+  const promptNonce = integrate && nonceShell(shellKind) && (scriptPath !== null || shellKind === 'bash')
     ? randomBytes(16).toString('hex') : null
   const env = {
     ...baseEnv,
     ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath, promptNonce), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
-    ...(promptNonce !== null && shellKind !== 'cmd' ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
+    ...(promptNonce !== null ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
   } as Record<string, string>
   // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints.
   const marks = createPromptMarkFilter(promptNonce)
@@ -464,6 +466,7 @@ function endTerminal(id: string, endTree: TerminalTreeKiller | null): void {
     processes.delete(id)
     promptFilters.delete(id)
   }
+  clearAgentProof(id)
 }
 
 /** Ends a terminal whose pty lives in this process. Windows: the tree goes first, while the shell is still alive to lead
@@ -633,6 +636,13 @@ export function terminalShellAlone(id: string, fresh = false): Promise<boolean |
 export function terminalPromptState(id: string): PromptState | null {
   const f = processes.has(id) ? promptFilters.get(id) : undefined
   return f && f.marked ? f.filter.state() : null
+}
+
+/** The kind of shell terminal `id` runs (shellIntegration.ts detectShellKind): the switch gives cmd no shell keys (HOLD-C R7 H7-3).
+ *  Null for no such terminal. */
+export function terminalShellKind(id: string): ShellKind | null {
+  const proc = processes.get(id)
+  return proc ? detectShellKind(proc.executable) : null
 }
 
 /** Who holds terminal `id`'s input, as the OS tells (shellAlone.ts inputHolder): its own shell, or a program; null for no such terminal,

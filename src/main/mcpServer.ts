@@ -674,6 +674,9 @@ export interface RemoteOrigin {
 
 export interface McpToolHandlers {
   listTerminals: () => { id: string; name: string; shellType: string; cwd: string }[]
+  /** An adapter's word on the agent that started it (POST /mcp/agent, HOLD-C R7 H7-5): the terminal it runs in and its pid, which the
+   *  account switch counts only where the OS shows that pid holding the terminal's input (agentProof.ts). False for no such terminal. */
+  noteAgent?: (terminalId: string, pid: number) => boolean
   /** `remote` is passed only for a phone's request. Its terminal is the user's own, shown in
    *  the sidebar; an agent's is a swarm worker, which the renderer keeps hidden. */
   createTerminal: (name: string, shell: string, cwd: string, remote?: RemoteOrigin) => Promise<string>
@@ -1982,6 +1985,43 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ session: issueMcpSession() }))
+      return
+    }
+
+    // An adapter's word on its agent (HOLD-C R7 H7-5): the terminal the agent runs in (the TERMPOLIS_TERMINAL_ID it inherited) and its
+    // pid, the adapter's parent. A local adapter's key only (the file's, or a session's): the bridge speaks for a phone. It proves
+    // nothing alone: the switch counts it only where the OS shows that pid holding the terminal's input.
+    if (req.method === 'POST' && req.url === '/mcp/agent') {
+      const deny = (status: number, error: string, why: string): void => {
+        logMcpRequest('POST', null, status === 429 ? 'rate_limited' : 'denied', why, device)
+        res.writeHead(status, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error }))
+      }
+      if (caller === 'bridge') return deny(403, 'Forbidden', 'agent note needs a local key')
+      if (!checkRateLimit('_global')) return deny(429, 'Rate limit exceeded', 'global limit exceeded')
+      if (!handlers.noteAgent) return deny(404, 'Not found', 'no agent notes here')
+      let body = ''
+      let overflow = false
+      req.on('data', (chunk) => {
+        body += chunk
+        if (body.length > 1024 * 1024 && !overflow) {
+          overflow = true
+          deny(413, 'Payload too large', 'agent note too large')
+          req.destroy()
+        }
+      })
+      req.on('end', () => {
+        if (overflow) return
+        let note: { terminal?: unknown; pid?: unknown } = {}
+        try { note = JSON.parse(body) } catch { /* answered below */ }
+        const { terminal, pid } = note ?? {}
+        if (typeof terminal !== 'string' || terminal === '' || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+          return deny(400, 'Bad request', 'agent note malformed')
+        }
+        if (!handlers.noteAgent!(terminal, pid)) return deny(404, 'Not found', 'agent note for no terminal')
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
       return
     }
 
