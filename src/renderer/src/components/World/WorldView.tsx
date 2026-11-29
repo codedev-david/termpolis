@@ -1342,6 +1342,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             dangerouslySetInnerHTML={{ __html: fallbackHtml as string }}
           />
         )}
+        {designKey !== null && doc?.buildings.length === 0 && (
+          <div className="absolute inset-0 grid place-items-center pointer-events-none text-sm text-[#cccccc]" style={{ zIndex: 1, ...zoom }}>
+            <p>Describe what to build.</p>
+          </div>
+        )}
         {home && <WorldHome entries={entries} listError={listError} projectCwd={root} onOpen={(t) => openWorld(t)} onChanged={refresh} ticket={ticket} onDialog={setHomeDialog} escRef={homeEscRef} pickFolder={pickOnHome} />}
         {empty && (
           <WorldEmptyState
