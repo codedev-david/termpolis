@@ -46,12 +46,21 @@ describe('answerAnnotationIntent: main makes a host\'s write and answers', () =>
     ['a copy whose renames are not a record', { op: 'copyRenamed', id: 'o1', key: 'k', renames: ['a'] }],
     ['a copy renaming to something not text', { op: 'copyRenamed', id: 'o1', key: 'k', renames: { a: 1 } }],
     ['an op main does not make', { op: 'transact', id: 'o1', key: 'k' }],
-    ['an intent with no op id (D7-5: the host chooses one)', { op: 'add', key: 'k', itemId: 'b1', claim: person('x') }],
     ['an intent whose op id is empty', { op: 'add', id: '', key: 'k', itemId: 'b1', claim: person('x') }],
     ['an intent whose op id is not text', { op: 'copyRenamed', id: 7, key: 'k', renames: { a: 'b' } }],
   ])('refuses %s, writing nothing', async (_, raw) => {
     expect(await answerAnnotationIntent(createAnnotationStore(dir), raw)).toEqual(NOT_ONE)
     expect(await readFile(annotationsFile('k')).then(() => true, () => false)).toBe(false)
+  })
+
+  it('DSN R9 (D9-2): makes an intent with no op id (op ids come from main; a rename copy carries none), and answers a read with its snapshot', async () => {
+    const store = createAnnotationStore(dir)
+    expect(await answerAnnotationIntent(store, { op: 'add', key: 'k', itemId: 'b1', claim: person('x') })).toEqual({ ok: true })
+    expect(await answerAnnotationIntent(store, { op: 'copyRenamed', key: 'k', renames: { b1: 'b2' } })).toEqual({ ok: true })
+    expect(await answerAnnotationIntent(store, { op: 'list', key: 'k' })).toEqual({ ok: true, value: { byItem: { b2: [person('x')] }, migrated: false } })
+    // A read of a design's notes is main's too; a missing that is not a record is left out.
+    expect(await answerAnnotationIntent(store, { op: 'list', key: 'design:x', missing: { p: [person('y')] } })).toEqual({ ok: true, value: { byItem: { p: [person('y')] }, migrated: false } })
+    expect(await answerAnnotationIntent(store, { op: 'list', key: 'k', missing: 7 })).toEqual({ ok: true, value: { byItem: { b2: [person('x')] }, migrated: false } })
   })
 
   it('with no store in main, answers the save-failed words and writes nothing (fail closed)', async () => {
@@ -88,46 +97,56 @@ describe('answerAnnotationIntent: main makes a host\'s write and answers', () =>
   })
 })
 
-describe('annotationClient: a host reads its notes itself and asks main for every write', () => {
-  const local = (): AnnotationStore => createAnnotationStore(dir)
-
-  it('reads from the local store and sends each write as an intent, resolving on ok', async () => {
-    const real = local()
+describe('annotationClient: a host asks main for every read and every write (D6-1a, D9-4)', () => {
+  it('asks main for each read and sends each write as an intent, resolving on ok', async () => {
+    const real = createAnnotationStore(dir)
     await real.add('k', 'b1', person('there'))
     const asked: AnnotationIntent[] = []
-    const client = annotationClient(real, async (intent) => { asked.push(intent); return { ok: true } })
+    const client = annotationClient(async (intent) => {
+      asked.push(intent)
+      return intent.op === 'list' ? answerAnnotationIntent(real, intent) : { ok: true }
+    })
     expect(await client.list('k')).toEqual({ b1: [person('there')] })
-    expect((await client.listStrict('k')).byItem).toEqual({ b1: [person('there')] })
+    expect(await client.listStrict('k', { b1: [person('missing')] })).toEqual({ byItem: { b1: [person('there'), person('missing')] }, migrated: false })
+    expect(asked).toEqual([{ op: 'list', key: 'k' }, { op: 'list', key: 'k', missing: { b1: [person('missing')] } }])
+    asked.length = 0
     await client.add('k', 'b2', person('asked'))
     await client.copyRenamed('k', { b1: 'b3' })
+    // D9-2: an op id is main's (nextAnnotationOp), so a write with none carries none.
     expect(asked).toEqual([
-      { op: 'add', id: expect.any(String), key: 'k', itemId: 'b2', claim: person('asked') },
-      { op: 'copyRenamed', id: expect.any(String), key: 'k', renames: { b1: 'b3' } }
+      { op: 'add', key: 'k', itemId: 'b2', claim: person('asked') },
+      { op: 'copyRenamed', key: 'k', renames: { b1: 'b3' } }
     ])
-    // D7-5: a new op id per write, or the caller's own when it gives one (so it can ask main about it by id).
-    expect(new Set(asked.map((a) => a.id)).size).toBe(2)
     await client.add('k', 'b2', person('mine'), { op: 'chosen' })
     await client.copyRenamed('k', { b1: 'b4' }, { op: 'chosen2' })
-    expect(asked.slice(2).map((a) => a.id)).toEqual(['chosen', 'chosen2'])
-    // The client wrote nothing itself.
+    expect(asked.slice(2).map((a) => 'id' in a ? a.id : undefined)).toEqual(['chosen', 'chosen2'])
+    // The client wrote nothing itself, and a read with notes missing from the store only shows them (DSN R5 T3).
     expect(await real.list('k')).toEqual({ b1: [person('there')] })
+  })
+
+  it('a read main answers with no value reads as no notes; a refused read rejects listStrict and shows nothing in list', async () => {
+    const empty = annotationClient(async () => ({ ok: true }))
+    expect(await empty.listStrict('k')).toEqual({ byItem: {}, migrated: false })
+    const failing = annotationClient(async () => ({ ok: false, error: { message: 'x', name: 'WorldReadError', code: 'ANNOTATIONS_READ_FAILED' } }))
+    await expect(failing.listStrict('k')).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+    expect(await failing.list('k')).toEqual({})
   })
 
   it('a copy that renames nothing asks nothing', async () => {
     const ask = vi.fn(async (): Promise<AnnotationAnswer> => ({ ok: true }))
-    await annotationClient(local(), ask).copyRenamed('k', {})
+    await annotationClient(ask).copyRenamed('k', {})
     expect(ask).not.toHaveBeenCalled()
   })
 
   it.each(['WORLD_READ_FAILED', 'ANNOTATIONS_READ_FAILED', 'SOURCES_READ_FAILED'] as const)('an answer with the read code %s rejects as that WorldReadError', async (code) => {
-    const client = annotationClient(local(), async () => ({ ok: false, error: { message: 'anything', name: 'Whatever', code } }))
+    const client = annotationClient(async () => ({ ok: false, error: { message: 'anything', name: 'Whatever', code } }))
     const err = await client.add('k', 'b1', person('x')).then(() => null, (e: unknown) => e)
     expect(err).toBeInstanceOf(WorldReadError)
     expect(err).toMatchObject({ code, message: new WorldReadError(code).message })
   })
 
   it("an answer's words, name and code come back as the error; a missing name reads as Error, a missing code as none", async () => {
-    const answer = (error: Record<string, unknown>) => annotationClient(local(), async () => ({ ok: false, error } as AnnotationAnswer)).add('k', 'b1', person('x')).then(() => null, (e: Error & { code?: string }) => e)
+    const answer = (error: Record<string, unknown>) => annotationClient(async () => ({ ok: false, error } as AnnotationAnswer)).add('k', 'b1', person('x')).then(() => null, (e: Error & { code?: string }) => e)
     expect(await answer({ message: 'No part with that id.', name: 'RangeError', code: 'NO_PART' })).toMatchObject({ message: 'No part with that id.', name: 'RangeError', code: 'NO_PART' })
     const plain = await answer({ message: 'refused', name: '' })
     expect(plain).toMatchObject({ message: 'refused', name: 'Error' })
@@ -137,13 +156,13 @@ describe('annotationClient: a host reads its notes itself and asks main for ever
 
   it('a malformed answer (no words) is the save failing', async () => {
     for (const error of [undefined, {}, { message: '' }, { message: 5, name: 'X' }]) {
-      const err = await annotationClient(local(), async () => ({ ok: false, error } as unknown as AnnotationAnswer)).add('k', 'b1', person('x')).then(() => null, (e: Error & { code?: string }) => e)
+      const err = await annotationClient(async () => ({ ok: false, error } as unknown as AnnotationAnswer)).add('k', 'b1', person('x')).then(() => null, (e: Error & { code?: string }) => e)
       expect(err).toMatchObject({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
     }
   })
 
   it("a host has no transaction, no move and no start-up settling: those are main's", async () => {
-    const client = annotationClient(local(), async () => ({ ok: true }))
+    const client = annotationClient(async () => ({ ok: true }))
     await expect(client.transact('k', async () => 1)).rejects.toThrow('annotations: only main writes this')
     await expect(client.addMissing('k', {})).rejects.toThrow('annotations: only main writes this')
     await expect(client.recover()).rejects.toThrow('annotations: only main writes this')
@@ -154,7 +173,7 @@ describe('annotationClient: a host reads its notes itself and asks main for ever
 
   it("end to end: a client's add answered by main's writer lands once, and main's refusal of a design's key reaches the host", async () => {
     const main = createAnnotationStore(dir)
-    const client = annotationClient(local(), (intent) => answerAnnotationIntent(main, JSON.parse(JSON.stringify(intent))))
+    const client = annotationClient((intent) => answerAnnotationIntent(main, JSON.parse(JSON.stringify(intent))))
     await client.add('k', 'b1', person('through main'))
     expect(await client.list('k')).toEqual({ b1: [person('through main')] })
     await expect(client.add('design:x', 'b1', person('no'))).rejects.toThrow('annotation intent is not one main makes')

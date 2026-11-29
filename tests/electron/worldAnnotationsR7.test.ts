@@ -78,86 +78,105 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
   const raw = async (dir: string, k: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(notesFile(dir, k), 'utf8'))
   const warned = (warn: { mock: { calls: unknown[][] } }, words: string): boolean => warn.mock.calls.some(([m]) => String(m).includes(words))
 
-  it('a copy that landed but whose entry could not be settled shows (its record lists it), a reader whose record cannot be read or parsed hides it, and the next write settles it', () => sandbox(async (dir) => {
+  // DSN R9 (D9-1): a copy's commit is its last write, the notes file without the change staged. These three were the R7
+  // tests of a copy entry left pending; the entry is gone, and a failure before the commit puts the files back whole.
+  /** A store whose notes-file write right after a record write (a copy's commit) fails, once; every other write lands. */
+  const failingCommit = (dir: string) => {
+    let afterRecord = false
+    let fired = false
+    return createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        const commitWrite = afterRecord && !file.endsWith('.moved')
+        afterRecord = file.endsWith('.moved')
+        if (commitWrite && !fired) {
+          fired = true
+          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+        }
+        await write(file, text)
+      }
+    })
+  }
+
+  it('DSN R9 (D9-1): a copy whose commit fails is put back whole and refused; a reader whose record cannot be read shows nothing, one whose record does not parse hides nothing; the next copy lands', () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = failingCommit(dir)
+    await a.add(k, 'b1', note('n1'))
+    const record = `${notesFile(dir, k)}.moved`
+    // The notes file with the change staged, then the record, then the commit, which fails: both files as they were.
+    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: 'cp1' })).rejects.toThrow('disk full')
+    expect((await raw(dir, k))['#staged']).toBeUndefined()
+    expect((await raw(dir, k)).c1).toBeUndefined()
+    expect(existsSync(record)).toBe(false)
+    expect(await a.list(k)).toEqual({ b1: [note('n1')] })
+    expect(await a.settleOp(k, 'cp1')).toBe('refused')
+    await a.copyRenamed(k, { b1: 'c1' })
+    expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+    // D9-4: a record that cannot be read (not a missing one) is an error, so a reader shows nothing rather than a note it hides.
+    const kept = await readFile(record, 'utf8')
+    const eio = createAnnotationStore(dir, {
+      sleep: async () => undefined,
+      readFile: async (file, enc) => {
+        if (file.endsWith('.moved')) throw Object.assign(new Error('io'), { code: 'EIO' })
+        return readFile(file, enc)
+      }
+    })
+    expect(await eio.list(k)).toEqual({})
+    await expect(eio.listStrict(k)).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+    // One that reads but does not parse, or is not an object, records nothing: every note shows.
+    for (const bad of ['not json', '"text"', '[1]']) {
+      await writeFile(record, bad)
+      expect(await a.list(k)).toEqual({ b1: [note('n1')], c1: [note('n1')] })
+    }
+    await writeFile(record, kept)
+    expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+  }))
+
+  it("DSN R9 (D9-1): a copy whose record cannot be written and whose put-back fails too rejects with the record's error, stays staged and unseen, and the next write puts it back", () => sandbox(async (dir) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
       const k = 'project'
-      const a = failing(dir, [3])
-      await a.add(k, 'b1', note('n1'))
-      // Its entry pending, then the record (the commit point), then the settling write, which fails: the copy still landed.
-      await a.copyRenamed(k, { b1: 'c1' })
-      expect(warned(warn, 'landed but its entry could not be settled')).toBe(true)
-      expect((await raw(dir, k))['#pending']).toHaveLength(1)
-      expect(await a.list(k)).toEqual({ c1: [note('n1')] })
-      // A record that cannot be read (not a missing one), does not parse, or is not an object: the copy is not known to have
-      // landed, so a reader hides it.
-      const record = `${notesFile(dir, k)}.moved`
-      const kept = await readFile(record, 'utf8')
-      const eio = createAnnotationStore(dir, {
-        readFile: async (file, enc) => {
-          if (file.endsWith('.moved')) throw Object.assign(new Error('io'), { code: 'EIO' })
-          return readFile(file, enc)
+      let recordFails = false
+      const a = createAnnotationStore(dir, {
+        writeFileAtomic: async (file, text, write) => {
+          if (recordFails && file.endsWith('.moved')) throw Object.assign(new Error('record held'), { code: 'EIO' })
+          await write(file, text)
         }
       })
-      expect((await eio.list(k)).c1).toBeUndefined()
-      for (const bad of ['not json', '"text"', '[1]']) {
-        await writeFile(record, bad)
-        expect((await a.list(k)).c1).toBeUndefined()
-      }
-      await writeFile(record, kept)
-      // The next write's transaction settles the landed copy first.
-      await a.add(k, 'b2', note('n2'))
-      expect((await raw(dir, k))['#pending']).toBeUndefined()
-      expect(await a.list(k)).toEqual({ c1: [note('n1')], b2: [note('n2')] })
-    } finally {
-      warn.mockRestore()
-    }
-  }))
-
-  it('a copy whose record cannot be written and whose take-back fails too rejects with the record\'s error, stays hidden, and the next write takes it back', () => sandbox(async (dir) => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      const k = 'project'
-      const a = failing(dir, [3])
+      await a.add(k, 'b0', note('n0'))
+      await a.copyRenamed(k, { b0: 'x0' })
       await a.add(k, 'b1', note('n1'))
-      const record = `${notesFile(dir, k)}.moved`
-      await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
+      // The record can be written neither for the copy nor back as it was: the change stays staged in the notes file.
+      recordFails = true
       const err = await a.copyRenamed(k, { b1: 'c1' }).then(() => null, (e: Error & { code?: string }) => e)
-      expect(err).toBeInstanceOf(Error)
-      expect(err?.code).not.toBe('ENOSPC')
-      expect(warned(warn, 'a rename copy that failed could not be taken back now')).toBe(true)
-      expect((await raw(dir, k))['#pending']).toHaveLength(1)
-      expect(await a.list(k)).toEqual({ b1: [note('n1')] })
-      await rm(record, { recursive: true, force: true })
+      expect(err).toMatchObject({ message: 'record held', code: 'EIO' })
+      expect(warned(warn, 'a change that failed could not be put back now')).toBe(true)
+      expect((await raw(dir, k))['#staged']).toBeDefined()
+      // Staged and not committed: a reader shows the files as the change found them.
+      expect(await a.list(k)).toEqual({ x0: [note('n0')], b1: [note('n1')] })
+      recordFails = false
       await a.add(k, 'b2', note('n2'))
       const after = await raw(dir, k)
-      expect(after['#pending']).toBeUndefined()
+      expect(after['#staged']).toBeUndefined()
       expect(after.c1).toBeUndefined()
-      expect(await a.list(k)).toEqual({ b1: [note('n1')], b2: [note('n2')] })
+      expect(await a.list(k)).toEqual({ x0: [note('n0')], b1: [note('n1')], b2: [note('n2')] })
     } finally {
       warn.mockRestore()
     }
   }))
 
-  it("in one transaction a design add pending and a rename copy: the copy settles only itself, the end takes back the unrecorded add and leaves a copy still pending to the next write", () => sandbox(async (dir) => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      const k = 'design:p'
-      const a = failing(dir, [4])
-      await a.add(k, 'b1', note('n1'))
-      await a.transact(k, async (tx) => {
-        await a.add(k, 'b2', note('mine'), { tx })
-        // The copy's settling write (the 4th) fails: its entry stays pending beside the add's.
-        await a.copyRenamed(k, { b1: 'c1' }, { tx })
-      })
-      expect((await raw(dir, k))['#pending']).toHaveLength(1)
-      expect(await a.list(k)).toEqual({ c1: [note('n1')] })
-      await a.add(k, 'b3', note('n3'))
-      expect((await raw(dir, k))['#pending']).toBeUndefined()
-      expect(await a.list(k)).toEqual({ c1: [note('n1')], b3: [note('n3')] })
-    } finally {
-      warn.mockRestore()
-    }
+  it('DSN R9 (D9-1): in one transaction a design add pending and a rename copy whose commit fails: the copy is put back to the file with the add pending, and the end takes the unrecorded add back', () => sandbox(async (dir) => {
+    const k = 'design:p'
+    const a = failingCommit(dir)
+    await a.add(k, 'b1', note('n1'))
+    await expect(a.transact(k, async (tx) => {
+      await a.add(k, 'b2', note('mine'), { tx })
+      await a.copyRenamed(k, { b1: 'c1' }, { tx })
+    })).rejects.toThrow('disk full')
+    expect((await raw(dir, k))['#pending']).toBeUndefined()
+    expect((await raw(dir, k))['#staged']).toBeUndefined()
+    expect(await a.list(k)).toEqual({ b1: [note('n1')] })
+    await a.add(k, 'b3', note('n3'))
+    expect(await a.list(k)).toEqual({ b1: [note('n1')], b3: [note('n3')] })
   }))
 
   it('a design add that showed a note copied away again, taken back at the end, hides it again under the old id', () => sandbox(async (dir) => {
@@ -214,6 +233,9 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     const after = await raw(dir, k)
     expect(after['#pending']).toBeUndefined()
     expect(after['#applied']).toBeUndefined()
+    // D9-4: while the record cannot be read a reader shows nothing; once it can, the note under its old id.
+    expect(await a.list(k)).toEqual({})
+    await rm(record, { recursive: true, force: true })
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
     expect(await a.settleOp(k, 'cp')).toBe('refused')
     // Asked again, the refusal already stored: the same answer, and nothing written.
@@ -249,16 +271,16 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     const k = 'project'
     const a = createAnnotationStore(dir)
     await a.add(k, 'b1', note('n1'))
-    await a.add(k, 'b1', note('n1'), { op: 'dup' })
-    expect((await raw(dir, k))['#applied']).toEqual(['dup'])
+    await a.add(k, 'b1', note('n1'), { op: 'dup-replay' })
+    expect((await raw(dir, k))['#applied']).toEqual(['dup-replay'])
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
     const before = await readFile(notesFile(dir, k), 'utf8')
     await a.copyRenamed(k, { b1: 'b1' })
     expect(await readFile(notesFile(dir, k), 'utf8')).toBe(before)
     expect(existsSync(`${notesFile(dir, k)}.moved`)).toBe(false)
-    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })
+    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp-replay' })
     await a.add(k, 'b1', note('n2'))
-    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })
+    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp-replay' })
     expect(await a.list(k)).toEqual({ c1: [note('n1')], b1: [note('n2')] })
   }))
 })
@@ -357,9 +379,12 @@ describe('DSN R7: Codex round 4 probes', () => {
     await a.add(k, 'old', note('source'))
     await mkdir(join(dir, 'world', 'annotations', `${hash(k)}.json.moved`))
     await expect(a.copyRenamed(k, { old: 'new' })).rejects.toThrow()
+    // D9-4: a record that cannot be read hides nothing it might hide; read once it can be.
+    await rm(join(dir, 'world', 'annotations', `${hash(k)}.json.moved`), { recursive: true, force: true })
     expect((await a.list(k)).new).toEqual(Array.from({ length: 19 }, (_, i) => note(String(i))))
     expect((await a.list(k)).old).toEqual([note('source')])
     expect(JSON.parse(await readFile(notesFile(dir, k), 'utf8'))['#pending']).toBeUndefined()
+    expect(JSON.parse(await readFile(notesFile(dir, k), 'utf8'))['#staged']).toBeUndefined()
   }))
 
   it('R4-5b (D7-3): a rename copy onto a full destination keeps every destination note; the copies past the cap stay on the old id, hidden', () => sandbox(async (dir) => {
@@ -446,16 +471,17 @@ describe('DSN R7: Opus R7 findings', () => {
     const k = 'design:probe'
     await createWorldStore(dir).save(designDoc(k))
     const a = createAnnotationStore(dir)
-    let outside: Record<string, Claim[]> = {}
+    let outside!: Promise<{ byItem: Record<string, Claim[]> }>
     let inside: Record<string, Claim[]> = {}
     await expect(a.transact(k, async (tx) => {
       await a.add(k, 'api', note('pending'), { tx })
       inside = (await a.listStrict(k, undefined, tx)).byItem
-      outside = (await a.listStrict(k)).byItem
+      // DSN R9 (D9-4): a read without the handle is a snapshot in the queue, so it is taken once the transaction ended.
+      outside = a.listStrict(k)
       throw new Error('not saved')
     })).rejects.toThrow()
     expect(inside.api).toEqual([note('pending')])
-    expect(outside.api).toBeUndefined()
+    expect((await outside).byItem.api).toBeUndefined()
     expect((await a.list(k)).api).toBeUndefined()
   }))
 

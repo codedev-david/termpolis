@@ -218,7 +218,8 @@ describe('D6-1a: one writer, one queue for the folder', () => {
         unrelated = store.add('k', 'b1', person('unrelated'))
         late = go.then(() => store.add('k', 'b1', person('after'), { tx })).catch((e: unknown) => e)
         await new Promise<void>((r) => { setTimeout(r, 1) })
-        expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside'])
+        // DSN R9 (D9-4): a read is made in the queue, so inside the transaction it goes through the handle.
+        expect((await store.listStrict('k', undefined, tx)).byItem.b1.map((c) => c.text)).toEqual(['inside'])
       })
       fire()
       expect(await late).toMatchObject({ code: 'TX_ENDED' })
@@ -263,7 +264,7 @@ describe('D6-1a: one writer, one queue for the folder', () => {
     expect((await store.list('design:other')).api.map((c) => c.text)).toEqual(['own write'])
   })
 
-  it('DSN R8 (D8-1): a write already landing when the function settles is waited for before the queue moves on', async () => {
+  it('DSN R9 (D9-3a): a write not yet on the disk when the function settles asks its handle there and writes nothing; the end waits for it before the queue moves on', async () => {
     let started: () => void = () => undefined
     const landing = new Promise<void>((r) => { started = r })
     const order: string[] = []
@@ -277,16 +278,17 @@ describe('D6-1a: one writer, one queue for the folder', () => {
         order.push(text.includes('next') ? 'next' : 'slow')
       }
     })
-    let slow: Promise<void> = Promise.resolve()
+    let slow: Promise<unknown> = Promise.resolve()
     await store.transact('k', async (h) => {
-      slow = store.add('k', 'b1', person('slow'), { tx: h })
+      slow = store.add('k', 'b1', person('slow'), { tx: h }).catch((e: unknown) => e)
       await landing
     })
-    expect(order).toEqual(['slow'])
-    await slow
-    await store.add('k', 'b1', person('next'))
-    expect(order).toEqual(['slow', 'next'])
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['slow', 'next'])
+    // The end waited for the write (the next write queued now runs after it), which reached the disk with its handle ended.
+    const next = store.add('k', 'b1', person('next'))
+    expect(await slow).toMatchObject({ code: 'TX_ENDED' })
+    await next
+    expect(order).toEqual(['next'])
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['next'])
   })
 
   it('DSN R8 (D8-1): a transaction run inside another, on another file, writes nothing once the one holding the queue ended', async () => {
@@ -333,13 +335,14 @@ describe('D6-1a: one writer, one queue for the folder', () => {
       await new Promise<void>((r) => { setTimeout(r, 40) })
       release()
       await done
-      await first
+      // DSN R9 (D9-3a): the first write asks its handle right before the disk, after the function settled: refused too.
+      await expect(first).rejects.toMatchObject({ code: 'TX_ENDED' })
       expect(await second).toMatchObject({ code: 'TX_ENDED' })
       expect(warn.mock.calls.some((c) => String(c[0]).includes('ended'))).toBe(true)
     } finally {
       warn.mockRestore()
     }
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['first'])
+    expect((await store.list('k')).b1).toBeUndefined()
   })
 
   it('DSN R8 (D8-1): a handle used after its function settled rejects TX_ENDED at once, and the next write holding the queue lands alone', async () => {
@@ -369,7 +372,7 @@ describe('D6-1a: one writer, one queue for the folder', () => {
         await store.add('other', 'b2', person('on other'), { tx })
         adopted = adoptAnnotationAliases(dir, 'new', ['old'])
         await new Promise<void>((r) => { setTimeout(r, 5) })
-        expect(await store.list('new')).toEqual({})
+        expect((await store.listStrict('new', undefined, tx)).byItem).toEqual({})
         return 'done'
       }),
       new Promise<string>((r) => { setTimeout(() => r('waited on itself'), 2000) })

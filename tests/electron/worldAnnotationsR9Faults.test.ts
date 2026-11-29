@@ -54,6 +54,11 @@ const counting = (counter: { n: number }): AnnotationStoreDeps['writeFileAtomic'
   counter.n++
   await write(path, text)
 }
+/** A seam as both the write and the removal of a file: a record emptied is removed, one more write boundary. */
+const seams = (seam: NonNullable<AnnotationStoreDeps['writeFileAtomic']>): AnnotationStoreDeps => ({
+  writeFileAtomic: seam,
+  removeFile: (path, remove) => seam(path, '', () => remove())
+})
 
 interface Scenario {
   name: string
@@ -105,7 +110,7 @@ describe('DSN R9 (D9-1): a fault at each write boundary', () => {
       const clean = { n: 0 }
       await sandbox(async (dir) => {
         await s.setup(createAnnotationStore(dir))
-        await s.act(createAnnotationStore(dir, { writeFileAtomic: counting(clean) }), nextAnnotationOp())
+        await s.act(createAnnotationStore(dir, seams(counting(clean)!)), nextAnnotationOp())
         expect(texts(await createAnnotationStore(dir).list('project'))).toEqual(s.after)
       })
       expect(clean.n).toBeGreaterThan(0)
@@ -115,7 +120,7 @@ describe('DSN R9 (D9-1): a fault at each write boundary', () => {
             const plain = createAnnotationStore(dir)
             await s.setup(plain)
             const op = nextAnnotationOp()
-            const ok = await s.act(createAnnotationStore(dir, { writeFileAtomic: failing(k, mode) }), op).then(() => true, () => false)
+            const ok = await s.act(createAnnotationStore(dir, seams(failing(k, mode)!)), op).then(() => true, () => false)
             const status = await plain.settleOp('project', op)
             const shown = texts(await createAnnotationStore(dir).list('project'))
             expect({ k, mode, ok, status, shown }).toEqual({ k, mode, ok, status: ok ? 'applied' : 'refused', shown: ok ? s.after : s.before })
@@ -166,28 +171,30 @@ describe('DSN R9 (D9-1): a fault at each write boundary', () => {
   }, 60_000)
 
   it('fence: settleOp on a change a failure left half written agrees with a fresh read whatever its own writes do', async () => {
-    const leave = async (dir: string): Promise<void> => {
+    // Each run its own op id: main's record of an op's fate is one per session, whatever the folder.
+    const leave = async (dir: string, op: string): Promise<void> => {
       const a = createAnnotationStore(dir)
       await a.add('project', 'from', claim('note'))
       await a.copyRenamed('project', { from: 'to' })
       for (const t of full) await a.add('project', 'from', claim(t))
       // Every write after the first fails, so the change's put-back fails too: its staged entry stays in the file.
-      await expect(createAnnotationStore(dir, { writeFileAtomic: dying(2) }).add('project', 'from', claim('note'), { op: 'fence-op' })).rejects.toBeTruthy()
-      expect(JSON.parse(await readFile(fileOf(dir), 'utf8'))['#staged']).toMatchObject({ op: 'fence-op', key: 'project' })
+      await expect(createAnnotationStore(dir, { writeFileAtomic: dying(2) }).add('project', 'from', claim('note'), { op })).rejects.toBeTruthy()
+      expect(JSON.parse(await readFile(fileOf(dir), 'utf8'))['#staged']).toMatchObject({ op, key: 'project' })
     }
     const before = { from: full, to: ['note'] }
     for (let k = 1; k <= 2; k++) {
       for (const mode of ['before', 'after'] as const) {
+        const op = `fence-op-${k}-${mode}`
         await sandbox(async (dir) => {
-          await leave(dir)
+          await leave(dir, op)
           expect(texts(await createAnnotationStore(dir).list('project'))).toEqual(before)
-          const status = await createAnnotationStore(dir, { writeFileAtomic: failing(k, mode) }).settleOp('project', 'fence-op').catch(() => 'failed')
+          const status = await createAnnotationStore(dir, { writeFileAtomic: failing(k, mode) }).settleOp('project', op).catch(() => 'failed')
           expect(['refused', 'failed']).toContain(status)
           expect(texts(await createAnnotationStore(dir).list('project'))).toEqual(before)
           const plain = createAnnotationStore(dir)
-          expect(await plain.settleOp('project', 'fence-op')).toBe('refused')
+          expect(await plain.settleOp('project', op)).toBe('refused')
           expect(JSON.parse(await readFile(fileOf(dir), 'utf8'))['#staged']).toBeUndefined()
-          expect(await answerAnnotationIntent(plain, { op: 'add', id: 'fence-op', key: 'project', itemId: 'from', claim: claim('note') })).toMatchObject({ ok: false })
+          expect(await answerAnnotationIntent(plain, { op: 'add', id: op, key: 'project', itemId: 'from', claim: claim('note') })).toMatchObject({ ok: false })
           expect(texts(await createAnnotationStore(dir).list('project'))).toEqual(before)
         })
       }

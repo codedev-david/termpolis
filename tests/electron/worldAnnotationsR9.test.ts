@@ -29,7 +29,10 @@ describe('DSN R9: Codex round 6 probes', () => {
   it('Codex R6 High :1095 (D9-1): a failed moved-record write cannot leave a failed add marked applied and hidden', () => sandbox(async (dir) => {
     const a = createAnnotationStore(dir)
     await a.add('project', 'from', claim('note'))
-    await a.copyRenamed('project', { from: 'to' })
+    // Another part's copy keeps the record listing something once the re-add takes 'note' off it, so the re-add writes the
+    // record (one listing nothing is removed instead: worldAnnotationsR7, 'removes the record once it holds nothing').
+    await a.add('project', 'other', claim('kept'))
+    await a.copyRenamed('project', { from: 'to', other: 'elsewhere' })
     const originals = Array.from({ length: MAX_ANNOTATIONS_PER_ITEM }, (_, i) => 'original-' + i)
     for (const text of originals) await a.add('project', 'from', claim(text))
     // The record of moved notes cannot be written: the add that would show the note again fails before its commit.
@@ -104,7 +107,7 @@ describe('DSN R9: Codex round 6 probes', () => {
   }), 60_000)
 
   it('Codex R6 High :989/:825 (D9-3a): an escaped child cannot write after its own transaction ends while the root remains open', () => sandbox(async (dir) => {
-    const paused = gate(); const resume = gate(); const rootDone = gate()
+    const paused = gate(); const resume = gate(); const rootDone = gate(); const childDone = gate()
     let hold = false
     const a = createAnnotationStore(dir, {
       readFile: async (path, encoding) => {
@@ -124,15 +127,19 @@ describe('DSN R9: Codex round 6 probes', () => {
         await Promise.race([paused.wait, new Promise((r) => { setTimeout(r, 200) })])
       }, tx)
       resume.release()
+      childDone.release()
       await rootDone.wait
     })
     try {
+      // The escaped add is made inside the child: it exists once the child ended.
+      await childDone.wait
       expect(await escaped).toMatchObject({ code: 'TX_ENDED' })
-      expect((await a.list('project')).item).toBeUndefined()
     } finally {
       rootDone.release()
       await root
     }
+    // A read is a snapshot in the queue (D9-4), so it is taken once the root ended: the escaped note is not there.
+    expect((await a.list('project')).item).toBeUndefined()
   }))
 
   it('Codex R6 Medium worldHost.ts:1293 (D9-6): a committed project note appears on the next load after the world snapshot save fails', () => sandbox(async (dir) => {

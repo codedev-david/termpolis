@@ -68,6 +68,11 @@ export interface WorldLoadOptions {
 export interface StoreTx {
   pending(): readonly string[]
   recorded(ops: readonly string[]): void
+  /** DSN R9 (D9-3a): throws (TX_ENDED) once the call this handle was handed to, or one enclosing it, has ended. A save
+   *  handed the handle asks it just before it writes and again just before the rename, so an escaped save writes nothing. */
+  check?(): void
+  /** DSN R9 (D9-3c): runs a save's write under the handle's guard, so its transaction's end waits for it. */
+  write?<T>(fn: () => Promise<T>): Promise<T>
 }
 
 export interface WorldStoreDeps {
@@ -378,7 +383,8 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
         wrote = null
         return false
       }
-      await writeAtomic(file, JSON.stringify(clean), async (tmp) => {
+      const tx = opts?.tx
+      const write = (): Promise<void> => writeAtomic(file, JSON.stringify(clean), async (tmp) => {
         // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
         wrote = await look(tmp)
         if (same(await look(file), seen.get(name))) return true
@@ -390,7 +396,13 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
         }
         if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
         return true
-      }, () => newerOnDisk.get(name) !== true || refused())
+      }, () => {
+        // DSN R9 (D9-3a): the handle is asked last, with no wait before the rename.
+        tx?.check?.()
+        return newerOnDisk.get(name) !== true || refused()
+      })
+      // The guard asks the handle before the temp copy is written (D9-3c).
+      await (tx?.write ? tx.write(write) : write())
       if (wrote) seen.set(name, wrote)
       else seen.delete(name)
     },
