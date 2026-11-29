@@ -1289,7 +1289,7 @@ describe("annotate is one transaction: the store's claim first, the design file 
     expect((await createAnnotationStore(dir).list('design:id1')).api).toEqual([person('Kept.'), person(runtimeText(['orders-api']))])
   })
 
-  it('between the two steps a reader sees the whole before, and a save that then fails leaves the whole before (DSN R6, D6-3)', async () => {
+  it('a reader between the two steps waits for the transaction (DSN R7, D7-4) and sees the whole before, as a save that then fails leaves it (DSN R6, D6-3)', async () => {
     const real = withAnnotations(createWorldStore(dir), createAnnotationStore(dir))
     await stored(real)
     await setup(noRun).designer.annotate('design:id1', 'api', person(runtimeText(['before-name'])))
@@ -1300,13 +1300,16 @@ describe("annotate is one transaction: the store's claim first, the design file 
     const hung = setup(noRun, { store: { ...real, save: () => held } })
     const run = hung.designer.annotate('design:id1', 'api', person(runtimeText(['after-name'])))
     const file = join(dir, 'world', 'annotations', `${createHash('sha256').update('design:id1').digest('hex')}.json`)
-    for (let i = 0; i < 200 && !(await readFile(file, 'utf8')).includes('after-name'); i++) {
-      await new Promise<void>((r) => { setTimeout(r, 5) })
-    }
-    expect(await readFile(file, 'utf8')).toContain('after-name')
-    expect((await fresh()).runtimeNames.api).toEqual(beforeNames)
+    await vi.waitFor(async () => expect(await readFile(file, 'utf8')).toContain('after-name'), { timeout: 4000, interval: 5 })
+    // D7-4: the design and its notes are read together in the folder's queue, so the read waits for the transaction.
+    let read: WorldDoc | null = null
+    const reader = fresh().then((d) => { read = d })
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setTimeout(r, 1) })
+    expect(read).toBeNull()
     fail(new Error('EIO'))
     expect(await failure(run)).toBe(DESIGN_SAVE_FAILED)
+    await reader
+    expect(read!.runtimeNames.api).toEqual(beforeNames)
     expect((await fresh()).runtimeNames.api).toEqual(beforeNames)
     const after = await setup(noRun).designer.annotate('design:id1', 'db', person('After it.'))
     expect(personClaims(after, 'db').map((c) => c.text)).toContain('After it.')

@@ -556,6 +556,10 @@ function isHead(v: unknown): v is WorldHead {
 export interface WorldHost {
   /** Routes one inbound message; every answer and push goes out through `post`. Never rejects. */
   handle(msg: WorldHostRequest | null | undefined): Promise<void>
+  /** DSN R7 (D7-5): the port to main closed. Every annotation write still waiting for main's answer is answered
+   *  WORLD_SAVE_FAILED, as is every one asked after it, so the per-project chain behind it moves on; main's client learns
+   *  each op's fate from main by id. */
+  close(): void
 }
 
 interface Latest {
@@ -737,6 +741,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const contextWaiting = new Map<number, (evidence: Evidence[]) => void>()
   const runsWaiting = new Map<number, (msg: RunsAnswer) => void>()
   const annotationsWaiting = new Map<number, (answer: AnnotationAnswer) => void>()
+  let portClosed = false
   /** cloneKey → the running clone and its abort controller: a repeat call joins it, cancel aborts it. */
   const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: boolean }>()
   // Calls waiting behind a different run, and how many cancels came while any waited, by clone key.
@@ -817,6 +822,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    */
   const askAnnotations = (intent: AnnotationIntent): Promise<AnnotationAnswer> =>
     new Promise((resolve) => {
+      // D7-5: the port to main is closed, so no answer can come: the write fails at once, never waits.
+      if (portClosed) {
+        resolve({ ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+        return
+      }
       const id = ++llmSeq
       annotationsWaiting.set(id, (answer) => {
         annotationsWaiting.delete(id)
@@ -1291,7 +1301,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // A person's confirmation: stored apart from the world (a recompile keeps it) and merged into the saved
     // doc, which is returned so the pane shows it at once. A design world is main's designer's to write, under its
     // lock, so a refine's save there never drops a confirmation made here (DSN D1): its key is refused.
-    annotate: (projectKey: unknown, itemId: unknown, claim: unknown) => {
+    // DSN R7 (D7-5): `op` is the op id main's client chose for the add, so a call that timed out can ask main about it by id.
+    annotate: (projectKey: unknown, itemId: unknown, claim: unknown, op?: unknown) => {
       const key = needKey(projectKey)
       if (key.startsWith('design:')) {
         // A design a newer Termpolis saved says so, as the designer would (DSN Round 1, item 10), not that it is missing.
@@ -1304,7 +1315,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         if (!doc || !isStr(itemId) || !hasPart(doc, itemId)) throw new Error(NO_PART)
         // A newer version's world is shown, not changed: an add would rewrite its notes file in this version's shape.
         if (doc.savedByNewer) throw new WorldSavedByNewerError()
-        await st.annotations.add(key, itemId, claim as Claim)
+        await (isStr(op) && op !== '' ? st.annotations.add(key, itemId, claim as Claim, { op }) : st.annotations.add(key, itemId, claim as Claim))
         // A new generation, so a pane holding the old one reloads (it skips a doc whose generatedAt it already shows).
         const merged = { ...mergeAnnotations(doc, await st.annotations.list(key)), generatedAt: Math.max(now(), doc.generatedAt + 1) }
         await st.store.save(merged)
@@ -1516,6 +1527,12 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const fail = (id: number, message: string): void => post({ kind: 'result', id, ok: false, error: { name: 'Error', message } })
 
   return {
+    close() {
+      portClosed = true
+      for (const answer of [...annotationsWaiting.values()]) {
+        answer({ ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+      }
+    },
     async handle(msg) {
       if (!msg || typeof msg !== 'object') return
       if (msg.kind === 'init') {
@@ -1597,6 +1614,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
 
 export interface ParentPortLike {
   on(channel: 'message', cb: (e: { data: WorldHostRequest } | undefined) => void): void
+  on(channel: 'close', cb: () => void): void
   postMessage(msg: WorldHostResponse): void
   start?: () => void
 }
@@ -1613,6 +1631,7 @@ export function startWorldHost(port: ParentPortLike, deps?: WorldHostDeps): Worl
   })
   const host = createWorldHost((m) => port.postMessage(m), deps)
   port.on('message', (e) => void host.handle(e?.data))
+  port.on('close', () => host.close())
   port.start?.()
   return host
 }

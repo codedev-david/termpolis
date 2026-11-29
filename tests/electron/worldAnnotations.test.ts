@@ -538,14 +538,15 @@ describe('annotation store copyRenamed (WP5)', () => {
     expect(await store.list('k')).toEqual({ a: [person('one')] })
   })
 
-  it('a rename whose record cannot be written rejects after the copy, and the next one records it', async () => {
+  it('a rename whose record cannot be written rejects and takes its copy back (D7-3), and the next one copies and records it', async () => {
     const store = createAnnotationStore(dir)
     await store.add('k', 'b-foo', person('about A'))
     const record = `${fileFor('k')}${MOVED_SUFFIX}`
     await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
     await expect(store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })).rejects.toThrow()
-    // The copy is in; the old id still shows its claims, as before the record.
-    expect(await store.list('k')).toEqual({ 'b-foo': [person('about A')], 'b-foo--a1': [person('about A')] })
+    // DSN R7 (D7-3): the record is the copy's commit point. Without it the copy is taken back whole: only the old id shows.
+    expect(await store.list('k')).toEqual({ 'b-foo': [person('about A')] })
+    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo--a1']).toBeUndefined()
     await rm(record, { recursive: true, force: true })
     await store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })
     expect(await store.list('k')).toEqual({ 'b-foo--a1': [person('about A')] })

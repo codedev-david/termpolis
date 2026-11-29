@@ -64,8 +64,8 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const store = withAnnotations(createWorldStore(dir), annotations)
     // A design transaction whose add of X on `a` is never recorded by a save: it is taken back when the transaction ends.
-    await store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'a', person('X'))
+    await store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'a', person('X'), { tx })
       faults.refuseTo = MOVED_SUFFIX
     })
     expect(warn).toHaveBeenCalled()
@@ -90,17 +90,17 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     const reading = new Promise<void>((r) => { startReading = r }).then(() => annotations.list('design:x'))
     // The first transaction adds P1 and saves the design recording it; a reader starts then, reads P1 pending, and is held
     // just before it reads the design.
-    await store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'b1', person('P1'))
-      await store.save({ ...base, title: 'one' })
+    await store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'b1', person('P1'), { tx })
+      await store.save({ ...base, title: 'one' }, { tx })
       faults.gate = gate
       startReading()
       await atDesign
     })
     // P1 is final now. The next transaction's save records only its own op, P2; the reader then reads that design.
-    await store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'b2', person('P2'))
-      await store.save({ ...base, title: 'two' })
+    await store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'b2', person('P2'), { tx })
+      await store.save({ ...base, title: 'two' }, { tx })
       open()
       expect(await reading).toEqual({ b1: [person('P1')], b2: [person('P2')] })
     })
@@ -111,9 +111,9 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     const annotations = createAnnotationStore(dir)
     const store = withAnnotations(createWorldStore(dir), annotations)
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'b1', person('P1'))
-      await store.save({ ...minimal(), projectKey: 'design:x', title: 'one' } as WorldDoc)
+    await store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'b1', person('P1'), { tx })
+      await store.save({ ...minimal(), projectKey: 'design:x', title: 'one' } as WorldDoc, { tx })
       faults.failRead = worldFileName('design:x')
     })
     expect(faults.failRead).toBe('') // the read back did fail
@@ -137,10 +137,10 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     const store = withAnnotations(worlds, annotations)
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    await expect(store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'b1', person('P1'))
+    await expect(store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'b1', person('P1'), { tx })
       landsThenFails = true
-      await store.save({ ...minimal(), projectKey: 'design:x', title: 'one' } as WorldDoc)
+      await store.save({ ...minimal(), projectKey: 'design:x', title: 'one' } as WorldDoc, { tx })
     })).rejects.toThrow()
     expect(JSON.parse(await readFile(join(dir, 'world', worldFileName('design:x')), 'utf8')).title).toBe('one')
     expect(await annotations.list('design:x')).toEqual({ b1: [person('P1')] })
@@ -151,8 +151,8 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     const annotations = createAnnotationStore(dir)
     await annotations.add('design:x', 'b1', person('kept'))
     const store = withAnnotations(createWorldStore(dir), annotations)
-    await expect(store.transact!('design:x', async () => {
-      await annotations.add('design:x', 'b1', person('P1'))
+    await expect(store.transact!('design:x', async (tx) => {
+      await annotations.add('design:x', 'b1', person('P1'), { tx })
       throw new Error('the work failed')
     })).rejects.toThrow('the work failed')
     const file = JSON.parse(await readFile(join(dir, 'world', 'annotations', `${sha('design:x')}.json`), 'utf8')) as Record<string, unknown>
@@ -223,9 +223,9 @@ describe('D6-3: pending adds the file or the design does not explain', () => {
     await annotations.add('design:x', 'a', person('Y'))
     await annotations.copyRenamed('design:x', { a: 'b' })
     const record = await readFile(`${notesFile('design:x')}${MOVED_SUFFIX}`, 'utf8')
-    await annotations.transact('design:x', async () => {
+    await annotations.transact('design:x', async (tx) => {
       faults.refuseTo = MOVED_SUFFIX
-      await expect(annotations.add('design:x', 'a', person('X'))).rejects.toThrow()
+      await expect(annotations.add('design:x', 'a', person('X'), { tx })).rejects.toThrow()
       faults.refuseTo = ''
     })
     expect(await readFile(`${notesFile('design:x')}${MOVED_SUFFIX}`, 'utf8')).toBe(record)
@@ -237,8 +237,8 @@ describe('D6-3: pending adds the file or the design does not explain', () => {
     await createWorldStore(dir).save({ ...minimal(), projectKey: 'design:x' } as WorldDoc)
     const annotations = createAnnotationStore(dir)
     const restored = JSON.stringify({ b1: [stored('R', 'r1')] })
-    await annotations.transact('design:x', async () => {
-      await annotations.add('design:x', 'b1', person('P1'))
+    await annotations.transact('design:x', async (tx) => {
+      await annotations.add('design:x', 'b1', person('P1'), { tx })
       await writeFile(notesFile('design:x'), restored, 'utf8')
     })
     expect(await readFile(notesFile('design:x'), 'utf8')).toBe(restored)
@@ -250,9 +250,10 @@ describe('D6-3: pending adds the file or the design does not explain', () => {
     expect(await annotations.list('p1')).toEqual({})
   })
 
-  it('a copy over a notes file that cannot be read copies nothing and writes nothing', async () => {
+  it('a copy over a notes file that cannot be read rejects (it reads in its transaction, DSN R7 D7-3), copying and writing nothing', async () => {
     const annotations = createAnnotationStore(dir, { readFile: async () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }) } })
-    await expect(annotations.copyRenamed('p1', { a: 'b' })).resolves.toBeUndefined()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(annotations.copyRenamed('p1', { a: 'b' })).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
     await expect(readFile(notesFile('p1'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })

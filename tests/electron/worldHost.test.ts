@@ -2172,14 +2172,16 @@ describe('startWorldHost (the child bootstrap)', () => {
   function fakePort(withStart = true) {
     let listener: ((e: { data: WorldHostRequest } | undefined) => void) | null = null
     const posted: WorldHostResponse[] = []
+    let closed: (() => void) | null = null
     const port: ParentPortLike & { start?: ReturnType<typeof vi.fn> } = {
-      on: (_c, cb) => {
-        listener = cb
-      },
+      on: ((c: string, cb: (e?: { data: WorldHostRequest }) => void) => {
+        if (c === 'close') closed = cb as () => void
+        else listener = cb
+      }) as ParentPortLike['on'],
       postMessage: (m) => posted.push(m),
       ...(withStart ? { start: vi.fn() } : {})
     }
-    return { port, posted, deliver: (e: { data: WorldHostRequest } | undefined) => listener?.(e) }
+    return { port, posted, deliver: (e: { data: WorldHostRequest } | undefined) => listener?.(e), close: () => closed?.() }
   }
 
   it('lowers its own priority, serves e.data from the port, and exits on an unhandled rejection', async () => {
@@ -2202,6 +2204,19 @@ describe('startWorldHost (the child bootstrap)', () => {
     handlers.unhandledRejection(new Error('lost'))
     expect(err).toHaveBeenCalled()
     expect(exit).toHaveBeenCalledWith(1)
+  })
+
+  it("DSN R7 (D7-5): the port's close event answers a waiting annotate WORLD_SAVE_FAILED", async () => {
+    __setHostPriorityDepsForTests({ env: { TERMPOLIS_NO_HOST_PRIORITY: '1' } })
+    vi.spyOn(process, 'on').mockImplementation((() => process) as typeof process.on)
+    const { port, posted, deliver, close } = fakePort()
+    startWorldHost(port, { createStore: () => memStore({ k1: doc() }) })
+    deliver({ data: { kind: 'init', userDataPath: dir, labelling: true } })
+    await vi.waitFor(() => expect(posted).toEqual([{ kind: 'ready', pid: process.pid }]))
+    deliver({ data: { kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', { text: 'x', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }] } })
+    await vi.waitFor(() => expect(posted.some((m) => m.kind === 'annotations')).toBe(true))
+    close()
+    await vi.waitFor(() => expect(posted.find((m) => m.kind === 'result')).toMatchObject({ id: 1, ok: false, error: { code: 'WORLD_SAVE_FAILED' } }))
   })
 
   it('works with a port that has no start()', () => {
@@ -3011,5 +3026,40 @@ describe('DSN R6 (D6-1a): a host asks main for every notes write and makes none 
     await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('x')] })
     expect(out.filter((m) => m.kind === 'result').pop()).toMatchObject({ id: 1, ok: false, error: { message: WORLD_SAVE_FAILED } })
     await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it("DSN R7 (D7-5): an annotate sends main's op id as the intent's id, and one with none (or not text) gets a new one", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const args: unknown[][] = [['k1', 'b-api', person('a'), 'op-from-main'], ['k1', 'b-api', person('b')], ['k1', 'b-api', person('c'), ''], ['k1', 'b-api', person('d'), 7]]
+    for (const [n, a] of args.entries()) {
+      // One at a time: the host's chain for a key runs its writes in turn.
+      const call = h.send({ kind: 'call', id: n + 1, fn: 'annotate', args: a } as WorldHostRequest)
+      for (let i = 0; i < 50 && asked(h.out).length <= n; i++) await tick()
+      await h.send({ kind: 'annotations-result', id: asked(h.out)[n].id, answer: { ok: true } })
+      await call
+    }
+    const ids = asked(h.out).map((a) => (a.intent as { id: string }).id)
+    expect(ids[0]).toBe('op-from-main')
+    expect(ids.slice(1).every((id) => typeof id === 'string' && id !== '' && id !== 'op-from-main')).toBe(true)
+    expect(new Set(ids).size).toBe(4)
+  })
+
+  it('DSN R7 (D7-5): the port to main closing answers every waiting write WORLD_SAVE_FAILED at once, the ones after it too, and a late answer is ignored', async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const first = h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('x1')] })
+    const second = h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'b-api', person('x2')] })
+    for (let i = 0; i < 50 && asked(h.out).length < 1; i++) await tick()
+    expect(h.results()).toEqual([])
+    h.host.close()
+    await Promise.all([first, second])
+    for (const id of [1, 2]) expect(h.out.find((m) => m.kind === 'result' && m.id === id)).toMatchObject({ ok: false, error: { message: WORLD_SAVE_FAILED, code: 'WORLD_SAVE_FAILED' } })
+    // The second was never asked: no answer can come once the port is closed.
+    expect(asked(h.out)).toHaveLength(1)
+    await h.send({ kind: 'annotations-result', id: asked(h.out)[0].id, answer: { ok: true } })
+    expect(h.out.filter((m) => m.kind === 'result')).toHaveLength(2)
+    h.host.close() // nothing waiting: nothing to answer
+    expect(h.out.filter((m) => m.kind === 'result')).toHaveLength(2)
   })
 })
