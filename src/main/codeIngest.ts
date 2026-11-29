@@ -189,16 +189,20 @@ export async function discoverRepoFiles(repoRoot: string): Promise<string[]> {
   const statOf = (p: string): Promise<Stats | null> => fsp.stat(p).then((st) => st, () => null)
   const exists = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null)
   const isFile = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null && st.isFile())
-  const readText = (p: string): Promise<string | null> => fsp.readFile(p, 'utf8').then((t) => t, () => null)
-  const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk: walkNested })
+  // A nested repository's .git file and a walked folder's .gitignore are read inside the repository, as its code is
+  // (WP6 W2-1, F09): a link to a file elsewhere is never read.
+  const inside = readProjectCode(repoRoot)
+  const readText = (p: string): Promise<string | null> => inside(p).then((t) => t, () => null)
+  const walk = (dir: string, cap: number): ReturnType<typeof walkNested> => walkNested(dir, cap, repoRoot)
+  const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk })
   if (listed === null) return []
   listingNotes.set(notesKey(repoRoot), { nestedCapped: listed.nestedCapped, unreadable: listed.unreadable, nested: listed.nested })
   return listed.files.map((rel) => join(repoRoot, rel))
 }
 
 /** A nested repository git refuses, walked as a plain folder: what git would list (no `.git` file), minus its own .gitignore. */
-async function walkNested(dir: string, cap: number): Promise<{ files: string[]; unreadable: string[]; capped: boolean }> {
-  const ignored = await readRootIgnore(dir)
+async function walkNested(dir: string, cap: number, within: string): Promise<{ files: string[]; unreadable: string[]; capped: boolean }> {
+  const ignored = await readRootIgnore(dir, { within })
   return walkFolder(dir, { keep: (rel) => !inSkippedPath(rel) && !/(^|\/)\.git$/.test(rel), cap, ...(ignored ? { ignored } : {}) })
 }
 
