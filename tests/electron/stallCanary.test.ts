@@ -1,15 +1,17 @@
-// The stall canary of e2e/world-view.spec.ts test 5 (FLAKES TYPEFLAKE ruling, TF-1 to TF-3, TF-5): its record
-// read back, its clock mapped onto the page's, a key left out only when a canary gap of 15 ms or more overlaps its
-// [keydown, echo] window, the guards that keep app lag from hiding behind it, and the memory record. The child
-// process itself is run for real, as the spec runs it.
+// The stall canary of e2e/world-view.spec.ts test 5 (FLAKES TYPEFLAKE ruling, TF-1 to TF-3, TF-5, and the FLAKES R2
+// typing-guard ruling, FT-1 and FT-2): its record read back, its idle calibration, its clock mapped onto the page's,
+// a key left out only when a stall (an interval of max(15 ms, 2 x the calibration's p90) or more) overlaps its
+// [keydown, echo] window, each key's residual (its echo less the union of the stalls over it), the guards that keep
+// app lag from hiding behind it, and the memory record. The child process itself is run for real, as the spec runs it.
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
-  CANARY_TICK_MS, STALL_GAP_MS, MAX_STALLED_SHARE, P99_ALL_BUDGET_MS,
-  clockOffset, hrNowMs, judgeSamples, memoryDeps, memoryReader, memorySummary, parseCanary, parseProcMem, parseVmStat,
-  quantile, stallReport, stallsOf, startCanary, startMemoryWatch, stalledMessage,
+  CALIBRATION_MS, CANARY_TICK_MS, STALL_GAP_MS, MAX_STALLED_SHARE, P99_KEPT_BUDGET_MS, RESIDUAL_BUDGET_MS,
+  calibrated, clockOffset, coveredMs, hrNowMs, judgeSamples, memoryDeps, memoryReader, memorySummary, parseCanary,
+  parseProcMem, parseVmStat, quantile, stallReport, stallThreshold, stallsOf, startCanary, startMemoryWatch,
+  stalledMessage,
 } from '../../e2e/helpers/stallCanary'
 import type { CanaryRecord, MemSample, Stall } from '../../e2e/helpers/stallCanary'
 
@@ -18,15 +20,21 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const scratch = (): string => { const d = mkdtempSync(join(tmpdir(), 'canary-')); dirs.push(d); return d }
 
 describe('the ruling\'s numbers', () => {
-  it('ticks every 5 ms, a gap counts from 15 ms, at most 10% left out, p99 of all keys under 150 ms', () => {
-    expect([CANARY_TICK_MS, STALL_GAP_MS, MAX_STALLED_SHARE, P99_ALL_BUDGET_MS]).toEqual([5, 15, 0.1, 150])
+  it('ticks every 5 ms, calibrates 1 s, a stall is never under 15 ms, at most 10% left out, residual and kept p99 under 150 ms', () => {
+    expect([CANARY_TICK_MS, CALIBRATION_MS, STALL_GAP_MS, MAX_STALLED_SHARE, RESIDUAL_BUDGET_MS, P99_KEPT_BUDGET_MS])
+      .toEqual([5, 1000, 15, 0.1, 150, 150])
   })
 })
 
 describe('parseCanary', () => {
   it('reads the start, each late tick and the end, in hrtime ms', () => {
     const rec = parseCanary('start 1000000000\nlate 1005000000 1025500000\nlate 1100000000 1108000000\nend 2000000000 190 5.1\n')
-    expect(rec).toEqual({ start: 1000, end: 2000, ticks: 190, stepMs: 5.1, late: [[1005, 1025.5], [1100, 1108]] })
+    expect(rec).toEqual({ start: 1000, end: 2000, ticks: 190, stepMs: 5.1, late: [[1005, 1025.5], [1100, 1108]], calib: null })
+  })
+
+  it('reads the calibration line: when it ended, its ticks and its p90 interval (FT-2)', () => {
+    const rec = parseCanary('start 1000000000\ncalib 2100000000 210 5.3\nend 3000000000 400 5.1\n') as CanaryRecord
+    expect(rec.calib).toEqual({ at: 2100, ticks: 210, p90: 5.3 })
   })
 
   it('keeps the hrtime of a machine up for years (past 2^53 ns) exact to the microsecond', () => {
@@ -41,7 +49,7 @@ describe('parseCanary', () => {
   })
 
   it('skips a line it does not know and a half-written last line', () => {
-    expect(parseCanary('start 1000000\nstart\nnoise\nlate 3000000\nend 1 2\nend 9000000 2 5\nlate 4')).toEqual({ start: 1, end: 9, ticks: 2, stepMs: 5, late: [] })
+    expect(parseCanary('start 1000000\nstart\nnoise\nlate 3000000\ncalib 5000000 3\nend 1 2\nend 9000000 2 5\nlate 4')).toEqual({ start: 1, end: 9, ticks: 2, stepMs: 5, late: [], calib: null })
   })
 })
 
@@ -60,25 +68,42 @@ describe('clockOffset', () => {
   })
 })
 
-describe('stallsOf', () => {
-  const rec = (stepMs: number, late: Array<[number, number]>): CanaryRecord => ({ start: 0, end: 10_000, ticks: 100, stepMs, late })
+describe('stallThreshold and calibrated (FT-2)', () => {
+  it('is twice the calibration\'s p90 interval, never under 15 ms', () => {
+    expect(stallThreshold({ at: 0, ticks: 200, p90: 5.4 })).toBe(15)
+    expect(stallThreshold({ at: 0, ticks: 200, p90: 7.5 })).toBe(15)
+    expect(stallThreshold({ at: 0, ticks: 200, p90: 9 })).toBe(18)
+    // Windows' timer: a 5 ms interval wakes on the OS's 15.6 ms step.
+    expect(stallThreshold({ at: 0, ticks: 64, p90: 15.6 })).toBeCloseTo(31.2, 6)
+  })
 
-  it('maps each gap of 15 ms or more onto the page clock and drops the shorter ones', () => {
-    expect(stallsOf(rec(5, [[1000, 1014.9], [2000, 2015], [3000, 3040]]), 900)).toEqual([
+  const rec = (calib: CanaryRecord['calib']): CanaryRecord => ({ start: 1000, end: 9000, ticks: 900, stepMs: 5, late: [], calib })
+
+  it('holds only for a calibration of at least 1 s with ticks in it', () => {
+    expect(calibrated(rec({ at: 2000, ticks: 190, p90: 5.2 }))).toBe(true)
+    expect(calibrated(rec({ at: 1999, ticks: 190, p90: 5.2 }))).toBe(false)
+    expect(calibrated(rec({ at: 2500, ticks: 0, p90: 0 }))).toBe(false)
+    expect(calibrated(rec(null))).toBe(false)
+    expect(calibrated(null)).toBe(false)
+  })
+})
+
+describe('stallsOf', () => {
+  const rec = (late: Array<[number, number]>): CanaryRecord => ({ start: 0, end: 10_000, ticks: 100, stepMs: 5, late, calib: null })
+
+  it('maps each interval at or over the threshold onto the page clock, at its whole length, and drops the shorter ones', () => {
+    expect(stallsOf(rec([[1000, 1014.9], [2000, 2015], [3000, 3040]]), 900, 15)).toEqual([
       { start: 1100, end: 1115, ms: 15 },
       { start: 2100, end: 2140, ms: 40 },
     ])
   })
 
-  it('measures a gap past the timer step the OS gives (Windows wakes a 5 ms timer every 15.6 ms)', () => {
-    // A gap is measured as a 5 ms timer would have seen it: the interval less the 10.6 ms the step adds. A normal
-    // 15.6 ms tick is then a 5 ms gap, a 25 ms interval a 14.4 ms gap (not a stall) and a 26 ms one 15.4 ms (one).
-    const got = stallsOf(rec(15.6, [[0, 15.6], [100, 125], [200, 226]]), 0)
-    expect(got).toEqual([{ start: 200, end: 226, ms: 26 - 10.6 }])
-  })
-
-  it('never shortens a gap when the step is under 5 ms', () => {
-    expect(stallsOf(rec(4.5, [[0, 15]]), 0)).toEqual([{ start: 0, end: 15, ms: 15 }])
+  it('on Windows\' 15.6 ms timer, a single tick or one a little late is no stall; a missed tick (two steps) is', () => {
+    // Calibrated at idle on a 15.6 ms step: p90 15.6, threshold 31.2. TF soak 46194564599 counted single ticks of
+    // about 17 ms as stalls (28 of them, 9 of 76 keys left out); under FT-2 none of these is.
+    const threshold = stallThreshold({ at: 0, ticks: 64, p90: 15.6 })
+    const got = stallsOf(rec([[0, 15.6], [100, 117], [200, 225], [300, 332], [400, 446.8]]), 0, threshold)
+    expect(got.map((g) => g.start)).toEqual([300, 400])
   })
 })
 
@@ -93,30 +118,56 @@ describe('quantile', () => {
   })
 })
 
+describe('coveredMs (FT-1)', () => {
+  const gap = (start: number, end: number): Stall => ({ start, end, ms: end - start })
+
+  it('is the length of the union of the stalls, not the sum of their lengths', () => {
+    // Two overlapping stalls over [10, 70]: the union is 60 ms; a sum would say 80.
+    expect(coveredMs(0, 100, [gap(10, 50), gap(30, 70)])).toBe(60)
+    // One inside another counts once.
+    expect(coveredMs(0, 100, [gap(10, 90), gap(20, 30)])).toBe(80)
+    // Apart, both count, in any order.
+    expect(coveredMs(0, 100, [gap(60, 70), gap(10, 20)])).toBe(20)
+    // Touching ends join without a seam.
+    expect(coveredMs(0, 100, [gap(10, 20), gap(20, 30)])).toBe(20)
+  })
+
+  it('clips each stall to the key\'s [keydown, echo] window', () => {
+    expect(coveredMs(0, 100, [gap(-50, 30)])).toBe(30)
+    expect(coveredMs(0, 100, [gap(90, 200)])).toBe(10)
+    expect(coveredMs(0, 100, [gap(-10, 110)])).toBe(100)
+    expect(coveredMs(0, 100, [gap(-30, -10), gap(100, 120)])).toBe(0)
+    expect(coveredMs(0, 100, [])).toBe(0)
+  })
+})
+
 describe('judgeSamples', () => {
   const keys = (ms: number[]): { down: number; echo: number }[] => ms.map((m, i) => ({ down: i * 100, echo: i * 100 + m }))
   const gap = (start: number, end: number): Stall => ({ start, end, ms: end - start })
 
-  it('leaves out a key only when a gap overlaps its [keydown, echo] window, and counts a slow echo with no gap', () => {
+  it('leaves out a key only when a stall overlaps its [keydown, echo] window, and counts a slow echo with no stall', () => {
     const v = judgeSamples(keys([10, 80, 90, 20]), [gap(110, 150), gap(240, 260), gap(395, 399)], 50)
-    // Key 1 [100, 180] overlaps the first gap: left out. Key 2 [200, 290] overlaps the second. Key 3 [300, 320]
-    // has none (the third gap ends before it). So the kept keys are 10 and 20.
+    // Key 1 [100, 180] overlaps the first stall: left out. Key 2 [200, 290] overlaps the second. Key 3 [300, 320]
+    // has none (the third stall ends before it). So the kept keys are 10 and 20.
     expect(v.excluded.map((x) => x.index)).toEqual([1, 2])
-    expect(v.excluded[0]).toEqual({ index: 1, ms: 80, gaps: [gap(110, 150)] })
+    expect(v.excluded[0]).toEqual({ index: 1, ms: 80, residual: 40, gaps: [gap(110, 150)] })
+    expect(v.excluded[1].residual).toBe(70)
     expect(v.kept).toEqual([10, 20])
     expect(v.n).toBe(4)
     expect(v.p95).toBe(20)
-    expect(v.p99All).toBe(90)
+    expect(v.p99).toBe(20)
+    expect(v.worst).toEqual({ index: 2, ms: 90, residual: 70 })
     expect(v.slow).toBe(2)
     expect(v.slowCovered).toBe(2)
     expect(v.stalledTooOften).toBe(true)
   })
 
-  it('counts a slow key a gap merely touches at its edge as covered by none (open intervals)', () => {
+  it('counts a slow key a stall merely touches at its edge as covered by none (open intervals)', () => {
     const v = judgeSamples(keys([60]), [gap(-20, 0), gap(60, 80)], 50)
     expect(v.excluded).toEqual([])
     expect(v.kept).toEqual([60])
     expect([v.slow, v.slowCovered]).toEqual([1, 0])
+    expect(v.worst).toEqual({ index: 0, ms: 60, residual: 60 })
   })
 
   it('allows exactly 10% left out and no more', () => {
@@ -125,20 +176,41 @@ describe('judgeSamples', () => {
     expect(judgeSamples(ten, [gap(1, 5), gap(101, 105)], 50).stalledTooOften).toBe(true)
   })
 
-  it('takes the p99 over every key, the left-out ones too, so a long stall still fails the test', () => {
+  it('a left-out key is not free: its residual is its echo less the union of the stalls over it (macOS soak 46205031618)', () => {
+    // Key 13 there: a 191.4 ms echo under stalls of 53.7, 19.0 and 23.5 ms leaves about 95 ms the machine did not
+    // explain, under 150. Key 57: 195.0 ms under 85.1 and 104.6 ms back to back leaves about 5 ms.
+    const ms = Array.from({ length: 96 }, () => 12)
+    ms[13] = 191.4
+    const down13 = 1300
+    const v = judgeSamples(keys(ms), [gap(down13 + 10, down13 + 63.7), gap(down13 + 63.7, down13 + 82.7), gap(down13 + 140, down13 + 163.5)], 50)
+    expect(v.excluded.map((x) => x.index)).toEqual([13])
+    expect(v.excluded[0].residual).toBeCloseTo(191.4 - 96.2, 6)
+    expect(v.worst?.index).toBe(13)
+    expect(v.worst?.residual).toBeLessThan(RESIDUAL_BUDGET_MS)
+    expect(v.p99).toBe(12)
+  })
+
+  it('an echo the app made slow with no stall over it keeps its whole time as its residual, and counts in the p99', () => {
     const ms = Array.from({ length: 100 }, () => 10)
-    ms[50] = 400
-    const v = judgeSamples(keys(ms), [gap(5000, 5400)], 50)
-    expect(v.p95).toBe(10)
-    expect(v.p99All).toBe(10)
-    ms[51] = 400
-    expect(judgeSamples(keys(ms), [gap(5000, 5400), gap(5100, 5500)], 50).p99All).toBe(400)
+    ms[40] = 191
+    const v = judgeSamples(keys(ms), [], 50)
+    expect(v.worst).toEqual({ index: 40, ms: 191, residual: 191 })
+    expect(v.worst?.residual).toBeGreaterThanOrEqual(RESIDUAL_BUDGET_MS)
+    ms[41] = 191
+    expect(judgeSamples(keys(ms), [], 50).p99).toBe(191)
+  })
+
+  it('subtracts a stall once even when two overlap it, so overlapping gaps cannot excuse app time', () => {
+    // A 200 ms echo under two stalls covering the same 40 ms: residual 160 (over budget), not 120 as a sum would give.
+    const v = judgeSamples([{ down: 0, echo: 200 }], [gap(10, 50), gap(10, 50)], 50)
+    expect(v.excluded[0].residual).toBe(160)
   })
 
   it('handles no keys at all', () => {
     const v = judgeSamples([], [], 50)
-    expect([v.n, v.kept.length, v.excluded.length, v.slow, v.stalledTooOften]).toEqual([0, 0, 0, 0, false])
+    expect([v.n, v.kept.length, v.excluded.length, v.slow, v.stalledTooOften, v.worst]).toEqual([0, 0, 0, 0, false, null])
     expect(v.p95).toBeNaN()
+    expect(v.p99).toBeNaN()
   })
 })
 
@@ -147,24 +219,32 @@ describe('stalledMessage and stallReport', () => {
     expect(stalledMessage(7, 60)).toBe('the runner stalled for 7 of 60 keys')
   })
 
-  it('reports the gaps over the typing, the keys left out with the gaps over each, and the slow keys covered', () => {
+  const rec: CanaryRecord = { start: 0, end: 9000, ticks: 1500, stepMs: 5.1, late: [], calib: { at: 1200, ticks: 230, p90: 5.4 } }
+
+  it('reports the calibration and threshold, the stalls over the typing, the keys left out with their stalls and residuals, and the slow keys covered', () => {
     const g1: Stall = { start: 110, end: 150, ms: 40 }
     const g2: Stall = { start: 5000, end: 5020, ms: 20 }
     const v = judgeSamples([{ down: 100, echo: 180 }, { down: 200, echo: 260 }, { down: 300, echo: 310 }], [g1, g2], 50)
-    const text = stallReport(v, [g1, g2], { start: 0, end: 1000 }, 50)
-    expect(text).toBe('canary: 1 gap of 15 ms or more over the typing (longest 40.0 ms); left out 1 of 3 keys [key 0 80.0 ms under 110-150 (40.0 ms)]; slow keys (echo 50 ms or more) 2, 1 under a gap; p95 of the kept keys 60.0 ms, p99 of all keys 80.0 ms')
+    const text = stallReport(v, [g1, g2], { start: 0, end: 1000 }, 50, rec)
+    expect(text).toBe('canary: calibrated 1200 ms at idle, 230 ticks, p90 interval 5.4 ms, stall threshold 15.0 ms; 1 stall over the typing (longest 40.0 ms); left out 1 of 3 keys [key 0 80.0 ms under 110-150 (40.0 ms), residual 40.0 ms]; slow keys (echo 50 ms or more) 2, 1 under a stall; p95 of the kept keys 60.0 ms, p99 of the kept keys 60.0 ms; worst residual 60.0 ms (key 1)')
   })
 
-  it('says so when no gap fell over the typing', () => {
+  it('says so when no stall fell over the typing, and when the canary never calibrated', () => {
     const v = judgeSamples([{ down: 0, echo: 10 }], [], 50)
-    expect(stallReport(v, [], { start: 0, end: 100 }, 50)).toBe('canary: no gap of 15 ms or more over the typing; left out 0 of 1 keys; slow keys (echo 50 ms or more) 0, 0 under a gap; p95 of the kept keys 10.0 ms, p99 of all keys 10.0 ms')
+    expect(stallReport(v, [], { start: 0, end: 100 }, 50, { ...rec, calib: null })).toBe('canary: no calibration, stall threshold 15.0 ms; no stall over the typing; left out 0 of 1 keys; slow keys (echo 50 ms or more) 0, 0 under a stall; p95 of the kept keys 10.0 ms, p99 of the kept keys 10.0 ms; worst residual 10.0 ms (key 0)')
+    expect(stallReport(judgeSamples([], [], 50), [], { start: 0, end: 100 }, 50, rec)).toContain('worst residual none')
+  })
+
+  it('names the Windows threshold', () => {
+    const v = judgeSamples([{ down: 0, echo: 10 }], [], 50)
+    expect(stallReport(v, [], { start: 0, end: 100 }, 50, { ...rec, calib: { at: 1100, ticks: 64, p90: 15.6 } })).toContain('p90 interval 15.6 ms, stall threshold 31.2 ms')
   })
 
   it('lists at most 12 left-out keys and counts the rest', () => {
     const keys = Array.from({ length: 14 }, (_, i) => ({ down: i * 100, echo: i * 100 + 30 }))
     const gaps = keys.map((k) => ({ start: k.down + 1, end: k.down + 20, ms: 19 }))
-    const text = stallReport(judgeSamples(keys, gaps, 50), gaps, { start: 0, end: 2000 }, 50)
-    expect(text).toContain('canary: 14 gaps of 15 ms or more')
+    const text = stallReport(judgeSamples(keys, gaps, 50), gaps, { start: 0, end: 2000 }, 50, rec)
+    expect(text).toContain('14 stalls over the typing')
     expect(text).toContain('key 11 30.0 ms under')
     expect(text).not.toContain('key 12 30.0 ms')
     expect(text).toContain('and 2 more]')
@@ -212,6 +292,26 @@ describe('startCanary (the real child process)', () => {
     expect(got.ticks).toBeGreaterThan(0)
     expect(got.stepMs).toBeGreaterThanOrEqual(CANARY_TICK_MS - 1)
     for (const [a, b] of got.late) expect(b).toBeGreaterThan(a)
+    expect(got.calib).toBeNull()
+  })
+
+  it('calibrates when told: the p90 of its intervals since it started, written once (FT-2)', async () => {
+    const file = join(scratch(), 'canary.txt')
+    const c = startCanary(file)
+    await started(file)
+    await new Promise((r) => setTimeout(r, 300))
+    c.calibrate()
+    await expect.poll(() => readFileSync(file, 'utf8').includes('\ncalib '), { timeout: 5_000 }).toBe(true)
+    c.calibrate()
+    await new Promise((r) => setTimeout(r, 100))
+    const rec = await c.stop() as CanaryRecord
+    expect(readFileSync(file, 'utf8').match(/\ncalib /g)).toHaveLength(1)
+    const cal = rec.calib as NonNullable<CanaryRecord['calib']>
+    expect(cal.ticks).toBeGreaterThan(0)
+    expect(cal.ticks).toBeLessThanOrEqual(rec.ticks)
+    expect(cal.p90).toBeGreaterThanOrEqual(CANARY_TICK_MS - 1)
+    expect(cal.at).toBeGreaterThan(rec.start)
+    expect(cal.at).toBeLessThan(rec.end)
   })
 
   it('gives null when the record cannot be read (its folder is gone)', async () => {
@@ -240,6 +340,7 @@ describe('startCanary (the real child process)', () => {
     await new Promise((r) => setTimeout(r, 100))
     const a = await c.stop()
     expect(await c.stop()).toEqual(a)
+    c.calibrate() // after stop: its stdin is closed, and nothing throws
   })
 })
 
@@ -373,8 +474,9 @@ describe('memorySummary', () => {
 describe('the canary record on disk', () => {
   it('is what parseCanary reads (a record written by hand as the child writes it)', () => {
     const file = join(scratch(), 'c.txt')
-    writeFileSync(file, 'start 5000000\nlate 6000000 30000000\nend 90000000 10 5.0\n')
+    writeFileSync(file, 'start 5000000\nlate 6000000 30000000\ncalib 1100000000 200 5.0\nend 1900000000 10 5.0\n')
     const rec = parseCanary(readFileSync(file, 'utf8')) as CanaryRecord
-    expect(stallsOf(rec, 0)).toEqual([{ start: 6, end: 30, ms: 24 }])
+    expect(calibrated(rec)).toBe(true)
+    expect(stallsOf(rec, 0, stallThreshold(rec.calib as NonNullable<CanaryRecord['calib']>))).toEqual([{ start: 6, end: 30, ms: 24 }])
   })
 })

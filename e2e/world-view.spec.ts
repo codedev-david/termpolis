@@ -16,8 +16,10 @@
  *      back (the first a compile, then forced recompiles, as Re-layout does) until 60 keys fell
  *      inside one, at most MAX_COMPILES of them and within a 60 s typing deadline; only keys whose keydown falls inside a compile
  *      count, so the warm-up keys before the first one never do. A stall canary (e2e/helpers/stallCanary.ts, the
- *      FLAKES TYPEFLAKE ruling) watches the runner from outside the app: a key that a canary gap of 15 ms or more
- *      overlaps is left out of the p95, at most 10% of the keys may be, and the p99 of every key stays under 150 ms.
+ *      FLAKES TYPEFLAKE and R2 typing-guard rulings) watches the runner from outside the app. It calibrates for at
+ *      least 1 s at idle before the first key, and a stall is an interval of max(15 ms, 2 x its p90 interval) or
+ *      more. A key a stall overlaps is left out of the p95 and the p99, at most 10% of the keys may be, and every
+ *      key's residual (its echo less the union of the stalls over it) stays under 150 ms, as does the kept keys' p99.
  *   6. Last, over the whole session (compiles, clicks, tour, typing): the renderer logged no console
  *      error and threw no page error.
  *
@@ -33,8 +35,8 @@ import fs from 'fs'
 import path from 'path'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import {
-  P99_ALL_BUDGET_MS, clockOffset, hrNowMs, judgeSamples, memoryReader, memorySummary, stallReport, stallsOf, startCanary,
-  startMemoryWatch, stalledMessage, type ClockPair,
+  CALIBRATION_MS, P99_KEPT_BUDGET_MS, RESIDUAL_BUDGET_MS, calibrated, clockOffset, hrNowMs, judgeSamples, memoryReader,
+  memorySummary, stallReport, stallThreshold, stallsOf, startCanary, startMemoryWatch, stalledMessage, type ClockPair,
 } from './helpers/stallCanary'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
@@ -431,6 +433,16 @@ test.describe.serial('Lumopolis in the real app', () => {
     const focusAfter = `${await focusState()}, page ${await page.evaluate(() => `${document.visibilityState} focus ${document.hasFocus()}`)}`
     console.log(`[typing while compiling, focus] before: ${focusBefore}; after bringing the app to the front: ${focusAfter}`)
 
+    // The stall canary (TF-1): a plain Node child process outside the app, ticking every 5 ms, its late ticks in a file
+    // on process.hrtime. It starts before the first key and calibrates for at least 1 s at idle (FT-2), so its stall
+    // threshold is set by what this runner's timer gives when nothing runs.
+    const canaryFile = test.info().outputPath('stall-canary.txt')
+    const canary = startCanary(canaryFile)
+    await expect.poll(() => fs.existsSync(canaryFile) && fs.readFileSync(canaryFile, 'utf8').startsWith('start '), { message: 'the stall canary to start' }).toBe(true)
+    await page.waitForTimeout(CALIBRATION_MS + 200)
+    canary.calibrate()
+    await expect.poll(() => fs.readFileSync(canaryFile, 'utf8').includes('\ncalib '), { message: 'the stall canary to calibrate' }).toBe(true)
+
     // Warm-up, before any load: typed and echoed, and not counted.
     await page.keyboard.type(marker, { delay: KEY_GAP_MS })
     await until('the marker', markerShown)
@@ -505,9 +517,8 @@ test.describe.serial('Lumopolis in the real app', () => {
       s.stop = () => { clearInterval(lagTimer); clearInterval(cpuTimer); ipcMain.removeListener('terminal:write', onWrite); wc.send = send }
     })
 
-    // The stall canary (TF-1): a plain Node child process outside the app, ticking every 5 ms, its late ticks in a file
-    // on process.hrtime. Its clock is mapped onto the page's performance.now() by reading the page between two hrtime
-    // reads here (the shortest round trip of 15), before the typing and after it. Memory is read every second (TF-5).
+    // The canary's clock is mapped onto the page's performance.now() by reading the page between two hrtime reads here
+    // (the shortest round trip of 15), before the typing and after it. Memory is read every second (TF-5).
     const clockPairs = async (): Promise<ClockPair[]> => {
       const pairs: ClockPair[] = []
       for (let i = 0; i < 15; i++) {
@@ -518,9 +529,6 @@ test.describe.serial('Lumopolis in the real app', () => {
       return pairs
     }
     const clockBefore = clockOffset(await clockPairs())
-    const canaryFile = test.info().outputPath('stall-canary.txt')
-    const canary = startCanary(canaryFile)
-    await expect.poll(() => fs.existsSync(canaryFile) && fs.readFileSync(canaryFile, 'utf8').startsWith('start '), { message: 'the stall canary to start' }).toBe(true)
     const memory = startMemoryWatch(memoryReader(process.platform), 1_000)
     if (STALL_CONTROL) console.log('[typing while compiling] NEGATIVE CONTROL (TF-4): the renderer busy-loops 60 ms on every 5th key pressed while a compile runs, so this test must fail')
 
@@ -658,15 +666,16 @@ test.describe.serial('Lumopolis in the real app', () => {
     const lat = during.map((x) => x.ms).sort((a, b) => a - b)
     const n = lat.length
     const p50 = lat[Math.floor(n / 2)]
-    // The canary's verdict (TF-2, TF-3): a key is left out only when a gap of 15 ms or more overlaps its [keydown,
-    // echo] window; the p95 is the kept keys'. The clock offset is the mean of the two calibrations.
+    // The canary's verdict (TF-2, TF-3, FT-1, FT-2): a key is left out only when a stall (an interval of the
+    // calibrated threshold or more) overlaps its [keydown, echo] window; the p95 and p99 are the kept keys', and every
+    // key's residual counts. The clock offset is the mean of the two clock readings.
     const offset = (clockBefore.offset + clockAfter.offset) / 2
-    const stalls = canaryRecord ? stallsOf(canaryRecord, offset) : []
+    const stalls = canaryRecord?.calib ? stallsOf(canaryRecord, offset, stallThreshold(canaryRecord.calib)) : []
     const verdict = judgeSamples(during.map((x) => ({ down: x.d, echo: x.e })), stalls, P95_BUDGET_MS)
     const p95 = verdict.p95
     const typing = { start: Math.min(...during.map((x) => x.d)), end: Math.max(...during.map((x) => x.e)) }
     const canaryText = canaryRecord
-      ? `${stallReport(verdict, stalls, typing, P95_BUDGET_MS)}; canary ${canaryRecord.ticks} ticks at a ${canaryRecord.stepMs} ms median step, ${canaryRecord.late.length} late; clock offset drift ${(clockAfter.offset - clockBefore.offset).toFixed(2)} ms (round trips ${clockBefore.rtt.toFixed(2)}/${clockAfter.rtt.toFixed(2)} ms)`
+      ? `${stallReport(verdict, stalls, typing, P95_BUDGET_MS, canaryRecord)}; canary ${canaryRecord.ticks} ticks at a ${canaryRecord.stepMs} ms median step, ${canaryRecord.late.length} late; clock offset drift ${(clockAfter.offset - clockBefore.offset).toFixed(2)} ms (round trips ${clockBefore.rtt.toFixed(2)}/${clockAfter.rtt.toFixed(2)} ms)`
       : 'canary: no record'
     const memoryText = memorySummary(memorySamples, { start: typing.start + offset, end: typing.end + offset })
     const runs = r.runs.map((w, k) => `${(w.end - w.start).toFixed(0)} ms/${during.filter((x) => x.run === k).length} keys`).join(', ')
@@ -694,13 +703,15 @@ test.describe.serial('Lumopolis in the real app', () => {
     // The canary watched the whole typing, so a key with no gap over it truly had none.
     expect(canaryRecord !== null && canaryRecord.start - offset <= typing.start && canaryRecord.end - offset >= typing.end,
       `the stall canary did not watch the whole typing: ${summary}`).toBe(true)
+    expect(calibrated(canaryRecord), `the stall canary did not calibrate for ${CALIBRATION_MS} ms before the first key: ${summary}`).toBe(true)
     if (verdict.stalledTooOften) {
       const stalled = `${stalledMessage(verdict.excluded.length, n)}: ${summary}`
       fs.mkdirSync(path.dirname(stalledMarker), { recursive: true })
       fs.writeFileSync(stalledMarker, stalled)
       throw new Error(stalled)
     }
-    expect(verdict.p99All, `p99 of all keys (the left-out ones too) over ${P99_ALL_BUDGET_MS} ms: ${summary}`).toBeLessThan(P99_ALL_BUDGET_MS)
+    expect(verdict.worst?.residual ?? 0, `a key's echo less the stalls over it (key ${verdict.worst?.index}) over ${RESIDUAL_BUDGET_MS} ms: ${summary}`).toBeLessThan(RESIDUAL_BUDGET_MS)
+    expect(verdict.p99, `p99 of the kept keys over ${P99_KEPT_BUDGET_MS} ms: ${summary}`).toBeLessThan(P99_KEPT_BUDGET_MS)
     expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
   })
 

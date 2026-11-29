@@ -1,19 +1,20 @@
 /**
  * The stall canary of e2e/world-view.spec.ts test 5 (FLAKES TYPEFLAKE ruling, signoff-decisions.md, TF-1 to TF-3
- * and TF-5). The test measures what the app does to typing; a runner whose every thread stops at once (a virtual
- * machine's host taking its cores, paging) is not the app. So a plain Node child process, outside the app, asks for
- * a tick every 5 ms and writes down each tick that came late, as a [start, end] gap in process.hrtime, the system's
- * monotonic clock (the same clock in every process on the machine). The spec maps that clock onto the page's
- * performance.now(), the clock its keys are stamped with, and leaves a key out only when a gap of 15 ms or more
- * overlaps its [keydown, echo] window. Guards keep app lag from hiding behind it: at most 10% of the keys may be
- * left out, the p99 of every key (the left-out ones too) must stay under 150 ms, and a slow echo with no gap over it
- * always counts.
+ * and TF-5, and the FLAKES R2 typing-guard ruling, FT-1 and FT-2). The test measures what the app does to typing; a
+ * runner whose every thread stops at once (a virtual machine's host taking its cores, paging) is not the app. So a
+ * plain Node child process, outside the app, asks for a tick every 5 ms and writes down each tick that came late, as
+ * a [start, end] interval in process.hrtime, the system's monotonic clock (the same clock in every process on the
+ * machine). The spec maps that clock onto the page's performance.now(), the clock its keys are stamped with.
  *
- * A gap is measured as a 5 ms timer would see it. On Windows a Node timer wakes on the OS's 15.6 ms step, whatever it
- * asked for (a 5 ms interval measured 15.6 ms at the median, and 349 of 400 ticks were 15 ms or more), so there every
- * interval would be a "gap". The canary records the step its timer really gives (the median interval) and a gap is
- * the interval less what that step adds over 5 ms: a missed wake of 10 ms or more past the normal one on every OS.
- * A run with many late ticks raises the median and shortens every gap, which leaves fewer keys out, never more.
+ * FT-2: before the first key the canary calibrates for at least 1 s at idle, and a stall is an interval of
+ * max(15 ms, 2 x the calibration's p90 interval) or more. On Windows a Node timer wakes on the OS's 15.6 ms step
+ * whatever it asked for, so its p90 is about 15.6 ms and only a missed wake (31.2 ms or more) is a stall; a single
+ * tick, or one a little late, is not. The calibration's p90 and the threshold are in the report of every run.
+ *
+ * FT-1: a key a stall overlaps is left out of the p95 and the p99, but it is not free. Its residual is its echo time
+ * less the length of the union of the stalls over its [keydown, echo] window, each clipped to that window, so the
+ * same stalled time is never subtracted twice. Every key's residual, kept or left out, must stay under 150 ms; at
+ * most 10% of the keys may be left out; and the p95 (under 50 ms) and p99 (under 150 ms) are of the kept keys.
  *
  * The memory record (TF-5) is for the report only: free memory and the paging counters over the typing (vm_stat on
  * macOS, /proc on Linux, only free memory on Windows), so paging is ruled in or out as the cause of a stall.
@@ -26,17 +27,23 @@ import os from 'os'
 export const CANARY_TICK_MS = 5
 /** A tick this late or later is written down (the 5 ms asked plus 2 ms of slack); shorter ones are only counted. */
 export const CANARY_LATE_MS = 7
-/** A gap this long or longer leaves the keys it overlaps out of the p95. */
+/** The least idle time the canary calibrates for before the first key (FT-2). */
+export const CALIBRATION_MS = 1000
+/** The shortest a stall can be, whatever the calibration says (FT-2). */
 export const STALL_GAP_MS = 15
 /** The most keys that may be left out; more fails the test ("the runner stalled for N of M keys"). */
 export const MAX_STALLED_SHARE = 0.1
-/** The p99 of every key, the left-out ones too, must stay under this. */
-export const P99_ALL_BUDGET_MS = 150
+/** Every key's residual (its echo less the stalled time over it) must stay under this (FT-1). */
+export const RESIDUAL_BUDGET_MS = 150
+/** The p99 of the kept keys must stay under this (FT-1). */
+export const P99_KEPT_BUDGET_MS = 150
 
 /**
  * The canary: `node -e CANARY_SCRIPT <file>`. It writes `start <ns>`, then `late <ns> <ns>` for each tick 7 ms or
- * more after the one before, then, when its stdin closes, `end <ns> <ticks> <median interval in ms>`. Late ticks are
- * kept in memory and written every 250 ms, so a write never sits between two ticks it times.
+ * more after the one before; the first time a line `calib` reaches its stdin, `calib <ns> <ticks> <p90 interval in
+ * ms>` over every tick since it started (its calibration, FT-2); and when its stdin closes, `end <ns> <ticks> <median
+ * interval in ms>`. Late ticks are kept in memory and written every 250 ms, so a write never sits between two ticks
+ * it times.
  */
 export const CANARY_SCRIPT = `
 const fs = require('fs')
@@ -55,19 +62,29 @@ const tick = setInterval(() => {
   last = now
 }, ${CANARY_TICK_MS})
 const flush = setInterval(() => { if (buf) { fs.writeSync(fd, buf); buf = '' } }, 250)
+const upTo = (share) => {
+  let k = 0
+  let seen = 0
+  while (k < hist.length && seen < share * ticks) seen += hist[k++]
+  return Math.max(0, k - 1) / 10
+}
 let done = false
+let calibrated = false
 const stop = () => {
   if (done) return
   done = true
   clearInterval(tick)
   clearInterval(flush)
-  let k = 0
-  let seen = 0
-  while (k < hist.length && seen * 2 < ticks) seen += hist[k++]
-  fs.writeSync(fd, buf + 'end ' + process.hrtime.bigint() + ' ' + ticks + ' ' + Math.max(0, k - 1) / 10 + '\\n')
+  fs.writeSync(fd, buf + 'end ' + process.hrtime.bigint() + ' ' + ticks + ' ' + upTo(0.5) + '\\n')
   fs.closeSync(fd)
   process.exit(0)
 }
+process.stdin.on('data', (d) => {
+  if (calibrated || done || !String(d).includes('calib')) return
+  calibrated = true
+  fs.writeSync(fd, buf + 'calib ' + process.hrtime.bigint() + ' ' + ticks + ' ' + upTo(0.9) + '\\n')
+  buf = ''
+})
 process.stdin.on('end', stop)
 process.stdin.on('close', stop)
 process.stdin.resume()
@@ -81,31 +98,39 @@ const ignore = (): void => {}
 
 const nsToMs = (ns: string): number => Number(BigInt(ns) / 1000n) / 1000
 
-/** What the canary wrote, in hrtime ms. */
-export interface CanaryRecord { start: number; end: number; ticks: number; stepMs: number; late: Array<[number, number]> }
+/** The canary's calibration: when it ended (hrtime ms), its ticks, and the p90 of their intervals. */
+export interface Calibration { at: number; ticks: number; p90: number }
+
+/** What the canary wrote, in hrtime ms; `calib` is null when it was never told to calibrate. */
+export interface CanaryRecord {
+  start: number; end: number; ticks: number; stepMs: number; late: Array<[number, number]>; calib: Calibration | null
+}
 
 /** Reads the canary's file; null when its start or end line is missing (it never ran, or was killed first). */
 export function parseCanary(text: string): CanaryRecord | null {
   let start: number | null = null
   let end: { at: number; ticks: number; stepMs: number } | null = null
   const late: Array<[number, number]> = []
+  let calib: Calibration | null = null
   for (const line of text.split('\n')) {
     const f = line.trim().split(/\s+/)
     if (f[0] === 'start' && f.length === 2) start = nsToMs(f[1])
     else if (f[0] === 'late' && f.length === 3) late.push([nsToMs(f[1]), nsToMs(f[2])])
+    else if (f[0] === 'calib' && f.length === 4) calib = { at: nsToMs(f[1]), ticks: Number(f[2]), p90: Number(f[3]) }
     else if (f[0] === 'end' && f.length === 4) end = { at: nsToMs(f[1]), ticks: Number(f[2]), stepMs: Number(f[3]) }
   }
-  return start === null || end === null ? null : { start, end: end.at, ticks: end.ticks, stepMs: end.stepMs, late }
+  return start === null || end === null ? null : { start, end: end.at, ticks: end.ticks, stepMs: end.stepMs, late, calib }
 }
 
 /**
- * Starts the canary writing to `file`; `stop()` closes its stdin, waits up to `stopWaitMs` for it to write its end
- * (then kills it), and reads the record. `node` and `script` are the canary's own unless a test gives others.
+ * Starts the canary writing to `file`; `calibrate()` ends its calibration (once; after `stop()` it does nothing);
+ * `stop()` closes its stdin, waits up to `stopWaitMs` for it to write its end (then kills it), and reads the record.
+ * `node` and `script` are the canary's own unless a test gives others.
  */
 export function startCanary(
   file: string,
   opts: { node?: string; script?: string; stopWaitMs?: number } = {},
-): { stop: () => Promise<CanaryRecord | null> } {
+): { calibrate: () => void; stop: () => Promise<CanaryRecord | null> } {
   const { node = process.execPath, script = CANARY_SCRIPT, stopWaitMs = 5_000 } = opts
   const child = spawn(node, ['-e', script, file], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
   const stdin = child.stdin as NodeJS.WritableStream
@@ -123,7 +148,10 @@ export function startCanary(
       return null
     }
   }
-  return { stop: () => (stopped ??= stop()) }
+  return {
+    calibrate: () => { if (!stopped) stdin.write('calib\n') },
+    stop: () => (stopped ??= stop()),
+  }
 }
 
 /** One read of the page's performance.now(), between two of hrNowMs(). */
@@ -136,15 +164,37 @@ export function clockOffset(pairs: ClockPair[]): { offset: number; rtt: number }
   return { offset: (best.before + best.after) / 2 - best.page, rtt: best.after - best.before }
 }
 
-/** A gap of STALL_GAP_MS or more, on the page clock; `ms` is its length as a 5 ms timer sees it. */
+/** The stall threshold (FT-2): twice the calibration's p90 interval, never under STALL_GAP_MS. */
+export const stallThreshold = (calib: Calibration): number => Math.max(STALL_GAP_MS, 2 * calib.p90)
+
+/** The canary calibrated for at least CALIBRATION_MS after it started, and counted ticks while it did. */
+export const calibrated = (rec: CanaryRecord | null): boolean =>
+  !!rec?.calib && rec.calib.ticks > 0 && rec.calib.at - rec.start >= CALIBRATION_MS
+
+/** An interval of the threshold or more, on the page clock; `ms` is its whole length. */
 export interface Stall { start: number; end: number; ms: number }
 
-/** The record's gaps of STALL_GAP_MS or more, mapped onto the page clock (page = hrtime - offset). */
-export function stallsOf(rec: CanaryRecord, offset: number): Stall[] {
-  const slack = Math.max(0, rec.stepMs - CANARY_TICK_MS)
+/** The record's intervals of `thresholdMs` or more, mapped onto the page clock (page = hrtime - offset). */
+export function stallsOf(rec: CanaryRecord, offset: number, thresholdMs: number): Stall[] {
   return rec.late
-    .map(([a, b]) => ({ start: a - offset, end: b - offset, ms: b - a - slack }))
-    .filter((g) => g.ms >= STALL_GAP_MS)
+    .map(([a, b]) => ({ start: a - offset, end: b - offset, ms: b - a }))
+    .filter((g) => g.ms >= thresholdMs)
+}
+
+/** The length of the union of the stalls, each clipped to [down, echo] (FT-1): stalled time counted once. */
+export function coveredMs(down: number, echo: number, stalls: Stall[]): number {
+  const parts = stalls
+    .map((g) => [Math.max(down, g.start), Math.min(echo, g.end)])
+    .filter(([a, b]) => b > a)
+    .sort((x, y) => x[0] - y[0])
+  let total = 0
+  let reach = -Infinity
+  for (const [a, b] of parts) {
+    if (b <= reach) continue
+    total += b - Math.max(a, reach)
+    reach = b
+  }
+  return total
 }
 
 /** The value at ceil(n * p) of `sorted` (ascending), as the spec has always taken its p95; NaN with none. */
@@ -160,38 +210,43 @@ export interface Verdict {
   n: number
   /** The kept keys' echo times, ascending. */
   kept: number[]
-  /** The keys left out, each with the gaps over it. */
-  excluded: { index: number; ms: number; gaps: Stall[] }[]
+  /** The keys left out, each with the stalls over it and its residual. */
+  excluded: { index: number; ms: number; residual: number; gaps: Stall[] }[]
   /** The p95 of the kept keys: the budget's number. */
   p95: number
-  /** The p99 of every key, the left-out ones too. */
-  p99All: number
-  /** Keys whose echo took the budget or more, and how many of them had a gap over them. */
+  /** The p99 of the kept keys. */
+  p99: number
+  /** The key with the largest residual (its echo less the union of the stalls over it), kept or left out. */
+  worst: { index: number; ms: number; residual: number } | null
+  /** Keys whose echo took the budget or more, and how many of them had a stall over them. */
   slow: number
   slowCovered: number
   /** More than MAX_STALLED_SHARE of the keys were left out. */
   stalledTooOften: boolean
 }
 
-/** Leaves out each key a gap overlaps (open intervals: a gap that only touches the window's edge does not). */
+/**
+ * Leaves out each key a stall overlaps (open intervals: a stall that only touches the window's edge does not), and
+ * gives every key its residual: its echo less the union of the stalls over it (FT-1).
+ */
 export function judgeSamples(samples: Sample[], stalls: Stall[], budgetMs: number): Verdict {
   const kept: number[] = []
-  const all: number[] = []
   const excluded: Verdict['excluded'] = []
+  let worst: Verdict['worst'] = null
   let slow = 0
   let slowCovered = 0
   samples.forEach((s, index) => {
     const ms = s.echo - s.down
     const gaps = stalls.filter((g) => g.start < s.echo && g.end > s.down)
-    all.push(ms)
+    const residual = ms - coveredMs(s.down, s.echo, gaps)
+    if (!worst || residual > worst.residual) worst = { index, ms, residual }
     if (ms >= budgetMs) { slow++; if (gaps.length) slowCovered++ }
-    if (gaps.length) excluded.push({ index, ms, gaps })
+    if (gaps.length) excluded.push({ index, ms, residual, gaps })
     else kept.push(ms)
   })
   kept.sort((a, b) => a - b)
-  all.sort((a, b) => a - b)
   return {
-    n: samples.length, kept, excluded, p95: quantile(kept, 0.95), p99All: quantile(all, 0.99), slow, slowCovered,
+    n: samples.length, kept, excluded, p95: quantile(kept, 0.95), p99: quantile(kept, 0.99), worst, slow, slowCovered,
     stalledTooOften: excluded.length > MAX_STALLED_SHARE * samples.length,
   }
 }
@@ -201,16 +256,26 @@ export const stalledMessage = (stalled: number, of: number): string => `the runn
 
 const gapText = (g: Stall): string => `${g.start.toFixed(0)}-${g.end.toFixed(0)} (${g.ms.toFixed(1)} ms)`
 
-/** The canary's part of the test's output: the gaps over the typing, the keys left out, the slow keys covered. */
-export function stallReport(v: Verdict, stalls: Stall[], typing: { start: number; end: number }, budgetMs: number): string {
+/**
+ * The canary's part of the test's output: its calibration and stall threshold, the stalls over the typing, the keys
+ * left out with their residuals, the slow keys covered, the kept keys' p95 and p99, and the worst residual.
+ */
+export function stallReport(
+  v: Verdict, stalls: Stall[], typing: { start: number; end: number }, budgetMs: number, rec: CanaryRecord,
+): string {
+  const threshold = rec.calib ? stallThreshold(rec.calib) : STALL_GAP_MS
+  const calib = rec.calib
+    ? `calibrated ${(rec.calib.at - rec.start).toFixed(0)} ms at idle, ${rec.calib.ticks} ticks, p90 interval ${rec.calib.p90.toFixed(1)} ms, stall threshold ${threshold.toFixed(1)} ms`
+    : `no calibration, stall threshold ${threshold.toFixed(1)} ms`
   const over = stalls.filter((g) => g.start < typing.end && g.end > typing.start)
   const gaps = over.length
-    ? `${over.length} gap${over.length === 1 ? '' : 's'} of ${STALL_GAP_MS} ms or more over the typing (longest ${Math.max(...over.map((g) => g.ms)).toFixed(1)} ms)`
-    : `no gap of ${STALL_GAP_MS} ms or more over the typing`
-  const listed = v.excluded.slice(0, 12).map((x) => `key ${x.index} ${x.ms.toFixed(1)} ms under ${x.gaps.map(gapText).join(', ')}`)
+    ? `${over.length} stall${over.length === 1 ? '' : 's'} over the typing (longest ${Math.max(...over.map((g) => g.ms)).toFixed(1)} ms)`
+    : 'no stall over the typing'
+  const listed = v.excluded.slice(0, 12).map((x) => `key ${x.index} ${x.ms.toFixed(1)} ms under ${x.gaps.map(gapText).join(', ')}, residual ${x.residual.toFixed(1)} ms`)
   if (v.excluded.length > 12) listed.push(`and ${v.excluded.length - 12} more`)
   const left = `left out ${v.excluded.length} of ${v.n} keys${listed.length ? ` [${listed.join('; ')}]` : ''}`
-  return `canary: ${gaps}; ${left}; slow keys (echo ${budgetMs} ms or more) ${v.slow}, ${v.slowCovered} under a gap; p95 of the kept keys ${v.p95.toFixed(1)} ms, p99 of all keys ${v.p99All.toFixed(1)} ms`
+  const worst = v.worst ? `${v.worst.residual.toFixed(1)} ms (key ${v.worst.index})` : 'none'
+  return `canary: ${calib}; ${gaps}; ${left}; slow keys (echo ${budgetMs} ms or more) ${v.slow}, ${v.slowCovered} under a stall; p95 of the kept keys ${v.p95.toFixed(1)} ms, p99 of the kept keys ${v.p99.toFixed(1)} ms; worst residual ${worst}`
 }
 
 /** One memory sample: free memory in MB and the paging counters the OS keeps (each only where it has it). */
