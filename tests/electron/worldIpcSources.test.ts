@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -7,7 +7,9 @@ import {
   type WorldDesigner, type WorldIpcClient, type WorldSourcesDeps
 } from '../../src/main/world/ipc'
 import { DESIGN_NOT_FOUND } from '../../src/main/world/designer'
-import { FORBIDDEN_FOLDER } from '../../src/main/world/folderSafety'
+import { createWorldStore, worldFileName } from '../../src/main/world/worldStore'
+import { emptyDesignDoc } from '../../src/shared/world/designPatch'
+import { FORBIDDEN_FOLDER, isFolderEmpty } from '../../src/main/world/folderSafety'
 import { taskPromptArg } from '../../src/shared/taskRouter'
 import { BAD_REF_MESSAGE, BAD_URL_MESSAGE } from '../../src/shared/world/gitUrl'
 import { AUTH_MESSAGE, CANCELLED_MESSAGE, NOT_FOUND_MESSAGE, TIMEOUT_MESSAGE, REPO_GONE_MESSAGE, STILL_NOT_FOUND_MESSAGE, STILL_NOT_FOUND_TOKEN_MESSAGE, cloneKey } from '../../src/main/world/gitSource'
@@ -15,6 +17,7 @@ import { CLONE_STOPPED_MESSAGE, TOKEN_REJECTED_MESSAGE, UPDATE_STOPPED_MESSAGE }
 import { createSourceRegistry } from '../../src/main/world/sources'
 import type { WorldDoc, WorldEntry, WorldSource } from '../../src/shared/world/types'
 import type { WorldSettingsStore } from '../../src/main/world/worldSettings'
+import minDoc from '../shared/fixtures/world.min.json'
 
 const DOC = { projectKey: 'design:d1', version: 1 } as unknown as WorldDoc
 const entryOf = (source: WorldSource, title = 't'): WorldEntry => ({ key: source.kind === 'design' ? `design:${source.id}` : `k-${source.root}`, source, title, lastOpened: 1 })
@@ -577,6 +580,36 @@ describe('registerWorldIpc world:build-it', () => {
     await t.invoke('world:build-it', GOOD)
     expect(await t.invoke('world:remove-source', { key: 'k-C:/build/shop' })).toEqual({ success: true, data: true })
     expect(unwatch).toHaveBeenCalledWith('C:/build/shop')
+  })
+
+  it('asks before linking a design and preserves the existing world on disk', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'world-build-existing-'))
+    try {
+      const root = join(dir, 'project')
+      const userDataDir = join(dir, 'userdata')
+      await mkdir(root)
+      await writeFile(join(root, 'app.ts'), 'export const app = true')
+      const registry = createSourceRegistry(userDataDir, { now: Date.now, exists: (p) => access(p).then(() => true, () => false) })
+      const existing = await registry.upsert({ kind: 'folder', root }, 'Existing project')
+      const store = createWorldStore(userDataDir)
+      await store.save({ ...minDoc, projectKey: existing.key } as WorldDoc)
+      await store.save(emptyDesignDoc(GOOD.key, 6))
+      await registry.upsert({ kind: 'design', id: 'd1', title: 'Shop' })
+      const savedPath = join(userDataDir, 'world', worldFileName(existing.key))
+      const original = await readFile(savedPath)
+      const s = setup({ registry, userDataDir, isEmpty: isFolderEmpty, homeDir: homedir() })
+      expect(await s.invoke('world:build-it', { ...GOOD, root })).toEqual({ success: false, error: NOT_EMPTY })
+      expect(await registry.get(existing.key)).toMatchObject({ source: { kind: 'folder', root } })
+      expect((await registry.get(existing.key))?.source).not.toHaveProperty('linkedDesign')
+
+      expect(await s.invoke('world:build-it', { ...GOOD, root, confirmNonEmpty: true })).toMatchObject({ success: true })
+      expect(await registry.get(existing.key)).toMatchObject({ title: existing.title, source: { kind: 'folder', root, linkedDesign: GOOD.key } })
+      expect(await readFile(savedPath)).toEqual(original)
+      await registry.upsert({ kind: 'folder', root })
+      expect((await registry.get(existing.key))?.source).toHaveProperty('linkedDesign', GOOD.key)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('refuses a folder that is not empty unless the user confirmed it', async () => {
