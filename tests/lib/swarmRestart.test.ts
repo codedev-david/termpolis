@@ -1070,6 +1070,19 @@ describe('what a restart that did not happen says of a worker (UI addendum 1)', 
     expect(failureText({ kind: 'exit-unconfirmed' }, 'claude', CODEDEV)).toBe('Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.')
   })
 
+  // HOLD-C R7 H7-6: the gate's reason for typing nothing reaches the worker's line in plain words, and so does what its keys left typed.
+  it('says the gate\'s reason and what its keys left typed after the line (H7-6)', () => {
+    expect(failureText({ kind: 'unknown-exit', refusal: 'cmd-unsupported' }, 'claude', CODEDEV)).toBe(
+      'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing. Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.')
+    expect(failureText({ kind: 'unknown-exit', osSees: true, refusal: 'agent-unproven' }, 'claude', CODEDEV)).toBe(
+      'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing. Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.')
+    expect(failureText({ kind: 'exit-unconfirmed', refusal: 'screen-mismatch', left: 'export CLAUDE_CO' }, 'claude', CODEDEV)).toBe(
+      'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more. The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again. ' +
+      'Termpolis left this typed and not entered: "export CLAUDE_CO". Remove it before you type there.')
+    // A refusal with no sentence of its own (the lease ran out) adds nothing.
+    expect(failureText({ kind: 'exit-unconfirmed', refusal: 'lease' }, 'claude', CODEDEV)).toBe('Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.')
+  })
+
   it.each(outcomes)('%j: a statement, no question, no command to type, no terminal to look at', (o) => {
     for (const agent of ['claude', 'codex'] as const) {
       const text = failureText(o, agent, CODEDEV)

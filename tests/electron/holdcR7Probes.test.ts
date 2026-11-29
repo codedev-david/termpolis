@@ -79,7 +79,7 @@ function probe(initial: string, opts: ProbeOpts = {}): Probe {
 
 const heldLease = (deadline = Infinity): GateLease => ({ held: () => true, deadline, wrote: 0 })
 function gateOf(io: SwitchIO, opts: Partial<GateOptions<object>> = {}): SwitchGate {
-  return switchGate(io, 'probe', { os: { known: false }, lease: heldLease(), programs: ['claude'], atFoot: () => true, ...opts })
+  return switchGate(io, 'probe', { os: { known: false }, lease: heldLease(), atFoot: () => true, ...opts })
 }
 /** The terminal echoing what is typed, as a shell's line editor draws it. */
 const echo = (key: string, raw: string): string => raw + key.replace(/[\x00-\x1f]/g, '')
@@ -336,9 +336,9 @@ describe('the proof of who holds the input (H7-5)', () => {
     for (const [after, noted] of [
       [{ shell: false, leader: 77, child: true, group: [77, 78] }, [[77, 78]]],
       [{ shell: false, leader: 77, child: false, group: [77] }, []],
-    ] as const) {
+    ] as Array<[InputHolder, number[][]]>) {
       let launched = false
-      const p = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (launched ? after as InputHolder : SHELL) })
+      const p = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (launched ? after : SHELL) })
       const gate = gateOf(p.io, { record: () => {} })
       expect(await gate.write('shell', 'claude')).toBe(true)
       expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
