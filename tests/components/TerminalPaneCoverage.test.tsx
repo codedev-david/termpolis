@@ -19,8 +19,8 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { MAX_WEBGL_CONTEXTS, resetWebglBudget } from '../../src/renderer/src/lib/webglBudget'
-import { forgetHardwareWebgl, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
+import { MAX_WEBGL_CONTEXTS, resetWebglBudget, setWebglPaneVisible } from '../../src/renderer/src/lib/webglBudget'
+import { askHardwareWebgl, forgetHardwareWebgl, resetHardwareWebglForTests, warmHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 import { __setHomedirForTests } from '../../src/renderer/src/lib/platform'
 
 // ---------------------------------------------------------------------------
@@ -635,6 +635,16 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         expect(ProbeWorker.made).toHaveLength(2)
       })
 
+      // FX-4: "none" means the DOM. A hidden pane offered a none takes no lease (a lease the budget never asks for
+      // would hold it off the page's answers): it keeps watching, so a context lost in the page asks again for it.
+      it('a hidden pane offered a none takes no lease and keeps watching', async () => {
+        render(<TerminalPane {...defaultProps} isVisible={false} />)
+        ProbeWorker.made[0].fail()
+        await answered()
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(2) // still waiting: asked again
+      })
+
       it('a pane closed while it waits watches no more', async () => {
         const pane = render(<TerminalPane {...defaultProps} />)
         ProbeWorker.made[0].fail()
@@ -642,6 +652,154 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         pane.unmount()
         act(() => forgetHardwareWebgl())
         expect(ProbeWorker.made).toHaveLength(1) // nobody waits, so nothing is asked
+      })
+
+      // FLAKES R2 (FX-4): the lease is one state machine per pane. A context loss gives the budget's lease back and
+      // the pane waits for the page's next answer; acquire takes WebGL only while that answer is hardware.
+      // Codex R2 probe (TerminalPane.tsx:1265): the addon went, the budget still marked the lease held and the pane
+      // watched no more, so it stayed on the DOM for good.
+      it('a leased pane that loses its context while on screen waits for the next answer and takes WebGL again when it is hardware (Codex R2)', async () => {
+        const pane = render(<TerminalPane {...defaultProps} />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        const first = H.webglAddons[0]
+        // The page's capture listener forgets the answer first, then the addon hears its own loss.
+        act(() => { forgetHardwareWebgl(); first.contextLossCb() })
+        expect(first.dispose).toHaveBeenCalledTimes(1)
+        expect(ProbeWorker.made).toHaveLength(2) // the pane waits again: asked at once
+        ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+        await answered()
+        expect(H.webglAddons).toHaveLength(2)
+        expect(H.term.loadAddon).toHaveBeenLastCalledWith(H.webglAddons[1])
+        // A loss answered by none: the pane stays on the DOM and watches on.
+        act(() => { forgetHardwareWebgl(); H.webglAddons[1].contextLossCb() })
+        ProbeWorker.made[2].fail()
+        await answered()
+        expect(H.webglAddons).toHaveLength(2)
+        pane.unmount()
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(3) // closed: nobody waits
+      })
+
+      // Two refusals in one turn hand the lease back once: the second finds the pane already watching, so it neither
+      // registers nor watches twice (a second watch would outlive the pane and ask for it after it closed).
+      it('two refused leases in one turn hand back once, and the pane watches once', async () => {
+        const a = render(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        act(() => forgetHardwareWebgl()) // every pane is leased, so nothing is asked yet
+        expect(ProbeWorker.made).toHaveLength(1)
+        act(() => { setWebglPaneVisible('term-a', true); setWebglPaneVisible('term-a', true) })
+        await answered()
+        expect(H.webglAddons).toHaveLength(0) // no answer means the DOM
+        expect(ProbeWorker.made).toHaveLength(2) // watching again: the page is asked
+        ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+        await answered()
+        a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" />)
+        expect(H.webglAddons).toHaveLength(1)
+        a.unmount()
+        act(() => forgetHardwareWebgl())
+        expect(ProbeWorker.made).toHaveLength(2) // closed: nothing watches on
+      })
+
+      // Opus R2-2 (TerminalPane.tsx:1262, webglBudget.ts:86): a lease the budget took back and hands out again after
+      // the page's answer turned none made a WebGL addon on software GL, the async crash the probe exists for.
+      it('a lease handed back after the answer turned none takes no WebGL, and the pane waits for the next answer (Opus R2-2)', async () => {
+        const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        expect(H.webglAddons).toHaveLength(1)
+        a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+        // A full budget of panes on screen takes the hidden pane's context.
+        const others = Array.from({ length: MAX_WEBGL_CONTEXTS }, (_, i) => render(<TerminalPane {...defaultProps} terminalId={`term-b${i}`} />))
+        expect(H.webglAddons).toHaveLength(1 + MAX_WEBGL_CONTEXTS)
+        expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+        // The context the budget took back reports its loss late: the lease is not this addon's any more.
+        act(() => H.webglAddons[0].contextLossCb())
+        expect(ProbeWorker.made).toHaveLength(1)
+        // The GPU restarts in software: a context lost elsewhere in the page, and the new answer is none.
+        act(() => forgetHardwareWebgl())
+        void askHardwareWebgl() // every pane is leased, so the page asks for it (as the map's own probe would)
+        ProbeWorker.made[1].answer('Google SwiftShader')
+        await answered()
+        for (const [i, o] of others.entries()) o.rerender(<TerminalPane {...defaultProps} terminalId={`term-b${i}`} isVisible={false} />)
+        a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" />)
+        await answered()
+        expect(H.webglAddons).toHaveLength(1 + MAX_WEBGL_CONTEXTS) // none means the DOM
+        // It waits: a later hardware answer gives it WebGL again.
+        act(() => forgetHardwareWebgl())
+        ProbeWorker.made[ProbeWorker.made.length - 1].answer('ANGLE (Apple M2)')
+        await answered()
+        expect(H.webglAddons).toHaveLength(2 + MAX_WEBGL_CONTEXTS)
+        expect(H.term.loadAddon).toHaveBeenLastCalledWith(H.webglAddons[1 + MAX_WEBGL_CONTEXTS])
+      })
+
+      // A loss with the page's answer still hardware (the addon heard it before the page did): the lease goes back
+      // and the pane on screen reports itself again, so it takes a context at once and asks nothing.
+      it('a pane on screen whose context is lost while the page still holds a hardware answer takes WebGL again at once', async () => {
+        render(<TerminalPane {...defaultProps} />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        act(() => H.webglAddons[0].contextLossCb())
+        expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+        expect(H.webglAddons).toHaveLength(2)
+        expect(H.term.loadAddon).toHaveBeenLastCalledWith(H.webglAddons[1])
+        expect(ProbeWorker.made).toHaveLength(1)
+      })
+
+      // The lease a lost context gives back is the budget's to hand on: a pane waiting on the DOM holds no slot, so
+      // the budget keeps a context another hidden pane still holds rather than one for the pane that has none.
+      it('a pane that lost its context holds no place in the budget while it waits', async () => {
+        const b = render(<TerminalPane {...defaultProps} terminalId="term-b" />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        const c = render(<TerminalPane {...defaultProps} terminalId="term-c" isVisible={false} />) // registered, never seen
+        b.rerender(<TerminalPane {...defaultProps} terminalId="term-b" isVisible={false} />) // hidden, keeps its context
+        const kept = H.webglAddons[0]
+        const others = Array.from({ length: MAX_WEBGL_CONTEXTS - 2 }, (_, i) => render(<TerminalPane {...defaultProps} terminalId={`term-o${i}`} />))
+        const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+        expect(H.webglAddons).toHaveLength(MAX_WEBGL_CONTEXTS)
+        act(() => { forgetHardwareWebgl(); H.webglAddons[MAX_WEBGL_CONTEXTS - 1].contextLossCb() })
+        a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+        // One slot is left for a hidden pane: the one that still holds a context keeps it.
+        c.rerender(<TerminalPane {...defaultProps} terminalId="term-c" />)
+        await answered()
+        expect(kept.dispose).not.toHaveBeenCalled()
+        for (const o of others) o.unmount()
+      })
+
+      // A late loss from a context the budget took back must not touch the one the pane was given since.
+      it('a loss reported late by a context the budget took back leaves the context the pane holds now alone', async () => {
+        const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        a.rerender(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+        const others = Array.from({ length: MAX_WEBGL_CONTEXTS }, (_, i) => render(<TerminalPane {...defaultProps} terminalId={`term-b${i}`} />))
+        expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+        others[0].unmount() // a slot frees: the hidden pane, seen before, takes a context again
+        expect(H.webglAddons).toHaveLength(2 + MAX_WEBGL_CONTEXTS)
+        const now = H.webglAddons[1 + MAX_WEBGL_CONTEXTS]
+        act(() => H.webglAddons[0].contextLossCb())
+        expect(H.webglAddons).toHaveLength(2 + MAX_WEBGL_CONTEXTS)
+        expect(now.dispose).not.toHaveBeenCalled()
+        a.unmount() // the context it holds now is the one handed back
+        expect(now.dispose).toHaveBeenCalledTimes(1)
+      })
+
+      // A refusal hands the lease back after the budget's pass; a pane closed before then stays closed.
+      it('a pane closed in the turn its lease was refused neither watches nor leases afterwards', async () => {
+        const a = render(<TerminalPane {...defaultProps} terminalId="term-a" isVisible={false} />)
+        ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+        await answered()
+        act(() => forgetHardwareWebgl()) // every pane is leased, so nothing is asked
+        setWebglPaneVisible('term-a', true) // refused: no answer yet, so the page is asked
+        a.unmount()
+        await answered()
+        expect(ProbeWorker.made).toHaveLength(2)
+        ProbeWorker.made[1].answer('ANGLE (Apple M2)')
+        await answered()
+        act(() => setWebglPaneVisible('term-a', true)) // a closed pane is not under the budget
+        expect(H.webglAddons).toHaveLength(0)
       })
     })
 

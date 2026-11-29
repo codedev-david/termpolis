@@ -1254,43 +1254,69 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     //
     // The probe's answer is kept for the page and asked off this thread (lib/webglSupport.ts): a pane that mounts
     // before it comes stays on the DOM renderer and takes its lease when it does (BUILDFLAKE).
+    // FLAKES R2 (FX-4): the lease is one state machine per pane. Watching: on the DOM renderer, offered each answer that
+    // comes (the worker's first, or the one asked for after a context lost in the page) until a hardware one. Leased:
+    // under the budget, which hands the context out and takes it back. Closed: the pane is gone. A context loss releases
+    // the lease and the pane watches again; acquire takes WebGL only while the page's current answer is hardware, and
+    // any other answer (none, or still being asked) means the DOM, and the pane watches for the next one.
+    let webglState: 'watching' | 'leased' | 'closed' = 'watching'
     let releaseWebglPane: (() => void) | null = null
-    const leaseWebgl = (): void => {
-      try {
-        let addon: WebglAddon | null = null
-        releaseWebglPane = registerWebglPane(terminalId, {
-          acquire: () => {
-            if (addon) return
-            const a = new WebglAddon()
-            a.onContextLoss(() => {
-              try { a.dispose() } catch { /* already disposed */ }
-              if (addon === a) addon = null
-            })
-            term.loadAddon(a)
-            addon = a
-          },
-          release: () => {
-            const a = addon
-            addon = null
-            if (a) { try { a.dispose() } catch { /* already disposed */ } }
-          },
-        })
-      } catch { /* WebGL load failed late — DOM renderer stays */ }
-    }
-    // A pane on the DOM renderer is offered each answer that comes after it mounts (the worker's first, or the one asked
-    // for after a context lost in the page), until it takes its lease or closes (FLAKES R1, FR-3).
     let stopWatchingWebgl: (() => void) | null = null
-    if (hardwareWebglNow()) leaseWebgl()
-    else {
+    const stopWatching = (): void => {
+      stopWatchingWebgl?.()
+      stopWatchingWebgl = null
+    }
+    const watchWebgl = (): void => {
       stopWatchingWebgl = watchHardwareWebgl((ok) => {
-        if (!ok) return
-        stopWatchingWebgl?.()
-        stopWatchingWebgl = null
-        leaseWebgl()
-        // Registered after the visibility effect's first report, so it reports here (a pane registers unseen).
-        setWebglPaneVisible(terminalId, isVisibleRef.current)
+        if (ok && webglState === 'watching') leaseWebgl(true)
       })
     }
+    /** Watch on the DOM renderer, or lease at once when the page already holds a hardware answer. */
+    const offerWebgl = (report: boolean): void => {
+      if (hardwareWebglNow() === true) leaseWebgl(report)
+      else watchWebgl()
+    }
+    /** Back to the DOM renderer: the lease handed back, and the pane offered the page's answer again. */
+    const toDom = (): void => {
+      if (webglState !== 'leased') return
+      webglState = 'watching'
+      const release = releaseWebglPane
+      releaseWebglPane = null
+      release?.()
+      offerWebgl(true)
+    }
+    const leaseWebgl = (report: boolean): void => {
+      stopWatching()
+      webglState = 'leased'
+      let addon: WebglAddon | null = null
+      releaseWebglPane = registerWebglPane(terminalId, {
+        // The budget asks only a pane whose lease is not held, so there is never an addon here already.
+        acquire: () => {
+          if (hardwareWebglNow() !== true) {
+            // Thrown, so the budget does not mark the lease held; handed back after this pass, never inside it.
+            queueMicrotask(toDom)
+            throw new Error('no hardware WebGL answer')
+          }
+          const a = new WebglAddon()
+          a.onContextLoss(() => {
+            try { a.dispose() } catch { /* already disposed */ }
+            if (addon !== a) return
+            addon = null
+            toDom()
+          })
+          term.loadAddon(a)
+          addon = a
+        },
+        release: () => {
+          const a = addon
+          addon = null
+          if (a) { try { a.dispose() } catch { /* already disposed */ } }
+        },
+      })
+      // A pane leased after the visibility effect's first report reports here (a pane registers unseen).
+      if (report) setWebglPaneVisible(terminalId, isVisibleRef.current)
+    }
+    offerWebgl(false)
 
     // 5. Load Unicode11 addon
     try {
@@ -2105,8 +2131,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // Synchronously, unlike term.dispose() below: this is bookkeeping, not the xterm
       // instance, and leaving a dead pane in the budget would hold a slot that a live
       // terminal needs for TERMINAL_DISPOSE_DELAY_MS.
+      webglState = 'closed'
       releaseWebglPane?.()
-      stopWatchingWebgl?.()
+      stopWatching()
       hiddenSelectionHold?.dispose()
       if (hiddenSelectionHoldRef.current === hiddenSelectionHold) hiddenSelectionHoldRef.current = null
       // Everything above is synchronous, so `disposed` is already true and every pending
