@@ -440,7 +440,8 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       const old = viewOf(bare, size, () => ({ ...state(), entered: false, hooked: false }))
       const both = (draft: string): Array<string | null> => [promptRule(full, 't', 0, draft), promptRule(old, 't', 0, draft)]
       const until = async (ok: () => boolean, what: string): Promise<void> => {
-        for (const t0 = Date.now(); !ok();) {
+        // Each look reads what has arrived first, so `shown` is current (as _promptMarkRoundTrip.ts's until).
+        for (const t0 = Date.now(); (state(), !ok());) {
           if (Date.now() - t0 > 20_000) throw new Error(`no ${what}; the terminal showed:\n${JSON.stringify(sh.out().slice(-3000))}`)
           await new Promise((r) => setTimeout(r, 50))
         }
@@ -452,7 +453,19 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
         }
       }
       const { gate, log } = gateOn(sh, full)
-      await until(() => state().marks > 0 && both('').every((r) => r === null), 'the first prompt, the rule holding')
+      await until(() => state().marks > 0, 'the first prompt')
+      await quiet(500)
+      // How readline drew the prompt itself on the narrow pane: bash 3.2's readline breaks the long prompt's rows with a line feed of its
+      // own (and moves the cursor on by the mark's bytes), so the screen is never one logical line ending at the cursor and the rule
+      // refuses at the prompt: the gate types nothing at all there (Opus R6 L3, a residual: a prompt wider than the pane on bash 3.2).
+      if (shown.slice(shown.lastIndexOf('\x1b]7;'), shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')) {
+        expect(both('')).toEqual(['screen-mismatch', 'screen-mismatch'])
+        expect(await gate.write('shell', 'echo R7')).toBe(false)
+        expect(gate.lastRefusal).toBe('screen-mismatch')
+        expect(log).toEqual([])
+        return
+      }
+      await until(() => both('').every((r) => r === null), 'the first prompt, the rule holding')
       const line = `echo ${'x'.repeat(30)} R6-"wr"; read R6v; echo R6-"done" "$R6v"`
       expect(await gate.write('shell', line), `the gate typing the line (refused: ${gate.lastRefusal})`).toBe(true)
       expect(log).toEqual([line])
@@ -490,7 +503,7 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       expect(gate.lastRefusal).toBe(bashHooked(bashPath!) ? 'accepted-after-prompt' : 'screen-mismatch')
       expect(log).toEqual(sent)
       sh.write('R6ans\r')
-      await until(() => shown.includes('R6-done R6ans') && state().marks > at, 'the next prompt')
+      await until(() => state().marks > at && shown.includes('R6-done R6ans'), 'the next prompt')
       await until(() => both('').every((r) => r === null), 'the rule holding again')
     } finally { sh.kill() }
   }, 60_000)
