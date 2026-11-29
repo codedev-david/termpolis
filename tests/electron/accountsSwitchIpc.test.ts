@@ -51,6 +51,8 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       now: () => term.clock,
       restarted: (id) => restartedIds.delete(id),
       shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
+      inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
+      promptState: (id) => term.io().promptState?.(id) ?? null,
     },
     ...over,
   })
@@ -161,8 +163,10 @@ describe('accounts:switch, the run', () => {
     writeFileSync(join(bDir, 'projects', 'C--repo', `${ID}.jsonl`), '{"a much longer copy":true}\n')
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     expect(await switchTo(b)).toEqual({ kind: 'switched', resumed: true, sessionId: ID, carried: true, kept: `${ID}.jsonl.bak-42`, unseenStart: true })
-    // Back to main, asking for a new session: an id of main's own making.
+    // Back to main, asking for a new session: an id of main's own making. The terminal is a new script, so its launch is recorded anew
+    // (the record of the first switch's relaunch is an offset in the old one's output).
     term = new FakeTerminal(claude())
+    noteAgentStart('t1', { at: term.launchedAt, commands: [term.launchLine()] })
     const fresh = await switchTo(main, { fresh: true })
     expect(fresh).toEqual({ kind: 'fresh', why: 'asked' })
     expect(terminalSessionId('t1')).toMatch(/^[0-9a-f-]{36}$/)
@@ -1023,8 +1027,14 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     // user's word types nothing either (HOLD-C R4, F4).
     expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
     expect(term.writes).toEqual([])
-    // Seen running by the usage-limit look before it exited (limitLook.ts LiveStart.seenUpAt): the OS's word then counts.
+    // Seen running by the usage-limit look before it exited (limitLook.ts LiveStart.seenUpAt): since HOLD-C R5 (H5-1W/U) the OS's word
+    // alone still types nothing; a shell key needs this shell's mark, latest.
     terminalAgentStart('t1')!.seenUpAt = term.launchedAt
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
+    term.s.reports = true
+    term.out += term.prompt()
     await switchTo(cb, { assumeExited: true })
     const ran = term.ran.join('\n')
     expect(ran).toContain('codex')
@@ -1045,8 +1055,13 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     expect(term.writes).toEqual([])
     expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
     expect(term.writes).toEqual([])
-    // Seen running by the usage-limit look before it exited (limitLook.ts): the OS's word then counts (F4).
+    // Seen running by the usage-limit look before it exited (limitLook.ts): the OS's word alone still types nothing since HOLD-C R5 (H5-1W/U).
     terminalAgentStart('t1')!.seenUpAt = term.launchedAt
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
+    term.s.reports = true
+    term.out += term.prompt()
     const r = await switchTo(b, { assumeExited: true })
     expect(r).toMatchObject({ kind: 'fresh', unseenStart: true })
     const ran = term.ran.join('\n')

@@ -691,6 +691,9 @@ export interface McpToolHandlers {
   /** Why nothing may be typed into the terminal now, or null: Termpolis is switching its agent's
    *  account and types into it itself (accountSwitch.ts, R7). */
   relaunchLock?: (terminalId: string) => string | null
+  /** The terminal's lease for `ms` (accountSwitch.ts takeLease, HOLD-C R5 H5-4), which a prompt holds from its first key to its Enter;
+   *  or why it is not to be had (the lock's words). */
+  takeTerminal?: (terminalId: string, ms: number) => TerminalHold | string
   /** Whether the terminal's agent was relaunched by Termpolis (an account switch, a swarm worker's restart)
    *  and has taken no turn since (R4): a usage limit its screen shows is the one it stopped at before, which
    *  the resumed session draws again above its empty box, and no stop of the new run. */
@@ -803,6 +806,19 @@ export interface SubmitClock {
   sleep(ms: number): Promise<void>
 }
 const realClock: SubmitClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
+
+/** A prompt's lease on its terminal (HOLD-C R5 H5-4): checked right before each of its keys, and let go once its Enter is pressed. */
+export interface TerminalHold {
+  held(): boolean
+  release(): void
+}
+
+/** How long a prompt holds its terminal at most: every clear, the wait for its echo, its settle and both Enters, and some to spare. An
+ *  account switch asked for meanwhile waits this long for it, then refuses. */
+export const SUBMIT_HOLD_MS = SUBMIT_CLEAR_WRITES * SUBMIT_CLEAR_MS + SUBMIT_ECHO_MS + 2000 + 2 * SUBMIT_CONFIRM_MS + 5000
+
+/** How long the phone's text and its Enter hold the terminal at most (writeThenEnter). */
+const ENTER_HOLD_MS = 5000
 
 export interface SubmitResult {
   submitted: boolean
@@ -1211,7 +1227,14 @@ export function submitToTerminal(
   abandoned?: AbortSignal,
 ): Promise<SubmitResult> {
   const before = submitQueues.get(terminalId) ?? Promise.resolve()
-  const result = before.then(() => submitNow(heldOff(handlers), terminalId, text, clock, abandoned))
+  const result = before.then(async () => {
+    const hold = holding(handlers, SUBMIT_HOLD_MS)
+    try {
+      return await submitNow(hold.handlers, terminalId, text, clock, abandoned)
+    } finally {
+      hold.release()
+    }
+  })
   const done = result.then(() => undefined, () => undefined)
   submitQueues.set(terminalId, done)
   void done.then(() => {
@@ -1220,21 +1243,55 @@ export function submitToTerminal(
   return result
 }
 
-/** The handlers a submit types through: once a relaunch takes the terminal (an account switch, a
- *  swarm worker's restart: R7), no key of the submit's reaches it, and the call ends with the lock's
- *  words. A submit waits up to minutes for the agent, and the lock is taken in between: what it typed
- *  then would sit on the shell's line for the switch's Enter to run, or reach the agent started there. */
-function heldOff(handlers: McpToolHandlers): McpToolHandlers {
+/** The handlers a prompt types through, and what lets its hold go. Its first key takes the terminal's lease (HOLD-C R5 H5-4), held to
+ *  its Enter: an account switch asked for meanwhile waits for it, and a relaunch that took the terminal first (an account switch, a swarm
+ *  worker's restart: R7) gets no key of the prompt's, the call ending with the lock's words. Each key checks, in the turn it is written,
+ *  that the lease is still its own. A submit waits up to minutes for the agent, and the lock is taken in between: what it typed then would
+ *  sit on the shell's line for the switch's Enter to run, or reach the agent started there. */
+function holding(handlers: McpToolHandlers, ms: number): { handlers: McpToolHandlers; release(): void } {
+  const take = handlers.takeTerminal
   const locked = handlers.relaunchLock
-  if (!locked) return handlers
+  if (!take && !locked) return { handlers, release: () => {} }
+  let hold: TerminalHold | null = null
   return {
-    ...handlers,
-    writeToTerminal: (terminalId, text) => {
-      const why = locked(terminalId)
-      if (why) throw new Error(why)
-      handlers.writeToTerminal(terminalId, text)
+    handlers: {
+      ...handlers,
+      writeToTerminal: (terminalId, text) => {
+        if (take) {
+          if (hold === null) {
+            const got = take(terminalId, ms)
+            if (typeof got === 'string') throw new Error(got)
+            hold = got
+          }
+          if (!hold.held()) throw new Error(locked?.(terminalId) ?? RELAUNCH_HELD.submit)
+        } else {
+          const why = locked!(terminalId)
+          if (why) throw new Error(why)
+        }
+        handlers.writeToTerminal(terminalId, text)
+      },
     },
+    release: () => hold?.release(),
   }
+}
+
+/** The phone's message (remoteBridge/dispatcher.ts writeThenSubmit): its text, then after `ms` the Enter that ends it, as two writes
+ *  under one hold of the terminal (HOLD-C R5 H5-4), so nothing types between them. Text with no Enter at its end is one write. */
+export async function writeThenEnter(handlers: McpToolHandlers, terminalId: string, text: string, ms: number, clock: SubmitClock = realClock): Promise<{ success: true }> {
+  const enter = /[\r\n]+$/.exec(text)
+  if (enter === null || enter.index === 0) {
+    handlers.writeToTerminal(terminalId, text)
+    return { success: true }
+  }
+  const hold = holding(handlers, ENTER_HOLD_MS)
+  try {
+    hold.handlers.writeToTerminal(terminalId, text.slice(0, enter.index))
+    await clock.sleep(Math.min(2000, Math.max(0, ms)))
+    hold.handlers.writeToTerminal(terminalId, text.slice(enter.index))
+  } finally {
+    hold.release()
+  }
+  return { success: true }
 }
 
 async function submitNow(handlers: McpToolHandlers, terminalId: string, text: string, clock: SubmitClock, abandoned?: AbortSignal): Promise<SubmitResult> {
@@ -1488,9 +1545,12 @@ export async function executeTool(
     case 'write_to_terminal': {
       // Raw unless asked: scripts rely on every byte arriving as sent, at once (remoteBridge/
       // dispatcher.ts writeThenSubmit says why the Enter split isn't the default).
+      // A prompt being sent there: a submit waits behind it (submitToTerminal), anything else is refused.
       const locked = handlers.relaunchLock?.(args.terminalId)
-      if (locked) throw new Error(locked)
+      if (locked && !(args.submit === true && locked === RELAUNCH_HELD.submit)) throw new Error(locked)
       if (args.submit === true) return submitToTerminal(handlers, args.terminalId, String(args.text ?? ''), realClock, abandoned)
+      // The phone's message, its Enter after a pause, under one hold (writeThenEnter).
+      if (typeof args.enterAfterMs === 'number') return writeThenEnter(handlers, args.terminalId, String(args.text ?? ''), args.enterAfterMs)
       handlers.writeToTerminal(args.terminalId, args.text)
       return { success: true }
     }

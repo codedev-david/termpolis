@@ -32,6 +32,57 @@ describe('workflow command step: finishing', () => {
   })
 })
 
+// HOLD-C R5 H5-4: a step's writes are checked against the terminal's lease, each in the turn it is written; a held terminal is
+// never typed into, and the step ends saying why.
+describe('workflow steps on a held terminal (relaunchLock)', () => {
+  it('a command step whose terminal is held types nothing, closes it and fails with 126 and the reason, even when the close throws', async () => {
+    const write = vi.fn()
+    const kill = vi.fn(() => { throw new Error('already gone') })
+    const runner = makeTerminalRunner({ spawnTerminal: vi.fn() as any, writeToTerminal: write, killTerminal: kill, relaunchLock: () => 'held' })
+    const res = await runner.run(cmdSpec)
+    expect(res.exitCode).toBe(126)
+    expect(res.output).toContain('held')
+    expect(write).not.toHaveBeenCalled()
+    expect(kill).toHaveBeenCalledWith('c')
+  })
+
+  it('a hold taken between the command and its exit line: the command alone was typed, the exit never', async () => {
+    const write = vi.fn()
+    const kill = vi.fn()
+    const lock = vi.fn().mockReturnValueOnce(null).mockReturnValue('held')
+    const runner = makeTerminalRunner({ spawnTerminal: vi.fn() as any, writeToTerminal: write, killTerminal: kill, relaunchLock: lock })
+    const res = await runner.run(cmdSpec)
+    expect(res.exitCode).toBe(126)
+    expect(write.mock.calls).toEqual([['c', 'echo hi\n']])
+    expect(kill).toHaveBeenCalledWith('c')
+    expect(lock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a visible command step on a free terminal types the command and no exit line, and ends with its shell', async () => {
+    const write = vi.fn()
+    let onExit: (code: number) => void = () => {}
+    const spawn = vi.fn((_id, _exe, _cwd, _d, _p, _e, ex) => { onExit = ex })
+    const lock = vi.fn(() => null)
+    const runner = makeTerminalRunner({ spawnTerminal: spawn as any, writeToTerminal: write, killTerminal: vi.fn(), relaunchLock: lock })
+    const run = runner.run({ ...cmdSpec, visible: true })
+    await vi.waitFor(() => expect(write).toHaveBeenCalled())
+    onExit(0)
+    expect((await run).exitCode).toBe(0)
+    expect(write.mock.calls).toEqual([['c', 'echo hi\n']])
+    expect(lock).toHaveBeenCalledTimes(1)
+  })
+
+  it('an agent step whose terminal is held types no prompt, closes it and fails with the reason', async () => {
+    const write = vi.fn()
+    const kill = vi.fn(() => { throw new Error('already gone') })
+    const runner = makeAgentRunner({ spawnTerminal: vi.fn() as any, writeToTerminal: write, killTerminal: kill, relaunchLock: () => 'held' }, () => ({ status: 'working', summary: '' }), () => 'claude')
+    const res = await runner.run(agentSpec)
+    expect(res).toEqual(expect.objectContaining({ ok: false, error: 'held' }))
+    expect(write).not.toHaveBeenCalled()
+    expect(kill).toHaveBeenCalledWith('a')
+  })
+})
+
 describe('workflow agent step: finishing', () => {
   it('a done marker that has not arrived yet does not finish the step; once it has, a later chunk and the timeout change nothing', async () => {
     vi.useFakeTimers()

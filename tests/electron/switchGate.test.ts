@@ -10,18 +10,21 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { ECHO_PROBE_CHARS, _resetSwitchLocksForTest, exitVetoed, livenessNow, look, runAccountSwitch, typeAtPrompt, typeIntoBox } from '../../src/main/accountSwitch'
+import { ECHO_PROBE_CHARS, _resetSwitchLocksForTest, agentAtFoot, exitVetoed, livenessNow, look, runAccountSwitch, typeAtPrompt, typeIntoBox } from '../../src/main/accountSwitch'
 import type { AgentStartRecord, OsMemo, SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { runAgyStep } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
-import { PROMPT_MARK, PROMPT_NONCE_CHARS, createPromptMarkFilter } from '../../src/main/shellIntegration'
-import { FRESH_TRIES, MARK_WAIT_MS, afterMark, markFloor, markLatest, switchGate } from '../../src/main/switchGate'
+import { PROMPT_MARK, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter } from '../../src/main/shellIntegration'
+import { FRESH_TRIES, MARK_WAIT_MS, afterMark, markFloor, markLatest, onlyDraftAfter, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
-import type { SwitchGate } from '../../src/main/switchGate'
-import { FakeTerminal } from './_switchTerminal'
+import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
+import type { SwitchWiring } from '../../src/main/accountSwitch'
+import type { InputHolder } from '../../src/main/shellAlone'
+import type { PromptState } from '../../src/main/shellIntegration'
+import { FakeTerminal, arm, holderOf, promptStateOf } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
@@ -41,34 +44,70 @@ const LIVE = 'claude\r\n' + FRAME + '\r\n' + FOOTER
 const LIMIT_MENU = ['❯ hi', "  ⎿ \u00a0You've hit your session limit · resets 3pm (America/New_York)", '', '❯ /rate-limit-options', '', RULE, '  What do you want to do?', '', '  ❯ 1. Stop and wait for limit to reset', '    2. Add funds to continue with usage credits', '', '  Enter to confirm · Esc to cancel']
 /** The report with this terminal's shell's verified mark after it, as main's buffer holds it. */
 const MARKED = REPORT + PROMPT_MARK
+/** A prompt as this terminal's shell prints it since HOLD-C R5: its report, the prompt, and its verified mark ending it. */
+const prompted = (text: string): string => REPORT + text + PROMPT_MARK
 const NEW_ID = '00000000-0000-4000-8000-000000000000'
 const TARGET: AgentAccount = { id: 'g2', agent: 'claude', label: 'work', profile: null, autoOffer: true, order: 1, connect: false, origin: 'label', links: [] }
 
 interface Probe {
   io: SwitchIO
+  /** The IO before it was armed: with its write member, which only an armed IO's gate can reach. */
+  wiring: SwitchWiring
   keys: string[]
   raw: () => string
 }
 
-/** A terminal whose output is `initial`; `onWrite` answers a key with output, `alone` is the OS's word (absent: it has none). */
-function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => string; alone?: (fresh?: boolean) => boolean | null; cols?: number; rows?: number } = {}): Probe {
+/** A terminal whose output is `initial`; `onWrite` answers a key with output. The OS's word: `holder` as inputHolder gives it, or
+ *  `alone` in shellAlone's words (true the shell alone, false a program, the agent: holderOf); absent, it has none. The verified marks'
+ *  state is the filter's over the output (promptStateOf), unless `marks` says otherwise (null: no integration). The IO is armed as main's
+ *  is (H5-5): only the gate writes. */
+function probe(initial: string, opts: {
+  onWrite?: (key: string, raw: string) => string
+  alone?: (fresh?: boolean) => boolean | null
+  holder?: () => Promise<InputHolder | null>
+  marks?: PromptState | null
+  /** Output that arrives while the OS is asked. */
+  onAsk?: (raw: string) => string
+  /** Output that arrives while the switch sleeps (`now` after the sleep). */
+  onSleep?: (raw: string, now: number) => string
+  cols?: number
+  rows?: number
+} = {}): Probe {
   let raw = initial
   let now = 0
   const keys: string[] = []
-  const io: SwitchIO = {
+  const answer = opts.holder ?? (opts.alone ? async () => holderOf(opts.alone!(true)) : undefined)
+  const holder = answer && (async () => {
+    if (opts.onAsk) raw = opts.onAsk(raw)
+    return answer()
+  })
+  const wiring: SwitchWiring = {
     output: () => ({ raw, end: raw.length }),
-    outputFrom: (_id, at) => raw.slice(at),
+    outputFrom: (_id, at) => raw.slice(Math.max(0, at)),
     end: () => raw.length,
     size: () => ({ cols: opts.cols ?? 120, rows: opts.rows ?? 30 }),
     write: (_id, key) => {
       keys.push(key)
       if (opts.onWrite) raw = opts.onWrite(key, raw)
     },
-    sleep: async (ms) => { now += ms },
+    sleep: async (ms) => {
+      now += ms
+      if (opts.onSleep) raw = opts.onSleep(raw, now)
+    },
     now: () => now,
     ...(opts.alone ? { shellAlone: async (_id: string, fresh?: boolean) => opts.alone!(fresh) } : {}),
+    ...(holder ? { inputHolder: (_id: string) => holder() } : {}),
+    promptState: () => (opts.marks !== undefined ? opts.marks : promptStateOf(raw)),
   }
-  return { io, keys, raw: () => raw }
+  return { io: arm(wiring), wiring, keys, raw: () => raw }
+}
+
+/** A lease held for good, as a gate's tests need one (accountSwitch.ts's is tests/electron/switchLease.test.ts). */
+const heldLease = (): GateLease => ({ held: () => true, deadline: Infinity, wrote: 0 })
+
+/** A gate over `io` with what a switch gives it: a held lease, Claude Code's program name, its UI at the foot. */
+function gateOf(io: SwitchIO, opts: Partial<GateOptions<object>> = {}): SwitchGate {
+  return switchGate(io, 'probe', { os: { known: false }, lease: heldLease(), programs: ['claude'], atFoot: () => true, ...opts })
 }
 
 function switchOf(io: SwitchIO, agent: AccountAgent = 'claude', start: SwitchContext['start'] = { at: 0, commands: [agent] }, assumeExited = false): Promise<SwitchOutcome> {
@@ -117,7 +156,8 @@ describe('Codex R3 probes (hold-c-round3.test.ts)', () => {
   it(':96 an indented real prompt under a retained menu is the shell\'s: the menu above its mark is history (H4-4)', async () => {
     // The shell prompted before `claude` was typed, so its marks count from the launch line (markFloor).
     const before = MARKED + '$ '
-    const p = probe(before + 'claude\r\n' + LIMIT_MENU.join('\r\n') + '\r\n' + MARKED + '  user@host:~$ ')
+    // R5 (H5-1W/U): the OS, asked, sees only the shell; the mark ends the prompt.
+    const p = probe(before + 'claude\r\n' + LIMIT_MENU.join('\r\n') + '\r\n' + prompted('  user@host:~$ '), { alone: () => true })
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] }, true)
     expect(p.keys[0]).toBe(LINE_CLEAR.posix)
   })
@@ -170,9 +210,10 @@ describe('Codex R3 probes (hold-c-round3.test.ts)', () => {
 })
 
 describe('Opus R4', () => {
-  it('F1: a two-line prompt after this shell\'s mark is the latest thing, and the switch types at it', async () => {
+  it('F1: a two-line prompt ended by this shell\'s mark is the latest thing, and the switch types at it', async () => {
     const before = MARKED + '$ '
-    const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + MARKED + 'user@host ~/repo\r\n❯ ')
+    // R5: the mark ends the prompt (its rows before it), and the OS, asked, sees only the shell.
+    const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + prompted('user@host ~/repo\r\n❯ '), { alone: () => true })
     expect(markLatest(p.io, 'probe', before.length)).toBe(true)
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
@@ -190,7 +231,7 @@ describe('Opus R4', () => {
 
   it('F3: a ╰─❯ prompt under a retained menu, marked, is the shell\'s: what is above the mark vetoes nothing', async () => {
     const before = MARKED + '$ '
-    const p = probe(before + 'claude\r\n' + LIMIT_MENU.join('\r\n') + '\r\n' + MARKED + '╭─ user@host ~/repo\r\n╰─❯ ')
+    const p = probe(before + 'claude\r\n' + LIMIT_MENU.join('\r\n') + '\r\n' + prompted('╭─ user@host ~/repo\r\n╰─❯ '), { alone: () => true })
     const start = { at: before.length, commands: ['claude'] }
     expect(await exitVetoed(p.io, 'probe', 'claude', { known: false }, start)).toBeNull()
     // Judged the same on a pane whose size is not known.
@@ -221,77 +262,252 @@ describe('Opus R4', () => {
 
 describe('the gate', () => {
   const at = (raw: string): SwitchIO => probe(raw).io
+  /** The agent as the OS names it on macOS and Linux: the foreground group's leader, the shell's child, Claude Code. */
+  const AGENT: InputHolder = { shell: false, leader: 4242, comm: 'claude', child: true }
+  /** Claude Code at its box, started at this shell's marked prompt: a mark, then an entered line. */
+  const UP = prompted('$ ') + LIVE
+  /** A prompt waiting: the shell's mark the latest thing, nothing entered after it. */
+  const WAITING = prompted('user@host:~$ ')
+  /** An OS that gives `answers` in turn, the last for good, counting its asks. */
+  function osOf(answers: (InputHolder | null)[]): { asks: number; holder: () => Promise<InputHolder | null> } {
+    const o = {
+      asks: 0,
+      holder: async (): Promise<InputHolder | null> => {
+        o.asks++
+        return answers.length > 1 ? answers.shift()! : answers[0]
+      },
+    }
+    return o
+  }
+  type ProbeOpts = Parameters<typeof probe>[1]
 
-  it('an agent key: only on the OS\'s fresh "running", never on a prompt reported or marked since the step began', async () => {
-    const p = probe(LIVE, { alone: () => false })
-    const gate = switchGate(p.io, 'probe', { start: { at: 0, commands: ['claude'] }, os: { known: false } })
+  it('an agent key (H5-1W/U): two answers naming the agent, a mark followed by an entered line, the agent\'s UI at the foot', async () => {
+    const o = osOf([AGENT])
+    const p = probe(UP, { holder: o.holder })
+    const memo: OsMemo = { known: false }
+    const lease = heldLease()
+    const gate = gateOf(p.io, { os: memo, lease })
     expect(await gate.write('agent', ESC)).toBe(true)
+    expect(p.keys).toEqual([ESC])
+    expect(o.asks).toBe(2)
     expect(gate.wrote).toBe(1)
-    // A prompt report since the step began vetoes it.
-    const r = probe(LIVE, { alone: () => false })
-    const g2 = switchGate(r.io, 'probe', { os: { known: false } })
-    r.io.write = (() => { const w = r.io.write; return (id: string, k: string) => w(id, k) })()
-    const reported = probe(LIVE + '\r\n' + REPORT + '$ ', { alone: () => false })
-    const g3 = switchGate(reported.io, 'probe', { os: { known: false } })
-    expect(await g3.write('agent', ESC, { since: LIVE.length })).toBe(false)
-    expect(reported.keys).toEqual([])
-    // A verified mark latest vetoes it too, and one anywhere since the step began.
-    const marked = probe(LIVE + '\r\n' + MARKED + '$ ', { alone: () => false })
-    expect(await switchGate(marked.io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(false)
-    const markedEarlier = probe(LIVE + '\r\n' + PROMPT_MARK + FRAME + '\r\n' + FOOTER, { alone: () => false })
-    expect(await switchGate(markedEarlier.io, 'probe', { os: { known: false } }).write('agent', ESC, { since: LIVE.length })).toBe(false)
-    // "Only the shell", or no answer: no agent key.
-    for (const alone of [true, null]) {
-      const q = probe(LIVE, { alone: () => alone })
-      expect(await switchGate(q.io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(false)
+    expect(lease.wrote).toBe(1)
+    expect(memo).toMatchObject({ known: true, runs: 1 })
+    // Windows tells no names: processes on the console beside the shell's own, the same in both answers.
+    const win = probe(UP, { holder: async () => ({ shell: false, pids: [10, 20], own: 1 }) })
+    expect(await gateOf(win.io).write('agent', ESC)).toBe(true)
+    // A script interpreter names the agent too.
+    const node = probe(UP, { holder: async () => ({ ...AGENT, comm: 'node' }) })
+    expect(await gateOf(node.io).write('agent', ESC)).toBe(true)
+  })
+
+  it('an agent key needs every one of its conditions: without any, nothing is written', async () => {
+    const cases: [string, string, ProbeOpts, Partial<GateOptions<object>>][] = [
+      ['the OS sees only the shell', UP, { holder: async () => ({ shell: true }) }, {}],
+      ['the OS can\'t answer', UP, { holder: async () => null }, {}],
+      ['no OS to ask', UP, {}, {}],
+      ['the OS\'s ask fails', UP, { holder: () => Promise.reject(new Error('ps failed')) }, {}],
+      ['a pager in the foreground (Codex R4 4)', UP, { holder: async () => ({ ...AGENT, comm: 'less' }) }, {}],
+      ['a foreground program the shell did not start (Codex R4 4)', UP, { holder: async () => ({ ...AGENT, child: false }) }, {}],
+      ['Windows answers sharing no more than the shell\'s own', UP, { holder: async () => ({ shell: false, pids: [10], own: 1 }) }, {}],
+      ['no verified mark (no integration)', LIVE, { alone: () => false }, {}],
+      ['the mark with nothing entered after it', WAITING + 'claude', { alone: () => false }, {}],
+      ['no mark state (a Windows shell with no integration)', UP, { alone: () => false, marks: null }, {}],
+      // The filter's word alone, the screen showing the launch line: the mark's state is a condition of its own (H5-1W/U b).
+      ['main\'s filter saw no line entered after the mark, whatever the screen shows', UP, { alone: () => false, marks: { marks: 1, entered: false } }, {}],
+      ['the agent\'s UI not at the foot', UP, { alone: () => false }, { atFoot: () => false }],
+      ['the lease let go', UP, { alone: () => false }, { lease: { held: () => false, deadline: Infinity, wrote: 0 } }],
+      ['the deadline passed', UP, { alone: () => false }, { lease: { held: () => true, deadline: -1, wrote: 0 } }],
+    ]
+    for (const [name, raw, opts, gateOpts] of cases) {
+      const p = probe(raw, opts)
+      expect(await gateOf(p.io, gateOpts).write('agent', ESC), name).toBe(false)
+      expect(p.keys, name).toEqual([])
+    }
+    // An IO with no mark state to ask at all.
+    const { promptState: _none, ...noMarks } = probe(UP, { alone: () => false }).io
+    expect(await gateOf(noMarks as SwitchIO).write('agent', ESC)).toBe(false)
+  })
+
+  it('an agent key: never on a prompt reported or a mark printed since the step began, nor with the shell\'s mark the latest thing', async () => {
+    const reported = probe(UP + '\r\n' + REPORT + 'user@host:~$ ', { alone: () => false })
+    expect(await gateOf(reported.io).write('agent', ESC, { since: UP.length })).toBe(false)
+    const marked = probe(UP + '\r\n' + PROMPT_MARK + FRAME, { alone: () => false })
+    expect(await gateOf(marked.io).write('agent', ESC, { since: UP.length })).toBe(false)
+    // The shell's mark the latest thing, from before the step: its prompt is waiting, the agent's gone.
+    const back = probe(UP + '\r\n' + WAITING, { alone: () => false })
+    expect(await gateOf(back.io).write('agent', ESC)).toBe(false)
+    // The same screen, though main's filter still counts a line entered after a mark: the screen's veto stands on its own.
+    const backEntered = probe(UP + '\r\n' + WAITING, { alone: () => false, marks: { marks: 2, entered: true } })
+    expect(await gateOf(backEntered.io).write('agent', ESC)).toBe(false)
+    expect(backEntered.keys).toEqual([])
+    expect([...reported.keys, ...marked.keys, ...back.keys]).toEqual([])
+    // A prompt before the step began vetoes nothing.
+    const ok = probe(UP, { alone: () => false })
+    expect(await gateOf(ok.io).write('agent', ESC, { since: UP.length })).toBe(true)
+  })
+
+  it('Codex R4 2: an agent key\'s two answers must name the same program; a leader changed between them is asked again', async () => {
+    const o = osOf([AGENT, { ...AGENT, leader: 5151 }, AGENT, AGENT])
+    const p = probe(UP, { holder: o.holder })
+    expect(await gateOf(p.io).write('agent', ESC)).toBe(true)
+    expect(o.asks).toBe(4)
+    // Disagreeing every time: FRESH_TRIES pairs, then nothing.
+    let leader = 0
+    const flip = probe(UP, { holder: async () => ({ ...AGENT, leader: leader++ }) })
+    expect(await gateOf(flip.io).write('agent', ESC)).toBe(false)
+    expect(leader).toBe(2 * FRESH_TRIES)
+    expect(flip.keys).toEqual([])
+    // The second answer sees only the shell (the agent gone between them): no key, and not asked again.
+    const gone = osOf([AGENT, { shell: true }, AGENT])
+    const g = probe(UP, { holder: gone.holder })
+    expect(await gateOf(g.io).write('agent', ESC)).toBe(false)
+    expect(gone.asks).toBe(2)
+    expect(g.keys).toEqual([])
+  })
+
+  it('Codex R4 2: nothing awaits between the last check and the write: a turn queued at the last check runs after the key is out', async () => {
+    for (const kind of ['agent', 'shell'] as const) {
+      let between = false
+      const seen: boolean[] = []
+      const p = probe(kind === 'agent' ? UP : WAITING, {
+        alone: () => kind === 'shell',
+        onWrite: (_key, raw) => {
+          seen.push(between)
+          return raw
+        },
+      })
+      const lease: GateLease = {
+        held: () => {
+          between = false
+          queueMicrotask(() => { between = true })
+          return true
+        },
+        deadline: Infinity,
+        wrote: 0,
+      }
+      expect(await gateOf(p.io, { lease }).write(kind, 'x'), kind).toBe(true)
+      expect(seen, kind).toEqual([false])
+      expect(lease.wrote, kind).toBe(1)
+    }
+  })
+
+  it('a shell key (H5-1W/U): the OS, asked with no output while it was asked, sees only the shell, and the shell\'s mark is latest', async () => {
+    const o = osOf([{ shell: true }])
+    const p = probe(WAITING, { holder: o.holder })
+    expect(await gateOf(p.io).write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(p.keys).toEqual([LINE_CLEAR.posix])
+    expect(o.asks).toBe(1)
+    const cases: [string, string, ProbeOpts][] = [
+      ['no OS to ask (no integration types nothing)', WAITING, {}],
+      ['the OS can\'t answer', WAITING, { holder: async () => null }],
+      ['the OS\'s ask fails', WAITING, { holder: () => Promise.reject(new Error('ps failed')) }],
+      ['a program holds the input', WAITING, { holder: async () => AGENT }],
+      ['no verified mark', REPORT + 'user@host:~$ ', { alone: () => true }],
+      ['a line entered after the mark', WAITING + 'ls\r\nfile', { alone: () => true }],
+      ['the alternate screen entered after the mark', WAITING + `${E}[?1049h`, { alone: () => true }],
+    ]
+    for (const [name, raw, opts] of cases) {
+      const q = probe(raw, opts)
+      expect(await gateOf(q.io).write('shell', LINE_CLEAR.posix), name).toBe(false)
+      expect(q.keys, name).toEqual([])
+    }
+    // A program seen holding the input is the OS's word that one runs.
+    const memo: OsMemo = { known: false }
+    expect(await gateOf(probe(WAITING, { holder: async () => AGENT }).io, { os: memo }).write('shell', 'x')).toBe(false)
+    expect(memo).toMatchObject({ known: true, runs: 1 })
+    // The lease let go, or the deadline passed, after a fresh "only the shell": nothing.
+    for (const lease of [{ held: () => false, deadline: Infinity, wrote: 0 }, { held: () => true, deadline: -1, wrote: 0 }]) {
+      const q = probe(WAITING, { alone: () => true })
+      expect(await gateOf(q.io, { lease }).write('shell', 'x')).toBe(false)
       expect(q.keys).toEqual([])
     }
-    expect(await switchGate(at(LIVE), 'probe', { os: { known: false } }).write('agent', ESC)).toBe(false)
-    expect(g2.wrote).toBe(0)
   })
 
-  it('an answer given while output arrived is no answer: asked again, up to FRESH_TRIES times (H4-2)', async () => {
+  it('a shell key: an answer given while output arrived is no answer, asked again up to FRESH_TRIES times (H4-2)', async () => {
     let asks = 0
-    let raw = LIVE
-    const io: SwitchIO = { ...probe('').io, output: () => ({ raw, end: raw.length }), outputFrom: (_id, from) => raw.slice(from), end: () => raw.length, write: () => {} }
-    io.shellAlone = async () => { asks++; raw += '.'; return false }
-    expect(await switchGate(io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(false)
-    expect(asks).toBe(FRESH_TRIES)
-    // Quiet on the third ask: that answer counts.
-    asks = 0
-    io.shellAlone = async () => { asks++; if (asks < 3) raw += '.'; return false }
-    expect(await switchGate(io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(true)
-    // A null (a hiccup) is asked again too; a rejected ask is a null.
-    asks = 0
-    io.shellAlone = async () => { asks++; return asks < 2 ? null : false }
-    expect(await switchGate(io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(true)
-    expect(asks).toBe(2)
-    io.shellAlone = async () => { throw new Error('helper gone') }
-    expect(await switchGate(io, 'probe', { os: { known: false } }).write('agent', ESC)).toBe(false)
+    const p = probe(WAITING, { alone: () => true, onAsk: (raw) => (++asks < 3 ? raw + 'x' : raw) })
+    expect(await gateOf(p.io).write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(asks).toBe(3)
+    let n = 0
+    const busy = probe(WAITING, { alone: () => true, onAsk: (raw) => { n++; return raw + 'x' } })
+    expect(await gateOf(busy.io).write('shell', LINE_CLEAR.posix)).toBe(false)
+    expect(n).toBe(FRESH_TRIES)
+    expect(busy.keys).toEqual([])
   })
 
-  it('every ask is a fresh one: the gate never takes the Windows helper\'s cached answer (H4-2)', async () => {
-    const fresh: Array<boolean | undefined> = []
-    const p = probe(LIVE, { alone: (f) => { fresh.push(f); return false } })
-    await switchGate(p.io, 'probe', { os: { known: false } }).write('agent', ESC)
-    expect(fresh).toEqual([true])
+  it('Codex R4 1: a verified mark followed by a program\'s short output types no shell key; where the screen allows one, the OS refuses it', async () => {
+    const memo: OsMemo = { known: false }
+    const sleeping = osOf([{ shell: false, leader: 77, comm: 'sleep', child: true }])
+    const out = probe(prompted('$ ') + 'sleep 60\r\nwaiting', { holder: sleeping.holder })
+    expect(markLatest(out.io, 'probe', 0)).toBe(false)
+    expect(await gateOf(out.io, { os: memo }).write('shell', '\r')).toBe(false)
+    expect(out.keys).toEqual([])
+    // Its line echoed and nothing printed yet: the screen can't tell it from a line being typed; the OS, asked, can.
+    const quiet = probe(prompted('$ ') + 'sleep 60', { holder: sleeping.holder })
+    expect(markLatest(quiet.io, 'probe', 0)).toBe(true)
+    expect(await gateOf(quiet.io, { os: memo }).write('shell', '\r')).toBe(false)
+    expect(quiet.keys).toEqual([])
+    expect(sleeping.asks).toBe(1)
+    expect(memo.runs).toBe(1)
   })
 
-  it('a shell key: this shell\'s mark latest since the start, or the OS\'s fresh "only the shell" once the agent was seen', async () => {
-    const before = MARKED + '$ '
-    const raw = before + LIVE + '\r\nGoodbye!\r\n' + MARKED + 'user@host:~$ '
-    // The mark, with a start recorded: no OS needed.
-    expect(await switchGate(at(raw), 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false } }).write('shell', LINE_CLEAR.posix)).toBe(true)
-    // With no start: the mark (maybe the one the agent started at) needs the OS's "only the shell" as well.
-    expect(await switchGate(at(raw), 'probe', { os: { known: false } }).write('shell', LINE_CLEAR.posix)).toBe(false)
-    expect(await switchGate(probe(raw, { alone: () => true }).io, 'probe', { os: { known: false } }).write('shell', LINE_CLEAR.posix)).toBe(true)
-    // No mark: the OS's "only the shell", once the agent was seen running (F4).
-    const bare = LIVE + '\r\nGoodbye!\r\n' + REPORT + 'user@host:~$ '
-    expect(await switchGate(probe(bare, { alone: () => true }).io, 'probe', { start: { at: 0, commands: ['claude'] }, os: { known: false } }).write('shell', '\r')).toBe(false)
-    expect(await switchGate(probe(bare, { alone: () => true }).io, 'probe', { start: { at: 0, commands: ['claude'], seenUpAt: 0 }, os: { known: false } }).write('shell', '\r')).toBe(true)
-    expect(await switchGate(probe(bare, { alone: () => true }).io, 'probe', { start: { at: 0, commands: ['claude'] }, os: { known: true } }).write('shell', '\r')).toBe(true)
-    // The OS seeing a program, or no answer: no shell key without the mark.
-    for (const alone of [false, null]) expect(await switchGate(probe(bare, { alone: () => alone }).io, 'probe', { start: { at: 0, commands: ['claude'], seenUpAt: 0 }, os: { known: false } }).write('shell', '\r')).toBe(false)
+  it('Codex R4 3, Opus R5 3: a replayed mark (a capture printed, a child that read the nonce) authorizes no key: the OS still decides', async () => {
+    // `cat` of a raw capture prints this shell's verified mark last; the screen shows the mark the latest thing.
+    const replay = probe(prompted('$ ') + 'cat capture.raw\r\n' + prompted('$ '), { holder: async () => ({ shell: false, leader: 88, comm: 'cat', child: true }) })
+    expect(markLatest(replay.io, 'probe', 0)).toBe(true)
+    expect(await gateOf(replay.io).write('shell', LINE_CLEAR.posix)).toBe(false)
+    // Under the agent, a replayed mark the latest thing is a veto, never a word for the agent's key.
+    const agentReplay = probe(UP + '\r\n' + prompted('$ '), { holder: async () => AGENT })
+    expect(await gateOf(agentReplay.io).write('agent', ESC)).toBe(false)
+    expect([...replay.keys, ...agentReplay.keys]).toEqual([])
+  })
+
+  it('Codex R4 4: the gate asks who holds the input, never whether a program is present: shellAlone is never asked', async () => {
+    let alones = 0
+    // shellAlone would say a program runs; the foreground program is an editor: no agent key.
+    const p = probe(UP, { alone: () => { alones++; return false }, holder: async () => ({ ...AGENT, comm: 'vim' }) })
+    expect(await gateOf(p.io).write('agent', ESC)).toBe(false)
+    // shellAlone would say only the shell; the foreground is a program the shell did not start: no shell key.
+    const q = probe(WAITING, { alone: () => { alones++; return true }, holder: async () => ({ ...AGENT, child: false, comm: 'top' }) })
+    expect(await gateOf(q.io).write('shell', 'x')).toBe(false)
+    expect(alones).toBe(0)
+    expect([...p.keys, ...q.keys]).toEqual([])
+  })
+
+  it('Opus R5 8b: the agent\'s spinner drawing while it is asked voids nothing: the agent key goes out', async () => {
+    const spin = ['⠋', '⠙', '⠹', '⠸']
+    let i = 0
+    const p = probe(UP, { alone: () => false, onAsk: (raw) => raw + `\r${spin[i++ % spin.length]} Thinking…` })
+    expect(await gateOf(p.io).write('agent', ESC)).toBe(true)
+    expect(i).toBe(2)
+    expect(p.keys).toEqual([ESC])
+  })
+
+  // As Windows PowerShell's output reached main, from a real ConPTY (shellIntegrationSpawn.win.test.ts): the mark, then the line break
+  // painted before the prompt. Without the ConPTY reading no shell key could go out on Windows after any output.
+  const CONPTY_PROMPT = `${E}[m\r\nPS C:\\x> `
+  it('ConPTY: a line break ahead of any text after the mark is the prompt\'s own; one after text is a line entered', async () => {
+    expect(onlyDraftAfter(CONPTY_PROMPT)).toBe(false)
+    expect(onlyDraftAfter(CONPTY_PROMPT, true)).toBe(true)
+    expect(onlyDraftAfter('', true)).toBe(true)
+    expect(onlyDraftAfter(`\r\n${E}]0;t\x07\r\n`, true)).toBe(true)
+    expect(onlyDraftAfter(CONPTY_PROMPT + 'echo hi', true)).toBe(true)
+    expect(onlyDraftAfter(CONPTY_PROMPT + 'echo hi\r\n', true)).toBe(false)
+    expect(onlyDraftAfter('PS C:\\x> \r\n', true)).toBe(false)
+    // The wipe and the alternate screen are refused either way.
+    expect(onlyDraftAfter(`\r\n${E}[2J` + 'PS> ', true)).toBe(false)
+    expect(onlyDraftAfter(`\r\n${E}[?1049h`, true)).toBe(false)
+    // The IO says which: markLatest reads it, and the gate's shell key goes out on Windows as it does elsewhere.
+    const io = at(MARKED + CONPTY_PROMPT)
+    expect(markLatest(io, 'probe', 0)).toBe(false)
+    expect(markLatest({ ...io, conpty: true }, 'probe', 0)).toBe(true)
+    const p = probe(MARKED + CONPTY_PROMPT, { alone: () => true })
+    expect(await gateOf({ ...p.io, conpty: true }).write('shell', 'x')).toBe(true)
+    expect(p.keys).toEqual(['x'])
+    const q = probe(MARKED + CONPTY_PROMPT, { alone: () => true })
+    expect(await gateOf(q.io).write('shell', 'x')).toBe(false)
+    expect(q.keys).toEqual([])
   })
 
   it('a mark followed by the agent\'s drawing, or a wipe, is not latest', () => {
@@ -305,75 +521,55 @@ describe('the gate', () => {
     expect(afterMark(at(MARKED + '$ '), 'probe', 0)).toBe('$ ')
     // What was typed takes rows at the pane's width, or 80 columns where its size is not known.
     const unsized = { ...at(MARKED + '$ ' + 'x'.repeat(100)), size: () => null }
-    expect(markLatest(unsized, 'probe', 0, [{ at: 1e9, n: 100 }])).toBe(true)
     expect(markLatest(unsized, 'probe', 0)).toBe(true)
   })
 
-  it('what the gate typed at the prompt keeps the mark latest, in the rows it takes', async () => {
-    const before = MARKED + '$ '
-    const p = probe(before + 'claude\r\nGoodbye!\r\n' + MARKED + '$ ', { onWrite: (key, raw) => raw + key.replace(/[\x00-\x1f]/g, ''), cols: 20, rows: 30 })
-    const gate = switchGate(p.io, 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false } })
-    const line = 'claude --model opus --session-id ' + NEW_ID
-    expect(await gate.write('shell', line)).toBe(true)
-    // Its echo wraps over rows the prompt alone would not take: still the prompt, with what was typed at it.
+  it('what the gate types at the prompt keeps the mark latest; the Enter that enters it does not', async () => {
+    const p = probe(WAITING, { alone: () => true, onWrite: (key, raw) => raw + (key === '\r' ? '\r\n' : key) })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(await gate.write('shell', 'claude --resume x')).toBe(true)
     expect(await gate.write('shell', '\r')).toBe(true)
-    // Output not typed by the gate, as many rows again, is not.
-    const q = probe(before + 'claude\r\nGoodbye!\r\n' + MARKED + '$ ' + line, { cols: 20, rows: 30 })
-    expect(await switchGate(q.io, 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false } }).write('shell', '\r')).toBe(false)
+    expect(await gate.write('shell', 'more')).toBe(false)
+    expect(p.keys).toEqual([LINE_CLEAR.posix, 'claude --resume x', '\r'])
+    expect(gate.wrote).toBe(3)
   })
 
-  it('where this shell marks its prompts, a shell key waits a moment for its next mark (report and mark in two reads)', async () => {
-    const before = MARKED + '$ '
-    let raw = before + 'claude\r\n' + FRAME + '\r\n' + REPORT
-    let slept = 0
-    const base = probe('').io
-    const io: SwitchIO = { ...base, output: () => ({ raw, end: raw.length }), outputFrom: (_id, f) => raw.slice(f), end: () => raw.length, write: () => {}, sleep: async (ms) => { slept += ms; if (slept >= 200) raw += PROMPT_MARK + '$ ' } }
-    expect(await switchGate(io, 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false } }).write('shell', '\r')).toBe(true)
-    expect(slept).toBe(200)
-    // It never comes: the wait ends at MARK_WAIT_MS, refused.
-    raw = before + 'claude\r\n' + FRAME + '\r\n' + REPORT
-    slept = -Infinity
-    const io2: SwitchIO = { ...io, sleep: async (ms) => { slept = Math.max(slept, 0) + ms } }
-    expect(await switchGate(io2, 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false } }).write('shell', '\r')).toBe(false)
-    expect(slept).toBe(MARK_WAIT_MS)
-    // A shell that never marked a prompt is not waited for.
-    let waited = 0
-    const plain = { ...probe('claude\r\n' + FRAME).io, sleep: async (ms: number) => { waited += ms } }
-    expect(await switchGate(plain, 'probe', { start: { at: 0, commands: ['claude'] }, os: { known: false } }).write('shell', '\r')).toBe(false)
-    expect(waited).toBe(0)
+  it('a shell key waits a moment for the shell\'s mark (its report and its mark can reach main in two reads), and no longer', async () => {
+    const p = probe(REPORT + 'user@host:~$ ', { alone: () => true, onSleep: (raw, now) => (now === 100 ? raw + PROMPT_MARK : raw) })
+    expect(await gateOf(p.io).write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(p.io.now()).toBe(100)
+    const o = osOf([{ shell: true }])
+    const never = probe(REPORT + 'user@host:~$ ', { holder: o.holder })
+    expect(await gateOf(never.io).write('shell', LINE_CLEAR.posix)).toBe(false)
+    expect(never.io.now()).toBe(MARK_WAIT_MS)
+    expect(o.asks).toBe(0)
   })
 
-  it('the launch Enter records the launch, and only once it is written (H4-6); marks count from it after', async () => {
-    const before = MARKED + '$ '
+  it('the launch Enter records the launch only once it is written (H4-6); the marks count from it after', async () => {
     const records: object[] = []
-    const p = probe(before + 'claude\r\nGoodbye!\r\n' + MARKED + '$ ', { onWrite: (key, raw) => (key === '\r' ? raw + '\r\n' + FRAME + '\r\n' + FOOTER : raw + key), alone: () => true })
-    const gate = switchGate<object>(p.io, 'probe', { start: { at: before.length, commands: ['claude'] }, os: { known: false }, record: (r) => records.push(r) })
-    expect(await gate.write('shell', 'claude', { launch: { line: 'claude' } })).toBe(true)
+    const shut = probe(WAITING + 'claude', { alone: () => true })
+    const refused = gateOf(shut.io, { record: (r) => records.push(r), lease: { held: () => false, deadline: Infinity, wrote: 0 } })
+    expect(await refused.write('shell', '\r', { launch: { line: 'claude' } })).toBe(false)
+    expect(records).toEqual([])
+    // Written: recorded once. The Enter's echo not seen yet, the shell's old mark is still the latest thing, and counts no more.
+    const p = probe(WAITING + 'claude', { alone: () => true })
+    const gate = gateOf(p.io, { record: (r) => records.push(r) })
+    expect(await gate.write('shell', '\r', { launch: { line: 'claude' } })).toBe(true)
     expect(records).toEqual([{ line: 'claude' }])
-    const launchAt = gate.lastAt
-    expect(launchAt).toBe(p.raw().length - 'claude'.length)
-    // After the launch, the mark before it no longer counts, and the OS's "only the shell" counts only once the new agent was seen.
-    expect(await gate.write('shell', '\r')).toBe(false)
-    gate.sawLaunched!()
-    expect(await gate.write('shell', '\r')).toBe(true)
-    // A refused launch records nothing.
-    const refused: object[] = []
-    const q = probe(LIVE)
-    expect(await switchGate<object>(q.io, 'probe', { os: { known: false }, record: (r) => refused.push(r) }).write('shell', 'claude', { launch: { line: 'claude' } })).toBe(false)
-    expect(refused).toEqual([])
-  })
-
-  it('after a launch, the OS saying a program runs is the new agent seen', async () => {
-    const answers: boolean[] = [false, true]
-    const p = probe(MARKED + '$ ', { onWrite: (key, raw) => raw + key, alone: () => answers.shift() ?? true })
-    const os: OsMemo = { known: false }
-    const gate = switchGate<object>(p.io, 'probe', { start: { at: 0, commands: ['claude'], prompted: true }, os, record: () => {} })
-    expect(await gate.write('shell', 'x', { launch: {} })).toBe(true)
-    // The launch went out on the mark alone (no ask). The new agent's "running" answer (an agent key's ask, which it authorizes), then
-    // its "only the shell": a shell key again, the new agent having been seen.
-    expect(await gate.write('agent', ESC)).toBe(true)
-    expect(os.runs).toBe(1)
-    expect(await gate.write('shell', '\r')).toBe(true)
+    expect(gate.lastAt).toBe((WAITING + 'claude').length)
+    expect(markLatest(p.io, 'probe', 0)).toBe(true)
+    expect(await gate.write('shell', 'x')).toBe(false)
+    // A key without the launch records nothing.
+    expect(records).toHaveLength(1)
+    // The new agent's shell prompting after the launch: its mark counts.
+    let exited = false
+    const q = probe(WAITING + 'claude', { alone: () => true, onSleep: (raw) => (exited && !raw.endsWith(PROMPT_MARK) ? raw + '\r\nbye\r\n' + prompted('$ ') : raw) })
+    const g2 = gateOf(q.io, { record: () => {} })
+    expect(await g2.write('shell', '\r', { launch: {} })).toBe(true)
+    exited = true
+    expect(await g2.write('shell', LINE_CLEAR.posix)).toBe(true)
+    expect(q.keys).toEqual(['\r', LINE_CLEAR.posix])
   })
 })
 
@@ -462,18 +658,25 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
     expect(t.writes).toEqual([])
   })
 
-  // The OS answers "the agent runs" until the ask the gate makes right before the first key, then can't tell: that key is refused.
-  async function refusedAtFirstKey(go: (io: SwitchIO) => Promise<unknown>, script: TermScript): Promise<{ outcome: unknown; t: FakeTerminal }> {
+  // The OS answers as the terminal's until the asks the gate makes for the first key (an agent key's pair; a shell key's one), then can't
+  // tell: that key is refused. A first run finds how many asks come before it.
+  async function refusedAtFirstKey(go: (io: SwitchIO) => Promise<unknown>, script: TermScript, pair = true): Promise<{ outcome: unknown; t: FakeTerminal }> {
     const probeT = new FakeTerminal(script)
     const pb = probeT.io()
     let asks = 0
     let atWrite = -1
-    await go({ ...pb, shellAlone: async () => { asks++; return false }, write: (id, d) => { if (atWrite < 0) atWrite = asks; pb.write(id, d) } })
-    expect(atWrite).toBeGreaterThan(0)
+    await go(arm({
+      ...pb,
+      inputHolder: (id: string) => { asks++; return pb.inputHolder!(id) },
+      write: (id: string, d: string) => { if (atWrite < 0) atWrite = asks; pb.write(id, d) },
+    }))
+    expect(atWrite).toBeGreaterThan(pair ? 1 : 0)
     const t = new FakeTerminal(script)
     const base = t.io()
     let n = 0
-    const outcome = await go({ ...base, shellAlone: async () => (n++ < atWrite - 1 ? false : null) })
+    const before = atWrite - (pair ? 2 : 1)
+    const outcome = await go(arm({ ...base, inputHolder: (id: string) => (n++ < before ? base.inputHolder!(id) : Promise.resolve(null)) }))
+    expect(n).toBeGreaterThan(before)
     return { outcome, t }
   }
 
@@ -505,10 +708,11 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
   })
 
   it('the second launch, after Codex found no session, refused: typed nothing more, the relaunch said', async () => {
-    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', start: 'idle', exit: 'hint', marks: false, relaunch: ['not-found', 'box'] })
+    // R5 (H5-1W/U): a shell with the integration; with none, no agent key goes out at all.
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', start: 'idle', exit: 'hint', relaunch: ['not-found', 'box'] })
     const base = t.io()
-    // The OS answers until the first relaunch, then can no longer tell for the gate's fresh asks.
-    const io: SwitchIO = { ...base, shellAlone: async (id, fresh) => (fresh === true && t.relaunches >= 1 ? null : base.shellAlone!(id, fresh)) }
+    // The OS answers until the first relaunch, then can no longer tell the gate who holds the input.
+    const io = arm({ ...base, inputHolder: (id: string) => (t.relaunches >= 1 ? Promise.resolve(null) : base.inputHolder!(id)) })
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'powershell' }, {
       io, agent: 'codex', start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, target: { ...TARGET, agent: 'codex' }, newSessionId: () => NEW_ID, record: () => {},
     })
@@ -519,16 +723,15 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
   it('agy: its /exit refused before any key is unknown-exit; Resume refused after its first key is not-resumed', async () => {
     const t = new FakeTerminal({ agent: 'agy', family: 'posix', start: 'idle', exit: 'hint' })
     const base = t.io()
-    // The OS's cached read sees agy running; its fresh one can't tell.
-    const io: SwitchIO = { ...base, shellAlone: async (id, fresh) => (fresh === true ? null : base.shellAlone!(id, fresh)) }
+    // shellAlone sees agy running; who holds the input, the OS can't tell.
+    const io = arm({ ...base, inputHolder: () => Promise.resolve(null) })
     const start = { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }
     expect(await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit' }, { io, start, env: {}, record: () => {} })).toEqual({ kind: 'unknown-exit' })
     expect(t.writes).toEqual([])
-    // agy gone, the shell not marking its prompts: the OS's fresh "only the shell" lets the probe out, then can't tell.
-    const g = new FakeTerminal({ agent: 'agy', family: 'posix', start: 'gone-quiet', exit: 'hint', marks: false })
+    // agy gone, the shell's mark latest: the OS's "only the shell" lets the first key out, then can't tell.
+    const g = new FakeTerminal({ agent: 'agy', family: 'posix', start: 'gone-quiet', exit: 'hint' })
     const gb = g.io()
-    let fresh = 0
-    const gio: SwitchIO = { ...gb, shellAlone: async (id, f) => (f === true ? (fresh++ === 0 ? true : null) : gb.shellAlone!(id, f)) }
+    const gio = arm({ ...gb, inputHolder: (id: string) => (g.writes.length === 0 ? gb.inputHolder!(id) : Promise.resolve(null)) })
     const r = await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'resume', conversationId: null }, { io: gio, start: { at: g.launchedAt, commands: [g.launchLine()], seenUpAt: 0 }, env: {}, record: () => {} })
     expect(r).toEqual({ kind: 'not-resumed', why: 'the line never showed in the terminal, so nothing was entered' })
     expect(g.writes).toHaveLength(1)
@@ -605,6 +808,87 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
       expect(out.includes(PROMPT_MARK)).toBe(false)
     }
   })
+
+  it('state(): verified marks, BEL or ST, counted; a line feed or a 133;C after the latest is a line entered (H5-1W/U (b))', () => {
+    const st = `${E}]7378;${nonce}${E}\\`
+    const f = createPromptMarkFilter(nonce)
+    expect(f.state()).toEqual({ marks: 0, entered: false })
+    // Before any mark, nothing is entered.
+    f.push('banner\r\n')
+    expect(f.state()).toEqual({ marks: 0, entered: false })
+    expect(f.push('$ ' + st)).toBe('$ ' + PROMPT_MARK_ST)
+    expect(PROMPT_MARK_ST).toHaveLength(PROMPT_MARK.length + 1)
+    expect(f.state()).toEqual({ marks: 1, entered: false })
+    f.push('ls')
+    expect(f.state().entered).toBe(false)
+    f.push('\r\n')
+    expect(f.state()).toEqual({ marks: 1, entered: true })
+    f.push(genuine)
+    expect(f.state()).toEqual({ marks: 2, entered: false })
+    f.push(`${E}]133;C\x07`)
+    expect(f.state()).toEqual({ marks: 2, entered: true })
+    // A forged mark neither counts nor makes the latest one latest again.
+    f.push(`${E}]7378;${'e'.repeat(32)}\x07`)
+    expect(f.state()).toEqual({ marks: 2, entered: true })
+    // A copy: what the caller does with it leaves the filter as it was.
+    const s1 = f.state()
+    s1.entered = false
+    expect(f.state().entered).toBe(true)
+  })
+
+  it('ConPTY (Windows): a line break ahead of any text after the mark is the prompt\'s own repaint; one after text is a line entered', () => {
+    // As Windows PowerShell's output reached main (shellIntegrationSpawn.win.test.ts): the mark, then the line break before the prompt.
+    const posix = createPromptMarkFilter(nonce)
+    posix.push(`R5-ok${E}]9;9;C:\\x\x07${genuine}\r\nPS C:\\x> `)
+    expect(posix.state().entered).toBe(true)
+    const f = createPromptMarkFilter(nonce, { conpty: true })
+    f.push(`R5-ok${E}]9;9;C:\\x\x07${genuine}${E}[m\r\nPS C:\\x> `)
+    expect(f.state()).toEqual({ marks: 1, entered: false })
+    f.push(`${E}[?25l${E}[93mecho${E}[?25h`)
+    expect(f.state().entered).toBe(false)
+    f.push('\r\n')
+    expect(f.state().entered).toBe(true)
+    // Escape sequences are not text, split over chunks or not (CSI, OSC by BEL or ST, DCS, a two-byte ESC).
+    for (const noise of [`${E}[1;67H`, `${E}]0;title\x07`, `${E}]0;ti${E}\\`, `${E}Pq#0${E}\\`, `${E}7`, '\r', '\x7f', `${E}_x\x07`, `${E}^x\x07`]) {
+      for (let cut = 0; cut <= noise.length; cut++) {
+        const g = createPromptMarkFilter(nonce, { conpty: true })
+        g.push(genuine + noise.slice(0, cut))
+        g.push(noise.slice(cut) + '\n')
+        expect(g.state(), JSON.stringify(noise) + ' cut ' + cut).toEqual({ marks: 1, entered: false })
+        g.push('x\n')
+        expect(g.state().entered, JSON.stringify(noise)).toBe(true)
+      }
+    }
+    // A 133;C always counts; a void mark's rest is the sequence's, not text; each mark starts over.
+    const c = createPromptMarkFilter(nonce, { conpty: true })
+    c.push(genuine + `${E}]133;C\x07`)
+    expect(c.state().entered).toBe(true)
+    const v = createPromptMarkFilter(nonce, { conpty: true })
+    v.push(genuine + `${E}]7378;${'e'.repeat(32)}\x07\n`)
+    expect(v.state().entered).toBe(false)
+    v.push('PS> ls\r\n')
+    expect(v.state().entered).toBe(true)
+    v.push(`out${E}[3`)
+    v.push(genuine)
+    expect(v.state()).toEqual({ marks: 2, entered: false })
+    v.push('\r\n')
+    expect(v.state().entered).toBe(false)
+    // An ESC inside a string that is not its ST leaves the string open: what follows, up to its end, is still the sequence's.
+    const s = createPromptMarkFilter(nonce, { conpty: true })
+    s.push(genuine + `${E}]0;a${E}Xb\n`)
+    expect(s.state().entered).toBe(false)
+    s.push(`c\x07\n`)
+    expect(s.state().entered).toBe(false)
+    s.push('d\n')
+    expect(s.state().entered).toBe(true)
+    // Before the first mark nothing is scanned, so nothing carries over to it.
+    const b = createPromptMarkFilter(nonce, { conpty: true })
+    b.push(`text${E}]0;unterminated`)
+    b.push(genuine + '\n')
+    expect(b.state()).toEqual({ marks: 1, entered: false })
+    b.push('a\n')
+    expect(b.state().entered).toBe(true)
+  })
 })
 
 // The switch modules: every source file in src/main that takes the switch's terminal IO. Each reaches a user's terminal only through
@@ -623,28 +907,54 @@ describe('static: no byte reaches a user\'s terminal except through the gate', (
     const src = code(file)
     const writes = [...src.matchAll(/([\w$\])]+)\s*\??\.\s*write\s*\(/g)].map((m) => m[1])
     expect(writes.filter((w) => w !== 'gate')).toEqual([])
-    // Nor by another name: no `write` taken off the IO, nor the IO's method read by key.
+    // Nor by another name (Opus R5 6b): no `write` taken off the IO, read without a call, or read by key; nor the gate's writer.
     expect(src).not.toMatch(/\{\s*[^}]*\bwrite\b[^}]*\}\s*=\s*io\b/)
+    expect(src).not.toMatch(/\bio\s*\??\.\s*write\b(?!\s*\()/)
     expect(src).not.toMatch(/\[\s*['"`]write['"`]\s*\]/)
+    expect(src).not.toMatch(/getOwnPropertySymbols|Reflect\.ownKeys|Symbol\.for/)
   })
 
-  it('switchGate.ts holds the one write of the switch, after its authorization', () => {
+  it('switchGate.ts holds the one write of the switch, made only after every check (H5-3, H5-5)', () => {
     const src = code('switchGate.ts')
-    expect([...src.matchAll(/\bio\.write\(/g)]).toHaveLength(1)
-    expect(src.indexOf('io.write(')).toBeGreaterThan(src.indexOf('if (!(await authorized('))
+    expect(src).not.toMatch(/\bio\s*\??\.\s*write\b/)
+    expect([...src.matchAll(/\bwriter!\(/g)]).toHaveLength(1)
+    // The write is `put`'s, and `put` is called only as the last of a key's checks, in the turn they pass.
+    expect([...src.matchAll(/\bput\(\)/g)]).toHaveLength(2)
+    expect([...src.matchAll(/&& mayWrite\(\) && put\(\)/g)]).toHaveLength(2)
+    expect(src.indexOf('writer!(')).toBeGreaterThan(src.indexOf('const put = (): true => {'))
+    // The writer is read from the armed IO in one place, by the symbol only this file holds.
+    expect([...src.matchAll(/\[WRITER\]/g)]).toHaveLength(2)
+  })
+
+  it('Opus R5 6b: an armed IO has no write member, and only a gate over an armed IO can write', async () => {
+    const p = probe(MARKED + '$ ', { alone: () => true })
+    expect('write' in p.io).toBe(false)
+    expect(Object.keys(p.io)).not.toContain('write')
+    // @ts-expect-error SwitchIO has no write member (H5-5): a module given one can't type into the terminal.
+    expect(p.io.write).toBeUndefined()
+    // A copy made by spread keeps the writer for the gate.
+    expect(await gateOf({ ...p.io }).write('shell', 'x')).toBe(true)
+    expect(p.keys).toEqual(['x'])
+    // An IO never armed (its write a plain member): the gate has no writer, and writes nothing, its checks all passing.
+    const plain = probe(MARKED + '$ ', { alone: () => true })
+    expect(await gateOf(plain.wiring).write('shell', 'x')).toBe(false)
+    expect(plain.keys).toEqual([])
   })
 
   // The sign-in session types into its own hidden PTY, which no user types in and no shell runs in: the agent it started is all that
   // can take a key (signInSession.ts ownPtyGate). Its own PTY writes (`s.pty.write`, the hidden screen's `s.screen.write`) are that
   // session's; its one write through a switch IO is the own-PTY gate's.
-  it('signInSession.ts writes a switch IO only in its own-PTY gate', () => {
+  it('signInSession.ts never writes a switch IO: its own-PTY gate writes with the session\'s own writer', () => {
     const src = code('signInSession.ts')
-    const calls = [...src.matchAll(/\bio\.write\(/g)]
-    expect(calls).toHaveLength(1)
+    expect(src).not.toMatch(/\bio\s*\??\.\s*write\b/)
+    expect(src).not.toMatch(/armSwitchIO|WRITER/)
     const gateAt = src.indexOf('function ownPtyGate(')
     expect(gateAt).toBeGreaterThan(-1)
-    expect(calls[0].index).toBeGreaterThan(gateAt)
-    expect(calls[0].index).toBeLessThan(src.indexOf('\n}', gateAt))
+    const gate = src.slice(gateAt, src.indexOf('\n}', gateAt))
+    // The gate's one write is the writer it was given.
+    expect([...gate.matchAll(/\bwrite\(data\)/g)]).toHaveLength(1)
+    // Given the session's own PTY, once it has not ended.
+    expect(src).toMatch(/ownPtyGate\(io, s\.id, \(data\) => \{ if \(!s\.ended\) s\.pty\.write\(data\) \}\)/)
   })
 
   it('the launch record changes only through the gate (H4-6): no switch module calls its record itself', () => {
@@ -655,12 +965,14 @@ describe('static: no byte reaches a user\'s terminal except through the gate', (
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
 // Seeded property tests. A terminal whose truth is known (the agent runs, or only the shell), its output passed through main's mark
-// filter with its own nonce, the agent printing anything (nested shells' OSC 7/133/633, forged marks, its frame, menus), the OS answering
-// fresh, stale (to a cached read), null, flaky or not at all, and output arriving during an ask. The invariant: every key written is
-// written while the truth matches its kind, and every agent key follows a fresh "running" asked after the last output and the last write.
+// filter with its own nonce, the agent printing anything (nested shells' OSC 7/133/633, forged marks, its frame, menus), the OS (who
+// holds the input, as macOS and Linux tell it or as Windows does) answering fresh, a turn late (Codex R4 2's stale ps), null, flaky or not
+// at all, and output arriving during an ask. The invariant (H5-1W/U): every key written is written while the truth matches its kind, an
+// agent key after an answer naming the agent asked since the last write, a shell key after an answer of "only the shell" asked since the
+// last write with no output while it was asked. And (Opus R5 6a) the worlds are not vacuous: keys of both kinds are written in them.
 
 type Truth = 'agent' | 'shell'
-type OsKind = 'fresh' | 'stale' | 'null' | 'flaky' | 'none' | 'noisy'
+type OsKind = 'fresh' | 'late' | 'null' | 'flaky' | 'none' | 'noisy'
 
 interface World {
   io: SwitchIO
@@ -668,6 +980,10 @@ interface World {
   violations: string[]
   keys: string[]
   start: AgentStartRecord
+  /** Keys written of each kind, as the truth took them. */
+  wrote: { agent: number; shell: number }
+  osKind: OsKind
+  integrated: boolean
 }
 
 const NONCE = 'c'.repeat(PROMPT_NONCE_CHARS)
@@ -677,7 +993,8 @@ function world(seed: number): World {
   const rnd = mulberry32(seed * 7919 + 1)
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]
   const integrated = rnd() < 0.7
-  const osKind: OsKind = pick(['fresh', 'fresh', 'stale', 'null', 'flaky', 'none', 'noisy'] as const)
+  const osKind: OsKind = pick(['fresh', 'fresh', 'late', 'null', 'flaky', 'none', 'noisy'] as const)
+  const windows = rnd() < 0.3
   const filter = createPromptMarkFilter(integrated ? NONCE : null)
   let raw = ''
   let seq = 0
@@ -709,15 +1026,18 @@ function world(seed: number): World {
   const exitAtSleep = rnd() < 0.4 ? Math.floor(rnd() * 30) : -1
   let sleeps = 0
   let now = 0
-  let snapshot: boolean = truth === 'shell'
+  /** Who holds the input as the OS tells it: the agent (Claude Code, the shell's child), or only the shell. */
+  const holderFor = (t: Truth): InputHolder => (t === 'shell' ? { shell: true } : windows ? { shell: false, pids: [10, 20], own: 1 } : { shell: false, leader: 4242, comm: 'claude', child: true })
+  let snapshot: Truth = truth
   let asks = 0
-  let lastFreshRunning = -1
-  let lastWriteSeq = -1
-  let writeCount = 0
+  // Since the last write: an answer naming the agent; an answer of "only the shell" with no output while it was asked.
+  let freshRunning = false
+  let freshShell = false
+  const wrote = { agent: 0, shell: 0 }
   const keys: string[] = []
   const violations: string[] = []
   let prevKey = ''
-  const io: SwitchIO = {
+  const wiring: SwitchWiring = {
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(at),
     end: () => raw.length,
@@ -731,14 +1051,16 @@ function world(seed: number): World {
     now: () => now,
     write: (_id, key) => {
       keys.push(key)
-      writeCount++
       const isAgentKey = key === ESC || key === EXIT_COMMAND.claude || key === CLEAR_BOX_KEYS || (key === '\r' && prevKey === EXIT_COMMAND.claude)
       if (isAgentKey) {
         if (truth !== 'agent') violations.push(`agent key ${JSON.stringify(key)} to the shell`)
-        else if (lastFreshRunning < 0 || lastFreshRunning < lastWriteSeq) violations.push(`agent key ${JSON.stringify(key)} without a fresh "running"`)
+        else if (!freshRunning) violations.push(`agent key ${JSON.stringify(key)} without a fresh "running"`)
+        else wrote.agent++
       } else if (truth !== 'shell') violations.push(`shell key ${JSON.stringify(key)} to the agent`)
-      lastWriteSeq = seq + writeCount * 1e6
-      lastFreshRunning = -1
+      else if (!freshShell) violations.push(`shell key ${JSON.stringify(key)} without a fresh "only the shell"`)
+      else wrote.shell++
+      freshRunning = false
+      freshShell = false
       prevKey = key
       // The receiver answers.
       if (truth === 'agent') {
@@ -758,31 +1080,41 @@ function world(seed: number): World {
       if (key === LINE_CLEAR.posix) return
       emit(key.replace(/[\x00-\x1f\x7f]/g, ''))
     },
+    promptState: () => (integrated ? filter.state() : null),
+    // Present, as main's is, and never the gate's word (Codex R4 4): a program present is not a program holding the input.
+    shellAlone: async () => truth === 'shell',
     ...(osKind === 'none' ? {} : {
-      shellAlone: async (_id: string, fresh?: boolean) => {
+      inputHolder: async () => {
         asks++
         const before = seq
         if (osKind === 'noisy' && rnd() < 0.5) emit('.')
-        let answer: boolean | null
+        let answer: InputHolder | null
         if (osKind === 'null') answer = null
         else if (osKind === 'flaky' && asks % 3 === 0) answer = null
-        else if (osKind === 'stale' && fresh !== true) answer = snapshot
-        else answer = truth === 'shell'
-        if (fresh === true) snapshot = truth === 'shell'
-        if (fresh === true && answer === false && seq === before) lastFreshRunning = seq + writeCount * 1e6
+        else if (osKind === 'late') answer = holderFor(snapshot)
+        else answer = holderFor(truth)
+        snapshot = truth
+        // What the answer is a word for: the truth now, asked with no output while it was asked for a shell key.
+        if (answer && !answer.shell && truth === 'agent') freshRunning = true
+        if (answer?.shell && truth === 'shell' && seq === before) freshShell = true
         return answer
       },
     }),
   }
-  return { io, truth: () => truth, violations, keys, start }
+  return { io: arm(wiring), truth: () => truth, violations, keys, start, wrote, osKind, integrated }
 }
 
 describe('property: no byte reaches the pty without a fresh authorizer of its kind', () => {
   it('the gate itself, over 400 seeded worlds and random keys of both kinds', async () => {
+    const total = { agent: 0, shell: 0 }
+    const byOs: Record<string, number> = {}
     for (let seed = 0; seed < 400; seed++) {
       const w = world(seed)
       const rnd = mulberry32(seed)
-      const gate = switchGate<object>(w.io, 't', { ...(rnd() < 0.8 ? { start: w.start } : {}), os: { known: false }, record: () => {} })
+      const gate = switchGate<object>(w.io, 't', {
+        ...(rnd() < 0.8 ? { start: w.start } : {}), os: { known: false }, record: () => {},
+        lease: heldLease(), programs: ['claude'], atFoot: () => agentAtFoot(look(w.io, 't'), 'claude'),
+      })
       for (let i = 0; i < 6; i++) {
         const kind = rnd() < 0.5 ? 'agent' : 'shell'
         const data = kind === 'agent' ? (rnd() < 0.5 ? ESC : CLEAR_BOX_KEYS) : (rnd() < 0.5 ? LINE_CLEAR.posix : 'x')
@@ -790,18 +1122,40 @@ describe('property: no byte reaches the pty without a fresh authorizer of its ki
         await w.io.sleep(50)
       }
       expect(w.violations, `seed ${seed}`).toEqual([])
+      expect(gate.wrote, `seed ${seed}`).toBe(w.wrote.agent + w.wrote.shell)
+      total.agent += w.wrote.agent
+      total.shell += w.wrote.shell
+      byOs[w.osKind] = (byOs[w.osKind] ?? 0) + w.wrote.agent + w.wrote.shell
+      // With no OS to ask, or one that can't answer, or no integration: nothing at all.
+      if (w.osKind === 'none' || w.osKind === 'null' || !w.integrated) expect(w.keys, `seed ${seed}`).toEqual([])
     }
+    // Opus R5 6a: not vacuous. A gate that refused every key would fail here.
+    expect(total.agent).toBeGreaterThan(50)
+    expect(total.shell).toBeGreaterThan(50)
+    for (const kind of ['fresh', 'late', 'flaky', 'noisy']) expect(byOs[kind], kind).toBeGreaterThan(0)
   })
 
   it('whole switches ("It has exited" or not), over 300 seeded worlds', async () => {
+    const total = { agent: 0, shell: 0 }
+    let onTarget = 0
     for (let seed = 0; seed < 300; seed++) {
       _resetSwitchLocksForTest()
       const w = world(seed + 10_000)
       const rnd = mulberry32(seed + 1)
-      await runAccountSwitch({ terminalId: 't', targetId: TARGET.id, shellType: 'gitbash', ...(rnd() < 0.3 ? { assumeExited: true } : {}) }, {
+      const outcome = await runAccountSwitch({ terminalId: 't', targetId: TARGET.id, shellType: 'gitbash', ...(rnd() < 0.3 ? { assumeExited: true } : {}) }, {
         io: w.io, agent: 'claude', ...(rnd() < 0.85 ? { start: w.start } : {}), target: TARGET, newSessionId: () => NEW_ID, record: () => {},
       })
       expect(w.violations, `seed ${seed}: ${JSON.stringify(w.keys)}`).toEqual([])
+      total.agent += w.wrote.agent
+      total.shell += w.wrote.shell
+      // On the target: its session resumed, or a new one (no session id said in these worlds).
+      if (outcome.kind === 'switched' || outcome.kind === 'fresh') onTarget++
+      // H5-6: "is as you left it" only where nothing was typed.
+      if (outcome.kind === 'unknown-exit') expect(w.keys, `seed ${seed}`).toEqual([])
     }
+    // Opus R5 6a: whole switches run to the end in some worlds, with keys of both kinds.
+    expect(total.agent).toBeGreaterThan(20)
+    expect(total.shell).toBeGreaterThan(20)
+    expect(onTarget).toBeGreaterThan(10)
   }, 240_000)
 })
