@@ -242,13 +242,17 @@ describe('DSN R8: Opus R8 findings', () => {
     let unstick!: () => void
     const unstuck = new Promise<void>((r) => { unstick = r })
     try {
+      let stuck: Promise<void> | undefined
       const outer = a.transact('k', async () => {
         // A programming error: this add queues behind the transaction it is awaited in. The race only lets the test end.
-        await Promise.race([a.add('k', 'b1', note('waits on itself')), unstuck])
+        stuck = a.add('k', 'b1', note('waits on itself'))
+        await Promise.race([stuck, unstuck])
       })
       await vi.waitFor(() => expect(error.mock.calls.some((c) => String(c[0]).includes('without its handle'))).toBe(true), { timeout: 4000 })
       unstick()
       await outer
+      // The add runs once the transaction ends: awaited, so it never writes into the sandbox after it is removed.
+      await stuck
     } finally {
       error.mockRestore()
     }
@@ -331,12 +335,16 @@ describe('DSN R8: the edges of the rulings', () => {
     let unstick!: () => void
     const unstuck = new Promise<void>((r) => { unstick = r })
     try {
+      let stuck: Promise<void> | undefined
       const outer = a.transact('k', async () => {
-        await Promise.race([a.add('k', 'b1', note('waits on itself')), unstuck])
+        stuck = a.add('k', 'b1', note('waits on itself'))
+        await Promise.race([stuck, unstuck])
       })
       await sleep(SELF_WAIT_MS + 300)
       unstick()
       await outer
+      // As above: the add lands once the transaction ends, before the sandbox goes.
+      await stuck
       return error.mock.calls.some((c) => String(c[0]).includes('without its handle'))
     } finally {
       error.mockRestore()
