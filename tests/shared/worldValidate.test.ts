@@ -18,6 +18,14 @@ describe('validateWorld', () => {
     if (r.ok) expect(r.doc.buildings).toHaveLength(2)
   })
 
+  it('keeps a valid count of files too large to read and removes a bad count', () => {
+    const kept = validateWorld({ ...fresh(), filesTooLarge: 2 })
+    expect(kept.ok && kept.doc.filesTooLarge).toBe(2)
+    const cleaned = validateWorld({ ...fresh(), filesTooLarge: -1 })
+    expect(cleaned.ok).toBe(true)
+    expect(cleaned.ok && cleaned.doc).not.toHaveProperty('filesTooLarge')
+  })
+
   it('runtimeHandSet is kept only as a list of strings', () => {
     const kept = validateWorld({ ...fresh(), runtimeHandSet: ['b1'] })
     expect(kept.ok && kept.doc.runtimeHandSet).toEqual(['b1'])

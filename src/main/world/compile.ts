@@ -32,7 +32,7 @@ import { overlayPlan } from './planOverlay'
 import { cleanRuntimeNames } from '../../shared/world/runtimeNames'
 import { readTestSources, RUNS_GRACE_MS, RUNS_WAIT_MS, statusFor, TEST_FILE, testClaims, type TestRun } from './testStatus'
 import { isStageCache, STAGE_CACHE_VERSION, type StageCache, type StageFile } from './stageCache'
-import { cappedReads, eachLimit, READ_CONCURRENCY } from './readCap'
+import { SOURCE_TOO_LARGE, type SourceText, cappedReads, eachLimit, READ_CONCURRENCY } from './readCap'
 
 export type CompileStage = 'structure' | 'boundaries' | 'grouping' | 'status' | 'labelling' | 'layout'
 
@@ -41,7 +41,7 @@ export interface CompileDeps {
   readFile: (p: string) => Promise<string | null>
   /** Reads a source file for the boundary scan (null or a rejection skips it). The host caps it near
    *  MAX_DETECT_FILE_CHARS, so a huge source file is never read whole only to be dropped. */
-  readSource?: (p: string) => Promise<string | null>
+  readSource?: (p: string) => Promise<SourceText>
   /** `signal` aborts when the compile stops waiting for its searches (SEARCH_TIME_MS) or ends: the walk should stop. */
   glob: (root: string, patterns: string[], opts: { signal: AbortSignal }) => Promise<string[]>
   label: LabelDeps
@@ -182,7 +182,7 @@ function hash(s: string, seed = 2166136261): number {
 
 const colorOf = (s: string): string => PALETTE[(hash(s) >>> 3) % PALETTE.length]
 
-async function safeRead(read: CompileDeps['readFile'], p: string): Promise<string | null> {
+async function safeRead<T>(read: (p: string) => Promise<T>, p: string): Promise<T | null> {
   try {
     return await read(p)
   } catch {
@@ -835,9 +835,12 @@ function regroupLines(g: Grouping, prior: StageCache, entries: Map<string, Stage
   }
 }
 
-/** The scan of one file's text, or null when it is unread or too long to scan. */
-export function scanFile(f: string, text: string | null): StageFile | null {
-  if (text === null || text.length > MAX_DETECT_FILE_CHARS) return null
+const OVERSIZED_SCAN: StageFile = { hash: 'oversized', boundaries: [], imports: [] }
+
+/** The scan of a file, a size marker if it is too large, or null if it could not be read. */
+export function scanFile(f: string, text: SourceText): StageFile | null {
+  if (text === null) return null
+  if (text === SOURCE_TOO_LARGE || text.length > MAX_DETECT_FILE_CHARS) return OVERSIZED_SCAN
   const found = serviceNames(f, text)
   const packages = packageImports(f, text)
   const lang = scanLangImports(f, text)
@@ -1036,7 +1039,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
       if (pre !== undefined) got[i] = before && pre && before.hash === pre.hash ? before : pre
       else {
         const text = await safeRead(readSource, `${root}/${f}`)
-        got[i] = before && text !== null && before.hash === contentHash(text) ? before : scanFile(f, text)
+        got[i] = before && typeof text === 'string' && text.length <= MAX_DETECT_FILE_CHARS && before.hash === contentHash(text) ? before : scanFile(f, text)
       }
       readsShown.read(++done, toRead.length)
     })
@@ -1048,8 +1051,9 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
     if (entry) entries.set(f, entry)
     if (prior && entry !== prior.files[f]) differs.add(f)
   })
-  // Of the capped set, the files whose text was read (an unreadable or oversized one was not): fix round 1, M7.
-  const readCount = traced === null ? 0 : files.reduce((n, f) => (traced.has(f) && entries.has(f) ? n + 1 : n), 0)
+  const oversized = [...entries.values()].filter((entry) => entry.hash === OVERSIZED_SCAN.hash).length
+  // Only files selected by the read cap can have a scan entry, including entries kept from the cache.
+  const readCount = entries.size - oversized
   const bounds: Boundary[] = []
   const names = new Map<string, string[]>()
   const scanned = new Map<string, string[]>()
@@ -1228,6 +1232,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
     layers: { plan: [] },
     labelTokens: labels.tokens,
     ...filesNotes(snap, root, files.length),
+    ...(oversized > 0 ? { filesTooLarge: oversized } : {}),
     ...(traced !== null ? { filesRead: readCount, filesListed: files.length } : {})
   }
   // Annotations are merged by item id before the plan is laid over, so a recompile never loses one. The older

@@ -10,6 +10,10 @@ const posix: SanitizeContext = { root: '/home/dev/repo', home: '/home/dev', user
 const design: SanitizeContext = { root: null, home: '/home/dev', userData: '/home/dev/.config/Termpolis' }
 const GH = 'ghp_' + 'a'.repeat(36)
 
+it('exports the count of files too large to read', () => {
+  expect(sanitizeWorld({ ...minimal(), filesTooLarge: 2 }, posix).filesTooLarge).toBe(2)
+})
+
 describe('relativePath', () => {
   it('turns a Windows path inside the project into a project-relative one', () => {
     expect(relativePath('C:\\Users\\dev\\repo\\src\\a.ts', win)).toBe('src/a.ts')

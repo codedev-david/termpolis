@@ -1449,7 +1449,7 @@ describe('compileWorldStaged', () => {
     expect(again.cache.files).toEqual(out.cache.files)
   })
 
-  it('a deleted, unreadable or too-long file has no cache entry; a file the cache lacks is read', async () => {
+  it('a missing file has no cache entry and an oversized file keeps only its size marker', async () => {
     const first = await staged(FIXTURE)
     const files = { ...FIXTURE, 'src/main/huge.ts': 'x'.repeat(MAX_DETECT_FILE_CHARS + 1), 'src/main/new.ts': "spawn('claude', [])\n" }
     delete (files as Record<string, string>)['src/main/telemetry.ts']
@@ -1458,7 +1458,12 @@ describe('compileWorldStaged', () => {
     const out = await compileWorldStaged({ snap, projectKey: 'demo', head: HEAD, previous: null, cache: first.cache, changed: ['src/main/telemetry.ts', 'src/main/huge.ts'] }, deps)
     expect(sources(deps.reads).sort()).toEqual(['src/main/huge.ts', 'src/main/new.ts', 'src/main/telemetry.ts'])
     expect(Object.hasOwn(out.cache.files, 'src/main/telemetry.ts')).toBe(false)
-    expect(Object.hasOwn(out.cache.files, 'src/main/huge.ts')).toBe(false)
+    expect(out.cache.files['src/main/huge.ts']).toMatchObject({ boundaries: [], imports: [] })
+    expect(out.doc.filesTooLarge).toBe(1)
+    const reread = mkDeps(files)
+    const again = await compileWorldStaged({ snap, projectKey: 'demo', head: HEAD, previous: out.doc, cache: out.cache, reread: [] }, reread)
+    expect(sources(reread.reads)).not.toContain('src/main/huge.ts')
+    expect(again.doc.filesTooLarge).toBe(1)
     expect(out.cache.files['src/main/new.ts'].boundaries.map((b) => b.kind)).toEqual(['spawn'])
   })
 

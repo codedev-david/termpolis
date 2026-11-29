@@ -19,6 +19,7 @@ import { safeGitAsync } from './gitCommand'
 import { inSkippedPath, listRepo } from './repoFileList'
 import { CASE_FOLDING_PLATFORMS } from './watchGuard'
 import { walkFolder } from './world/folderWalk'
+import { confinedReader } from './world/folderSafety'
 import { readRootIgnore } from './world/rootIgnore'
 import { knownHashes } from './conversationIngest' // one membership-resolution rule for both ingesters
 
@@ -237,6 +238,11 @@ export interface CodeIngestMemory {
   prunePath?: (filePath: string) => Promise<void> | void
 }
 
+/** Reads code only after resolving its path inside the project. */
+export function readProjectCode(root: string): (path: string) => Promise<string> {
+  return confinedReader(root, (p) => fsp.readFile(p, 'utf8'))
+}
+
 export async function runCodeIngest(
   memory: CodeIngestMemory,
   opts: { repoRoot: string; chunkOptions?: CodeChunkOptions; maxChunks?: number },
@@ -245,7 +251,7 @@ export async function runCodeIngest(
     chunkOptions: opts.chunkOptions,
     maxChunks: opts.maxChunks,
     listFiles: () => discoverRepoFiles(opts.repoRoot),
-    readFile: (fp) => fsp.readFile(fp, 'utf8'),
+    readFile: readProjectCode(opts.repoRoot),
     hasHash: memory.hasHash,
     hasHashes: memory.hasHashes,
     prunePath: memory.prunePath,

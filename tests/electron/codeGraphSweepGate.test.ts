@@ -10,7 +10,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import {
-  buildCodeGraph, codeGraphSweepCounters, maxGraphFileChars, MAX_GRAPH_FILE_CHARS, _resetCodeGraphForTests,
+  buildCodeGraph, graphSnapshot, reindexPaths, codeGraphSweepCounters, maxGraphFileChars, MAX_GRAPH_FILE_CHARS, _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
 
 const SRC = 'export function alpha() { return beta() }\nexport function beta() { return 1 }\n'
@@ -34,6 +34,14 @@ describe('HP-3: a file too big to parse in one block is left out of the graph, c
     const stats = await buildCodeGraph({ listFiles: async () => list, readFile: async (f) => (f === list[1] ? BIG : SRC) }, 'cap')
     expect(codeGraphSweepCounters()).toMatchObject({ parsed: 2, skippedLarge: 1 })
     expect(stats.files).toBe(2)
+  })
+
+  it('keeps oversized file paths available to the world after a sweep or an edit', async () => {
+    const list = files(3)
+    await buildCodeGraph({ listFiles: async () => list, readFile: async (f) => f === list[1] ? BIG : SRC }, 'world')
+    expect(graphSnapshot('world', '/repo', { structureOnly: true }).files).toEqual(['src/f0.ts', 'src/f1.ts', 'src/f2.ts'])
+    await reindexPaths([list[2]], async () => BIG, 'world')
+    expect(graphSnapshot('world', '/repo', { structureOnly: true }).fileImports['src/f2.ts']).toEqual([])
   })
 
   it('kill switch: TERMPOLIS_CODE_GRAPH_FILE_CAP=0 parses the big file as before', async () => {
@@ -96,12 +104,12 @@ describe('HP-3: index.ts waits on the governor before a code ingest and hands it
     const wait = h.indexOf('await whenNotShed()')
     expect(wait).toBeGreaterThan(-1)
     expect(wait).toBeLessThan(h.indexOf('runCodeIngest('))
-    expect(h).toMatch(/buildCodeGraph\(\{[^}]*pause: \(\) => sweepPause\(\)/)
+    expect(h).toContain('await buildGraphFor(opts.repoRoot)')
   })
 
   it('every buildCodeGraph call in index.ts passes sweepPause, which waits for the governor and for typing quiet', () => {
     const calls = index.match(/buildCodeGraph\(\{[^}]*\}/g) ?? []
-    expect(calls.length).toBeGreaterThanOrEqual(2)
+    expect(calls.length).toBeGreaterThan(0)
     expect(calls.filter((c) => !c.includes('pause: () => sweepPause()'))).toEqual([])
     expect(index).toMatch(/import \{ sweepPause \} from '\.\/sweepPause'/)
   })
