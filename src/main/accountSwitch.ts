@@ -142,9 +142,12 @@ export interface SwitchIO {
   inputHolder?(terminalId: string): Promise<InputHolder | null>
   /** The state of the terminal's verified prompt marks (terminalManager.ts terminalPromptState); null for a shell given no nonce. */
   promptState?(terminalId: string): PromptState | null
-  /** Whether the terminal is a ConPTY one (Windows), whose output can bring a prompt's line break after the prompt's mark (switchGate.ts
-   *  onlyDraftAfter). Absent: no. */
+  /** Whether the terminal is a ConPTY one (Windows), whose output can bring a prompt's text after the prompt's mark, so no line feed
+   *  after a mark says a line was entered: only an accepted mark, or cmd's settled screen, does (switchGate.ts promptRule, HOLD-C R6).
+   *  Absent: no. */
   conpty?: boolean
+  /** Where the gate writes why it refused a key (switchGate.ts Refusal, HOLD-C R6 H6-5): main's log. Absent: nowhere. */
+  log?(line: string): void
 }
 
 /** What main wires a switch with: the IO and the writer, which accountsIpc.ts arms the IO with (switchGate.ts armSwitchIO). */

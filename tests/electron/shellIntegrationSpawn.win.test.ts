@@ -18,8 +18,10 @@ import { createRequire } from 'module'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
-import { promptMarksEndToEnd, promptNonce } from './_promptMarkRoundTrip'
+import { PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import type { PromptState } from '../../src/main/shellIntegration'
+import { promptRule } from '../../src/main/switchGate'
+import { promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
 import { powershellPath } from '../../src/main/secondOpinion'
 
@@ -71,10 +73,16 @@ function start(file: string, args: string[], env: Record<string, string>, cwd: s
 }
 
 /** The environment terminalManager would give the shell: the parent's, the integration's, and this run's nonce. */
-function envFor(kind: 'powershell' | 'cmd', script: string): Record<string, string> {
+/** This process's environment without the developer's own cmd prompt, which is not under test: what integrationEnv is given. */
+function plainEnv(): Record<string, string> {
   const base: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v
-  delete base.PROMPT // the developer's own cmd prompt is not under test
+  delete base.PROMPT
+  return base
+}
+
+function envFor(kind: 'powershell' | 'cmd', script: string): Record<string, string> {
+  const base = plainEnv()
   return { ...base, ...integrationEnv(kind, base, script), [LUMOPOLIS_NONCE_ENV]: NONCE }
 }
 
@@ -126,45 +134,79 @@ describe.runIf(process.platform === 'win32')('Windows shells started for real wi
   }
 })
 
-// HOLD-C R5 (Opus R5 6c): from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce beside
+// HOLD-C R5 (Opus R5 6c), R6: from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce beside
 // the integration (Windows PowerShell's in PROMPT_NONCE_ENV, which it reads once and takes out; cmd's in its PROMPT, a documented limit).
-describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windows shell to main\'s filter (Opus R5 6c)', () => {
-  it('Windows PowerShell', async () => {
+// ConPTY passes the marks through ahead of the text it paints (R5's false "entered"): the gate's rule reads accepted marks for
+// PowerShell and cmd's settled screen, never a line feed, so it holds at each settled prompt and refuses while a line runs (H6-5).
+const SIZE = { cols: 200, rows: 50 }
+
+describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windows shell to main\'s filter (Opus R5 6c, HOLD-C R6)', () => {
+  it('Windows PowerShell: accepted marks under ConPTY, and a typed-ahead Read-Host refused', async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
     roots.push(root)
     const file = integrationFile('powershell')!
     const script = join(root, file.name)
     writeFileSync(script, file.content, 'utf8')
     const nonce = promptNonce()
-    const base = envFor('powershell', script)
+    const base = plainEnv()
     const env = { ...base, ...integrationEnv('powershell', base, script, nonce), [PROMPT_NONCE_ENV]: nonce }
     const sh = start(powershellPath(), ['-NoProfile', ...integrationArgs('powershell', script)], env, root)
     try {
       await promptMarksEndToEnd(sh, nonce, {
         say: "echo ('R5-' + 'ok')",
         said: 'R5-ok',
+        reads: "Read-Host ('R6-' + 'q')",
+        waits: 'R6-q',
         forge: `[Console]::Write("$([char]27)]7378;${'e'.repeat(PROMPT_NONCE_CHARS)}$([char]7)\`n")`,
         envCheck: `$env:${PROMPT_NONCE_ENV}; echo ('R5-' + 'end')`,
         envDone: 'R5-end',
-      })
+      }, { size: SIZE, hooked: true })
     } finally { await sh.end() }
   }, 90_000)
 
-  it('cmd', async () => {
+  it('cmd: its own PROMPT\'s folder read off the settled screen', async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
     roots.push(root)
     const file = integrationFile('cmd')!
     const script = join(root, file.name)
     writeFileSync(script, file.content, 'utf8')
     const nonce = promptNonce()
-    const base = envFor('cmd', script)
+    const base = plainEnv()
     const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
     expect(env[PROMPT_NONCE_ENV]).toBeUndefined()
     const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
     const sh = start(cmd, integrationArgs('cmd', script), env, root)
     try {
       // cmd's echo prints no ESC, so no forged mark; and its nonce is in PROMPT, which what it runs inherits.
-      await promptMarksEndToEnd(sh, nonce, { say: 'echo R5-^ok', said: 'R5-ok' })
+      await promptMarksEndToEnd(sh, nonce, { say: 'echo R5-^ok', said: 'R5-ok' }, { size: SIZE, hooked: false })
+    } finally { await sh.end() }
+  }, 90_000)
+
+  it('cmd with a PROMPT of its own: no shell key (no-hook)', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
+    roots.push(root)
+    const file = integrationFile('cmd')!
+    const script = join(root, file.name)
+    writeFileSync(script, file.content, 'utf8')
+    const nonce = promptNonce()
+    const base = { ...plainEnv(), PROMPT: '[$P]$G' }
+    const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
+    const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+    const sh = start(cmd, integrationArgs('cmd', script), env, root)
+    try {
+      const filter = createPromptMarkFilter(nonce)
+      let fed = 0
+      let shown = ''
+      const state = (): PromptState => {
+        shown += filter.push(sh.out().slice(fed))
+        fed = sh.out().length
+        return filter.state()
+      }
+      const view = viewOf(() => (state(), shown), SIZE, state)
+      await waitFor(() => (state(), shown), new RegExp(`\\[${escapeRe(root)}\\]>`), 'the custom prompt')
+      expect(state()).toMatchObject({ entered: false, hooked: false, path: null })
+      expect(state().marks).toBeGreaterThan(0)
+      expect(promptRule(view, 't', 0, '')).toBe('no-hook')
     } finally { await sh.end() }
   }, 90_000)
 })

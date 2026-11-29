@@ -21,9 +21,13 @@ import {
   LUMOPOLIS_USAGE,
   PROMPT_NONCE_CHARS,
   PROMPT_NONCE_ENV,
+  ACCEPT_MARK,
+  createPromptMarkFilter,
 } from '../../src/main/shellIntegration'
+import type { PromptState } from '../../src/main/shellIntegration'
+import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
-import { promptMarksEndToEnd, promptNonce } from './_promptMarkRoundTrip'
+import { promptMarksEndToEnd, promptNonce, viewOf } from './_promptMarkRoundTrip'
 import type { MarkCommands } from './_promptMarkRoundTrip'
 
 interface Pty { onData(cb: (d: string) => void): void; write(s: string): void; kill(): void }
@@ -57,8 +61,8 @@ function skipReason(shell: string, path: string | null): string | null {
 }
 
 /** A shell on a real pty, with what it printed so far; answers fish's terminal query so it never waits on one. */
-function start(file: string, args: string[], env: Record<string, string>, cwd: string): { out: () => string; write: (s: string) => void; kill: () => void } {
-  const p = pty!.spawn(file, args, { name: 'xterm-256color', cols: 200, rows: 50, cwd, env })
+function start(file: string, args: string[], env: Record<string, string>, cwd: string, size = { cols: 200, rows: 50 }): { out: () => string; write: (s: string) => void; kill: () => void } {
+  const p = pty!.spawn(file, args, { name: 'xterm-256color', ...size, cwd, env })
   let out = ''
   p.onData((d) => {
     out += d
@@ -352,11 +356,19 @@ describe('bash, started for real with the integration', () => {
   }, 60_000)
 })
 
-// HOLD-C R5 (Opus R5 6c): from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce in
-// PROMPT_NONCE_ENV beside the integration. The switch gate types into a shell only with its mark latest: here, a real shell's marks
-// arrive verified, end each prompt (nothing after one enters a line until a line is entered), a forged one is void, and the nonce has
-// left the environment of what the shell runs.
-describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c)', () => {
+// HOLD-C R5 (Opus R5 6c), R6: from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce in
+// PROMPT_NONCE_ENV beside the integration. The switch gate types into a shell only with its prompt current: here, a real shell's marks
+// arrive verified, the gate's rule holds at each settled prompt with what was typed at it, an accepted mark arrives as each line is
+// taken (bash 4.4+, zsh, fish), a forged mark is void, and the nonce has left the environment of what the shell runs.
+const SIZE = { cols: 200, rows: 50 }
+
+/** Whether this bash has PS0 (4.4 and later), where the integration prints its accepted mark: macOS's own bash is 3.2. */
+function bashHooked(path: string): boolean {
+  const [major, minor] = execFileSync(path, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
+  return major > 4 || (major === 4 && minor >= 4)
+}
+
+describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD-C R6)', () => {
   const POSIX_MARKS: MarkCommands = {
     say: 'echo R5-"ok"',
     said: 'R5-ok',
@@ -374,7 +386,64 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c)', ()
     const nonce = promptNonce()
     const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
     const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root)
-    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
+  }, 60_000)
+
+  // The R5 regression on macOS: a prompt longer than the pane, and a line typed at it that wraps again, as bash 3.2's readline draws
+  // them (a line feed where a row fills). The screen from the mark to the cursor is still one logical line, so the rule holds; with the
+  // line entered and running it is not, and the rule refuses. Read with the accepted marks taken out, it is the rule bash 3.2 gets.
+  it.skipIf(!!bashSkip)('bash: a long prompt and a long line, wrapped on a narrow pane (the screen rule)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-mark-wrap-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    writeFileSync(join(home, '.bash_profile'), `PS1='${'p'.repeat(57)} \\$ '\n`)
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const size = { cols: 40, rows: 20 }
+    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root, size)
+    try {
+      const filter = createPromptMarkFilter(nonce)
+      let fed = 0
+      let shown = ''
+      const state = (): PromptState => {
+        shown += filter.push(sh.out().slice(fed))
+        fed = sh.out().length
+        return filter.state()
+      }
+      const full = viewOf(() => (state(), shown), size, state)
+      // bash 3.2's view: no accepted marks, so only the screen tells.
+      const bare = (): string => (state(), shown.split(ACCEPT_MARK).join(''))
+      const old = viewOf(bare, size, () => ({ ...state(), entered: false, hooked: false }))
+      const both = (draft: string): Array<string | null> => [promptRule(full, 't', 0, draft), promptRule(old, 't', 0, draft)]
+      const until = async (ok: () => boolean, what: string): Promise<void> => {
+        for (const t0 = Date.now(); !ok();) {
+          if (Date.now() - t0 > 20_000) throw new Error(`no ${what}; the terminal showed:\n${JSON.stringify(sh.out().slice(-3000))}`)
+          await new Promise((r) => setTimeout(r, 50))
+        }
+      }
+      await until(() => state().marks > 0 && both('').every((r) => r === null), 'the first prompt, the rule holding')
+      const line = `echo ${'x'.repeat(30)} R6-"wr"; sleep 4; echo R6-"done"`
+      sh.write(line)
+      await until(() => both(line).every((r) => r === null), `the typed line, the rule holding (last: ${both(line)})`)
+      expect(lineEntered(full, 't')).toBe(false)
+      expect(lineEntered(old, 't')).toBe(false)
+      // A line that is not what was typed: refused.
+      expect(both(line + 'z')).toEqual(['screen-mismatch', 'screen-mismatch'])
+      const at = state().marks
+      sh.write('\r')
+      await until(() => shown.includes(`${'x'.repeat(30)} R6-wr`), 'the line running')
+      expect(state().marks).toBe(at)
+      expect(promptRule(old, 't', 0, '')).toBe('screen-mismatch')
+      expect(lineEntered(old, 't')).toBe(true)
+      if (bashHooked(bashPath!)) {
+        expect(promptRule(full, 't', 0, '')).toBe('accepted-after-prompt')
+        expect(lineEntered(full, 't')).toBe(true)
+      }
+      await until(() => shown.includes('R6-done') && state().marks > at, 'the next prompt')
+      await until(() => both('').every((r) => r === null), 'the rule holding again')
+    } finally { sh.kill() }
   }, 60_000)
 
   it.skipIf(!!zshSkip)('zsh', async () => {
@@ -389,7 +458,7 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c)', ()
     const nonce = promptNonce()
     const env = { ...env0, ...integrationEnv('zsh', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
     const sh = start(zshPath!, ['--login', ...integrationArgs('zsh', script)], env, root)
-    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: true }) } finally { sh.kill() }
   }, 60_000)
 
   it.skipIf(!!fishSkip)('fish', async () => {
@@ -404,6 +473,6 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c)', ()
     const nonce = promptNonce()
     const env = { ...env0, ...integrationEnv('fish', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
     const sh = start(fishPath!, integrationArgs('fish', script), env, root)
-    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: true }) } finally { sh.kill() }
   }, 60_000)
 })
