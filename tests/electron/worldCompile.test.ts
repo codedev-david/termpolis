@@ -114,6 +114,23 @@ const RENDERER = 'b-src-renderer-index'
 const VIEW = 'b-src-renderer'
 const ENV = 'b-env'
 
+it('maps one source file as one part with no lines or tours', async () => {
+  const files = { 'app.ts': 'export const app = true' }
+  const doc = await compileWorld({ projectKey: ROOT, snap: snapOf(files, {}), previous: null, head: HEAD }, mkDeps(files))
+  expect(doc.districts).toHaveLength(1)
+  expect(doc.buildings.map((b) => b.members)).toEqual([['app.ts']])
+  expect(doc.edges).toEqual([])
+  expect(doc.tours).toEqual([])
+})
+
+it('leaves a giant package lock out of the world and never reads it', async () => {
+  const files = { 'src/app.ts': 'export const a = 1', 'package-lock.json': ' '.repeat(20 * 1024 * 1024) }
+  const deps = mkDeps(files)
+  const doc = await compileWorld({ projectKey: ROOT, snap: snapOf(files, {}), previous: null, head: { head: '', dirty: false } }, deps)
+  expect(doc.buildings.flatMap((b) => b.members)).toEqual(['src/app.ts'])
+  expect(deps.reads).not.toContain(`${ROOT}/package-lock.json`)
+})
+
 describe('compileWorld', () => {
   it('compile on fixture repo produces a doc that passes validateWorld', async () => {
     const deps = mkDeps()
@@ -900,6 +917,19 @@ function bld(id: string, districtId: string, process = ''): GroupBuilding {
 async function toursOf(g: Grouping): Promise<ReturnType<typeof buildTours>> {
   return buildTours(g, await labelWorld(g, labelDeps()))
 }
+
+it('walks through the buildings in a single district without lines', async () => {
+  const g: Grouping = {
+    districts: [{ id: 'd', name: 'D', members: ['a', 'b'] }],
+    buildings: [bld('a', 'd'), bld('b', 'd')],
+    edges: []
+  }
+  expect(await toursOf(g)).toEqual([{
+    id: 'tour-walk-through-parts',
+    title: 'Walk through the parts',
+    steps: [{ ids: ['a'], caption: 'a' }, { ids: ['b'], caption: 'b' }]
+  }])
+})
 
 describe('buildTours', () => {
   it('breaks district dependency cycles by id', async () => {

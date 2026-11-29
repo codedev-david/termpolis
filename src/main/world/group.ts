@@ -167,7 +167,7 @@ export function toolingFolderCount(files: Iterable<string>): number {
  *  and files under a top-level dot-folder (isToolingPath). */
 export function isIgnored(path: string): boolean {
   // One list for every reader (repoFileList.ts): the git listing and the folder walk leave out what no world shows.
-  return isIgnoredPath(path) || isToolingPath(path)
+  return isIgnoredPath(path) || isToolingPath(path) || lastSeg(path) === 'package-lock.json'
 }
 
 const dirOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf('/')))
@@ -379,12 +379,12 @@ function topDir(file: string, root: string): string | null {
 }
 
 /**
- * The folder whose children seed districts: 'src' when there is a src folder; else a monorepo
- * folder (packages/, apps/, ...) that holds most files spread over two or more child folders;
- * else '' (the repository root).
+ * Districts come from src/ when present, from packages/ and apps/ when they hold most files
+ * together, or from another folder that holds most files across at least two children.
+ * With no such folder, the repository root's folders are used.
  */
-function seedRoot(files: readonly string[]): string {
-  if (files.some((f) => f.startsWith('src/'))) return 'src'
+function seedRoots(files: readonly string[]): string[] {
+  if (files.some((f) => f.startsWith('src/'))) return ['src']
   const count = new Map<string, number>()
   const kids = new Map<string, Set<string>>()
   for (const f of files) {
@@ -395,15 +395,21 @@ function seedRoot(files: readonly string[]): string {
     if (k) k.add(parts[1])
     else kids.set(parts[0], new Set([parts[1]]))
   }
+  const packages = count.get('packages') ?? 0
+  const apps = count.get('apps') ?? 0
+  if (packages > 0 && apps > 0 && (packages + apps) * 2 > files.length) return ['packages', 'apps']
   // At most one folder can hold more than half the files, so iteration order does not matter.
-  for (const [top, c] of count) if (c * 2 > files.length && (kids.get(top) as Set<string>).size >= 2) return top
-  return ''
+  for (const [top, c] of count) if (c * 2 > files.length && (kids.get(top) as Set<string>).size >= 2) return [top]
+  return []
 }
 
-/** Seed districts: the children of seedRoot(); files outside it use the repository root's folders. */
+/** Seed districts: the children of seedRoots(); files outside them use the repository root's folders. */
 function seedDistricts(files: readonly string[]): { dirs: string[]; seedOf: Int32Array } {
-  const root = seedRoot(files)
-  const dirOfFile = files.map((f) => topDir(f, root) ?? (topDir(f, '') as string))
+  const roots = seedRoots(files)
+  const dirOfFile = files.map((f) => {
+    const root = roots.find((dir) => f.startsWith(`${dir}/`)) ?? ''
+    return topDir(f, root) as string
+  })
   const dirs = [...new Set(dirOfFile)].sort()
   const at = new Map(dirs.map((d, i) => [d, i]))
   return { dirs, seedOf: Int32Array.from(dirOfFile, (d) => at.get(d) as number) }
