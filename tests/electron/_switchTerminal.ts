@@ -13,7 +13,7 @@ import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState } from '../../src/main/shellIntegration'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
-import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, acceptedAfter, lastPromptMark } from '../../src/main/shellIntegration'
+import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
 
 const E = '\x1b'
@@ -107,6 +107,8 @@ export interface TermScript {
   email?: string
   /** agy, started bare: draws neither its box nor its sign-in (it hangs). */
   agyHangs?: boolean
+  /** The agent's Termpolis MCP server reported its pid (agentProof.ts, HOLD-C R7 H7-5). Default true; false: no proof but a launch's. */
+  proof?: boolean
   /** macOS and Linux: the PTY's foreground process can be read (isShellInForeground), and is the
    *  shell once the agent exited. Otherwise the switch has no such read, as on Windows. */
   foreground?: boolean
@@ -245,11 +247,11 @@ export class FakeTerminal {
     const alsoFamily = only ?? (reports && this.s.alsoReports && !asked && family === this.s.family ? this.s.alsoReports : undefined)
     const also = alsoFamily ? (alsoFamily === 'posix' ? `${E}]7;file://host/c/repo\x07` : `${E}]9;9;C:\\repo\x07`) : ''
     // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), at the end of its prompt
-    // (shellIntegration.ts, HOLD-C R5); cmd's PROMPT ends it with ST.
+    // (shellIntegration.ts, HOLD-C R5). cmd prints none that counts (R7 H7-3): it was given no nonce.
     // A theme that writes only another family's report (reportsOnly) leaves Termpolis's own hook, which prints the mark, in place.
-    const own = (reports || only) && !asked && family === this.s.family && this.s.marks !== false
+    const own = (reports || only) && !asked && family === this.s.family && this.s.marks !== false && family !== 'cmd'
     const hooked = this.s.hooked !== false
-    const mark = !own ? '' : family === 'cmd' ? (hooked ? CMD_MARK : PROMPT_MARK_ST) : hooked ? HOOKED_MARK : PROMPT_MARK
+    const mark = !own ? '' : hooked ? HOOKED_MARK : PROMPT_MARK
     if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ ${mark}`
     if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> ${mark}`
     return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>${mark}`
@@ -522,12 +524,18 @@ export class FakeTerminal {
 
   /** Who holds the terminal's input, as the OS tells it (shellAlone.ts inputHolder): the shell once the agent's process is gone; else,
    *  on macOS and Linux (`foreground`), the agent as the foreground group's leader, the shell's child; on Windows, a process on the
-   *  console beside the shell's own. Each ask counts in osAsked with shellAlone's. */
+   *  console beside the shell's own. Each ask counts in osAsked with shellAlone's. The agent's pid is AGENT_PID. */
   holder(): InputHolder | null {
     if (this.alone() === null) return null
-    if (this.mode === 'shell' && this.clock >= this.goneAt) return { shell: true }
-    return this.s.foreground ? { shell: false, leader: 4242, comm: this.s.agent, child: true } : { shell: false, pids: [100, 4242], own: 1 }
+    if (this.mode === 'shell' && this.clock >= this.goneAt) return { shell: true, ...(this.s.foreground ? {} : { pids: [100] }) }
+    return this.s.foreground
+      ? { shell: false, leader: AGENT_PID, comm: this.s.agent, child: true, group: [AGENT_PID] }
+      : { shell: false, pids: [100, AGENT_PID], own: 1 }
   }
+
+  /** The pids proven to be the agent's here (agentProof.ts, HOLD-C R7 H7-5): its MCP server's report, unless the script says it has none
+   *  (`proof: false`), and whatever a launch proved since. */
+  proofs: number[] = []
 
   /** The state of the shell's verified marks, as the filter keeps it (shellIntegration.ts PromptState). */
   promptState(): PromptState {
@@ -562,25 +570,29 @@ export class FakeTerminal {
       ...(this.s.foreground ? { atShell: () => this.mode === 'shell' } : {}),
       ...(this.s.os !== 'none' ? { shellAlone: async () => this.alone(), inputHolder: async () => this.holder() } : {}),
       ...(this.s.marks !== false ? { promptState: () => this.promptState() } : {}),
+      shell: () => (this.s.family === 'cmd' ? 'cmd' : this.s.family === 'powershell' ? 'powershell' : 'bash'),
+      agentPids: () => (this.s.proof === false ? this.proofs : [AGENT_PID, ...this.proofs]),
+      noteAgentPids: (_id, pids) => { this.proofs.push(...pids) },
     }
   }
 }
+
+/** The agent's pid, as the OS shows it holding the input and its MCP server reports it (H7-5). */
+export const AGENT_PID = 4242
 
 /** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, whether an accepted
  *  mark followed the latest (HOLD-C R6: never a line feed), and what the latest says. */
 export function promptStateOf(raw: string): PromptState {
   const m = lastPromptMark(raw)
-  if (!m) return { marks: 0, entered: false, hooked: false, path: null }
-  return { marks: raw.split(PROMPT_MARK_HEAD).length - 1, entered: acceptedAfter(raw, m.at + m.len), hooked: m.hooked, path: m.path }
+  if (!m) return { marks: 0, entered: false, hooked: false, continuation: false }
+  const from = m.at + m.len
+  return { marks: raw.split(PROMPT_MARK_HEAD).length - 1, entered: acceptedAfter(raw, from), hooked: m.hooked, continuation: continuationAfter(raw, from) }
 }
-
-/** cmd's verified prompt mark under Termpolis's own PROMPT, carrying its folder, ended by ST (HOLD-C R6 H6-2). */
-export const CMD_MARK = PROMPT_MARK_HEAD + ';P;C:\\repo' + '\x1b\\'
 
 /** The OS's answer as inputHolder gives it (shellAlone.ts), from a shellAlone-style word: true the shell alone, false a program (the
  *  foreground group's leader, the shell's child, under the name a script's interpreter runs as, which names any agent), null none. */
 export function holderOf(alone: boolean | null): InputHolder | null {
-  return alone === null ? null : alone ? { shell: true } : { shell: false, leader: 4242, comm: 'node', child: true }
+  return alone === null ? null : alone ? { shell: true } : { shell: false, leader: 4242, comm: 'node', child: true, group: [4242] }
 }
 
 /** The IO a switch is given (accountsIpc.ts arms main's the same way): its writer only the gate can reach (HOLD-C R5 H5-5). An IO
@@ -604,9 +616,12 @@ export function openGate(io: SwitchWiring, id: string): SwitchGate {
       wrote++
       return true
     },
+    async proveLaunch() {},
     get wrote() { return wrote },
     get lastAt() { return lastAt },
     lastRefusal: null,
+    typed: '',
+    left: '',
   }
 }
 
