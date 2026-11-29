@@ -10,6 +10,9 @@ type SpawnDeps = {
   prepare?: (exe: string, cwd: string) => Promise<SpawnPrep>
   writeToTerminal: (id: string, data: string) => void
   killTerminal: (id: string) => void
+  /** Why nothing may be typed into the terminal now (accountSwitch.ts relaunchLockReason), or null: checked right before each of a step's
+   *  writes, in the turn it is written (HOLD-C R5 H5-4). A step's terminal is its own, so this is a backstop. */
+  relaunchLock?: (id: string) => string | null
   // OS default shell TYPE (e.g. 'zsh' on macOS, 'bash' on Linux). A Command
   // step whose chosen shell can't be spawned in this environment falls back to
   // it — a step should run on *some* working shell rather than hard-fail
@@ -20,6 +23,13 @@ type SpawnDeps = {
 }
 
 const CAP = 32_768
+
+/** Writes `data` unless the terminal is held (SpawnDeps.relaunchLock): why it was not written, or null. */
+function writeStep(sp: SpawnDeps, id: string, data: string): string | null {
+  const why = sp.relaunchLock?.(id) ?? null
+  if (why === null) sp.writeToTerminal(id, data)
+  return why
+}
 
 export function makeTerminalRunner(sp: SpawnDeps): TerminalRunner {
   const live = new Map<string, () => void>()
@@ -50,8 +60,12 @@ export function makeTerminalRunner(sp: SpawnDeps): TerminalRunner {
               undefined, undefined,
               (code) => finish({ exitCode: code, output: buf }), prep)
             // Non-interactive: write the command + newline, then signal EOF via `exit`.
-            sp.writeToTerminal(spec.stepId, `${spec.command}\n`)
-            if (!spec.visible) sp.writeToTerminal(spec.stepId, `exit $?\n`)
+            const held = writeStep(sp, spec.stepId, `${spec.command}\n`) ?? (spec.visible ? null : writeStep(sp, spec.stepId, `exit $?\n`))
+            if (held !== null) {
+              try { sp.killTerminal(spec.stepId) } catch {}
+              finish({ exitCode: 126, output: (buf + `\n${held}`).slice(-CAP) })
+              return
+            }
             // A shell the pty host could not start says so here, not as a throw (the writes above went nowhere).
             await started
           } catch (e: any) {
@@ -142,7 +156,11 @@ export function makeAgentRunner(
               buf = (buf + d).slice(-CAP); onChunk?.(d)
               if (spec.doneMarker && buf.includes(spec.doneMarker)) return finish({ output: buf, ok: true })
             }, undefined, undefined, undefined, prep)
-          sp.writeToTerminal(spec.stepId, `${spec.prompt}\n`)
+          const held = writeStep(sp, spec.stepId, `${spec.prompt}\n`)
+          if (held !== null) {
+            try { sp.killTerminal(spec.stepId) } catch {}
+            return finish({ output: buf, ok: false, error: held })
+          }
           // A spawn the pty host could not make rejects the run, as one that throws does.
           await started
           if (done) return // finished (marker, cancel, timeout) while the host was starting it: no poll to leak

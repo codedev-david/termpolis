@@ -19,7 +19,7 @@ import type { AgentAccount } from '../../src/shared/agentAccounts'
 import type { TerminalSession } from '../../src/renderer/src/types'
 import { _resetSwitchLocksForTest, runAccountSwitch } from '../../src/main/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
-import { FakeTerminal } from '../electron/_switchTerminal'
+import { FakeTerminal, arm } from '../electron/_switchTerminal'
 
 const NOW = Date.UTC(2026, 9, 23, 12, 0, 0)
 const LIMIT = { status: 'blocked' as const, summary: 'usage limit reached (resets 3pm)' }
@@ -567,7 +567,8 @@ describe('restartOn: the restart', () => {
     const CX_B = row({ id: 'acx_b', agent: 'codex', label: 'work-b', profile: 'C:\\work', isDefault: false, order: 1, lastEmail: 'b@example.test' })
     useTerminalStore.setState({ terminals: [worker('w1', { name: 'Codex (w1)', swarmAgent: 'codex', agentAccountId: 'acx_m' })], accountsView: view([CX, CX_B]) })
     const target: AgentAccount = { id: 'acx_b', agent: 'codex', label: 'work-b', profile: 'C:\\work', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }
-    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', reports: false, os: 'tells', start: 'idle', exit: 'hint', relaunch: ['box'] })
+    // It reports and marks its prompts: a key needs this shell's marks since HOLD-C R5 (H5-1W/U).
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', os: 'tells', start: 'idle', exit: 'hint', relaunch: ['box'] })
     const base = t.io()
     let said = false
     const writesAfter: string[] = []
@@ -585,7 +586,7 @@ describe('restartOn: the restart', () => {
     const start = { at: t.launchedAt, commands: [t.launchLine()] }
     const switchAccount = vi.fn(async (req: SwitchRequest) => ({
       success: true as const,
-      data: await runAccountSwitch(req, { io, agent: 'codex', start, target, newSessionId: () => 'n', record: () => {} }),
+      data: await runAccountSwitch(req, { io: arm(io), agent: 'codex', start, target, newSessionId: () => 'n', record: () => {} }),
     }))
     deps = makeDeps({ accounts: { ...makeDeps().accounts, switchAccount } })
     ;(window as any).swarmAPI = deps.swarm

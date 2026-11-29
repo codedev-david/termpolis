@@ -17,7 +17,8 @@ import { endProcessTree, killProcessTree } from './processTree'
 import type { SignInInput, SignInState } from '../shared/signInScreens'
 import { carryTranscript, findTranscript } from './accountCarry'
 import { agentAtFoot, holdForModel, holdsModelKey, look, releaseModelHold, runAccountSwitch } from './accountSwitch'
-import type { Look, SwitchIO } from './accountSwitch'
+import type { Look, SwitchIO, SwitchWiring } from './accountSwitch'
+import { armSwitchIO } from './switchGate'
 import { agentGone, agentOfLaunch, lookForLimit, noteEnteredLine, showsExit } from './limitLook'
 import { setExtraTranscriptRoots } from './conversationIngest'
 import type { ConversationSource } from './conversationIngest'
@@ -78,7 +79,9 @@ export interface AccountsIpcDeps {
    *  started begins. */
   outputEnd?: (terminalId: string) => number
   /** The terminals' buffers and PTYs, for a switch (accountSwitch.ts); none, no switch. */
-  switchIO?: Omit<SwitchIO, 'progress'>
+  /** The switch's IO and the terminals' writer, which the IO is armed with here (switchGate.ts armSwitchIO): only a switch's gate can
+   *  write with it (HOLD-C R5 H5-5). */
+  switchIO?: Omit<SwitchWiring, 'progress'>
   /** For tests: the status commands. */
   signedInNow?: (agent: ProfileAgent, profile: string | null, deps: CheckDeps) => Promise<IdentityCheck>
   setInterval?: (fn: () => void, ms: number) => unknown
@@ -987,7 +990,8 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   const picked = new Map<AccountAgent, string>()
   wiring.send = deps.send
   wiring.outputEnd = deps.outputEnd
-  wiring.io = deps.switchIO
+  const switchIO: Omit<SwitchIO, 'progress'> | undefined = deps.switchIO ? armSwitchIO(deps.switchIO) : undefined
+  wiring.io = switchIO
   wiring.paths = deps.paths
   wiring.env = env
   wiring.fsx = fsx
@@ -1509,7 +1513,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   // The usage-limit chooser's look at a terminal whose screen changed (§8.1): judged here, next to
   // the buffer, with main's record of the agent started there and of the terminal's account.
   handle(ACCOUNTS_IPC.limitLook, (input): LimitLook => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('main has no terminals to look at')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')
@@ -1531,7 +1535,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   })
 
   handle(ACCOUNTS_IPC.switchAccount, async (input): Promise<SwitchOutcome> => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('switching accounts isn\'t available')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')
@@ -1622,7 +1626,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   })
 
   handle(ACCOUNTS_IPC.agySwitch, async (input): Promise<AgyStepOutcome> => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('switching accounts isn\'t available')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')

@@ -2072,6 +2072,22 @@ describe('workflow orchestrator wiring', () => {
     expect(await agentDeps.prepare('claude', '/repo')).toEqual(expect.objectContaining({ cwd: expect.any(String) }))
   })
 
+  it('has the Command step and the Agent step check main\'s lock on their terminal before each write (HOLD-C R5 H5-4)', async () => {
+    const { takeLease, releaseLease } = await import('../../src/main/accountSwitch')
+    const commandDeps = M.makeTerminalRunner.mock.calls.at(-1)![0] as any
+    const agentDeps = M.makeAgentRunner.mock.calls.at(-1)![0] as any
+    expect(commandDeps.relaunchLock('wf-lock')).toBeNull()
+    expect(agentDeps.relaunchLock('wf-lock')).toBeNull()
+    const lease = takeLease('wf-lock', 'account')!
+    try {
+      expect(commandDeps.relaunchLock('wf-lock')).toEqual(expect.any(String))
+      expect(agentDeps.relaunchLock('wf-lock')).toEqual(expect.any(String))
+    } finally {
+      releaseLease(lease)
+    }
+    expect(agentDeps.relaunchLock('wf-lock')).toBeNull()
+  })
+
   it('reads an unnamed agent as claude, and passes an explicit name straight through', async () => {
     const { detectAgentStatus } = await import('../../src/shared/agentStatusDetector')
     const statusOf = M.makeAgentRunner.mock.calls.at(-1)![1] as any

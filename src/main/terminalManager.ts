@@ -27,7 +27,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
+import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import type { DirectSpawn } from './ptyHost'
@@ -46,6 +46,7 @@ import {
   type IntegrationFile,
   type LumopolisWay,
   type PromptMarkFilter,
+  type PromptState,
 } from './shellIntegration'
 
 /** What a terminal's pty is to this module: node-pty's own (in this process), or one in the pty host (ptyHostClient.ts). */
@@ -87,6 +88,9 @@ export function getTerminalSize(id: string): { cols: number; rows: number } | nu
 }
 
 const processes = new Map<string, PtyProcess>()
+/** Each terminal's prompt mark filter (shellIntegration.ts), and whether its shell was given a nonce: what the account switch's gate
+ *  reads the latest verified prompt's state from (HOLD-C R5 H5-1W/U (b)), which the output window may no longer hold. */
+const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean }>()
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -304,14 +308,18 @@ export function spawnTerminal(
   const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
   // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
   // The prompt mark's nonce (shellIntegration.ts PROMPT_MARK, HOLD-C R4 H4-3), for a shell whose integration prints it: one per shell.
-  const promptNonce = integrate && scriptPath !== null && nonceShell(shellKind) ? randomBytes(16).toString('hex') : null
+  // bash and cmd integrate through their environment alone (PROMPT_COMMAND, PROMPT), so they have no file (HOLD-C R5 H5-2); cmd's
+  // nonce is in its PROMPT, the others' in PROMPT_NONCE_ENV, which their integration reads once and takes out.
+  const promptNonce = integrate && nonceShell(shellKind) && (scriptPath !== null || shellKind === 'bash' || shellKind === 'cmd')
+    ? randomBytes(16).toString('hex') : null
   const env = {
     ...baseEnv,
-    ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
-    ...(promptNonce !== null ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
+    ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath, promptNonce), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
+    ...(promptNonce !== null && shellKind !== 'cmd' ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
   } as Record<string, string>
   // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints.
-  const marks = createPromptMarkFilter(promptNonce)
+  const marks = createPromptMarkFilter(promptNonce, { conpty: process.platform === 'win32' })
+  promptFilters.set(id, { filter: marks, marked: promptNonce !== null })
   const args = [
     ...getShellArgs(executable),
     ...(integrate ? integrationArgs(shellKind, scriptPath) : []),
@@ -348,7 +356,7 @@ export function spawnTerminal(
     try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
     // Only this terminal's own entry: a close can end the shell a moment after it was asked (the tree goes first),
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
-    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
+    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) } }
   })
   processes.set(id, entry)
   return Promise.resolve()
@@ -385,7 +393,7 @@ function spawnHosted(
   proc.onExit((e) => {
     shellExited(shell)
     try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
-    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
+    try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) } }
   })
   processes.set(id, entry)
   const started = proc.spawned.then(
@@ -393,7 +401,7 @@ function spawnHosted(
     (e: Error) => {
       shellExited(shell)
       try { coalescer.dispose() } catch {}
-      if (processes.get(id) === entry) processes.delete(id)
+      if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id) }
       console.error(`[pty host] Failed to spawn "${executable}" in "${resolvedCwd}": ${e.message}`)
       throw new Error(`Failed to open terminal: ${e.message}`)
     },
@@ -454,6 +462,7 @@ function endTerminal(id: string, endTree: TerminalTreeKiller | null): void {
     if (isHostPty(proc.pty)) killHosted(proc.pty, endTree)
     else killLocal(proc.pty, endTree)
     processes.delete(id)
+    promptFilters.delete(id)
   }
 }
 
@@ -617,6 +626,23 @@ export function terminalShellAlone(id: string, fresh = false): Promise<boolean |
     if (alone !== null && processes.get(id) === proc) lastAlone.set(proc, { alone, askedAt })
     return alone
   })
+}
+
+/** The state of terminal `id`'s verified prompt marks (shellIntegration.ts PromptState); null for no such terminal, or a shell given no
+ *  nonce, which prints no mark that counts. */
+export function terminalPromptState(id: string): PromptState | null {
+  const f = processes.has(id) ? promptFilters.get(id) : undefined
+  return f && f.marked ? f.filter.state() : null
+}
+
+/** Who holds terminal `id`'s input, as the OS tells (shellAlone.ts inputHolder): its own shell, or a program; null for no such terminal,
+ *  or where that can't be told. Asked fresh each time; nothing is kept. */
+export function terminalInputHolder(id: string): Promise<InputHolder | null> {
+  const proc = processes.get(id)
+  if (!proc?.pty.pid) return Promise.resolve(null)
+  let tty: string | null = null
+  try { tty = (proc.pty as unknown as { ptsName?: string }).ptsName ?? null } catch { tty = null }
+  return inputHolder(proc.pty.pid, proc.executable, tty, process.platform)
 }
 
 /** The OS's last answer for terminal `id`'s shell, if it was asked at `since` or later; null otherwise. Never asks: the usage-limit
