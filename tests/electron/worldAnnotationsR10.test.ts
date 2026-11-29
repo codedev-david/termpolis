@@ -2,7 +2,7 @@
 // DSN R10: Codex's round 7 probes, each by name, as tests of what the ruling ("DSN R10", D10-1 to D10-9) says must hold.
 // D10-3, D10-7 and D10-8's static halves are in worldAnnotationsR9Static.test.ts; D10-5's is in worldClient.test.ts.
 import { createHash } from 'node:crypto'
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -190,5 +190,48 @@ describe('DSN R10: Codex round 7 probes', () => {
     } finally {
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
+  })
+
+  it('Codex R7 MED annotations.ts:289 (D10-6): one folder reached through a link shares one queue, and a store\'s first calls keep their order', () => sandbox(async (dir) => {
+    const real = join(dir, 'real')
+    const link = join(dir, 'link')
+    await createAnnotationStore(real).add('project', 'part', claim('first'))
+    // A junction on Windows (no rights needed), a plain link elsewhere.
+    await symlink(real, link, 'junction')
+    const a = createAnnotationStore(real)
+    const b = createAnnotationStore(link)
+    const held = gate()
+    const holding = a.transact('project', async () => { await held.wait })
+    await later(20)
+    const read = b.list('project').then(() => 'read' as const)
+    expect(await Promise.race([read, later(150)])).toBe('later')
+    held.release()
+    await holding
+    expect(await read).toBe('read')
+    // A new store's calls, made at once before its folder's name is worked out, run in the order they were made.
+    const again = join(dir, 'again')
+    await symlink(real, again, 'junction')
+    const c = createAnnotationStore(again)
+    const order: string[] = []
+    await Promise.all([
+      c.add('project', 'part', claim('second')).then(() => order.push('add')),
+      c.list('project').then((l) => order.push(`list ${l.part?.length}`)),
+      c.add('project', 'part', claim('third')).then(() => order.push('add'))
+    ])
+    expect(order).toEqual(['add', 'list 2', 'add'])
+    expect((await a.list('project')).part?.map((n) => n.text)).toEqual(['first', 'second', 'third'])
+  }))
+
+  it.runIf(process.platform === 'win32')('Codex R7 MED annotations.ts:289 (D10-6): a folder on a drive that is not there is named as given, and its read answers', async () => {
+    let drive = ''
+    for (const letter of 'ZYXWVUTSRQPONMLKJ') {
+      if (!(await access(`${letter}:\\`).then(() => true, () => false))) {
+        drive = letter
+        break
+      }
+    }
+    expect(drive).not.toBe('')
+    const a = createAnnotationStore(`${drive}:\\nowhere`)
+    await expect(a.listStrict('project')).resolves.toEqual({ byItem: {}, migrated: false })
   })
 })

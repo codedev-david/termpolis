@@ -64,7 +64,7 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
     const src = readFileSync('src/main/world/annotations.ts', 'utf8')
     // Only these come from the file system; the writing ones are used only by the primitives (and the real rename handed to
     // a backup, whose every call storeFiles.ts makes inside checked: the next test).
-    expect(src).toContain("import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'")
+    expect(src).toContain("import { access, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'")
     expect(src).not.toMatch(/from 'node:fs'|require\(/)
     const raw = writesIn('src/main/world/annotations.ts', RAW, []).map((w) => w.at).sort()
     expect(raw).toEqual(['checkedMkdir > mkdir', 'checkedRemove > rm', 'checkedRename > seam', 'checkedWriteFile > writeFile'])
