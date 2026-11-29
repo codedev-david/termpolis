@@ -124,16 +124,36 @@ export async function isProjectFolder(
 }
 
 /**
+ * Whether the real path `child` is the real path `parent` or inside it, compared exactly (WP6 W2-2, F09): no case is
+ * folded, since real paths are canonical (the platform's realpath gives every name in its case on disk, and the drive
+ * letter in upper case on Windows), and a case-sensitive volume on a platform that usually folds case (macOS, a
+ * Windows folder with case sensitivity on) can hold two folders whose names differ only in case.
+ */
+export function insideReal(parent: string, child: string, pathSep: string = sep): boolean {
+  if (child === parent) return true
+  // Windows takes `/` as a separator too (a path handed in that way); its realpath only ever gives `\`.
+  const seps = pathSep === '\\' ? ['\\', '/'] : [pathSep]
+  if (seps.some((s) => parent.endsWith(s))) return child.startsWith(parent)
+  return seps.some((s) => child.startsWith(parent + s))
+}
+
+/**
  * Wraps a file reader so it only reads files whose real path (symlinks resolved) stays inside `root`'s
  * real path; anything else rejects, which every caller already treats as an unreadable file. The file
- * is read through its resolved path.
+ * is read through its resolved path. The default `real` is node's fs.promises.realpath, the native one
+ * (uv_fs_realpath, as fs.realpath.native): it gives the canonical path the comparison relies on.
  */
-export function confinedReader<T>(root: string, read: (p: string) => Promise<T>, real: (p: string) => Promise<string> = (p) => fsp.realpath(p)): (p: string) => Promise<T> {
+export function confinedReader<T>(
+  root: string,
+  read: (p: string) => Promise<T>,
+  real: (p: string) => Promise<string> = (p) => fsp.realpath(p),
+  pathSep: string = sep
+): (p: string) => Promise<T> {
   let rootReal: Promise<string> | undefined
   return async (p) => {
     rootReal ??= real(root)
     const [r, f] = await Promise.all([rootReal, real(p)])
-    if (!isInside(r, f)) throw new Error('outside the folder')
+    if (!insideReal(r, f, pathSep)) throw new Error('outside the folder')
     return read(f)
   }
 }
