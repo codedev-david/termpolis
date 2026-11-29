@@ -19,12 +19,12 @@ import { RealTerminal, cleanEnv, loadPty, prependPath, shellsHere, sleep } from 
 import type { PtyModule, ShellSpec } from './_realPty'
 import { accountEnv, accountLine } from '../../src/shared/agentAccounts'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
-import { atIdleBox, relaunchLockReason, runAccountSwitch } from '../../src/main/accountSwitch'
+import { atIdleBox, relaunchLockReason, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
 import type { AgentStartRecord, SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
-import { runAgyStep } from '../../src/main/agySwitch'
+import { runAgyStep as runAgyStepRaw } from '../../src/main/agySwitch'
 import { carryTranscript, findTranscript } from '../../src/main/accountCarry'
 import { parseAccountsDoc } from '../../src/main/agentAccounts'
 import { stopKind } from '../../src/shared/agentStatusDetector'
@@ -32,7 +32,12 @@ import { _resetSignInSessionsForTest, endSignIns, signInInput, startSignInSessio
 import type { PtyLike, SessionDeps } from '../../src/main/signInSession'
 import { endProcessTree, killProcessTree } from '../../src/main/processTree'
 import { shellAlone } from '../../src/main/shellAlone'
+import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
+import { arm, holderOf } from './_switchTerminal'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
+const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const pty = loadPty()
 const shells = pty ? shellsHere() : []
@@ -123,10 +128,9 @@ const running = (pid: number): boolean => {
  *  when the OS sees it running (H3-1), and the console helper the product asks cannot run under vitest (it needs the app's own
  *  Node), so it answers "cannot tell" here: the SW2-10 case below keeps that real answer. */
 function ioOf(t: RealTerminal, h: ChooserHome, writes: string[] = []): SwitchIO {
-  return {
-    ...t.io(writes),
-    shellAlone: async () => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid)),
-  }
+  const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
+  // Asked both ways main asks it (HOLD-C R5 H5-1W/U): a mock agent is a script run by node, the name inputHolder gives it.
+  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()) }
 }
 
 describe('the e2e fixture', () => {
@@ -283,13 +287,21 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         await t.until(() => t.screen().includes('Done.'), 20_000, 'the mock\'s reply to the first turn')
         await untilBox(t, 'the mock Claude Code box after the turn')
         const answers: Array<boolean | null> = []
+        const holders: Array<InputHolder | null> = []
         const writes: string[] = []
+        const base = t.io(writes)
         const io = {
-          ...t.io(writes),
+          ...base,
           shellAlone: async () => {
             const alone = await shellAlone(t.pid, shell.file)
             answers.push(alone)
             return alone
+          },
+          // Who holds the input, as main asks it before each key (HOLD-C R5 H5-1W/U): the same console list.
+          inputHolder: async (id: string) => {
+            const holder = await base.inputHolder!(id)
+            holders.push(holder)
+            return holder
           },
         }
         const projectsA = join(h.home, '.claude', 'projects')
@@ -313,8 +325,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         // gone), or that it cannot tell (a runner with no console to list, or vitest, where the helper cannot load). The switch types
         // /exit into the live agent only on the OS's word that it runs (H3-1); with none it types nothing and says it couldn't tell.
         expect(answers.length).toBeGreaterThan(0)
-        const why = `${debug(t)}\nOS answers: ${JSON.stringify(answers)}`
-        if (answers[0] === null) {
+        const why = `${debug(t)}\nOS answers: ${JSON.stringify(answers)}; holders: ${JSON.stringify(holders)}`
+        if (answers[0] === null || (holders[0] ?? null) === null) {
           expect(outcome, why).toEqual({ kind: 'unknown-exit' })
           expect(writes, why).toEqual([])
           return

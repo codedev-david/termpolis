@@ -1,7 +1,8 @@
 // bash, zsh and fish with Termpolis's integration, for real: the generated files on disk, the shell started on a REAL
 // node-pty exactly as terminalManager starts it (its args and env from shellIntegration.ts), a scratch HOME whose own
 // start-up files record that they ran. Asserts the OSC 7 after `cd /tmp`, the lumopolis sequence, its refusals and
-// its usage line, that the person's own prompt hook still runs, and that zsh leaves ZDOTDIR as it found it.
+// its usage line, that the person's own prompt hook still runs, that zsh leaves ZDOTDIR as it found it, and (HOLD-C R5)
+// that each shell's prompt marks reach main's filter verified, at the end of each prompt.
 //
 // Runs where the shell is on PATH. On the macOS and Linux CI runners the workflow installs zsh and fish, and a missing shell
 // (or a node-pty that will not load) FAILS there rather than skipping: no silent false green. Every skip logs why.
@@ -18,8 +19,12 @@ import {
   integrationFile,
   integrationFileSet,
   LUMOPOLIS_USAGE,
+  PROMPT_NONCE_CHARS,
+  PROMPT_NONCE_ENV,
 } from '../../src/main/shellIntegration'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
+import { promptMarksEndToEnd, promptNonce } from './_promptMarkRoundTrip'
+import type { MarkCommands } from './_promptMarkRoundTrip'
 
 interface Pty { onData(cb: (d: string) => void): void; write(s: string): void; kill(): void }
 const require = createRequire(import.meta.url)
@@ -344,5 +349,61 @@ describe('bash, started for real with the integration', () => {
         sh.write(`${undo}\r`)
       }
     } finally { sh.kill() }
+  }, 60_000)
+})
+
+// HOLD-C R5 (Opus R5 6c): from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce in
+// PROMPT_NONCE_ENV beside the integration. The switch gate types into a shell only with its mark latest: here, a real shell's marks
+// arrive verified, end each prompt (nothing after one enters a line until a line is entered), a forged one is void, and the nonce has
+// left the environment of what the shell runs.
+describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c)', () => {
+  const POSIX_MARKS: MarkCommands = {
+    say: 'echo R5-"ok"',
+    said: 'R5-ok',
+    forge: `printf '\\033]7378;%s\\007\\n' ${'e'.repeat(PROMPT_NONCE_CHARS)}`,
+    envCheck: `printenv ${PROMPT_NONCE_ENV}; echo R5-"end"`,
+    envDone: 'R5-end',
+  }
+
+  it.skipIf(!!bashSkip)('bash', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-mark-bash-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('bash', env0, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(bashPath!, ['--login', ...integrationArgs('bash', null)], env, root)
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
+  }, 60_000)
+
+  it.skipIf(!!zshSkip)('zsh', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-mark-zsh-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    // As above: Ubuntu's compinit question is the runner's, not Termpolis's.
+    writeFileSync(join(home, '.zshenv'), 'skip_global_compinit=1\n')
+    const script = writeIntegration(root, 'zsh', DATA_DIRS[0])
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('zsh', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(zshPath!, ['--login', ...integrationArgs('zsh', script)], env, root)
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
+  }, 60_000)
+
+  it.skipIf(!!fishSkip)('fish', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-mark-fish-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    const conf = join(home, '.config', 'fish')
+    mkdirSync(conf, { recursive: true })
+    writeFileSync(join(conf, 'config.fish'), 'set -g fish_greeting\n')
+    const script = writeIntegration(root, 'fish', DATA_DIRS[0])
+    const env0 = { ...baseEnv(home, null, spacedFolder(root)), XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local', 'share') }
+    const nonce = promptNonce()
+    const env = { ...env0, ...integrationEnv('fish', env0, script, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(fishPath!, integrationArgs('fish', script), env, root)
+    try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS) } finally { sh.kill() }
   }, 60_000)
 })

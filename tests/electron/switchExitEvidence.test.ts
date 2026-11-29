@@ -6,7 +6,7 @@
 // closing rule not drawn yet, a lost launch echo and a second look are never an exit: without evidence the switch types
 // nothing ("unknown-exit"), and the limit look keeps the agent live. The probes are Codex R3's and Opus R3's (holdb review 3).
 import { describe, it, expect, beforeEach } from 'vitest'
-import { _resetSwitchLocksForTest, atIdleBox, livenessNow, runAccountSwitch } from '../../src/main/accountSwitch'
+import { _resetSwitchLocksForTest, atIdleBox, livenessNow, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
@@ -16,8 +16,10 @@ import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import limits from '../fixtures/agentScreensLimit.json'
 import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
-import { FakeTerminal, ID } from './_switchTerminal'
+import { FakeTerminal, ID, arm, holderOf, promptStateOf } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp/project\x07`
@@ -57,8 +59,15 @@ function probe(initial: string, repaint: (raw: string, now: number) => string = 
       raw = repaint(raw, now)
     },
     now: () => now,
+    // The verified marks' state, as the filter keeps it (HOLD-C R5 H5-1W/U (b)).
+    promptState: () => promptStateOf(raw),
   }
   return { io, keys, sleeps }
+}
+
+/** `io` with the OS's word, given both ways main asks it: shellAlone and inputHolder (HOLD-C R5). */
+function withOs(io: SwitchIO, alone: boolean): SwitchIO {
+  return { ...io, shellAlone: async () => alone, inputHolder: async () => holderOf(alone) }
 }
 
 function switchOf(io: SwitchIO, agent: AccountAgent = 'claude', start: SwitchContext['start'] = { at: 0, commands: [agent] }): Promise<SwitchOutcome> {
@@ -110,14 +119,15 @@ describe('Codex R3 MINOR (accountSwitch.ts:458): what changes between two looks 
 
 describe('Opus R3-3: a boxed clock prompt', () => {
   /** The shell's prompt, then the agent's line, its frame, its exit, and the shell's ruled prompt with its clock. */
-  const before = REPORT + '$ '
-  const exited = before + 'claude\r\n' + WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE + '\r\n' + '\r\nGoodbye!\r\n' + RULED_SHELL
+  const before = REPORT + '$ ' + PROMPT_MARK
+  // The clock is part of the prompt, before its mark (HOLD-C R5: the mark ends the prompt); its ticks only move the cursor.
+  const exited = before + 'claude\r\n' + WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE + '\r\n' + '\r\nGoodbye!\r\n' + RULED_SHELL + PROMPT_MARK
 
   it.each([false, true])('reads the shell back where its report came after the agent ran and the OS sees only the shell (the clock ticking: %s), and types the relaunch', async (ticks) => {
     let tick = 0
     const p = probe(exited, (raw) => (ticks ? raw + `\x1b7${E}[2;1H12:00:0${++tick % 10}\x1b8` : raw))
     // The agent seen running since its start (main's limit look sets seenUpAt): only then is the OS's "only the shell" its exit (HOLD-C R4, F4).
-    await switchOf({ ...p.io, shellAlone: async () => true }, 'claude', { at: before.length, commands: ['claude'], seenUpAt: 0 })
+    await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'], seenUpAt: 0 })
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
     expect(p.keys).not.toContain('/exit')
   })
@@ -161,10 +171,10 @@ describe('Codex R3 MAJOR (accountSwitch.ts:971): the Codex fallback types only w
     expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true })
   })
 
-  /** A Codex that answers its resume line "No saved session found", then quits or stays, in a shell whose prompt does not report,
-   *  so the OS's word is all the fallback has. */
+  /** A Codex that answers its resume line "No saved session found", then quits or stays: the OS's word decides (HOLD-C R5: with the
+   *  shell's verified mark, which a shell of Termpolis's prints). */
   async function notFoundOnOs(quits: 'now' | 'later' | false): Promise<{ outcome: Awaited<ReturnType<typeof runAccountSwitch>>; t: FakeTerminal; writesAfter: string[] }> {
-    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', reports: false, os: 'tells', start: 'idle', exit: 'hint', relaunch: ['box'] })
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', reports: true, os: 'tells', start: 'idle', exit: 'hint', relaunch: ['box'] })
     const base = t.io()
     let said = false
     const writesAfter: string[] = []
@@ -194,7 +204,7 @@ describe('Codex R3 MAJOR (accountSwitch.ts:971): the Codex fallback types only w
     return { outcome, t, writesAfter }
   }
 
-  it.each(['now', 'later'] as const)('Codex that says it found no session and quits (%s), in a shell that reports no prompt, is read back on the OS\'s word: a new session in place', async (when) => {
+  it.each(['now', 'later'] as const)('Codex that says it found no session and quits (%s) is read back on the OS\'s word and the shell\'s mark: a new session in place', async (when) => {
     const { outcome, writesAfter } = await notFoundOnOs(when)
     expect(outcome).toMatchObject({ kind: 'fresh', why: 'not-found' })
     expect(writesAfter).toContain('\r')
@@ -214,7 +224,7 @@ describe('Codex R3 MAJOR (accountSwitch.ts:971): the Codex fallback types only w
 describe('HOLD-C R1 F1: resume-not-found only where the shell is proven back', () => {
   /** A terminal whose relaunch prints `words` on the Enter of the line that holds `on`, and stays up (no box, no prompt). */
   function staysUp(agent: AccountAgent, on: (line: string) => boolean, words: string, over: Partial<ConstructorParameters<typeof FakeTerminal>[0]> = {}): { t: FakeTerminal; io: SwitchIO; writesAfter: string[]; said: () => boolean } {
-    const t = new FakeTerminal({ agent, family: 'powershell', reports: false, os: 'tells', start: 'idle', exit: 'hint', relaunch: ['nothing'], ...over })
+    const t = new FakeTerminal({ agent, family: 'powershell', reports: true, os: 'tells', start: 'idle', exit: 'hint', relaunch: ['nothing'], ...over })
     const base = t.io()
     let said = false
     const writesAfter: string[] = []
@@ -432,22 +442,21 @@ describe('HOLD-C R2 C2 (Codex MAJOR, accountSwitch.ts:398): /exit goes only to a
     expect(p.keys).toEqual([])
   })
 
-  it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the shell reported its prompt after the start', async (shell) => {
-    // The report with this shell's verified mark after it (HOLD-C R4, H4-3).
-    const before = REPORT + PROMPT_MARK + '$ '
-    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPT_MARK + PROMPTS[shell])
-    await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
+  it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the shell marked its prompt after the start and the OS sees only the shell', async (shell) => {
+    // This shell's verified mark at the end of its prompt (HOLD-C R4 H4-3, R5), and the OS's "only the shell" (R5 H5-1W/U).
+    const before = REPORT + '$ ' + PROMPT_MARK
+    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPTS[shell] + PROMPT_MARK)
+    await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
   })
 
-  it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the OS says only the shell is left', async (shell) => {
+  it.each(['bash', 'zsh'] as const)('the same exit over %s, the OS saying only the shell is left but no mark of the shell\'s latest, types nothing (HOLD-C R5)', async (shell) => {
     const p = probe('claude\r\n' + frame + PROMPTS[shell])
     // Claude Code seen running since its start (F4).
-    const outcome = await switchOf({ ...p.io, shellAlone: async () => true }, 'claude', { at: 0, commands: ['claude'], seenUpAt: 0 })
-    expect(p.keys).not.toContain('/exit')
-    expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
-    expect(outcome.kind).not.toBe('unknown-exit')
+    const outcome = await switchOf(withOs(p.io, true), 'claude', { at: 0, commands: ['claude'], seenUpAt: 0 })
+    expect(p.keys).toEqual([])
+    expect(outcome.kind).toBe('unknown-exit')
   })
 
   it('a prompt drawn with an opening and a closing rule, reported after the start, is never sent /exit, nor anything else', async () => {
@@ -530,9 +539,9 @@ describe('HOLD-C R2-1 (Codex MINOR 4, accountSwitchRun.ts:156): an outcome after
 
 describe('HOLD-C R2 Codex MINOR 5 (accountSwitch.ts:911): a draft the clear did not remove', () => {
   it('is exit-unconfirmed ("typed nothing more"), not a refusal that says nothing was typed, once the clear went out', async () => {
-    const p = probe('Claude Code\r\n' + RULE + '\r\n❯ draft\r\n' + RULE)
-    // The OS sees Claude Code run: the clear goes out only on that word (HOLD-C R3, H3-1).
-    const outcome = await switchOf({ ...p.io, shellAlone: async () => false })
+    const p = probe(REPORT + '$ ' + PROMPT_MARK + 'claude\r\n' + 'Claude Code\r\n' + RULE + '\r\n❯ draft\r\n' + RULE)
+    // The OS sees Claude Code run, started by a line entered at the shell's marked prompt: the clear goes out only on that (H3-1, R5).
+    const outcome = await switchOf(withOs(p.io, false))
     expect(p.keys).not.toEqual([])
     expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
   })

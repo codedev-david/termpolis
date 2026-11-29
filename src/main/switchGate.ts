@@ -1,30 +1,50 @@
-// The one gate every byte the account switch types into a user's terminal goes through (HOLD-C R4, H4-1): the agent's keys (Esc, its
-// exit command and the Enter that enters it, the clear of its box) and the shell's (the line clear, the sacrificial Enter, the account
-// line and its Enter, the Backspaces that take a line back). Each write asks, right before it, for a fresh word of the kind the key needs:
+// The one gate every byte the account switch types into a user's terminal goes through (HOLD-C R4 H4-1, R5 H5-1W/U): the agent's keys
+// (Esc, its exit command and the Enter that enters it, the clear of its box) and the shell's (the line clear, the sacrificial Enter, the
+// account line and its Enter, the Backspaces that take a line back). The OS authorizes a key; the screen and the prompt marks only veto
+// it or add conditions to it:
 //
-//   agent  the OS, asked now, sees a program in the terminal, with no output while it was asked (H4-2), and the shell has reported no
-//          prompt since the step began (`since`) and holds no verified prompt as the latest thing in the terminal.
-//   shell  the terminal's own shell's verified prompt mark (shellIntegration.ts PROMPT_MARK, H4-3) since the agent's recorded start is
-//          the latest thing in the terminal: nothing drawn after it but the prompt and what this gate typed at it; with no start
-//          recorded, the mark (which may be the one the agent was started at) and the OS, asked now as above, saying only the shell is
-//          left; or, with no such mark, the OS's "only the shell" after the agent was seen running (F4).
+//   agent  two answers from the OS, asked one after the other (inputHolder), both naming the same program holding the terminal's input,
+//          and that program the agent: on Windows, a process on the console beside the shell's own; on macOS and Linux, the foreground
+//          group's leader, started by the shell, named as the agent or a script interpreter (node, bun). And: the shell's latest verified
+//          prompt mark (shellIntegration.ts) is followed by an entered line (a line feed or a 133;C after it), the agent's own UI is at
+//          the screen's foot, and the shell has reported no prompt and printed no mark since the step began (`since`), its mark not the
+//          latest thing in the terminal. No verified mark at all: no agent key.
+//   shell  the OS, asked now with no output while it was asked, saying the shell holds the input (Windows: only the shell's own
+//          processes on the console; macOS and Linux: the foreground group is the shell's), and the shell's verified prompt mark since
+//          the agent's start (markFloor), or this gate's launch, the latest thing in the terminal under the strict grammar (markLatest):
+//          after it only a line being typed, with no line feed, on the main screen, unwiped.
 //
-// Nothing else authorizes a key: a prompt report without the mark (a nested shell's, an agent's, a captured log's) can only veto, and
-// a screen's word can only veto. A key refused is not written, and the caller types nothing more (`wrote` says whether anything went
-// out before). The one write in this file is the only write the switch makes to a user's terminal; the static test in
-// tests/electron/switchGate.test.ts fails on any other.
+// Where the OS can't answer, nothing is typed. Every check is made synchronously in the turn the last answer resolves in, and the key is
+// written in that same turn (H5-3): the lease on the terminal still held (accountSwitch.ts Lease, H5-4), the switch's deadline not
+// passed, then the write. Nothing awaits between the last check and the write.
 //
-// What is left between the word and the key (H4-2): the OS's snapshot is taken inside the ask, and the key is written synchronously as
-// the ask's promise resolves; output that arrives during the ask voids the answer. A program can still change in the moment between
-// the snapshot and the write: milliseconds on macOS and Linux, under a second on Windows (the helper's teardown and the IPC back). A
-// verified mark is read synchronously right before the write; what can change between is a program started at that prompt in the same
-// moment, by the user typing at it while the switch holds the terminal (the relaunch lock drops what is typed then).
-import { PROMPT_MARK } from './shellIntegration'
-import { promptDrawnLast, promptsIn } from './mcpServer'
+// The raw writer is held by this file alone (H5-5): SwitchIO has no write member, and the one wiring that has a writer arms the IO with
+// armSwitchIO, which hides it under a symbol only this file holds. A module given a SwitchIO can't type into a terminal.
+//
+// What is left (H5-3): bytes the terminal has printed and main has not read yet can't void an answer; a program can start in the moment
+// between the OS's snapshot and the write (milliseconds on macOS and Linux, under a second on Windows).
+import { PROMPT_MARK_HEAD, lastPromptMark, hasPromptMark } from './shellIntegration'
+import { promptsIn } from './mcpServer'
+import { namesAgent, sameProgram } from './shellAlone'
 import type { AgentStartRecord, OsMemo, SwitchIO } from './accountSwitch'
 
 /** What a key is: one for the agent, or one for the shell. */
 export type KeyKind = 'agent' | 'shell'
+
+/** What writes a terminal's bytes: index.ts's writeToTerminal. */
+export type RawWrite = (terminalId: string, data: string) => void
+
+const WRITER = Symbol('switch writer')
+
+/** An IO that the gate can write with: what armSwitchIO returns. */
+export type ArmedIO<T> = Omit<T, 'write'>
+
+/** Takes the writer off `io` and keeps it under a symbol this file alone holds: the IO a switch is given has no write member, and only
+ *  the gate can write with it (H5-5). A copy made by spread keeps the symbol. */
+export function armSwitchIO<T extends { write: RawWrite }>(io: T): ArmedIO<T> {
+  const { write, ...rest } = io
+  return Object.assign(rest, { [WRITER]: write }) as ArmedIO<T>
+}
 
 export interface GateWriteOptions {
   /** An agent key: the shell must have reported no prompt since this offset (the step's start, or the exit command's). */
@@ -34,31 +54,55 @@ export interface GateWriteOptions {
 }
 
 export interface SwitchGate {
-  /** Writes `data` if a fresh word of `kind` authorizes it now; false, and nothing written, if none does. */
+  /** Writes `data` if the OS authorizes a key of `kind` now and nothing vetoes it; false, and nothing written, otherwise. */
   write(kind: KeyKind, data: string, opts?: GateWriteOptions): Promise<boolean>
   /** How many writes went out. */
   readonly wrote: number
   /** Where the output ended when the last write went out (the launch Enter's, for what the relaunch did after it). */
   readonly lastAt: number
-  /** The program the launch started was seen (its own output since the Enter): the OS's "only the shell" since is its end (F4). */
-  sawLaunched?(): void
 }
 
-/** How many times an ask is repeated when output arrived while it was asked (H4-2), or it could not tell (a hiccup). */
+/** What a switch's lease says to the gate (accountSwitch.ts Lease): whether it is still held, the deadline past which nothing is typed,
+ *  and the count of keys written under it, which the gate adds to. */
+export interface GateLease {
+  held(): boolean
+  readonly deadline: number
+  wrote: number
+}
+
+export interface GateOptions<P> {
+  /** The agent's recorded start: verified marks count from it (markFloor). */
+  start?: AgentStartRecord
+  /** The switch's memo of the OS's word: the gate notes each answer that saw a program. */
+  os: OsMemo
+  /** What an authorized launch Enter records (H4-6). */
+  record?: (payload: P) => void
+  /** The switch's hold on the terminal (H5-4): a key goes out only while it is held, and before its deadline. */
+  lease: GateLease
+  /** The names the agent's program runs under, besides a script interpreter (shellAlone.ts namesAgent). */
+  programs: readonly string[]
+  /** Whether the agent's own UI is at the screen's foot (accountSwitch.ts agentAtFoot): an agent key's condition (c). */
+  atFoot: () => boolean
+}
+
+/** How many times an ask is repeated when output arrived while it was asked, the two answers disagreed, or it could not tell. */
 export const FRESH_TRIES = 3
 
-/** How long a shell key waits for the shell's next verified prompt where this terminal's shell marks its prompts: its report and its
- *  mark can reach main in two reads. */
+/** How long a shell key waits for the shell's verified prompt to be the latest thing: its report and its mark can reach main in two
+ *  reads. */
 export const MARK_WAIT_MS = 1000
 
 /** How often that wait looks. */
 const MARK_POLL_MS = 50
 
-/** A screen wiped after the mark: whatever drew after the wipe is not the prompt the mark began. */
+/** A screen wiped after the mark: whatever drew after the wipe is not the prompt the mark ended. */
 const WIPE = /\x1b\[[23]J|\x1bc/
 
-/** Characters that draw (control keys move or clear, and take no room). */
-const printable = (data: string): number => data.replace(/[\x00-\x1f\x7f]/g, '').length
+/** The alternate screen entered or left. */
+const ALT_SCREEN = /\x1b\[\?(?:1049|1047|47)([hl])/g
+
+/** Escape sequences: OSC (to BEL or ST), CSI, and the two-character ones. */
+const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]/g
 
 /** Where this terminal's own shell's verified prompt marks count from for the agent `start` records: after its line; and where the shell
  *  had shown no prompt when the line was entered (`prompted` unset, and no mark before the line), after the first mark since, the shell's
@@ -71,121 +115,124 @@ export function markFloor(io: SwitchIO, id: string, start?: AgentStartRecord): n
   const out = io.output(id)
   if (!out || out.end - from > out.raw.length) return null
   const cut = out.raw.length - (out.end - from)
-  if (out.raw.lastIndexOf(PROMPT_MARK, cut - PROMPT_MARK.length) >= 0) return from
-  const first = out.raw.indexOf(PROMPT_MARK, cut)
+  const before = lastPromptMark(out.raw.slice(0, Math.max(0, cut)))
+  if (before) return from
+  const first = out.raw.indexOf(PROMPT_MARK_HEAD, cut)
   return first < 0 ? null : out.end - (out.raw.length - first) + 1
 }
 
-/** The latest verified prompt mark at or after the absolute offset `floor`: the output held, where in it the mark is, and its absolute
- *  offset. Null for none (or `floor` null). */
-function lastMark(io: SwitchIO, id: string, floor: number | null): { raw: string; at: number; abs: number } | null {
+/** The latest verified prompt mark at or after the absolute offset `floor`: what follows it. Null for none (or `floor` null). */
+export function afterMark(io: SwitchIO, id: string, floor: number | null): string | null {
   if (floor === null) return null
   const out = io.output(id)
   if (!out) return null
-  const at = out.raw.lastIndexOf(PROMPT_MARK)
-  if (at < 0) return null
-  const abs = out.end - (out.raw.length - at)
-  return abs < floor ? null : { raw: out.raw, at, abs }
+  const m = lastPromptMark(out.raw)
+  if (!m) return null
+  const abs = out.end - (out.raw.length - m.at)
+  return abs < floor ? null : out.raw.slice(m.at + m.len)
 }
 
-/** The output after the latest verified prompt mark since `floor`, or null for none: what a veto is judged on (H4-4). */
-export function afterMark(io: SwitchIO, id: string, floor: number | null): string | null {
-  const m = lastMark(io, id, floor)
-  return m ? m.raw.slice(m.at + PROMPT_MARK.length) : null
-}
-
-/** Whether this terminal's own shell's verified prompt (its mark since `floor`) is the latest thing in it: nothing drawn after the mark
- *  but the prompt, on the main screen, unwiped, and what was typed at it (`typed`: where each key went out and how many characters of it
- *  draw), in the rows those take (H4-3, H4-4). */
-export function markLatest(io: SwitchIO, id: string, floor: number | null, typed: ReadonlyArray<{ at: number; n: number }> = []): boolean {
-  const m = lastMark(io, id, floor)
-  if (!m) return false
-  const after = m.raw.slice(m.at + PROMPT_MARK.length)
+/** The strict grammar (HOLD-C R5 H5-1W/U): what follows a verified prompt mark is that prompt still waiting, the line being typed at it
+ *  and nothing more. Every mark ends its prompt (shellIntegration.ts), so a line feed after it is a line entered, or a program's output;
+ *  the alternate screen is a program's, and a wipe is no prompt's. `conpty` (Windows): ConPTY passes the mark through ahead of the line
+ *  break it paints before the prompt, so a line feed counts only once text has followed the mark (shellIntegration.ts PromptMarkOptions);
+ *  a line is entered by typing it, so its text comes first. */
+export function onlyDraftAfter(after: string, conpty = false): boolean {
+  const switches = [...after.matchAll(ALT_SCREEN)]
+  if (switches.length > 0 && switches[switches.length - 1][1] === 'h') return false
   if (WIPE.test(after)) return false
-  const n = typed.reduce((sum, w) => (w.at >= m.abs ? sum + w.n : sum), 0)
-  const size = io.size(id)
-  return promptDrawnLast(after, size, n > 0 ? Math.ceil(n / (size?.cols || 80)) : 0)
+  const text = after.replace(ESCAPES, '')
+  if (!conpty) return !text.includes('\n')
+  const first = text.search(/[^\x00-\x1f\x7f]/)
+  return first < 0 || !text.includes('\n', first)
+}
+
+/** Whether this terminal's own shell's verified prompt (its mark since `floor`) is the latest thing in it, under the strict grammar. */
+export function markLatest(io: SwitchIO, id: string, floor: number | null): boolean {
+  const after = afterMark(io, id, floor)
+  return after !== null && onlyDraftAfter(after, io.conpty === true)
 }
 
 /**
- * The gate for one terminal for one switch step. `start` is the agent's recorded start: verified marks count from it (markFloor), and
- * its `seenUpAt` is the agent seen running. `os` is the switch's memo of the OS's word: an OS that has said "still running" has seen the
- * agent. `record` is what an authorized launch Enter records (H4-6).
+ * The gate for one terminal for one switch step. Every key it writes is authorized by the OS and checked against the lease, in the turn
+ * it goes out (see the head of this file).
  */
-export function switchGate<P extends object>(io: SwitchIO, id: string, opts: { start?: AgentStartRecord; os: OsMemo; record?: (payload: P) => void }): SwitchGate {
-  const { start, os, record } = opts
+export function switchGate<P extends object>(io: SwitchIO, id: string, opts: GateOptions<P>): SwitchGate {
+  const { start, os, record, lease, programs, atFoot } = opts
+  const writer = (io as unknown as Record<symbol, RawWrite | undefined>)[WRITER]
   const began = io.end(id)
   let wrote = 0
   let lastAt = began
-  const typed: Array<{ at: number; n: number }> = []
-  // After a launch: the new agent's, from its Enter on, and the OS's "still running" answers counted from then.
+  // After a launch: the new agent's marks, from its Enter on.
   let launchedAt: number | null = null
-  let runsAtLaunch = 0
-  let launchSeen = false
 
   const floor = (): number | null => (launchedAt !== null ? launchedAt : markFloor(io, id, start))
-  const latest = (): boolean => markLatest(io, id, floor(), typed)
-  // The agent seen running: its start says so, or the OS said a program runs (since the launch, after one).
-  const seen = (): boolean => (launchedAt !== null ? launchSeen || (os.runs ?? 0) > runsAtLaunch : start?.seenUpAt !== undefined || os.known)
-  // Marks count from a point known to be after the agent's start: its record's, or this gate's launch.
-  const vouched = (): boolean => start !== undefined || launchedAt !== null
+  const latest = (): boolean => markLatest(io, id, floor())
+  const ran = (): void => {
+    os.known = true
+    os.runs = (os.runs ?? 0) + 1
+  }
+  // What every key needs in the turn it is written: the lease held, the deadline not passed, a writer.
+  const mayWrite = (): boolean => writer !== undefined && lease.held() && io.now() <= lease.deadline
+  const ask = async () => (io.inputHolder ? io.inputHolder(id).catch(() => null) : null)
 
-  // The OS's answer, asked now, with no output while it was asked: null where it can't tell, or output kept arriving.
-  const freshOs = async (): Promise<boolean | null> => {
-    if (!io.shellAlone) return null
+  // A shell key: the verified mark waited for a moment, then the OS asked with no output while it was asked. `put` writes the key, called
+  // in the turn the last check passed: an awaited return would let other turns run between them (H5-3).
+  const shellKey = async (put: () => true): Promise<boolean> => {
+    for (let t = 0; t < MARK_WAIT_MS && !latest(); t += MARK_POLL_MS) await io.sleep(MARK_POLL_MS)
+    if (!latest()) return false
     for (let i = 0; i < FRESH_TRIES; i++) {
       const before = io.end(id)
-      const alone = await io.shellAlone(id, true).catch(() => null)
-      if (io.end(id) !== before || alone === null) continue
-      if (alone === false) {
-        os.known = true
-        os.runs = (os.runs ?? 0) + 1
+      const h = await ask()
+      if (h && !h.shell) {
+        ran()
+        return false
       }
-      return alone
-    }
-    return null
-  }
-
-  // The shell's verified prompt the latest thing now; where this terminal's shell marks its prompts, its next one is waited for a
-  // moment (its report and its mark can come apart).
-  const markedNow = async (): Promise<boolean> => {
-    if (latest()) return true
-    if (afterMark(io, id, 0) === null) return false
-    for (let t = 0; t < MARK_WAIT_MS; t += MARK_POLL_MS) {
-      await io.sleep(MARK_POLL_MS)
-      if (latest()) return true
+      // Synchronous from here to the write (H5-3).
+      if (h === null || io.end(id) !== before) continue
+      return latest() && mayWrite() && put()
     }
     return false
   }
 
-  const authorized = async (kind: KeyKind, since: number): Promise<boolean> => {
-    if (kind === 'shell') {
-      const marked = await markedNow()
-      if (marked && vouched()) return true
-      return (await freshOs()) === true && (marked || seen())
+  // An agent key: a bracketed pair of answers naming the same program, the agent; output while they were asked is the agent's own (a
+  // spinner) and voids nothing.
+  const agentKey = async (since: number, put: () => true): Promise<boolean> => {
+    if (!io.promptState) return false
+    for (let i = 0; i < FRESH_TRIES; i++) {
+      const a = await ask()
+      if (a?.shell) return false
+      const b = a ? await ask() : null
+      if (b?.shell) return false
+      if (!a || !b) continue
+      ran()
+      if (!namesAgent(a, programs) || !namesAgent(b, programs) || !sameProgram(a, b)) continue
+      // Synchronous from here to the write (H5-3).
+      const marks = io.promptState(id)
+      if (!marks || marks.marks === 0 || !marks.entered) return false
+      const out = io.outputFrom(id, since)
+      if (promptsIn(out).length > 0 || hasPromptMark(out) || markLatest(io, id, 0)) return false
+      return atFoot() && mayWrite() && put()
     }
-    if ((await freshOs()) !== false) return false
-    const out = io.outputFrom(id, since)
-    return !latest() && promptsIn(out).length === 0 && !out.includes(PROMPT_MARK)
+    return false
   }
 
   return {
-    async write(kind, data, o = {}) {
-      if (!(await authorized(kind, o.since ?? began))) return false
-      lastAt = io.end(id)
-      io.write(id, data)
-      wrote++
-      typed.push({ at: lastAt, n: printable(data) })
-      if (o.launch && record) {
-        record(o.launch as P)
-        launchedAt = lastAt
-        runsAtLaunch = os.runs ?? 0
-        launchSeen = false
+    write(kind, data, o = {}) {
+      const put = (): true => {
+        lastAt = io.end(id)
+        writer!(id, data)
+        wrote++
+        lease.wrote++
+        if (o.launch && record) {
+          record(o.launch as P)
+          launchedAt = lastAt
+        }
+        return true
       }
-      return true
+      return kind === 'shell' ? shellKey(put) : agentKey(o.since ?? began, put)
     },
     get wrote() { return wrote },
     get lastAt() { return lastAt },
-    sawLaunched() { launchSeen = true },
   }
 }

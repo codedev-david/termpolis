@@ -260,11 +260,13 @@ export class RequestDispatcher {
   /**
    * Types the message, then presses Enter -- as two writes, not one.
    *
-   * The split lives HERE, on the remote path, and not inside the
-   * `write_to_terminal` MCP tool. That tool is raw by contract ("without
-   * pressing Enter") and local agents depend on it staying that way; a delay
-   * baked in there would slow every scripted write to buy something only a
-   * human-typed message needs. It does not live on the phone either: two relay
+   * The split is asked for HERE, on the remote path (`enterAfterMs`), and is
+   * not the `write_to_terminal` MCP tool's default. That tool is raw by contract
+   * ("without pressing Enter") and local agents depend on it staying that way; a
+   * delay baked in there would slow every scripted write to buy something only a
+   * human-typed message needs. Main makes both writes, under one hold of the
+   * terminal (mcpServer.ts writeThenEnter, HOLD-C R5 H5-4), so nothing types
+   * between them. It does not live on the phone either: two relay
    * messages would put network jitter in charge of the gap, and the fix would
    * need a new TestFlight build to reach anyone.
    *
@@ -272,7 +274,7 @@ export class RequestDispatcher {
    * client sending raw keystrokes still gets raw keystrokes. A bare newline is
    * likewise one call -- there is no body for it to settle behind.
    *
-   * Both writes are awaited and a failure in either is propagated. Reporting
+   * Both writes are awaited in main and a failure in either is propagated. Reporting
    * success when the Enter never landed would tell the phone to clear a
    * composer whose message is still sitting unsent on the desktop.
    */
@@ -285,17 +287,8 @@ export class RequestDispatcher {
     if (submit === null || submit.index === 0) {
       return this.mcp.callTool('write_to_terminal', { terminalId, text }, deviceId)
     }
-
-    await this.mcp.callTool(
-      'write_to_terminal',
-      { terminalId, text: text.slice(0, submit.index) },
-      deviceId,
-    )
-    await this.settle(SUBMIT_SETTLE_MS)
-    return this.mcp.callTool(
-      'write_to_terminal',
-      { terminalId, text: text.slice(submit.index) },
-      deviceId,
-    )
+    // One call: main writes the text, waits the settle and writes the Enter under one hold of the terminal, so nothing (an account
+    // switch, another writer) types between them (mcpServer.ts writeThenEnter, HOLD-C R5 H5-4).
+    return this.mcp.callTool('write_to_terminal', { terminalId, text, enterAfterMs: SUBMIT_SETTLE_MS }, deviceId)
   }
 }

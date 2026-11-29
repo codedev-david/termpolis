@@ -695,7 +695,9 @@ describe('MCP HTTP server', () => {
   it.each(Object.values(RELAUNCH_HELD))('tools/call on a terminal a relaunch holds answers with the lock\'s own words: %s', async (words) => {
     ;(handlers as any).relaunchLock = vi.fn((id: string) => (id === 'held' ? words : null))
     try {
-      for (const [name, args] of [['write_to_terminal', { terminalId: 'held', text: 'go', submit: true }], ['run_command', { terminalId: 'held', command: 'claude' }]] as const) {
+      // A prompt being sent there (RELAUNCH_HELD.submit): a submit waits behind it (HOLD-C R5 H5-4, its own test), a raw write is refused.
+      const write = words === RELAUNCH_HELD.submit ? { terminalId: 'held', text: 'go' } : { terminalId: 'held', text: 'go', submit: true }
+      for (const [name, args] of [['write_to_terminal', write], ['run_command', { terminalId: 'held', command: 'claude' }]] as const) {
         const res = await jsonRpcRequest(port, token, { jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: args }, id: 201 })
         const body = JSON.parse(res.body)
         expect(body.result.isError).toBe(true)
