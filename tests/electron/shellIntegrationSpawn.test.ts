@@ -459,14 +459,14 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       await quiet(500)
       state()
       // How readline joined the rows of the typed line: by the terminal's own wrap, or by a line feed of its own.
-      const fed = shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')
-      expect(both(line), `the rule on the typed line (rows joined by ${fed ? 'line feeds' : 'the terminal\'s wrap'})`)
-        .toEqual(fed ? ['screen-mismatch', 'screen-mismatch'] : [null, null])
-      expect(lineEntered(full, 't')).toBe(fed)
+      const lineFed = shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')
+      expect(both(line), `the rule on the typed line (rows joined by ${lineFed ? 'line feeds' : 'the terminal\'s wrap'})`)
+        .toEqual(lineFed ? ['screen-mismatch', 'screen-mismatch'] : [null, null])
+      expect(lineEntered(full, 't')).toBe(lineFed)
       // A line that is not what was typed: refused.
       expect(both(line + 'z')).toEqual(['screen-mismatch', 'screen-mismatch'])
       const at = state().marks
-      if (fed) {
+      if (lineFed) {
         expect(await gate.write('shell', '\r')).toBe(false)
         expect(gate.lastRefusal).toBe('screen-mismatch')
         expect(log).toEqual([line])

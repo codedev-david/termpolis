@@ -294,6 +294,21 @@ describe('AgySwitchSheet', () => {
     click('agy-switch-exited')
     await screen.findByTestId('flow')
     expect(agySwitch.mock.calls[1][0]).toMatchObject({ terminalId: 't1', step: 'exit', assumeExited: true })
+    expect(screen.queryByTestId('agy-switch-refusal')).toBeNull()
+  })
+
+  // HOLD-C R7 H7-6: the gate's reason for typing nothing, and what its keys left typed, are said under the question.
+  it('says the gate\'s reason and what its keys left typed when it asks', async () => {
+    answers = { 't1:exit': [{ kind: 'unknown-exit', refusal: 'agent-unproven', left: '/ex' }, { kind: 'exited', conversationId: 'c1' }] }
+    open('g2', [T1])
+    click('agy-switch-go')
+    await screen.findByTestId('agy-switch-ask')
+    expect(screen.getByTestId('agy-switch-refusal')).toHaveTextContent(
+      'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again. ' +
+      'Termpolis left this typed and not entered: "/ex". Remove it before you type there.',
+    )
+    click('agy-switch-exited')
+    await screen.findByTestId('flow')
   })
 
   it('stops when the user says agy may still run there, and puts the ended ones back', async () => {

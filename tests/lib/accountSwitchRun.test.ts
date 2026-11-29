@@ -191,6 +191,20 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
     expect(cardFor({ kind: 'busy' }, run, false)).toBeNull()
   })
 
+  // HOLD-C R7 H7-6: the card says the gate's reason in plain words, in place of the general advice where it has its own, and what the
+  // gate's keys left typed on the line.
+  it('says the gate\'s reason for typing nothing and what its keys left typed (H7-6)', () => {
+    expect(cardFor({ kind: 'unknown-exit', refusal: 'cmd-unsupported' }, run, false)?.now).toBe('Claude Code is as you left it, on personal. Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.')
+    expect(cardFor({ kind: 'unknown-exit', refusal: 'continuation' }, run, false)?.now).toBe('Claude Code is as you left it, on personal. The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.')
+    expect(cardFor({ kind: 'unknown-exit', osSees: true, refusal: 'agent-unproven' }, run, false)?.now).toBe(
+      'Claude Code is as you left it, on personal. Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again. Say it has exited only if the terminal is at its prompt.')
+    // A reason with no sentence of its own keeps the general advice.
+    expect(cardFor({ kind: 'unknown-exit', refusal: 'lease' }, run, false)?.now).toBe('Claude Code is as you left it, on personal. Quit Claude Code yourself, then press Try again.')
+    expect(cardFor({ kind: 'exit-unconfirmed', relaunched: true, refusal: 'screen-mismatch', left: '& { $env:CODEX_H' }, run, false)?.now).toBe(
+      'Claude Code may still be running here, on codedev. The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again. Termpolis left this typed and not entered: "& { $env:CODEX_H". Remove it before you type there.')
+    expect(cardFor({ kind: 'exit-unconfirmed', left: 'x' }, run, false)?.now).toBe('Claude Code may still be running here, on personal. Termpolis left this typed and not entered: "x". Remove it before you type there.')
+  })
+
   it('says what happened and what the terminal shows now, in a sentence each', () => {
     expect(cardFor({ kind: 'unknown-exit' }, run, false)).toMatchObject({ what: 'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.', now: 'Claude Code is as you left it, on personal. Quit Claude Code yourself, then press Try again.' })
     expect(cardFor({ kind: 'exit-unconfirmed' }, run, false)).toMatchObject({ what: 'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.', now: 'Claude Code may still be running here, on personal.' })
