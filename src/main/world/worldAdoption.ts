@@ -16,7 +16,7 @@
 // (pendingAdoptionKeys), and that record shows it is this folder's: it was handed over as this folder's when it was written.
 // So the copy is tried again on a later open, and the saved views follow it too.
 import type { WorldDoc } from '../../shared/world/types'
-import { pendingAdoptionKeys } from './annotations'
+import { pendingAdoptionKeys, recordAdoptionIntent } from './annotations'
 import type { WorldEntry, WorldSource } from './sources'
 
 export interface WorldAdoptionDeps {
@@ -81,8 +81,12 @@ export async function adoptWorldAliases(key: string, aliasKeys: readonly string[
   if (listed === null) return out // the older line stays in the recent list; opening it still opens this folder
   try {
     const hasNew = listed.some((e) => e.key === key)
-    for (const e of listed) {
-      if (!others.includes(e.key) || e.source.kind === 'design' || deps.keyOf(e.source) !== key) continue
+    const moving = listed.filter((e) => others.includes(e.key) && e.source.kind !== 'design' && deps.keyOf(e.source) === key)
+    // DSN R9 (D9-6): the intent goes down first. The record of the keys whose notes are to come to `key` is written before a
+    // line leaves the recent list, so a stop before the notes are adopted finds them again at the next open (`recorded`
+    // above); when it cannot be written the lines stay, and the next open adopts as this one would have.
+    if (deps.annotationsDir !== undefined && moving.length > 0 && !(await recordAdoptionIntent(deps.annotationsDir, key, moving.map((e) => e.key)))) return out
+    for (const e of moving) {
       if (!hasNew && out.entries.length === 0) await deps.registry.upsert(e.source, e.title)
       await deps.registry.remove(e.key)
       out.entries.push(e.key)

@@ -184,7 +184,7 @@ async function client(dir: string, id: string, seed: number, count: number): Pro
     waiting.set(r, resolve)
     void tell({ rid: r, intent })
   })
-  const notes = annotationClient(createAnnotationStore(dir), ask)
+  const notes = annotationClient(ask)
   const running = new Set<Promise<void>>()
   for (let n = 0; n < count; n++) {
     const copy = rand() < 0.2 ? KILL_COPIES[Math.floor(rand() * KILL_COPIES.length)] : null

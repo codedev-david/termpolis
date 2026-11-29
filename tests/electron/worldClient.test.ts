@@ -1921,7 +1921,8 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
 
   it('Opus R8-2 (D8-2): an applied op whose notes cannot be listed again answers the stored world with the note, and logs it', async () => {
     const real = createAnnotationStore(notes)
-    const annotations = { ...real, list: vi.fn(async () => { throw new Error('locked') }) }
+    // DSN R9 (D9-4): the notes are read again strictly, so a read that fails is never taken as none.
+    const annotations = { ...real, list: vi.fn(async () => { throw new Error('locked') }), listStrict: vi.fn(async () => { throw new Error('locked') }) }
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
       const { result } = await stopped(annotations, KEY, async (t, op) => {
@@ -1953,12 +1954,23 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
     expect(broken.settleOp).not.toHaveBeenCalled()
   })
 
-  it("a host's own error is answered as it is, never asked about", async () => {
-    const annotations = { ...createAnnotationStore(notes), settleOp: vi.fn(async () => 'applied' as const) }
-    const { client } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
-      t.reply = (m) => ({ kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'No part with that id.' } })
-    })
-    await expect(client.annotate(KEY, 'b1', claim as never)).rejects.toThrow('No part with that id.')
-    expect(annotations.settleOp).not.toHaveBeenCalled()
+  it("DSN R9 (D9-1): a host's own error is settled too: refused, it is answered as it is; applied, the add answers success", async () => {
+    for (const status of ['refused', 'applied'] as const) {
+      const real = createAnnotationStore(notes)
+      const annotations = { ...real, settleOp: vi.fn(async () => status) }
+      const { client } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
+        t.reply = (m) => (m.fn === 'get' ? { kind: 'result', id: m.id, ok: true, result: null } : { kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'No part with that id.' } })
+      })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const answer = client.annotate(KEY, 'b1', claim as never)
+        if (status === 'refused') await expect(answer).rejects.toThrow('No part with that id.')
+        else expect(await answer).toBeNull()
+      } finally {
+        warn.mockRestore()
+      }
+      expect(annotations.settleOp).toHaveBeenCalledTimes(1)
+      expect(annotations.settleOp.mock.calls[0]).toEqual([KEY, expect.stringMatching(/^[0-9a-f-]{36}:[0-9]+$/)])
+    }
   })
 })

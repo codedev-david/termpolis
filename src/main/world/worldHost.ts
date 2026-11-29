@@ -20,7 +20,7 @@ import type { GraphSnapshot } from '../codeGraph'
 import { lowerHostPriority } from '../hostPriority'
 import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
-import { addClaim, annotationClient, cleanClaim, createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore } from './annotations'
+import { addClaim, annotationClient, cleanClaim, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationList, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
 import { snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
@@ -45,7 +45,7 @@ import {
 import { normalizeToken, TOKEN_REJECTED_MESSAGE } from '../../shared/world/repoAccess'
 import { resolveGitBin } from '../binPath'
 import { LABEL_ANSWER_LIMIT_MS, type LabelDeps } from './label'
-import { createWorldStore, WORLD_SAVE_FAILED, WorldReadError, WorldSavedByNewerError, worldFileName, type WorldStore } from './worldStore'
+import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVE_FAILED, WorldReadError, WorldSavedByNewerError, worldFileName, type WorldStore } from './worldStore'
 import { retryLocked, sleepMs } from './storeFiles'
 import { isNewerWorld, migrateWorld, validateWorld } from '../../shared/world/validate'
 
@@ -648,7 +648,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const compile = async (input: StagedInput, d: CompileDeps): Promise<{ doc: WorldDoc; cache: StageCache | null }> =>
     plain ? { doc: await plain(input, d), cache: null } : compileWorldStaged(input, d)
   const createStore = deps.createStore ?? createWorldStore
-  const createAnnotations = deps.createAnnotations ?? ((dir: string) => annotationClient(createAnnotationStore(dir), askAnnotations))
+  // DSN R9 (D9-4): every read of a host's notes, like every write, is main's, in main's queue.
+  const createAnnotations = deps.createAnnotations ?? (() => annotationClient(askAnnotations))
   const readFile = deps.readFile ?? ((p: string) => readCapped(p))
   const readSource = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES))
   const readWorldText = deps.readWorldText ?? ((file: string) => fsp.readFile(file, 'utf8'))
@@ -818,13 +819,17 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   /**
    * DSN R6 (D6-1a): asks main to make a write on a project world's notes and waits for its answer, with no limit, as a
    * write main has started must be heard out (its queue may be behind a design's save). A post that fails, main gone,
-   * is WORLD_SAVE_FAILED and nothing is written; a host whose main is gone is stopped with it.
+   * is WORLD_SAVE_FAILED and nothing is written; a host whose main is gone is stopped with it. DSN R9 (D9-4): a read is
+   * asked the same way, and with main gone it is a read that failed (ANNOTATIONS_READ_FAILED).
    */
   const askAnnotations = (intent: AnnotationIntent): Promise<AnnotationAnswer> =>
     new Promise((resolve) => {
-      // D7-5: the port to main is closed, so no answer can come: the write fails at once, never waits.
+      const failed = (): AnnotationAnswer => (intent.op === 'list'
+        ? { ok: false, error: { message: WORLD_READ_FAILED, name: 'WorldReadError', code: 'ANNOTATIONS_READ_FAILED' } }
+        : { ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+      // D7-5: the port to main is closed, so no answer can come: the call fails at once, never waits.
       if (portClosed) {
-        resolve({ ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+        resolve(failed())
         return
       }
       const id = ++llmSeq
@@ -836,9 +841,24 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         post({ kind: 'annotations', id, intent })
       } catch {
         annotationsWaiting.delete(id)
-        resolve({ ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } })
+        resolve(failed())
       }
     })
+
+  /**
+   * DSN R9 (D9-6): a project world as loaded, with the notes main's store holds merged over the snapshot, so a note
+   * committed shows though the world's save after it failed. A design's load merges its own (withAnnotations). Notes that
+   * cannot be read leave the snapshot as saved (logged): never a world with its notes dropped.
+   */
+  const withNotes = async (st: HostState, key: string, doc: WorldDoc | null): Promise<WorldDoc | null> => {
+    if (doc === null || key.startsWith('design:')) return doc
+    try {
+      return mergeAnnotations(doc, (await st.annotations.listStrict(key)).byItem)
+    } catch (err) {
+      console.warn(`[world host] the world's notes could not be read; it shows as saved: ${String(err)}`)
+      return doc
+    }
+  }
 
   /** Asks main about test runs from `source`; null: no answer in time, so the runs are not known (fix round 3, N2). */
   const askRunsMain = (projectKey: string, source: 'transcript' | 'ci'): Promise<RunsAnswer | null> =>
@@ -1290,7 +1310,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // from the listing (drawFirst), if any. Export and Ask never see a first map (fix round 1, I1).
     get: async (projectKey: unknown, opts?: { provisional?: unknown }) => {
       const key = needKey(projectKey)
-      const stored = await st.store.load(key)
+      const stored = await withNotes(st, key, await st.store.load(key))
       if (stored) return stored
       if (opts?.provisional !== true) return null
       // A first map whose compile never came (the call that asked for it failed before it) is dropped, and the
@@ -1320,7 +1340,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         // the world's save turns it into a failure (each is logged). Notes that cannot be listed again show the one added.
         let byItem: Record<string, Claim[]> | null = null
         try {
-          byItem = await st.annotations.list(key)
+          byItem = (await st.annotations.listStrict(key)).byItem
         } catch (err) {
           console.warn(`[world host] a note was stored but the notes could not be read again; it is shown on its own: ${String(err)}`)
         }
@@ -1342,7 +1362,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       schedulerFor(st, key).notify(Array.isArray(files) ? files.filter(isStr) : [])
       return true
     },
-    read: async (projectKey: unknown, query: WorldQuery) => filterWorld(await st.store.load(needKey(projectKey)), query),
+    read: async (projectKey: unknown, query: WorldQuery) => {
+      const key = needKey(projectKey)
+      return filterWorld(await withNotes(st, key, await st.store.load(key)), query)
+    },
     cloneSource: async (url: unknown, ref?: unknown, access?: unknown): Promise<CloneSourceResult> => {
       const asked = accessRun(access)
       if ('error' in asked) return { ok: false, error: asked.error }
@@ -1584,9 +1607,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         return
       }
       if (msg.kind === 'annotations-result') {
-        // Anything but a plain yes is a no: the client rebuilds the error, WORLD_SAVE_FAILED when it carries none.
-        const answer = msg.answer as Partial<{ ok: boolean; error: { message: string; name: string; code?: string } }> | undefined
-        annotationsWaiting.get(msg.id)?.(answer?.ok === true ? { ok: true } : { ok: false, error: answer?.error as { message: string; name: string } })
+        // Anything but a plain yes is a no: the client rebuilds the error, WORLD_SAVE_FAILED when it carries none. DSN R9
+        // (D9-4): a yes to a read carries what main read (`value`), handed on as it came; the client reads a missing or
+        // malformed one as no notes.
+        const answer = msg.answer as Partial<{ ok: boolean; value: AnnotationList; error: { message: string; name: string; code?: string } }> | undefined
+        annotationsWaiting.get(msg.id)?.(answer?.ok === true
+          ? { ok: true, ...(answer.value !== null && typeof answer.value === 'object' ? { value: answer.value } : {}) }
+          : { ok: false, error: answer?.error as { message: string; name: string } })
         return
       }
       if (msg.kind === 'context-result') {

@@ -203,6 +203,32 @@ describe('annotation store', () => {
     }
   })
 
+  it('DSN R9 (D9-1): a corrupt file that cannot be moved aside, under an add that changes the record, is not put back over: it stays as it was', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const at = Date.UTC(2026, 10, 23, 1, 2, 3, 4)
+      const file = fileFor('k')
+      const record = `${file}${MOVED_SUFFIX}`
+      const crowded = (): number => {
+        crowd(file)
+        return at
+      }
+      const store = createAnnotationStore(dir, { now: crowded })
+      await mkdir(folder(), { recursive: true })
+      await writeFile(file, '{broken', 'utf8')
+      // The note was copied away from b1: adding it there again changes the record too (the change has two files).
+      const held = JSON.stringify({ b1: [JSON.stringify(person('fresh'))] })
+      await writeFile(record, held, 'utf8')
+      const err = await store.add('k', 'b1', person('fresh')).catch((e: unknown) => e)
+      expect(err).toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+      // Nothing of the change was written, so nothing is put back: the corrupt file is kept for inspection, never removed.
+      expect(await readFile(file, 'utf8')).toBe('{broken')
+      expect(await readFile(record, 'utf8')).toBe(held)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   describe('a file that parses but holds notes this version cannot read is backed up before an add (N1)', () => {
     const at = Date.UTC(2026, 10, 23, 1, 2, 3, 4)
     const backup = (): string => `${fileFor('k')}.2026-11-23T01-02-03-004Z-1.bad`
@@ -280,7 +306,8 @@ describe('annotation store', () => {
       expect(err).toBeInstanceOf(WorldReadError)
       expect(err).toMatchObject({ code: 'ANNOTATIONS_READ_FAILED', message: WORLD_READ_FAILED })
       expect(String((err as Error).message)).not.toContain(dir)
-      expect(warn.mock.calls[0][0]).toMatch(/^\[world annotations\] a world's annotations could not be read, so nothing was added: Error: EBUSY/)
+      // DSN R9 (D9-4): a write reads the record of moved notes first, so the record is the read that fails.
+      expect(warn.mock.calls[0][0]).toMatch(/^\[world annotations\] a world's record of moved notes could not be read: Error: EBUSY/)
       expect(await readFile(fileFor('k'), 'utf8')).toBe(kept)
       expect(kept).not.toBe(before)
       // a display read of the held file shows nothing, and writes nothing
@@ -544,8 +571,12 @@ describe('annotation store copyRenamed (WP5)', () => {
     const record = `${fileFor('k')}${MOVED_SUFFIX}`
     await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
     await expect(store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })).rejects.toThrow()
-    // DSN R7 (D7-3): the record is the copy's commit point. Without it the copy is taken back whole: only the old id shows.
-    expect(await store.list('k')).toEqual({ 'b-foo': [person('about A')] })
+    // DSN R7 (D7-3): the record is the copy's commit point. Without it the copy is taken back whole: only the old id holds the
+    // note. DSN R9 (D9-4): a record that cannot be read is an error, never "nothing moved", so a read shows nothing rather
+    // than what the record might hide.
+    await expect(store.listStrict('k')).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+    expect(await store.list('k')).toEqual({})
+    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo']).toHaveLength(1)
     expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo--a1']).toBeUndefined()
     await rm(record, { recursive: true, force: true })
     await store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })

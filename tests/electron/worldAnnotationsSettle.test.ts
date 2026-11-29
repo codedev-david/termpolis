@@ -76,34 +76,27 @@ describe('D6-3: the record of copied-away notes is written before the settled no
     expect(await annotations.list('design:x')).toEqual({ b: [person('X'), person('Y')], c: [person('Z')] })
   })
 
-  it("a reader applies the design to the notes file as read after it, so a note a later save's op list leaves out, final by then, still shows", async () => {
+  it("DSN R9 (D9-4): a reader started while a design's transaction runs reads in the queue after it, so a note the transaction made final shows, and one it took back does not", async () => {
     await createWorldStore(dir).save({ ...minimal(), projectKey: 'design:x' } as WorldDoc)
     const annotations = createAnnotationStore(dir)
     const store = withAnnotations(createWorldStore(dir), annotations)
     const base = { ...minimal(), projectKey: 'design:x' } as WorldDoc
-    let arrived: () => void = () => undefined
-    const atDesign = new Promise<void>((r) => { arrived = r })
-    let open: () => void = () => undefined
-    const gate: Gate = { suffix: worldFileName('design:x'), arrived, open: new Promise<void>((r) => { open = r }) }
     // Started outside the transaction, so the reader is one outside it (inside, it would read the transaction's notes).
     let startReading: () => void = () => undefined
     const reading = new Promise<void>((r) => { startReading = r }).then(() => annotations.list('design:x'))
-    // The first transaction adds P1 and saves the design recording it; a reader starts then, reads P1 pending, and is held
-    // just before it reads the design.
+    let read = false
+    void reading.then(() => { read = true })
     await store.transact!('design:x', async (tx) => {
       await annotations.add('design:x', 'b1', person('P1'), { tx })
       await store.save({ ...base, title: 'one' }, { tx })
-      faults.gate = gate
-      startReading()
-      await atDesign
-    })
-    // P1 is final now. The next transaction's save records only its own op, P2; the reader then reads that design.
-    await store.transact!('design:x', async (tx) => {
+      // P2 is never recorded by a save: the transaction's end takes it back.
       await annotations.add('design:x', 'b2', person('P2'), { tx })
-      await store.save({ ...base, title: 'two' }, { tx })
-      open()
-      expect(await reading).toEqual({ b1: [person('P1')], b2: [person('P2')] })
+      startReading()
+      await new Promise((r) => setTimeout(r, 50))
+      // The reader waits for the queue the transaction holds: it has read nothing, pending or not.
+      expect(read).toBe(false)
     })
+    expect(await reading).toEqual({ b1: [person('P1')] })
   })
 
   it('a save that landed keeps its adds final when the design cannot be read back as the transaction ends', async () => {
@@ -217,6 +210,9 @@ describe('D6-3: pending adds the file or the design does not explain', () => {
   })
 
   it('a note added again where it was copied away from, whose record write fails, is taken back hidden there, the record unchanged', async () => {
+    // DSN R9 (D9-1): the add stages the prior files in the notes file, then writes the record, which fails; so does the
+    // put-back of the record, the fault still set. The change stays staged (never committed, so never shown) until the
+    // next write on the file puts it back.
     await createWorldStore(dir).save({ ...minimal(), projectKey: 'design:x' } as WorldDoc)
     const annotations = createAnnotationStore(dir)
     await annotations.add('design:x', 'a', person('X'))
@@ -229,8 +225,12 @@ describe('D6-3: pending adds the file or the design does not explain', () => {
       faults.refuseTo = ''
     })
     expect(await readFile(`${notesFile('design:x')}${MOVED_SUFFIX}`, 'utf8')).toBe(record)
-    expect((await notesOnDisk('design:x'))[PENDING_KEY]).toBeUndefined()
     expect(await annotations.list('design:x')).toEqual({ b: [person('X'), person('Y')] })
+    await annotations.add('design:x', 'c', person('Z'))
+    expect(await readFile(`${notesFile('design:x')}${MOVED_SUFFIX}`, 'utf8')).toBe(record)
+    expect((await notesOnDisk('design:x'))[PENDING_KEY]).toBeUndefined()
+    expect((await notesOnDisk('design:x'))['#staged']).toBeUndefined()
+    expect(await annotations.list('design:x')).toEqual({ b: [person('X'), person('Y')], c: [person('Z')] })
   })
 
   it('a transaction whose pending entries are gone from the file when it ends (restored from a copy) has nothing to settle', async () => {

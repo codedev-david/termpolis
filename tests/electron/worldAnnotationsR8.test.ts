@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY, pendingAdoptionKeys, REFUSED_KEY, SELF_WAIT_MS } from '../../src/main/world/annotations'
+import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, nextAnnotationOp, PENDING_KEY, pendingAdoptionKeys, SELF_WAIT_MS } from '../../src/main/world/annotations'
 import type { StoreTx } from '../../src/main/world/worldStore'
 import type { Claim } from '../../src/shared/world/types'
 
@@ -138,7 +138,9 @@ describe('DSN R8: Opus R8 findings', () => {
     const a = {
       ...real,
       add: async (...args: Parameters<typeof real.add>) => { await real.add(...args); added = true },
-      list: async (key: string) => { if (added) throw Error('list locked'); return real.list(key) }
+      list: async (key: string) => { if (added) throw Error('list locked'); return real.list(key) },
+      // DSN R9 (D9-4, D9-6): the host's reads are strict, so the one after the add is the one that fails.
+      listStrict: async (...args: Parameters<typeof real.listStrict>) => { if (added) throw Error('list locked'); return real.listStrict(...args) }
     }
     const messages: unknown[] = []
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -252,70 +254,71 @@ describe('DSN R8: Opus R8 findings', () => {
     }
   }))
 
-  it('Opus R8-3 (D8-2): an op whose fence cannot be written stays fenced: its late intent is refused, writes nothing, and the next write fences it', () => sandbox(async (dir) => {
-    let failRefusal = 2
+  // DSN R9 (D9-2): the R8 fence written into the notes file is gone. Main's session holds every refusal (an exact set above a
+  // watermark), so a refusal needs no write: a disk that takes none cannot unfence an op.
+  it('Opus R8-3 (D9-2): an op refused while the disk takes no writes stays refused: its late intent writes nothing', () => sandbox(async (dir) => {
     const a = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        if (text.includes(REFUSED_KEY) && failRefusal-- > 0) throw Object.assign(new Error('disk full'), { code: 'ENOSPC', syscall: 'write' })
-        await write(file, text)
-      }
+      writeFileAtomic: async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC', syscall: 'write' }) }
     })
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      await expect(a.settleOp('k', 'lost')).rejects.toThrow()
-      // The late intent arrives: its transaction's begin cannot write the fence either, so nothing is written.
-      expect(await answerAnnotationIntent(a, { op: 'add', id: 'lost', key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false })
-      expect(await a.list('k')).toEqual({})
-      // Again, once the disk takes writes: the begin writes the fence, and the intent is refused.
-      expect(await answerAnnotationIntent(a, { op: 'add', id: 'lost', key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false, error: { code: 'WORLD_SAVE_FAILED' } })
-      expect(await a.list('k')).toEqual({})
-      expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[REFUSED_KEY]).toEqual(['lost'])
-      expect(await a.settleOp('k', 'lost')).toBe('refused')
-    } finally {
-      warn.mockRestore()
+    const plain = createAnnotationStore(dir)
+    for (const op of [nextAnnotationOp(), 'r8-3-lost']) {
+      expect(await a.settleOp('k', op)).toBe('refused')
+      expect(await answerAnnotationIntent(plain, { op: 'add', id: op, key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false, error: { code: 'WORLD_SAVE_FAILED' } })
+      expect(await plain.list('k')).toEqual({})
+      expect(await exists(notesFile(dir, 'k'))).toBe(false)
+      expect(await plain.settleOp('k', op)).toBe('refused')
     }
   }))
 
-  it('Opus R8-3 (D8-2): an op fenced and not yet written down is written by the next transaction on its file, whatever it does', () => sandbox(async (dir) => {
-    let failRefusal = 1
-    const a = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        if (text.includes(REFUSED_KEY) && failRefusal-- > 0) throw new Error('held')
-        await write(file, text)
-      }
-    })
-    await expect(a.settleOp('k', 'lost')).rejects.toThrow('held')
+  it('Opus R8-3 (D9-2): the next transaction on the file writes no fence, and the op stays refused', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const op = nextAnnotationOp()
+    expect(await a.settleOp('k', op)).toBe('refused')
     await a.add('k', 'b1', note('unrelated'))
     const file = JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))
-    expect(file[REFUSED_KEY]).toEqual(['lost'])
+    expect(Object.keys(file).filter((k) => k !== '#applied')).toEqual(['b1'])
     expect(texts(file.b1)).toEqual(['unrelated'])
+    expect(await answerAnnotationIntent(a, { op: 'add', id: op, key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false })
+    expect(texts((await a.list('k')).b1)).toEqual(['unrelated'])
   }))
 
-  it('Opus R8-6 (D8-3): adoption settles the alias file\'s pending copy first: one that landed is adopted and the entry leaves the alias file', () => sandbox(async (dir) => {
+  // DSN R9 (D9-1): a copy is applied by its last write or put back whole, so an alias file never holds a copy half done.
+  it('Opus R8-6 (D9-1): adoption takes an alias as it shows: a copy put back leaves its note under the old id, one applied under the new', () => sandbox(async (dir) => {
     const seed = createAnnotationStore(dir)
     await seed.add('alias', 'old', note('source'))
-    let failing = false
-    const copier = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        if (failing) throw Error('settle write failed')
-        await write(file, text)
-        if (text.includes(PENDING_KEY)) failing = true
+    // The copy's commit (the notes write right after its record) fails: the copy is put back whole and refused.
+    // Once put back whole; then again with the put-back failing too, which leaves the change staged in the file: adoption
+    // reads the alias as a transaction does, so it puts the change back first and takes what showed before it.
+    for (const [target, failures] of [['target', 1], ['target-staged', 2]] as const) {
+      let afterRecord = false
+      let left: number = failures
+      const copier = createAnnotationStore(dir, {
+        writeFileAtomic: async (file, text, write) => {
+          if (afterRecord && !file.endsWith('.moved') && left-- > 0) throw Error('commit failed')
+          afterRecord = file.endsWith('.moved')
+          await write(file, text)
+        }
+      })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        await expect(copier.copyRenamed('alias', { old: 'new' })).rejects.toThrow('commit failed')
+      } finally {
+        warn.mockRestore()
       }
-    })
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      await copier.copyRenamed('alias', { old: 'new' })
-    } finally {
-      warn.mockRestore()
+      const staged = Object.keys(JSON.parse(await readFile(notesFile(dir, 'alias'), 'utf8'))).filter((k) => k.startsWith('#') && k !== '#applied')
+      expect(staged).toEqual(failures === 1 ? [] : ['#staged'])
+      expect(await adoptAnnotationAliases(dir, target, ['alias'])).toEqual(['alias'])
+      expect(await seed.list(target)).toEqual({ old: [note('source')] })
     }
-    expect(JSON.parse(await readFile(notesFile(dir, 'alias'), 'utf8'))[PENDING_KEY]).toHaveLength(1)
-    expect(await adoptAnnotationAliases(dir, 'target', ['alias'])).toEqual(['alias'])
-    expect(JSON.parse(await readFile(notesFile(dir, 'alias'), 'utf8'))[PENDING_KEY]).toBeUndefined()
-    const target = await seed.list('target')
-    expect(target.new).toEqual([note('source')])
+    // Applied: the next adoption, of another alias with the copy done, takes the note under the new id only.
+    await seed.add('alias2', 'old', note('source2'))
+    await seed.copyRenamed('alias2', { old: 'new' })
+    expect(await adoptAnnotationAliases(dir, 'target2', ['alias2'])).toEqual(['alias2'])
+    const target = await seed.list('target2')
+    expect(target.new).toEqual([note('source2')])
     expect(target.old).toBeUndefined()
     // Only what shows is copied: the note the rename hid under the old id stays in the alias file alone.
-    expect(JSON.parse(await readFile(notesFile(dir, 'target'), 'utf8')).old).toBeUndefined()
+    expect(JSON.parse(await readFile(notesFile(dir, 'target2'), 'utf8')).old).toBeUndefined()
   }))
 })
 
@@ -396,77 +399,42 @@ describe('DSN R8: the edges of the rulings', () => {
 })
 
 describe('DSN R8: what each guard alone decides', () => {
-  it('D8-2: an op fenced while a nested transaction that outlived its root is still fencing the same file stays fenced, and is written down', () => sandbox(async (dir) => {
-    // op1 is fenced and written down as refused, but the write reports a failure, so it stays fenced in memory.
-    const failing = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        await write(file, text)
-        if (text.includes(REFUSED_KEY)) throw Error('reported failed after the rename')
-      }
-    })
-    await expect(failing.settleOp('B', 'op1')).rejects.toThrow('reported failed')
-    expect(JSON.parse(await readFile(notesFile(dir, 'B'), 'utf8'))[REFUSED_KEY]).toEqual(['op1'])
-    // Reads of B's file are counted; two of them are held: the nested begin's fence read and settleOp's first read.
-    let reads = 0
-    const gates = new Map<number, { reached: () => void, at: Promise<void>, open: () => void, opened: Promise<void> }>()
-    for (const n of [2, 3]) {
-      let reached!: () => void
-      let open!: () => void
-      const at = new Promise<void>((r) => { reached = r })
-      const opened = new Promise<void>((r) => { open = r })
-      gates.set(n, { reached, at, open, opened })
-    }
-    const a = createAnnotationStore(dir, {
-      readFile: async (file, enc) => {
-        if (file === notesFile(dir, 'B')) {
-          const gate = gates.get(++reads)
-          if (gate !== undefined) {
-            gate.reached()
-            await gate.opened
-          }
-        }
-        return readFile(file, enc)
-      }
-    })
+  it('D9-2: an op refused while a nested transaction that outlived its root is still running on the same file stays refused', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })
     let nested: Promise<void> = Promise.resolve()
     await a.transact('A', async (tx) => {
-      nested = a.transact('B', async () => undefined, tx)
-      await gates.get(2)!.at // the nested begin is reading B for its fence (op1 only)
+      nested = a.transact('B', () => held, tx)
     })
-    // The root ended, so the queue moves on: settleOp fences op2 on B in its turn, then reads B.
-    const answer = a.settleOp('B', 'op2')
-    await gates.get(3)!.at
-    gates.get(2)!.open() // the nested fence finds op1 written down and lets it go; op2, added meanwhile, is kept
+    const op = nextAnnotationOp()
+    const answer = a.settleOp('B', op)
+    release()
     await nested
-    gates.get(3)!.open()
     expect(await answer).toBe('refused')
-    expect(JSON.parse(await readFile(notesFile(dir, 'B'), 'utf8'))[REFUSED_KEY]).toEqual(['op1', 'op2'])
+    expect(await answerAnnotationIntent(a, { op: 'add', id: op, key: 'B', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false })
+    expect(await a.list('B')).toEqual({})
   }))
 
-  it('D8-3: a pending copy whose record cannot be read is settled by no one: the write rejects and leaves the entry pending', () => sandbox(async (dir) => {
+  it('D9-4: a write whose record cannot be read rejects and writes nothing; the next, with the record readable, lands', () => sandbox(async (dir) => {
     const a = createAnnotationStore(dir)
     await a.add('k', 'old', note('kept'))
-    const crashed = createAnnotationStore(dir, {
-      writeFileAtomic: async (file, text, write) => {
-        await write(file, text)
-        throw Error('stopped after notes rename')
-      }
-    })
-    await expect(crashed.copyRenamed('k', { old: 'new' })).rejects.toThrow('stopped')
+    await a.copyRenamed('k', { old: 'new' })
+    const before = await readFile(notesFile(dir, 'k'), 'utf8')
     const unreadable = createAnnotationStore(dir, {
+      sleep: async () => undefined,
       readFile: async (file, enc) => {
         if (file.endsWith('.moved')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
         return readFile(file, enc)
       }
     })
-    await expect(unreadable.add('k', 'b1', note('blocked'))).rejects.toBeTruthy()
-    expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[PENDING_KEY]).toHaveLength(1)
+    await expect(unreadable.add('k', 'b1', note('blocked'))).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+    expect(await readFile(notesFile(dir, 'k'), 'utf8')).toBe(before)
     await a.add('k', 'b1', note('after'))
     const shown = await a.list('k')
-    expect(texts(shown.old)).toEqual(['kept'])
-    expect(shown.new).toBeUndefined()
+    expect(texts(shown.new)).toEqual(['kept'])
+    expect(shown.old).toBeUndefined()
     expect(texts(shown.b1)).toEqual(['after'])
-    expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[PENDING_KEY]).toBeUndefined()
   }))
 
   it('D8-1: a handle whose function settled rejects at once, not behind a call of its own still landing', () => sandbox(async (dir) => {
@@ -498,13 +466,14 @@ describe('DSN R8: what each guard alone decides', () => {
       await sleep(10)
       expect(await race(a.add('k', 'b1', note('late'), { tx: kept }).catch((e: unknown) => e), 300)).toMatchObject({ code: 'TX_ENDED' })
       release()
-      await done
-      await slow
+      // DSN R9 (D9-3a): the slow write asks its own handle right before it touches the disk, and that handle has ended.
+      await expect(slow).rejects.toMatchObject({ code: 'TX_ENDED' })
+      await done.catch(() => undefined)
     } finally {
       release()
       warn.mockRestore()
     }
-    expect(texts((await a.list('k')).b1)).toEqual(['slow'])
+    expect((await a.list('k')).b1).toBeUndefined()
   }))
 
   it('D8-1: a handle of a transaction on another folder stands for nothing here: the call runs as any call without one', () => sandbox(async (dir) => {

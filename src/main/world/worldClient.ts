@@ -7,7 +7,6 @@
 // A host that exits rejects every call still waiting, and the next call starts a fresh one.
 // The transport factory at the bottom is the only Electron-aware code; worldHostTransport.test.ts covers it
 // against a stand-in utilityProcess.
-import { randomUUID } from 'crypto'
 import { access } from 'fs/promises'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
@@ -16,7 +15,7 @@ import { graphKeyForRoot, graphSnapshot, type GraphSnapshot } from '../codeGraph
 import { killUtility } from '../utilityKill'
 import { abortError } from '../hostLane'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type WorldDoc, type WorldProgressEvent, type WorldQuery, type WorldReadResult, type WorldUpdatedEvent } from '../../shared/world/types'
-import { addClaim, answerAnnotationIntent, cleanClaim, mergeAnnotations, type AnnotationStore } from './annotations'
+import { addClaim, answerAnnotationIntent, cleanClaim, mergeAnnotations, nextAnnotationOp, type AnnotationStore } from './annotations'
 import type { CloneSourceResult, SerializedError, UpdateSourceResult, WorldHead, WorldHostRequest, WorldHostResponse } from './worldHost'
 import { hideValue, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import type { TestRun } from './testStatus'
@@ -670,12 +669,15 @@ export function createWorldClient(
       // DSN R7 (D7-5): the add's op id is chosen here, so a call that gets no answer (it timed out, or the host stopped) asks
       // main whether the op was applied before it answers: a save that landed is never reported failed, and one main says
       // was not applied is refused from then on, so a late copy of it never lands.
-      const op = randomUUID()
+      // DSN R9 (D9-2): the op id is of this main's session, in sequence, so its refusal never expires (nextAnnotationOp).
+      // Any failure is settled so, not only a stopped host: an add main applied is never reported failed, and one it did not
+      // keeps its own error.
+      const op = nextAnnotationOp()
       try {
         return await call<WorldDoc>('annotate', [key, itemId, claim, op])
       } catch (err) {
         const store = opts.annotations
-        if (!(err instanceof Error) || err.message !== HOST_STOPPED_MESSAGE || !store || key.startsWith('design:')) throw err
+        if (!store || key.startsWith('design:')) throw err
         const failed = (): Error => toError({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
         let status: 'applied' | 'refused'
         try {
@@ -685,7 +687,7 @@ export function createWorldClient(
           console.warn(`[world] a note's save could not be confirmed, so it is reported failed: ${String(e)}`)
           throw failed()
         }
-        if (status === 'refused') throw failed()
+        if (status === 'refused') throw err instanceof Error && err.message === HOST_STOPPED_MESSAGE ? failed() : err
         // Applied: the note is stored, and nothing after this turns that into a failure. The answer is the stored world with
         // main's notes merged in, as the host answers it, or the note on its own when they cannot be listed.
         let doc: WorldDoc | null = null
@@ -701,7 +703,7 @@ export function createWorldClient(
         }
         const generatedAt = Math.max(Date.now(), doc.generatedAt + 1)
         try {
-          return { ...mergeAnnotations(doc, await store.list(key)), generatedAt }
+          return { ...mergeAnnotations(doc, (await store.listStrict(key)).byItem), generatedAt }
         } catch (e) {
           console.warn(`[world] a note was stored but the notes could not be read again; it is shown on its own: ${String(e)}`)
           return { ...addClaim(doc, itemId, cleanClaim(claim) as Claim), generatedAt }
