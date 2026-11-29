@@ -15,6 +15,7 @@ import { layoutPlacer } from '../../src/main/world/designer'
 import { createWorldStore, type StoreTx } from '../../src/main/world/worldStore'
 import { applyDesignPatch, emptyDesignDoc } from '../../src/shared/world/designPatch'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
+import { runtimeText } from '../../src/shared/world/runtimeNames'
 
 const note = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'person', ref: 'probe' }] })
 const gate = (): { open: () => void; wait: Promise<void> } => {
@@ -60,6 +61,157 @@ store.recover().then(() => store.add('project', 'x', { text: 'second', state: 'o
 }, 60_000)
 afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
+
+describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
+  /** A store whose notes-file writes fail on the given calls (counted from 1); every other write lands. */
+  const failing = (dir: string, fail: number[]) => {
+    let n = 0
+    return createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        n++
+        if (fail.includes(n)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+        await write(file, text)
+      }
+    })
+  }
+  const raw = async (dir: string, k: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(notesFile(dir, k), 'utf8'))
+  const warned = (warn: { mock: { calls: unknown[][] } }, words: string): boolean => warn.mock.calls.some(([m]) => String(m).includes(words))
+
+  it('a copy that landed but whose entry could not be settled shows (its record lists it), a reader whose record cannot be read or parsed hides it, and the next write settles it', () => sandbox(async (dir) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const k = 'project'
+      const a = failing(dir, [3])
+      await a.add(k, 'b1', note('n1'))
+      // Its entry pending, then the record (the commit point), then the settling write, which fails: the copy still landed.
+      await a.copyRenamed(k, { b1: 'c1' })
+      expect(warned(warn, 'landed but its entry could not be settled')).toBe(true)
+      expect((await raw(dir, k))['#pending']).toHaveLength(1)
+      expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+      // A record that cannot be read (not a missing one), does not parse, or is not an object: the copy is not known to have
+      // landed, so a reader hides it.
+      const record = `${notesFile(dir, k)}.moved`
+      const kept = await readFile(record, 'utf8')
+      const eio = createAnnotationStore(dir, {
+        readFile: async (file, enc) => {
+          if (file.endsWith('.moved')) throw Object.assign(new Error('io'), { code: 'EIO' })
+          return readFile(file, enc)
+        }
+      })
+      expect((await eio.list(k)).c1).toBeUndefined()
+      for (const bad of ['not json', '"text"', '[1]']) {
+        await writeFile(record, bad)
+        expect((await a.list(k)).c1).toBeUndefined()
+      }
+      await writeFile(record, kept)
+      // The next write's transaction settles the landed copy first.
+      await a.add(k, 'b2', note('n2'))
+      expect((await raw(dir, k))['#pending']).toBeUndefined()
+      expect(await a.list(k)).toEqual({ c1: [note('n1')], b2: [note('n2')] })
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('a copy whose record cannot be written and whose take-back fails too rejects with the record\'s error, stays hidden, and the next write takes it back', () => sandbox(async (dir) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const k = 'project'
+      const a = failing(dir, [3])
+      await a.add(k, 'b1', note('n1'))
+      const record = `${notesFile(dir, k)}.moved`
+      await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
+      const err = await a.copyRenamed(k, { b1: 'c1' }).then(() => null, (e: Error & { code?: string }) => e)
+      expect(err).toBeInstanceOf(Error)
+      expect(err?.code).not.toBe('ENOSPC')
+      expect(warned(warn, 'a rename copy that failed could not be taken back now')).toBe(true)
+      expect((await raw(dir, k))['#pending']).toHaveLength(1)
+      expect(await a.list(k)).toEqual({ b1: [note('n1')] })
+      await rm(record, { recursive: true, force: true })
+      await a.add(k, 'b2', note('n2'))
+      const after = await raw(dir, k)
+      expect(after['#pending']).toBeUndefined()
+      expect(after.c1).toBeUndefined()
+      expect(await a.list(k)).toEqual({ b1: [note('n1')], b2: [note('n2')] })
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it("in one transaction a design add pending and a rename copy: the copy settles only itself, the end takes back the unrecorded add and leaves a copy still pending to the next write", () => sandbox(async (dir) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const k = 'design:p'
+      const a = failing(dir, [4])
+      await a.add(k, 'b1', note('n1'))
+      await a.transact(k, async (tx) => {
+        await a.add(k, 'b2', note('mine'), { tx })
+        // The copy's settling write (the 4th) fails: its entry stays pending beside the add's.
+        await a.copyRenamed(k, { b1: 'c1' }, { tx })
+      })
+      expect((await raw(dir, k))['#pending']).toHaveLength(1)
+      expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+      await a.add(k, 'b3', note('n3'))
+      expect((await raw(dir, k))['#pending']).toBeUndefined()
+      expect(await a.list(k)).toEqual({ c1: [note('n1')], b3: [note('n3')] })
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('a design add that showed a note copied away again, taken back at the end, hides it again under the old id', () => sandbox(async (dir) => {
+    const k = 'design:m'
+    const a = createAnnotationStore(dir)
+    await a.add(k, 'b1', note('n1'))
+    await a.copyRenamed(k, { b1: 'c1' })
+    expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+    await a.transact(k, async (tx) => {
+      await a.add(k, 'b1', note('n1'), { tx })
+      expect((await a.listStrict(k, undefined, tx)).byItem.b1).toEqual([note('n1')])
+    })
+    expect(await a.list(k)).toEqual({ c1: [note('n1')] })
+  }))
+
+  it("a note added again where a record with no copies listed hid it removes the record once it holds nothing", () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = createAnnotationStore(dir)
+    await a.add(k, 'b1', note('n1'))
+    await a.copyRenamed(k, { b1: 'c1' })
+    const record = `${notesFile(dir, k)}.moved`
+    // As an older build leaves it: the hidden notes, no list of copies that landed.
+    const { ['#ops']: _ops, ...hidden } = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>
+    await writeFile(record, JSON.stringify(hidden))
+    await a.add(k, 'b1', note('n1'))
+    expect(existsSync(record)).toBe(false)
+    expect(await a.list(k)).toEqual({ b1: [note('n1')], c1: [note('n1')] })
+  }))
+
+  it("a copy never brings a second running-names claim to an id that has one", () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = createAnnotationStore(dir)
+    await a.add(k, 'b1', note(runtimeText(['a'])))
+    await a.add(k, 'c1', note(runtimeText(['b'])))
+    await a.copyRenamed(k, { b1: 'c1' })
+    expect((await a.list(k)).c1).toEqual([note(runtimeText(['b']))])
+  }))
+
+  it('replays: an intent add of a note already there is marked applied, nothing renamed writes nothing, and a copy replayed copies nothing again', () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = createAnnotationStore(dir)
+    await a.add(k, 'b1', note('n1'))
+    await a.add(k, 'b1', note('n1'), { op: 'dup' })
+    expect((await raw(dir, k))['#applied']).toEqual(['dup'])
+    expect(await a.list(k)).toEqual({ b1: [note('n1')] })
+    const before = await readFile(notesFile(dir, k), 'utf8')
+    await a.copyRenamed(k, { b1: 'b1' })
+    expect(await readFile(notesFile(dir, k), 'utf8')).toBe(before)
+    expect(existsSync(`${notesFile(dir, k)}.moved`)).toBe(false)
+    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })
+    await a.add(k, 'b1', note('n2'))
+    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })
+    expect(await a.list(k)).toEqual({ c1: [note('n1')], b1: [note('n2')] })
+  }))
 })
 
 describe('DSN R7: Codex round 4 probes', () => {

@@ -20,7 +20,7 @@ import { MAX_PROMPT_CHARS, MAX_SUMMARY_CHARS, summarize } from './askContext'
 import { createKeyedLock } from './keyedLock'
 import { districtRadius, layoutWorld, placeBuilding } from './layout'
 import type { SourceRegistry, WorldSource } from './sources'
-import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, type WorldStore } from './worldStore'
+import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, type StoreTx, type WorldStore } from './worldStore'
 
 export interface DesignerDeps {
   exec: (req: ExecRequest, deps: ExecDeps) => Promise<ExecResult>
@@ -316,10 +316,12 @@ export function createDesigner(deps: DesignerDeps): Designer {
     }
   }
 
-  /** Saves a design; WORLD_SAVED_BY_NEWER when the store found a newer Termpolis saved it just before (DSN Round 1, item 4). */
-  const save = async (doc: WorldDoc): Promise<void> => {
+  /** Saves a design; WORLD_SAVED_BY_NEWER when the store found a newer Termpolis saved it just before (DSN Round 1, item 4).
+   *  Inside a transaction it is handed the handle (`tx`, DSN R7 D7-2): without it the save would queue behind the
+   *  transaction it runs in. */
+  const save = async (doc: WorldDoc, tx?: StoreTx): Promise<void> => {
     try {
-      await deps.store.save(doc)
+      await (tx ? deps.store.save(doc, { tx }) : deps.store.save(doc))
     } catch {
       throw new DesignFailure(DESIGN_SAVE_FAILED)
     }
@@ -328,12 +330,12 @@ export function createDesigner(deps: DesignerDeps): Designer {
 
   /** The stored design for a key, or a DesignFailure (bad key or none stored: not found; a design or its notes that cannot
    *  be read: the read-failure words, DSN R5 T4; any other error: open failed). */
-  const open = async (key: string): Promise<{ id: string; doc: WorldDoc }> => {
+  const open = async (key: string, tx?: StoreTx): Promise<{ id: string; doc: WorldDoc }> => {
     const m = DESIGN_KEY_RE.exec(key)
     if (!m) throw new DesignFailure(DESIGN_NOT_FOUND)
     let doc: WorldDoc | null
     try {
-      doc = await deps.store.load(key)
+      doc = await (tx ? deps.store.load(key, { tx }) : deps.store.load(key))
     } catch (err) {
       throw new DesignFailure(err instanceof WorldReadError ? WORLD_READ_FAILED : DESIGN_OPEN_FAILED)
     }
@@ -345,12 +347,13 @@ export function createDesigner(deps: DesignerDeps): Designer {
    * DSN R5, R6: runs `work` as the one transaction on the design's notes, claims and names, when the store has one: main's
    * one queue for the folder runs it alone (D6-1a), and a note it added is kept only when the design's save records it
    * (D6-3). A failure outside a DesignFailure is the save's, or, for a design or notes that cannot be read, the read-failure
-   * words.
+   * words. DSN R7 (D7-2): `work` is handed the transaction's handle, and passes it to every load, save and note it makes in
+   * the transaction: nothing joins one implicitly.
    */
-  const inTx = async <T>(key: string, work: () => Promise<T>): Promise<T> => {
+  const inTx = async <T>(key: string, work: (tx?: StoreTx) => Promise<T>): Promise<T> => {
     if (!deps.store.transact) return work()
     try {
-      return await deps.store.transact(key, work)
+      return await deps.store.transact(key, (tx) => work(tx))
     } catch (err) {
       if (err instanceof DesignFailure) throw err
       throw new DesignFailure(err instanceof WorldReadError ? WORLD_READ_FAILED : DESIGN_SAVE_FAILED)
@@ -364,9 +367,9 @@ export function createDesigner(deps: DesignerDeps): Designer {
    * `hold` sees the patch first: true leaves the design as it is, and out is the stored design (D3).
    */
   const mutate = async (
-    key: string, ops: DesignOp[], check?: (doc: WorldDoc) => void, hold?: (patch: DesignPatchResult) => boolean
+    key: string, ops: DesignOp[], check?: (doc: WorldDoc) => void, hold?: (patch: DesignPatchResult) => boolean, tx?: StoreTx
   ): Promise<{ patch: DesignPatchResult; out: WorldDoc }> => {
-    const doc = writable((await open(key)).doc)
+    const doc = writable((await open(key, tx)).doc)
     // A refine checks here, after the last wait before its save, that it was not cancelled meanwhile and that the
     // parts it changes are as its agent saw them (D2).
     check?.(doc)
@@ -374,7 +377,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
     if (patch.applied === 0) return { patch, out: patch.doc }
     if (hold?.(patch)) return { patch, out: doc }
     const out = { ...patch.doc, generatedAt: now() }
-    await save(out)
+    await save(out, tx)
     return { patch, out }
   }
 
@@ -420,7 +423,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
         stillMine(key, mine)
         unchangedSince(doc, current, reply.ops)
       }
-      const { patch, out } = await designLock(key, () => inTx(key, () => mutate(key, reply.ops, check, (p) => p.removed.length > 0)))
+      const { patch, out } = await designLock(key, () => inTx(key, (tx) => mutate(key, reply.ops, check, (p) => p.removed.length > 0, tx)))
       const next = summarize(summary, message, reply.text)
       const skipped = patch.skipped.length + reply.dropped
       const result: DesignRefineResult = { doc: out, text: reply.text, applied: patch.applied, skipped, summary: next, tokens: reply.tokens }
@@ -440,7 +443,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
         stillMine(key, h.mine)
         unchangedSince(h.read, current, h.ops)
       }
-      const { patch, out } = await designLock(key, () => inTx(key, () => mutate(key, h.ops, check)))
+      const { patch, out } = await designLock(key, () => inTx(key, (tx) => mutate(key, h.ops, check, undefined, tx)))
       // tokens 0: the agent's run was counted when the refine answered.
       return { doc: out, text: h.text, applied: patch.applied, skipped: patch.skipped.length + h.dropped, summary: h.summary, tokens: 0 }
     },
@@ -452,8 +455,8 @@ export function createDesigner(deps: DesignerDeps): Designer {
         // file second, recording that op id. A save that fails, or that finds a newer Termpolis saved the design, records
         // nothing, so the transaction's end takes back exactly that op's claim and puts back what its cap took, never a
         // snapshot: another edit stays, and nothing reported failed shows, after a reload or a crash.
-        const done = await inTx(key, async () => {
-          const doc = writable((await open(key)).doc)
+        const done = await inTx(key, async (tx) => {
+          const doc = writable((await open(key, tx)).doc)
           if (!hasPart(doc, itemId)) throw new DesignFailure(NO_PART)
           if (clean === null) throw new DesignFailure(DESIGN_SAVE_FAILED)
           // The design file holds none of the notes the store holds, the new one included (DSN R3-2). What it holds now is
@@ -461,7 +464,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
           // D4-7): notes that cannot be read are not taken for none.
           let before: Record<string, Claim[]>
           try {
-            before = (await deps.annotations.listStrict(key)).byItem
+            before = (await (tx ? deps.annotations.listStrict(key, undefined, tx) : deps.annotations.listStrict(key))).byItem
           } catch (err) {
             throw new DesignFailure(err instanceof WorldReadError ? WORLD_READ_FAILED : DESIGN_SAVE_FAILED)
           }
@@ -473,11 +476,15 @@ export function createDesigner(deps: DesignerDeps): Designer {
             ? { ...doc, runtimeNames: { ...doc.runtimeNames, [itemId]: namesOfRuntimeText(clean.text) }, generatedAt }
             : { ...doc, generatedAt }
           try {
-            await deps.annotations.add(key, itemId, clean)
+            // DSN R7 (D7-2): handed the transaction, the add is pending until the save records it.
+            await (tx ? deps.annotations.add(key, itemId, clean, { tx }) : deps.annotations.add(key, itemId, clean))
           } catch {
             throw new DesignFailure(DESIGN_SAVE_FAILED)
           }
-          await save(saved)
+          // DSN R7 (Opus NIT 6), an accepted limit: a save that writes the design and then rejects (a step after the write
+          // fails) answers DESIGN_SAVE_FAILED, yet the design on the disk records the op, so the transaction's end keeps the
+          // note (it decides by what the design records, D7-4). The note shows after a reload though the answer said failed.
+          await save(saved, tx)
           return { saved, before, clean }
         })
         // The answer is read last, after the transaction: what the store holds then.
@@ -496,7 +503,7 @@ export function createDesigner(deps: DesignerDeps): Designer {
       const list = ops as DesignOp[]
       if ('key' in target) {
         const key = target.key
-        const { patch } = await designLock(key, () => inTx(key, () => mutate(key, list, undefined, refuseRemovals)))
+        const { patch } = await designLock(key, () => inTx(key, (tx) => mutate(key, list, undefined, refuseRemovals, tx)))
         return { key, applied: patch.applied, skipped: patch.skipped.length }
       }
       const id = deps.newId()

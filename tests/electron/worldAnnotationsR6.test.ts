@@ -86,8 +86,8 @@ describe('DSN R6, Codex round 3 probes', () => {
     const a = createAnnotationStore(dir)
     const store = withAnnotations(createWorldStore(dir), a)
     await store.save(design())
-    await store.transact!(KEY, async () => {
-      await a.add(KEY, 'api', note(1))
+    await store.transact!(KEY, async (tx) => {
+      await a.add(KEY, 'api', note(1), { tx })
     })
     expect(await apiNotes()).not.toContain('note 1')
   })
@@ -218,11 +218,11 @@ describe('DSN R6, D6-2 and D6-3: op ids and pending claims', () => {
     await store.save(design())
     // The process dies just after the design's rename, before the claim is finalized.
     const orig = a.transact.bind(a)
-    const spy = { ...a, transact: <T>(key: string, work: Parameters<AnnotationStore['transact']>[1]) => orig(key, async (tx) => {
+    const spy = { ...a, transact: <T>(key: string, work: Parameters<AnnotationStore['transact']>[1], handle?: Parameters<AnnotationStore['transact']>[2]) => orig(key, async (tx) => {
       const out = await work(tx) as T
       if (crash) atCrash = await readFile(annotationsFile(), 'utf8')
       return out
-    }) } as AnnotationStore
+    }, handle) } as AnnotationStore
     const crashing = withAnnotations(createWorldStore(dir), spy)
     crash = true
     await designerOn(crashing, spy).annotate(KEY, 'api', note(3))
@@ -242,8 +242,8 @@ describe('DSN R6, D6-2 and D6-3: op ids and pending claims', () => {
     await store.save(design())
     for (let n = 0; n < 20; n++) await a.add(KEY, 'api', note(n))
     let atCrash = ''
-    await store.transact!(KEY, async () => {
-      await a.add(KEY, 'api', note(20))
+    await store.transact!(KEY, async (tx) => {
+      await a.add(KEY, 'api', note(20), { tx })
       atCrash = await readFile(annotationsFile(), 'utf8')
     })
     await writeFile(annotationsFile(), atCrash, 'utf8')

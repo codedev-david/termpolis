@@ -34,14 +34,14 @@ export interface LabelCache {
 export interface WorldStore {
   /** The stored world (marked savedByNewer when a newer Termpolis wrote it); null when there is none or it was broken
    *  and is now moved aside. Rejects with WorldReadError when the file cannot be read, backed up or moved aside. */
-  load(projectKey: string): Promise<WorldDoc | null>
+  load(projectKey: string, opts?: WorldLoadOptions): Promise<WorldDoc | null>
   /** Stores a world. Over a newer Termpolis's world it writes nothing and marks the doc savedByNewer: a compile's world
    *  (`compiled`) is kept in memory, what a load then shows, so the world is compiled once per run (sign-off #16); any
    *  other save is refused and leaves that copy as it was (DSN R4 D4-2, DSN R5 T6). A file this store
    *  has not loaded is loaded first, so a save rejects (WorldReadError) wherever that load would. */
   save(doc: WorldDoc, opts?: WorldSaveOptions): Promise<void>
   /** DSN R5: runs `work` as the one transaction on the world's notes, claims and names (withAnnotations). */
-  transact?<T>(projectKey: string, work: (tx: StoreTx) => Promise<T>): Promise<T>
+  transact?<T>(projectKey: string, work: (tx: StoreTx) => Promise<T>, tx?: StoreTx): Promise<T>
   labelCache: LabelCache
   /** The project's stage cache; null when there is none or it has the wrong shape. Never rejects. */
   loadStages?(projectKey: string): Promise<StageCache | null>
@@ -52,6 +52,14 @@ export interface WorldStore {
 /** How a world is saved: `compiled` for the world a compile made (WorldStore.save). */
 export interface WorldSaveOptions {
   compiled?: boolean
+  /** DSN R7 (D7-2): the transaction the save runs in, when it runs inside one (withAnnotations). A save inside a transaction
+   *  passes its handle: without it the save queues behind that transaction, which waits for the save. */
+  tx?: StoreTx
+}
+
+/** DSN R7 (D7-2): how a world is loaded: inside a transaction (`tx`, its handle), when the load runs in one. */
+export interface WorldLoadOptions {
+  tx?: StoreTx
 }
 
 /** DSN R6 (D6-3): a transaction on a world's notes. `pending` gives the op ids of the notes it added that are not final yet,

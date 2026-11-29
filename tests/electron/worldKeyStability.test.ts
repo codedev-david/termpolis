@@ -517,10 +517,10 @@ describe('adoptAnnotationAliases', () => {
       const held = new Promise<void>((r) => { release = r })
       let entered: () => void = () => undefined
       const inside = new Promise<void>((r) => { entered = r })
-      const hold = store.transact('new-key', async () => {
+      const hold = store.transact('new-key', async (tx) => {
         entered()
         await held
-        await store.add('new-key', 'b2', claim('added first'))
+        await store.add('new-key', 'b2', claim('added first'), { tx })
       })
       await inside
       const adopt = adoptAnnotationAliases(dir, 'new-key', ['old-key'])

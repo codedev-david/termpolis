@@ -1,60 +1,68 @@
-// DSN R6 (D6-1a, D6-2, D6-3): the real-process proof that one writer in main keeps every acknowledged notes write through
-// kills. Each seed runs a world's notes through three lives of a writer (main's side: annotationsKill.child.ts, bundled and
-// forked as a plain node child) with two world hosts (clients that send intents, never writing a file) per life, and ends
-// every life with SIGKILL at a random point: the writer's or a host's, during the start-up settling, inside a write, or
-// between a design's notes and its save. Then the restart: the store settles what was left (recover), and the test checks
+// DSN R7 (D7-7): the real-process proof that the production writer keeps every acknowledged notes write through kills, and
+// shows an unanswered one only if it reached its commit point. Each seed runs a world's notes through three lives of main's
+// writer (annotationsKill.child.ts, bundled and forked as a plain node child: startAnnotationWrites, alias adoption,
+// answerAnnotationIntent and the designer's annotate, with no transaction of the test's own) with two world hosts per life
+// that send adds and rename copies, sometimes a second launch started while the writer runs, and ends every life with
+// SIGKILL at a random point: while the writer settles or adopts, inside a write, or between a write's steps. Then the
+// restart: the store settles what was left (recover) and adopts again, as main does, and the test checks
 //
-//   * every acknowledged write survives, and nothing evicted by a write that was taken back is missing (an exact match of
-//     every item's notes, the newest 20 kept, against the writes that landed);
-//   * nothing that was not acknowledged is visible, save at most the one write each killed life had in flight;
-//   * a design's names and its title come from the same change, never a failed one, and no pending add is left.
+//   * the ops the notes file marks applied are every acknowledged op, and any other one reached its commit point (the
+//     writer's fsynced log); an op answered failed never landed;
+//   * what every item shows is exactly what the landed ops make when replayed, in the order they committed, through the
+//     production store with no kill (so no copy shows half done, and nothing acknowledged or adopted is lost);
+//   * a design shows every acknowledged change and, of the ones unanswered, only one that reached its commit point;
+//   * no pending entry is left, and the second launch renamed no file and had its add refused.
 //
-// Every child reports what it did itself (ready, answers, a design change begun and saved): nothing here lists processes.
+// Every child reports what it did itself (ready, answers, a design change begun and answered): nothing here lists processes.
 import { fork, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY, type AnnotationAnswer } from '../../src/main/world/annotations'
+import {
+  adoptAnnotationAliases, answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY,
+  withAnnotations, type AnnotationAnswer, type AnnotationIntent
+} from '../../src/main/world/annotations'
 import { createWorldStore } from '../../src/main/world/worldStore'
-import { runtimeText } from '../../src/shared/world/runtimeNames'
-import type { WorldDoc } from '../../src/shared/world/types'
-import { designChange, KILL_DESIGN, KILL_ITEMS, KILL_PROJECT, person } from './annotationsKill.child'
+import { isRuntimeText, runtimeText } from '../../src/shared/world/runtimeNames'
+import type { Claim, WorldDoc } from '../../src/shared/world/types'
+import { designClaim, designerOf, KILL_ALIAS, KILL_DESIGN, KILL_PROJECT, person } from './annotationsKill.child'
 
 const SEEDS = 200
 const LIVES = 3
 // Seeds run side by side, as many as the processors allow up to 16 (each seed is a writer and two hosts at a time).
 const AT_ONCE = Math.max(4, Math.min(16, availableParallelism()))
-const HOT = (item: string): string[] => Array.from({ length: MAX_ANNOTATIONS_PER_ITEM }, (_, k) => `hot-${item}-${k}`)
+const HOT = (item: string, n = MAX_ANNOTATIONS_PER_ITEM): string[] => Array.from({ length: n }, (_, k) => `hot-${item}-${k}`)
 
 let root = ''
 let child = ''
-let designFile = ''
 let template = ''
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'tp-notes-kill-'))
   child = join(root, 'child.cjs')
   await build({ entryPoints: [join(__dirname, 'annotationsKill.child.ts')], bundle: true, platform: 'node', format: 'cjs', outfile: child, logLevel: 'silent' })
-  // The design: the minimal world as a design, with no notes in its file (so nothing moves into the store but what the
-  // test adds).
+  // The design: the minimal world as a design, with no notes in its file, then, through the designer, change 0 (b1's names),
+  // a note on b1 and twenty on b2, so the next note on b2 evicts one acknowledged.
+  template = join(root, 'template')
   const doc = JSON.parse(readFileSync(join(__dirname, '../shared/fixtures/world.min.json'), 'utf8')) as WorldDoc
   doc.projectKey = KILL_DESIGN
   for (const part of [...doc.buildings, ...doc.edges]) part.claims = []
-  designFile = join(root, 'design.json')
-  writeFileSync(designFile, JSON.stringify(doc))
-  // Every item starts full, with acknowledged notes the next write evicts: change 0 of the design, a note on b1, twenty on
-  // b2 (change 0's note evicted), and twenty on each project item.
-  template = join(root, 'template')
-  await designChange(template, JSON.stringify(doc), 0)
   const notes = createAnnotationStore(template)
-  await notes.add(KILL_DESIGN, 'b1', person('hot-b1'))
-  for (const text of HOT('b2')) await notes.add(KILL_DESIGN, 'b2', person(text))
-  for (const item of KILL_ITEMS) for (const text of HOT(item)) await notes.add(KILL_PROJECT, item, person(text))
-}, 60_000)
+  await withAnnotations(createWorldStore(template), notes).save(doc)
+  const designer = designerOf(template, notes)
+  await designer.annotate(KILL_DESIGN, designClaim(0).item, designClaim(0).claim)
+  await designer.annotate(KILL_DESIGN, 'b1', person('hot-b1'))
+  for (const text of HOT('b2')) await designer.annotate(KILL_DESIGN, 'b2', person(text))
+  // The project's notes under its older key only, for the writer to adopt: a and b full, room for five more on c (a copy
+  // into it takes the newest that fit and hides the rest on the old id), and three on z, which nothing else touches.
+  for (const item of ['a', 'b']) for (const text of HOT(item)) await notes.add(KILL_ALIAS, item, person(text))
+  for (const text of HOT('c', MAX_ANNOTATIONS_PER_ITEM - 5)) await notes.add(KILL_ALIAS, 'c', person(text))
+  for (const text of HOT('z', 3)) await notes.add(KILL_ALIAS, 'z', person(text))
+}, 120_000)
 
 afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -72,10 +80,13 @@ const mulberry = (seed: number): (() => number) => {
 }
 
 type Status = 'sent' | 'ok' | 'fail'
-interface Sent { text: string; item: string; life: number; status: Status }
+interface Sent { intent: AnnotationIntent; life: number; status: Status }
 interface Change { life: number; status: Status }
-interface Stats { lives: number; beforeReady: number; acked: number; changes: number; inFlight: number; guarded: number; ms: number }
-interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; log: string[]; ready: Set<number>; stats: Stats }
+interface Stats {
+  lives: number; beforeReady: number; acked: number; copies: number; unansweredLanded: number; changes: number; inFlight: number
+  seconds: number; guarded: number; ms: number
+}
+interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; seconds: string[][]; log: string[]; ready: Set<number>; stats: Stats }
 
 const kill = (p: ChildProcess | undefined): void => {
   try {
@@ -84,29 +95,34 @@ const kill = (p: ChildProcess | undefined): void => {
     // already gone
   }
 }
-const post = (p: ChildProcess | undefined, msg: unknown): void => {
+/** D7-7: a send to a child that is gone reports to its callback (logged), never as an error event no one handles. */
+const post = (p: ChildProcess | undefined, msg: unknown, run: Run): void => {
   try {
-    if (p?.connected) p.send(msg)
-  } catch {
-    // a host already killed: its answer has nowhere to go
+    if (p?.connected) p.send(msg, (err) => { if (err) run.log.push(`send failed: ${err.message}`) })
+  } catch (err) {
+    run.log.push(`send failed: ${String(err)}`)
   }
 }
 
-interface WriterMsg { ready?: true; g?: number; answer?: AnnotationAnswer; lost?: string; designStart?: number; designAck?: number; designFail?: number; err?: string }
-interface HostMsg { rid?: number; intent?: { itemId: string; claim: { text: string } }; done?: string }
+interface WriterMsg { ready?: true; g?: number; answer?: AnnotationAnswer; designStart?: number; designAck?: number; designFail?: number; err?: string }
+interface HostMsg { rid?: number; intent?: AnnotationIntent; done?: string }
 
 /** One life of the writer and its hosts, ended by a kill at a random point. */
-async function life(dir: string, n: number, seed: number, rand: () => number, run: Run, nextG: { g: number }): Promise<void> {
+async function life(dir: string, log: string, n: number, seed: number, rand: () => number, run: Run, nextG: { g: number }): Promise<void> {
   const ended: Promise<void>[] = []
+  const all: ChildProcess[] = []
   const forked = (args: string[]): ChildProcess => {
     const p = fork(child, args, { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+    all.push(p)
     ended.push(new Promise<void>((resolve) => { p.once('close', () => resolve()) }))
+    // D7-7: a child's channel or pipe that breaks as it is killed is logged here, deterministically, never thrown later.
+    p.on('error', (err) => run.log.push(`[life ${n} ${args[0]}] ${err.message}`))
+    p.stderr?.on('error', () => undefined)
     p.stderr?.on('data', (d: Buffer) => run.log.push(`[life ${n} ${args[0]}] ${d.toString()}`))
     return p
   }
   const t0 = Date.now()
-  const writer = forked(['writer', dir, designFile, String(n * 1_000_000 + 1)])
-  const hosts: ChildProcess[] = []
+  const writer = forked(['writer', dir, String(n * 1_000_000 + 1), log])
   const rids = new Map<number, { host: ChildProcess; rid: number }>()
   let done!: () => void
   const end = new Promise<void>((r) => { done = r })
@@ -115,35 +131,42 @@ async function life(dir: string, n: number, seed: number, rand: () => number, ru
     if (over) return
     over = true
     setTimeout(() => {
-      kill(writer)
-      for (const h of hosts) kill(h)
+      for (const p of all) kill(p)
       done()
     }, rand() < 0.4 ? 0 : Math.floor(rand() * 8))
   }
-  // Where the kill lands: some lives die while the writer settles what the last one left, before it makes any write;
-  // the rest once the writer has answered a random number of the hosts' intents (or the hosts are gone), the design
-  // changes running all along.
+  // Where the kill lands: some lives die while the writer settles what the last one left or adopts the older key's notes,
+  // before it makes any other write; the rest once the writer has answered a random number of the hosts' intents (or the
+  // hosts are gone), the design changes running all along.
   const early = rand() < 0.15
   if (early) setTimeout(stop, Math.floor(rand() * 40))
   const killAfter = Math.floor(rand() * 12)
+  const secondAt = rand() < 0.5 ? Math.floor(rand() * 20) : -1
   let answered = 0
   let hostsGone = 0
   writer.on('message', (m: WriterMsg) => {
     if (m.ready) {
       run.ready.add(n)
       if (killAfter === 0) stop()
+      // A second launch while the writer runs: it must write nothing (its renames are logged) and have its add refused.
+      if (secondAt >= 0) {
+        setTimeout(() => {
+          if (over) return
+          const second = forked(['second', dir, log])
+          second.on('message', (s: { second?: string[] }) => { if (s.second) run.seconds.push(s.second) })
+        }, secondAt)
+      }
       for (let k = 0; k < 2 && !over; k++) {
         const host = forked(['client', dir, `s${seed}l${n}c${k}`, String(Math.floor(rand() * 2 ** 31)), String(3 + Math.floor(rand() * 6))])
-        hosts.push(host)
         host.once('exit', () => { if (++hostsGone === 2) stop() })
         const hostKillAt = rand() < 0.3 ? 1 + Math.floor(rand() * 6) : Infinity
         let fromHost = 0
         host.on('message', (h: HostMsg) => {
           if (h.rid === undefined || !h.intent) return
           const g = ++nextG.g
-          run.sent.set(g, { text: h.intent.claim.text, item: h.intent.itemId, life: n, status: 'sent' })
+          run.sent.set(g, { intent: h.intent, life: n, status: 'sent' })
           rids.set(g, { host, rid: h.rid })
-          post(writer, { g, intent: h.intent })
+          post(writer, { g, intent: h.intent }, run)
           if (++fromHost >= hostKillAt) kill(host)
         })
       }
@@ -151,11 +174,10 @@ async function life(dir: string, n: number, seed: number, rand: () => number, ru
     }
     if (m.g !== undefined) {
       const s = run.sent.get(m.g)!
-      if (m.lost !== undefined) run.log.push(`[life ${n}] intent ${m.g} lost: ${m.lost}`)
       s.status = m.answer?.ok ? 'ok' : 'fail'
       if (m.answer && !m.answer.ok) run.log.push(`[life ${n}] intent ${m.g} refused: ${JSON.stringify(m.answer.error)}`)
       const to = rids.get(m.g)
-      if (to && m.answer) post(to.host, { rid: to.rid, answer: m.answer })
+      if (to && m.answer) post(to.host, { rid: to.rid, answer: m.answer }, run)
       if (++answered >= killAfter) stop()
       return
     }
@@ -163,9 +185,7 @@ async function life(dir: string, n: number, seed: number, rand: () => number, ru
     if (m.designAck !== undefined) run.changes.get(m.designAck)!.status = 'ok'
     if (m.designFail !== undefined) {
       run.log.push(`[life ${n}] design change ${m.designFail} failed: ${m.err}`)
-      const c = run.changes.get(m.designFail)!
-      // Answered once saved: a failure after that (none is expected) leaves it saved.
-      if (c.status !== 'ok') c.status = 'fail'
+      run.changes.get(m.designFail)!.status = 'fail'
     }
   })
   // A writer that never gets going (none should) is killed too, so the seed still ends.
@@ -183,78 +203,98 @@ async function life(dir: string, n: number, seed: number, rand: () => number, ru
 }
 
 const lastN = (list: string[]): string[] => list.slice(-MAX_ANNOTATIONS_PER_ITEM)
+const fileOf = (dir: string, key: string): string => join(dir, 'world', 'annotations', `${createHash('sha256').update(key).digest('hex')}.json`)
+const rawOf = async (dir: string, key: string): Promise<Record<string, unknown>> =>
+  existsSync(fileOf(dir, key)) ? (JSON.parse(await readFile(fileOf(dir, key), 'utf8')) as Record<string, unknown>) : {}
+const texts = (byItem: Record<string, Claim[]>): Record<string, string[]> =>
+  Object.fromEntries(Object.keys(byItem).sort().map((id) => [id, byItem[id].map((c) => c.text)]))
 
-/** What the store should hold when exactly `landed` writes (the acknowledged ones and the in-flight ones taken) were made. */
-function expected(run: Run, extraG: Set<number>, extraChange: Set<number>): { items: Record<string, string[]>; change: number; b2: string[] } {
-  const items: Record<string, string[]> = {}
-  for (const item of KILL_ITEMS) {
-    const landed = [...run.sent.entries()].filter(([g, s]) => s.item === item && (s.status === 'ok' || extraG.has(g))).sort((a, b) => a[0] - b[0])
-    items[item] = lastN([...HOT(item), ...landed.map(([, s]) => s.text)])
-  }
-  const changes = [0, ...[...run.changes.entries()].filter(([i, c]) => c.status === 'ok' || extraChange.has(i)).map(([i]) => i)].sort((a, b) => a - b)
-  const change = changes[changes.length - 1]
-  return { items, change, b2: lastN([...HOT('b2'), ...changes.filter((i) => i !== 0).map((i) => `d${i}`)]) }
+/** What b1 and b2 should show when the design changes in `landed` (with change 0) were made. */
+function designWanted(landed: number[]): { b1: string[]; b2: string[] } {
+  const all = [0, ...landed].sort((a, b) => a - b)
+  const names = all.filter((i) => i % 2 === 0)
+  return { b1: ['hot-b1', runtimeText([`n${names[names.length - 1]}`])], b2: lastN([...HOT('b2'), ...all.filter((i) => i % 2 === 1).map((i) => `d${i}`)]) }
 }
 
-/** Every way the killed lives' in-flight writes could have landed: per life none, its first unanswered intent, or its
- *  unanswered design change (one queue, so never both). */
-function outcomes(run: Run): Array<{ g: Set<number>; c: Set<number> }> {
-  let all: Array<{ g: Set<number>; c: Set<number> }> = [{ g: new Set(), c: new Set() }]
-  for (let n = 0; n < LIVES; n++) {
-    const firstSent = [...run.sent.entries()].filter(([, s]) => s.life === n && s.status === 'sent').map(([g]) => g).sort((a, b) => a - b)[0]
-    const change = [...run.changes.entries()].find(([, c]) => c.life === n && c.status === 'sent')?.[0]
-    const next: typeof all = []
-    for (const o of all) {
-      next.push(o)
-      if (firstSent !== undefined) next.push({ g: new Set([...o.g, firstSent]), c: o.c })
-      if (change !== undefined) next.push({ g: o.g, c: new Set([...o.c, change]) })
-    }
-    all = next
-  }
-  return all
-}
+/** b1's claims in the order designWanted gives them: its notes, then its names. */
+const b1Shown = (list: Claim[]): string[] => [...list.filter((c) => !isRuntimeText(c.text)), ...list.filter((c) => isRuntimeText(c.text))].map((c) => c.text)
 
 async function seedRun(seed: number, stats: Stats): Promise<string | null> {
   const rand = mulberry(seed)
   const dir = mkdtempSync(join(root, `s${seed}-`))
+  const log = join(root, `s${seed}.log`)
+  writeFileSync(log, '')
   cpSync(template, dir, { recursive: true })
-  const run: Run = { sent: new Map(), changes: new Map(), log: [], ready: new Set(), stats }
+  const run: Run = { sent: new Map(), changes: new Map(), seconds: [], log: [], ready: new Set(), stats }
   const nextG = { g: 0 }
-  for (let n = 0; n < LIVES; n++) await life(dir, n, seed, rand, run, nextG)
-  // The restart: main's store settles what the last kill left, then everything is read as a reader sees it.
+  for (let n = 0; n < LIVES; n++) await life(dir, log, n, seed, rand, run, nextG)
+  const problems: string[] = []
+  // The restart, as main makes it: the store settles what the last kill left, and the world's open adopts its older key.
   const notes = createAnnotationStore(dir)
   await notes.recover()
-  const project = await notes.list(KILL_PROJECT)
+  await adoptAnnotationAliases(dir, KILL_PROJECT, [KILL_ALIAS])
+  const project = texts(await notes.list(KILL_PROJECT))
   const design = await notes.list(KILL_DESIGN)
-  const doc = await createWorldStore(dir).load(KILL_DESIGN)
-  const raw = JSON.parse(await readFile(join(dir, 'world', 'annotations', `${createHash('sha256').update(KILL_DESIGN).digest('hex')}.json`), 'utf8')) as Record<string, unknown>
-  const got = {
-    items: Object.fromEntries(KILL_ITEMS.map((item) => [item, (project[item] ?? []).map((c) => c.text)])),
-    b1: (design.b1 ?? []).map((c) => c.text),
-    b2: (design.b2 ?? []).map((c) => c.text),
-    title: doc?.title,
-    pending: Array.isArray(raw[PENDING_KEY]) ? (raw[PENDING_KEY] as unknown[]).length : 0
+  const raw = await rawOf(dir, KILL_PROJECT)
+  const rawDesign = await rawOf(dir, KILL_DESIGN)
+  for (const [name, r] of [['project', raw], ['design', rawDesign]] as const) {
+    if (Array.isArray(r[PENDING_KEY]) && (r[PENDING_KEY] as unknown[]).length > 0) problems.push(`${name} notes still pending: ${JSON.stringify(r[PENDING_KEY])}`)
   }
-  const match = outcomes(run).some((o) => {
-    const want = expected(run, o.g, o.c)
-    return got.pending === 0 && got.title === `t${want.change}` &&
-      JSON.stringify(got.b1) === JSON.stringify(['hot-b1', runtimeText([`n${want.change}`])]) &&
-      JSON.stringify(got.b2) === JSON.stringify(want.b2) &&
-      KILL_ITEMS.every((item) => JSON.stringify(got.items[item]) === JSON.stringify(want.items[item]))
-  })
+  // The commit points every writer logged, in order, and what the second launches did.
+  const lines = readFileSync(log, 'utf8').split('\n').filter(Boolean)
+  const committed = new Map<string, number>()
+  lines.forEach((l, i) => { if (l.startsWith('op ') && !committed.has(l.slice(3))) committed.set(l.slice(3), i) })
+  const designLogged = new Set(lines.filter((l) => l.startsWith('design ')).map((l) => Number(l.slice(7))))
+  for (const l of lines.filter((x) => x.startsWith('second-'))) problems.push(`a second launch wrote: ${l}`)
+  for (const s of run.seconds) if (!s.includes('add')) problems.push(`a second launch's add was not refused: ${JSON.stringify(s)}`)
+  // Which host ops landed: the ones the notes file marks applied.
+  const applied = new Set(Array.isArray(raw[APPLIED_KEY]) ? (raw[APPLIED_KEY] as string[]) : [])
+  const landed: Array<[number, Sent]> = []
+  for (const [g, s] of run.sent) {
+    const has = applied.has(s.intent.id)
+    if (s.status === 'ok' && !has) problems.push(`acknowledged op ${g} (${s.intent.op}) did not survive`)
+    if (s.status === 'fail' && has) problems.push(`op ${g} answered failed yet landed`)
+    if (has && !committed.has(s.intent.id)) problems.push(`op ${g} landed without reaching a logged commit point (answered: ${s.status})`)
+    if (has) landed.push([g, s])
+    if (has && s.status === 'sent') stats.unansweredLanded++
+  }
+  landed.sort((x, y) => (committed.get(x[1].intent.id) ?? Infinity) - (committed.get(y[1].intent.id) ?? Infinity))
+  // The replay: the template, adopted, then the landed ops in commit order through the production store, no kill.
+  const again = mkdtempSync(join(root, `s${seed}-replay-`))
+  cpSync(template, again, { recursive: true })
+  const replay = createAnnotationStore(again)
+  await adoptAnnotationAliases(again, KILL_PROJECT, [KILL_ALIAS])
+  for (const [g, s] of landed) {
+    const answer = await answerAnnotationIntent(replay, s.intent)
+    if (!answer.ok) problems.push(`replaying op ${g} failed: ${JSON.stringify(answer.error)}`)
+  }
+  const want = texts(await replay.list(KILL_PROJECT))
+  if (JSON.stringify(project) !== JSON.stringify(want)) problems.push(`the project shows ${JSON.stringify(project)}, the landed ops make ${JSON.stringify(want)}`)
+  // The design: every acknowledged change, plus per life at most its one unanswered change, and that only once logged.
+  const acked = [...run.changes].filter(([, c]) => c.status === 'ok').map(([i]) => i)
+  const open = [...run.changes].filter(([, c]) => c.status === 'sent').map(([i]) => i)
+  let options: number[][] = [[]]
+  for (const i of open) if (designLogged.has(i)) options = options.flatMap((o) => [o, [...o, i]])
+  const got = { b1: b1Shown(design.b1 ?? []), b2: (design.b2 ?? []).map((c) => c.text) }
+  if (!options.some((o) => JSON.stringify(designWanted([...acked, ...o])) === JSON.stringify(got))) {
+    problems.push(`the design shows ${JSON.stringify(got)}; acknowledged ${JSON.stringify(acked)}, unanswered ${JSON.stringify(open)}, logged ${JSON.stringify([...designLogged].filter((i) => open.includes(i)))}`)
+  }
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  rmSync(again, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  rmSync(log, { force: true })
   stats.acked += [...run.sent.values()].filter((x) => x.status === 'ok').length
-  stats.changes += [...run.changes.values()].filter((c) => c.status === 'ok').length
-  stats.inFlight += [...run.changes.values()].filter((c) => c.status === 'sent').length
-  if (match) return null
-  const acked = expected(run, new Set(), new Set())
-  return JSON.stringify({ seed, got, ackedOnly: acked, sent: [...run.sent], changes: [...run.changes], log: run.log }, null, 1)
+  stats.copies += [...run.sent.values()].filter((x) => x.status === 'ok' && x.intent.op === 'copyRenamed').length
+  stats.changes += acked.length
+  stats.inFlight += open.length
+  stats.seconds += run.seconds.length
+  if (problems.length === 0) return null
+  return JSON.stringify({ seed, problems, sent: [...run.sent].map(([g, s]) => [g, s.status, s.intent]), log: run.log.slice(0, 40) }, null, 1)
 }
 
-describe('one writer through kills (DSN R6: D6-1a, D6-2, D6-3)', () => {
-  it(`${SEEDS} seeds: every acknowledged write survives a kill and a restart, nothing unacknowledged shows but one in-flight write a life, and a design's names and title never mix`, async () => {
+describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)', () => {
+  it(`${SEEDS} seeds: every acknowledged write survives a kill and a restart, an unanswered one shows only past its commit point, copies and adoption land whole, and a second launch writes nothing`, async () => {
     const failures: string[] = []
-    const stats: Stats = { lives: 0, beforeReady: 0, acked: 0, changes: 0, inFlight: 0, guarded: 0, ms: 0 }
+    const stats: Stats = { lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0 }
     let next = 0
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       while (next < SEEDS) {
@@ -263,13 +303,16 @@ describe('one writer through kills (DSN R6: D6-1a, D6-2, D6-3)', () => {
       }
     }))
     expect(failures.slice(0, 2)).toEqual([])
-    // The kills landed everywhere they should: lives killed while settling, design changes cut off between their notes and
-    // their save, and plenty of acknowledged writes on both sides.
+    // The kills landed everywhere they should: lives killed while settling or adopting, writes landed with no answer, design
+    // changes cut off, rename copies and second launches, and plenty of acknowledged writes on both sides.
     expect(stats.lives).toBe(SEEDS * LIVES)
     expect(stats.beforeReady).toBeGreaterThan(0)
+    expect(stats.unansweredLanded).toBeGreaterThan(0)
     expect(stats.inFlight).toBeGreaterThan(SEEDS)
     expect(stats.acked).toBeGreaterThan(SEEDS * 5)
+    expect(stats.copies).toBeGreaterThan(SEEDS / 2)
     expect(stats.changes).toBeGreaterThan(SEEDS)
+    expect(stats.seconds).toBeGreaterThan(SEEDS / 2)
     console.log(`[notes kill] ${JSON.stringify(stats)}`)
   }, 600_000)
 })

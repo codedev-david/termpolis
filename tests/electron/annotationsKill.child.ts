@@ -1,66 +1,170 @@
-// The children of annotationsKill.process.test.ts, bundled by esbuild and forked as plain node processes.
+// The children of annotationsKill.process.test.ts, bundled by esbuild and forked as plain node processes. DSN R7 (D7-7): every
+// one drives the production writer as main drives it, with no transaction of the test's own around anything.
 //
-//   writer <dir> <designFile> <first>: main's side. It settles what a crash left (recover), then makes every notes write
-//     in main's one queue: each host intent through answerAnnotationIntent, as worldClient does, and, one after another,
-//     design changes (numbered from <first>) that set a design's names, add a note to it and set its title in one
-//     transaction, as the designer does. Each answer is handed to the channel before the queue moves on, so at most one
-//     write is ever made and not answered: the one a kill lands in.
+//   writer <dir> <first> <log>: main, holding the single-instance lock. startAnnotationWrites arms the writes and
+//     settles what a crash left, alias adoption runs as a world's open runs it, each host intent goes straight to
+//     answerAnnotationIntent as worldClient sends it, and, one after another, design changes (numbered from <first>) add a
+//     note to the design through the designer's own annotate. Before any file of the world's is renamed into place (the one
+//     step that can make a write final), the writer appends to <log>, fsynced, every op that rename makes final (watchCommits),
+//     so an op that is not in the log never reached its commit point.
 //   client <dir> <id> <seed> <count>: a world host. Its annotation store is annotationClient over its own read-only store, so
-//     every add is an intent the parent passes to the writer, and the writer's answer comes back the same way.
-import { readFileSync } from 'node:fs'
+//     every add and rename copy is an intent the parent passes to the writer, and the writer's answer comes back the same way.
+//   second <dir> <log>: a second launch, started while the writer runs (inside its transactions): it never gets the lock, so
+//     it never arms, and every write it tries (start-up settling, adoption, an add) must refuse. It logs any rename it makes.
+import { closeSync, fsyncSync, openSync, promises, readFileSync, writeSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
 import {
-  annotationClient, answerAnnotationIntent, createAnnotationStore, withAnnotations, type AnnotationAnswer, type AnnotationIntent
+  adoptAnnotationAliases, annotationClient, answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, MOVED_SUFFIX, PENDING_KEY,
+  startAnnotationWrites, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore
 } from '../../src/main/world/annotations'
+import { createDesigner, type Designer } from '../../src/main/world/designer'
 import { createWorldStore } from '../../src/main/world/worldStore'
 import { runtimeText } from '../../src/shared/world/runtimeNames'
-import type { Claim, WorldDoc } from '../../src/shared/world/types'
+import type { Claim } from '../../src/shared/world/types'
 
 export const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
 export const KILL_PROJECT = 'p1'
+/** The key the project's notes were saved under before (its alias): the writer adopts them into KILL_PROJECT. */
+export const KILL_ALIAS = 'p0'
 export const KILL_DESIGN = 'design:x'
+/** The items the hosts add to, and the rename copies they ask for (an old id to a new one, back and forth). */
 export const KILL_ITEMS = ['a', 'b'] as const
+export const KILL_COPIES: ReadonlyArray<Record<string, string>> = [{ a: 'c' }, { b: 'c' }, { c: 'b' }]
+/** Design change `i`: an even one sets b1's service names, an odd one adds a note to b2. */
+export const designClaim = (i: number): { item: string; claim: Claim } =>
+  i % 2 === 0 ? { item: 'b1', claim: person(runtimeText([`n${i}`])) } : { item: 'b2', claim: person(`d${i}`) }
 
-/** Sends `msg` to the parent and resolves once it is handed to the channel, so a kill after it cannot take it back. */
+/** Sends `msg` to the parent and resolves once it is handed to the channel, so a kill after it cannot take it back. A
+ *  channel already closed (the parent killed this child's peer, or is done) is a message with nowhere to go, never a throw. */
 const tell = (msg: unknown): Promise<void> => new Promise((resolve) => {
   try {
+    if (!process.connected) {
+      resolve()
+      return
+    }
     process.send!(msg, undefined, {}, () => resolve())
   } catch {
     resolve()
   }
 })
 
-/** One change to the design, all from `i`, in one transaction: its names on b1, a note on b2 and its title. `saved` runs
- *  once the design is saved, still inside the transaction. */
-export async function designChange(dir: string, base: string, i: number, saved?: () => Promise<void>): Promise<void> {
-  const annotations = createAnnotationStore(dir)
-  const store = withAnnotations(createWorldStore(dir), annotations)
-  await store.transact!(KILL_DESIGN, async () => {
-    await annotations.add(KILL_DESIGN, 'b1', person(runtimeText([`n${i}`])))
-    await annotations.add(KILL_DESIGN, 'b2', person(`d${i}`))
-    await store.save({ ...(JSON.parse(base) as WorldDoc), title: `t${i}` })
-    await saved?.()
+// D7-7: a closed channel or a broken stderr pipe is never an error event left unhandled.
+process.on('error', () => undefined)
+process.stderr.on('error', () => undefined)
+
+/** Appends `text` to `file` and fsyncs it before returning: once this returns, a kill cannot take the line back. */
+function durable(file: string, text: string): void {
+  const fd = openSync(file, 'a')
+  try {
+    writeSync(fd, `${text}\n`)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+
+/**
+ * Logs every commit point before it is reached. Every file the store and the world store write goes down as a temporary
+ * file renamed into place, so the rename is the only step that can make an op final; the hook reads what is about to be
+ * renamed and logs, fsynced, the ops it would make final: in a notes file, every op marked applied that is not pending (an
+ * add is final in that one write); in a rename record, every copy it lists (its commit point); in the design's file, a new
+ * op it records, as the design change running (`design`). Logged first and renamed second, so a kill between the two
+ * leaves an op logged that never landed (allowed), never one landed that is not logged. `second`: any rename is logged.
+ */
+function watchCommits(log: string, design: () => number | null, second = false): void {
+  const real = promises.rename.bind(promises)
+  const seen = new Set<string>()
+  promises.rename = async (from, to) => {
+    const target = String(to)
+    if (second) durable(log, `second-renamed ${basename(target)}`)
+    else {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(readFileSync(from, 'utf8'))
+      } catch {
+        parsed = null
+      }
+      const doc = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+      const lines: string[] = []
+      const fresh = (op: string): boolean => {
+        if (seen.has(op)) return false
+        seen.add(op)
+        return true
+      }
+      if (doc && target.endsWith(MOVED_SUFFIX)) {
+        for (const op of strings(doc['#ops'])) if (fresh(op)) lines.push(`op ${op}`)
+      } else if (doc && basename(dirname(target)) === 'annotations' && /^[0-9a-f]{64}\.json$/.test(basename(target))) {
+        const pending = new Set((Array.isArray(doc[PENDING_KEY]) ? (doc[PENDING_KEY] as Array<{ op?: unknown }>) : []).map((p) => p.op))
+        for (const op of strings(doc[APPLIED_KEY])) if (!pending.has(op) && fresh(op)) lines.push(`op ${op}`)
+      } else if (doc && doc.projectKey === KILL_DESIGN) {
+        const i = design()
+        if (i !== null && strings(doc.annotationOps).filter(fresh).length > 0) lines.push(`design ${i}`)
+      }
+      if (lines.length > 0) durable(log, lines.join('\n'))
+    }
+    return real(from, to)
+  }
+}
+
+/** The designer as main makes it, for its annotate only (no agent runs). */
+export function designerOf(dir: string, annotations: AnnotationStore): Designer {
+  const never = (): never => {
+    throw new Error('no agent runs in this test')
+  }
+  return createDesigner({
+    exec: never,
+    execDeps: {} as never,
+    store: withAnnotations(createWorldStore(dir), annotations),
+    registry: {} as never,
+    designsDir: `${dir}/designs`,
+    agent: never,
+    runEnv: async () => ({ env: {} }),
+    newId: () => 'x',
+    annotations
   })
 }
 
-async function writer(dir: string, designFile: string, first: number): Promise<void> {
-  const base = readFileSync(designFile, 'utf8')
+async function writer(dir: string, first: number, log: string): Promise<void> {
+  let running: number | null = null
+  watchCommits(log, () => running)
   const store = createAnnotationStore(dir)
-  await store.recover()
-  let intents: Promise<unknown> = Promise.resolve()
+  // Main holding the lock: writes armed, what a crash left settled.
+  startAnnotationWrites(store)
   process.on('message', (m: { g: number; intent: AnnotationIntent }) => {
-    intents = intents.then(() => store.transact(m.intent.key, async () => {
-      await tell({ g: m.g, answer: await answerAnnotationIntent(store, m.intent) })
-    })).catch((err: unknown) => tell({ g: m.g, lost: String(err) }))
+    void answerAnnotationIntent(store, m.intent).then((answer) => tell({ g: m.g, answer }))
   })
+  await adoptAnnotationAliases(dir, KILL_PROJECT, [KILL_ALIAS])
   await tell({ ready: true })
+  const designer = designerOf(dir, store)
   for (let i = first; ; i++) {
+    running = i
     await tell({ designStart: i })
+    const { item, claim } = designClaim(i)
     try {
-      await designChange(dir, base, i, () => tell({ designAck: i }))
+      await designer.annotate(KILL_DESIGN, item, claim)
+      await tell({ designAck: i })
     } catch (err) {
       await tell({ designFail: i, err: String(err) })
     }
+    running = null
   }
+}
+
+async function second(dir: string, log: string): Promise<void> {
+  watchCommits(log, () => null, true)
+  const store = createAnnotationStore(dir)
+  const refused: string[] = []
+  await store.recover()
+  if ((await adoptAnnotationAliases(dir, KILL_PROJECT, [KILL_ALIAS])).length === 0) refused.push('adopt')
+  try {
+    await store.add(KILL_PROJECT, 'a', person('second-launch'))
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'WORLD_SAVE_FAILED') refused.push('add')
+  }
+  await tell({ second: refused })
+  process.disconnect()
 }
 
 async function client(dir: string, id: string, seed: number, count: number): Promise<void> {
@@ -83,8 +187,10 @@ async function client(dir: string, id: string, seed: number, count: number): Pro
   const notes = annotationClient(createAnnotationStore(dir), ask)
   const running = new Set<Promise<void>>()
   for (let n = 0; n < count; n++) {
+    const copy = rand() < 0.2 ? KILL_COPIES[Math.floor(rand() * KILL_COPIES.length)] : null
     const item = KILL_ITEMS[Math.floor(rand() * KILL_ITEMS.length)]
-    const p: Promise<void> = notes.add(KILL_PROJECT, item, person(`${id}-${n}`)).catch(() => undefined).then(() => { running.delete(p) })
+    const write = copy ? notes.copyRenamed(KILL_PROJECT, copy) : notes.add(KILL_PROJECT, item, person(`${id}-${n}`))
+    const p: Promise<void> = write.catch(() => undefined).then(() => { running.delete(p) })
     running.add(p)
     if (running.size >= 3) await Promise.race(running)
     if (rand() < 0.3) await new Promise<void>((r) => { setTimeout(r, Math.floor(rand() * 3)) })
@@ -95,5 +201,7 @@ async function client(dir: string, id: string, seed: number, count: number): Pro
   process.disconnect()
 }
 
-if (process.argv[2] === 'writer') void writer(process.argv[3], process.argv[4], Number(process.argv[5]))
-else if (process.argv[2] === 'client') void client(process.argv[3], process.argv[4], Number(process.argv[5]), Number(process.argv[6]))
+const [mode, a1, a2, a3, a4] = process.argv.slice(2)
+if (mode === 'writer') void writer(a1, Number(a2), a3)
+else if (mode === 'second') void second(a1, a2)
+else if (mode === 'client') void client(a1, a2, Number(a3), Number(a4))
