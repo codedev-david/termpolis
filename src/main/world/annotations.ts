@@ -16,8 +16,8 @@
 // (D8-1); a caller is told only an op's durable status (D8-2); only the notes shown under an id count toward its cap (D8-3).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { access, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Claim, ClaimState, Evidence, EvidenceKind, WorldDoc } from '../../shared/world/types'
 import { isRuntimeText, namesOfRuntimeText, runtimeText } from '../../shared/world/runtimeNames'
@@ -300,9 +300,41 @@ const pause = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, 
 const codeOf = (e: unknown): string => String((e as { code?: unknown } | null)?.code ?? '')
 const noop = (): void => undefined
 
-/** Each annotations folder's queue in this process: the tail of the work queued on it. */
+/** Each annotations folder's queue in this process: the tail of the work queued on it, by the folder's canonical name. */
 const queues = new Map<string, Promise<void>>()
-const folderId = (folder: string): string => resolve(folder)
+
+/** DSN R10 (D10-6): whether this platform's file system ignores a name's case by default. */
+const CASE_FOLDS = process.platform === 'win32' || process.platform === 'darwin'
+const foldCase = (p: string): string => (CASE_FOLDS ? p.toLowerCase() : p)
+
+/** DSN R10 (D10-6): the canonical name of a folder (resolved), the one key of its queue whatever spelling reached it: the real
+ *  path of the folder, or of its nearest parent there is (an annotations folder is made by its first write) with the rest
+ *  after it, its case folded where the file system ignores case. It never rejects: with no part to resolve, the resolved
+ *  name, folded. */
+async function canonicalOf(lexical: string): Promise<string> {
+  const rest: string[] = []
+  for (let at = lexical; ; ) {
+    try {
+      return foldCase(join(await realpath(at), ...rest))
+    } catch {
+      const up = dirname(at)
+      if (up === at) return foldCase(lexical)
+      rest.unshift(basename(at))
+      at = up
+    }
+  }
+}
+
+/** DSN R10 (D10-6): each resolved folder's canonical name, worked out once in this process. */
+const canonicalIds = new Map<string, Promise<string>>()
+function folderIdOf(lexical: string): Promise<string> {
+  let id = canonicalIds.get(lexical)
+  if (id === undefined) {
+    id = canonicalOf(lexical)
+    canonicalIds.set(lexical, id)
+  }
+  return id
+}
 
 /**
  * DSN R6 (D6-1a), R7 (D7-2): runs `work` alone among this process's writes to the folder, after every piece of work queued
@@ -317,8 +349,7 @@ const folderId = (folder: string): string => resolve(folder)
  * builds report one that waits SELF_WAIT_MS behind the transaction it was started in (createAnnotationStore's `queued`).
  * DSN R9 (D9-4): every read runs here too, so a read is a snapshot no write of this process lands in.
  */
-function serialized<T>(folder: string, work: () => Promise<T>): Promise<T> {
-  const id = folderId(folder)
+function serialized<T>(id: string, work: () => Promise<T>): Promise<T> {
   const next = (queues.get(id) ?? Promise.resolve()).then(work)
   const tail = next.then(noop, noop)
   queues.set(id, tail)
@@ -909,6 +940,24 @@ interface Snap {
  *  transactions, and the record of an adoption to come (recordAdoptionIntent). */
 function buildStore(dir: string, deps: AnnotationStoreDeps): { store: AnnotationStore; adopt: (key: string, aliasKeys: readonly string[]) => Promise<string[]>; recordIntent: (key: string, olds: readonly string[]) => Promise<boolean> } {
   const folder = annotationsFolder(dir)
+  // DSN R10 (D10-6): the folder's queue is by its canonical name (folderIdOf), known once worked out; until then a call
+  // waits for it, and every call after one waiting waits too, so the queue is joined in the order the calls were made.
+  const lexical = resolve(folder)
+  let folderId: string | undefined
+  let waiting = 0
+  const idReady = folderIdOf(lexical).then((id) => {
+    folderId = id
+  })
+  const inQueue = <T>(work: () => Promise<T>): Promise<T> => {
+    if (folderId !== undefined && waiting === 0) return serialized(folderId, work)
+    waiting++
+    return idReady.then(() => {
+      waiting--
+      return serialized(folderId as string, work)
+    })
+  }
+  /** Whether a transaction is on this folder, by any spelling (before the canonical name is known: by its own, folded). */
+  const onFolder = (tx: Tx): boolean => tx.folder === (folderId ?? foldCase(lexical))
   const fileOf = (key: string): string => annotationsFileOf(dir, key)
   const movedOf = (key: string): string => `${fileOf(key)}${MOVED_SUFFIX}`
   const designOf = (key: string): string | null => (key.startsWith('design:') ? join(dir, 'world', worldFileName(key)) : null)
@@ -925,7 +974,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   /** DSN R8 (D8-1): the owner a handle stands for, when its transaction is on this folder (running or ended). */
   const scopeIn = (handle: StoreTx | undefined): Scope | undefined => {
     const scope = handle === undefined ? undefined : ownerOf.get(handle)
-    return scope?.tx.folder === folderId(folder) ? scope : undefined
+    return scope !== undefined && onFolder(scope.tx) ? scope : undefined
   }
   /** Whether the transaction is on the key's file. */
   const onFile = (tx: Tx, key: string): boolean => resolve(tx.file) === resolve(fileOf(key))
@@ -1191,7 +1240,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  the design cannot be while adds are pending; rejects when a settling write fails. `root`: the transaction holding the
    *  queue, for one run inside it (D8-1), and `parent` the owner that made it, whose guard its settling writes take. */
   const begin = async (key: string, root?: Tx, quiet = false, parent?: Scope): Promise<Tx> => {
-    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set(), quiet, view: false }
+    const tx: Tx = { key, file: fileOf(key), folder: folderId as string, ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set(), quiet, view: false }
     tx.root = root ?? tx
     const w: Writer = parent === undefined ? queueWriter(tx) : { tx, check: scopeWriter(parent).check }
     const { stored } = await readForWrite(w, key, quiet)
@@ -1285,12 +1334,12 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  there, it never runs. */
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
     const inside = context.getStore()
-    if (inside === undefined || inside.tx.folder !== folderId(folder) || !devChecks()) return serialized(folder, work)
+    if (inside === undefined || !onFolder(inside.tx) || !devChecks()) return inQueue(work)
     const timer = setTimeout(() => {
       if (inside.tx.root.open) console.error(SELF_WAIT)
     }, SELF_WAIT_MS)
     timer.unref()
-    return serialized(folder, () => {
+    return inQueue(() => {
       clearTimeout(timer)
       return work()
     })
@@ -1298,7 +1347,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
 
   /** DSN R9 (D9-4): a read's own transaction, for a read outside one: it settles nothing, and its owner writes nothing. */
   const viewOf = (key: string): Tx => {
-    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set(), quiet: false, view: true }
+    const tx: Tx = { key, file: fileOf(key), folder: folderId as string, ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set(), quiet: false, view: true }
     tx.root = tx
     return tx
   }
@@ -1532,7 +1581,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     const wanted = olds.filter((k, i) => k && k !== key && olds.indexOf(k) === i)
     if (!key || wanted.length === 0) return Promise.resolve(true)
     const file = `${fileOf(key)}${ADOPT_PENDING_SUFFIX}`
-    return serialized(folder, async () => {
+    return inQueue(async () => {
       let text: string | null
       try {
         text = await readRaw(file)
@@ -1556,7 +1605,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     // M3: whether the new key had a file when adoption was asked, before a write queued ahead of it made one: that write's
     // file is merged into, never taken for an adoption already done. The record of keys still to adopt is read in the queue.
     const hadWhenAsked = await exists(target)
-    return serialized(folder, async () => {
+    return inQueue(async () => {
       const had = hadWhenAsked && (await exists(target))
       // The common case, every open after the first: one look for a record.
       const pendingKeys = await readPending(pendingFile)
