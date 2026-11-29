@@ -45,6 +45,74 @@
 
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
 
+/**
+ * The prompt mark (HOLD-C R4, H4-3): what tells the account switch that the line at the terminal's foot is this terminal's own shell at
+ * its prompt, and not a program in it that prints a prompt report (a nested shell, an agent, `cat` of a captured log). Each integrated
+ * shell is started with a nonce in PROMPT_NONCE_ENV, which its integration reads once and takes out of its environment, so no program it
+ * starts after that inherits it, and prints back after its cwd report at every prompt as `ESC ] 7378 ; <nonce> BEL`. Main rewrites that
+ * mark, as the output arrives, to PROMPT_MARK, of the same length (the renderer's offsets match main's), and every other 7378 sequence to
+ * 7379, so a mark in the output buffer is one this terminal's shell printed: nothing else knows the nonce, and nothing can print
+ * PROMPT_MARK itself (its letters are no nonce's).
+ */
+export const PROMPT_NONCE_ENV = 'TERMPOLIS_PROMPT_NONCE'
+/** The OSC number the mark is printed under, and the one any other use of it is rewritten to. */
+const MARK_OSC = '\x1b]7378;'
+const VOID_OSC = '\x1b]7379;'
+/** The nonce's length: 16 random bytes, in hex. */
+export const PROMPT_NONCE_CHARS = 32
+/** A verified prompt mark, as main's buffer holds it. */
+export const PROMPT_MARK = MARK_OSC + 'v'.repeat(PROMPT_NONCE_CHARS) + '\x07'
+/** The shells whose integration prints the mark. cmd has none, and an unknown shell no integration. */
+export const nonceShell = (kind: ShellKind): boolean => kind === 'bash' || kind === 'zsh' || kind === 'fish' || kind === 'powershell' || kind === 'pwsh'
+
+export interface PromptMarkFilter {
+  /** The chunk with each mark checked, all but a tail that may be the start of one, which is held for the next chunk. */
+  push(chunk: string): string
+  /** What is held, with a 7378 in it voided: the output's end. */
+  flush(): string
+}
+
+/** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). */
+export function createPromptMarkFilter(nonce: string | null): PromptMarkFilter {
+  const whole = nonce === null ? null : MARK_OSC + nonce + '\x07'
+  let held = ''
+  const check = (text: string, end: boolean): string => {
+    let out = ''
+    let from = 0
+    for (;;) {
+      const at = text.indexOf(MARK_OSC, from)
+      if (at < 0) break
+      // A mark cut at the chunk's end: held whole, to be read with what follows.
+      if (!end && whole !== null && whole.length > text.length - at && whole.startsWith(text.slice(at))) {
+        held = text.slice(at)
+        return out + text.slice(from, at)
+      }
+      out += text.slice(from, at)
+      if (whole !== null && text.startsWith(whole, at)) {
+        out += PROMPT_MARK
+        from = at + whole.length
+      } else {
+        out += VOID_OSC
+        from = at + MARK_OSC.length
+      }
+    }
+    // The start of the mark's opening itself, cut at the end ("ESC ] 73"): held as well.
+    const tail = end ? 0 : openingTail(text.slice(from))
+    held = text.slice(text.length - tail)
+    return out + text.slice(from, text.length - tail)
+  }
+  return {
+    push: (chunk) => check(held + chunk, false),
+    flush: () => check(held, true),
+  }
+}
+
+/** How many of `text`'s last characters are the start of MARK_OSC, cut short. */
+function openingTail(text: string): number {
+  for (let n = Math.min(MARK_OSC.length - 1, text.length); n > 0; n--) if (MARK_OSC.startsWith(text.slice(text.length - n))) return n
+  return 0
+}
+
 export type ShellKind = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'zsh' | 'fish' | 'unknown'
 
 /** Set inside every integrated shell: lets a nested shell skip re-wrapping. */
@@ -93,6 +161,8 @@ export const POWERSHELL_INTEGRATION_SCRIPT = `# Termpolis shell integration — 
 # Loaded with -NoExit -Command; safe to dot-source twice.
 if (-not $global:__termpolis_wrapped) {
   $global:__termpolis_wrapped = $true
+  $global:__termpolis_pn = $env:${PROMPT_NONCE_ENV}
+  Remove-Item Env:${PROMPT_NONCE_ENV} -ErrorAction SilentlyContinue
   $global:__termpolis_inner_prompt = $function:prompt
   function global:prompt {
     $rendered = ''
@@ -102,7 +172,7 @@ if (-not $global:__termpolis_wrapped) {
     if ([string]::IsNullOrEmpty($rendered)) { $rendered = "PS $($ExecutionContext.SessionState.Path.CurrentLocation)> " }
     try {
       $tp = (Get-Location).ProviderPath
-      if ($tp) { [Console]::Write("$([char]27)]9;9;$tp$([char]7)") }
+      if ($tp) { [Console]::Write("$([char]27)]9;9;$tp$([char]7)$([char]27)]7378;$global:__termpolis_pn$([char]7)") }
     } catch { }
     return $rendered
   }
@@ -202,6 +272,8 @@ const ZSH_HEADER = '# Termpolis shell integration for zsh, written by Termpolis 
  */
 const ZSH_OWN_FOLDER = '__termpolis_zdotdir="${${(%):-%x}:h}"'
 export const ZSH_ZSHENV = ZSH_HEADER +
+  // The prompt mark's nonce, out of the environment before the person's files start anything (H4-3).
+  `__termpolis_pn="\${${PROMPT_NONCE_ENV}-}"; builtin unset ${PROMPT_NONCE_ENV}; builtin typeset +x __termpolis_pn\n` +
   `if [[ -o printeightbit ]]; then ${ZSH_OWN_FOLDER}; else builtin setopt printeightbit; ${ZSH_OWN_FOLDER}; builtin unsetopt printeightbit; fi\n` +
   `__termpolis_user_zdotdir="\${${ZSH_USER_ZDOTDIR_ENV}-}"\n` +
   `builtin unset ${ZSH_USER_ZDOTDIR_ENV}\n` +
@@ -226,7 +298,7 @@ export const ZSH_ZSHRC = ZSH_HEADER +
   `if [[ -o login ]]; then ${ZSH_HANDBACK}; else ${ZSH_DONE}; fi\n` +
   // With the report, the ready mark (LUMOPOLIS_READY_SEQUENCE): this file ran, so lumopolis is defined (#29). At every
   // prompt, so a mark cut between two chunks of output is seen at the next one.
-  `function __termpolis_report_cwd { builtin printf '\\033]7;file://%s%s\\007\\033]7377;ready\\007' "\${HOST-}" "$PWD"; }\n` +
+  `function __termpolis_report_cwd { builtin printf '\\033]7;file://%s%s\\007\\033]7377;ready\\007\\033]7378;%s\\007' "\${HOST-}" "$PWD" "\${__termpolis_pn-}"; }\n` +
   'builtin autoload -Uz add-zsh-hook\n' +
   'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi\n' +
   `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi\n` +
@@ -244,8 +316,10 @@ export const ZSH_ZLOGIN = ZSH_HEADER + `${ZSH_RESTORE}\n${zshSource('.zlogin')}\
 export const FISH_INTEGRATION_SCRIPT = `# Termpolis shell integration for fish, written by Termpolis on each run.
 if not builtin set -q __termpolis_wrapped
     builtin set -g __termpolis_wrapped 1
+    builtin set -g __termpolis_pn "$${PROMPT_NONCE_ENV}"
+    builtin set -e ${PROMPT_NONCE_ENV}
     function __termpolis_report_cwd --on-event fish_prompt
-        builtin printf '\\e]7;file://%s%s\\a' "$hostname" "$PWD"
+        builtin printf '\\e]7;file://%s%s\\a\\e]7378;%s\\a' "$hostname" "$PWD" "$__termpolis_pn"
     end
     if not builtin functions -q lumopolis
         function lumopolis --description 'Map a folder in Lumopolis'
@@ -368,7 +442,10 @@ export function integrationEnv(
       // reaches printf through a JS string and an env var.
       // `builtin printf`: an alias or function of the person's named printf (a .bashrc can have either) is never run in
       // its place, which would stop the report and leave the globe, the git dot and the file tree on an old folder.
-      const report = `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
+      // The prompt mark's nonce (H4-3) is read from the environment at the first prompt and taken out of it, kept in a variable that is
+      // never exported (allexport would), and printed after the report at every prompt.
+      const report = `__termpolis_pn=\${__termpolis_pn-\${${PROMPT_NONCE_ENV}-}}; builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
+        `builtin printf '\\033]7;file://%s%s\\007\\033]7378;%s\\007' "\${HOSTNAME:-}" "$PWD" "$__termpolis_pn"`
       const prior = existing.PROMPT_COMMAND
       // Ours first: if the user's own command errors or exits non-zero, the report has
       // already been written.

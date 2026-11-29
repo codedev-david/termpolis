@@ -17,6 +17,7 @@ import limits from '../fixtures/agentScreensLimit.json'
 import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
 import { FakeTerminal, ID } from './_switchTerminal'
+import { PROMPT_MARK } from '../../src/main/shellIntegration'
 
 const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp/project\x07`
@@ -115,7 +116,8 @@ describe('Opus R3-3: a boxed clock prompt', () => {
   it.each([false, true])('reads the shell back where its report came after the agent ran and the OS sees only the shell (the clock ticking: %s), and types the relaunch', async (ticks) => {
     let tick = 0
     const p = probe(exited, (raw) => (ticks ? raw + `\x1b7${E}[2;1H12:00:0${++tick % 10}\x1b8` : raw))
-    await switchOf({ ...p.io, shellAlone: async () => true }, 'claude', { at: before.length, commands: ['claude'] })
+    // The agent seen running since its start (main's limit look sets seenUpAt): only then is the OS's "only the shell" its exit (HOLD-C R4, F4).
+    await switchOf({ ...p.io, shellAlone: async () => true }, 'claude', { at: before.length, commands: ['claude'], seenUpAt: 0 })
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
     expect(p.keys).not.toContain('/exit')
   })
@@ -339,7 +341,8 @@ describe('a real shell with integration whose agent exited still switches with n
     const base = t.io()
     const io: SwitchIO = { ...base, write: (id, key) => { writeAt.push(t.clock); base.write(id, key) } }
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: family === 'posix' ? 'gitbash' : family }, {
-      io, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()] }, target: TARGET, newSessionId: () => NEW_ID, record: () => {},
+      // cmd prints no prompt mark: its word is the OS's, which counts once the agent was seen running (HOLD-C R4, F4).
+      io, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, target: TARGET, newSessionId: () => NEW_ID, record: () => {},
     })
     expect(outcome).toMatchObject({ kind: 'switched', sessionId: ID })
     expect(writeAt[0]).toBe(0)
@@ -430,8 +433,9 @@ describe('HOLD-C R2 C2 (Codex MAJOR, accountSwitch.ts:398): /exit goes only to a
   })
 
   it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the shell reported its prompt after the start', async (shell) => {
-    const before = REPORT + '$ '
-    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPTS[shell])
+    // The report with this shell's verified mark after it (HOLD-C R4, H4-3).
+    const before = REPORT + PROMPT_MARK + '$ '
+    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPT_MARK + PROMPTS[shell])
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
@@ -439,7 +443,8 @@ describe('HOLD-C R2 C2 (Codex MAJOR, accountSwitch.ts:398): /exit goes only to a
 
   it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the OS says only the shell is left', async (shell) => {
     const p = probe('claude\r\n' + frame + PROMPTS[shell])
-    const outcome = await switchOf({ ...p.io, shellAlone: async () => true })
+    // Claude Code seen running since its start (F4).
+    const outcome = await switchOf({ ...p.io, shellAlone: async () => true }, 'claude', { at: 0, commands: ['claude'], seenUpAt: 0 })
     expect(p.keys).not.toContain('/exit')
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
     expect(outcome.kind).not.toBe('unknown-exit')

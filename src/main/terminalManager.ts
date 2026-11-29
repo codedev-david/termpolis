@@ -3,6 +3,7 @@ import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { execSync } from 'child_process'
+import { randomBytes } from 'crypto'
 import { app } from 'electron'
 import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
@@ -39,8 +40,12 @@ import {
   integrationFile,
   integrationFileSet,
   lumopolisWay,
+  createPromptMarkFilter,
+  nonceShell,
+  PROMPT_NONCE_ENV,
   type IntegrationFile,
   type LumopolisWay,
+  type PromptMarkFilter,
 } from './shellIntegration'
 
 /** What a terminal's pty is to this module: node-pty's own (in this process), or one in the pty host (ptyHostClient.ts). */
@@ -298,10 +303,15 @@ export function spawnTerminal(
   const file = integrate ? integrationFile(shellKind) : null
   const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
   // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
+  // The prompt mark's nonce (shellIntegration.ts PROMPT_MARK, HOLD-C R4 H4-3), for a shell whose integration prints it: one per shell.
+  const promptNonce = integrate && scriptPath !== null && nonceShell(shellKind) ? randomBytes(16).toString('hex') : null
   const env = {
     ...baseEnv,
     ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
+    ...(promptNonce !== null ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
   } as Record<string, string>
+  // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints.
+  const marks = createPromptMarkFilter(promptNonce)
   const args = [
     ...getShellArgs(executable),
     ...(integrate ? integrationArgs(shellKind, scriptPath) : []),
@@ -311,7 +321,7 @@ export function spawnTerminal(
   const facts: LumopolisFacts = { lumopolis: integrate ? lumopolisWay(shellKind, scriptPath) : 'none', startedAt: Date.now() }
   // Windows, once the pty host is up (perf155 P14): the shell starts there, and ConPTY's CreateProcess blocks that
   // process instead of this thread. Until then, or with TERMPOLIS_NO_PTY_HOST=1, or after the host died, here as always.
-  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct, facts)
+  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct, facts, marks)
 
   let proc: pty.IPty
   try {
@@ -325,7 +335,7 @@ export function spawnTerminal(
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(chunk))
+  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
@@ -335,7 +345,7 @@ export function spawnTerminal(
     // Flush BEFORE the exit callback: a shell's last line (a prompt, an error, an exit
     // banner) is usually still inside the window when the process ends, and delivering
     // it after the terminal is torn down is the same as losing it.
-    try { coalescer.dispose() } catch {}
+    try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
     // Only this terminal's own entry: a close can end the shell a moment after it was asked (the tree goes first),
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
@@ -360,20 +370,21 @@ function spawnHosted(
   onExit: ((exitCode: number) => void) | undefined,
   direct: { base: number; until?: number } | undefined,
   facts: LumopolisFacts,
+  marks: PromptMarkFilter,
 ): Promise<void> {
   const spec: DirectSpawn | undefined = direct
     ? (direct.until !== undefined ? { id, base: direct.base, until: direct.until } : { id, base: direct.base })
     : undefined
   const proc = spawnInPtyHost(executable, args, opts, spec ? { direct: spec } : {})
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(chunk))
+  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
   const shell: RunningShell = { pid: 0 }
   running.add(shell)
   const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable, ...facts }
   proc.onExit((e) => {
     shellExited(shell)
-    try { coalescer.dispose() } catch {}
+    try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
   })
   processes.set(id, entry)
@@ -598,11 +609,11 @@ const lastAlone = new WeakMap<PtyProcess, { alone: boolean; askedAt: number }>()
 
 /** Whether nothing runs in terminal `id` but its shell (shellAlone.ts); null for no such terminal,
  *  or where that can't be told. An answer is kept for shellAloneSince. */
-export function terminalShellAlone(id: string): Promise<boolean | null> {
+export function terminalShellAlone(id: string, fresh = false): Promise<boolean | null> {
   const proc = processes.get(id)
   if (!proc?.pty.pid) return Promise.resolve(null)
   const askedAt = Date.now()
-  return shellAlone(proc.pty.pid, proc.executable).then((alone) => {
+  return shellAlone(proc.pty.pid, proc.executable, process.platform, fresh).then((alone) => {
     if (alone !== null && processes.get(id) === proc) lastAlone.set(proc, { alone, askedAt })
     return alone
   })

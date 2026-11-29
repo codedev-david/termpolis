@@ -30,8 +30,8 @@ import { consoleListInProc, forkConsoleList } from './consoleListInProc'
  * console; Unix: ps and pgrep), and a process creation on the thread that echoes keystrokes has been measured at
  * 0.1-0.3 s on a busy Windows laptop. They go to the proc host (procClient.ts), and the caller waits for the answer.
  */
-export async function shellAlone(pid: number, executable: string, platform: NodeJS.Platform = process.platform): Promise<boolean | null> {
-  return platform === 'win32' ? aloneOnConsole(pid, executable) : aloneInForeground(pid, executable)
+export async function shellAlone(pid: number, executable: string, platform: NodeJS.Platform = process.platform, fresh = false): Promise<boolean | null> {
+  return platform === 'win32' ? aloneOnConsole(pid, executable, fresh) : aloneInForeground(pid, executable)
 }
 
 /** How long the console helper gets to list a console: it is Termpolis started again as Node, which
@@ -59,11 +59,13 @@ export function ownConsoleProcesses(executable: string): number | null {
  *  a terminal, through a helper script that ships with the app (resources/mcp-adapter/termpolis-console-list.cjs,
  *  see consoleListHelper.ts; never written at run time) and that the proc host runs. It attaches to the
  *  console to read it, so it is in the list itself. */
-async function aloneOnConsole(pid: number, executable: string): Promise<boolean | null> {
+/** `fresh`: a read of the console made for this question, never one shared from the last CONSOLE_LIST_SHARE_MS. A key the switch
+ *  types is authorized only by an answer taken after the terminal's last output (switchGate.ts, HOLD-C R4 H4-2). */
+async function aloneOnConsole(pid: number, executable: string, fresh: boolean): Promise<boolean | null> {
   const own = ownConsoleProcesses(executable)
   if (own === null) return null
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 (consoleListInProc.ts): the 1.54.4 read, node-pty's helper forked from main.
-  const attached = consoleListInProc() ? await forkConsoleList(pid, CONSOLE_LIST_TIMEOUT_MS) : await consoleProcesses(pid, own)
+  const attached = consoleListInProc() ? await forkConsoleList(pid, CONSOLE_LIST_TIMEOUT_MS) : await (fresh ? readConsole(pid) : consoleProcesses(pid, own))
   return attached === null || !attached.includes(pid) ? null : attached.length <= own
 }
 

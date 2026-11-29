@@ -24,6 +24,9 @@
 //
 // Anything it can't confirm ends the switch with nothing more typed, and its outcome says so; the
 // dialog asks the user, and runs it again with their answer (assumeExited, stopBusy, fresh).
+//
+// Every key goes out through one gate (switchGate.ts, HOLD-C R4): what the screen shows picks the step, and only a fresh word of the
+// key's kind lets the key go, the OS's or the shell's own verified prompt mark, asked right before each write.
 import { randomUUID } from 'crypto'
 import { isBusyOnScreen, inputBoxRow, inputBoxRows, emptyInputBox, detectAgentStatus, stopKind, boxAtFoot, agentUiAtFoot } from '../shared/agentStatusDetector'
 import type { ScreenSize } from '../shared/terminalScreen'
@@ -37,6 +40,8 @@ import type { ExitWatch } from '../shared/agentExit'
 import { ACCOUNT_AGENT_LABEL, accountEnv, accountLine, familyOf } from '../shared/agentAccounts'
 import type { AccountAgent, AgentAccount, ShellFamily } from '../shared/agentAccounts'
 import { drawn, promptLatest, promptsIn, sinceStarted } from './mcpServer'
+import { afterMark, markFloor, markLatest, switchGate } from './switchGate'
+import type { SwitchGate } from './switchGate'
 
 /** A switch holds its terminal at most this long, whatever happens. A slow teardown of the agent
  *  (up to EXIT_CEILING_MS), the exit, the line and the 30 s the relaunch gets to come up add up to
@@ -119,7 +124,7 @@ export interface SwitchIO {
   /** Whether nothing runs in the terminal but its shell, as the OS tells (shellAlone.ts): true once
    *  the agent's process is gone, false while it runs, null where main can't tell. Absent: the
    *  screen alone decides. */
-  shellAlone?(terminalId: string): Promise<boolean | null>
+  shellAlone?(terminalId: string, fresh?: boolean): Promise<boolean | null>
   /** The OS's last answer above, if it was asked at `since` (epoch ms) or later; null otherwise (terminalManager.ts shellAloneSince).
    *  Never asks: what the usage-limit look reads on its timer (HOLD-C R1). Absent: no answer is kept. */
   aloneSince?(terminalId: string, since: number): boolean | null
@@ -149,6 +154,9 @@ export interface AgentStartRecord {
    *  line may have gone into that agent. The switch types nothing for it, and on the user's word carries nothing and resumes no
    *  conversation (HOLD-C R1). */
   overUnended?: true
+  /** When a look first saw it running (limitLook.ts LiveStart.seenUpAt): the OS's "only the shell is left" counts as its exit only
+   *  after this, or after the OS said it runs (HOLD-C R4 F4). */
+  seenUpAt?: number
 }
 
 export interface SwitchContext {
@@ -171,7 +179,8 @@ export interface SwitchContext {
   /** What the lock says to the conductor meanwhile: a swarm worker's restart is said as one (§9). */
   lockKind?: 'account' | 'worker'
   newSessionId: () => string
-  /** What main records once the line ran: the terminal's account, start and session. */
+  /** What main records once the line ran: the terminal's account, start and session. Called by the gate alone, as the launch line's
+   *  Enter goes out (switchGate.ts, H4-6). */
   record: (r: { accountId: string; start: AgentStartRecord; sessionId: string | null }) => void
 }
 
@@ -392,12 +401,17 @@ export function shellBackSince(io: SwitchIO, id: string, l: Look, start: AgentSt
   return promptSince(io, id, l, start.shellFrom ?? start.at, start.commands, start.prompted)
 }
 
-/** The shell's word that a key may go to it: back at its prompt since the agent's start (shellBackSince), and that prompt's report the
- *  latest thing in the terminal, nothing an agent draws after it (promptLatest). What the screen shows otherwise authorizes nothing
- *  (HOLD-C R3, H3-1). */
-function shellSays(io: SwitchIO, id: string, l: Look, start: AgentStartRecord): boolean {
-  return shellBackSince(io, id, l, start) && promptLatest(l.raw, indexOf(l, start.shellFrom ?? start.at), io.size(id))
+/** The shell's word that it is back: at its prompt since the agent's start (shellBackSince), and its own verified prompt mark since then
+ *  the latest thing in the terminal, nothing an agent draws after it (switchGate.ts markLatest). A report without the mark (a nested
+ *  shell's, an agent's) is no such word (HOLD-C R4, H4-3), and with no start recorded there is no "since": the mark may be the one the
+ *  agent was started at. */
+function shellSays(io: SwitchIO, id: string, l: Look, start: AgentStartRecord | undefined): boolean {
+  return start !== undefined && shellBackSince(io, id, l, start) && markLatest(io, id, markFloor(io, id, start))
 }
+
+/** The agent seen running, so the OS's "only the shell is left" is its exit: a look saw it after its start, or the OS said it runs in
+ *  this switch (HOLD-C R4 F4). */
+const seenRunning = (start: AgentStartRecord | undefined, memo: OsMemo): boolean => start?.seenUpAt !== undefined || memo.known
 
 /** The agent's own dialog, menu, busy line or input box at the screen's foot (agentUiAtFoot): a veto only. */
 export function agentAtFoot(l: Look, agent: AccountAgent): boolean {
@@ -421,7 +435,7 @@ export function liveness(io: SwitchIO, id: string, agent: AccountAgent, start: A
   const l = look(io, id)
   // The last frame an agent left, box and all, stays on screen above the shell's prompt.
   const hint = hintAtFoot(l, agent)
-  if ((start && shellSays(io, id, l, start)) || io.atShell?.(id) === true) return { state: 'gone', hint }
+  if (shellSays(io, id, l, start) || io.atShell?.(id) === true) return { state: 'gone', hint }
   // A hint under the agent's box is what an exit prints, but no word from the shell that the agent is gone: nothing is typed.
   if (hint) return { state: 'unknown' }
   // The shell reported its prompt since the agent's start, and what it shows since is not the shell back: the shell holds the prompt,
@@ -433,8 +447,8 @@ export function liveness(io: SwitchIO, id: string, agent: AccountAgent, start: A
 }
 
 /** What the shared exit wait (agentExit.ts) asks the OS with, for this terminal. */
-function osOf(io: SwitchIO, id: string): ExitWatch {
-  return { sleep: (ms) => io.sleep(ms), now: () => io.now(), ...(io.shellAlone ? { shellAlone: () => io.shellAlone!(id) } : {}) }
+function osOf(io: SwitchIO, id: string, fresh = false): ExitWatch {
+  return { sleep: (ms) => io.sleep(ms), now: () => io.now(), ...(io.shellAlone ? { shellAlone: () => io.shellAlone!(id, fresh) } : {}) }
 }
 
 /** What the OS has said during one switch. Once it has said "still running" it can tell for this
@@ -442,12 +456,18 @@ function osOf(io: SwitchIO, id: string): ExitWatch {
  *  the agent may still be tearing down (agentExit.ts waitForExit). */
 export interface OsMemo {
   known: boolean
+  /** How many times it said "still running" (the gate counts the ones after a launch, switchGate.ts). */
+  runs?: number
 }
 
-/** The OS's word now, with what it said before in this switch taken into account. */
+/** The OS's word now, asked afresh (never the Windows helper's cached answer, H4-2), with what it said before in this switch taken into
+ *  account. */
 async function askOs(io: SwitchIO, id: string, memo: OsMemo): Promise<boolean | null> {
-  const alone = await aloneNow(osOf(io, id))
-  if (alone === false) memo.known = true
+  const alone = await aloneNow(osOf(io, id, true))
+  if (alone === false) {
+    memo.known = true
+    memo.runs = (memo.runs ?? 0) + 1
+  }
   return alone === null && memo.known ? false : alone
 }
 
@@ -475,7 +495,10 @@ async function processGone(io: SwitchIO, id: string): Promise<boolean> {
 export async function livenessNow(io: SwitchIO, id: string, agent: AccountAgent, start: AgentStartRecord | undefined, memo: OsMemo): Promise<Liveness> {
   const alone = await askOs(io, id, memo)
   const alive = liveness(io, id, agent, start)
-  if (alone === true && alive.state !== 'gone') return { state: 'gone', hint: hintAtFoot(look(io, id), agent) }
+  // The OS's "only the shell is left" is the agent's exit only once the agent was seen running: before that, it may be the moment before
+  // the agent's process starts (HOLD-C R4 F4). With no start recorded, it is also the exit where the shell's own verified prompt is the
+  // latest thing in the terminal, the word the gate takes for the shell's keys then (switchGate.ts).
+  if (alone === true && alive.state !== 'gone' && (seenRunning(start, memo) || (!start && markLatest(io, id, 0)))) return { state: 'gone', hint: hintAtFoot(look(io, id), agent) }
   // `os`: it is the OS that still shows a program, so the card can say that and not only that nothing was readable.
   // A screen that shows an exit (the shell's prompt, or a hint under the box) while the OS still sees a program: the agent quit a
   // moment ago and its hooks run on. Its end, as the OS tells it, is the word to go on; without it nothing is typed.
@@ -517,44 +540,48 @@ function boxShows(l: Look, text: string): boolean {
 
 /** Types `text` into the agent's own box, at its idle box `l`, and presses Enter only once its box
  *  shows it: what an agent is exited with (step 3). The box is emptied first (Ctrl+U, as submit
- *  clears one). `authorize`, where given, is asked again right before the Enter, which is withheld
- *  unless it still says the agent is there to take it (HOLD-C R3, H3-2). */
-export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, authorize?: () => Promise<boolean>): Promise<'entered' | 'not-shown' | 'held' | 'withheld'> {
+ *  clears one). Every key is the agent's, through `gate`, which asks for the OS's word that the agent runs right before each
+ *  (HOLD-C R4, H4-1); the Enter also needs no prompt reported since `since` (the exit command's mark, H3-2). A key refused is
+ *  'withheld', and nothing more is typed. */
+export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, gate: SwitchGate, since?: number): Promise<'entered' | 'not-shown' | 'held' | 'withheld'> {
   if (!emptyInputBox(l.lines)) {
-    io.write(id, CLEAR_BOX_KEYS)
+    if (!(await gate.write('agent', CLEAR_BOX_KEYS))) return 'withheld'
     const cleared = await waitFor(io, CLEAR_WAIT_MS, () => {
       const now = atIdleBox(io, id)
       return now && emptyInputBox(now.lines)
     })
     if (!cleared) return 'held'
   }
-  io.write(id, text)
+  if (!(await gate.write('agent', text))) return 'withheld'
   const shown = await waitFor(io, ECHO_MS, () => {
     const now = look(io, id)
     return now.box >= 0 && boxShows(now, text)
   })
   if (!shown) {
     // Never shown in the box: taken back out, wherever it went.
-    io.write(id, CLEAR_BOX_KEYS)
+    await gate.write('agent', CLEAR_BOX_KEYS)
     return 'not-shown'
   }
-  if (authorize && !(await authorize())) return 'withheld'
-  io.write(id, '\r')
-  return 'entered'
+  return (await gate.write('agent', '\r', since !== undefined ? { since } : {})) ? 'entered' : 'withheld'
 }
 
 /** What vetoes the user's word that the agent exited (HOLD-C R3, H3-3): 'os' when the OS sees a program in the terminal past its
- *  teardown, 'screen' when the OS does not say the shell is alone and the agent's own UI is at the screen's foot, null for neither. */
-export async function exitVetoed(io: SwitchIO, id: string, agent: AccountAgent, os: OsMemo): Promise<'os' | 'screen' | null> {
+ *  teardown, 'screen' when the agent's own UI is at the screen's foot, null for neither. The OS's word that the agent is gone (only the
+ *  shell left, or the program it saw gone since: F2), once the agent was seen running (F4), outweighs the screen's: the agent's last
+ *  frame stays drawn after it exits, on Windows (H4-5). Where this terminal's shell marked a prompt since the agent's start, the screen
+ *  is judged on what was drawn after the latest mark only, never on what that prompt was drawn under (H4-4, F3). */
+export async function exitVetoed(io: SwitchIO, id: string, agent: AccountAgent, os: OsMemo, start?: AgentStartRecord): Promise<'os' | 'screen' | null> {
   const alone = await askOs(io, id, os)
   if (alone === false && !(await processGone(io, id))) return 'os'
-  return alone !== true && agentAtFoot(look(io, id), agent) ? 'screen' : null
+  if ((alone === true || alone === false) && seenRunning(start, os)) return null
+  const after = afterMark(io, id, markFloor(io, id, start))
+  return agentAtFoot(after === null ? look(io, id) : lookAt(after, io.size(id)), agent) ? 'screen' : null
 }
 
-/** What authorizes the Enter after an exit command typed at `mark` (H3-2): the OS still sees the agent running, asked now, and no prompt
- *  report since `mark` (the shell's, back while the command was typed: the agent was gone, and the Enter would go to the shell). */
-export function stillRunning(io: SwitchIO, id: string, mark: number): () => Promise<boolean> {
-  return async () => (await aloneNow(osOf(io, id))) === false && promptsIn(io.outputFrom(id, mark)).length === 0
+/** A look at `raw` alone, replayed on a screen of `size`: what was drawn after a mark. */
+function lookAt(raw: string, size: ScreenSize | null): Look {
+  const { lines, title } = drawn(raw, size)
+  return { lines, title, raw, end: raw.length, box: inputBoxRow(lines), ...(size?.cols ? { cols: size.cols } : {}), ...(size?.rows ? { rows: size.rows } : {}) }
 }
 
 /** The exit hint printed since `mark` (step 4), at the screen's foot: what names the session. It is no exit by itself
@@ -649,7 +676,9 @@ function lineShown(l: Look, line: string, echo: string): boolean {
   return bare(l.lines.slice(-window).join('')).includes(bare(line))
 }
 
-export type Typed = { outcome: 'entered'; enterAt: number } | { outcome: 'agent-alive' | 'didnt-start' | 'mismatch' }
+/** A line typed at the prompt: entered (`enterAt`, where the output ended before its Enter), or not; 'unauthorized' when the gate
+ *  refused a key (no fresh word of its kind), and nothing more was typed. */
+export type Typed = { outcome: 'entered'; enterAt: number } | { outcome: 'agent-alive' | 'didnt-start' | 'mismatch' } | { outcome: 'unauthorized' }
 
 /** The terminal's output as far as main still holds it: what the shell wrote before the switch is in it. */
 function heardBefore(io: SwitchIO, id: string): string {
@@ -671,8 +700,11 @@ const takeBack = (text: string): string => '\x7f'.repeat(text.length)
 
 /** Types an account line at the shell's prompt (step 8): the line cleared, a sacrificial Enter and
  *  the shell's answer to it, then the line without its Enter, which is pressed only once the line
- *  shows outside every agent box. `enterAt` is where the output ended before that Enter. */
-export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
+ *  shows outside every agent box. `enterAt` is where the output ended before that Enter. Every key goes through `gate` (HOLD-C R4):
+ *  the clear of an agent's box is the agent's key, every other the shell's, and the Enter that enters the line records `launch`. */
+export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object): Promise<Typed> {
+  const key = async (kind: 'agent' | 'shell', data: string, opts?: { launch: object }): Promise<boolean> => gate.write(kind, data, opts)
+  const refused: Typed = { outcome: 'unauthorized' }
   // No wait here outlasts the lock the switch holds the terminal under: a shell that reads a long line
   // very slowly is given up on at its end, not minutes later (SWITCH-R1 G1).
   const wait = (ms: number): number => Math.min(ms, until - io.now())
@@ -691,23 +723,19 @@ export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily
   // ordinary steps run, from the start. Where it lands nowhere, it is taken back out with Backspaces and nothing more (SW3-8).
   if (!sacrifice) {
     const at = io.end(id)
-    io.write(id, probe)
+    if (!(await key('shell', probe))) return refused
     const where = await waitFor(io, wait(Math.max(ECHO_MS + probe.length * ECHO_SLOW_CHAR_MS, silentFor)), () => landed(look(io, id), probe, io.outputFrom(id, at)))
-    if (where === 'box') {
-      io.write(id, CLEAR_BOX_KEYS)
-      return { outcome: 'agent-alive' }
-    }
+    if (where === 'box') return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused
     if (where === 'shell') {
-      io.write(id, LINE_CLEAR[family])
-      return typeAtPrompt(io, id, family, line, mark, until, true)
+      if (!(await key('shell', LINE_CLEAR[family]))) return refused
+      return typeAtPrompt(io, id, family, line, mark, until, true, gate, launch)
     }
-    io.write(id, takeBack(probe))
-    return { outcome: 'didnt-start' }
+    return (await key('shell', takeBack(probe))) ? { outcome: 'didnt-start' } : refused
   }
-  io.write(id, LINE_CLEAR[family])
+  if (!(await key('shell', LINE_CLEAR[family]))) return refused
   const before = io.end(id)
   const askedAt = io.now()
-  io.write(id, '\r')
+  if (!(await key('shell', '\r'))) return refused
   // The prompt's report, or the shell gone quiet: input is being read (ConPTY can drop the first
   // byte typed before that, aiProfiles.ts). Where the shell reports, silence only means it is busy
   // drawing its prompt, so the report is waited for (SW2-5).
@@ -727,7 +755,7 @@ export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily
   if (nestedShellReported(io.outputFrom(id, mark), family, reporting)) return { outcome: 'mismatch' }
   const typedAt = io.end(id)
   const started = io.now()
-  io.write(id, probe)
+  if (!(await key('shell', probe))) return refused
   // The first part gets ECHO_MS and a slow shell's time a character, and while the shell is still PRINTING it is not stalled
   // (Git Bash right after an agent exits, building a git-aware prompt, took 5 to 15 s to read what was typed): the wait
   // goes on while the output grows, ends after a quiet spell, and ends at ECHO_MAX_MS in any case (SW2-5). The quiet spell
@@ -753,28 +781,23 @@ export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily
     // The shell reads what is typed (the first part is not in an agent's box): it took this long a
     // character, and the rest is given twice as long before it is given up on.
     const perChar = Math.max(1, Math.ceil((io.now() - started) / probe.length))
-    io.write(id, line.slice(probe.length))
+    if (!(await key('shell', line.slice(probe.length)))) return refused
     typedText = line
     const whole = await waitFor(io, wait(ECHO_MS + (line.length - probe.length) * perChar * 2), () => lineShown(look(io, id), line, io.outputFrom(id, typedAt)))
     if (!whole) {
       // The first part showed at the shell, so it is the shell that holds the rest, and its own clear takes all of it.
-      io.write(id, LINE_CLEAR[family])
-      return { outcome: 'didnt-start' }
+      return (await key('shell', LINE_CLEAR[family])) ? { outcome: 'didnt-start' } : refused
     }
   }
-  if (where === 'box') {
-    io.write(id, CLEAR_BOX_KEYS)
-    return { outcome: 'agent-alive' }
-  }
+  if (where === 'box') return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused
   if (where === 'shell') {
-    const enterAt = io.end(id)
-    io.write(id, '\r')
-    return { outcome: 'entered', enterAt }
+    // The launch: recorded by the gate as the Enter goes out, and only then (H4-6).
+    if (!(await key('shell', '\r', { launch }))) return refused
+    return { outcome: 'entered', enterAt: gate.lastAt }
   }
   // Nothing showed it anywhere in time: not at the shell, and not in an agent's box. What was typed is taken back out with
   // Backspaces, and no key that does more than that goes to a receiver that may be a live agent (SW3-8).
-  io.write(id, takeBack(typedText))
-  return { outcome: 'didnt-start' }
+  return (await key('shell', takeBack(typedText))) ? { outcome: 'didnt-start' } : refused
 }
 
 export type Watched = 'switched' | 'not-found' | 'sign-in' | 'no-outcome' | { asks: string }
@@ -904,6 +927,13 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
   const until = io.now() + LOCK_MS - 1000
   const mark = io.end(id)
   const os: OsMemo = { known: false }
+  // Every key of this switch goes through it, and the launch is recorded by it (HOLD-C R4, H4-1, H4-6).
+  const gate = switchGate(io, id, { start: ctx.start, os, record: ctx.record })
+  // Nothing went out: "typed nothing" (unknown-exit); once something did, "typed nothing more" (exit-unconfirmed).
+  const osSees = (): { osSees?: true } => (os.known ? { osSees: true as const } : {})
+  const stopped = (relaunched = false): SwitchOutcome => (gate.wrote === 0
+    ? { kind: 'unknown-exit', ...osSees() }
+    : { kind: 'exit-unconfirmed', ...osSees(), ...(relaunched ? { relaunched: true as const } : {}) })
   let hint: ExitHint | null = null
   // The user's word that it exited, with nothing on screen that shows the shell is back (see typeAtPrompt): no sacrificial key
   // goes in there, an agent's box drawn or not.
@@ -934,7 +964,7 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
     // The user's word is vetoed by what shows it wrong (HOLD-C R3, H3-3): the OS seeing a program in the terminal past its teardown, or,
     // where the OS does not say the shell is alone, the agent's own box, dialog, menu or busy line at the screen's foot. Nothing is
     // typed then. The OS's "alone" outweighs a frame left on screen: the agent's last frame stays drawn after it exits, on Windows.
-    const veto = await exitVetoed(io, id, agent, os)
+    const veto = await exitVetoed(io, id, agent, os, ctx.start)
     if (veto) return { kind: 'exit-unconfirmed', ...(veto === 'os' ? { osSees: true as const } : {}) }
     hint = hintAtFoot(look(io, id), agent)
     // Not proven gone is not gone: a dialog the detector does not know (Claude's /theme picker, /model, a plan to approve, agy's
@@ -952,25 +982,29 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
       // folder trust): Termpolis presses nothing on it.
       const l = look(io, id)
       const status = detectAgentStatus(l.lines.join('\n'), ACCOUNT_AGENT_LABEL[agent], 'idle', { screen: true, title: l.title })
-      if (l.lines.slice(-STATUS_ROWS).some((row) => WAITING_OUT.test(row))) io.write(id, ESC)
-      else if (isBusyOnScreen(l.lines, l.title)) {
+      // Each Esc is the agent's key: the OS, asked right before it, sees the agent running (H4-1). A turn that keeps printing gives the
+      // OS no quiet moment to answer in, and nothing is pressed then.
+      if (l.lines.slice(-STATUS_ROWS).some((row) => WAITING_OUT.test(row))) {
+        if (!(await gate.write('agent', ESC))) return stopped()
+      } else if (isBusyOnScreen(l.lines, l.title)) {
         if (!req.stopBusy) return { kind: 'busy' }
-        io.write(id, ESC)
+        if (!(await gate.write('agent', ESC))) return stopped()
         if (!(await waitFor(io, STOP_WAIT_MS, () => atIdleBox(io, id)))) return { kind: 'busy' }
       } else if (l.box < 0) {
         if (stopKind(status) === null) return { kind: 'refused', why: `${ACCOUNT_AGENT_LABEL[agent]} is asking something on its screen: answer it there, then switch again` }
-        io.write(id, ESC)
+        if (!(await gate.write('agent', ESC))) return stopped()
       }
       const idle = await waitFor(io, ESC_WAIT_MS, () => atIdleBox(io, id))
-      if (!idle) return { kind: 'unknown-exit', ...(os.known ? { osSees: true as const } : {}) }
-      // Step 3: its own exit command, entered only once its box shows it.
+      // A menu that does not close on its Esc: the agent is as the user left it, its menu closed or not (step 2's card).
+      if (!idle) return { kind: 'unknown-exit', ...osSees() }
+      // Step 3: its own exit command, entered only once its box shows it; each of its keys asks the OS again (H4-2).
       io.progress?.({ terminalId: id, step: 'exiting' })
       const exitMark = io.end(id)
-      const typed = await typeIntoBox(io, id, EXIT_COMMAND[agent], idle, stillRunning(io, id, exitMark))
+      const typed = await typeIntoBox(io, id, EXIT_COMMAND[agent], idle, gate, exitMark)
       // The clear went out, so the draft it left is "typed nothing more", never "nothing was typed" (HOLD-C R2, Codex MINOR 5). The
-      // same goes for an Enter withheld: the OS no longer sees the agent, or the shell reported its prompt (H3-2). The OS saw the agent
-      // running here: nothing is typed into a box on any other word (H3-1).
-      if (typed !== 'entered') return { kind: 'exit-unconfirmed', osSees: true }
+      // same goes for an Enter withheld: the OS no longer sees the agent, or the shell reported its prompt (H3-2). Nothing went out at
+      // all: "typed nothing" (the gate refused the first key, H4-1).
+      if (typed !== 'entered') return gate.wrote === 0 ? stopped() : { kind: 'exit-unconfirmed', osSees: true }
       // Step 4: the exit, shown.
       io.progress?.({ terminalId: id, step: 'confirming' })
       const shown = await exitConfirmed(io, id, agent, exitMark, os)
@@ -997,20 +1031,21 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
   const fresh = agent === 'claude' && !sessionId ? ctx.newSessionId() : undefined
   const spec: RelaunchSpec = { agent, id: sessionId, ...(carry.model ? { model: carry.model } : {}), extra: carry.extra, ...(worktree ? { worktree } : {}), ...(fresh ? { sessionId: fresh } : {}) }
   if (agent === 'codex' && req.instructions) spec.instructions = req.instructions
-  const run = async (s: RelaunchSpec): Promise<(Typed & { line: string; at: number }) | { outcome: 'refused'; why: string }> => {
+  const run = async (s: RelaunchSpec, sessionOf: string | null): Promise<(Typed & { line: string; at: number }) | { outcome: 'refused'; why: string }> => {
     // Refused here only for what the probe could not know: a session id that is not one (Termpolis's own
     // record), since the rest of the line was built and checked before the agent was touched.
     const built = lineFor(ctx, family, s)
     if ('refused' in built) return { outcome: 'refused', why: built.refused }
     io.progress?.({ terminalId: id, step: 'typing' })
     const at = io.end(id)
-    return { ...(await typeAtPrompt(io, id, family, built.line, mark, until, !boxStillDrawn)), line: built.line, at }
+    // Step 9: the terminal runs on the target from the line's Enter, whatever the agent does next; the gate records it then.
+    const launch = { accountId: target.id, start: { at, commands: [built.line] }, sessionId: sessionOf }
+    return { ...(await typeAtPrompt(io, id, family, built.line, mark, until, !boxStillDrawn, gate, launch)), line: built.line, at }
   }
-  let typed = await run(spec)
+  let typed = await run(spec, sessionId ?? fresh ?? null)
+  if (typed.outcome === 'unauthorized') return stopped()
   if (typed.outcome !== 'entered') return notEntered(typed)
-  // Step 9: the terminal runs on the target from here, whatever the agent does next.
   const enterAt = (typed as { enterAt: number }).enterAt
-  ctx.record({ accountId: target.id, start: { at: typed.at, commands: [typed.line] }, sessionId: sessionId ?? fresh ?? null })
   // Step 10: what the relaunch did.
   io.progress?.({ terminalId: id, step: 'waiting' })
   let watched = await watchOutcome(io, id, agent, enterAt, typed.line, until)
@@ -1025,10 +1060,13 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
     // resume-not-found: resume-not-found's card says the shell is at its prompt, and a swarm restart answers it with "it has
     // exited" on its own (HOLD-C R1 F1 and its residual).
     if (!(await shellBack(io, id, enterAt, typed.line, os))) return exitUnconfirmed()
+    // The CLI's own error, printed after the line's Enter: the program the line started ran, and the OS's "only the shell" since is
+    // its end (F4).
+    gate.sawLaunched?.()
     const freshSpec: RelaunchSpec = { ...spec, id: null }
-    typed = await run(freshSpec)
+    typed = await run(freshSpec, null)
+    if (typed.outcome === 'unauthorized') return stopped(true)
     if (typed.outcome !== 'entered') return notEntered(typed)
-    ctx.record({ accountId: target.id, start: { at: typed.at, commands: [typed.line] }, sessionId: null })
     relaunched = null
     watched = await watchOutcome(io, id, agent, typed.enterAt, typed.line, until)
     if (watched.seen === 'switched') return { kind: 'fresh', why: 'not-found', ...unseen }
