@@ -12,7 +12,7 @@ import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/s
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import {
-  bldg, boxCanvas, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
+  bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
 } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
@@ -312,6 +312,35 @@ describe('Round 13, LR13-2: the pose version is derived', () => {
     }
   })
 
+  it("an open building drawn again rises from its base while nothing else moves, the fog already as thick as an open building's: the frames run until its floors are within EASED of their rest, and only then sleep", () => {
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, reducedMotion: true })
+    const run = (): number => {
+      let n = 0
+      for (; n < 2000 && h.frames.pending() > 0; n++) h.frames.step()
+      return n
+    }
+    const top = (): THREE.Object3D => {
+      const fls = floorsOf(worldOf(sceneOf()), 'p')
+      return fls[fls.length - 1].parent as THREE.Object3D
+    }
+    try {
+      boxCanvas(r.canvas, 800, 600)
+      const city: SceneModel = { districts: [district('d', [0, 0, 0], 20)], buildings: [bldg('p', [-4, 0, 0]), bldg('q', [6, 0, 4])], conduits: [], orbs: [] }
+      r.draw(city, smallText(), false)
+      run()
+      r.setExploded('p')
+      run()
+      const goal = top().userData.explodedY as number
+      expect(Math.abs(goal - top().position.y)).toBeLessThan(0.001)
+      r.draw(city, smallText(), false) // kept open: its new floors start at their base
+      expect(top().position.y).toBeLessThan(goal - 5)
+      expect(run()).toBeGreaterThan(40)
+      expect(h.frames.pending()).toBe(0) // asleep
+      expect(Math.abs(goal - top().position.y)).toBeLessThan(0.001) // only once the floor was within EASED of its rest
+    } finally {
+      r.dispose()
+    }
+  })
   it("Codex R13 Medium (a21r13.test.ts:168): a held look's check after a tier swap measures the lines' clearance balls on the shapes now drawn, never the last tier's", () => {
     fakeTimers()
     const { r } = setup(Infinity, Infinity)
@@ -397,6 +426,25 @@ describe('Round 13, LR13-4: a framing is a request until it is fulfilled or supe
     try {
       void r.frame(['e'], true)
       cycle(1)
+      r.draw(model(300), smallText(), false)
+      cycle(500)
+      expect(r.getCamera().target[0]).toBeCloseTo(300, 1)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a world drawn after the search found its look but before the glide to it lands asks for it again there: the camera lands on the line where it now stands', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      void r.frame(['e'], true)
+      settleAll() // the search ended: nothing queued
+      expect(vi.getTimerCount()).toBe(0)
+      const at = r.getCamera()
+      h.frames.step()
+      expect(r.getCamera().pos).not.toEqual(at.pos) // the glide still under way
       r.draw(model(300), smallText(), false)
       cycle(500)
       expect(r.getCamera().target[0]).toBeCloseTo(300, 1)
@@ -707,6 +755,72 @@ describe('Round 13: every piece of a search, a step of its own, lands where the 
     expect(one.steps).toBeGreaterThan(whole.steps * 4)
   })
 
+  it('a cap of a single unit: each step does one piece of work and pays for it (a probe point, a ray at one object, a chain of matrices)', () => {
+    // What each step did, from the spies: 'p' a probe point projected, 'r' a ray cast, an object's matrix worked out
+    // (the object and its parent then), and the units it spent. Every piece is charged before it is done, so with a cap of one unit no step does
+    // a second piece after one that was charged; a piece charged nothing would let the next one in.
+    type Did = 'p' | 'r' | readonly [THREE.Object3D, THREE.Object3D | null]
+    const steps: Array<{ did: Did[]; units: number }> = []
+    let did: Did[] = []
+    let on = false
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: Infinity, lookSliceMs: Infinity, lookUnits: 1, lookStep: (units) => {
+      if (on) steps.push({ did, units })
+      did = []
+    } })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(lines(), smallText(), false)
+    h.frames.step()
+    void r.flyTo({ pos: [0, 40, 120], target: [0, 0, 0] }, true)
+    r.setSelected('e')
+    h.frames.step()
+    fakeTimers()
+    const project = THREE.Vector3.prototype.project
+    const matrix = THREE.Object3D.prototype.updateMatrix
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spies = [
+      vi.spyOn(THREE.Vector3.prototype, 'project').mockImplementation(function (this: THREE.Vector3, c: THREE.Camera) {
+        did.push('p')
+        return project.call(this, c)
+      }),
+      vi.spyOn(THREE.Object3D.prototype, 'updateMatrix').mockImplementation(function (this: THREE.Object3D) {
+        if (!(this instanceof THREE.Camera)) did.push([this, this.parent] as const) // (the search's own camera is aimed at each look)
+        matrix.call(this)
+      }),
+      vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+        did.push('r')
+        cast.apply(this, a)
+        return [] // every ray a miss: the search tries every look it has
+      } as typeof cast),
+    ]
+    try {
+      r.setCardReserve(380, 100)
+      r.stopChanges() // a new pose: the world measured again
+      did = []
+      on = true
+      void r.frame(['e'], false)
+      on = false
+    } finally {
+      for (const s of spies) s.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+    const kinds = (k: 'p' | 'r' | 'm'): number[] => steps.map((s) => s.did.filter((x) => (k === 'm' ? typeof x !== 'string' : x === k)).length)
+    // The search ran here, every kind of piece in it, a probe and a ray a step at most.
+    expect(Math.min(Math.max(...kinds('p')), Math.max(...kinds('r')), Math.max(...kinds('m')))).toBeGreaterThan(0)
+    expect(Math.max(...kinds('p'))).toBe(1)
+    expect(Math.max(...kinds('r'))).toBe(1)
+    for (const s of steps) {
+      const objs = s.did.filter((x): x is readonly [THREE.Object3D, THREE.Object3D | null] => typeof x !== 'string')
+      // A step's matrices are those of one piece, with nothing else: a chain worked out from the root down, each
+      // object's after its parent's (the world's measure: an object's chain; a tower's bounds: each of its floors').
+      if (objs.length > 0) expect(objs.length).toBe(s.did.length)
+      for (let k = 1; k < objs.length; k++) expect(objs[k][1] === null || objs[k][1] === objs[k - 1][0]).toBe(true)
+      // A step with a ray or a probe did one piece only, and paid for it.
+      if (objs.length === 0 && s.did.length > 0) expect(s.did.length).toBe(1)
+      if (s.did.length > 0) expect(s.units).toBeGreaterThan(0)
+    }
+  })
+
   it("a click on a line by its end picks the end's building, the search for that end spread over steps as any other", () => {
     const pickAt = (over: Partial<Opts>): ReturnType<ThreeRenderer['pick']> => {
       const { r } = setup(0, 0, over)
@@ -739,6 +853,28 @@ describe('Round 13: every piece of a search, a step of its own, lands where the 
       cycle(250)
       expect(steps).toBe(n)
       expect(r.getCamera().pos[2]).toBeCloseTo(hand.pos[2], 8)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([[0, 1e-4], [1, 1e-4], [2, 1e-4]])("Round 13, LR13-3: a camera found off where it was last put by the smallest step (its coordinate %i moved by %s, no event at all) is the hand's: the search ends in its slice and the camera stays", (k, by) => {
+    fakeTimers()
+    let steps = 0
+    const { r } = setup(0, 0, { lookStep: () => { steps++ } })
+    try {
+      void r.frame(['e'], true)
+      h.frames.step() // the slice's frame: its task queued
+      const n = steps
+      const cam = cameraOf()
+      cam.position.setComponent(k, cam.position.getComponent(k) + by)
+      const hand = r.getCamera()
+      vi.advanceTimersByTime(1) // the slice
+      expect(steps).toBe(n)
+      cycle(250)
+      expect(steps).toBe(n)
+      for (let i = 0; i < 3; i++) expect(r.getCamera().pos[i]).toBeCloseTo(hand.pos[i], 8) // no glide over the hand's camera
     } finally {
       r.dispose()
       vi.useRealTimers()
