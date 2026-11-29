@@ -2602,6 +2602,18 @@ describe('fileSnapshot', () => {
     expect(await listSourceFiles(plain)).toEqual({ files: ['generated/g.ts', 'src/a.ts'], capped: false, unreadable: [] })
     await writeFile(join(plain, '.gitignore'), 'generated/\n')
     expect(await listSourceFiles(plain)).toEqual({ files: ['src/a.ts'], capped: false, unreadable: [] })
+    // W2-1 (F09): a .gitignore linked to a file outside the folder applies none of that file's rules, as a source file
+    // linked out is never read (a real link, where this machine can make one).
+    const rules = join(dir, 'outside-rules.gitignore')
+    await writeFile(rules, 'src/\n')
+    await rm(join(plain, '.gitignore'))
+    let linked = true
+    try {
+      symlinkSync(rules, join(plain, '.gitignore'), 'file')
+    } catch {
+      linked = false // Windows without developer mode: worldRootIgnore.test.ts injects the link
+    }
+    if (linked) expect(await listSourceFiles(plain)).toEqual({ files: ['generated/g.ts', 'src/a.ts'], capped: false, unreadable: [] })
   })
 
   it('insideGitRepo looks for .git in the folder and every folder above it', async () => {
@@ -2706,6 +2718,24 @@ describe('fileSnapshot', () => {
       }
       const onDisk = async (p: string): Promise<boolean> => stat(p).then(() => true, () => false)
       expect(await gitListFiles(disk, real, false, git, onDisk)).toEqual({ files: ['main.ts', 'refused/src/r.ts'], unreadable: [], nestedCapped: false, nested: ['refused'] })
+      // W2-1: the refused repository's .gitignore is read inside the folder listed: linked to the outer folder's own it
+      // applies, linked to a file outside the folder it does not (real links, where this machine can make them).
+      await writeFile(at('.gitignore'), 'gen/\n')
+      await rm(at('refused/.gitignore'))
+      let linked = true
+      try {
+        symlinkSync(at('.gitignore'), at('refused/.gitignore'), 'file')
+      } catch {
+        linked = false
+      }
+      if (linked) {
+        expect((await gitListFiles(disk, real, false, git, onDisk))?.files).toEqual(['main.ts', 'refused/src/r.ts'])
+        await rm(at('refused/.gitignore'))
+        const outsideRules = join(dir, 'outside-gen.gitignore')
+        await writeFile(outsideRules, 'gen/\n')
+        symlinkSync(outsideRules, at('refused/.gitignore'), 'file')
+        expect((await gitListFiles(disk, real, false, git, onDisk))?.files).toEqual(['main.ts', 'refused/gen/g.ts', 'refused/src/r.ts'])
+      }
     } finally {
       await rm(disk, { recursive: true, force: true })
     }
