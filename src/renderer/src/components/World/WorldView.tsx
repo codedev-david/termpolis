@@ -1341,7 +1341,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     window.termpolis.worldAnnotate(d.projectKey, itemId, text)
       .then((res) => {
         if (!still()) return
-        if (res.success) setDoc(res.data)
+        if (res.success) { if (res.data) setDoc(res.data) }
         else refused(d, res.error, CONFIRM_FAILED)
       })
       .catch((e: unknown) => { if (still()) { messageOf(e); setNotice(CONFIRM_FAILED) } })
@@ -1353,7 +1353,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     window.termpolis.worldAnnotate(d.projectKey, itemId, runtimeText(names))
       .then((res) => {
         if (!still()) return
-        if (res.success) setDoc(res.data)
+        if (res.success) { if (res.data) setDoc(res.data) }
         else refused(d, res.error, NAMES_FAILED)
       })
       .catch((e: unknown) => { if (still()) { messageOf(e); setNotice(NAMES_FAILED) } })

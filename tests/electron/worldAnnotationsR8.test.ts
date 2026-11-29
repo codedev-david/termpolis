@@ -2,11 +2,11 @@
 // DSN R8: Codex's round 5 probes (designer-round5.test.ts, all four) and Opus R8's findings 1 to 6, each by name, as tests of
 // what the rulings ("DSN R8", D8-1 to D8-3) say must hold. Each was red on 47b7b411 (R7).
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY, REFUSED_KEY } from '../../src/main/world/annotations'
+import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY, pendingAdoptionKeys, REFUSED_KEY, SELF_WAIT_MS } from '../../src/main/world/annotations'
 import type { StoreTx } from '../../src/main/world/worldStore'
 import type { Claim } from '../../src/shared/world/types'
 
@@ -316,5 +316,81 @@ describe('DSN R8: Opus R8 findings', () => {
     expect(target.old).toBeUndefined()
     // Only what shows is copied: the note the rename hid under the old id stays in the alias file alone.
     expect(JSON.parse(await readFile(notesFile(dir, 'target'), 'utf8')).old).toBeUndefined()
+  }))
+})
+
+describe('DSN R8: the edges of the rulings', () => {
+  const selfWait = async (dir: string, env: string): Promise<boolean> => {
+    const was = process.env.NODE_ENV
+    process.env.NODE_ENV = env
+    const a = createAnnotationStore(dir)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let unstick!: () => void
+    const unstuck = new Promise<void>((r) => { unstick = r })
+    try {
+      const outer = a.transact('k', async () => {
+        await Promise.race([a.add('k', 'b1', note('waits on itself')), unstuck])
+      })
+      await sleep(SELF_WAIT_MS + 300)
+      unstick()
+      await outer
+      return error.mock.calls.some((c) => String(c[0]).includes('without its handle'))
+    } finally {
+      error.mockRestore()
+      process.env.NODE_ENV = was
+    }
+  }
+
+  it('D8-1: the dev assertion runs in a development build too, and never in a production build', () => sandbox(async (dir) => {
+    expect(await selfWait(dir, 'development')).toBe(true)
+    expect(await selfWait(dir, 'production')).toBe(false)
+  }))
+
+  it('D8-1: a write without the handle still waiting once its transaction ended (behind another write) is not reported', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes('slow next')) await sleep(SELF_WAIT_MS + 300)
+        await write(file, text)
+      }
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      let next: Promise<void> = Promise.resolve()
+      let after: Promise<void> = Promise.resolve()
+      await a.transact('k', async () => {
+        // Queued while the transaction runs: first another caller's slow write, then this one's write without the handle,
+        // not awaited. The transaction ends at once; the write then waits behind the slow one, past the assertion's wait.
+        next = a.add('k', 'b1', note('slow next'))
+        after = a.add('k', 'b1', note('after'))
+      }).then(async () => { await sleep(0) })
+      await next
+      await after
+      expect(error).not.toHaveBeenCalled()
+      expect(texts((await a.list('k')).b1)).toEqual(['slow next', 'after'])
+    } finally {
+      error.mockRestore()
+    }
+  }))
+
+  it('D8-2: settleOp, like every write, is refused before main arms the store', () => sandbox(async (dir) => {
+    vi.resetModules()
+    try {
+      const fresh = await import('../../src/main/world/annotations')
+      await expect(fresh.createAnnotationStore(dir).settleOp('k', 'op')).rejects.toMatchObject({ code: 'WORLD_SAVE_FAILED' })
+      expect(await exists(notesFile(dir, 'k'))).toBe(false)
+    } finally {
+      vi.resetModules()
+    }
+  }))
+
+  it('D8-3: an older key whose file cannot be opened as a transaction is copied from nowhere and kept to try again', () => sandbox(async (dir) => {
+    await createAnnotationStore(dir).add('old', 'api', note('kept'))
+    const oldFile = notesFile(dir, 'old')
+    await rm(oldFile)
+    // A folder where the notes file belongs: it cannot be read, so the older key is not adopted now.
+    await mkdir(oldFile)
+    expect(await adoptAnnotationAliases(dir, 'new', ['old'])).toEqual([])
+    expect(await exists(notesFile(dir, 'new'))).toBe(false)
+    expect(await pendingAdoptionKeys(dir, 'new')).toEqual(['old'])
   }))
 })
