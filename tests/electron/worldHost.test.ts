@@ -2266,6 +2266,7 @@ describe('annotate', () => {
     return {
       added,
       list: async (k) => ({ ...(byKey.get(k) ?? {}) }),
+      listStrict: async (k) => ({ byItem: { ...(byKey.get(k) ?? {}) }, migrated: false }),
       add: async (k, id, c) => {
         added.push([k, id, c])
         const cur = byKey.get(k) ?? {}
@@ -2286,13 +2287,17 @@ describe('annotate', () => {
     await h.init()
     await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
     const saved = h.store.docs.get('k1') as WorldDoc
-    expect(saved.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([person('Front door')])
-    expect(h.last()).toEqual({ kind: 'result', id: 1, ok: true, result: saved })
+    const answered = (h.last() as { result: WorldDoc }).result
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+    expect(answered.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([person('Front door')])
+    // DSN R10 (D10-2): the world is saved with its compiled claims only; its notes are the store's.
+    expect(saved.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([])
+    expect(saved.generatedAt).toBe(answered.generatedAt)
     expect(saved.generatedAt).toBeGreaterThan(doc().generatedAt) // a new generation, so an open pane reloads it
     // An edge is annotated the same way, and a second claim on the building joins the first.
     await h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'e-1', person('Reads rows')] })
     await h.send({ kind: 'call', id: 3, fn: 'annotate', args: ['k1', 'b-api', person('Second')] })
-    const again = h.store.docs.get('k1') as WorldDoc
+    const again = (h.last() as { result: WorldDoc }).result
     expect(again.edges[0].claims).toEqual([person('Reads rows')])
     expect(again.buildings[0].claims.map((c) => c.text)).toEqual(['Front door', 'Second'])
     expect(ann.added).toHaveLength(3)

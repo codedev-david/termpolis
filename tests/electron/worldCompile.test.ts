@@ -1549,14 +1549,16 @@ describe('compileWorldStaged', () => {
     const mainB = (d: WorldDoc) => d.buildings.find((b) => b.id === MAIN) as WorldDoc['buildings'][number]
     const fresh = { status: mainB(first.doc).status, claims: mainB(first.doc).claims }
     const person = { text: 'Ana confirmed it', state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'ana' }] }
-    const marked = { text: 'marked', state: 'observed' as const, evidence: [] }
+    const marked = { text: 'Its 3 linked tests passed (CI)', state: 'verified' as const, evidence: [{ kind: 'test' as const, ref: 'a.test.ts', excerpt: 'CI' }] }
+    const agent = { text: 'An agent noted it', state: 'observed' as const, evidence: [{ kind: 'transcriptStep' as const, ref: 'noted by an agent' }] }
     // A previous doc whose untouched building carries a status and claims no compile would give it.
     const previous: WorldDoc = {
       ...first.doc,
-      buildings: first.doc.buildings.map((b) => (b.id === MAIN ? { ...b, status: 'proposed' as const, claims: [marked, person] } : b))
+      buildings: first.doc.buildings.map((b) => (b.id === MAIN ? { ...b, status: 'proposed' as const, claims: [marked, agent, person] } : b))
     }
     const scoped = await staged(FIXTURE, { previous, cache: first.cache, changed: ['src/renderer/view.ts'] })
-    // Untouched: kept from the previous doc (a person's claim is dropped here; annotations add it back).
+    // Untouched: kept from the previous doc, its compiled claims only (DSN R10, D10-2: a note, a person's or an agent's,
+    // comes from the annotation store alone).
     expect(mainB(scoped.doc).status).toBe('proposed')
     expect(mainB(scoped.doc).claims).toEqual([marked])
     // Touched: worked out again.

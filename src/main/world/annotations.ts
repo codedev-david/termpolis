@@ -1331,7 +1331,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  the part (`moved`), is left out, and a runtime-names claim only when the part shows none (the store's is newer; D9-5:
    *  one hidden there is another part's). The part is capped as an add caps it, and each claim added carries `op`. True
    *  when one was added. */
-  const addInto = (all: Record<string, Claim[]>, moved: Moved, byItem: Record<string, Claim[]>, op?: string): boolean => {
+  const addInto = (all: Record<string, Claim[]>, moved: Moved, byItem: Record<string, Claim[]>, op?: string, older = false): boolean => {
     let added = false
     for (const [id, list] of Object.entries(byItem)) {
       const have = all[id] ?? []
@@ -1350,7 +1350,9 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         more.push(claim)
       }
       if (more.length === 0) continue
-      all[id] = capShown([...have, ...more], hidden)
+      // DSN R10 (D10-2): a project snapshot's notes are older than any the store holds, so they go before, and the cap
+      // drops them first.
+      all[id] = capShown(older ? [...more, ...have] : [...have, ...more], hidden)
       added = true
     }
     return added
@@ -1437,7 +1439,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         // DSN R5 (T2): computed in the transaction, from the store as it is now, and skipped once the key is marked.
         if (stored.migrated) return
         const all = stored.all
-        addInto(all, moved, byItem, randomUUID())
+        addInto(all, moved, byItem, randomUUID(), !key.startsWith('design:'))
         await commit(w, key, { op: randomUUID(), backup: stored.backup, notes: { all, migrated: true, pending: stored.pending, applied: stored.applied }, prior: { notes: stored.text, moved: movedText } })
       }, handle),
     copyRenamed: async (key, renames, opts = {}) => {
@@ -1657,12 +1659,29 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
 /** True when a claim was added by a person (only annotations carry person evidence). */
 const isPerson = (c: Claim): boolean => c.evidence.some((e) => e.kind === 'person')
 
+/** The texts of the test status's claims (testStatus.ts testClaims), with the suffix naming a weaker source. */
+const TEST_CLAIM_TEXT = /^(?:(Its \d+ linked tests passed)|\d+ of \d+ linked tests failed)(?: \((?:agent transcript and CI|agent transcript|CI)\))?$/
+
 /**
- * The doc with each building's and edge's annotations as its person claims: any person claim it carried
- * is replaced, so merging twice, or after the store dropped an old one, never duplicates or keeps a stale claim.
- * A claim of any other kind that exactly equals a stored one (an agent's note, which carries transcriptStep evidence)
- * is the stored one saved with the doc, so it is dropped before the stored ones go back (DSN R2, F1): a design saved
- * and loaded again shows each such note once, and a file that already holds copies of one is left with one.
+ * DSN R10 (D10-2): whether a claim on a project snapshot is one the compiler made, the only claims a snapshot holds of its
+ * own: a line's "Seen in code" (observed, citing files only, no excerpt; compile.ts seenIn) or a building's test status
+ * (testStatus.ts testClaims: verified when passed, observed when failed, citing tests each with where its result came
+ * from). A note never passes for the test status: its test evidence keeps no excerpt (cleanClaim). Every other claim on a
+ * snapshot is a note, and notes show from the annotation store alone. A note with exactly a compiled claim's value (a
+ * "Seen in code" citing files, no excerpt) cannot be told apart: it shows once, and a compile makes the claim again.
+ */
+export function isCompiledClaim(c: Claim): boolean {
+  if (c.evidence.length === 0) return false
+  if (c.text === 'Seen in code') return c.state === 'observed' && c.evidence.every((e) => e.kind === 'file' && e.excerpt === undefined)
+  const test = TEST_CLAIM_TEXT.exec(c.text)
+  if (test === null || c.state !== (test[1] !== undefined ? 'verified' : 'observed')) return false
+  return c.evidence.every((e) => e.kind === 'test' && typeof e.excerpt === 'string')
+}
+
+/**
+ * The doc with each building's and edge's annotations as its notes. DSN R10 (D10-2): the doc is never a source of notes:
+ * of its own claims only the compiled ones stay (isCompiledClaim), so merging twice, or after the store dropped or capped
+ * one, shows exactly what the store holds. A compiled claim equal to a stored note is that note (DSN R2, F1), shown once.
  */
 export function mergeAnnotations(doc: WorldDoc, byItem: Record<string, Claim[]>): WorldDoc {
   const runtimeNames: Record<string, string[]> = { ...doc.runtimeNames }
@@ -1678,7 +1697,7 @@ export function mergeAnnotations(doc: WorldDoc, byItem: Record<string, Claim[]>)
       else delete runtimeNames[item.id]
     }
     const notes = own.filter((c) => !isRuntime(c))
-    const kept = item.claims.filter((c) => !isPerson(c) && !isRuntime(c) && !notes.some((n) => isDeepStrictEqual(n, c)))
+    const kept = item.claims.filter((c) => isCompiledClaim(c) && !notes.some((n) => isDeepStrictEqual(n, c)))
     return { ...item, claims: [...kept, ...notes] }
   }
   const buildings = doc.buildings.map(merge)
@@ -1819,6 +1838,18 @@ function fileNotes(doc: WorldDoc): Record<string, Claim[]> {
   return all
 }
 
+/** DSN R10 (D10-2): each part's notes on a project snapshot saved before D10-2 (claims neither compiled nor a person's, a
+ *  person's being in the store already, nor runtime names), each once: what moving it into the store adds. */
+function snapshotNotes(doc: WorldDoc): Record<string, Claim[]> {
+  const all: Record<string, Claim[]> = Object.create(null)
+  for (const item of [...doc.buildings, ...doc.edges]) {
+    const notes: Claim[] = []
+    for (const c of item.claims) if (!isCompiledClaim(c) && !isPerson(c) && !isRuntime(c) && !notes.some((n) => isDeepStrictEqual(n, c))) notes.push(c)
+    if (notes.length > 0) all[item.id] = notes.slice(-MAX_ANNOTATIONS_PER_ITEM)
+  }
+  return all
+}
+
 /** Whether `id` names a building or an edge of the doc (the parts a person can annotate). */
 export const hasPart = (doc: WorldDoc, id: string): boolean => doc.buildings.some((b) => b.id === id) || doc.edges.some((e) => e.id === id)
 
@@ -1843,7 +1874,11 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
   // both reads run in it and show what it holds. DSN R9 (D9-3b): both are handed the read's own handle (`h`), so they run on
   // its chain, one after the other.
   const loadMerged = async (key: string, opts?: WorldLoadOptions): Promise<WorldDoc | null> => {
-    if (!isDesign(key)) return store.load(key, opts)
+    if (!isDesign(key)) {
+      const doc = await store.load(key, opts)
+      if (doc) await importLegacy(key, doc, opts?.tx)
+      return doc
+    }
     return annotations.reading(key, async (h) => {
       const doc = await store.load(key, { ...opts, tx: h })
       if (!doc) return doc
@@ -1853,6 +1888,31 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
       delete out.annotationOps
       return out
     }, opts?.tx)
+  }
+  /** DSN R10 (D10-2): the keys of project worlds whose snapshot notes this store moved or found moved already. */
+  const imported = new Set<string>()
+  /** DSN R10 (D10-2): a project snapshot saved before D10-2 holds its notes; they move into the store once (addMissing,
+   *  older than its own, the key marked in the same write) and a save leaves them out. A move that fails is logged and
+   *  tried at the next load: the notes shown are the store's either way. */
+  const importLegacy = async (key: string, doc: WorldDoc, tx?: StoreTx): Promise<void> => {
+    if (imported.has(key) || doc.savedByNewer) return
+    const legacy = snapshotNotes(doc)
+    if (Object.keys(legacy).length === 0) return
+    try {
+      await annotations.addMissing(key, legacy, tx)
+      imported.add(key)
+    } catch (err) {
+      console.warn(`[annotations] a world's notes from before could not be moved into the store; they are tried again: ${String(err)}`)
+    }
+  }
+  /** DSN R10 (D10-2): a project snapshot as saved: its compiled claims only (isCompiledClaim), so no note is ever read back
+   *  from it. Nothing is asked of the store: a save never waits on the notes. */
+  const saveProject = async (doc: WorldDoc, opts?: Parameters<WorldStore['save']>[1]): Promise<void> => {
+    const keep = <T extends { claims: Claim[] }>(item: T): T => ({ ...item, claims: item.claims.filter(isCompiledClaim) })
+    const out = { ...doc, buildings: doc.buildings.map(keep), edges: doc.edges.map(keep) }
+    await store.save(out, opts)
+    // The store marks a newer version's world on the doc it saves: the caller's doc is that world too.
+    if (out.savedByNewer) doc.savedByNewer = true
   }
   /** The move of a design's notes into the store (D4-4), inside a write's transaction (`tx`): once per key, never for a
    *  newer Termpolis's design, and from the design and store as they are now. */
@@ -1873,7 +1933,7 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
     load: loadMerged,
     transact,
     save: async (doc, opts) => {
-      if (!isDesign(doc.projectKey)) return store.save(doc, opts)
+      if (!isDesign(doc.projectKey)) return saveProject(doc, opts)
       const key = doc.projectKey
       await transact(key, async (tx) => {
         const { byItem } = await annotations.listStrict(key, undefined, tx)
@@ -1908,6 +1968,7 @@ export type AnnotationIntent =
   | { op: 'add'; id?: string; key: string; itemId: string; claim: Claim }
   | { op: 'copyRenamed'; id?: string; key: string; renames: Record<string, string> }
   | { op: 'list'; key: string; missing?: Record<string, Claim[]> }
+  | { op: 'import'; key: string; byItem: Record<string, Claim[]> }
 
 /** What main read for a host (listStrict's answer). */
 export interface AnnotationList {
@@ -1934,6 +1995,10 @@ function intentOf(raw: unknown): AnnotationIntent | null {
   if (raw.op === 'copyRenamed' && isRec(raw.renames) && Object.values(raw.renames).every((v) => typeof v === 'string')) {
     return { op: 'copyRenamed', ...id, key: raw.key, renames: raw.renames as Record<string, string> }
   }
+  // DSN R10 (D10-2): a project snapshot's notes from before, moved into the store once (the key's mark, in the same write).
+  if (raw.op === 'import' && raw.id === undefined && isRec(raw.byItem) && Object.values(raw.byItem).every(Array.isArray)) {
+    return { op: 'import', key: raw.key, byItem: raw.byItem as Record<string, Claim[]> }
+  }
   return null
 }
 
@@ -1950,6 +2015,10 @@ export async function answerAnnotationIntent(store: AnnotationStore | undefined,
   if (!store) return saveFailed()
   try {
     if (intent.op === 'list') return { ok: true, value: await store.listStrict(intent.key, intent.missing) }
+    if (intent.op === 'import') {
+      await store.addMissing(intent.key, intent.byItem)
+      return { ok: true }
+    }
     const opts = intent.id === undefined ? {} : { op: intent.id }
     if (intent.op === 'add') await store.add(intent.key, intent.itemId, intent.claim, opts)
     else await store.copyRenamed(intent.key, intent.renames, opts)
@@ -2009,7 +2078,11 @@ export function annotationClient(ask: (intent: AnnotationIntent) => Promise<Anno
     copyRenamed: async (key, renames, opts) => {
       if (Object.keys(renames).length > 0) await call({ op: 'copyRenamed', ...idOf(opts), key, renames })
     },
-    addMissing: mainOnly,
+    // DSN R10 (D10-2): a project world's notes from an old snapshot, moved by main (a design's are main's designer's).
+    addMissing: async (key, byItem) => {
+      if (key.startsWith('design:')) return mainOnly()
+      await call({ op: 'import', key, byItem })
+    },
     transact: mainOnly,
     settleOp: mainOnly,
     recover: mainOnly

@@ -20,7 +20,7 @@ import { domainToASCII } from 'node:url'
 import { edgeId, groupProject, idSlug, isIgnored, resolveImport, shortHash, toolingFolderCount, uniqueIds, type GroupBuilding, type Grouping } from './group'
 import { isIndexableCodeFile } from '../codeFileFilter'
 import { languageForFile } from '../codeGraphExtract'
-import { mergeAnnotations } from './annotations'
+import { isCompiledClaim, mergeAnnotations } from './annotations'
 import { idRenames, renameClaims, renameDoc } from './idMigration'
 import { relativeImports, withImports } from './imports'
 import { goModulePath, resolveLangImports, scanLangImports, type GoModule } from './langImports'
@@ -1089,7 +1089,8 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   const statusScoped = found.complete && reused && previous !== null && changed !== undefined && (prior as StageCache).tests === tests
   const restatus = statusScoped ? new Set(touchedBuildings(g, previous as WorldDoc, changed as string[]).map((b) => b.id)) : null
   const prevStatus = new Map((previous?.buildings ?? []).map((b) => [b.id, b]))
-  const statusKept = (p: Building): Pick<Building, 'status' | 'claims'> => ({ status: p.status, claims: p.claims.filter((c) => !c.evidence.some((e) => e.kind === 'person')) })
+  // DSN R10 (D10-2): only the compiled claims carry over; notes come from the annotation store alone.
+  const statusKept = (p: Building): Pick<Building, 'status' | 'claims'> => ({ status: p.status, claims: p.claims.filter(isCompiledClaim) })
   const statusOf = (b: GroupBuilding): Pick<Building, 'status' | 'claims'> => {
     const p = restatus && !restatus.has(b.id) ? prevStatus.get(b.id) : undefined
     if (p) return statusKept(p)
