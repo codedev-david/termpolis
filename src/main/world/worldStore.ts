@@ -71,8 +71,12 @@ export interface StoreTx {
   /** DSN R9 (D9-3a): throws (TX_ENDED) once the call this handle was handed to, or one enclosing it, has ended. A save
    *  handed the handle asks it just before it writes and again just before the rename, so an escaped save writes nothing. */
   check?(): void
-  /** DSN R9 (D9-3c): runs a save's write under the handle's guard, so its transaction's end waits for it. */
+  /** DSN R9 (D9-3c), R10 (D10-7): runs a save under the handle's guard, on its chain (after every call handed the handle
+   *  before), so its transaction's end waits for it. */
   write?<T>(fn: () => Promise<T>): Promise<T>
+  /** DSN R10 (D10-7): runs a load on the handle's chain, after every call handed the handle before; a handle whose call
+   *  ended rejects (TX_ENDED) and runs nothing. */
+  run?<T>(fn: () => Promise<T>): Promise<T>
 }
 
 export interface WorldStoreDeps {
@@ -346,66 +350,71 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     return null
   }
 
-  return {
-    load: (projectKey) => load(projectKey),
+  /** A world stored (WorldStore.save), here and now: a save handed a handle runs this on its chain (D10-7). */
+  async function saveNow(doc: WorldDoc, opts?: WorldSaveOptions): Promise<void> {
+    const name = worldFileName(doc.projectKey)
+    const clean = forDisk(doc)
+    // A load running now decides first (M1): its outcome is what this save goes by, or, refused, this save's own load.
+    await loading.get(name)?.catch(ignore)
+    if (!newerOnDisk.has(name)) await load(doc.projectKey, true)
+    if (newerOnDisk.get(name) === true) {
+      // A compile's world is what a load shows until the next restart (#16). Any other save is refused (DSN R4, D4-2).
+      // DSN R5 (T6): a refused save leaves that copy as it was.
+      if (opts?.compiled === true) shadow.set(name, structuredClone(clean))
+      // The caller's doc is marked as well, so a compile that hands it on says what load would.
+      doc.savedByNewer = true
+      return
+    }
+    await fsp.mkdir(folder, { recursive: true })
+    const file = join(folder, name)
+    // DSN Round 1, item 4: another Termpolis, a newer one, may have saved this world since this store last read or wrote
+    // it. Once the temp copy is written, just before the rename, the file is looked at again: read only when its size or
+    // modified time changed since then (DSN R2, F4). A newer world found there is kept as it is, and this copy is not
+    // kept in memory either (DSN R2, F2): a change refused there never shows later in the session. A compile's copy kept
+    // before stays as it was (DSN R5, T6). DSN R4 (D4-1): that look comes before every try of the rename,
+    // a try after a held file's wait included, and a load that found a newer file meanwhile (during the temp copy's
+    // look, the file's, its read, or the wait) refuses the save too, asked last with no wait before the rename.
+    // Two gaps are accepted. A newer file of the same size and modified time as this store last saw is not read, so it
+    // is written over: one Termpolis runs per profile (its single-instance lock), so only a later version could write
+    // it, and it would have to match both (R3-4). And a newer version writing between that last look and the rename,
+    // which no look of this version can see.
+    let wrote = null as FileSeen | null
+    const refused = (): false => {
+      newerOnDisk.set(name, true)
+      doc.savedByNewer = true
+      wrote = null
+      return false
+    }
+    const tx = opts?.tx
+    const write = (): Promise<void> => writeAtomic(file, JSON.stringify(clean), async (tmp) => {
+      // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
+      wrote = await look(tmp)
+      if (same(await look(file), seen.get(name))) return true
+      let text: string | null = null
+      try {
+        text = await readText(file)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read before a save: ${String(err)}`)
+      }
+      if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
+      return true
+    }, () => {
+      // DSN R9 (D9-3a): the handle is asked last, with no wait before the rename.
+      tx?.check?.()
+      return newerOnDisk.get(name) !== true || refused()
+    })
+    // The guard was asked when the save joined the handle's chain (tx.write, D9-3c), and is asked again before the rename.
+    await write()
+    if (wrote) seen.set(name, wrote)
+    else seen.delete(name)
+  }
 
-    async save(doc, opts) {
-      const name = worldFileName(doc.projectKey)
-      const clean = forDisk(doc)
-      // A load running now decides first (M1): its outcome is what this save goes by, or, refused, this save's own load.
-      await loading.get(name)?.catch(ignore)
-      if (!newerOnDisk.has(name)) await load(doc.projectKey, true)
-      if (newerOnDisk.get(name) === true) {
-        // A compile's world is what a load shows until the next restart (#16). Any other save is refused (DSN R4, D4-2).
-        // DSN R5 (T6): a refused save leaves that copy as it was.
-        if (opts?.compiled === true) shadow.set(name, structuredClone(clean))
-        // The caller's doc is marked as well, so a compile that hands it on says what load would.
-        doc.savedByNewer = true
-        return
-      }
-      await fsp.mkdir(folder, { recursive: true })
-      const file = join(folder, name)
-      // DSN Round 1, item 4: another Termpolis, a newer one, may have saved this world since this store last read or wrote
-      // it. Once the temp copy is written, just before the rename, the file is looked at again: read only when its size or
-      // modified time changed since then (DSN R2, F4). A newer world found there is kept as it is, and this copy is not
-      // kept in memory either (DSN R2, F2): a change refused there never shows later in the session. A compile's copy kept
-      // before stays as it was (DSN R5, T6). DSN R4 (D4-1): that look comes before every try of the rename,
-      // a try after a held file's wait included, and a load that found a newer file meanwhile (during the temp copy's
-      // look, the file's, its read, or the wait) refuses the save too, asked last with no wait before the rename.
-      // Two gaps are accepted. A newer file of the same size and modified time as this store last saw is not read, so it
-      // is written over: one Termpolis runs per profile (its single-instance lock), so only a later version could write
-      // it, and it would have to match both (R3-4). And a newer version writing between that last look and the rename,
-      // which no look of this version can see.
-      let wrote = null as FileSeen | null
-      const refused = (): false => {
-        newerOnDisk.set(name, true)
-        doc.savedByNewer = true
-        wrote = null
-        return false
-      }
-      const tx = opts?.tx
-      const write = (): Promise<void> => writeAtomic(file, JSON.stringify(clean), async (tmp) => {
-        // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
-        wrote = await look(tmp)
-        if (same(await look(file), seen.get(name))) return true
-        let text: string | null = null
-        try {
-          text = await readText(file)
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read before a save: ${String(err)}`)
-        }
-        if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
-        return true
-      }, () => {
-        // DSN R9 (D9-3a): the handle is asked last, with no wait before the rename.
-        tx?.check?.()
-        return newerOnDisk.get(name) !== true || refused()
-      })
-      // The guard asks the handle before the temp copy is written (D9-3c).
-      await (tx?.write ? tx.write(write) : write())
-      if (wrote) seen.set(name, wrote)
-      else seen.delete(name)
-    },
+  return {
+    // DSN R10 (D10-7): a load or save handed a handle enters through its chain (run, write): the whole save, its own load
+    // first included, so calls handed one handle run one at a time in the order they were made.
+    load: (projectKey, opts) => (opts?.tx?.run ? opts.tx.run(() => load(projectKey)) : load(projectKey)),
+
+    save: (doc, opts) => (opts?.tx?.write ? opts.tx.write(() => saveNow(doc, opts)) : saveNow(doc, opts)),
 
     async loadStages(projectKey) {
       try {

@@ -10,6 +10,8 @@ import {
   ADOPT_PENDING_SUFFIX, adoptAnnotationAliases, createAnnotationStore, isCompiledClaim, mergeAnnotations,
   MAX_ANNOTATIONS_PER_ITEM, nextAnnotationOp, recordAdoptionIntent
 } from '../../src/main/world/annotations'
+import { createWorldStore } from '../../src/main/world/worldStore'
+import { minimal } from '../renderer/world/helpers'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
 
 const claim = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'person', ref: 'review' }] })
@@ -169,6 +171,35 @@ describe('DSN R10: Codex round 7 probes', () => {
     expect(await a.settleOp('design:x', op).catch(() => 'refused')).toBe('refused')
     expect(await a.list('design:x')).toEqual({})
     expect(await a.settleOp('design:x', open)).toBe('refused')
+  }))
+
+  it('Codex R7 MED annotations.ts:1156 (D10-7): a world load and save handed a handle run on its chain, after a child transaction it made', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const world = createWorldStore(dir)
+    const doc = (at: number): WorldDoc => ({ ...minimal(), projectKey: 'design:x', generatedAt: at })
+    await world.save(doc(1))
+    await a.transact('design:x', async (tx) => {
+      const held = gate()
+      const child = a.transact('design:x', async () => { await held.wait }, tx)
+      await later(20)
+      const saved = world.save(doc(2), { tx }).then(() => 'saved' as const)
+      const loaded = world.load('design:x', { tx }).then((d) => d?.generatedAt)
+      expect(await Promise.race([saved, loaded, later(150)])).toBe('later')
+      held.release()
+      await child
+      expect(await saved).toBe('saved')
+      // The load was handed the handle after the save, so it runs after it and reads what the save wrote.
+      expect(await loaded).toBe(2)
+      // Started together, a save and a load handed one handle run in the order they were made.
+      const [, read] = await Promise.all([world.save(doc(3), { tx }), world.load('design:x', { tx })])
+      expect(read?.generatedAt).toBe(3)
+    })
+    // A handle whose transaction ended runs neither.
+    let ended!: Parameters<Parameters<typeof a.transact>[1]>[0]
+    await a.transact('design:x', async (tx) => { ended = tx })
+    await expect(world.save(doc(4), { tx: ended })).rejects.toMatchObject({ code: 'TX_ENDED' })
+    await expect(world.load('design:x', { tx: ended })).rejects.toMatchObject({ code: 'TX_ENDED' })
+    expect((await world.load('design:x'))?.generatedAt).toBe(3)
   }))
 
   it('Codex R7 MED annotations.ts:289 (D10-6): one folder by two spellings of its case shares one queue', async () => {

@@ -1284,7 +1284,10 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       pending: () => [...tx.ops],
       recorded: (ops) => { for (const op of ops) tx.recorded.add(op) },
       check: writer.check,
-      write: (fs) => guardedWrite(writer, fs)
+      // DSN R10 (D10-7): a world's save and load handed the handle (worldStore.ts) enter through its chain, as every call
+      // handed it does: after the calls made before, and never once its function settled (TX_ENDED).
+      write: (fs) => onChain(scope, () => guardedWrite(writer, fs)),
+      run: (fn) => onChain(scope, fn)
     }
     ownerOf.set(handle, scope)
     try {
