@@ -230,7 +230,8 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
         const seen = readFileSync(out, 'utf8')
         expect(seen, out).toMatch(/^HOME=/m)
         expect(seen, out).not.toContain(nonce)
-        expect(seen, out).not.toContain(PROMPT_NONCE_ENV)
+        // Not set in it: no line of `env` names it. Its name alone is in PROMPT_COMMAND's own text (`builtin unset ...`), which is no leak.
+        expect(seen, out).not.toMatch(new RegExp(`^${PROMPT_NONCE_ENV}=`, 'm'))
       }
     } finally { await sh.end() }
   }, 120_000)
