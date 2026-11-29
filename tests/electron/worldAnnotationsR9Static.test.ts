@@ -113,12 +113,51 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
     expect(src).toContain('copyAside(file, backupDeps(w.check))')
   })
 
-  it('worldStore.ts: a save writes through its handle (tx.write, the guard) and asks tx.check right before the rename', () => {
+  it('Codex R7 MED annotations.ts:1156 / worldStore.ts:386 (D10-7): a world save and load handed a handle enter through its chain helper, the whole save; the save asks tx.check right before the rename', () => {
     const src = readFileSync('src/main/world/worldStore.ts', 'utf8')
-    expect(src).toContain('await (tx?.write ? tx.write(write) : write())')
+    expect(src).toContain('load: (projectKey, opts) => (opts?.tx?.run ? opts.tx.run(() => load(projectKey)) : load(projectKey)),')
+    expect(src).toContain('save: (doc, opts) => (opts?.tx?.write ? opts.tx.write(() => saveNow(doc, opts)) : saveNow(doc, opts)),')
     expect(src).toMatch(/\(\) => \{\s*\/\/ DSN R9 \(D9-3a\)[^\n]*\n\s*tx\?\.check\?\.\(\)/)
+    // saveNow is entered only by save, and nothing else in the store calls a handle's helpers (a call made inside the chain
+    // that waited on the chain would never run).
+    const calls: string[] = []
+    walk(parse('src/main/world/worldStore.ts'), (n) => {
+      if (ts.isCallExpression(n) && /^(saveNow|(opts\.)?tx\.(run|write))$/.test(n.expression.getText().replace(/\?\./g, '.'))) calls.push(`${chainOf(n).join(' > ')}: ${n.expression.getText()}`)
+    })
+    expect(calls.sort()).toEqual([
+      'createWorldStore > load: opts.tx.run',
+      'createWorldStore > save: opts.tx.write',
+      'createWorldStore > save: saveNow',
+      'createWorldStore > save: saveNow'
+    ])
     const writes = writesIn('src/main/world/worldStore.ts', FS, [])
     expect([...new Set(writes.map((w) => w.at))].sort()).toEqual(Object.keys(EXPECTED_STORE_WRITES).sort())
+  })
+
+  it('Codex R7 MED annotations.ts:1156 (D10-7): a handle\'s every helper enters through its chain (onChain), and handles are made in one place', () => {
+    const src = readFileSync('src/main/world/annotations.ts', 'utf8')
+    expect(src).toContain('write: (fs) => onChain(scope, () => guardedWrite(writer, fs)),')
+    expect(src).toContain('run: (fn) => onChain(scope, fn)')
+    const handles: string[] = []
+    walk(parse('src/main/world/annotations.ts'), (n) => {
+      if (ts.isVariableDeclaration(n) && n.type?.getText() === 'StoreTx') handles.push(`${chainOf(n.name).join(' > ')} > ${n.name.getText()}`)
+    })
+    expect(handles).toEqual(['buildStore > within > handle'])
+  })
+
+  it('Opus R10 L2 designer.ts:324/:338 (D10-7): every call the designer hands a handle is a store\'s (deps.store, deps.annotations) or its own helper passing it on', () => {
+    const handed: string[] = []
+    walk(parse('src/main/world/designer.ts'), (n) => {
+      if (!ts.isCallExpression(n)) return
+      const takesTx = n.arguments.some((a) => (ts.isIdentifier(a) && a.text === 'tx') ||
+        (ts.isObjectLiteralExpression(a) && a.properties.some((p) => p.name?.getText() === 'tx')))
+      if (takesTx) handed.push(n.expression.getText())
+    })
+    expect([...new Set(handed)].sort()).toEqual([
+      'deps.annotations.add', 'deps.annotations.listStrict', 'deps.store.load', 'deps.store.save',
+      // The designer's own: open and save hand it to deps.store (above), mutate to open and save, and work is inTx's.
+      'mutate', 'open', 'save', 'work'
+    ])
   })
 
   it('the design wrapper (withAnnotations) saves only on the transaction\'s handle; a project world\'s save has no notes to guard', () => {
@@ -200,8 +239,8 @@ const EXPECTED_ANNOTATION_WRITES: Record<string, string> = {
 const EXPECTED_STORE_WRITES: Record<string, string> = {
   'createWorldStore > loadNow > copyAside': "a load's backup of a newer world, no handle (never a design's notes)",
   'createWorldStore > loadNow > moveAside': 'a load moving a broken file aside',
-  'createWorldStore > save > fsp.mkdir': 'the folder, made before the guarded write',
-  'createWorldStore > save > write > writeAtomic': 'the snapshot: tx.write(write), tx.check right before the rename',
+  'createWorldStore > saveNow > fsp.mkdir': 'the folder: a save handed a handle runs whole in tx.write, on its chain (D10-7)',
+  'createWorldStore > saveNow > write > writeAtomic': 'the snapshot: inside tx.write when handed a handle, tx.check right before the rename',
   'createWorldStore > saveStages > fsp.mkdir': 'the stage cache, rebuilt from the snapshot, not a world',
   'createWorldStore > saveStages > writeAtomic': 'the stage cache',
   'createWorldStore > set > fsp.mkdir': 'the label cache',
