@@ -13,14 +13,16 @@
 //
 // Each step holds the terminal's relaunch lock while it types (accountSwitch.ts, R7). Where a step
 // can't be driven safely, it says why and types nothing more: the user's terminal is never handed a
-// command to type.
+// command to type. Every key goes out through the switch's one gate (switchGate.ts, HOLD-C R4), which
+// also records the resumed agy's start as its line's Enter goes out.
 import { EXIT_COMMAND, carryForSwitch, relaunchCommand } from '../shared/accountSwitch'
 import type { AgyStepOutcome, AgyStepRequest } from '../shared/accountSwitch'
 import { familyOf } from '../shared/agentAccounts'
 import {
-  LOCK_MS, OUTCOME_MS, atIdleBox, exitConfirmed, exitVetoed, hintAtFoot, livenessNow, locks, look, relaunchLockReason, stillRunning, typeAtPrompt, typeIntoBox, watchOutcome,
+  LOCK_MS, OUTCOME_MS, atIdleBox, exitConfirmed, exitVetoed, hintAtFoot, livenessNow, locks, look, relaunchLockReason, typeAtPrompt, typeIntoBox, watchOutcome,
 } from './accountSwitch'
 import type { AgentStartRecord, OsMemo, SwitchIO } from './accountSwitch'
+import { switchGate } from './switchGate'
 
 /** Variables that make agy sign in without its own Google sign-in: /logout signs nothing out then
  *  (agy's changelog). Names only; their values are never read. */
@@ -72,7 +74,7 @@ async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undef
   const os: OsMemo = { known: false }
   if (assumeExited) {
     // The user's word, vetoed by the OS seeing a program, or, without its "alone", by agy's own UI at the foot (HOLD-C R3, H3-3).
-    if (await exitVetoed(io, id, 'agy', os)) return { kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' }
+    if (await exitVetoed(io, id, 'agy', os, start)) return { kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' }
     return { kind: 'exited', conversationId: over ? null : hintAtFoot(look(io, id), 'agy')?.id ?? null }
   }
   if (over) return { kind: 'unknown-exit' }
@@ -85,7 +87,10 @@ async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undef
   const idle = atIdleBox(io, id)
   if (!idle) return { kind: 'busy' }
   const mark = io.end(id)
-  const typed = await typeIntoBox(io, id, EXIT_COMMAND.agy, idle, stillRunning(io, id, mark))
+  // Each key is agy's, through the gate: the OS, asked right before it, sees agy running (H4-1).
+  const gate = switchGate(io, id, { ...(start ? { start } : {}), os })
+  const typed = await typeIntoBox(io, id, EXIT_COMMAND.agy, idle, gate, mark)
+  if (typed === 'withheld' && gate.wrote === 0) return { kind: 'unknown-exit' }
   if (typed !== 'entered') return { kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more' }
   const shown = await exitConfirmed(io, id, 'agy', mark, os)
   if (!shown) return { kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' }
@@ -128,9 +133,18 @@ export async function runAgyStep(req: AgyStepRequest, ctx: AgyContext): Promise<
     // quit agy by hand and started it again, or left a draft in a box that is still there. Where the receiver of a key is not proven to
     // be the shell, no sacrificial Enter is sent (it submits a draft), and no Esc (it declines a dialog): the first part of the line
     // is typed alone and looked at, as the account switch does where the user said the agent had exited (SW3-2).
-    const typed = await typeAtPrompt(io, id, family, line, at, until, false)
+    // Every key through the gate, on the shell's own verified prompt or the OS's word that only the shell is left; with neither, nothing
+    // is typed (H4-1). The gate records agy's new start as the line's Enter goes out (H4-6).
+    // Refused before any key: where the OS, asked for it, saw agy's program running, it is agy that is back; with no word at all, nothing
+    // tells (unknown-exit).
+    const os: OsMemo = { known: false }
+    const gate = switchGate(io, id, { ...(ctx.start ? { start: ctx.start } : {}), os, record: ctx.record })
+    const typed = await typeAtPrompt(io, id, family, line, at, until, false, gate, { start: { at, commands: [line] } })
+    if (typed.outcome === 'unauthorized') {
+      if (gate.wrote > 0) return { kind: 'not-resumed', why: NOT_TYPED['didnt-start'] }
+      return os.known ? { kind: 'not-resumed', why: NOT_TYPED['agent-alive'] } : { kind: 'unknown-exit' }
+    }
     if (typed.outcome !== 'entered') return { kind: 'not-resumed', why: NOT_TYPED[typed.outcome] }
-    ctx.record({ start: { at, commands: [line] } })
     const watched = await watchOutcome(io, id, 'agy', typed.enterAt, line, Math.min(until, io.now() + OUTCOME_MS))
     if (watched.seen === 'sign-in') return { kind: 'not-resumed', why: 'agy shows its sign-in in the terminal: it isn\'t signed in' }
     if (watched.seen !== 'switched') return { kind: 'not-resumed', why: 'agy didn\'t come back within 30 seconds' }

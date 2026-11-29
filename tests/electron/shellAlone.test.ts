@@ -8,10 +8,12 @@ import { join } from 'path'
 // list with a small helper script that the proc host runs (procClient, faked here: nothing is forked from main); Unix
 // asks ps and pgrep (procClient, faked) for the terminal's foreground process group.
 
-const h = vi.hoisted(() => ({ exec: vi.fn(), ensure: vi.fn() }))
+const h = vi.hoisted(() => ({ exec: vi.fn(), ensure: vi.fn(), fork: vi.fn() }))
 const HELPER_PATH = 'C:\data\termpolis-console-list.cjs'
 vi.mock('../../src/main/procClient', () => ({ execCaptureOffThread: h.exec }))
 vi.mock('../../src/main/consoleListHelper', () => ({ ensureConsoleListHelper: h.ensure }))
+// The 1.54.4 in-process read (TERMPOLIS_CONSOLE_LIST_INPROC=1): its fork faked, the switch read as it is.
+vi.mock('../../src/main/consoleListInProc', async (orig) => ({ ...(await orig<typeof import('../../src/main/consoleListInProc')>()), forkConsoleList: h.fork }))
 
 import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests } from '../../src/main/shellAlone'
 
@@ -167,6 +169,29 @@ describe('shellAlone shares one run of the helper between asks made together (ke
     expect(h.exec).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     await shellAlone(SHELL, POWERSHELL, 'win32')
+    expect(h.exec).toHaveBeenCalledTimes(2)
+  })
+
+  // HOLD-C R4 (H4-2): a key the account switch types is authorized only by an answer taken after the terminal's last output, so its
+  // ask is never served from the kept one; the kept one may only veto (the switch asks again before every key).
+  it('with the in-process read switched on, every ask (fresh or not) is that read\'s', async () => {
+    process.env.TERMPOLIS_CONSOLE_LIST_INPROC = '1'
+    try {
+      h.fork.mockResolvedValue([SHELL])
+      expect(await shellAlone(SHELL, POWERSHELL, 'win32', true)).toBe(true)
+      expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(true)
+      expect(h.fork).toHaveBeenCalledTimes(2)
+      expect(h.exec).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.TERMPOLIS_CONSOLE_LIST_INPROC
+    }
+  })
+
+  it('a fresh ask (the switch\'s gate) is a new look even inside the 1.5 s, and sees the agent gone', async () => {
+    h.exec.mockResolvedValueOnce(printed([HELPER, SHELL, 300]))
+    expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(false)
+    h.exec.mockResolvedValueOnce(printed([HELPER, SHELL]))
+    expect(await shellAlone(SHELL, POWERSHELL, 'win32', true)).toBe(true)
     expect(h.exec).toHaveBeenCalledTimes(2)
   })
 

@@ -147,7 +147,7 @@ export function cardFor(o: SwitchOutcome, run: Pick<SwitchRun, 'agent' | 'to' | 
     case 'unknown-exit':
       return {
         what: o.osSees ? 'The operating system still shows a program running in this terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`,
-        now: `${name} is as you left it, on ${from}.${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
+        now: `${name} is as you left it, on ${from}. Quit ${name} yourself, then press switch again.${o.osSees ? SAY_ONLY_AT_PROMPT : ''}`,
         actions: [TRY_AGAIN, { kind: 'exited', label: 'It has exited, switch now' }, ...newTerminal, CLOSE],
       }
     case 'exit-unconfirmed':

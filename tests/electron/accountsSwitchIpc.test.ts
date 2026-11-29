@@ -819,7 +819,13 @@ describe('accounts:switch, after a relaunch that did not settle (round 1)', () =
     const first = await switchTo(b)
     expect(first.kind).toBe('no-outcome')
     expect(terminalAccountId('t1')).toBe(b)
-    // Tried again, with the user's word that the agent is gone.
+    // Tried again at once, with the user's word that the agent is gone: the agent launched was never seen running, so the OS's "only
+    // the shell" may be the moment before it starts, and nothing is typed (HOLD-C R4, F4). Still no "already runs on".
+    const writes = term.writes.length
+    expect((await switchTo(b, { assumeExited: true })).kind).toBe('unknown-exit')
+    expect(term.writes.length).toBe(writes)
+    // Once the shell draws its own prompt again (its verified mark, H4-3), the same Try again switches.
+    term.out += term.prompt()
     const again = await switchTo(b, { assumeExited: true })
     expect(again.kind).toBe('switched')
   })
@@ -1013,6 +1019,12 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     expect(await switchTo(cb)).toEqual({ kind: 'unknown-exit' })
     expect(term.writes).toEqual([])
+    // Never seen running, and no prompt mark in this terminal: the OS's "only the shell" may be the moment before Codex starts, and the
+    // user's word types nothing either (HOLD-C R4, F4).
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    // Seen running by the usage-limit look before it exited (limitLook.ts LiveStart.seenUpAt): the OS's word then counts.
+    terminalAgentStart('t1')!.seenUpAt = term.launchedAt
     await switchTo(cb, { assumeExited: true })
     const ran = term.ran.join('\n')
     expect(ran).toContain('codex')
@@ -1031,6 +1043,10 @@ describe('accounts:switch after a launch typed in a terminal that never shows an
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     expect(await switchTo(b)).toEqual({ kind: 'unknown-exit' })
     expect(term.writes).toEqual([])
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    // Seen running by the usage-limit look before it exited (limitLook.ts): the OS's word then counts (F4).
+    terminalAgentStart('t1')!.seenUpAt = term.launchedAt
     const r = await switchTo(b, { assumeExited: true })
     expect(r).toMatchObject({ kind: 'fresh', unseenStart: true })
     const ran = term.ran.join('\n')
