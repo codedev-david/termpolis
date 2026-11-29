@@ -1333,8 +1333,12 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       let reads: ReturnType<typeof readProgress> | null = null
       // A person's run can be stopped (WP4b F-R6): it answers at once, and no file is read after.
       const stop = early !== null ? stopFor(early) : null
-      // The run's reads are its own in the give-way gate: a stop drains those still waiting (FLAKES R1, FR-2).
-      const own = stop ? gatedRead(stop) : readSource
+      // The snapshot's reads are its own in the give-way gate (FLAKES R1, FR-2): a stop drains those still waiting. A
+      // snapshot ends one way (FLAKES R2, FX-2): success, a reader's throw (rest or none) and a stop all end it in the
+      // finally below, which drains its reads still waiting before its result goes, so no read of an ended snapshot
+      // ever starts.
+      let ended = false
+      const own = gatedRead({ stopped: () => ended || (stop?.stopped() ?? false) })
       const read = isCloneRoot(st.userDataPath, root) ? confinedTo(root, own) : own
       sweepRuns()
       if (early !== null) {
@@ -1376,6 +1380,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         }
         throw e
       } finally {
+        ended = true
+        giveWay.drain()
         reads?.stop()
         stop?.release()
       }

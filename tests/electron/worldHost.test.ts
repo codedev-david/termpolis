@@ -2982,6 +2982,67 @@ describe('giving way to typing', () => {
     }
   })
 
+  // FLAKES R2 (FX-2), Codex probe (c.ts after throw): a snapshot ends one way. A reader that throws after a rest ends
+  // it, and that run's reads still waiting in the gate are drained before its result goes: none of them starts after.
+  // The same with no project (no stop line of its own) and on success.
+  it.each([
+    ['a run', { projectKey: 'k1' }],
+    ['no project', {}]
+  ])('a reader that throws after a rest drains the reads its snapshot still has waiting: %s (Codex R2)', async (_name, opts) => {
+    let t = 0
+    let wake!: () => void
+    let resting!: () => void
+    const startedRest = new Promise<void>((resolve) => { resting = resolve })
+    const readSource = vi.fn((p: string) => {
+      if (p.endsWith('/b.ts')) throw new Error('synchronous failure')
+      t += GIVE_WAY_SLICE_MS
+      return Promise.resolve('export const a = 1')
+    })
+    const h = harness({
+      readSource, listFiles: async () => ['a.ts', 'b.ts', 'c.ts', 'd.ts'], now: () => t,
+      sleep: () => new Promise<void>((resolve) => { wake = resolve; resting() })
+    })
+    await h.init(false)
+    await h.send({ kind: 'typing' } as WorldHostRequest)
+    const run = h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', opts] })
+    await startedRest
+    wake()
+    await run
+    expect(h.results().find((m) => m.id === 1)).toMatchObject({ ok: false, error: { message: 'synchronous failure' } })
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      wake()
+    }
+    expect(readSource.mock.calls.map(([p]) => p)).toEqual(['/repo/a.ts', '/repo/b.ts'])
+  })
+
+  // The stop drains the run's waiting reads as it returns, not when the snapshot's end comes round after it: a rest
+  // ending in the same turn as the stop starts none of them.
+  it('a stop and the end of a rest in one turn start no read of the stopped run (FX-2)', async () => {
+    let t = 0
+    let wake!: () => void
+    let resting!: () => void
+    const startedRest = new Promise<void>((resolve) => { resting = resolve })
+    const readSource = vi.fn((p: string) => {
+      t += GIVE_WAY_SLICE_MS
+      return Promise.resolve(`export const x = '${p}'`)
+    })
+    const h = harness({
+      readSource, listFiles: async () => ['a.ts', 'b.ts'], now: () => t,
+      sleep: () => new Promise<void>((resolve) => { wake = resolve; resting() })
+    })
+    await h.init(false)
+    await h.send({ kind: 'typing' } as WorldHostRequest)
+    const run = h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1' }] })
+    await startedRest
+    const cancel = h.send({ kind: 'call', id: 2, fn: 'cancelCompile', args: ['k1'] })
+    wake()
+    await cancel
+    await run
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(readSource.mock.calls.map(([p]) => p)).toEqual(['/repo/a.ts'])
+  })
+
   it('a reader that throws outright ends the snapshot the same way with nobody typing', async () => {
     const h = harness({
       readSource: (p: string) => {
