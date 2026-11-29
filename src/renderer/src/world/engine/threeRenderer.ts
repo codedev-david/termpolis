@@ -25,7 +25,7 @@ import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
 import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
-import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SLICE_MS, RESIZE_MEASURE } from './bufferFit'
+import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, RESIZE_MEASURE } from './bufferFit'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -94,6 +94,11 @@ export interface RendererOptions {
    * unset). At 0 each slice tries one look, so a test can step a search through its slices.
    */
   lookSliceMs?: number
+  /**
+   * Test only (never set in use): how many ms of its own task a new framing's line search takes before the rest goes on
+   * a slice a frame (LOOK_SHOT_MS when unset).
+   */
+  lookShotMs?: number
   /**
    * A window of frame times (look spec §5.1): every WINDOW_FRAMES counted frames, or once they cover WINDOW_MS,
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
@@ -591,6 +596,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rig.land()
     stopPulses()
     changes.stop()
+    poseVersion++ // a part rising stands at its full height
     opts.onContextLost?.()
   }
   /** The context came back with nothing on it: the last world drawn is built again (as a theme change builds it). */
@@ -653,7 +659,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       controls.update()
       controls.enableDamping = true
     },
-    onMode: () => applyView(false),
+    onMode: () => {
+      // Off a framing (a hand or keys took the camera, the overview, a flight to a pose, the card closed), a line's
+      // search under way is dropped: it never lands, glides or keeps a look.
+      if (rig.mode() !== 'framing') dropLook()
+      applyView(false)
+    },
     now: () => performance.now(),
     // No frame comes while paused or with the context lost: a flight then lands at once, as under reduced motion.
     get reduced() { return reduced || paused || lost },
@@ -1705,6 +1716,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function applyTier(): void {
     if (tier === appliedTier) return
     appliedTier = tier
+    poseVersion++ // the lines' other shapes, and the buildings shown or not
     solids = null
     const far = tier === 'districts'
     for (const n of nodes.values()) {
@@ -2127,7 +2139,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * backing off until it is clear of the roofs around it.
    */
   /**
-   * A line's close-up (WP2 M-a). The search (searchLineShot) runs once per line, framing and layout: a resize or a
+   * A line's close-up (WP2 M-a). The search (lineSearch) runs once per line, framing and layout: a resize or a
    * panel change, which the rig answers by asking for the framing's shot again (resized, refit), only fits the kept
    * shot's distance to the new free area (reaim), with no search. After a panel's change, and once a resize's size has
    * held (the buffer's settle), the re-aimed look is checked as the search accepts one (keptLookHolds); one that fails
@@ -2135,6 +2147,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const lineShots = createLineShotCache()
   let layoutVersion = 0
+  /**
+   * The world's pose (Round 12, LR-1): bumped by every change to what a look's rays meet or its bounds and probe points
+   * are measured from: an open or closing tower's floors moving, a part's edit rise (each frame of it, its start and
+   * its end), and a tier that swaps the lines' shapes and the buildings shown. A relayout or a new world (newLayout)
+   * drops the search under way instead (dropLook): no search begun before it is stepped again.
+   */
+  let poseVersion = 0
   /**
    * Set while the framing's shot is asked for again after a panel's change (reframe) or once a resize's size has held
    * (settleCheck): not for each frame of a divider dragged, which is only re-aimed.
@@ -2150,20 +2169,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * until the search ends and the rig glides to what it found, exactly what the search in one go finds. A resize, a
    * panel's change, a hidden host, a new framing or layout (a new world drawn), dispose and a new check drop it
    * (dropLook), and each slice runs only for the generation it was queued for (`gen`), so a dropped search is never
-   * stepped again nor moves the camera; what dropped it starts a new one under the settle's rules. The world measured
-   * again since it began (an open tower's floors still rising: `moved`) starts it over, as the search in one go would
-   * measure the world as it then stands.
+   * stepped again nor moves the camera; what dropped it starts a new one under the settle's rules. Whatever takes the
+   * camera drops it too (Round 12, LR-2): a flight stopped (stopFlight), a hand on the controls or the keys, the
+   * overview, a flight to a pose, a card closed (the rig's mode leaving the framing), and a new framing, as do a relayout
+   * and a new world (newLayout). The world's pose changed since it began (poseVersion: floors rising, an edit's rise, a
+   * tier's other lines) starts it over from measuring (onePose), as the search in one go would measure the world as it
+   * then stands.
    */
-  let looking: { e: EdgeRec; key: string; run: LineSearch; start: () => LineSearch; gen: number; moved: number } | null = null
+  let looking: { e: EdgeRec; key: string; run: LineSearch; gen: number; best: { shot: Shot | null } | null } | null = null
   let lookGen = 0
   /**
    * A search just ended: its shot, given the rig once (lineShot) as the search in one go would have given it. The rig
    * asks for the shot of the line the search was for: only a new framing (frame, which drops the search) changes it.
    */
   let landed: Shot | null = null
-  /** Counts the frames an open or closing tower's floors moved in: a search under way since then starts over. */
-  let floorsMoved = 0
   const lookSliceMs = opts.lookSliceMs ?? LOOK_SLICE_MS
+  const lookShotMs = opts.lookShotMs ?? LOOK_SHOT_MS
   /** Drops the search under way: the slice queued for it finds another generation and does nothing. */
   function dropLook(): void {
     lookGen++
@@ -2199,19 +2220,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       armSettle()
       return
     }
-    if (l.moved !== floorsMoved) {
-      l.moved = floorsMoved
-      l.run = l.start()
-    }
     const start = performance.now()
     const out = sliceOf(l.run, start + lookSliceMs, 1)
     nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
     if (!out) {
+      // A new framing whose own task found no look yet (`best`): its flight sets off in the slice that finds one.
+      if (l.best?.shot) {
+        aimAt(l.best.shot)
+        l.best = null
+      }
       nextSlice()
       return
     }
     looking = null
-    landed = out.held ? { pos: out.pos, target: out.target } : keepLine(l.key, l.e, out)
+    aimAt(out.held ? { pos: out.pos, target: out.target } : keepLine(l.key, l.e, out))
+  }
+  /** The rig heads for `shot`, given as the framing's shot once (lineShot): a flight under way is re-aimed, a still camera glides. */
+  function aimAt(shot: Shot): void {
+    landed = shot
     try {
       rig.refit()
     } finally {
@@ -2220,9 +2246,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     wake()
   }
   function newLayout(): void {
-    dropLook()
+    dropLook() // a relayout or a world swap ends the search under way (no pose version needed: none is left to read it)
     layoutVersion++
     lineShots.clear()
+  }
+  /**
+   * `start`'s steps, all on one pose of the world (Round 12, LR-1): before each step the pose version it began on is
+   * checked, and a pose changed since starts it over from its first step, measuring the world again, so the bounds, the
+   * probe points and the rays' matrices of the look it lands on all come from one pose.
+   */
+  function* onePose(start: () => LineSearch): LineSearch {
+    for (;;) {
+      const at = poseVersion
+      const run = start()
+      for (;;) {
+        if (poseVersion !== at) break
+        const r = run.next()
+        if (r.done) return r.value
+        yield
+      }
+    }
   }
   function lineShot(e: EdgeRec, from: THREE.Vector3): Shot {
     if (landed) return landed
@@ -2242,19 +2285,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // a look that already hid an end when it was found.
       if (!recheck || !kept.clear) return shot
     }
-    // A new framing or layout (the rig needs its shot at once) searches in one go; a check, and its search, are spread
-    // over frames, a probe ray at most a step (Round 11b, B4), the first slice in the check's own task, its time counted
-    // from the check's start: a kept look that holds lands as it stands, re-aimed, with nothing searched.
-    // Each call that checks (reframe, resizeNow, the settle's check with none under way) has dropped any search before.
-    if (!recheck) return keepLine(key, e, searchLineShot(e, from))
+    // A check, and its search, are spread over frames, a probe ray at most a step (Round 11b, B4), the first slice in the
+    // check's own task, its time counted from the check's start: a kept look that holds lands as it stands, re-aimed,
+    // with nothing searched. A new framing or layout (the rig needs its shot at once) searches in its own task for up to
+    // LOOK_SHOT_MS (Round 12, LR-4), and the rest of its search goes on the same way, a slice a frame.
+    // Each call that searches (frame, reframe, resizeNow, the settle's check with none under way) has dropped any before.
     const held = kept && shot ? { kept, shot } : null
-    const start = (): LineSearch => (held ? lineLook(held.kept, e, held.shot, from) : lineSearch(e, from))
-    const run = start()
-    const out = sliceOf(run, t0 + lookSliceMs, 0)
+    const best: { shot: Shot | null } = { shot: null }
+    const run = onePose(() => (held ? lineLook(held.kept, e, held.shot, from) : lineSearch(e, from, best)))
+    const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, e, out)
-    looking = { e, key, run, start, gen: lookGen, moved: floorsMoved }
+    dropLook() // one search at a time: a slice queued for one before (a framing's, which the settle's check asks again) never runs
+    looking = { e, key, run, gen: lookGen, best: !recheck && !best.shot ? best : null }
     nextSlice()
-    // Until the search ends the camera keeps its look: where it is headed, so a glide to it changes nothing.
+    // Until the search ends a check's camera keeps its look: where it is headed, so a glide to it changes nothing. A
+    // new framing's flight sets off at once to the best look the search has found so far (with none found yet, from the
+    // slice that finds one), and is re-aimed to the look it lands on (lookSlice: the rig's refit glides a flight under
+    // way to it).
+    if (!recheck && best.shot) return best.shot
     const { pos, target } = rig.heading()
     return { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }
   }
@@ -2317,17 +2365,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     return { pts, names, points: pts.concat(names) }
   }
-  /** The search in one go (lineSearch run to its end). */
-  function searchLineShot(e: EdgeRec, from: THREE.Vector3): LineSearchOut {
-    return sliceOf(lineSearch(e, from), Infinity, 0) as LineSearchOut // an endless slice runs it to its end
-  }
   /**
    * The search's shot, whether it shows both ends beside the card (`clear`), and the lines' balls it tested clearance
    * against. A generator: it yields after each part of measuring the world, after each look it tries and turns down,
    * and between probe rays (endsHidden), so a slice (sliceOf) can stop there and the next go on, the looks tried in the
-   * same order.
+   * same order. `best` holds the best look it has found so far, for a new framing's flight to set off to before it ends:
+   * the first look tried whose camera stands clear of the buildings, then, in the wide pass, the one hiding the fewest
+   * ends.
    */
-  function* lineSearch(e: EdgeRec, from: THREE.Vector3): LineSearch {
+  function* lineSearch(e: EdgeRec, from: THREE.Vector3, best: { shot: Shot | null } = { shot: null }): LineSearch {
     scene.updateMatrixWorld()
     yield
     takePickBalls()
@@ -2367,7 +2413,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // Step back a little (never past `far`) before climbing: a few metres more often clears the towers.
         for (const back of LINE_BACKS) {
           const eye = target.clone().addScaledVector(dir, Math.min(dist * back, far))
-          if (!insideAny(eye) && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && (yield* endsHidden(ends, eye, target, 1)) === 0) return { pos: eye, target, clear: true, balls }
+          const open = !insideAny(eye)
+          if (open && !best.shot) best.shot = { pos: eye, target }
+          if (open && clearOf(eye, target, e, balls) && seen(eye).every((p) => inSight(eye, p)) && (yield* endsHidden(ends, eye, target, 1)) === 0) return { pos: eye, target, clear: true, balls }
           yield
         }
       }
@@ -2397,7 +2445,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
             const midSeen = hidden === 0 && mids.some((p) => inSight(eye, p))
             if (midSeen) return { pos: eye, target, clear: true, balls }
             const score = hidden === 0 ? 0.5 : hidden
-            if (score < bestScore) { bestShot = { pos: eye, target }; bestScore = score }
+            if (score < bestScore) { bestShot = { pos: eye, target }; bestScore = score; best.shot = bestShot }
           }
           yield
         }
@@ -3408,6 +3456,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function tickChanges(): void {
     if (changes.active() > 0) solids = null
+    if (changes.rising() > 0) poseVersion++ // a part rising changes its height, which a look's rays meet
     changes.tick(performance.now())
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
@@ -3529,7 +3578,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       n.floors.forEach((fl, k) => {
         const d = n.exploded ? fl.userData.explodedY : fl.userData.baseY
         const tr = n.exploded ? (k % 2 ? 0.12 : -0.12) : 0
-        if (Math.abs(d - fl.position.y) > EASED || Math.abs(tr - fl.rotation.y) > EASED) { refill = true; moving = true; floorsMoved++ } // a closing building's floors settle in their batch
+        if (Math.abs(d - fl.position.y) > EASED || Math.abs(tr - fl.rotation.y) > EASED) { refill = true; moving = true; poseVersion++ } // a closing building's floors settle in their batch
         fl.position.y += (d - fl.position.y) * easeShare(FLOOR_RISE_RATE, dt)
         fl.rotation.y += (tr - fl.rotation.y) * easeShare(FLOOR_TURN_RATE, dt)
         const fLabel = n.floorLabels[k]
@@ -3747,7 +3796,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     pulse,
     stopPulses,
-    stopFlight: () => { if (!disposed) rig.stop() },
+    stopFlight: () => {
+      if (disposed) return
+      dropLook() // a search under way never lands, glides or keeps a look after the flight stopped
+      rig.stop()
+    },
     pick,
     setCursor(pointer) { renderer.domElement.style.cursor = pointer ? 'pointer' : 'default' },
     setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; wake() },
@@ -3825,10 +3878,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
       changes.start(groups, mats, performance.now())
+      poseVersion++ // each part to rise is flat now
       refill = true
       wake()
     },
-    stopChanges: () => { changes.stop(); refill = true; wake() },
+    stopChanges: () => { changes.stop(); poseVersion++; refill = true; wake() },
     setReducedMotion(r) {
       if (disposed || r === reduced) return
       reduced = r
@@ -3838,6 +3892,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         rig.land()
         stopPulses()
         changes.stop()
+        poseVersion++ // a part rising stands at its full height
         refill = true
         area = areaGoal
         project(area)

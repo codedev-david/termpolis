@@ -35,3 +35,8 @@ export const LOOK_CHECK_MEASURE = 'world-look-check'
  * A search tries up to some 120 looks, a few ms each in a big world (its raycasts), 200 ms and more in all.
  */
 export const LOOK_SLICE_MS = 8
+/**
+ * How many ms of its own task a new framing's line search runs before the rest of it goes on a slice a frame (Round 12,
+ * LR-4): the flight sets off at once to the best look found so far and is re-aimed to the look the search lands on.
+ */
+export const LOOK_SHOT_MS = 16

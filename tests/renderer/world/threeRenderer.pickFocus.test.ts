@@ -1969,4 +1969,419 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       vi.useRealTimers()
     }
   })
+
+  // ---------------- Round 12: one pose, one camera owner, a held look never kept again, a framing's search sliced ----------------
+
+  it.each([Infinity, 0])('review clamp %s: a held look clamped to the farthest the camera goes lands as it stands and is not kept again, so the card shortened after it lands back where the framing put it', async (lookSliceMs) => {
+    // 800x600, a 73-unit line: the line card 680x595 re-aims the kept look to 430.31 out, clamped to 420. Kept again from
+    // there (keepLine), the next re-aim would start from the clamped spot: 64.06 out under the short card, not 65.63.
+    // Infinity: the check holds in its own task; 0: in a slice.
+    const span = 73
+    const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookSliceMs })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({
+      districts: [district('d1', [0, 0, 0], span / 2 + 10)],
+      buildings: [bldg('p', [-span / 2, 0, 0]), bldg('q', [span / 2, 0, 0])],
+      conduits: [conduit('e', [-span / 2, 0, 0], [span / 2, 0, 0])],
+      orbs: [],
+    }, smallText(), false)
+    h.frames.step()
+    look(r, [0, 40, 120], [0, 0, 0])
+    r.setCardReserve(380, 100)
+    await r.frame(['e'], true)
+    settle()
+    const before = r.getCamera()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const n = searches()
+      const s = slices()
+      r.setCardReserve(680, 595)
+      drain(s)
+      settle()
+      const narrow = r.getCamera()
+      expect(dist3(narrow.pos, narrow.target)).toBeCloseTo(420, 5)
+      r.setCardReserve(380, 100)
+      drain(s)
+      settle()
+      expect(n.count()).toBe(0) // each check held: nothing searched
+      expect(dist3(r.getCamera().pos, r.getCamera().target)).toBeCloseTo(dist3(before.pos, before.target), 5)
+      expect(r.getCamera()).toEqual(before)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('review cancel: a flight stopped while a search is under way ends it: it never lands, glides or keeps a look', async () => {
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const s = slices()
+      r.setCardReserve(380, 420)
+      cycle()
+      r.stopFlight()
+      const before = r.getCamera()
+      expect(drain(s)).toBe(0) // no slice runs after the stop
+      settle()
+      expect(r.getCamera()).toEqual(before)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['overview', 'flyTo', 'keys', 'hand', 'card closed'])('review owner %s: whatever takes the camera from a framing ends its search under way', async (taker) => {
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const s = slices()
+      r.setCardReserve(380, 420)
+      cycle()
+      cycle()
+      if (taker === 'overview') void r.overview(true)
+      else if (taker === 'flyTo') void r.flyTo({ pos: [10, 50, 90], target: [0, 0, 0] }, true)
+      else if (taker === 'keys') h.host.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }))
+      else if (taker === 'hand') {
+        // A drag on the canvas (OrbitControls turns by the drag over the canvas's box, which jsdom does not lay out).
+        const canvas = r.canvas
+        Object.defineProperty(canvas, 'clientWidth', { configurable: true, value: 400 })
+        Object.defineProperty(canvas, 'clientHeight', { configurable: true, value: 600 })
+        canvas.setPointerCapture = (): void => {}
+        canvas.releasePointerCapture = (): void => {}
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, pointerType: 'mouse', bubbles: true }))
+        canvas.ownerDocument.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 160, clientY: 120, pointerType: 'mouse', bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 160, clientY: 120, pointerType: 'mouse', bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, button: 0, clientX: 160, clientY: 120, pointerType: 'mouse', bubbles: true }))
+      } else r.setCardReserve(0, 0)
+      expect(drain(s)).toBe(0) // the search's next slice finds it dropped
+      if (taker === 'keys') h.host.dispatchEvent(new KeyboardEvent('keyup', { key: 'w', bubbles: true }))
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("review edit rise: an end's edit rise while a search is under way starts it over each frame it moves, so the look it lands on is measured and rayed on one pose: the one the search in one go finds once the rise is done", async () => {
+    const want = await (async (): Promise<ReturnType<ThreeRenderer['getCamera']>> => {
+      const r = await longLine([TOWER()])
+      r.animateChanges({ rise: ['p'], pulse: [] })
+      settle() // the rise done
+      r.setCardReserve(380, 420)
+      settle()
+      const c = r.getCamera()
+      r.dispose()
+      return c
+    })()
+    const r = await longLine([TOWER()], undefined, SLICED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const s = slices()
+      r.animateChanges({ rise: ['p'], pulse: [] })
+      r.setCardReserve(380, 420)
+      expect(drain(s)).toBeGreaterThan(40) // a slice a frame, over the rise's frames (RISE_MS)
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  /** The thread's time on the harness's clock: the scene's matrices `measureMs`, each probe ray `rayMs`; gives the undo. */
+  const costs = (measureMs: number, rayMs: number): (() => void) => {
+    const O = THREE.Object3D.prototype
+    const C = THREE.Raycaster.prototype
+    const umw = O.updateMatrixWorld
+    const cast = C.intersectObjects
+    O.updateMatrixWorld = function (this: THREE.Object3D, force?: boolean) {
+      if ((this as THREE.Scene).isScene) h.frames.advance(measureMs)
+      return umw.call(this, force)
+    }
+    C.intersectObjects = function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      h.frames.advance(rayMs)
+      return cast.apply(this, a)
+    } as typeof cast
+    return () => {
+      O.updateMatrixWorld = umw
+      C.intersectObjects = cast
+    }
+  }
+  /**
+   * A framing whose own task (LOOK_SHOT_MS here 1.5 ms) measured the world and cast the first ray of its first open look,
+   * the rest of its search in its next slice (LOOK_SLICE_MS endless here): `before` runs before the frame that queued
+   * the slice, `between` after it. Gives the slices run and the searches begun (searches): the framing's own, and one
+   * for each time its search started over, measuring the world again.
+   */
+  const POSED = { ...DEFAULT_OPTS, lookShotMs: 1.5, lookSliceMs: Infinity }
+  const posedRun = (r: ThreeRenderer, before: () => void, between: () => void): { slices: number; searches: number } => {
+    const s = slices()
+    const n = searches()
+    const restore = costs(1, 1)
+    try {
+      void r.frame(['e'], false)
+      expect(n.count()).toBe(1)
+      before()
+      h.frames.step()
+      between()
+      vi.advanceTimersByTime(1)
+      return { slices: drain(s) + 1, searches: n.count() + 1 }
+    } finally {
+      restore()
+    }
+  }
+  /** Line e framed in one go from the long line's look, `before` first, once its flight is over. */
+  const framedOnce = async (before: (r: ThreeRenderer) => void): Promise<ReturnType<ThreeRenderer['getCamera']>> => {
+    const r = await longLine([TOWER()])
+    before(r)
+    void r.frame(['e'], false)
+    settle()
+    const c = r.getCamera()
+    r.dispose()
+    return c
+  }
+
+  // Each pose change below is the only one between the search's start and its slice: no part rises in the frame between
+  // (the rise is ended, or the frame never comes), no floors move, and the camera keeps its tier.
+  it.each(['stopped', 'reduced motion', 'context lost'])('review pose %s: an edit rise ended at once while a search is under way starts it over, so it lands on the look the search in one go finds with the part standing', async (how) => {
+    const want = await framedOnce(() => {})
+    const r = await longLine([TOWER()], undefined, POSED)
+    r.animateChanges({ rise: ['p'], pulse: [] })
+    for (let i = 0; i < 10; i++) h.frames.step() // p partway up
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const end = (): void => {
+        if (how === 'stopped') r.stopChanges()
+        else if (how === 'reduced motion') r.setReducedMotion(true)
+        else r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true })) // no frame comes after it
+      }
+      expect(posedRun(r, end, () => {})).toEqual({ slices: 1, searches: 2 })
+      if (how === 'context lost') return // nothing moves the camera with no context
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("review pose rise start: an edit rise begun between a search's frame and its slice starts it over, so it lands on the look the search in one go finds with the part flat", async () => {
+    const want = await framedOnce((o) => o.animateChanges({ rise: ['p'], pulse: [] }))
+    const r = await longLine([TOWER()], undefined, POSED)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      expect(posedRun(r, () => {}, () => r.animateChanges({ rise: ['p'], pulse: [] }))).toEqual({ slices: 1, searches: 2 })
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("review pose tier: a tier change while a search is under way (the lines' far shapes for the near ones) starts it over, so it lands on the look the search in one go finds on the far shapes", async () => {
+    const far = (o: ThreeRenderer): void => {
+      look(o, [0, 300, 900], [0, 0, 0])
+      h.frames.step()
+    }
+    const want = await framedOnce((o) => {
+      far(o)
+      o.setSelected(null) // the selection no longer holds the buildings' tier: the districts', with the lines' far shapes
+    })
+    const r = await longLine([TOWER()], undefined, POSED)
+    far(r)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      expect(posedRun(r, () => r.setSelected(null), () => {})).toEqual({ slices: 1, searches: 2 })
+      settle()
+      expect(r.getCamera()).toEqual(want)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("review recheck: a panel's change while a framing's search is under way checks with nothing kept, and keeps the camera where it is headed until that search ends, not at the best look its own task found so far", async () => {
+    const r = await longLine([TOWER()], undefined, { ...DEFAULT_OPTS, lookShotMs: 0.5, lookSliceMs: 1.5 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const restore = costs(1, 1)
+    try {
+      const before = r.getCamera()
+      void r.frame(['e'], false) // its own task measures the world's matrices (1 ms): no look yet, the flight goes nowhere
+      r.setCardReserve(380, 420) // the check's own task (1.5 ms): the world measured, the first open look found and rayed
+      for (let i = 0; i < 5; i++) h.frames.step() // frames only: no slice runs (the timers not advanced)
+      expect(r.getCamera()).toEqual(before)
+      restore()
+      const s = slices()
+      expect(drain(s)).toBeGreaterThan(0) // the search under way
+    } finally {
+      restore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("review one search: the settle's check asked while a framing's search is under way drops that search: a slice a frame, never two", async () => {
+    const resized = observe()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const r = createThreeRenderer(h.host, { ...SLICED, lookShotMs: 0 })
+    canvasOf = r.canvas
+    try {
+      boxCanvas(r.canvas, 400, 600)
+      r.draw({
+        districts: [district('d1', [0, 0, 0], 120)],
+        buildings: [bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), TOWER()],
+        conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
+        orbs: [],
+      }, smallText(), false)
+      settle()
+      resized(400, 600)
+      vi.advanceTimersByTime(HELD_MS)
+      settle()
+      look(r, [0, 40, 120], [0, 0, 0])
+      r.setCardReserve(380, 100)
+      r.setSelected('e')
+      resized(440, 600) // a divider let go: its settle pending
+      h.frames.step()
+      void r.frame(['e'], false) // a framing searched only in slices (none in its own task)
+      cycle()
+      const s = slices()
+      vi.advanceTimersByTime(HELD_MS) // the settle, its check asked with the framing's search under way
+      const at = s.count()
+      expect(at).toBeGreaterThan(0)
+      for (let i = 1; i <= 5; i++) {
+        cycle()
+        expect(s.count()).toBe(at + i)
+      }
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('review one-shot: a new framing in a 1002-building world whose rays all miss searches no more than LOOK_SHOT_MS in its own task, flies at once to the best look so far, and lands where the search in one go does, no task over 50 ms', async () => {
+    const world = (): SceneModel => ({
+      districts: [district('d1', [0, 0, 0], 650)],
+      buildings: [
+        bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]),
+        ...Array.from({ length: 1000 }, (_, i) => bldg('x' + i, [350 + (i % 40) * 15, 0, -150 + Math.floor(i / 40) * 15], { floors: 6, height: 30 })),
+      ],
+      conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
+      orbs: [],
+    })
+    type Cam = ReturnType<ThreeRenderer['getCamera']>
+    // Every probe ray misses (no end ever shows), so the search tries every look: each ray costs `rayMs` of the thread,
+    // the scene's matrices `measureMs` and the pick bounds `measureMs` over the 1002 buildings, on the harness's clock.
+    // The prototypes are patched by hand: a spy would record each of the millions of calls the rays make.
+    const run = async (rayMs: number, measureMs: number, lookShotMs?: number): Promise<{ start: Cam; flown: Cam; camera: Cam; own: number[]; rays: number; moved: number; rest: Cam | null }> => {
+      const r = createThreeRenderer(h.host, lookShotMs === undefined ? DEFAULT_OPTS : { ...DEFAULT_OPTS, lookShotMs })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(world(), smallText(), false)
+      h.frames.step()
+      look(r, [0, 40, 120], [0, 0, 0])
+      r.setCardReserve(380, 100)
+      r.setSelected('e')
+      h.frames.step()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let rays = 0
+      let inRay = false
+      const O = THREE.Object3D.prototype
+      const X = THREE.Matrix4.prototype
+      const C = THREE.Raycaster.prototype
+      const umw = O.updateMatrixWorld
+      const scale = X.getMaxScaleOnAxis
+      const cast = C.intersectObjects
+      O.updateMatrixWorld = function (this: THREE.Object3D, force?: boolean) {
+        if ((this as THREE.Scene).isScene) h.frames.advance(measureMs)
+        return umw.call(this, force)
+      }
+      X.getMaxScaleOnAxis = function (this: THREE.Matrix4) {
+        if (!inRay) h.frames.advance(measureMs / 1002)
+        return scale.call(this)
+      }
+      C.intersectObjects = function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+        rays++
+        h.frames.advance(rayMs)
+        inRay = true
+        try {
+          cast.apply(this, a)
+        } finally {
+          inRay = false
+        }
+        return []
+      } as typeof cast
+      const restore = (): void => {
+        O.updateMatrixWorld = umw
+        X.getMaxScaleOnAxis = scale
+        C.intersectObjects = cast
+      }
+      try {
+        const s = slices()
+        const start = r.getCamera()
+        const t0 = performance.now()
+        void r.frame(['e'], true)
+        const own = [performance.now() - t0]
+        const flown = r.getCamera()
+        // The slices run before the camera first moves from where the framing's own task left it (-1: never).
+        // And where the camera stood before the frame whose slice landed the search.
+        let moved = -1
+        let rest: Cam | null = null
+        for (let k = 0, n = s.count(); k < 3000; k++) {
+          const pre = r.getCamera()
+          cycle()
+          if (moved < 0 && JSON.stringify(r.getCamera()) !== JSON.stringify(flown)) moved = n
+          if (s.count() === n) break
+          rest = pre
+          n = s.count()
+        }
+        for (const sp of s.spans()) own.push(sp.end - sp.start)
+        restore()
+        // The glide to the look landed on, if any: frames until the camera holds still (the lines' packets loop on, so
+        // frames never stop coming).
+        let at = r.getCamera()
+        for (let k = 0, still = 0; k < 200 && still < 3; k++) {
+          h.frames.step()
+          const now = r.getCamera()
+          still = JSON.stringify(now) === JSON.stringify(at) ? still + 1 : 0
+          at = now
+        }
+        return { start, flown, camera: at, own, rays, moved, rest }
+      } finally {
+        restore()
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const once = await run(0, 0) // the clock never moves: the whole search in the framing's own task
+    expect(once.own.length).toBe(1)
+    const sliced = await run(0.25, 1)
+    expect(sliced.rays).toBe(once.rays)
+    expect(sliced.rays * 0.25).toBeGreaterThan(200) // in one go, this search would hold the thread for more than 200 ms
+    expect(sliced.own.length).toBeGreaterThan(10)
+    expect(sliced.own[0]).toBeGreaterThanOrEqual(16) // LOOK_SHOT_MS of the framing's own task, searching
+    expect(Math.max(...sliced.own)).toBeLessThan(50)
+    expect(sliced.flown).not.toEqual(sliced.start) // the flight set off at once (instant: put there) to a look found
+    // The near pass's first open look: the framing's own task stopped just after it (the world measured in 7 ms, then
+    // the look's first ray), and the one the task above went on from, as the best so far.
+    const early = await run(0.25, 1, 7.1)
+    expect(early.flown).not.toEqual(early.start)
+    expect(sliced.flown).toEqual(early.flown)
+    expect(sliced.camera).toEqual(once.camera)
+    // The best look so far, at whatever point the framing's own task stops: the first open look of the near pass (where
+    // the task above stopped), then the wide pass's best (here its first clear look, as every look hides both ends).
+    const late = await run(0.25, 1, Math.floor(sliced.rays * 0.25 * 0.9))
+    expect(late.own.length).toBeGreaterThan(1)
+    expect(late.flown).not.toEqual(sliced.flown)
+    expect(late.camera).toEqual(once.camera)
+    // A framing whose own task finds no look (here it searches not at all): its flight sets off in the slice that finds
+    // one, while the search goes on, and is re-aimed where it lands.
+    const first = await run(0.25, 1, 0)
+    expect(first.flown).toEqual(first.start)
+    expect(first.moved).toBeGreaterThan(0)
+    expect(first.moved).toBeLessThan(first.own.length - 2)
+    expect(Math.max(...first.own)).toBeLessThan(50)
+    expect(first.camera).toEqual(once.camera)
+    // Headed for that first open look until the search lands (the glide there long over), not for each better one the
+    // wide pass finds on the way.
+    expect(first.rest).toEqual(early.flown)
+  }, 120000)
 })
