@@ -179,6 +179,9 @@ jobs:
         run: |
           brew install fish
           zsh --version && fish --version
+      # Both steps name the renderer and main projects: the real-process tests (vitest's `process` project,
+      # *.process.test.ts) run in the `process` job below instead, alone, with no retry and no coverage (D9-7).
+      #
       # Coverage gates run on Windows only. src/main has ~19
       # `process.platform === 'win32'` checks whose win32 side never
       # executes on Linux/macOS, so each platform lands at a slightly
@@ -189,10 +192,10 @@ jobs:
       # without the coverage denominator.
       - name: Unit tests (with coverage gates)
         if: matrix.os == 'windows-latest'
-        run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+        run: npx vitest run --project renderer --project main --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
       - name: Unit tests
         if: matrix.os != 'windows-latest'
-        run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+        run: npx vitest run --project renderer --project main --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
       - name: Upload test output on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -202,6 +205,13 @@ jobs:
             test-output.json
             coverage/
           retention-days: 7
+
+  # The real-process proofs (tests/electron/*.process.test.ts) in a job of their own on all three OSes: no --retry, no
+  # coverage, their own time limit, and the notes kill test's own deadline inside it (DSN ruling D9-7). Defined once in
+  # process-tests.yml, which a push to a batch/** branch also runs, so a change is proven there before it lands.
+  process:
+    needs: static
+    uses: ./.github/workflows/process-tests.yml
 
   # Packaging regression guard — builds a REAL unpacked app (no installer,
   # no signing, ~1 min) and asserts the MCP stdio adapter was shipped.

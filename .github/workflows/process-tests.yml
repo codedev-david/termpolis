@@ -1,0 +1,74 @@
+name: Process tests
+
+# The real-process proofs (tests/electron/*.process.test.ts, vitest's `process` project): each forks or spawns real
+# children, and the notes kill test (annotationsKill.process.test.ts) runs 200 seeds of writers and hosts killed at
+# random. DSN ruling D9-7: they run in a job of their own, alone, on all three OSes, with no --retry (a retry doubles the
+# load, and vitest's timeout fails a test without stopping its body, which keeps forking), no coverage and a time limit of
+# their own. The unit job leaves them out (`--project renderer --project main`).
+#
+# One definition, run three ways:
+#   - Tests calls it (workflow_call), so main, every PR and every release gate on it;
+#   - a push to a batch/** branch that touches what these tests run runs it at that commit, with the workflow file as
+#     committed there, so a change can be proven on CI before it lands (Tests runs only on main and PRs to it);
+#   - once on main, it can also be started by hand for any ref (workflow_dispatch).
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: ['batch/**']
+    paths:
+      - 'tests/electron/**/*.process.test.ts'
+      - 'tests/electron/annotationsKill.child.ts'
+      - 'tests/setup.ts'
+      - 'src/main/world/**'
+      - 'src/shared/world/**'
+      - 'src/main/procClient.ts'
+      - 'src/main/procHost.ts'
+      - 'src/main/processTree.ts'
+      - 'src/main/headlessExec.ts'
+      - 'src/main/secondOpinion*.ts'
+      - 'vitest.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/process-tests.yml'
+
+jobs:
+  process:
+    name: process tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    # Install (a few minutes on Windows, with its retries) plus the five small process tests plus the kill test, whose
+    # own deadline (ANNOTATIONS_KILL_BUDGET_MS, below) aborts it well inside this limit: a run that hangs past every
+    # deadline is still cut off here, never left to the 6 h default.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npm install && break
+            echo "npm install failed (attempt $i), cleaning cache and retrying..."
+            npm cache clean --force || true
+            sleep 10
+          done
+      # No --retry: a process test that only passes on its retry fails here. No coverage: a child's code is invisible to
+      # it anyway, and the unit job's gate must not depend on these.
+      - name: Process tests
+        env:
+          ANNOTATIONS_KILL_BUDGET_MS: '900000'
+        run: npx vitest run --project process --reporter=verbose --reporter=json --outputFile.json=process-output.json
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: process-tests-output-${{ matrix.os }}
+          path: process-output.json
+          retention-days: 7
