@@ -93,8 +93,11 @@ const DATA_DIRS = ['data', 'Application Support/Termpolis üß']
 function writeIntegration(root: string, shell: 'zsh' | 'fish', dataDir: string): string {
   const file = integrationFile(detectShellKind(shell))!
   const main = join(root, dataDir, file.name)
-  mkdirSync(join(main, '..'), { recursive: true })
-  for (const f of integrationFileSet(file, main)) writeFileSync(f.path, f.content, 'utf8')
+  // Each in its own folder, as terminalManager makes them: fish's vendor_conf.d file is not beside the integration file.
+  for (const f of integrationFileSet(file, main)) {
+    mkdirSync(join(f.path, '..'), { recursive: true })
+    writeFileSync(f.path, f.content, 'utf8')
+  }
   return main
 }
 
@@ -644,7 +647,8 @@ describe('startup-child leak (HOLD-C R8 H8-5): no child of a startup file has th
         // The child ran, with the environment the startup file had.
         expect(seen, out).toContain(`HOME=${home}`)
         expect(seen, out).not.toContain(nonce)
-        expect(seen, out).not.toContain(PROMPT_NONCE_ENV)
+        // Not set in it: no line of `env` names it. Its name alone is in PROMPT_COMMAND's own text (`builtin unset ...`), which is no leak.
+        expect(seen, out).not.toMatch(new RegExp(`^${PROMPT_NONCE_ENV}=`, 'm'))
       }
     } finally { sh.kill() }
   }
@@ -657,7 +661,9 @@ describe('startup-child leak (HOLD-C R8 H8-5): no child of a startup file has th
   }, 60_000)
 
   it.skipIf(!!zshSkip)('zsh: .zshenv, .zprofile, .zshrc and .zlogin', async () => {
-    await noLeak('zsh', zshPath!, Object.fromEntries(['.zshenv', '.zprofile', '.zshrc', '.zlogin'].map((f) => [f, (o: string) => `env > '${o}'\n`])), false)
+    await noLeak('zsh', zshPath!, Object.fromEntries(['.zshenv', '.zprofile', '.zshrc', '.zlogin'].map((f) => [f, (o: string) =>
+      // As above: Ubuntu's compinit question is the runner's, not Termpolis's.
+      `${f === '.zshenv' ? 'skip_global_compinit=1\n' : ''}env > '${o}'\n`])), false)
   }, 60_000)
 
   it.skipIf(!!fishSkip)('fish: config.fish', async () => {
