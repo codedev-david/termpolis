@@ -21,7 +21,7 @@ import type { LimitLook } from '../shared/accountLimits'
 import { agentOfLaunch } from '../shared/launchCarry'
 import { CODEX_STARTING, PROMPT_REPORT } from '../shared/accountSwitch'
 import { sinceStarted } from './mcpServer'
-import { indexOf, look, plain, shellBackSince } from './accountSwitch'
+import { agentAtFoot, indexOf, look, plain, shellBackSince } from './accountSwitch'
 import type { Look, SwitchIO } from './accountSwitch'
 
 /** Where a terminal's agent was started, as main recorded it (accountsIpc.ts AgentStart). */
@@ -146,6 +146,11 @@ export function lookForLimit(io: SwitchIO, id: string, start: LiveStart | undefi
   }
 }
 
+/** Whether the screen's last row that holds anything shows the end of `line` (its echo, where a long one wraps). */
+function footShows(l: Look, line: string): boolean {
+  return l.lines.filter((row) => row.trim() !== '').slice(-1).join('').includes(line.trim().slice(-16))
+}
+
 /**
  * A line entered by hand (main's terminal:write watch, accountsIpc.ts noteLine): an agent typed at
  * the shell once the one before is gone, which starts a new record (R5: watched from now on); or,
@@ -191,6 +196,11 @@ export function noteEnteredLine(
   }
   // The record becomes the agent typed, with its options unknown, over a record never seen ended: the line may have gone into that
   // agent, so the switch from it types nothing without the user's word, and with it carries nothing and resumes nothing.
+  // Unless the agent's own menu, dialog or picker holds the screen's foot, with no input box, and the line shows nowhere on its last row:
+  // the keys went into it (a menu takes keys and echoes none), and the record stays the agent's (HOLD-C R4, H4-6, Codex R3 :116). An
+  // input box at the foot may be the last frame of an agent gone, with the shell under it, and a line echoed at the foot is the shell's
+  // (Codex R2 :132): either is still the agent typed over a record never seen ended.
+  if (over && l.box < 0 && !footShows(l, line) && agentAtFoot(l, start.agent ?? agentOfLaunch(start.commands[0] ?? '') ?? launched)) return null
   if (over) return { at, commands: [launched], agent: launched, time: now, unsure: true, overUnended: true }
   return null
 }

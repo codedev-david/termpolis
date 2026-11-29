@@ -5,8 +5,12 @@
 // or none, as David's Git Bash. It answers what the switch types the way each program would, and
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
-import type { SwitchIO } from '../../src/main/accountSwitch'
+import { typeAtPrompt } from '../../src/main/accountSwitch'
+import type { SwitchIO, Typed } from '../../src/main/accountSwitch'
+import type { SwitchGate } from '../../src/main/switchGate'
+import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
+import { PROMPT_MARK } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
 
 const E = '\x1b'
@@ -28,6 +32,9 @@ export interface TermScript {
   family: Family
   /** The shell reports its prompts. Default true. */
   reports?: boolean
+  /** The shell's integration prints its verified prompt mark after its report (shellIntegration.ts PROMPT_MARK, HOLD-C R4), as bash and
+   *  PowerShell do; cmd has none. Default true wherever it reports, but cmd. */
+  marks?: boolean
   start: Start
   /** What the agent does with its exit command: exits with its hint, exits with none, ignores it,
    *  or never shows what is typed into its box. */
@@ -223,8 +230,10 @@ export class FakeTerminal {
     // A prompt that also writes the other family's report: Windows Terminal's cwd marker from a bash prompt, OSC 7 from PowerShell's.
     const alsoFamily = only ?? (reports && this.s.alsoReports && !asked && family === this.s.family ? this.s.alsoReports : undefined)
     const also = alsoFamily ? (alsoFamily === 'posix' ? `${E}]7;file://host/c/repo\x07` : `${E}]9;9;C:\\repo\x07`) : ''
-    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ `
-    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> `
+    // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), and cmd never does.
+    const mark = reports && !asked && family === this.s.family && family !== 'cmd' && this.s.marks !== false ? PROMPT_MARK : ''
+    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${mark}${also}me@host MINGW64 /c/repo\r\n$ `
+    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${mark}${also}PS C:\\repo> `
     return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>`
   }
 
@@ -526,3 +535,25 @@ export class FakeTerminal {
 
 /** Every key the switch sent, as one string. */
 export const keys = (t: FakeTerminal): string => t.writes.join('')
+
+/** A gate that lets every key through (switchGate.ts's shape): for the tests of how a line is typed and looked at, apart from what
+ *  authorizes each key, which tests/electron/switchGate.test.ts covers. */
+export function openGate(io: SwitchIO, id: string): SwitchGate {
+  let wrote = 0
+  let lastAt = io.end(id)
+  return {
+    async write(_kind, data) {
+      lastAt = io.end(id)
+      io.write(id, data)
+      wrote++
+      return true
+    },
+    get wrote() { return wrote },
+    get lastAt() { return lastAt },
+  }
+}
+
+/** typeAtPrompt through an open gate, with its old defaults (no deadline, the sacrificial Enter). */
+export function typeAt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
+  return typeAtPrompt(io, id, family, line, mark, until, sacrifice, openGate(io, id), {})
+}
