@@ -54,6 +54,8 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       sleep: (ms) => term.io().sleep(ms),
       now: () => term.clock,
       shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
+      inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
+      promptState: (id) => term.io().promptState?.(id) ?? null,
     },
     ...over,
   })

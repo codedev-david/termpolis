@@ -26,7 +26,7 @@ import type { RunDeps, SwitchRun } from '../../src/renderer/src/lib/accountSwitc
 import { _resetSwitchLocksForTest, runAccountSwitch } from '../../src/main/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
-import { FakeTerminal } from '../electron/_switchTerminal'
+import { FakeTerminal, arm } from '../electron/_switchTerminal'
 
 function row(over: Partial<AccountRowView>): AccountRowView {
   return {
@@ -192,7 +192,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
   })
 
   it('says what happened and what the terminal shows now, in a sentence each', () => {
-    expect(cardFor({ kind: 'unknown-exit' }, run, false)).toMatchObject({ what: 'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.', now: 'Claude Code is as you left it, on personal. Quit Claude Code yourself, then press switch again.' })
+    expect(cardFor({ kind: 'unknown-exit' }, run, false)).toMatchObject({ what: 'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.', now: 'Claude Code is as you left it, on personal. Quit Claude Code yourself, then press Try again.' })
     expect(cardFor({ kind: 'exit-unconfirmed' }, run, false)).toMatchObject({ what: 'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.', now: 'Claude Code may still be running here, on personal.' })
     // HOLD-C R2-1: once the relaunch went out, the account it may still be running on is the target's.
     expect(cardFor({ kind: 'exit-unconfirmed', relaunched: true }, run, false)).toMatchObject({ what: 'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.', now: 'Claude Code may still be running here, on codedev.' })
@@ -203,19 +203,20 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
     expect(cardFor({ kind: 'asks-user', what: 'q' }, run, false)).toMatchObject({ what: 'codedev is asking something only you can answer.', now: 'Answer it in the terminal.' })
     expect(cardFor({ kind: 'no-outcome' }, run, false)).toMatchObject({ what: 'Nothing showed in the terminal within 30 seconds.', now: 'Look at the terminal.' })
     expect(cardFor({ kind: 'refused', why: 'no line for this shell' }, run, false)).toMatchObject({ what: 'Termpolis didn\'t switch: no line for this shell.', now: 'Nothing was typed.' })
-    expect(cardFor({ kind: 'unknown-exit' }, { ...run, from: null }, false)?.now).toBe('Claude Code is as you left it, on the account it was on. Quit Claude Code yourself, then press switch again.')
+    expect(cardFor({ kind: 'unknown-exit' }, { ...run, from: null }, false)?.now).toBe('Claude Code is as you left it, on the account it was on. Quit Claude Code yourself, then press Try again.')
   })
 
   // HOLD-C R1 residual (signoff-decisions.md): Codex's fallback typed its resume line, and Codex answered "No saved session
   // found" with nothing proving it exited. Main's real switch runs here over a terminal whose Codex says so and stays, and the
   // card it gets says Termpolis typed nothing MORE, never that it typed nothing; where the OS still sees a program, it says so.
   // Since HOLD-C R3 (H3-1) /exit goes into a live agent only on the OS's word that it runs, so a real switch that reaches the
-  // resume line always has the OS seeing Codex: the card without it is the plain exit-unconfirmed one checked above.
+  // resume line always has the OS seeing Codex: the card without it is the plain exit-unconfirmed one checked above. Since HOLD-C R5
+  // (H5-1W/U) a key needs this shell's marks as well, so the shell here reports and marks its prompts.
   it.each([
     [true,'Codex didn\'t confirm it exited, and the operating system still shows a program running in this terminal, so Termpolis typed nothing more.'],
   ])('says Termpolis typed nothing more where Codex answered its resume line that it found no session and stayed up (OS sees it: %s)', async (osTells, what) => {
     const target: AgentAccount = { id: 'b', agent: 'codex', label: 'codedev', profile: 'C:\\work', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }
-    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', start: 'idle', exit: 'hint', relaunch: ['box'], ...(osTells ? { reports: false, os: 'tells' as const } : {}) })
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', start: 'idle', exit: 'hint', relaunch: ['box'], ...(osTells ? { os: 'tells' as const } : {}) })
     const base = t.io()
     let said = false
     const writesAfter: string[] = []
@@ -233,7 +234,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
     let outcome: SwitchOutcome
     try {
       outcome = await runAccountSwitch({ terminalId: 't1', targetId: 'b', shellType: 'powershell' }, {
-        io, agent: 'codex', start: { at: t.launchedAt, commands: [t.launchLine()] }, target, newSessionId: () => 'n', record: () => {},
+        io: arm(io), agent: 'codex', start: { at: t.launchedAt, commands: [t.launchLine()] }, target, newSessionId: () => 'n', record: () => {},
       })
     } finally {
       _resetSwitchLocksForTest()
@@ -253,7 +254,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
   it('says the system still showed a program running, when it did, and leaves the way on as it was', () => {
     const seen = cardFor({ kind: 'unknown-exit', osSees: true }, run, false)!
     expect(seen.what).toBe('The operating system still shows a program running in this terminal, so Termpolis typed nothing.')
-    expect(seen.now).toBe('Claude Code is as you left it, on personal. Quit Claude Code yourself, then press switch again. Say it has exited only if the terminal is at its prompt.')
+    expect(seen.now).toBe('Claude Code is as you left it, on personal. Quit Claude Code yourself, then press Try again. Say it has exited only if the terminal is at its prompt.')
     expect(seen.actions.map((a) => a.kind)).toEqual(['retry', 'exited', 'new-terminal', 'close'])
     const unconfirmed = cardFor({ kind: 'exit-unconfirmed', osSees: true }, run, false)!
     expect(unconfirmed.what).toBe('Claude Code didn\'t confirm it exited, and the operating system still shows a program running in this terminal, so Termpolis typed nothing more.')

@@ -6,9 +6,9 @@
 // veto at most. With neither word, nothing is typed (unknown-exit). The probes are Codex R2's (/tmp/hc2/tests/probe/hold-c-round2.test.ts
 // :73, :79, :87, :95, :115, :132) rebuilt by name, and Opus R3's (holdc-review.md '## Round 3').
 import { describe, it, expect, beforeEach } from 'vitest'
-import { _resetSwitchLocksForTest, exitConfirmed, livenessNow, runAccountSwitch } from '../../src/main/accountSwitch'
+import { _resetSwitchLocksForTest, exitConfirmed, livenessNow, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
-import { runAgyStep } from '../../src/main/agySwitch'
+import { runAgyStep as runAgyStepRaw } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { PROMPT_REPORT as MAIN_REPORT, promptLatest, promptsIn } from '../../src/main/mcpServer'
@@ -17,15 +17,20 @@ import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import { atShellPrompt, promptReported } from '../../src/renderer/src/lib/promptReport'
-import { FakeTerminal, ID } from './_switchTerminal'
+import { FakeTerminal, ID, arm, holderOf, promptStateOf } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
+const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp/project\x07`
 const OSC133 = `${E}]133;A\x07`
 const OSC633 = `${E}]633;A\x07`
-/** The report with this terminal's shell's verified prompt mark after it (shellIntegration.ts PROMPT_MARK, HOLD-C R4 H4-3). */
-const MARKED = REPORT + PROMPT_MARK
+/** A prompt of this terminal's shell: its report, its text, and its verified mark at the end (shellIntegration.ts PROMPT_MARK, HOLD-C R4
+ *  H4-3; at the prompt's end since R5). An agent's keys need one followed by the line that started it (R5 H5-1W/U (b)). */
+const marked = (prompt: string): string => REPORT + prompt + PROMPT_MARK
+const AT_PROMPT = marked('$ ')
 const WIPE = `${E}[H${E}[2J`
 const RULE = '─'.repeat(20)
 const FOOTER = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
@@ -47,7 +52,8 @@ interface Probe {
   raw: () => string
 }
 
-/** A terminal whose output is `initial`; `onWrite` answers a key with output, `alone` is the OS's word (absent: it has none). */
+/** A terminal whose output is `initial`; `onWrite` answers a key with output, `alone` is the OS's word (absent: it has none), given as
+ *  inputHolder gives it as well (HOLD-C R5); the verified marks' state is read from the output, as the filter keeps it. */
 function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => string; alone?: () => boolean | null; cols?: number; rows?: number } = {}): Probe {
   let raw = initial
   let now = 0
@@ -63,7 +69,8 @@ function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => 
     },
     sleep: async (ms) => { now += ms },
     now: () => now,
-    ...(opts.alone ? { shellAlone: async () => opts.alone!() } : {}),
+    ...(opts.alone ? { shellAlone: async () => opts.alone!(), inputHolder: async () => holderOf(opts.alone!()) } : {}),
+    promptState: () => promptStateOf(raw),
   }
   return { io, keys, raw: () => raw }
 }
@@ -94,7 +101,7 @@ describe('H3-1: the screen authorizes no key (Codex R2 :73, Opus R3-2, R3-4)', (
   })
 
   it('the same box, the OS seeing the agent run, is sent /exit and its Enter', async () => {
-    const p = probe(LIVE, { alone: () => false, onWrite: (key, raw) => (key === '/exit' ? raw + LIVE_EXIT : raw) })
+    const p = probe(AT_PROMPT + LIVE, { alone: () => false, onWrite: (key, raw) => (key === '/exit' ? raw + LIVE_EXIT : raw) })
     await switchOf(p.io)
     expect(p.keys.slice(0, 2)).toEqual(['/exit', '\r'])
   })
@@ -112,7 +119,7 @@ describe('H3-1: the screen authorizes no key (Codex R2 :73, Opus R3-2, R3-4)', (
   })
 
   it('the live limit menu at the foot, the OS seeing the agent run, is still closed with Esc', async () => {
-    const p = probe('claude\r\n' + LIMIT_MENU.join('\r\n'), { alone: () => false })
+    const p = probe(AT_PROMPT + 'claude\r\n' + LIMIT_MENU.join('\r\n'), { alone: () => false })
     await switchOf(p.io)
     expect(p.keys[0]).toBe(E)
   })
@@ -140,13 +147,13 @@ describe('H3-1, H3-2: a stale frame, and the Enter after /exit (Codex R2 :79)', 
 
   it('H3-2: the OS seeing the agent at the start and only the shell once /exit is typed: no Enter', async () => {
     let typed = false
-    const p = probe(LIVE, { alone: () => typed, onWrite: (key, raw) => { if (key === '/exit') { typed = true; return raw + LIVE_EXIT } return raw } })
+    const p = probe(AT_PROMPT + LIVE, { alone: () => typed, onWrite: (key, raw) => { if (key === '/exit') { typed = true; return raw + LIVE_EXIT } return raw } })
     expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(p.keys).toEqual(['/exit'])
   })
 
   it('H3-2: the OS still seeing a program, but the shell\'s report arriving with the echo: no Enter', async () => {
-    const p = probe(LIVE, { alone: () => false, onWrite: (key, raw) => (key === '/exit' ? raw + LIVE_EXIT + '\r\n' + REPORT + 'user@host:~$ ' : raw) })
+    const p = probe(AT_PROMPT + LIVE, { alone: () => false, onWrite: (key, raw) => (key === '/exit' ? raw + LIVE_EXIT + '\r\n' + marked('user@host:~$ ') : raw) })
     expect(await switchOf(p.io)).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(p.keys).toEqual(['/exit'])
   })
@@ -155,7 +162,7 @@ describe('H3-1, H3-2: a stale frame, and the Enter after /exit (Codex R2 :79)', 
     let typed = false
     const t = new FakeTerminal({ agent: 'agy', family: 'posix', start: 'idle', exit: 'hint', os: 'tells' })
     const base = t.io()
-    const io: SwitchIO = { ...base, shellAlone: async () => (typed ? true : base.shellAlone!('t1')), write: (id, key) => { base.write(id, key); if (key === '/exit') typed = true } }
+    const io = { ...base, shellAlone: async () => (typed ? true : base.shellAlone!('t1')), inputHolder: async () => (typed ? { shell: true as const } : base.inputHolder!('t1')), write: (id: string, key: string) => { base.write(id, key); if (key === '/exit') typed = true } }
     const outcome = await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit' }, { io, start: { at: t.launchedAt, commands: [t.launchLine()] }, env: {}, record: () => {} })
     expect(outcome).toEqual({ kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more' })
     expect(t.writes).toEqual(['/exit'])
@@ -197,13 +204,14 @@ describe('H3-3: "it has exited" is vetoed by the OS or the agent\'s own UI (Code
 
 describe('H3-1: a cwd report followed by an agent\'s output is void (Codex R2 :95)', () => {
   it('Codex R2 :95: Codex that says "No saved session found", then a report, then "Still working…", is sent nothing after it', async () => {
-    const t = new FakeTerminal({ agent: 'codex', family: 'posix', os: 'none', start: 'gone-hint', exit: 'hint', relaunch: ['nothing'] })
+    // The OS tells (HOLD-C R5: with no OS answer nothing is typed at all), and the relaunched Codex holds the terminal once it starts.
+    const t = new FakeTerminal({ agent: 'codex', family: 'posix', os: 'tells', start: 'gone-hint', exit: 'hint', relaunch: ['nothing'] })
     const base = t.io()
     const after: string[] = []
     let said = false
-    const io: SwitchIO = {
+    const io = {
       ...base,
-      write: (id, key) => {
+      write: (id: string, key: string) => {
         if (said) after.push(key)
         base.write(id, key)
         if (!said && key === '\r' && t.ran.some((line) => line.includes(' resume '))) {
@@ -219,25 +227,34 @@ describe('H3-1: a cwd report followed by an agent\'s output is void (Codex R2 :9
     })
     expect(said).toBe(true)
     expect(after).toEqual([])
-    expect(outcome).toEqual({ kind: 'exit-unconfirmed', relaunched: true })
+    expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true })
   })
 })
 
 describe('H3-1, H3-4: the shell\'s word still switches over a retained frame (Codex R2 :115)', () => {
   const PROMPTS = { bash: 'user@host:~$ ', zsh: 'host% ' } as const
-  // HOLD-C R4: the shell's word is its verified mark (H4-3), and the OS's "only the shell" once the agent was seen running (F4). A bare
-  // report, an OSC 133 or 633 mark (any program can print one) or the OS's word for an agent never seen running authorizes no key.
-  const EVIDENCE = { mark: MARKED, 'os-seen': '', cwd: REPORT, 'os-unseen': '', osc133: OSC133, osc633: OSC633 } as const
-  const WORDS = ['mark', 'os-seen'] as const
+  // HOLD-C R5 H5-1W/U: the shell's key needs both the OS's "only the shell", asked fresh, and the shell's verified mark the latest thing
+  // there (H4-3, at the prompt's end). Either alone, a bare report, or an OSC 133 or 633 mark (any program can print one) authorizes no key.
+  const EVIDENCE = {
+    'mark-os': { pre: REPORT, post: PROMPT_MARK, os: true },
+    mark: { pre: REPORT, post: PROMPT_MARK, os: false },
+    os: { pre: '', post: '', os: true },
+    cwd: { pre: REPORT, post: '', os: false },
+    'cwd-os': { pre: REPORT, post: '', os: true },
+    osc133: { pre: OSC133, post: '', os: true },
+    osc633: { pre: OSC633, post: '', os: true },
+  } as const
+  const WORDS = ['mark-os'] as const
   const cases = (['bash', 'zsh'] as const).flatMap((shell) => (Object.keys(EVIDENCE) as Array<keyof typeof EVIDENCE>).map((ev) => [shell, ev] as const))
 
   it.each(cases)('Codex R2 :115: Claude Code gone, its frame left above a %s prompt, told by %s: relaunched fresh with no /exit on a word, else nothing typed', async (shell, ev) => {
-    const os = ev === 'os-seen' || ev === 'os-unseen'
-    const t = new FakeTerminal({ agent: 'claude', family: 'posix', reports: false, start: 'gone-quiet', relaunch: ['box'], os: os ? 'tells' : 'none' })
-    const head = EVIDENCE[ev] + PROMPTS[shell]
-    t.out = head + t.launchLine() + '\r\n' + t.frame() + '\r\n' + EVIDENCE[ev] + PROMPTS[shell]
+    const { pre, post, os } = EVIDENCE[ev]
+    // A shell that marks its prompts marks the ones it draws after a key as well.
+    const t = new FakeTerminal({ agent: 'claude', family: 'posix', reports: post !== '', start: 'gone-quiet', relaunch: ['box'], os: os ? 'tells' : 'none' })
+    const head = pre + PROMPTS[shell] + post
+    t.out = head + t.launchLine() + '\r\n' + t.frame() + '\r\n' + pre + PROMPTS[shell] + post
     const outcome = await runAccountSwitch({ terminalId: 't1', targetId: TARGET.id, shellType: 'gitbash' }, {
-      io: t.io(), agent: 'claude', start: { at: head.length, commands: [t.launchLine()], ...(ev === 'os-seen' ? { seenUpAt: 0 } : {}) }, target: TARGET, newSessionId: () => NEW_ID, record: () => {},
+      io: t.io(), agent: 'claude', start: { at: head.length, commands: [t.launchLine()], ...(os ? { seenUpAt: 0 } : {}) }, target: TARGET, newSessionId: () => NEW_ID, record: () => {},
     })
     expect(t.writes).not.toContain('/exit')
     if ((WORDS as readonly string[]).includes(ev)) {
@@ -317,16 +334,21 @@ describe('agentUiAtFoot: a veto only', () => {
   })
 })
 
-describe('the shell\'s word: a report as the latest event still switches, with no OS answer', () => {
-  it('a frame left above a reported prompt, typed nothing into, switches by the line at the prompt', async () => {
-    const before = MARKED + '$ '
-    const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + MARKED + 'user@host:~$ ')
+describe('the shell\'s word: its verified mark the latest thing there, with the OS\'s "only the shell" (HOLD-C R5 H5-1W/U)', () => {
+  it('a frame left above a marked prompt, typed nothing into, switches by the line at the prompt; with no OS answer, nothing is typed', async () => {
+    const before = AT_PROMPT
+    const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + marked('user@host:~$ '), { alone: () => true })
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
+    // The same screen with no OS answer: the OS can't tell, so nothing is typed (H5-1W/U).
+    const blind = probe(before + 'claude\r\n' + FRAME + '\r\n' + marked('user@host:~$ '))
+    expect(await switchOf(blind.io, 'claude', { at: before.length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit' })
+    expect(blind.keys).toEqual([])
     // The same report with no mark (printed by anything: a nested shell, a log, the agent) is no word of this shell's (H4-3).
-    const bare = probe(REPORT + '$ ' + 'claude\r\n' + FRAME + '\r\n' + REPORT + 'user@host:~$ ')
-    expect(await switchOf(bare.io, 'claude', { at: (REPORT + '$ ').length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit' })
+    const bare = probe(REPORT + '$ ' + 'claude\r\n' + FRAME + '\r\n' + REPORT + 'user@host:~$ ', { alone: () => true })
+    const out = await switchOf(bare.io, 'claude', { at: (REPORT + '$ ').length, commands: ['claude'] })
+    expect(out.kind).not.toBe('fresh')
     expect(bare.keys).toEqual([])
   })
 

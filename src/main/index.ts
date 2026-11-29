@@ -143,7 +143,7 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, shellAloneSince, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, shellAloneSince, terminalInputHolder, terminalPromptState, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -782,7 +782,7 @@ import {
   accountSettingsEnv, codexHomeFor, connectedProfileTargets, endAccountSignIns, forgetTerminalAccount, isTerminalAccountConnected,
   firstPromptTerminal, noteSwarmWorker, noteTypedInput, noteWorkerCommand, noteWorkerInput, registerAccountsIpc, resolveAccountTarget, resolveLaunchTarget, withLimitChooser, workerStopCarried,
 } from './accountsIpc'
-import { relaunchLockReason, locks as relaunchLocks } from './accountSwitch'
+import { relaunchLockReason, locks as relaunchLocks, releaseLease, takeLease } from './accountSwitch'
 import { onFirstPrompt } from './primerSessionGuard'
 import { isTerminalAnswer } from '../shared/terminalAnswers'
 import { AGENT_INTEGRATION_IPC, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
@@ -1310,6 +1310,8 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor
   // position, device attributes, a colour) are no keys: the agent starting under the lock asked for
   // them and may wait on them (SW5-2).
+  // A prompt Termpolis is sending there (submit_prompt, the phone's) holds it as one, from its first key to its Enter: nothing else types
+  // between them meanwhile (HOLD-C R5 H5-4).
   if (!written && !isTerminalAnswer(data) && relaunchLockReason(id, Date.now(), key)) return
   // The launch patterns below read what was typed or pasted, so a paste's bracketed-paste
   // markers come off first (see stripPasteMarkers). `data` itself still goes to the PTY as is.
@@ -3901,6 +3903,11 @@ registerAccountsIpc(ipcMain, {
     shellAlone: (terminalId, fresh) => terminalShellAlone(terminalId, fresh),
     // The last of those answers, which the usage-limit look reads and never asks for (HOLD-C R1).
     aloneSince: (terminalId, since) => shellAloneSince(terminalId, since),
+    // Who holds the terminal's input, asked fresh, and the state of its verified prompt marks: what the switch's gate authorizes each key
+    // on (HOLD-C R5 H5-1W/U).
+    inputHolder: (terminalId) => terminalInputHolder(terminalId),
+    promptState: (terminalId) => terminalPromptState(terminalId),
+    conpty: process.platform === 'win32',
   },
   checkCwd: () => {
     const dir = join(app.getPath('userData'), 'account-checks')
@@ -4752,6 +4759,12 @@ async function semanticPoolOptions(
       terminalSize: (terminalId) => getTerminalSize(terminalId),
       outputOffset: (terminalId) => readOutputFrom(terminalOutputBuffers, terminalId, 0).nextOffset,
       relaunchLock: (terminalId) => relaunchLockReason(terminalId),
+      // A prompt's lease on its terminal, from its first key to its Enter (HOLD-C R5 H5-4).
+      takeTerminal: (terminalId, ms) => {
+        const now = Date.now()
+        const lease = takeLease(terminalId, 'submit', now, now + ms)
+        return lease ? { held: () => lease.held(), release: () => releaseLease(lease) } : (relaunchLockReason(terminalId, now) ?? 'a switch is already running in this terminal')
+      },
       carriedStop: (terminalId) => workerStopCarried(terminalId),
       shellAlone: (terminalId) => terminalShellAlone(terminalId),
       runAndWait: async ({ command, cwd, shell, timeoutMs }) => {
@@ -5788,7 +5801,7 @@ async function semanticPoolOptions(
       // `prepare`: what opening a terminal looks up (the folder, the shell integration script, the bundled tools) is asked
       // on the thread pool before the spawn, as terminal:create does for a click: a workflow step, an agent step and an
       // agent's run_and_wait each open a terminal, and none of them may stall the thread that echoes the user's typing.
-      const wfSpawn = { spawnTerminal, writeToTerminal, killTerminal, prepare: (exe: string, cwd: string) => prepareSpawn(cwd, exe) }
+      const wfSpawn = { spawnTerminal, writeToTerminal, killTerminal, prepare: (exe: string, cwd: string) => prepareSpawn(cwd, exe), relaunchLock: (id: string) => relaunchLockReason(id) }
       // Command steps store a logical shell TYPE ('bash'|'powershell'|...).
       // node-pty needs a concrete executable — bare 'bash' throws "File not
       // found" on Windows — so resolve the type to a real path before spawning.

@@ -6,11 +6,14 @@
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
 import { typeAtPrompt } from '../../src/main/accountSwitch'
-import type { SwitchIO, Typed } from '../../src/main/accountSwitch'
+import type { SwitchIO, SwitchWiring, Typed } from '../../src/main/accountSwitch'
+import { armSwitchIO } from '../../src/main/switchGate'
 import type { SwitchGate } from '../../src/main/switchGate'
+import type { InputHolder } from '../../src/main/shellAlone'
+import type { PromptState } from '../../src/main/shellIntegration'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
 
 const E = '\x1b'
@@ -230,11 +233,13 @@ export class FakeTerminal {
     // A prompt that also writes the other family's report: Windows Terminal's cwd marker from a bash prompt, OSC 7 from PowerShell's.
     const alsoFamily = only ?? (reports && this.s.alsoReports && !asked && family === this.s.family ? this.s.alsoReports : undefined)
     const also = alsoFamily ? (alsoFamily === 'posix' ? `${E}]7;file://host/c/repo\x07` : `${E}]9;9;C:\\repo\x07`) : ''
-    // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), and cmd never does.
-    const mark = reports && !asked && family === this.s.family && family !== 'cmd' && this.s.marks !== false ? PROMPT_MARK : ''
-    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${mark}${also}me@host MINGW64 /c/repo\r\n$ `
-    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${mark}${also}PS C:\\repo> `
-    return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>`
+    // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), at the end of its prompt
+    // (shellIntegration.ts, HOLD-C R5); cmd's PROMPT ends it with ST.
+    // A theme that writes only another family's report (reportsOnly) leaves Termpolis's own hook, which prints the mark, in place.
+    const mark = (reports || only) && !asked && family === this.s.family && this.s.marks !== false ? (family === 'cmd' ? PROMPT_MARK_ST : PROMPT_MARK) : ''
+    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ ${mark}`
+    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> ${mark}`
+    return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>${mark}`
   }
 
   private rows(): string[] {
@@ -502,7 +507,21 @@ export class FakeTerminal {
     return this.mode === 'shell' && this.clock >= this.goneAt
   }
 
-  io(): SwitchIO {
+  /** Who holds the terminal's input, as the OS tells it (shellAlone.ts inputHolder): the shell once the agent's process is gone; else,
+   *  on macOS and Linux (`foreground`), the agent as the foreground group's leader, the shell's child; on Windows, a process on the
+   *  console beside the shell's own. Each ask counts in osAsked with shellAlone's. */
+  holder(): InputHolder | null {
+    if (this.alone() === null) return null
+    if (this.mode === 'shell' && this.clock >= this.goneAt) return { shell: true }
+    return this.s.foreground ? { shell: false, leader: 4242, comm: this.s.agent, child: true } : { shell: false, pids: [100, 4242], own: 1 }
+  }
+
+  /** The state of the shell's verified marks, as the filter keeps it (shellIntegration.ts PromptState). */
+  promptState(): PromptState {
+    return promptStateOf(this.out)
+  }
+
+  io(): SwitchWiring {
     const retained = (): string => (this.s.main ? this.out.slice(-MAX_TERMINAL_BUFFER_CHARS) : this.out)
     const size = (): { cols: number; rows: number } => ({ cols: this.s.cols ?? 80, rows: this.s.rows ?? 24 })
     return {
@@ -528,9 +547,33 @@ export class FakeTerminal {
       },
       now: () => this.clock,
       ...(this.s.foreground ? { atShell: () => this.mode === 'shell' } : {}),
-      ...(this.s.os !== 'none' ? { shellAlone: async () => this.alone() } : {}),
+      ...(this.s.os !== 'none' ? { shellAlone: async () => this.alone(), inputHolder: async () => this.holder() } : {}),
+      ...(this.s.marks !== false ? { promptState: () => this.promptState() } : {}),
     }
   }
+}
+
+/** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, and whether a line
+ *  feed or a 133;C followed the latest. */
+export function promptStateOf(raw: string): PromptState {
+  const at = raw.lastIndexOf(PROMPT_MARK_HEAD)
+  if (at < 0) return { marks: 0, entered: false }
+  const marks = raw.split(PROMPT_MARK_HEAD).length - 1
+  const rest = raw.slice(at + PROMPT_MARK_HEAD.length)
+  const after = rest.startsWith('\x07') ? rest.slice(1) : rest.slice(2)
+  return { marks, entered: after.includes('\n') || after.includes(`${E}]133;C`) }
+}
+
+/** The OS's answer as inputHolder gives it (shellAlone.ts), from a shellAlone-style word: true the shell alone, false a program (the
+ *  foreground group's leader, the shell's child, under the name a script's interpreter runs as, which names any agent), null none. */
+export function holderOf(alone: boolean | null): InputHolder | null {
+  return alone === null ? null : alone ? { shell: true } : { shell: false, leader: 4242, comm: 'node', child: true }
+}
+
+/** The IO a switch is given (accountsIpc.ts arms main's the same way): its writer only the gate can reach (HOLD-C R5 H5-5). An IO
+ *  without a writer is given as it is. */
+export function arm<T extends object>(io: T): SwitchIO {
+  return (typeof (io as { write?: unknown }).write === 'function' ? armSwitchIO(io as unknown as SwitchWiring) : io) as unknown as SwitchIO
 }
 
 /** Every key the switch sent, as one string. */
@@ -538,7 +581,7 @@ export const keys = (t: FakeTerminal): string => t.writes.join('')
 
 /** A gate that lets every key through (switchGate.ts's shape): for the tests of how a line is typed and looked at, apart from what
  *  authorizes each key, which tests/electron/switchGate.test.ts covers. */
-export function openGate(io: SwitchIO, id: string): SwitchGate {
+export function openGate(io: SwitchWiring, id: string): SwitchGate {
   let wrote = 0
   let lastAt = io.end(id)
   return {
@@ -554,6 +597,6 @@ export function openGate(io: SwitchIO, id: string): SwitchGate {
 }
 
 /** typeAtPrompt through an open gate, with its old defaults (no deadline, the sacrificial Enter). */
-export function typeAt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
+export function typeAt(io: SwitchWiring, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
   return typeAtPrompt(io, id, family, line, mark, until, sacrifice, openGate(io, id), {})
 }

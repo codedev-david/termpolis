@@ -6,14 +6,16 @@
 // interactive launch. A reader that took only `claude --resume <id>` read no id from any flagged launch, and the switch fell back on
 // the launch's own id, which a /clear or a /resume makes stale, or on a fresh session.
 import { describe, it, expect, beforeEach } from 'vitest'
-import { _resetSwitchLocksForTest, hintAtFoot, runAccountSwitch } from '../../src/main/accountSwitch'
+import { _resetSwitchLocksForTest, hintAtFoot, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { Look, SwitchContext } from '../../src/main/accountSwitch'
 import { exitHintOf } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
-import { FakeTerminal, ID, ID2 } from './_switchTerminal'
+import { FakeTerminal, ID, ID2, arm } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 import { resumeIdFromOutput } from '../../src/renderer/src/lib/agentResume'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const HINT_ID = '8c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f'
 const B: AgentAccount = { id: 'acc_b', agent: 'claude', label: 'codedev', profile: 'C:\\Users\\me\\.claude-b', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }

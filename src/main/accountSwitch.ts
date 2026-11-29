@@ -41,7 +41,9 @@ import { ACCOUNT_AGENT_LABEL, accountEnv, accountLine, familyOf } from '../share
 import type { AccountAgent, AgentAccount, ShellFamily } from '../shared/agentAccounts'
 import { drawn, promptLatest, promptsIn, sinceStarted } from './mcpServer'
 import { afterMark, markFloor, markLatest, switchGate } from './switchGate'
-import type { SwitchGate } from './switchGate'
+import type { GateLease, RawWrite, SwitchGate } from './switchGate'
+import type { InputHolder } from './shellAlone'
+import type { PromptState } from './shellIntegration'
 
 /** A switch holds its terminal at most this long, whatever happens. A slow teardown of the agent
  *  (up to EXIT_CEILING_MS), the exit, the line and the 30 s the relaunch gets to come up add up to
@@ -112,7 +114,7 @@ export interface SwitchIO {
   /** Stops keeping it: the agent is seen gone, so nothing reads the screen and every chunk drawn on it is the main thread's time; the
    *  next recorded start keeps one again (SAFETY-R3-8). */
   unwatch?(terminalId: string): void
-  write(terminalId: string, data: string): void
+  // No write member: a switch types only through its gate, which alone holds the writer (switchGate.ts armSwitchIO, HOLD-C R5 H5-5).
   sleep(ms: number): Promise<void>
   now(): number
   progress?(p: SwitchProgress): void
@@ -135,7 +137,18 @@ export interface SwitchIO {
    *  another profile, since this was last asked (terminalOutputBuffer.ts takeRestarted): the one sign that something moved the terminal's
    *  agent to another account without a line Termpolis typed (SW3-3). The answer is given up once. Absent: no such sign is read. */
   restarted?(terminalId: string): boolean
+  /** Who holds the terminal's input, as the OS tells, asked now (terminalManager.ts terminalInputHolder, HOLD-C R5 H5-1W/U): what the
+   *  gate authorizes each key on. Absent, or null: the OS can't tell, and nothing is typed. */
+  inputHolder?(terminalId: string): Promise<InputHolder | null>
+  /** The state of the terminal's verified prompt marks (terminalManager.ts terminalPromptState); null for a shell given no nonce. */
+  promptState?(terminalId: string): PromptState | null
+  /** Whether the terminal is a ConPTY one (Windows), whose output can bring a prompt's line break after the prompt's mark (switchGate.ts
+   *  onlyDraftAfter). Absent: no. */
+  conpty?: boolean
 }
+
+/** What main wires a switch with: the IO and the writer, which accountsIpc.ts arms the IO with (switchGate.ts armSwitchIO). */
+export type SwitchWiring = SwitchIO & { write: RawWrite }
 
 /** Where a terminal's agent was started, and the line that started it (accountsIpc.ts). */
 export interface AgentStartRecord {
@@ -224,6 +237,44 @@ export interface Hold {
   until: number
   kind: RelaunchHold
   key?: string
+  /** The lease this hold is (takeLease): what its writer checks it still holds, right before each write (HOLD-C R5 H5-4). */
+  owner?: symbol
+}
+
+/** A hold with no expiry of its own, let go by its holder (a switch, whose deadline ends it, H5-4). A finite number: the pty host is told
+ *  of each hold (directTyping.ts), and JSON has no Infinity. */
+export const HELD_UNTIL_RELEASED = 8.64e15
+
+/** One writer's hold on a terminal (HOLD-C R5 H5-4): every main-side writer takes it, and checks it still holds it synchronously right
+ *  before each write. A switch holds it from its start to its outcome; a prompt sent by submit_prompt or the phone, from its text to its
+ *  Enter. `deadline` is the switch's, past which nothing is typed, and `wrote` counts what its gate wrote. */
+export interface Lease extends GateLease {
+  readonly id: string
+  readonly owner: symbol
+  readonly kind: RelaunchHold
+}
+
+/** The terminal's lease, or null while anything holds it. */
+export function takeLease(id: string, kind: RelaunchHold, now: number = Date.now(), until: number = HELD_UNTIL_RELEASED, deadline: number = Number.POSITIVE_INFINITY): Lease | null {
+  return relaunchLockReason(id, now) ? null : grantLease(id, kind, until, deadline)
+}
+
+/** The terminal's lease, for a caller that found nothing holding it in this same turn. */
+function grantLease(id: string, kind: RelaunchHold, until: number, deadline: number): Lease {
+  const owner = Symbol(kind)
+  locks.set(id, { until, kind, owner })
+  return { id, owner, kind, deadline, wrote: 0, held: () => holdsLease(id, owner) }
+}
+
+/** Whether `owner`'s hold on the terminal is still the one there, and live. */
+export function holdsLease(id: string, owner: symbol, now: number = Date.now()): boolean {
+  const hold = locks.get(id)
+  return hold !== undefined && hold.owner === owner && hold.until > now
+}
+
+/** Lets a lease go: its own hold, and no other. */
+export function releaseLease(lease: Lease): void {
+  if (locks.get(lease.id)?.owner === lease.owner) locks.delete(lease.id)
 }
 
 /** Why nothing may be typed into the terminal now, or null. A write carrying the model picker's
@@ -703,6 +754,14 @@ const takeBack = (text: string): string => '\x7f'.repeat(text.length)
  *  shows outside every agent box. `enterAt` is where the output ended before that Enter. Every key goes through `gate` (HOLD-C R4):
  *  the clear of an agent's box is the agent's key, every other the shell's, and the Enter that enters the line records `launch`. */
 export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object): Promise<Typed> {
+  const typed = await typeLine(io, id, family, line, mark, until, sacrifice, gate, launch)
+  // A key refused where a shell of another family has reported since: one started inside this one holds the prompt, so this shell's
+  // mark is not the latest thing there (HOLD-C R5), and the card says which (SWITCH-R1 F2). Nothing was entered either way.
+  if (typed.outcome === 'unauthorized' && nestedShellReported(io.outputFrom(id, mark), family, ownShellHeard(io, id, family))) return { outcome: 'mismatch' }
+  return typed
+}
+
+async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object): Promise<Typed> {
   const key = async (kind: 'agent' | 'shell', data: string, opts?: { launch: object }): Promise<boolean> => gate.write(kind, data, opts)
   const refused: Typed = { outcome: 'unauthorized' }
   // No wait here outlasts the lock the switch holds the terminal under: a shell that reads a long line
@@ -728,7 +787,7 @@ export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily
     if (where === 'box') return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused
     if (where === 'shell') {
       if (!(await key('shell', LINE_CLEAR[family]))) return refused
-      return typeAtPrompt(io, id, family, line, mark, until, true, gate, launch)
+      return typeLine(io, id, family, line, mark, until, true, gate, launch)
     }
     return (await key('shell', takeBack(probe))) ? { outcome: 'didnt-start' } : refused
   }
@@ -882,21 +941,75 @@ async function shellBack(io: SwitchIO, id: string, mark: number, line: string, m
 export async function runAccountSwitch(req: SwitchRequest, ctx: SwitchContext): Promise<SwitchOutcome> {
   const { io, target, agent } = ctx
   const id = req.terminalId
-  if (relaunchLockReason(id, io.now())) return { kind: 'refused', why: 'a switch is already running in this terminal' }
+  // A prompt being sent is waited out once the line is known to fit (leaseForSwitch); anything else holding the terminal refuses now.
+  if (locks.get(id)?.kind !== 'submit' && relaunchLockReason(id, io.now())) return { kind: 'refused', why: 'a switch is already running in this terminal' }
   const family = familyOf(req.shellType)
   if (!family) return { kind: 'refused', why: 'Termpolis can\'t type an account line into this terminal\'s shell' }
   const env = accountEnv(target, agent, ctx.extraUnset ?? [])
   // The line must be one Termpolis can type here before anything is done to the agent.
   const probe = accountLine(family, env, agent)
   if ('refused' in probe) return { kind: 'refused', why: probe.refused }
-  locks.set(id, { until: io.now() + LOCK_MS, kind: ctx.lockKind ?? 'account' })
+  const lease = await leaseForSwitch(io, id, ctx.lockKind ?? 'account')
+  if (typeof lease === 'string') return { kind: 'refused', why: lease }
+  const os: OsMemo = { known: false }
+  // Every key of this switch goes through it, and the launch is recorded by it (HOLD-C R4, H4-1, H4-6).
+  const gate = switchGate(io, id, { start: ctx.start, os, record: ctx.record, lease, programs: agentPrograms(agent, ctx.start), atFoot: () => agentAtFoot(look(io, id), agent) })
   try {
-    return await switchLocked(req, ctx, family)
+    // The deadline (H5-4): an outcome then, whatever the switch is waiting on; its gate types nothing after it.
+    return await byDeadline(switchLocked(req, ctx, family, gate, os), LOCK_MS, () => ({
+      kind: gate.wrote === 0 ? 'unknown-exit' as const : 'exit-unconfirmed' as const, ...(os.known ? { osSees: true as const } : {}),
+    }))
   } catch (e) {
     return { kind: 'refused', why: e instanceof Error ? e.message : String(e) }
   } finally {
-    locks.delete(id)
+    releaseLease(lease)
   }
+}
+
+/** The switch's lease on the terminal, its deadline LOCK_MS away; or why there is none. A prompt being sent there is waited out, up to
+ *  that send's own time (HOLD-C R5 H5-4); anything else holding it refuses at once. */
+export async function leaseForSwitch(io: SwitchIO, id: string, kind: RelaunchHold): Promise<Lease | string> {
+  for (;;) {
+    const hold = locks.get(id)
+    if (hold !== undefined && hold.until > io.now()) {
+      if (hold.kind !== 'submit') return 'a switch is already running in this terminal'
+      await io.sleep(POLL_MS)
+      continue
+    }
+    if (hold !== undefined) {
+      // A send that outlived its own time: refused, its hold left for it to let go.
+      if (hold.kind === 'submit') return RELAUNCH_HELD.submit
+      locks.delete(id)
+    }
+    // Nothing holds it now (none, or one whose time ran out and was let go above), and no await since.
+    return grantLease(id, kind, HELD_UNTIL_RELEASED, io.now() + LOCK_MS)
+  }
+}
+
+/** `run`'s outcome, or `late()`'s once `ms` passed first (a timer of its own, which keeps no process up). */
+export async function byDeadline<T>(run: Promise<T>, ms: number, late: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(late()), ms)
+    ;(timer as { unref?: () => void }).unref?.()
+  })
+  try {
+    return await Promise.race([run, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The names the agent's program runs under on macOS and Linux (shellAlone.ts namesAgent): its own, and the first word of the line that
+ *  started it (an alias's target, a path's base name). */
+export function agentPrograms(agent: AccountAgent, start?: AgentStartRecord): string[] {
+  const names: string[] = agent === 'agy' ? ['agy', 'antigravity'] : [agent]
+  for (const line of start?.commands ?? []) {
+    const word = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(\S+)/.exec(line)?.[1]
+    const base = word?.replace(/^["']|["']$/g, '').split(/[\\/]/).pop()?.replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+    if (base && !names.includes(base)) names.push(base)
+  }
+  return names
 }
 
 /** A line typed and never entered (or never built), as the switch's outcome. A shell of another kind
@@ -921,14 +1034,11 @@ function lineFor(ctx: SwitchContext, family: ShellFamily, spec: RelaunchSpec): {
 /** A session id of the right shape, for building a line to check before the real one is known. */
 const PROBE_ID = '00000000-0000-4000-8000-000000000000'
 
-async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: ShellFamily): Promise<SwitchOutcome> {
+async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: ShellFamily, gate: SwitchGate, os: OsMemo): Promise<SwitchOutcome> {
   const { io, target, agent } = ctx
   const id = req.terminalId
   const until = io.now() + LOCK_MS - 1000
   const mark = io.end(id)
-  const os: OsMemo = { known: false }
-  // Every key of this switch goes through it, and the launch is recorded by it (HOLD-C R4, H4-1, H4-6).
-  const gate = switchGate(io, id, { start: ctx.start, os, record: ctx.record })
   // Nothing went out: "typed nothing" (unknown-exit); once something did, "typed nothing more" (exit-unconfirmed).
   const osSees = (): { osSees?: true } => (os.known ? { osSees: true as const } : {})
   const stopped = (relaunched = false): SwitchOutcome => (gate.wrote === 0
@@ -995,16 +1105,17 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
         if (!(await gate.write('agent', ESC))) return stopped()
       }
       const idle = await waitFor(io, ESC_WAIT_MS, () => atIdleBox(io, id))
-      // A menu that does not close on its Esc: the agent is as the user left it, its menu closed or not (step 2's card).
-      if (!idle) return { kind: 'unknown-exit', ...osSees() }
+      // A menu that does not close on its Esc: "is as you left it" only where no key went out; after an Esc, "typed nothing more"
+      // (HOLD-C R5 H5-6).
+      if (!idle) return stopped()
       // Step 3: its own exit command, entered only once its box shows it; each of its keys asks the OS again (H4-2).
       io.progress?.({ terminalId: id, step: 'exiting' })
       const exitMark = io.end(id)
       const typed = await typeIntoBox(io, id, EXIT_COMMAND[agent], idle, gate, exitMark)
       // The clear went out, so the draft it left is "typed nothing more", never "nothing was typed" (HOLD-C R2, Codex MINOR 5). The
       // same goes for an Enter withheld: the OS no longer sees the agent, or the shell reported its prompt (H3-2). Nothing went out at
-      // all: "typed nothing" (the gate refused the first key, H4-1).
-      if (typed !== 'entered') return gate.wrote === 0 ? stopped() : { kind: 'exit-unconfirmed', osSees: true }
+      // all: "typed nothing" (the gate refused the first key, H4-1). stopped() tells the two apart by the gate's count.
+      if (typed !== 'entered') return stopped()
       // Step 4: the exit, shown.
       io.progress?.({ terminalId: id, step: 'confirming' })
       const shown = await exitConfirmed(io, id, agent, exitMark, os)
@@ -1060,9 +1171,8 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
     // resume-not-found: resume-not-found's card says the shell is at its prompt, and a swarm restart answers it with "it has
     // exited" on its own (HOLD-C R1 F1 and its residual).
     if (!(await shellBack(io, id, enterAt, typed.line, os))) return exitUnconfirmed()
-    // The CLI's own error, printed after the line's Enter: the program the line started ran, and the OS's "only the shell" since is
-    // its end (F4).
-    gate.sawLaunched?.()
+    // The CLI's own error, printed after the line's Enter, and the shell's verified prompt since: the shell's keys count from the
+    // launch (switchGate.ts).
     const freshSpec: RelaunchSpec = { ...spec, id: null }
     typed = await run(freshSpec, null)
     if (typed.outcome === 'unauthorized') return stopped(true)
