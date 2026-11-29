@@ -40,3 +40,11 @@ export const LOOK_SLICE_MS = 8
  * LR-4): the flight sets off at once to the best look found so far and is re-aimed to the look the search lands on.
  */
 export const LOOK_SHOT_MS = 16
+/**
+ * The units of work a step of a line search spends at most (threeRenderer's units, Round 13 LR13-1): a step that would
+ * spend more yields first, so the slice's deadline (LOOK_SLICE_MS, LOOK_SHOT_MS) is checked between pieces of work no
+ * bigger than this, however big the world. On the 1002-building all-miss fixture a unit costs 0.05 to 0.16 us warm on
+ * the dev laptop (the biggest single piece is 1440 units), so a full step is about 1 to 2.6 ms here and stays under 8 ms
+ * on a runner three times slower; the unit-cap test logs each OS's step times (its "step wall ms" line).
+ */
+export const LOOK_UNITS = 16000

@@ -310,7 +310,21 @@ export function boxCanvas(canvas: HTMLCanvasElement, w: number, h: number, left 
   canvas.getBoundingClientRect = () => ({ left, top, width: w, height: h, right: left + w, bottom: top + h, x: left, y: top, toJSON: () => ({}) }) as DOMRect
 }
 
-export const DEFAULT_OPTS: RendererOptions = { quality: 'high', reducedMotion: false }
+/** Line searches begun since the last read (threeRenderer's lookSearch hook, set in DEFAULT_OPTS): read and reset. */
+let begun = 0
+export const searchesBegun = (): number => {
+  const n = begun
+  begun = 0
+  return n
+}
+/**
+ * Run as the renderer begins measuring the world for a new pose (threeRenderer's lookMeasure hook, in DEFAULT_OPTS):
+ * a test sets `run` (to charge the measure time, or log it) and puts it back to null when done.
+ */
+export const measureHook: { run: (() => void) | null } = { run: null }
+export const DEFAULT_OPTS: RendererOptions = {
+  quality: 'high', reducedMotion: false, lookSearch: () => { begun++ }, lookMeasure: () => { measureHook.run?.() },
+}
 
 export function emptyText(over: Partial<SceneText> = {}): SceneText {
   return { labels: {}, floors: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
@@ -463,6 +477,8 @@ export function withHarness(): { frames: Frames; host: HTMLDivElement } {
   const ctx = {} as { frames: Frames; host: HTMLDivElement }
   beforeEach(() => {
     gpu.reset()
+    measureHook.run = null
+    searchesBegun()
     // jsdom has no 2D canvas (and says so on every call): the textures are painted blank, as there.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     ctx.frames = installFrames()

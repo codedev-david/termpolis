@@ -61,8 +61,18 @@ export interface CameraRig<F> {
   refit(): void
   /** The view changed size: a camera at the overview with no flight moves there at once, else as refit. */
   resized(): void
-  /** The open card closed: a framing is dropped where it is. */
+  /** The open card closed: a framing is dropped where it is, and a flight or glide under way stops where it is. */
   cardClosed(): void
+  /**
+   * The camera stands somewhere the rig and the search did not put it (a hand moved it below the controls' change
+   * threshold, say): the hand owns it. A flight or glide stops where it is and a framing becomes free, as takeOver.
+   */
+  taken(): void
+  /**
+   * The world under an open framing changed (a new world, a relayout): the framing's shot is asked for again against
+   * it and the camera glides there; a framing with nothing left to frame ends where the camera is (free).
+   */
+  reissue(): void
   /** A pointer went down on the view (the hand may be about to move the camera). */
   press(): void
   /** The camera moved under the controls: while pressed, the hand takes it over. True when it just did. */
@@ -199,7 +209,16 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
       if (to) glide(to)
     },
     cardClosed() {
-      if (mode === 'framing') setMode('free', null)
+      if (mode !== 'framing') return
+      stop()
+      setMode('free', null)
+    },
+    taken: takeOver,
+    reissue() {
+      if (mode !== 'framing' || framing === null) return
+      const to = deps.shot(framing)
+      if (to === null) { takeOver(); return }
+      glide(to)
     },
     press() { pressed = true },
     move() {

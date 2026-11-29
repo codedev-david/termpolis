@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { LOOK_CHECK_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
-import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, smallText, withHarness } from './threeHarness'
+import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, searchesBegun, smallText, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -69,7 +69,7 @@ interface Grown {
   slices: number
   /** Every probe ray after the card grew, in order: its origin and direction, exactly, and what it met first. */
   rays: string[]
-  /** Whether the kept look failed its check and was searched again (the search measures each line's ball). */
+  /** Whether the kept look failed its check and was searched again (the harness's lookSearch hook). */
   searched: boolean
 }
 
@@ -90,7 +90,6 @@ async function grown(w: World, lookSliceMs?: number): Promise<Grown> {
     }
     return hits
   })
-  const ball = vi.spyOn(THREE.Sphere.prototype, 'setFromPoints')
   const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, reducedMotion: true, lookSliceMs })
   try {
     boxCanvas(r.canvas, w.view[0], w.view[1])
@@ -103,7 +102,7 @@ async function grown(w: World, lookSliceMs?: number): Promise<Grown> {
     await r.frame(['e'], true)
     settle()
     const from = measure.mock.calls.length
-    const balls = ball.mock.calls.length
+    searchesBegun()
     on = true
     r.setCardReserve(w.card[0], w.card[1])
     // A slice a frame, each in the 0 ms task its frame queued.
@@ -114,14 +113,13 @@ async function grown(w: World, lookSliceMs?: number): Promise<Grown> {
       if (measure.mock.calls.length === n) break
     }
     on = false
-    const searched = ball.mock.calls.length > balls
+    const searched = searchesBegun() > 0
     settle()
     return { camera: r.getCamera(), slices: measure.mock.calls.slice(from).filter((c) => c[0] === LOOK_CHECK_MEASURE).length, rays, searched }
   } finally {
     r.dispose()
     measure.mockRestore()
     ray.mockRestore()
-    ball.mockRestore()
   }
 }
 

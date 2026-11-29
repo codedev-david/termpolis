@@ -11,7 +11,7 @@ import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import {
-  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, labelsOf, makeHost, orb, resizeHost, sceneOf, smallCity, smallText,
+  atRatio, bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, labelsOf, makeHost, orb, measureHook, resizeHost, sceneOf, searchesBegun, smallCity, smallText,
   withHarness, withData, worldOf,
 } from './threeHarness'
 
@@ -661,21 +661,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   }
   let canvasOf: HTMLCanvasElement | null = null
   const cameraCanvas = (): HTMLCanvasElement => canvasOf as HTMLCanvasElement
-  /**
-   * The searches run since the last count: each search measures a ball round each line's path (Sphere.setFromPoints);
-   * nothing else on a framing's path does (a kept look's check and the ends' balls use Box3), so a call counts one.
-   */
-  /**
-   * The lines' balls a search measures, each on a new Sphere (radius -1, empty), counted since the last count: not the
-   * pick bounds of a shape seen for the first time (chunksOf), worked out on one Sphere kept for it.
-   */
+  /** The line searches begun since the last count (the harness's lookSearch hook, in DEFAULT_OPTS). */
   const searches = (): { count: () => number } => {
-    let n = 0
-    vi.spyOn(THREE.Sphere.prototype, 'setFromPoints').mockImplementation(function (this: THREE.Sphere, ...a: Parameters<typeof SPHERE_FROM_POINTS>) {
-      if (this.isEmpty()) n++
-      return SPHERE_FROM_POINTS.apply(this, a)
-    })
-    return { count: () => { const c = n; n = 0; return c } }
+    searchesBegun()
+    return { count: searchesBegun }
   }
   const open = async (): Promise<{ r: ThreeRenderer; resized: (w: number, hgt: number) => void }> => {
     const resized = observe()
@@ -722,26 +711,35 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     r.dispose()
   })
 
-  it('a new layout, an explode or a new framing searches again', async () => {
+  it('a new layout, an explode or a new framing searches again: a layout or an explode at the settle (a resize never searches), a framing at once', async () => {
     const n = searches()
     const { r, resized } = await open()
-    n.count()
-    r.draw(smallCity(), smallText(), false) // the city laid out again
-    resized(700, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    resized(720, 600)
-    expect(n.count()).toBe(0)
-    r.setExploded('a')
-    resized(740, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    r.setExploded(null)
-    resized(760, 600)
-    expect(n.count()).toBeGreaterThan(0)
-    await r.frame(['e1'], true)
-    expect(n.count()).toBeGreaterThan(0)
-    resized(780, 600)
-    expect(n.count()).toBe(0)
-    r.dispose()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      n.count()
+      // Round 13 (LR13-5): a resize only re-aims, and the settle's check searches once the size holds, with no look kept.
+      const held = (w: number): number => {
+        resized(w, 600)
+        expect(n.count(), `${w}: the resize`).toBe(0)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        return n.count()
+      }
+      r.draw(smallCity(), smallText(), false) // the city laid out again (the framing landed: nothing asked again)
+      expect(n.count()).toBe(0)
+      expect(held(700)).toBeGreaterThan(0)
+      expect(held(720)).toBe(0)
+      r.setExploded('a')
+      expect(held(740)).toBeGreaterThan(0)
+      r.setExploded(null)
+      expect(held(760)).toBeGreaterThan(0)
+      await r.frame(['e1'], true)
+      expect(n.count()).toBeGreaterThan(0)
+      expect(held(780)).toBe(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
   })
 
   /** The tower that stands behind the close-up's first look, where a line card grown to 380x420 re-aims the camera: in front of p. */
@@ -1531,7 +1529,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('a resize while a search is under way drops it: the settle checks again once the size holds, and that search lands', async () => {
+  it('a resize while a search is under way pauses it: the settle goes on with it once the size holds (the pose unchanged, the same search), and it lands', async () => {
     const { r, resized } = await dragged(800, 600, false, SLICED)
     try {
       const s = slices()
@@ -1541,10 +1539,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       const ran = s.count()
       resized(790, 600)
       for (let k = 0; k < 5; k++) cycle()
-      expect(s.count()).toBe(ran) // dropped: no slice while the size has yet to hold
+      expect(s.count()).toBe(ran) // paused: no slice while the size has yet to hold
       vi.advanceTimersByTime(HELD_MS)
       expect(drain(s)).toBeGreaterThan(5)
-      expect(n.count()).toBe(1) // the settle's search
+      expect(n.count()).toBe(0) // the settle went on with the search (Round 13, LR13-5): none begun again
       settle()
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 790x600`).not.toBeNull()
     } finally {
@@ -1553,7 +1551,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('a host hidden by visibility while a search is under way drops it at its next slice and owes the check to the settle: shown again, it checks and searches', async () => {
+  it('a host hidden by visibility while a search is under way pauses it at its next slice and owes it to the settle: shown again, the search goes on', async () => {
     const { r } = await dragged(800, 600, false, SLICED)
     try {
       const s = slices()
@@ -1571,7 +1569,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       h.host.style.visibility = ''
       vi.advanceTimersByTime(HELD_MS)
       expect(drain(s)).toBeGreaterThan(5)
-      expect(n.count()).toBe(1) // the settle's search
+      expect(n.count()).toBe(0) // the settle went on with the search (Round 13, LR13-5)
       settle()
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} shown again`).not.toBeNull()
     } finally {
@@ -1669,15 +1667,15 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let t = h.frames.now
     const now = vi.spyOn(performance, 'now').mockImplementation(() => t)
-    // What ran in the panel's task, in order: the world measured where it stands (the check's first step, and the
-    // search's set-up's), here taking the slice's whole time; and each ball round a line (the search's set-up's next).
+    // What ran in the panel's task, in order: the world measured where it stands (the check's first step: a pose change
+    // with nothing moved, stopChanges, has it measured again), here taking the slice's whole time; and each ball round a
+    // line (the measure's last part).
     const ran: string[] = []
-    const measure = THREE.Scene.prototype.updateMatrixWorld
-    const world = vi.spyOn(THREE.Scene.prototype, 'updateMatrixWorld').mockImplementation(function (this: THREE.Scene, force?: boolean) {
+    r.stopChanges()
+    measureHook.run = () => {
       ran.push('world')
       t += LOOK_SLICE_MS
-      return measure.call(this, force)
-    })
+    }
     const sphere = THREE.Sphere.prototype.setFromPoints
     const balls = vi.spyOn(THREE.Sphere.prototype, 'setFromPoints').mockImplementation(function (this: THREE.Sphere, ...a: Parameters<typeof sphere>) {
       ran.push('ball')
@@ -1686,16 +1684,16 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     try {
       const s = slices()
       r.setCardReserve(380, 420)
-      // The check measured the world, and nothing ran after it: the search's set-up waits for its first slice.
+      // The check began the world's measure, and nothing ran after its first step: the rest waits for the first slice.
       expect(ran).toEqual(['world'])
-      world.mockRestore()
+      measureHook.run = null
       balls.mockRestore()
       now.mockImplementation(() => h.frames.now)
       expect(drain(s)).toBeGreaterThan(0)
       settle()
       expect(r.getCamera()).toEqual(want)
     } finally {
-      world.mockRestore()
+      measureHook.run = null
       balls.mockRestore()
       now.mockRestore()
       r.dispose()
@@ -1847,14 +1845,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   const stepsByTask = (change: () => void): string[] => {
     let log = ''
     let inRay = false
-    const umw = THREE.Object3D.prototype.updateMatrixWorld
-    const m = vi.spyOn(THREE.Object3D.prototype, 'updateMatrixWorld').mockImplementation(function (this: THREE.Object3D, force?: boolean) {
-      if ((this as THREE.Scene).isScene) {
-        log += 'M'
-        h.frames.advance(LOOK_SLICE_MS)
-      }
-      return umw.call(this, force)
-    })
+    measureHook.run = () => {
+      log += 'M'
+      h.frames.advance(LOOK_SLICE_MS)
+    }
     const scale = THREE.Matrix4.prototype.getMaxScaleOnAxis
     const b = vi.spyOn(THREE.Matrix4.prototype, 'getMaxScaleOnAxis').mockImplementation(function (this: THREE.Matrix4) {
       if (!inRay) {
@@ -1896,7 +1890,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       ray.mockRestore()
       balls.mockRestore()
       b.mockRestore()
-      m.mockRestore()
+      measureHook.run = null
     }
   }
   /** What stepsByTask saw for a card grown in longLine's world with `extra`, under `opts`. */
@@ -1904,7 +1898,10 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     const r = await longLine(extra, undefined, opts)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      return stepsByTask(() => r.setCardReserve(380, 420))
+      r.stopChanges() // a pose change with nothing moved: the check measures the world again (Round 13, LR13-2)
+      searchesBegun()
+      const steps = stepsByTask(() => r.setCardReserve(380, 420))
+      return [...steps, `searches ${searchesBegun()}`]
     } finally {
       r.dispose()
       vi.useRealTimers()
@@ -1912,16 +1909,17 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   }
 
   it("each part of measuring the world is a step of its own, as each probe ray is: a slice that spent its time on one stops there, the check's and the search's alike", async () => {
-    // The kept look fails its cheap tests behind the tower (no ray): the check's matrices, its pick bounds, then the
-    // search's own, then its looks, a ray a task.
-    expect(await stepsOf([TOWER()])).toEqual(['M', 'B', 'M', 'B', 'SR', 'R'])
-    // The kept look holds: its matrices, its pick bounds, then a ray for each end, and nothing searched.
-    expect(await stepsOf([])).toEqual(['M', 'B', 'R', 'R'])
-    // No time to spend: the panel's task runs none of it, each slice a step.
-    expect(await stepsOf([], SLICED)).toEqual(['', 'M', 'B', 'R', 'R'])
-    // And the search's: its balls a step after the pick bounds', then each look's cheap tests a step (the tower in the
-    // way of the first six), each ray one.
-    expect(await stepsOf([TOWER()], SLICED)).toEqual(['', 'M', 'B', 'M', 'B', 'S', '', '', '', '', '', '', 'R', 'R'])
+    // Round 13 (LR13-1): the world is measured once for the pose and the check and its search share it, the lines' balls
+    // (S) a part of that measure. The kept look fails its cheap tests behind the tower (no ray): the matrices, the pick
+    // bounds, the lines' balls, then the search's looks (on the same measure, nothing measured again), a ray a task.
+    expect(await stepsOf([TOWER()])).toEqual(['M', 'B', 'SR', 'R', 'searches 1'])
+    // The kept look holds: the matrices, the pick bounds, the lines' balls, then a ray for each end, and nothing searched.
+    expect(await stepsOf([])).toEqual(['M', 'B', 'SR', 'R', 'searches 0'])
+    // No time to spend: the panel's task runs none of it, each slice a step (a part of the measure ended is a step).
+    expect(await stepsOf([], SLICED)).toEqual(['', 'M', '', 'B', '', 'S', 'R', 'R', 'searches 0'])
+    // And the search's: the check's cheap tests a step, the search's start one, then each look's cheap tests a step (the
+    // tower in the way of the first six), each ray one.
+    expect(await stepsOf([TOWER()], SLICED)).toEqual(['', 'M', '', 'B', '', 'S', '', '', '', '', '', '', '', '', 'R', 'R', 'searches 1'])
   })
 
   it("a kept look that holds lands as it was kept, re-aimed: kept again from where it stood, the next re-aim would wander, whether it held in the check's own task or a slice", async () => {
@@ -2089,20 +2087,15 @@ describe('threeRenderer line close-up, kept across resizes', () => {
 
   /** The thread's time on the harness's clock: the scene's matrices `measureMs`, each probe ray `rayMs`; gives the undo. */
   const costs = (measureMs: number, rayMs: number): (() => void) => {
-    const O = THREE.Object3D.prototype
     const C = THREE.Raycaster.prototype
-    const umw = O.updateMatrixWorld
     const cast = C.intersectObjects
-    O.updateMatrixWorld = function (this: THREE.Object3D, force?: boolean) {
-      if ((this as THREE.Scene).isScene) h.frames.advance(measureMs)
-      return umw.call(this, force)
-    }
+    measureHook.run = () => h.frames.advance(measureMs)
     C.intersectObjects = function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
       h.frames.advance(rayMs)
       return cast.apply(this, a)
     } as typeof cast
     return () => {
-      O.updateMatrixWorld = umw
+      measureHook.run = null
       C.intersectObjects = cast
     }
   }
@@ -2167,6 +2160,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   it("review pose rise start: an edit rise begun between a search's frame and its slice starts it over, so it lands on the look the search in one go finds with the part flat", async () => {
     const want = await framedOnce((o) => o.animateChanges({ rise: ['p'], pulse: [] }))
     const r = await longLine([TOWER()], undefined, POSED)
+    r.stopChanges() // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       expect(posedRun(r, () => {}, () => r.animateChanges({ rise: ['p'], pulse: [] }))).toEqual({ slices: 1, searches: 2 })
@@ -2189,6 +2183,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     })
     const r = await longLine([TOWER()], undefined, POSED)
     far(r)
+    r.stopChanges() // a new pose with nothing moved: the framing measures the world in its own task (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       expect(posedRun(r, () => r.setSelected(null), () => {})).toEqual({ slices: 1, searches: 2 })
@@ -2202,11 +2197,15 @@ describe('threeRenderer line close-up, kept across resizes', () => {
 
   it("review recheck: a panel's change while a framing's search is under way checks with nothing kept, and keeps the camera where it is headed until that search ends, not at the best look its own task found so far", async () => {
     const r = await longLine([TOWER()], undefined, { ...DEFAULT_OPTS, lookShotMs: 0.5, lookSliceMs: 1.5 })
+    r.stopChanges() // a new pose with nothing moved: the framing measures the world again (Round 13, LR13-1)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const restore = costs(1, 1)
     try {
       const before = r.getCamera()
       void r.frame(['e'], false) // its own task measures the world's matrices (1 ms): no look yet, the flight goes nowhere
+      // A new pose again, so the check measures the world afresh as the framing did (the measure is the pose's, LR13-1: on
+      // the framing's own, the check's task would have time left to ray both ends and land).
+      r.stopChanges()
       r.setCardReserve(380, 420) // the check's own task (1.5 ms): the world measured, the first open look found and rayed
       for (let i = 0; i < 5; i++) h.frames.step() // frames only: no slice runs (the timers not advanced)
       expect(r.getCamera()).toEqual(before)
@@ -2284,16 +2283,11 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       let rays = 0
       let inRay = false
-      const O = THREE.Object3D.prototype
       const X = THREE.Matrix4.prototype
       const C = THREE.Raycaster.prototype
-      const umw = O.updateMatrixWorld
       const scale = X.getMaxScaleOnAxis
       const cast = C.intersectObjects
-      O.updateMatrixWorld = function (this: THREE.Object3D, force?: boolean) {
-        if ((this as THREE.Scene).isScene) h.frames.advance(measureMs)
-        return umw.call(this, force)
-      }
+      measureHook.run = () => h.frames.advance(measureMs)
       X.getMaxScaleOnAxis = function (this: THREE.Matrix4) {
         if (!inRay) h.frames.advance(measureMs / 1002)
         return scale.call(this)
@@ -2310,7 +2304,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
         return []
       } as typeof cast
       const restore = (): void => {
-        O.updateMatrixWorld = umw
+        measureHook.run = null
         X.getMaxScaleOnAxis = scale
         C.intersectObjects = cast
       }

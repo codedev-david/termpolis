@@ -1531,7 +1531,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const worst = own.fitTasks.length ? `${Math.max(...own.fitTasks.map((t) => t.restWall)).toFixed(1)}/${Math.max(...own.fitTasks.map((t) => t.restOwn)).toFixed(1)}` : 'none'
     console.log(`[world-responsive] divider drag remainders after the fits: worst wall/own ms ${worst}; each task's wall/own less the fits' = what is left ${rests}`)
     const looks = own.looks.map((x) => `${x.wall.toFixed(1)}/${Number.isNaN(x.own) ? 'in no task' : x.own.toFixed(1)}`).join(', ') || 'none'
-    console.log(`[world-responsive] divider drag look checks: wall/own ms ${looks}`)
+    // Round 13 (LR13-1): the slices' thread time, each a work-unit-capped step of the search (LOOK_UNITS), as a diagnostic.
+    const lookOwn = own.looks.filter((x) => !Number.isNaN(x.own)).map((x) => x.own)
+    console.log(`[world-responsive] divider drag look checks: wall/own ms ${looks}; worst own (thread CPU) ${lookOwn.length ? Math.max(...lookOwn).toFixed(1) : 'none'} ms of ${own.looks.length}`)
     expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
     for (const c of verdict.checks) softly(c.fails, c.rule).toEqual([])
     await glideDone('the divider dragged')

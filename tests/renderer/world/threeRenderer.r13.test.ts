@@ -1,0 +1,645 @@
+// threeRenderer: the look plan A2.1 Round 13 ruling (LR13-1 to LR13-6) and Codex's Round 13 probes, each a named test.
+// LR13-1: a line search's steps are bounded by work units (buildings, floors, rays), the world's measure taken once per
+// pose and tier and shared. LR13-2: the pose version is derived (movePose), never bumped by hand. LR13-3: a camera moved
+// where neither the rig nor the search put it is the hand's; a card closed stops the glide. LR13-4: a framing is a
+// request, asked again against a new world. LR13-5: a resize never starts a search, it pauses one. LR13-6: every timer
+// in an owned slot, none left after dispose.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
+import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
+import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
+import {
+  bldg, boxCanvas, conduit, DEFAULT_OPTS, district, floorsOf, measureHook, resizeHost, sceneOf, searchesBegun, smallText, withData, withHarness, worldOf,
+} from './threeHarness'
+
+vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
+vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
+vi.mock('three/examples/jsm/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./threeHarness')).FakeRenderPass }))
+vi.mock('three/examples/jsm/postprocessing/UnrealBloomPass.js', async () => ({ UnrealBloomPass: (await import('./threeHarness')).FakeUnrealBloomPass }))
+vi.mock('three/examples/jsm/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./threeHarness')).FakeOutputPass }))
+
+const h = withHarness()
+type Opts = typeof DEFAULT_OPTS
+type Cam = ReturnType<ThreeRenderer['getCamera']>
+
+/** Codex's world: a line 80 long from p to q, centred on `x`. */
+const model = (x = 0): SceneModel => ({
+  districts: [district('d1', [x, 0, 0], 70)],
+  buildings: [bldg('p', [x - 40, 0, 0]), bldg('q', [x + 40, 0, 0])],
+  conduits: [conduit('e', [x - 40, 0, 0], [x + 40, 0, 0])],
+  orbs: [],
+})
+
+/**
+ * Codex's set-up: the line selected, the camera across it, the host's ResizeObserver called by hand (`resize(w)`: the
+ * host that wide), the framing's own task and its slices given `lookShotMs` and `lookSliceMs`.
+ */
+function setup(lookShotMs = 0, lookSliceMs = 0, over: Partial<Opts> = {}): { r: ThreeRenderer; resize: (w: number) => void } {
+  let observed: (() => void) | undefined
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(cb: () => void) { observed = cb }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  })
+  const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs, lookSliceMs, ...over })
+  boxCanvas(r.canvas, 800, 600)
+  r.draw(model(), smallText(), false)
+  r.setSelected('e')
+  h.frames.step()
+  void r.flyTo({ pos: [0, 40, 120], target: [0, 0, 0] }, true)
+  h.frames.step()
+  return {
+    r,
+    resize: (w) => {
+      resizeHost(h.host, w, 600)
+      boxCanvas(r.canvas, w, 600)
+      observed?.()
+    },
+  }
+}
+
+/** `n` frames, each with the task it queued (a slice runs in a 0 ms timer its frame set; timers faked). */
+function cycle(n = 1): void {
+  for (let i = 0; i < n; i++) {
+    h.frames.step()
+    vi.advanceTimersByTime(1)
+  }
+}
+
+const fakeTimers = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) }
+
+/**
+ * Frames, and the tasks they queue, until two frames in a row leave no timer (no slice, no settle: the search ended; the
+ * frame loop itself may go on), or `most` frames.
+ */
+function settleAll(most = 3000): void {
+  let idle = 0
+  for (let i = 0; i < most && idle < 2; i++) {
+    h.frames.step()
+    idle = vi.getTimerCount() === 0 ? idle + 1 : 0
+    vi.advanceTimersByTime(1)
+  }
+}
+
+/** The 1002-building fixture: p and q with line e, and 1000 towers of `floors` floors off to the side (Codex's taskCost). */
+const big = (floors: number): SceneModel => ({
+  districts: [district('d1', [0, 0, 0], 650)],
+  buildings: [
+    bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]),
+    ...Array.from({ length: 1000 }, (_, i) => bldg('x' + i, [350 + (i % 40) * 15, 0, -150 + Math.floor(i / 40) * 15], { floors, height: floors * 5 })),
+  ],
+  conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
+  orbs: [],
+})
+
+/** Every probe ray cast as usual but reported a miss: no end ever shows, so a search tries every look it has (undone by the result). */
+function allMiss(): () => void {
+  const cast = THREE.Raycaster.prototype.intersectObjects
+  const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+    cast.apply(this, a)
+    return []
+  } as typeof cast)
+  return () => spy.mockRestore()
+}
+
+/** A renderer over the 1002-building world with `floors` floors, the line selected under a short card. */
+function bigWorld(floors: number, over: Partial<Opts>): ThreeRenderer {
+  const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, ...over })
+  boxCanvas(r.canvas, 800, 600)
+  r.draw(big(floors), smallText(), false)
+  h.frames.step()
+  void r.flyTo({ pos: [0, 40, 120], target: [0, 0, 0] }, true)
+  r.setCardReserve(380, 100)
+  r.setSelected('e')
+  h.frames.step()
+  return r
+}
+
+describe('Round 13, LR13-1: a search step does a bounded number of work units', () => {
+  // Deterministic: the units each step of the search spent (lookStep), on the 1002-building fixture whose rays all miss
+  // (the search tries every look), at 6 and 30 floors a building, the framing searched a step a slice from its start.
+  it.each([6, 30])('1002 buildings with %i floors: no step of the search, the world measure and the pick bounds included, spends more than LOOK_UNITS', (floors) => {
+    const steps: number[] = []
+    const ms: number[] = []
+    let last = 0
+    // The search runs whole in the frame (no deadline), its steps counted as they end; a step's units do not depend on
+    // where the slices fall. The time between two steps' ends is logged (a diagnostic of the runner, never a gate).
+    const r = bigWorld(floors, { lookShotMs: Infinity, lookSliceMs: Infinity, lookStep: (u) => {
+      const now = Number(process.hrtime.bigint()) / 1e6
+      steps.push(u)
+      if (steps.length > 1) ms.push(now - last)
+      last = Number(process.hrtime.bigint()) / 1e6
+    } })
+    fakeTimers()
+    const hit = allMiss()
+    try {
+      last = Number(process.hrtime.bigint()) / 1e6
+      void r.frame(['e'], true)
+      settleAll(4000)
+      expect(vi.getTimerCount()).toBe(0) // the search ended
+      expect(steps.length).toBeGreaterThan(50)
+      expect(steps.reduce((a, u) => Math.max(a, u), 0)).toBeLessThanOrEqual(LOOK_UNITS)
+      // The measure's own pieces were spread too: its units, near the cap, over several steps.
+      expect(steps.filter((u) => u > LOOK_UNITS / 4).length).toBeGreaterThan(1)
+      const sorted = [...ms].sort((a, b) => b - a)
+      console.info('Round 13 step wall ms', { floors, steps: steps.length, most: +sorted[0].toFixed(2), p99: +sorted[Math.floor(sorted.length / 100)].toFixed(2), full: +Math.max(0, ...ms.filter((_, i) => steps[i + 1] > LOOK_UNITS * 0.9)).toFixed(2) })
+    } finally {
+      hit()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }, 240_000)
+
+  it('a cap of a single unit spreads every piece over steps of its own and lands exactly where the search in one go does', () => {
+    const land = (over: Partial<Opts>): { camera: Cam; most: number; steps: number } => {
+      const steps: number[] = []
+      const { r } = setup(0, 0, { ...over, lookStep: (u) => { steps.push(u) } })
+      fakeTimers()
+      try {
+        r.setCardReserve(380, 100)
+        r.stopChanges() // a new pose: the world measured again
+        void r.frame(['e'], false)
+        settleAll()
+        h.frames.run(400) // the glide to the look it landed on, to its end
+        return { camera: r.getCamera(), most: Math.max(0, ...steps), steps: steps.length }
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const whole = land({ lookShotMs: Infinity, lookSliceMs: Infinity })
+    const one = land({ lookUnits: 1 })
+    expect(one.camera).toEqual(whole.camera)
+    expect(one.steps).toBeGreaterThan(whole.steps)
+    // A step over the cap only when its first piece alone is bigger than it (a step always does one piece).
+    expect(one.most).toBeGreaterThan(1)
+  })
+
+  it('Codex R13 High (taskCost.test.ts:23): a framing in the 1002-building all-miss world at 6 and 30 floors takes under 50 ms of thread CPU in any task', () => {
+    // A real thread-CPU measurement: the harness's clock moved on by the thread's own CPU time inside each task.
+    for (const floors of [6, 30]) {
+      const r = bigWorld(floors, {})
+      fakeTimers()
+      const hit = allMiss()
+      const clock = vi.mocked(performance.now)
+      const fake = clock.getMockImplementation() as () => number
+      const costs: number[] = []
+      const timed = (fn: () => void): void => {
+        const start = process.threadCpuUsage()
+        const since = (): number => {
+          const { user, system } = process.threadCpuUsage(start)
+          return (user + system) / 1000
+        }
+        clock.mockImplementation(() => fake() + since())
+        try {
+          fn()
+          costs.push(since())
+        } finally {
+          clock.mockImplementation(fake)
+        }
+      }
+      try {
+        timed(() => { void r.frame(['e'], true) })
+        for (let i = 0; i < 400; i++) {
+          h.frames.step()
+          if (!vi.getTimerCount()) break
+          timed(() => vi.advanceTimersByTime(1))
+        }
+        console.info('Round 13 task thread CPU', { floors, most: Math.max(...costs), tasks: costs.length })
+        expect(Math.max(...costs), `${floors} floors`).toBeLessThan(50)
+      } finally {
+        hit()
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+  }, 240_000)
+})
+
+describe('Round 13, LR13-2: the pose version is derived', () => {
+  it('static: every write to pick geometry is a movePose call, or in a helper only movePose calls reach', () => {
+    const raw = readFileSync(join(__dirname, '../../../src/renderer/src/world/engine/threeRenderer.ts'), 'utf8')
+    // Comments out (block and line), so a name in prose is not a call.
+    const src = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length))
+    const close = (from: number, open: string, shut: string): number => {
+      let depth = 0
+      for (let i = from; i < src.length; i++) {
+        if (src[i] === open) depth++
+        else if (src[i] === shut && --depth === 0) return i
+      }
+      throw new Error(`unclosed ${open} at ${from}`)
+    }
+    const spans: Array<[number, number, string]> = []
+    const def = src.indexOf('function movePose(')
+    expect(def).toBeGreaterThan(0)
+    for (const m of src.matchAll(/\bmovePose\(/g)) {
+      if (m.index === def + 'function '.length) continue
+      const at = m.index + 'movePose'.length
+      spans.push([at, close(at, '(', ')'), 'movePose'])
+    }
+    expect(spans.length).toBeGreaterThan(10)
+    // The helpers that write the pose, each reached only from a movePose call or another of them.
+    const helpers = ['clearWorld', 'drawWorld', 'tierWorld', 'easeFloors', 'buildBuilding', 'buildOrb', 'buildConduit']
+    for (const name of helpers) {
+      const at = src.indexOf(`function ${name}(`)
+      expect(at, name).toBeGreaterThan(0)
+      spans.push([at, close(src.indexOf('{', src.indexOf(')', at)), '{', '}'), name])
+    }
+    const inside = (i: number, but?: string): string | null => spans.find(([a, b, n]) => n !== but && i >= a && i <= b)?.[2] ?? null
+    for (const name of helpers) {
+      for (const m of src.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) {
+        if (src.slice(m.index - 'function '.length, m.index) === 'function ') continue
+        expect(inside(m.index, name), `${name} used at ${raw.slice(0, m.index).split('\n').length} outside movePose`).not.toBeNull()
+      }
+    }
+    // The writes: the version itself, the edit rise's state, an open building, the pick list, a line's shapes, the tier,
+    // an open or closing building's floors.
+    const writes = [/poseVersion\s*(\+\+|\+=|=(?!=))/g, /\bchanges\.(tick|start|stop|keep)\(/g, /\.exploded\s*=(?!=)/g, /\bpickables\s*=(?!=)/g,
+      /\bpickables\.(push|splice|pop|shift|unshift)\(/g, /\.geometry\s*=(?!=)/g, /\bappliedTier\s*=(?!=)/g, /\bfl\.(position|rotation)\.y\s*=(?!=)/g]
+    let seen = 0
+    for (const w of writes) {
+      for (const m of src.matchAll(w)) {
+        const line = raw.slice(0, m.index).split('\n').length
+        if (m[0].startsWith('poseVersion')) {
+          // Only movePose counts it (its declaration, `let poseVersion = 0`, aside).
+          if (/let\s+$/.test(src.slice(m.index - 8, m.index))) continue
+          expect(m.index > def && m.index < close(src.indexOf('{', def), '{', '}'), `poseVersion written at ${line} outside movePose`).toBe(true)
+        } else {
+          expect(inside(m.index), `${m[0]} at ${line} outside movePose`).not.toBeNull()
+        }
+        seen++
+      }
+    }
+    expect(seen).toBeGreaterThan(15)
+  })
+
+  it('Codex R13 Medium (a21r13.test.ts:120): floors easing below EASED still change the pose, so the next slice measures the world again', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      r.setExploded('p')
+      const scene = sceneOf()
+      const fls = floorsOf(worldOf(scene), 'p')
+      const floor = fls[fls.length - 1].parent as THREE.Object3D
+      h.frames.run(150)
+      const goal = floor.userData.explodedY as number
+      expect(Math.abs(goal - floor.position.y)).toBeLessThan(0.001) // within EASED of its rest
+      expect(floor.position.y).not.toBe(goal) // and still easing
+      const positions: number[] = []
+      let inSlice = false
+      measureHook.run = () => { if (inSlice) positions.push(floor.position.y) }
+      void r.frame(['e'], true)
+      h.frames.step()
+      inSlice = true
+      vi.advanceTimersByTime(1)
+      inSlice = false
+      const at = floor.position.y
+      h.frames.step()
+      expect(floor.position.y).not.toBe(at)
+      inSlice = true
+      vi.advanceTimersByTime(1)
+      inSlice = false
+      expect(positions).toHaveLength(2) // measured again for the floor's new place
+      expect(positions[1]).not.toBe(positions[0])
+    } finally {
+      measureHook.run = null
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("Codex R13 Medium (a21r13.test.ts:168): a held look's check after a tier swap measures the lines' clearance balls on the shapes now drawn, never the last tier's", () => {
+    fakeTimers()
+    const { r } = setup(Infinity, Infinity)
+    const city = model()
+    city.conduits.push(conduit('other', [-40, 0, -90], [40, 0, -90], { ctrl: [0, 100, -90] }))
+    r.draw(city, smallText(), false)
+    r.setSelected('e')
+    void r.flyTo({ pos: [0, 300, 900], target: [0, 0, 0] }, true)
+    h.frames.step()
+    const oldBounds = new Set<THREE.Sphere>()
+    const sphere = THREE.Sphere.prototype.setFromPoints
+    const capture = vi.spyOn(THREE.Sphere.prototype, 'setFromPoints').mockImplementation(function (this: THREE.Sphere, points) {
+      if (points.length === 49) oldBounds.add(this)
+      return sphere.call(this, points)
+    })
+    let reused = false
+    let check = false
+    const distance = THREE.Sphere.prototype.distanceToPoint
+    vi.spyOn(THREE.Sphere.prototype, 'distanceToPoint').mockImplementation(function (this: THREE.Sphere, eye) {
+      if (check && oldBounds.has(this)) reused = true
+      return distance.call(this, eye)
+    })
+    try {
+      void r.frame(['e'], false)
+      expect(oldBounds.size).toBe(2)
+      capture.mockRestore()
+      const line = withData(sceneOf(), 'edgeId').find((o) => o.userData.edgeId === 'other') as THREE.Mesh
+      const near = line.geometry
+      r.setSelected(null)
+      expect(line.geometry).not.toBe(near)
+      check = true
+      r.setCardReserve(380, 100)
+      expect(reused).toBe(false)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('Round 13, LR13-3: the camera owner is read from the camera', () => {
+  it.each([1, 0.75])('Codex R13 Medium (a21r13.test.ts:206): a real wheel zoom below the controls\' change threshold takes the camera at DPR %s', (dpr) => {
+    fakeTimers()
+    vi.stubGlobal('devicePixelRatio', dpr)
+    const { r } = setup()
+    try {
+      void r.frame(['e'], true)
+      const before = r.getCamera()
+      r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -0.001, bubbles: true, cancelable: true }))
+      const afterZoom = r.getCamera()
+      expect(Math.abs(afterZoom.pos[2] - before.pos[2])).toBeGreaterThan(1e-6)
+      expect(Math.abs(afterZoom.pos[2] - before.pos[2])).toBeLessThan(0.001)
+      cycle(250)
+      expect(r.getCamera().pos[2]).toBeCloseTo(afterZoom.pos[2], 8) // the search ended with the hand's camera: no glide over it
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('Codex R13 Medium (a21r13.test.ts:85): a card closed during a provisional glide stops it where it is', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      r.setCardReserve(380, 100)
+      void r.frame(['e'], true)
+      cycle(8)
+      r.setCardReserve(0, 0)
+      const before = r.getCamera()
+      cycle(120)
+      expect(r.getCamera()).toEqual(before)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('Round 13, LR13-4: a framing is a request until it is fulfilled or superseded', () => {
+  it('Codex R13 Medium (a21r13.test.ts:73): a world drawn during an unfinished framing asks for it again there: the camera lands on the line where it now stands', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      void r.frame(['e'], true)
+      cycle(1)
+      r.draw(model(300), smallText(), false)
+      cycle(500)
+      expect(r.getCamera().target[0]).toBeCloseTo(300, 1)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['world swap', 'explode relayout'])('Codex R13 probe (a21r13.test.ts:155, adapted): %s during an unfinished framing never steps the old search: every ray after it is cast by a search begun after it, on the world as it now stands', (change) => {
+    // The probe asserted no ray at all: under LR13-4 the request is asked again, so its new search casts rays. What must
+    // hold is the old generation's end: every ray cast after the change belongs to a search begun after it, at objects in
+    // the scene now drawn. The control run (no change) casts rays, so the probe sees them.
+    const run = (act: boolean): { rays: number; stale: number; begun: number } => {
+      fakeTimers()
+      const { r } = setup()
+      let spy: { mockRestore(): void } | null = null
+      try {
+        let on = false
+        let rays = 0
+        let stale = 0
+        let begun = 0
+        const cast = THREE.Raycaster.prototype.intersectObjects
+        spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+          if (on) {
+            rays++
+            if (begun === 0) stale++
+            const scene = sceneOf()
+            for (const o of a[0]) {
+              let q: THREE.Object3D | null = o
+              while (q && q !== scene) q = q.parent
+              if (!q) stale++
+            }
+          }
+          return cast.apply(this, a)
+        } as typeof cast)
+        void r.frame(['e'], true)
+        cycle()
+        searchesBegun()
+        on = true
+        if (act && change === 'world swap') r.draw(model(300), smallText(), false)
+        else if (act) r.setExploded('p')
+        begun = searchesBegun()
+        const tick = (): void => { begun += searchesBegun() }
+        // An open tower's floors move each frame until they rest (a new pose each: the search starts over, LR13-2), so
+        // the frames run past that.
+        for (let i = 0; i < 400; i++) {
+          tick()
+          cycle()
+        }
+        tick()
+        return { rays, stale, begun }
+      } finally {
+        spy?.mockRestore()
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const control = run(false)
+    expect(control.rays).toBeGreaterThan(0)
+    const changed = run(true)
+    expect(changed.begun).toBeGreaterThan(0)
+    expect(changed.rays).toBeGreaterThan(0)
+    expect(changed.stale).toBe(0)
+  })
+
+  it('a framing whose line is gone from the new world ends cleanly where the camera is: nothing searched, no glide, a panel change after it moves nothing', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      void r.frame(['e'], true)
+      cycle(1)
+      searchesBegun()
+      r.draw({ ...model(), conduits: [] }, smallText(), false)
+      const here = r.getCamera()
+      cycle(200)
+      expect(searchesBegun()).toBe(0)
+      expect(r.getCamera()).toEqual(here)
+      r.setCardReserve(380, 300)
+      cycle(200)
+      expect(r.getCamera()).toEqual(here)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('an explode during an unfinished framing asks for it again on the new layout; a landed framing is fulfilled: an explode after it searches only at the next check', () => {
+    fakeTimers()
+    const { r } = setup()
+    try {
+      void r.frame(['e'], true)
+      cycle(1)
+      searchesBegun()
+      r.setExploded('p')
+      cycle(1)
+      // Asked again at once on the new layout (its first step in the next slice; with no shot time, lookShotMs 0).
+      expect(searchesBegun()).toBeGreaterThan(0)
+      settleAll() // the search, begun again at each pose the opening tower's floors take, lands once they rest
+      expect(vi.getTimerCount()).toBe(0)
+      // The glide to the look it found, to its end: a framing whose flight is still under way is open (framingOpen), and a
+      // relayout during it asks for the shot again (as a world drawn during it does).
+      h.frames.run(400)
+      searchesBegun()
+      r.setExploded(null)
+      cycle(5)
+      expect(searchesBegun()).toBe(0) // fulfilled: nothing asked, nothing queued
+      expect(vi.getTimerCount()).toBe(0)
+      r.setCardReserve(380, 200) // the next check: no look kept on this layout, so it searches
+      settleAll()
+      // Begun, and begun again at each pose the closing tower's floors take on their way down (LR13-2).
+      expect(searchesBegun()).toBeGreaterThan(0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('Round 13, LR13-5: a resize never starts a search', () => {
+  it('Codex R13 Medium (a21r13.test.ts:99): a drag before the first look is kept spends no shot budget per observer call', () => {
+    fakeTimers()
+    const { r, resize } = setup(16)
+    try {
+      let measured = 0
+      measureHook.run = () => {
+        measured++
+        h.frames.advance(17)
+      }
+      void r.frame(['e'], true)
+      expect(measured).toBe(1)
+      const costs = [790, 780, 770].map((w) => {
+        const t = performance.now()
+        resize(w)
+        return performance.now() - t
+      })
+      expect(costs).toEqual([0, 0, 0])
+      expect(measured).toBe(1)
+    } finally {
+      measureHook.run = null
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("a search paused by a resize goes on at the settle: from a fresh measure, begun again, when the world's pose changed meanwhile", () => {
+    const run = (moved: boolean): { begun: number; measured: number } => {
+      fakeTimers()
+      const { r, resize } = setup()
+      try {
+        void r.frame(['e'], true)
+        cycle(2) // under way
+        searchesBegun()
+        let measured = 0
+        measureHook.run = () => { measured++ }
+        resize(780)
+        cycle(5) // paused while the size has yet to hold
+        expect(searchesBegun()).toBe(0)
+        expect(measured).toBe(0)
+        if (moved) r.stopChanges() // a new pose (nothing moved: the version counts it all the same)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        settleAll()
+        return { begun: searchesBegun(), measured }
+      } finally {
+        measureHook.run = null
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    expect(run(false)).toEqual({ begun: 0, measured: 0 })
+    expect(run(true)).toEqual({ begun: 1, measured: 1 })
+  })
+})
+
+describe('Round 13, LR13-6: timers in owned slots, none after dispose', () => {
+  it('Codex R13 Medium (a21r13.test.ts:63): dispose removes the search\'s queued frame and its slice\'s timer', () => {
+    fakeTimers()
+    const { r } = setup()
+    void r.frame(['e'], true)
+    h.frames.step()
+    expect(vi.getTimerCount()).toBe(1)
+    r.dispose()
+    expect([h.frames.pending(), vi.getTimerCount()]).toEqual([0, 0])
+    vi.useRealTimers()
+  })
+
+  it('Codex R13 Medium (a21r13.test.ts:224): a hidden search cannot orphan a settle that re-arms after dispose', () => {
+    fakeTimers()
+    const { r, resize } = setup(0, 0)
+    resize(790)
+    expect(vi.getTimerCount()).toBe(1)
+    void r.frame(['e'], true)
+    h.host.style.visibility = 'hidden'
+    cycle()
+    const beforeDispose = vi.getTimerCount()
+    r.dispose()
+    vi.advanceTimersByTime(1000)
+    h.host.style.visibility = ''
+    expect([beforeDispose, vi.getTimerCount()]).toEqual([1, 0])
+    vi.useRealTimers()
+  })
+
+  it.each([
+    'search queued (its frame)', 'search queued (its slice)', 'search paused by a resize', 'settle pending, nothing searched',
+    'hidden, then a settle and a search', 'kept look checked, paused by a resize', 'settle re-armed while hidden',
+  ])('dispose with %s: no timer and no frame left, and none comes after', (path) => {
+    fakeTimers()
+    const { r, resize } = setup()
+    if (path === 'search queued (its frame)') {
+      void r.frame(['e'], true)
+    } else if (path === 'search queued (its slice)') {
+      void r.frame(['e'], true)
+      h.frames.step()
+    } else if (path === 'search paused by a resize') {
+      void r.frame(['e'], true)
+      cycle(2)
+      resize(780)
+    } else if (path === 'settle pending, nothing searched') {
+      resize(780)
+    } else if (path === 'hidden, then a settle and a search') {
+      h.host.style.visibility = 'hidden'
+      resize(780)
+      void r.frame(['e'], true)
+      cycle(3)
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+    } else if (path === 'kept look checked, paused by a resize') {
+      void r.frame(['e'], true)
+      settleAll()
+      r.setCardReserve(380, 300)
+      resize(780)
+    } else {
+      h.host.style.visibility = 'hidden'
+      void r.frame(['e'], true)
+      cycle(3)
+      vi.advanceTimersByTime((BUFFER_SETTLE_MS + 1) * 3)
+    }
+    r.dispose()
+    expect([h.frames.pending(), vi.getTimerCount()], path).toEqual([0, 0])
+    h.host.style.visibility = ''
+    vi.advanceTimersByTime(5000)
+    h.frames.step()
+    expect([h.frames.pending(), vi.getTimerCount()], path).toEqual([0, 0])
+    vi.useRealTimers()
+  })
+})
