@@ -324,6 +324,46 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
     }
   })
 
+  // W2-1 (F09): a nested repository git refuses is walked, and its .gitignore is read inside the folder listed: linked to
+  // the outer repository's own it applies, linked to a file outside the folder it does not (real links, where possible).
+  it('W2-1: walks a nested repository git refuses by a .gitignore read inside the folder listed', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-refused-'))
+    try {
+      const root = path.join(base, 'app')
+      fs.mkdirSync(root)
+      git(root, 'init', '-q')
+      write(root, 'src/app.ts')
+      // The outer repository's own ignore rules name no gen/ folder: only the nested walk's .gitignore can leave it out.
+      write(root, '.gitignore', 'dist/\n')
+      write(root, 'rules/gen.gitignore', 'gen/\n')
+      git(root, 'add', '-A')
+      // A repository of its own that git lists as one entry and then cannot read (its index is garbage), so it is walked.
+      fs.mkdirSync(path.join(root, 'refused'))
+      git(path.join(root, 'refused'), 'init', '-q')
+      fs.writeFileSync(path.join(root, 'refused', '.git', 'index'), 'garbage\n')
+      write(root, 'refused/src/r.ts')
+      write(root, 'refused/gen/g.ts')
+      write(root, 'refused/.gitignore', 'gen/\n')
+      const kept = ['.gitignore', 'refused/.gitignore', 'refused/src/r.ts', 'rules/gen.gitignore', 'src/app.ts']
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(kept)
+      fs.rmSync(path.join(root, 'refused', '.gitignore'))
+      try {
+        fs.symlinkSync(path.join(root, 'rules', 'gen.gitignore'), path.join(root, 'refused', '.gitignore'), 'file')
+      } catch {
+        return // Windows without developer mode cannot make file links; worldRootIgnore.test.ts injects them
+      }
+      // The walk lists no link itself; the rules of the one it reads still apply.
+      const linked = kept.filter((f) => f !== 'refused/.gitignore')
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(linked)
+      fs.rmSync(path.join(root, 'refused', '.gitignore'))
+      write(base, 'outside.gitignore', 'gen/\n')
+      fs.symlinkSync(path.join(base, 'outside.gitignore'), path.join(root, 'refused', '.gitignore'), 'file')
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['.gitignore', 'refused/gen/g.ts', 'refused/src/r.ts', 'rules/gen.gitignore', 'src/app.ts'])
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('lists a nested repository that is not a submodule with its own git, under the same rules', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-nested-'))
     try {
