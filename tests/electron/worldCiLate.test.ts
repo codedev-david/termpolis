@@ -16,7 +16,8 @@ import type { WorldDoc } from '../../src/shared/world/types'
 const snap = (root = '/repo'): GraphSnapshot => ({ root, files: ['src/a.ts'], symbols: [], callEdges: [], fileImports: {} })
 const HEAD: WorldHead = { head: 'h1', dirty: false }
 let seq = 0
-const doc = (projectKey: string): WorldDoc => ({ projectKey, generatedAt: ++seq }) as unknown as WorldDoc
+// A world with no parts: the store saves a project snapshot's buildings and edges with their compiled claims only (D10-2).
+const doc = (projectKey: string): WorldDoc => ({ projectKey, generatedAt: ++seq, buildings: [], edges: [] }) as unknown as WorldDoc
 
 function memStore(): WorldStore & { docs: Map<string, WorldDoc>; saves: WorldDoc[] } {
   const docs = new Map<string, WorldDoc>()
