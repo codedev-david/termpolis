@@ -142,6 +142,40 @@ describe('confinedReader', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
+  // WP6 fix round 2, W2-2 (F09): the real paths are compared as the file system gave them, with no case folded, so on a
+  // case-sensitive volume a link into a sibling folder whose name differs only in case is outside. The real path the
+  // platform returns is canonical (Windows gives the drive letter and every name in its case on disk), so a path written
+  // in another case still resolves inside. Injected real paths and separators, so every case runs on every OS.
+  it('W2-2: compares canonical real paths exactly, never folding case', async () => {
+    const read = vi.fn(async (p: string) => `read:${p}`)
+    // macOS, a case-sensitive volume: /Volumes/CS/Repo and its sibling /Volumes/CS/repo are two folders.
+    const mac = confinedReader('/Volumes/CS/Repo', read, async (p) => (p.endsWith('link.ts') ? '/Volumes/CS/repo/secret.ts' : p), '/')
+    await expect(mac('/Volumes/CS/Repo/link.ts')).rejects.toThrow('outside the folder')
+    expect(await mac('/Volumes/CS/Repo/src/a.ts')).toBe('read:/Volumes/CS/Repo/src/a.ts')
+    // A sibling whose name only starts with the folder's is outside too.
+    const sibling = confinedReader('/r/Repo', read, async (p) => (p.endsWith('x.ts') ? '/r/Repo2/x.ts' : p), '/')
+    await expect(sibling('/r/Repo/x.ts')).rejects.toThrow('outside the folder')
+    expect(read).toHaveBeenCalledTimes(1)
+    // Windows: the folder and the file written in other cases resolve to the case on disk, drive letter included.
+    const canonical = (p: string): string => p.replace(/^c:\\cs\\repo/i, 'C:\\CS\\Repo')
+    const win = confinedReader('c:\\cs\\REPO', read, async (p) => canonical(p), '\\')
+    expect(await win('C:\\cs\\repo\\src\\a.ts')).toBe('read:C:\\CS\\Repo\\src\\a.ts')
+    expect(await win('c:\\CS\\Repo')).toBe('read:C:\\CS\\Repo')
+    const winOut = confinedReader('C:\\CS\\Repo', read, async (p) => (p.endsWith('link.ts') ? 'C:\\CS\\repo\\secret.ts' : p), '\\')
+    await expect(winOut('C:\\CS\\Repo\\link.ts')).rejects.toThrow('outside the folder')
+    // A drive root holds everything on its drive.
+    const drive = confinedReader('C:\\', read, async (p) => p, '\\')
+    expect(await drive('C:\\x.ts')).toBe('read:C:\\x.ts')
+    await expect(drive('D:\\x.ts')).rejects.toThrow('outside the folder')
+    // Windows takes `/` as a separator as well; a name that only starts with the folder's is still outside.
+    const slashed = confinedReader('/repos/y', read, async (p) => p, '\\')
+    expect(await slashed('/repos/y/a.ts')).toBe('read:/repos/y/a.ts')
+    await expect(slashed('/repos/yy/a.ts')).rejects.toThrow('outside the folder')
+    expect(await confinedReader('C:/', read, async (p) => p, '\\')('C:/x.ts')).toBe('read:C:/x.ts')
+    // Elsewhere `\` is a character of a name, never a separator.
+    await expect(confinedReader('/r/Repo', read, async (p) => p, '/')('/r/Repo\\x.ts')).rejects.toThrow('outside the folder')
+  })
+
   it('with the real file system: a missing file rejects, and a real link out of the folder is refused', async () => {
     const root = join(dir, 'repo')
     await mkdir(root, { recursive: true })
