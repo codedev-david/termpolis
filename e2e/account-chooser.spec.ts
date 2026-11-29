@@ -93,6 +93,8 @@ async function openWorld(label: string, prepare: (home: ChooserHome) => void = (
       TERMPOLIS_TEST_PROJECT_CWD: home.project,
       // The hidden sign-in session drops every TERMPOLIS_ variable: the mock finds its home here.
       MOCK_AGENTS_HOME: home.home,
+      // The app's own data folder, where the mock finds the MCP key its announce posts with (mock-agents.cjs announce, H7-5).
+      MOCK_AGENTS_USERDATA: userData,
       MOCK_AGY_NEW_EMAIL: EMAILS.agyTwo,
       ...chooserShimEnv(),
     },
@@ -158,6 +160,8 @@ async function launchAgent(w: World, agent: Agent): Promise<string> {
     return id
   }, { timeout: 60_000, message: `a new ${agent} terminal` }).not.toBe('')
   await expect.poll(() => eventsOf(w, agent, 'start').length, { timeout: 60_000, message: `the mock ${agent} to start` }).toBe(starts + 1)
+  // Its Termpolis MCP server has told the app which pid it runs as (H7-5), as a real agent's does as it starts.
+  await expect.poll(() => eventsOf(w, agent, 'announce').slice(-1)[0]?.status, { timeout: 30_000, message: `the mock ${agent}'s announce` }).toBe(200)
   await expect.poll(() => screenOf(w.page, id), { timeout: 30_000, message: `the mock ${agent}'s box` }).toContain(BOX_FOOTER[agent])
   return id
 }

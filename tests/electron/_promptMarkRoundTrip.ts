@@ -183,7 +183,10 @@ export async function promptMarksEndToEnd(sh: MarkedShell, nonce: string, cmd: M
       // Only where the shell broke the full row with a line feed of its own (bash 3.2's readline): rows no real wrap joined, so the gate
       // refuses rather than guess (Opus R6 L3), and the test enters the line itself.
       expect(gate.lastRefusal).toBe('screen-mismatch')
-      expect(shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)), 'a line feed of the shell\'s own in the line').toContain('\n')
+      // The shell broke the full row itself, so the rows are not joined by a real autowrap (H7-1 (d)): readline with a line feed (bash
+      // 3.2), or zsh's margin redraw, a space that wraps then a carriage return and an erase from the new row's first cell, which clears
+      // its wrap flag as xterm's does (terminalScreen.test.ts). Refused, the test enters the line itself.
+      expect(shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)), 'the shell\'s own row break in the line').toMatch(/\n| \r\x1b\[K/)
       sh.write('\r')
     }
     expect(log).toEqual(sent)
