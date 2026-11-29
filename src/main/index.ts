@@ -3897,7 +3897,7 @@ registerAccountsIpc(ipcMain, {
     atShell: (terminalId) => isShellInForeground(terminalId),
     // The OS's full word on whether the agent is gone, asked at the moments that need it (a switch's
     // exit), never polled: the same read as the model switch's and write_to_terminal's submit's.
-    shellAlone: (terminalId) => terminalShellAlone(terminalId),
+    shellAlone: (terminalId, fresh) => terminalShellAlone(terminalId, fresh),
     // The last of those answers, which the usage-limit look reads and never asks for (HOLD-C R1).
     aloneSince: (terminalId, since) => shellAloneSince(terminalId, since),
   },

@@ -192,7 +192,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
   })
 
   it('says what happened and what the terminal shows now, in a sentence each', () => {
-    expect(cardFor({ kind: 'unknown-exit' }, run, false)).toMatchObject({ what: 'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.', now: 'Claude Code is as you left it, on personal.' })
+    expect(cardFor({ kind: 'unknown-exit' }, run, false)).toMatchObject({ what: 'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.', now: 'Claude Code is as you left it, on personal. Quit Claude Code yourself, then press switch again.' })
     expect(cardFor({ kind: 'exit-unconfirmed' }, run, false)).toMatchObject({ what: 'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.', now: 'Claude Code may still be running here, on personal.' })
     // HOLD-C R2-1: once the relaunch went out, the account it may still be running on is the target's.
     expect(cardFor({ kind: 'exit-unconfirmed', relaunched: true }, run, false)).toMatchObject({ what: 'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.', now: 'Claude Code may still be running here, on codedev.' })
@@ -203,7 +203,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
     expect(cardFor({ kind: 'asks-user', what: 'q' }, run, false)).toMatchObject({ what: 'codedev is asking something only you can answer.', now: 'Answer it in the terminal.' })
     expect(cardFor({ kind: 'no-outcome' }, run, false)).toMatchObject({ what: 'Nothing showed in the terminal within 30 seconds.', now: 'Look at the terminal.' })
     expect(cardFor({ kind: 'refused', why: 'no line for this shell' }, run, false)).toMatchObject({ what: 'Termpolis didn\'t switch: no line for this shell.', now: 'Nothing was typed.' })
-    expect(cardFor({ kind: 'unknown-exit' }, { ...run, from: null }, false)?.now).toBe('Claude Code is as you left it, on the account it was on.')
+    expect(cardFor({ kind: 'unknown-exit' }, { ...run, from: null }, false)?.now).toBe('Claude Code is as you left it, on the account it was on. Quit Claude Code yourself, then press switch again.')
   })
 
   // HOLD-C R1 residual (signoff-decisions.md): Codex's fallback typed its resume line, and Codex answered "No saved session
@@ -253,7 +253,7 @@ describe('cardFor: what a switch that didn\'t finish says, and what comes next',
   it('says the system still showed a program running, when it did, and leaves the way on as it was', () => {
     const seen = cardFor({ kind: 'unknown-exit', osSees: true }, run, false)!
     expect(seen.what).toBe('The operating system still shows a program running in this terminal, so Termpolis typed nothing.')
-    expect(seen.now).toBe('Claude Code is as you left it, on personal. Say it has exited only if the terminal is at its prompt.')
+    expect(seen.now).toBe('Claude Code is as you left it, on personal. Quit Claude Code yourself, then press switch again. Say it has exited only if the terminal is at its prompt.')
     expect(seen.actions.map((a) => a.kind)).toEqual(['retry', 'exited', 'new-terminal', 'close'])
     const unconfirmed = cardFor({ kind: 'exit-unconfirmed', osSees: true }, run, false)!
     expect(unconfirmed.what).toBe('Claude Code didn\'t confirm it exited, and the operating system still shows a program running in this terminal, so Termpolis typed nothing more.')

@@ -76,6 +76,9 @@ function view(n: number): AccountsView {
 const T = { id: 't1', name: 'Claude Code — repo', color: '', shellType: 'gitbash' as const, cwd: '/repo', fontSize: 13, theme: 'dark', fontFamily: 'mono', agentCommand: 'claude' }
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)) })
+// The command palette is a lazy chunk: its first import, under a loaded full suite, can take longer than findBy's default second. The
+// palette's field and its row are waited for until they show, up to this long; nothing about what they show is relaxed.
+const PALETTE_WAIT = { timeout: 15_000 }
 
 beforeEach(() => {
   // App saves the session a second after a change, on a timer it never clears: a fake one, which
@@ -129,8 +132,8 @@ describe('App: the account switch', () => {
     await settle()
     act(() => { useTerminalStore.setState({ terminals: [{ ...T, agentCommand: undefined }], activeTerminalId: 't1', accountsView: view(2), accountMenu: null, memoryNotice: null }) })
     await act(async () => { (window as any).__openCommandPalette(true) })
-    fireEvent.change(await screen.findByPlaceholderText('Type a command...'), { target: { value: 'switch account' } })
-    fireEvent.click(await screen.findByText('Switch account…'))
+    fireEvent.change(await screen.findByPlaceholderText('Type a command...', {}, PALETTE_WAIT), { target: { value: 'switch account' } })
+    fireEvent.click(await screen.findByText('Switch account…', {}, PALETTE_WAIT))
     expect(useTerminalStore.getState().accountMenu).toBeNull()
     expect(useTerminalStore.getState().memoryNotice).toBe('Open an agent terminal whose agent has an account to switch it.')
   })
@@ -141,8 +144,8 @@ describe('App: the account switch', () => {
     await settle()
     act(() => { useTerminalStore.setState({ terminals: [T], activeTerminalId: 't1', accountsView: view(2), accountMenu: null, memoryNotice: null }) })
     await act(async () => { (window as any).__openCommandPalette(true) })
-    fireEvent.change(await screen.findByPlaceholderText('Type a command...'), { target: { value: 'switch account' } })
-    fireEvent.click(await screen.findByText('Switch account…'))
+    fireEvent.change(await screen.findByPlaceholderText('Type a command...', {}, PALETTE_WAIT), { target: { value: 'switch account' } })
+    fireEvent.click(await screen.findByText('Switch account…', {}, PALETTE_WAIT))
     expect(useTerminalStore.getState().accountMenu).toEqual({ terminalId: 't1' })
     expect(useTerminalStore.getState().memoryNotice).toBeNull()
   })

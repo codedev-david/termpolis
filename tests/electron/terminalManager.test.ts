@@ -316,7 +316,10 @@ describe('terminalManager', () => {
   it('asks what runs in a terminal of the shell it started there, by its pid', async () => {
     spawnTerminal('alone-1', '/bin/zsh', '/tmp', vi.fn())
     expect(await terminalShellAlone('alone-1')).toBe(true)
-    expect(shellAlone).toHaveBeenCalledWith(12345, '/bin/zsh')
+    expect(shellAlone).toHaveBeenCalledWith(12345, '/bin/zsh', process.platform, false)
+    // A fresh read when the switch asks before a key (HOLD-C R4, H4-2), never one shared from the last moments.
+    expect(await terminalShellAlone('alone-1', true)).toBe(true)
+    expect(shellAlone).toHaveBeenLastCalledWith(12345, '/bin/zsh', process.platform, true)
   })
 
   it('has no answer for a terminal it has no process for', async () => {
@@ -778,6 +781,22 @@ describe('terminalManager', () => {
       expect(call[1][2]).toContain('termpolis-shell-integration.ps1')
       const env = (call[2]?.env as Record<string, string>)
       expect(env.PATH).toContain('C:\\Windows\\System32\\WindowsPowerShell\\v1.0')
+    })
+
+    // HOLD-C R4 (H4-3): each integrated shell is given its own nonce, and only a prompt mark carrying it is read as the shell's.
+    it('a shell is started with its own prompt nonce, and only a mark that carries it reaches the terminal as one', () => {
+      const onData = vi.fn()
+      spawnTerminal('sv-pn', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', onData)
+      const env = lastCall()[2]!.env as Record<string, string>
+      const nonce = env.TERMPOLIS_PROMPT_NONCE
+      expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+      const out = mockPty.onData.mock.calls.at(-1)![0]
+      out('$ \x1b]7378;' + nonce + '\x07')
+      out('\x1b]7378;' + '0'.repeat(32) + '\x07')
+      const seen = onData.mock.calls.map((c) => c[0]).join('')
+      // Its own mark becomes the verified one; any other is never passed on as a mark.
+      expect(seen.startsWith('$ \x1b]7378;' + 'v'.repeat(32) + '\x07')).toBe(true)
+      expect(seen).not.toContain('\x1b]7378;' + '0'.repeat(32))
     })
 
     it('PowerShell 7 (pwsh.exe) launches with shell integration', () => {

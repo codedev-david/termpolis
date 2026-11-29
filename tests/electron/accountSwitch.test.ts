@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   ECHO_MAX_MS, ECHO_MS, ECHO_PROBE_CHARS, ECHO_SLOW_CHAR_MS, EXIT_CONFIRM_MS, LOCK_MS, MODEL_HOLD_MS, OUTCOME_MS, POLL_MS, PROMPT_REPORT_WAIT_MS, _resetSwitchLocksForTest, holdForModel, holdsModelKey, relaunchLockReason,
-  exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch, typeAtPrompt, watchOutcome,
+  exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch, watchOutcome,
 } from '../../src/main/accountSwitch'
 import type { Look, SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { BLIND_EXIT_WAIT_MS, EXIT_CEILING_MS, PROMPT_SETTLE_MS, RESUME_PROBE_MS } from '../../src/renderer/src/lib/modelRelaunch'
@@ -21,7 +21,7 @@ import { HINT_FROM_FOOT_ROWS, LINE_CLEAR, exitHintOf } from '../../src/shared/ac
 import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
 import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExitOutput'
-import { FakeTerminal, ID, ID2, keys } from './_switchTerminal'
+import { FakeTerminal, ID, ID2, keys, typeAt } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 
 const B: AgentAccount = { id: 'acc_b', agent: 'claude', label: 'codedev', profile: 'C:\\Users\\me\\.claude-b', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }
@@ -48,7 +48,8 @@ async function run(script: TermScript, over: Partial<SwitchContext> = {}, req: P
       io: { ...io, progress: (p) => progress.push(p.step) },
       target,
       agent: script.agent,
-      start: { at: t.launchedAt, commands: [t.launchLine()] },
+      // As main's record holds it once a look saw the agent up (limitLook.ts seenUpAt): the OS's "only the shell" is its exit (F4).
+      start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 },
       newSessionId: () => NEW_ID,
       record: (r) => recorded.push(r),
       ...over,
@@ -355,12 +356,17 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   })
 
   // H3-3: the agent's last frame stays drawn after it exits (Windows draws nothing over it until the shell's prompt), so the OS's
-  // "only the shell is left" outweighs a box at the foot, and the user's word goes on.
+  // "only the shell is left" outweighs a box at the foot, and the user's word goes on: once the agent was seen running (H4-5, F4).
   it('goes on at the user\'s word where the OS says only the shell is left, though the agent\'s last frame is still at the foot', async () => {
-    const r = await run(claude(), { start: undefined }, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
+    const r = await run(claude(), {}, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome.kind).not.toBe('exit-unconfirmed')
     expect(r.t.writes.length).toBeGreaterThan(0)
+    // Never seen running (no start recorded, the OS never saw it): "only the shell" may be the moment before it starts, and the
+    // box at the foot vetoes the user's word (F4).
+    const unseen = await run(claude(), { start: undefined }, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
+    expect(unseen.outcome).toEqual({ kind: 'exit-unconfirmed' })
+    expect(unseen.t.writes).toEqual([])
   })
 
   // SW2-7, MODELS-R2-1: "It has exited, switch now" replaces the exit check, not the screen. An agent's box still drawn, with
@@ -384,13 +390,21 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
     // A hint at the foot alone is no word from the shell (HOLD-C): the line goes on there as at a box, its first part looked at.
     it('still sends it where the shell\'s own prompt since the start shows it is back, and not on a hint at the foot alone', async () => {
       const hint = await run(claude({ family, start: 'gone-hint' }), { start: undefined }, { assumeExited: true })
-      expect(hint.outcome).toMatchObject({ kind: 'switched', resumed: true })
-      expect(hint.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
-      expect(hint.t.writes.indexOf('\r')).toBeGreaterThan(0)
-      // No hint on this screen, so the conversation starts new: what matters here is that the line was entered.
+      if (family === 'cmd') {
+        // cmd marks no prompt, and an agent never seen running makes the OS's "only the shell" no word for the shell's keys (F4).
+        expect(hint.outcome).toEqual({ kind: 'unknown-exit' })
+        expect(hint.t.writes).toEqual([])
+      } else {
+        expect(hint.outcome).toMatchObject({ kind: 'switched', resumed: true })
+        expect(hint.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
+        expect(hint.t.writes.indexOf('\r')).toBeGreaterThan(0)
+      }
+      // No hint on this screen, so the conversation starts new: what matters here is that the line was entered. cmd's prompt report
+      // carries no mark, so it is no word from the shell (H4-3): the line's first part is looked at first there too.
       const prompt = await run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true })
       expect(prompt.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
-      expect(prompt.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : '\u001b', '\r'])
+      if (family === 'cmd') expect(prompt.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
+      else expect(prompt.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : '\u001b', '\r'])
     })
   })
 
@@ -756,7 +770,7 @@ describe('plain, and typing at a terminal main holds nothing for', () => {
   it('enters nothing at a terminal with no output held', async () => {
     const t = new FakeTerminal(claude({ start: 'gone-hint' }))
     const io = { ...t.io(), output: () => null }
-    const typed = await typeAtPrompt(io, 't1', 'posix', 'claude --resume x', 0, io.now() + 3000)
+    const typed = await typeAt(io, 't1', 'posix', 'claude --resume x', 0, io.now() + 3000)
     expect(typed.outcome).toBe('didnt-start')
   })
 })
@@ -816,7 +830,7 @@ describe('G1: a line longer than the pane can show', () => {
     const t = new FakeTerminal(codex({ start: 'gone-hint', cols: 60, rows: 10 }))
     expect(line.length).toBeGreaterThan(1400)
     const io = t.io()
-    const typed = await typeAtPrompt(io, 't1', 'powershell', line, io.end('t1'))
+    const typed = await typeAt(io, 't1', 'powershell', line, io.end('t1'))
     expect(typed.outcome).toBe('entered')
   })
 
@@ -824,7 +838,7 @@ describe('G1: a line longer than the pane can show', () => {
     // A character dropped from the middle of a line a tall pane can show is caught.
     const t = new FakeTerminal(codex({ start: 'gone-hint', cols: 80, rows: 40 }))
     const io = t.io()
-    const typed = await typeAtPrompt(io, 't1', 'powershell', line.slice(0, 300), io.end('t1'))
+    const typed = await typeAt(io, 't1', 'powershell', line.slice(0, 300), io.end('t1'))
     expect(typed.outcome).toBe('entered')
   })
 
@@ -833,7 +847,7 @@ describe('G1: a line longer than the pane can show', () => {
     const t = new FakeTerminal(codex({ start: 'gone-hint', shellCharMs: 150 }))
     const io = t.io()
     const until = io.now() + LOCK_MS
-    const typed = await typeAtPrompt(io, 't1', 'powershell', line, io.end('t1'), until)
+    const typed = await typeAt(io, 't1', 'powershell', line, io.end('t1'), until)
     expect(typed.outcome).toBe('didnt-start')
     expect(t.clock).toBeLessThanOrEqual(LOCK_MS + 2 * POLL_MS)
   })
@@ -841,12 +855,12 @@ describe('G1: a line longer than the pane can show', () => {
   it('bounds the short waits before the line too: a shell that echoes nothing costs the deadline, not seconds past it', async () => {
     const t = new FakeTerminal(claude({ start: 'gone-hint', family: 'powershell', shellDead: true }))
     const io = t.io()
-    const typed = await typeAtPrompt(io, 't1', 'powershell', 'a short line', io.end('t1'), io.now() + 300)
+    const typed = await typeAt(io, 't1', 'powershell', 'a short line', io.end('t1'), io.now() + 300)
     expect(typed.outcome).toBe('didnt-start')
     expect(t.clock).toBeLessThanOrEqual(300 + 2 * POLL_MS)
     // Without a deadline the same shell costs the full waits.
     const open = new FakeTerminal(claude({ start: 'gone-hint', family: 'powershell', shellDead: true }))
-    await typeAtPrompt(open.io(), 't1', 'powershell', 'a short line', open.io().end('t1'))
+    await typeAt(open.io(), 't1', 'powershell', 'a short line', open.io().end('t1'))
     expect(open.clock).toBeGreaterThan(2000)
   })
 
@@ -1320,13 +1334,13 @@ describe('what on the screen is not this switch\'s own evidence', () => {
       sleep: async (ms: number) => { clock += ms },
       now: () => clock,
     }
-    const typed = await typeAtPrompt(io, 't1', 'posix', LINE, raw.length)
+    const typed = await typeAt(io, 't1', 'posix', LINE, raw.length)
     expect(typed.outcome).toBe('didnt-start')
     // A line no longer than the first part typed has only that one look to pass: its echo must be in what was written since.
     const short = 'claude --x'
     const raw2 = `$ ${short}\r\nsome output\r\n\x1b]7;file://host/c/repo\x07me@host MINGW64 /c/repo\r\n$ `
     const io2: SwitchIO = { ...io, output: () => ({ raw: raw2, end: raw2.length }), end: () => raw2.length }
-    expect((await typeAtPrompt(io2, 't1', 'posix', short, raw2.length)).outcome).toBe('didnt-start')
+    expect((await typeAt(io2, 't1', 'posix', short, raw2.length)).outcome).toBe('didnt-start')
   })
 
   it('presses no Enter on a line that came back with a character dropped from its middle, though both its ends show', async () => {
@@ -1351,7 +1365,7 @@ describe('what on the screen is not this switch\'s own evidence', () => {
       sleep: async (ms: number) => { clock += ms },
       now: () => clock,
     }
-    const typed = await typeAtPrompt(io, 't1', 'posix', LINE, raw.length)
+    const typed = await typeAt(io, 't1', 'posix', LINE, raw.length)
     expect(typed.outcome).toBe('didnt-start')
     // One Enter only: the sacrificial one before the line. None for the line.
     expect(writes.filter((w) => w === '\r')).toHaveLength(1)
@@ -1372,7 +1386,7 @@ describe('what on the screen is not this switch\'s own evidence', () => {
       sleep: async (ms: number) => { clock += ms },
       now: () => clock,
     }
-    expect((await typeAtPrompt(io, 't1', 'powershell', long, raw.length)).outcome).toBe('entered')
+    expect((await typeAt(io, 't1', 'powershell', long, raw.length)).outcome).toBe('entered')
   })
 
   it('reads a pane whose size nobody knows as 80 columns wide, and still sees a long line whole', async () => {
@@ -1390,7 +1404,7 @@ describe('what on the screen is not this switch\'s own evidence', () => {
       now: () => clock,
     }
     expect(look(io, 't1').cols).toBeUndefined()
-    expect((await typeAtPrompt(io, 't1', 'powershell', line, raw.length)).outcome).toBe('entered')
+    expect((await typeAt(io, 't1', 'powershell', line, raw.length)).outcome).toBe('entered')
   })
 })
 
@@ -1553,14 +1567,14 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
   it('goes on waiting while the shell is still printing, and enters the line once it shows', async () => {
     // The shell reads at once and draws the key 8 s later, printing a dot a second meanwhile.
     const s = slowShell({ readyAt: 0, echoMs: 8000, chatterMs: 1000, report: false, knownReporting: false })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('entered')
     expect(typed(s).slice(-1)).toEqual(['\r'])
   })
 
   it('gives up on a shell that draws nothing at all, after the same quiet spell as before, where its prompt reports', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 60_000, report: true, knownReporting: true })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('didnt-start')
     // The quiet spell is ECHO_MS plus the probe's characters at the slow shell's rate, as it always was.
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
@@ -1576,7 +1590,7 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
   // "never showed". It is given the ceiling a reporting shell's report is given.
   it('gives a shell that reports nothing the ceiling a reporting shell gets, and no less', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 60_000, report: false, knownReporting: false })
-    expect((await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
+    expect((await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
     expect(s.clock() - probeAt).toBeGreaterThanOrEqual(PROMPT_REPORT_WAIT_MS)
     expect(s.clock() - probeAt).toBeLessThanOrEqual(PROMPT_REPORT_WAIT_MS + 2 * POLL_MS)
@@ -1585,41 +1599,41 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
 
   it.each([6000, 9000, 11_000])('and enters the line of a shell that reports nothing and echoes its first part only %i ms after it was typed', async (echoMs) => {
     const s = slowShell({ readyAt: 0, echoMs, report: false, knownReporting: false })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('entered')
     expect(typed(s).slice(-1)).toEqual(['\r'])
     // The shell that reports gets the 4.4 s it always did, and no more.
     const reporting = slowShell({ readyAt: 0, echoMs, report: true, knownReporting: true })
-    expect((await typeAtPrompt(reporting.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
+    expect((await typeAt(reporting.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
   })
 
   it('and in the probe-first path too, where the receiver is not known: a quiet shell is waited for as long', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 9000, report: false, knownReporting: false })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0, Infinity, false)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0, Infinity, false)
     expect(r.outcome).toBe('entered')
     // The first part showed at the shell, so the line was cleared and typed again from the start.
     expect(typed(s).slice(-1)).toEqual(['\r'])
     expect(typed(s).filter((d) => d === '\x1b').length).toBeGreaterThanOrEqual(1)
     const reporting = slowShell({ readyAt: 0, echoMs: 9000, report: true, knownReporting: true })
-    expect((await typeAtPrompt(reporting.io, 't1', 'powershell', LINE_SW, 0, Infinity, false)).outcome).toBe('didnt-start')
+    expect((await typeAt(reporting.io, 't1', 'powershell', LINE_SW, 0, Infinity, false)).outcome).toBe('didnt-start')
   })
 
   it('does not wait for ever on a shell that keeps printing and never shows the line: ECHO_MAX_MS, or the lock, ends it', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 600_000, chatterMs: 1000, report: false, knownReporting: false })
-    expect((await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
+    expect((await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
     expect(s.clock() - probeAt).toBeGreaterThanOrEqual(ECHO_MAX_MS)
     expect(s.clock() - probeAt).toBeLessThanOrEqual(ECHO_MAX_MS + POLL_MS)
     // The lock the switch holds the terminal under ends it earlier, whatever it prints.
     const held = slowShell({ readyAt: 0, echoMs: 600_000, chatterMs: 1000, report: false, knownReporting: false })
-    expect((await typeAtPrompt(held.io, 't1', 'powershell', LINE_SW, 0, held.io.now() + 20_000)).outcome).toBe('didnt-start')
+    expect((await typeAt(held.io, 't1', 'powershell', LINE_SW, 0, held.io.now() + 20_000)).outcome).toBe('didnt-start')
     expect(held.clock()).toBeLessThanOrEqual(20_000 + POLL_MS)
   })
 
   it('waits for the prompt\'s report where the terminal\'s shell reports, and types the line only once it is back', async () => {
     // Silent for 3 s after the Enter (the prompt is being built), reading nothing until its report: keys typed before are lost.
     const s = slowShell({ readyAt: 3000, echoMs: 40, report: true, knownReporting: true })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('entered')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
     expect(probeAt).toBeGreaterThanOrEqual(3000)
@@ -1630,12 +1644,12 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
   // the first part of the line 8 s after it was typed, and a fixed 4.4 s of quiet gave up on it (SW2-5, in the real-PTY runs).
   it('gives a shell that answered its Enter slowly a longer quiet spell to draw the first part of the line', async () => {
     const slow = slowShell({ readyAt: 3000, echoMs: 8000, report: true, knownReporting: true })
-    expect((await typeAtPrompt(slow.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('entered')
+    expect((await typeAt(slow.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('entered')
   })
 
   it('does not give it the whole ECHO_MAX_MS: three times what it took to answer, and no more', async () => {
     const s = slowShell({ readyAt: 3000, echoMs: 60_000, report: true, knownReporting: true })
-    expect((await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
+    expect((await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)).outcome).toBe('didnt-start')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
     expect(s.clock() - probeAt).toBeGreaterThanOrEqual(3 * 3000)
     expect(s.clock() - probeAt).toBeLessThanOrEqual(3 * 3000 + 2 * POLL_MS + 1000)
@@ -1644,17 +1658,17 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
   it("reads a bash terminal's kept reports as its own: it waits for the report there, and a PowerShell report is another shell's", async () => {
     const OSC7 = '\x1b]7;file://host/c/repo\x07'
     const waits = slowShell({ readyAt: 3000, echoMs: 40, report: true, knownReporting: true, kept: { posix: true, windows: false }, osc: OSC7 })
-    expect((await typeAtPrompt(waits.io, 't1', 'posix', LINE_SW, 0)).outcome).toBe('entered')
+    expect((await typeAt(waits.io, 't1', 'posix', LINE_SW, 0)).outcome).toBe('entered')
     expect(waits.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at).toBeGreaterThanOrEqual(3000)
     // What main kept is the other family's only: it is no report of this terminal's own shell, so it is not waited for.
     const silent = slowShell({ readyAt: 3000, echoMs: 40, report: true, knownReporting: true, kept: { posix: false, windows: true }, osc: OSC7 })
-    expect((await typeAtPrompt(silent.io, 't1', 'posix', LINE_SW, 0)).outcome).toBe('didnt-start')
+    expect((await typeAt(silent.io, 't1', 'posix', LINE_SW, 0)).outcome).toBe('didnt-start')
     expect(silent.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at).toBeLessThan(3000)
   })
 
   it('takes silence for the prompt where the terminal has never reported, as before', async () => {
     const s = slowShell({ readyAt: 3000, echoMs: 40, report: true, knownReporting: false })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     // The probe went in at the first 250 ms of quiet, before the shell read: lost, so the line never showed.
     expect(r.outcome).toBe('didnt-start')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
@@ -1666,7 +1680,7 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
   // it, so the guard never fired and the switch ended as "nothing showed within 30 s" instead of the card that says why.
   it('knows a nested shell by what main kept of the terminal\'s own reports, after the window lost them', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 40, report: false, knownReporting: true, nested: true })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('mismatch')
     // Nothing of the line was typed into the other shell.
     expect(typed(s).filter((d) => d.includes('claude'))).toEqual([])
@@ -1674,13 +1688,13 @@ describe('a shell that is slow to draw its prompt and to echo (SW2-5)', () => {
 
   it('does not take a shell for nested that never reported as its own family, in the window or kept', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 40, report: false, knownReporting: false, nested: true })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).not.toBe('mismatch')
   })
 
   it('gives up on a report that never comes, after the ceiling, and types the probe all the same', async () => {
     const s = slowShell({ readyAt: 0, echoMs: 40, report: false, knownReporting: true })
-    const r = await typeAtPrompt(s.io, 't1', 'powershell', LINE_SW, 0)
+    const r = await typeAt(s.io, 't1', 'powershell', LINE_SW, 0)
     expect(r.outcome).toBe('entered')
     const probeAt = s.writes.find((w) => w.d === LINE_SW.slice(0, ECHO_PROBE_CHARS))!.at
     expect(probeAt).toBeGreaterThanOrEqual(PROMPT_REPORT_WAIT_MS)
@@ -1734,7 +1748,7 @@ describe('the first part of the line typed at a shell that still shows the agent
 
   it.each(['posix', 'powershell', 'cmd'] as const)('runs the account line clean, and the text left on the line is cleared first (%s)', async (family) => {
     const s = staleFrameShell('rm -rf ', family)
-    const r = await typeAtPrompt(s.io, 't1', family, LINE_S, 0, Infinity, false)
+    const r = await typeAt(s.io, 't1', family, LINE_S, 0, Infinity, false)
     expect(r.outcome).toBe('entered')
     // The sacrificial Enter ran an empty line; the line that ran is the account line alone.
     expect(s.ran).toEqual(['', LINE_S])
@@ -1758,7 +1772,7 @@ describe('the first part of the line typed at a shell that still shows the agent
       sleep: async (ms) => { now += ms },
       now: () => now,
     }
-    const r = await typeAtPrompt(io, 't1', 'powershell', LINE_S, 0, Infinity, false)
+    const r = await typeAt(io, 't1', 'powershell', LINE_S, 0, Infinity, false)
     expect(r.outcome).toBe('didnt-start')
     // Nothing proved the receiver was the shell: a Backspace for each character typed, and never the Esc that stops a turn (SW3-8).
     expect(writes).toEqual([LINE_S.slice(0, ECHO_PROBE_CHARS), '\x7f'.repeat(ECHO_PROBE_CHARS)])
@@ -1809,20 +1823,24 @@ describe("the user's word that the agent exited, and nothing proves it (SW3-8, M
       expect(r.t.writes).toEqual([])
     })
 
-    it('a blank one: the first part of the line is typed alone, before any key that is not text', async () => {
+    // HOLD-C R4 (H4-1): even the line's first part is a key, and goes out only on a fresh word: on a blank screen with no mark since
+    // the start and no OS to ask, or an OS that sees the agent's program, nothing at all is typed.
+    it('a blank one: nothing is typed, not even the first part of the line, with no word from the shell or the OS', async () => {
       const r = await run(claude({ family, os: 'none', start: 'blank' }), { start: undefined }, { assumeExited: true })
-      expect(r.outcome).toEqual({ kind: 'agent-alive' })
-      expect(r.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
-      expect(r.t.writes[0]).toBe(r.t.writes[0].replace(/[\r\u001b\u0005\u0015]/g, ''))
-      expect(r.t.writes).not.toContain('\r')
-      expect(r.t.writes).not.toContain(ESC)
-      expect(r.t.sentPrompts).toEqual([])
+      expect(r.outcome).toEqual({ kind: 'unknown-exit' })
+      expect(r.t.writes).toEqual([])
+      const running = await run(claude({ family, start: 'blank' }), {}, { assumeExited: true })
+      expect(running.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
+      expect(running.t.writes).toEqual([])
+      expect(running.t.sentPrompts).toEqual([])
     })
 
     it('a screen that shows the shell back (a prompt since the start) still gets the ordinary steps, sacrificial Enter and all', async () => {
       const r = await run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true })
       expect(r.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
-      expect(r.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : ESC, '\r'])
+      // cmd's report carries no mark (H4-3): the line's first part goes first, on the OS's word, and the ordinary steps after it.
+      if (family === 'cmd') expect(r.t.writes.slice(0, 3)).toEqual([r.t.writes[0], ESC, ESC])
+      else expect(r.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : ESC, '\r'])
     })
   })
 
@@ -1927,7 +1945,7 @@ describe('typeAtPrompt: an agent\'s box that comes back after the sacrificial En
       },
     }
     const line = `& { claude --resume ${ID} }`
-    const typed = await typeAtPrompt(io, 't1', 'powershell', line, io.end('t1'))
+    const typed = await typeAt(io, 't1', 'powershell', line, io.end('t1'))
     expect(typed.outcome).toBe('agent-alive')
     expect(t.writes).toContain(line.slice(0, ECHO_PROBE_CHARS))
     expect(t.writes).not.toContain(line.slice(ECHO_PROBE_CHARS))
