@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   ECHO_MAX_MS, ECHO_MS, ECHO_PROBE_CHARS, ECHO_SLOW_CHAR_MS, EXIT_CONFIRM_MS, LOCK_MS, MODEL_HOLD_MS, OUTCOME_MS, POLL_MS, PROMPT_REPORT_WAIT_MS, _resetSwitchLocksForTest, holdForModel, holdsModelKey, relaunchLockReason,
-  exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch, watchOutcome,
+  exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch as runAccountSwitchRaw, watchOutcome,
 } from '../../src/main/accountSwitch'
 import type { Look, SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { BLIND_EXIT_WAIT_MS, EXIT_CEILING_MS, PROMPT_SETTLE_MS, RESUME_PROBE_MS } from '../../src/renderer/src/lib/modelRelaunch'
@@ -21,8 +21,11 @@ import { HINT_FROM_FOOT_ROWS, LINE_CLEAR, exitHintOf } from '../../src/shared/ac
 import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
 import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExitOutput'
-import { FakeTerminal, ID, ID2, keys, typeAt } from './_switchTerminal'
+import { FakeTerminal, ID, ID2, keys, typeAt, arm } from './_switchTerminal'
+import { PROMPT_MARK } from '../../src/main/shellIntegration'
 import type { TermScript } from './_switchTerminal'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const B: AgentAccount = { id: 'acc_b', agent: 'claude', label: 'codedev', profile: 'C:\\Users\\me\\.claude-b', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }
 const CODEX_B: AgentAccount = { ...B, id: 'acc_cb', agent: 'codex', profile: 'C:\\Users\\me\\.codex-b' }
@@ -136,7 +139,7 @@ describe('Claude Code: the whole switch (§7.2)', () => {
   // The hint names the session but is no word that the agent is gone: in a shell that reports no prompt, the OS's word carries
   // the switch, and where the OS cannot be asked either, nothing is typed at the shell (HOLD-C, signoff-decisions.md 2026-11-28).
   it('works in David\'s Git Bash, which reports no prompt: the OS\'s word carries it, the hint names the session', async () => {
-    const r = await run(claude({ reports: false, os: 'tells' }))
+    const r = await run(claude({ reports: true, os: 'tells' }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     cleanRun(r)
     // With no word from the OS, the screen authorizes no key: not even /exit is typed (HOLD-C R3, H3-1).
@@ -144,6 +147,11 @@ describe('Claude Code: the whole switch (§7.2)', () => {
     expect(blind.outcome).toEqual({ kind: 'unknown-exit' })
     expect(blind.t.writes).toEqual([])
     expect(blind.t.ran).toEqual([])
+    // HOLD-C R5 (H5-1W/U (b)): a shell whose integration did not load marks no prompt, and the OS's word alone types nothing either.
+    const bare = await run(claude({ reports: true, os: 'tells', marks: false }))
+    expect(bare.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+    expect(bare.t.writes).toEqual([])
+    expect(bare.t.ran).toEqual([])
   })
 
   it('clears what the box held before typing /exit, and resumes in a worktree as the hint printed it', async () => {
@@ -192,7 +200,7 @@ describe('R2: nothing goes to an agent that is gone', () => {
   })
 
   it('reads the shell in the PTY\'s foreground as gone on macOS and Linux, where no hint or report shows it', async () => {
-    const r = await run(claude({ start: 'gone-quiet', reports: false, foreground: true }), { sessionId: ID2, hasTranscript: (id) => id === ID2 })
+    const r = await run(claude({ start: 'gone-quiet', reports: true, foreground: true }), { sessionId: ID2, hasTranscript: (id) => id === ID2 })
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID2 })
     expect(keys(r.t)).not.toContain('/exit')
     expect(r.t.closed).toBe(false)
@@ -265,7 +273,8 @@ describe('step 2: what holds the box', () => {
 
   it('gives up, typing nothing more, when a menu doesn\'t close', async () => {
     const r = await run(claude({ start: 'menu', escCloses: false }))
-    expect(r.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+    // The Esc went out, so the terminal is not "as you left it" (HOLD-C R5 H5-6): exit-unconfirmed.
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(r.t.writes).toEqual(['\u001b'])
   })
 })
@@ -275,7 +284,7 @@ describe('step 2: what holds the box', () => {
 describe('what the OS showed, carried to the outcome that stopped the switch (SAFETY-R2-4)', () => {
   it('says it for a menu that does not close, and for a box that never shows the exit command', async () => {
     const menu = await run(claude({ start: 'menu', escCloses: false, os: 'tells', teardownMs: 90_000 }))
-    expect(menu.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+    expect(menu.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     const noEcho = await run(claude({ exit: 'no-echo', os: 'tells', teardownMs: 90_000 }))
     expect(noEcho.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
   })
@@ -310,7 +319,7 @@ describe('steps 3-4 (R3): the exit, shown', () => {
   it('counts the shell back in the PTY\'s foreground as the exit on macOS and Linux, where nothing else shows it', async () => {
     // A session with no turns prints no hint, and zsh, fish and an rc file's PROMPT_COMMAND leave
     // no prompt report: before this read, all the switch could do was ask the user.
-    const r = await run(claude({ exit: 'no-hint', reports: false, foreground: true }))
+    const r = await run(claude({ exit: 'no-hint', reports: true, foreground: true }))
     expect(r.outcome).toEqual({ kind: 'fresh', why: 'no-session' })
     expect(r.t.ran).toEqual(['', `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --session-id ${NEW_ID}`])
     expect(r.t.sentPrompts).toEqual([])
@@ -321,13 +330,13 @@ describe('steps 3-4 (R3): the exit, shown', () => {
   })
 
   it('waits for the hint that lands after the shell is back, and resumes the session it names', async () => {
-    const r = await run(claude({ reports: false, foreground: true, exitOutputLateMs: 600 }))
+    const r = await run(claude({ reports: true, foreground: true, exitOutputLateMs: 600 }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(r.t.ran).toEqual(['', `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}`])
   })
 
   it('never reads a shell in the foreground while the agent is still up as its exit', async () => {
-    const r = await run(claude({ exit: 'ignore', reports: false, foreground: true }))
+    const r = await run(claude({ exit: 'ignore', reports: true, foreground: true }))
     expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(r.t.writes).toEqual(['/exit', '\r'])
   })
@@ -356,17 +365,25 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   })
 
   // H3-3: the agent's last frame stays drawn after it exits (Windows draws nothing over it until the shell's prompt), so the OS's
-  // "only the shell is left" outweighs a box at the foot, and the user's word goes on: once the agent was seen running (H4-5, F4).
+  // "only the shell is left" outweighs a box at the foot, and the user's word goes on: once the agent was seen running (H4-5, F4), and
+  // with the shell's verified mark the latest thing there (HOLD-C R5 H5-1W/U; ConPTY passes the mark on before it paints the prompt).
   it('goes on at the user\'s word where the OS says only the shell is left, though the agent\'s last frame is still at the foot', async () => {
-    const r = await run(claude(), {}, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
+    const back = (t: FakeTerminal): void => { t.mode = 'shell'; t.goneAt = 0; t.out += PROMPT_MARK }
+    const r = await run(claude(), {}, { assumeExited: true }, back)
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome.kind).not.toBe('exit-unconfirmed')
     expect(r.t.writes.length).toBeGreaterThan(0)
-    // Never seen running (no start recorded, the OS never saw it): "only the shell" may be the moment before it starts, and the
-    // box at the foot vetoes the user's word (F4).
-    const unseen = await run(claude(), { start: undefined }, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
-    expect(unseen.outcome).toEqual({ kind: 'exit-unconfirmed' })
-    expect(unseen.t.writes).toEqual([])
+    // The OS's word with no mark of the shell's latest: nothing is typed (R5).
+    const unmarked = await run(claude(), {}, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
+    expect(unmarked.t.writes).toEqual([])
+    // Never seen running (no start recorded, the OS never saw it): F4 feared "only the shell" was the moment before it starts. The
+    // mark answers that since R5: an agent starting is a line entered after it, and nothing has come after this one, so it goes on.
+    const unseen = await run(claude(), { start: undefined }, { assumeExited: true }, back)
+    expect(unseen.outcome.kind).toBe('fresh')
+    expect(unseen.t.writes.length).toBeGreaterThan(0)
+    // Without the mark, the same never-seen agent gets nothing typed.
+    const unseenUnmarked = await run(claude(), { start: undefined }, { assumeExited: true }, (t) => { t.mode = 'shell'; t.goneAt = 0 })
+    expect(unseenUnmarked.t.writes).toEqual([])
   })
 
   // SW2-7, MODELS-R2-1: "It has exited, switch now" replaces the exit check, not the screen. An agent's box still drawn, with
@@ -389,22 +406,15 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
 
     // A hint at the foot alone is no word from the shell (HOLD-C): the line goes on there as at a box, its first part looked at.
     it('still sends it where the shell\'s own prompt since the start shows it is back, and not on a hint at the foot alone', async () => {
+      // cmd marks its prompt too since HOLD-C R5 (H5-2, by PROMPT), so it goes as the others do.
       const hint = await run(claude({ family, start: 'gone-hint' }), { start: undefined }, { assumeExited: true })
-      if (family === 'cmd') {
-        // cmd marks no prompt, and an agent never seen running makes the OS's "only the shell" no word for the shell's keys (F4).
-        expect(hint.outcome).toEqual({ kind: 'unknown-exit' })
-        expect(hint.t.writes).toEqual([])
-      } else {
-        expect(hint.outcome).toMatchObject({ kind: 'switched', resumed: true })
-        expect(hint.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
-        expect(hint.t.writes.indexOf('\r')).toBeGreaterThan(0)
-      }
-      // No hint on this screen, so the conversation starts new: what matters here is that the line was entered. cmd's prompt report
-      // carries no mark, so it is no word from the shell (H4-3): the line's first part is looked at first there too.
+      expect(hint.outcome).toMatchObject({ kind: 'switched', resumed: true })
+      expect(hint.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
+      expect(hint.t.writes.indexOf('\r')).toBeGreaterThan(0)
+      // No hint on this screen, so the conversation starts new: what matters here is that the line was entered.
       const prompt = await run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true })
       expect(prompt.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
-      if (family === 'cmd') expect(prompt.t.writes[0]).toHaveLength(ECHO_PROBE_CHARS)
-      else expect(prompt.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : '\u001b', '\r'])
+      expect(prompt.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : '\u001b', '\r'])
     })
   })
 
@@ -492,7 +502,10 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   it('refuses when a shell of another family reported since: one started inside this one', async () => {
     const r = await run(claude({ nestedReport: 'powershell' }))
     expect(r.outcome).toEqual({ kind: 'didnt-start', line: expect.stringContaining('claude'), otherShell: true })
-    expect(r.t.ran).toEqual([''])
+    // The nested shell's prompt is the latest thing there, with no mark of this shell's after it: after the agent's /exit, not a key
+    // goes in (HOLD-C R5).
+    expect(r.t.ran).toEqual([])
+    expect(r.t.writes).toEqual(['/exit', '\r'])
   })
 
   it("is not refused by a prompt that writes the other family's report beside its own (oh-my-posh in Git Bash, OSC 7 from PowerShell)", async () => {
@@ -587,7 +600,7 @@ describe('Codex', () => {
 
   // Quiet is no word that the shell is back (HOLD-C): where it reports no prompt, the OS's is.
   it('has the OS\'s word that the shell is back before the new session, where the shell reports no prompt', async () => {
-    const r = await run(codex({ family: 'posix', reports: false, os: 'tells', relaunch: ['not-found', 'box'] }))
+    const r = await run(codex({ family: 'posix', reports: true, os: 'tells', relaunch: ['not-found', 'box'] }))
     expect(r.outcome).toEqual({ kind: 'fresh', why: 'not-found' })
   })
 
@@ -778,7 +791,7 @@ describe('plain, and typing at a terminal main holds nothing for', () => {
 describe('B1 and MODELS-R1-3: the agent is gone on screen while a program still runs in the terminal', () => {
   it.each([45_000, 90_000])('types nothing into it, and does not guess it has gone (teardown %i ms)', async (teardownMs) => {
     // The agent was quit by hand a moment ago; the OS says a program has held the terminal ever since.
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'tells', teardownMs }))
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'tells', teardownMs }))
     expect(r.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
     expect(r.t.writes).toEqual([])
     expect(r.t.ran).toEqual([])
@@ -791,7 +804,7 @@ describe('B1 and MODELS-R1-3: the agent is gone on screen while a program still 
   })
 
   it('waits through a moment the OS cannot answer, and types nothing before the process is gone (MODELS-R1-5)', async () => {
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'flaky', teardownMs: 6000, relaunch: ['box'] }))
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'flaky', teardownMs: 6000, relaunch: ['box'] }))
     expect(r.t.writeClocks.length).toBeGreaterThan(0)
     expect(Math.min(...r.t.writeClocks), 'the first key was typed while a program still ran in the terminal').toBeGreaterThanOrEqual(6000)
     expect(r.outcome.kind).toBe('switched')
@@ -799,14 +812,14 @@ describe('B1 and MODELS-R1-3: the agent is gone on screen while a program still 
 
   it('gives the shell a moment to draw its prompt once the process is gone, before it types (MODELS-R1-5)', async () => {
     // The shell reads keys only 550 ms after the process is gone: a line typed at once would be lost.
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'tells', teardownMs: 6000, shellLateMs: PROMPT_SETTLE_MS - 50, relaunch: ['box'] }))
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'tells', teardownMs: 6000, shellLateMs: PROMPT_SETTLE_MS - 50, relaunch: ['box'] }))
     expect(r.outcome.kind).toBe('switched')
     expect(Math.min(...r.t.writeClocks)).toBeGreaterThanOrEqual(6000 + PROMPT_SETTLE_MS - 50)
   })
 
   // HOLD-C R3, H3-3: the user's word is checked against the OS, which still sees a program: nothing is typed.
   it('asks the OS at the user\'s word that it has exited, and types nothing while a program still runs', async () => {
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'tells', teardownMs: 90_000 }), {}, { assumeExited: true })
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'tells', teardownMs: 90_000 }), {}, { assumeExited: true })
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(r.t.writes).toEqual([])
@@ -990,7 +1003,10 @@ describe('a shell of another kind (SWITCH-R1 F2, UI-R1-H)', () => {
   it('is refused with a card of its own once the agent is gone, with nothing entered', async () => {
     const r = await run(claude({ nestedReport: 'powershell' }))
     expect(r.outcome).toEqual({ kind: 'didnt-start', line: expect.stringContaining('claude'), otherShell: true })
-    expect(r.t.ran).toEqual([''])
+    // The nested shell's prompt is the latest thing there, with no mark of this shell's after it: after the agent's /exit, not a key
+    // goes in (HOLD-C R5).
+    expect(r.t.ran).toEqual([])
+    expect(r.t.writes).toEqual(['/exit', '\r'])
   })
 
   it('is not guessed at from a prompt that only ever writes the other family\'s marker (oh-my-posh in Git Bash)', async () => {
@@ -1084,16 +1100,16 @@ describe('R7: the lock', () => {
     expect(relaunchLockReason('tL', t.clock)).toBeNull()
   })
 
-  it('lets a lock go once LOCK_MS have passed, whatever happens', async () => {
+  it('holds the lock until its outcome, however long the terminal\'s clock runs, and lets it go then (HOLD-C R5 H5-4)', async () => {
     const t = new FakeTerminal(claude({ relaunch: ['nothing'] }))
     const io = t.io()
-    let held: number | null = null
     const p = runAccountSwitch({ terminalId: 'tX', targetId: 'acc_b', shellType: 'bash' }, {
-      io: { ...io, write: (id, d) => { if (held === null) held = t.clock; io.write(id, d) } },
-      target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()] }, newSessionId: () => NEW_ID, record: () => undefined,
+      io, target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()] }, newSessionId: () => NEW_ID, record: () => undefined,
     })
-    expect(relaunchLockReason('tX', LOCK_MS + 1)).toBeNull()
+    // Held to the final write: past LOCK_MS by any clock, nothing else may type there while the switch can (its deadline ends it).
+    expect(relaunchLockReason('tX', LOCK_MS + 1)).toBe('Termpolis is switching this agent\'s account; try again in a few seconds')
     await p
+    expect(relaunchLockReason('tX', LOCK_MS + 1)).toBeNull()
   })
 
   it('answers a thrown error as a refusal, and lets the lock go', async () => {
@@ -1193,7 +1209,7 @@ describe('the OS has the last word on whether the agent is gone', () => {
   const LINE = (id: string) => `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${id}`
 
   it('types nothing until the process is gone, though its exit hint shows at once', async () => {
-    const r = await run(claude({ reports: false, os: 'tells', teardownMs: 6000 }))
+    const r = await run(claude({ reports: true, os: 'tells', teardownMs: 6000 }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(r.t.ran).toEqual(['', LINE(ID)])
     // The sacrificial Enter and the line itself came after the process was gone, not while it was going.
@@ -1213,7 +1229,7 @@ describe('the OS has the last word on whether the agent is gone', () => {
   })
 
   it('waits on past the screen\'s 8 s for an exit that only shows at the end of a slow teardown', async () => {
-    const r = await run(claude({ reports: false, os: 'tells', teardownMs: 12_000, hintAfterTeardown: true }))
+    const r = await run(claude({ reports: true, os: 'tells', teardownMs: 12_000, hintAfterTeardown: true }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(r.t.clock).toBeGreaterThanOrEqual(12_000)
     // ...where without the OS the same 8 s window ends with nothing confirmed and nothing more typed.
@@ -1223,13 +1239,13 @@ describe('the OS has the last word on whether the agent is gone', () => {
   })
 
   it('confirms an exit that printed no hint at all (a session with no turns), on Windows too', async () => {
-    const r = await run(claude({ exit: 'no-hint', reports: false, os: 'tells' }))
+    const r = await run(claude({ exit: 'no-hint', reports: true, os: 'tells' }))
     expect(r.outcome).toEqual({ kind: 'fresh', why: 'no-session' })
     expect(r.t.ran).toEqual(['', `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --session-id ${NEW_ID}`])
   })
 
   it('sends no exit key to an agent the OS says is gone, though its last frame is still on the screen', async () => {
-    const r = await run(claude({ start: 'gone-quiet', reports: false, os: 'tells' }), { sessionId: ID2, hasTranscript: (id) => id === ID2 })
+    const r = await run(claude({ start: 'gone-quiet', reports: true, os: 'tells' }), { sessionId: ID2, hasTranscript: (id) => id === ID2 })
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID2 })
     expect(keys(r.t)).not.toContain('/exit')
     expect(r.t.ran).toEqual(['', LINE(ID2)])
@@ -1241,7 +1257,7 @@ describe('the OS has the last word on whether the agent is gone', () => {
   })
 
   it('waits for an agent the user quit by hand a moment ago, whose process is still going', async () => {
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'tells', teardownMs: 5000 }))
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'tells', teardownMs: 5000 }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(keys(r.t)).not.toContain('/exit')
     expect(r.t.ran).toEqual(['', LINE(ID)])
@@ -1249,7 +1265,7 @@ describe('the OS has the last word on whether the agent is gone', () => {
   })
 
   it('types nothing but its exit command, and says it could not confirm, when the process outlives the ceiling', async () => {
-    const r = await run(claude({ exit: 'ignore', reports: false, os: 'tells' }))
+    const r = await run(claude({ exit: 'ignore', reports: true, os: 'tells' }))
     expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(r.t.writes).toEqual(['/exit', '\r'])
     expect(r.t.clock).toBeGreaterThanOrEqual(EXIT_CONFIRM_MS + EXIT_CEILING_MS)
@@ -1261,7 +1277,7 @@ describe('the OS has the last word on whether the agent is gone', () => {
   // switch types nothing then, and neither does this one: its keys would reach whatever still holds the
   // terminal. The card's "It has exited, switch now" is the user's word that it has.
   it.each([45_000, 90_000])('types nothing more when the process outlives the ceiling, though its hint shows (teardown %i ms)', async (teardownMs) => {
-    const r = await run(claude({ reports: false, os: 'tells', teardownMs }))
+    const r = await run(claude({ reports: true, os: 'tells', teardownMs }))
     expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     expect(r.t.writes).toEqual(['/exit', '\r'])
     expect(r.t.ran).toEqual([])
@@ -1280,19 +1296,19 @@ describe('the OS has the last word on whether the agent is gone', () => {
   })
 
   it('treats a question it cannot answer after "still running" as a hiccup, and goes on waiting', async () => {
-    const r = await run(claude({ reports: false, os: 'flaky', teardownMs: 6000 }))
+    const r = await run(claude({ reports: true, os: 'flaky', teardownMs: 6000 }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(r.t.ran).toEqual(['', LINE(ID)])
   })
 
   it('asks the OS when the user said the agent exited, and goes on once it sees only the shell (HOLD-C R3, H3-3)', async () => {
-    const r = await run(claude({ start: 'gone-hint', reports: false, os: 'tells' }), {}, { assumeExited: true })
+    const r = await run(claude({ start: 'gone-hint', reports: true, os: 'tells' }), {}, { assumeExited: true })
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome).toMatchObject({ kind: 'switched' })
   })
 
   it('keeps the terminal\'s lock through a long teardown, and still has time to watch the relaunch come up', async () => {
-    const r = await run(claude({ reports: false, os: 'tells', teardownMs: 28_000, hintAfterTeardown: true }))
+    const r = await run(claude({ reports: true, os: 'tells', teardownMs: 28_000, hintAfterTeardown: true }))
     expect(r.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
     expect(relaunchLockReason('t1', r.t.clock)).toBeNull()
   })
@@ -1838,9 +1854,8 @@ describe("the user's word that the agent exited, and nothing proves it (SW3-8, M
     it('a screen that shows the shell back (a prompt since the start) still gets the ordinary steps, sacrificial Enter and all', async () => {
       const r = await run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true })
       expect(r.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
-      // cmd's report carries no mark (H4-3): the line's first part goes first, on the OS's word, and the ordinary steps after it.
-      if (family === 'cmd') expect(r.t.writes.slice(0, 3)).toEqual([r.t.writes[0], ESC, ESC])
-      else expect(r.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : ESC, '\r'])
+      // cmd marks its prompt too since HOLD-C R5 (H5-2), so it gets the ordinary steps as the others do.
+      expect(r.t.writes.slice(0, 2)).toEqual([family === 'posix' ? '\u0005\u0015' : ESC, '\r'])
     })
   })
 

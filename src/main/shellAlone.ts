@@ -201,3 +201,77 @@ async function aloneInForeground(pid: number, executable: string): Promise<boole
     return null
   }
 }
+
+/** Who holds a terminal's input, as the OS tells (HOLD-C R5 H5-1W/U): its own shell, or a program. Unix: the foreground process
+ *  group's leader, `leader` its pid, `comm` the base name of its program, `child` whether the shell started it (missing all three
+ *  where the group's leader has gone). Windows has no foreground: `pids` are every process on the console, the shell's among them,
+ *  and `own` how many of them are the shell's own (ownConsoleProcesses). */
+export type InputHolder =
+  | { shell: true }
+  | { shell: false; leader?: number; comm?: string; child?: boolean; pids?: number[]; own?: number }
+
+/** Asked fresh each time, never shared with another ask: Windows reads the console with the helper the shell's answer above uses (no
+ *  names, no parents); Unix runs one `ps` for this terminal's own tty alone (`-t`), nothing else on the machine. Null where it can't
+ *  tell: a shell not known here, WSL, a Unix shell without job control (its programs share its group), no tty, a query that failed. */
+export async function inputHolder(pid: number, executable: string, tty: string | null, platform: NodeJS.Platform = process.platform): Promise<InputHolder | null> {
+  return platform === 'win32' ? holderOnConsole(pid, executable) : holderInForeground(pid, executable, tty)
+}
+
+async function holderOnConsole(pid: number, executable: string): Promise<InputHolder | null> {
+  const own = ownConsoleProcesses(executable)
+  if (own === null) return null
+  const pids = await readConsole(pid)
+  if (pids === null || !pids.includes(pid)) return null
+  return pids.length <= own ? { shell: true } : { shell: false, pids, own }
+}
+
+/** One row of `ps -o pid=,ppid=,pgid=,tpgid=,comm=`. */
+export interface PsRow { pid: number; ppid: number; pgid: number; tpgid: number; comm: string }
+
+export function parsePsRows(stdout: string): PsRow[] {
+  const rows: PsRow[] = []
+  for (const line of stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(.+?)\s*$/.exec(line)
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), comm: m[5] })
+  }
+  return rows
+}
+
+async function holderInForeground(pid: number, executable: string, tty: string | null): Promise<InputHolder | null> {
+  if (!hasJobControl(executable) || !tty) return null
+  const name = basename(executable)
+  try {
+    // Five -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too.
+    const ps = await execCaptureOffThread('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'comm=', '-t', tty.replace(/^\/dev\//, '')], { timeout: 3000 })
+    const rows = parsePsRows(ps.stdout)
+    const shell = rows.find((r) => r.pid === pid)
+    // macOS shows the path the shell was started by, "-zsh" for a login shell's; `exec claude` made the agent the terminal's process.
+    if (!shell || basename(shell.comm).replace(/^-/, '') !== name || shell.tpgid <= 0) return null
+    if (shell.tpgid === shell.pgid) return { shell: true }
+    const leader = rows.find((r) => r.pid === shell.tpgid)
+    return leader ? { shell: false, leader: leader.pid, comm: basename(leader.comm), child: leader.ppid === pid } : { shell: false }
+  } catch {
+    return null
+  }
+}
+
+/** Whether two answers name the same program (an agent key's bracketed pair, HOLD-C R5 H5-3): Unix, the same foreground leader; Windows,
+ *  more of the same processes on the console in both than the shell's own (one agent seen gone and another started between is two). */
+export function sameProgram(a: InputHolder | null, b: InputHolder | null): boolean {
+  if (!a || !b || a.shell || b.shell) return false
+  if (a.leader !== undefined) return a.leader === b.leader
+  if (!a.pids || !b.pids || a.own === undefined) return false
+  const later = new Set(b.pids)
+  return a.pids.filter((p) => later.has(p)).length > a.own
+}
+
+/** The programs an agent runs as, beside the one it was started by: a script's interpreter. */
+const AGENT_HOSTS = ['node', 'bun']
+
+/** Whether an answer names the agent (HOLD-C R5 H5-1W/U): Unix, a program the shell started whose name is one of `programs` or a script
+ *  interpreter, so a pager or an editor in the foreground is not it; Windows tells no names, and a program on the console is all it says. */
+export function namesAgent(h: InputHolder | null, programs: readonly string[]): boolean {
+  if (!h || h.shell) return false
+  if (h.pids) return true
+  return h.child === true && h.comm !== undefined && (programs.includes(h.comm) || AGENT_HOSTS.includes(h.comm))
+}

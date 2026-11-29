@@ -19,10 +19,12 @@ import { EXIT_COMMAND, carryForSwitch, relaunchCommand } from '../shared/account
 import type { AgyStepOutcome, AgyStepRequest } from '../shared/accountSwitch'
 import { familyOf } from '../shared/agentAccounts'
 import {
-  LOCK_MS, OUTCOME_MS, atIdleBox, exitConfirmed, exitVetoed, hintAtFoot, livenessNow, locks, look, relaunchLockReason, typeAtPrompt, typeIntoBox, watchOutcome,
+  LOCK_MS, OUTCOME_MS, agentAtFoot, agentPrograms, atIdleBox, byDeadline, exitConfirmed, exitVetoed, hintAtFoot, leaseForSwitch, livenessNow, locks,
+  look, relaunchLockReason, releaseLease, typeAtPrompt, typeIntoBox, watchOutcome,
 } from './accountSwitch'
-import type { AgentStartRecord, OsMemo, SwitchIO } from './accountSwitch'
+import type { AgentStartRecord, Lease, OsMemo, SwitchIO } from './accountSwitch'
 import { switchGate } from './switchGate'
+import type { SwitchGate } from './switchGate'
 
 /** Variables that make agy sign in without its own Google sign-in: /logout signs nothing out then
  *  (agy's changelog). Names only; their values are never read. */
@@ -53,21 +55,31 @@ export function agyEnvAuth(env: Readonly<Record<string, string | undefined>>): s
   return AGY_ENV_AUTH.find((name) => !!env[name]) ?? null
 }
 
-/** Holds the terminal for a typing step, and lets it go after, whatever happens. */
-async function locked(io: SwitchIO, id: string, run: () => Promise<AgyStepOutcome>): Promise<AgyStepOutcome> {
-  if (relaunchLockReason(id, io.now())) return { kind: 'refused', why: 'a switch is already running in this terminal' }
-  locks.set(id, { until: io.now() + LOCK_MS, kind: 'account' })
+/** Holds the terminal's lease for a typing step (accountSwitch.ts leaseForSwitch, HOLD-C R5 H5-4), a prompt being sent there waited out,
+ *  and lets it go after, whatever happens. At the step's deadline it ends, its gate typing nothing more: "is as you left it" only where
+ *  no key went out (`late`, H5-6). */
+async function locked(io: SwitchIO, id: string, late: AgyStepOutcome, run: (lease: Lease) => Promise<AgyStepOutcome>): Promise<AgyStepOutcome> {
+  if (locks.get(id)?.kind !== 'submit' && relaunchLockReason(id, io.now())) return { kind: 'refused', why: 'a switch is already running in this terminal' }
+  const lease = await leaseForSwitch(io, id, 'account')
+  if (typeof lease === 'string') return { kind: 'refused', why: lease }
   try {
-    return await run()
+    return await byDeadline(run(lease), LOCK_MS, () => (lease.wrote === 0 ? { kind: 'unknown-exit' } : late))
   } catch (e) {
     return { kind: 'refused', why: e instanceof Error ? e.message : String(e) }
   } finally {
-    locks.delete(id)
+    releaseLease(lease)
   }
 }
 
+/** The gate for an agy step's keys (switchGate.ts), under its lease. */
+function agyGate(io: SwitchIO, id: string, lease: Lease, os: OsMemo, start?: AgentStartRecord, record?: (r: { start: AgentStartRecord }) => void): SwitchGate {
+  return switchGate(io, id, {
+    ...(start ? { start } : {}), os, ...(record ? { record } : {}), lease, programs: agentPrograms('agy', start), atFoot: () => agentAtFoot(look(io, id), 'agy'),
+  })
+}
+
 /** Exits a live agy with its own /exit, or reads the hint of one gone already: the conversation's id. */
-async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undefined, assumeExited: boolean): Promise<AgyStepOutcome> {
+async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undefined, assumeExited: boolean, lease: Lease): Promise<AgyStepOutcome> {
   // Typed over an agent never seen gone, where nothing can show its exit: the line may have gone into that agent, so nothing is typed
   // without the user's word, and a hint on screen may be that agent's, so it names no conversation (HOLD-C R1).
   const over = start?.overUnended === true
@@ -88,7 +100,7 @@ async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undef
   if (!idle) return { kind: 'busy' }
   const mark = io.end(id)
   // Each key is agy's, through the gate: the OS, asked right before it, sees agy running (H4-1).
-  const gate = switchGate(io, id, { ...(start ? { start } : {}), os })
+  const gate = agyGate(io, id, lease, os, start)
   const typed = await typeIntoBox(io, id, EXIT_COMMAND.agy, idle, gate, mark)
   if (typed === 'withheld' && gate.wrote === 0) return { kind: 'unknown-exit' }
   if (typed !== 'entered') return { kind: 'not-exited', why: 'Termpolis couldn\'t type /exit into agy\'s input, so it typed nothing more' }
@@ -115,12 +127,12 @@ export async function runAgyStep(req: AgyStepRequest, ctx: AgyContext): Promise<
     // What agy was started with is decided before anything is typed (carryForSwitch).
     const carry = carryForSwitch('agy', ctx.start?.commands[0])
     if (!carry.ok) return { kind: 'refused', why: carry.why }
-    return locked(io, id, () => exitAgy(io, id, ctx.start, !!req.assumeExited))
+    return locked(io, id, { kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' }, (lease) => exitAgy(io, id, ctx.start, !!req.assumeExited, lease))
   }
 
   // resume: the conversation by its id, at the shell's prompt, on the sign-in agy has now.
   const conversationId = req.conversationId ?? null
-  return locked(io, id, async () => {
+  return locked(io, id, { kind: 'not-resumed', why: 'agy didn\'t come back within 30 seconds' }, async (lease) => {
     // Its model and its other options come back with it (carryForSwitch), as in Claude Code's and Codex's.
     const carry = carryForSwitch('agy', ctx.start?.commands[0])
     if (!carry.ok) return { kind: 'refused', why: carry.why }
@@ -136,12 +148,14 @@ export async function runAgyStep(req: AgyStepRequest, ctx: AgyContext): Promise<
     // Every key through the gate, on the shell's own verified prompt or the OS's word that only the shell is left; with neither, nothing
     // is typed (H4-1). The gate records agy's new start as the line's Enter goes out (H4-6).
     // Refused before any key: where the OS, asked for it, saw agy's program running, it is agy that is back; with no word at all, nothing
-    // tells (unknown-exit).
+    // tells (unknown-exit). The gate asks the OS only once the shell's mark is the latest thing there (HOLD-C R5), so where it refused
+    // before that, the OS is asked once more here: only to say which, never for a key.
     const os: OsMemo = { known: false }
-    const gate = switchGate(io, id, { ...(ctx.start ? { start: ctx.start } : {}), os, record: ctx.record })
+    const gate = agyGate(io, id, lease, os, ctx.start, ctx.record)
     const typed = await typeAtPrompt(io, id, family, line, at, until, false, gate, { start: { at, commands: [line] } })
     if (typed.outcome === 'unauthorized') {
       if (gate.wrote > 0) return { kind: 'not-resumed', why: NOT_TYPED['didnt-start'] }
+      if (!os.known && io.inputHolder) os.known = (await io.inputHolder(id).catch(() => null))?.shell === false
       return os.known ? { kind: 'not-resumed', why: NOT_TYPED['agent-alive'] } : { kind: 'unknown-exit' }
     }
     if (typed.outcome !== 'entered') return { kind: 'not-resumed', why: NOT_TYPED[typed.outcome] }

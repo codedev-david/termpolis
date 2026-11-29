@@ -18,7 +18,8 @@ import { createRequire } from 'module'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import { PROMPT_NONCE_CHARS, PROMPT_NONCE_ENV, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import { promptMarksEndToEnd, promptNonce } from './_promptMarkRoundTrip'
 import { LUMOPOLIS_NONCE_ENV } from '../../src/shared/world/lumopolisCommand'
 import { powershellPath } from '../../src/main/secondOpinion'
 
@@ -123,4 +124,47 @@ describe.runIf(process.platform === 'win32')('Windows shells started for real wi
       } finally { await sh.end() }
     }, 60_000)
   }
+})
+
+// HOLD-C R5 (Opus R5 6c): from the spawn to main's mark filter, as terminalManager starts each shell, with the prompt nonce beside
+// the integration (Windows PowerShell's in PROMPT_NONCE_ENV, which it reads once and takes out; cmd's in its PROMPT, a documented limit).
+describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windows shell to main\'s filter (Opus R5 6c)', () => {
+  it('Windows PowerShell', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
+    roots.push(root)
+    const file = integrationFile('powershell')!
+    const script = join(root, file.name)
+    writeFileSync(script, file.content, 'utf8')
+    const nonce = promptNonce()
+    const base = envFor('powershell', script)
+    const env = { ...base, ...integrationEnv('powershell', base, script, nonce), [PROMPT_NONCE_ENV]: nonce }
+    const sh = start(powershellPath(), ['-NoProfile', ...integrationArgs('powershell', script)], env, root)
+    try {
+      await promptMarksEndToEnd(sh, nonce, {
+        say: "echo ('R5-' + 'ok')",
+        said: 'R5-ok',
+        forge: `[Console]::Write("$([char]27)]7378;${'e'.repeat(PROMPT_NONCE_CHARS)}$([char]7)\`n")`,
+        envCheck: `$env:${PROMPT_NONCE_ENV}; echo ('R5-' + 'end')`,
+        envDone: 'R5-end',
+      })
+    } finally { await sh.end() }
+  }, 90_000)
+
+  it('cmd', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tp-win-mark-')))
+    roots.push(root)
+    const file = integrationFile('cmd')!
+    const script = join(root, file.name)
+    writeFileSync(script, file.content, 'utf8')
+    const nonce = promptNonce()
+    const base = envFor('cmd', script)
+    const env = { ...base, ...integrationEnv('cmd', base, script, nonce) }
+    expect(env[PROMPT_NONCE_ENV]).toBeUndefined()
+    const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+    const sh = start(cmd, integrationArgs('cmd', script), env, root)
+    try {
+      // cmd's echo prints no ESC, so no forged mark; and its nonce is in PROMPT, which what it runs inherits.
+      await promptMarksEndToEnd(sh, nonce, { say: 'echo R5-^ok', said: 'R5-ok' })
+    } finally { await sh.end() }
+  }, 90_000)
 })

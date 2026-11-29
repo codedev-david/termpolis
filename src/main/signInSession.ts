@@ -170,7 +170,6 @@ function ioOf(s: Session, deps: SessionDeps): SwitchIO {
     outputFrom: (_id, at) => from(s, at),
     end: () => s.total,
     size: () => SIGN_IN_SIZE,
-    write: (_id, data) => { if (!s.ended) s.pty.write(data) },
     sleep: deps.sleep,
     now: deps.now,
   }
@@ -332,18 +331,20 @@ function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'enter
   // Called on agy's idle box only (agy-ready reads the same screen the same way); were it gone,
   // nothing is typed.
   const idle = atIdleBox(io, s.id)
-  return idle ? typeIntoBox(io, s.id, text, idle, ownPtyGate(io, s.id)) : Promise.resolve('not-shown')
+  return idle ? typeIntoBox(io, s.id, text, idle, ownPtyGate(io, s.id, (data) => { if (!s.ended) s.pty.write(data) })) : Promise.resolve('not-shown')
 }
 
-/** The gate for the hidden session's own PTY (typeIntoBox types through one, switchGate.ts): no user types in it and no shell runs in it,
- *  so the agy it started is all that can take a key, and every key goes out. */
-function ownPtyGate(io: SwitchIO, id: string): SwitchGate {
+/** The gate for the hidden session's own PTY (typeIntoBox types through one, switchGate.ts), which writes to it with the session's own
+ *  writer: no shell runs in it, so the agy it started is all that can take a key, and every key goes out. The user does type in it, in
+ *  "Let me type here", the live mode that forwards their keys (the session's input, its default case); the sheet takes those only while
+ *  it shows a screen it can't read, and agyType shows its own step meanwhile, so none lands among this gate's. */
+function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): SwitchGate {
   const gate = {
     wrote: 0,
     lastAt: io.end(id),
     async write(_kind: KeyKind, data: string): Promise<boolean> {
       gate.lastAt = io.end(id)
-      io.write(id, data)
+      write(data)
       gate.wrote++
       return true
     },

@@ -4,19 +4,24 @@
 // shell isn't on the machine, and give every process they start a temp home, so none can reach a
 // real profile.
 import { createRequire } from 'module'
+import { randomBytes } from 'crypto'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { delimiter, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { killProcessTree } from '../../src/main/processTree'
-import { integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import { PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
+import type { PromptMarkFilter } from '../../src/main/shellIntegration'
+import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
 const nodeRequire = createRequire(import.meta.url)
 
 interface PtyProcess {
   pid: number
+  /** The pseudo-terminal's device on macOS and Linux (node-pty's UnixTerminal): what the OS is asked who holds (shellAlone.ts inputHolder). */
+  readonly ptsName?: string
   onData(cb: (d: string) => void): void
   onExit(cb: (e: { exitCode: number }) => void): void
   write(d: string): void
@@ -120,6 +125,8 @@ export class RealTerminal {
   private dead = false
   /** Where the shell's integration file was written, removed with the terminal. */
   private dir: string | null = null
+  /** The output's prompt marks, checked against this shell's nonce as main checks them (terminalManager.ts); null for a `bare` shell. */
+  private marks: PromptMarkFilter | null = null
 
   constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean }) {
     this.cols = opts.cols ?? 110
@@ -131,20 +138,29 @@ export class RealTerminal {
     // PowerShell and cmd get Termpolis's own integration as well (shellIntegration.ts: the dot-sourced prompt wrapper, the PROMPT
     // string), so their prompts report too: the switch types only on the shell's word that the agent is gone (HOLD-C), and a
     // terminal of Termpolis's always has it. `bare` starts the shell without, as a terminal whose integration did not load.
+    // Each shell is given a prompt mark nonce as main gives one (terminalManager.ts, HOLD-C R5 H5-2), and its output is read through the
+    // same mark filter, so the gate sees the verified prompt marks a terminal of Termpolis's has (H5-1W/U (b)).
     let env = opts.env
     let args = shell.args
-    if (!opts.bare && shell.family === 'posix') env = { ...env, PROMPT_COMMAND: POSIX_PROMPT_REPORT }
-    if (!opts.bare && shell.family !== 'posix') {
+    const nonce = opts.bare ? null : randomBytes(16).toString('hex')
+    if (nonce !== null && shell.family === 'posix') {
+      const rest = { ...env }
+      delete rest.PROMPT_COMMAND
+      env = { ...rest, ...integrationEnv('bash', rest, null, nonce), [PROMPT_NONCE_ENV]: nonce }
+    }
+    if (nonce !== null && shell.family !== 'posix') {
       const kind = shell.family === 'cmd' ? 'cmd' : 'powershell'
       const file = integrationFile(kind)!
       this.dir = mkdtempSync(join(tmpdir(), 'termpolis-realpty-'))
       const path = join(this.dir, file.name)
       writeFileSync(path, file.content)
-      env = { ...env, ...integrationEnv(kind, env, path) }
+      env = { ...env, ...integrationEnv(kind, env, path, nonce), ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }) }
       args = [...args, ...integrationArgs(kind, path)]
     }
+    this.marks = nonce === null ? null : createPromptMarkFilter(nonce, { conpty: process.platform === 'win32' })
     this.proc = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
-    this.proc.onData((d) => {
+    this.proc.onData((chunk) => {
+      const d = this.marks ? this.marks.push(chunk) : chunk
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
@@ -178,6 +194,9 @@ export class RealTerminal {
       write: (_id, data) => { writes.push(data); this.write(data) },
       sleep,
       now: () => Date.now(),
+      promptState: () => this.marks?.state() ?? null,
+      conpty: process.platform === 'win32',
+      inputHolder: () => inputHolder(this.proc.pid, this.shell.file, this.proc.ptsName ?? null, process.platform),
     }
   }
 

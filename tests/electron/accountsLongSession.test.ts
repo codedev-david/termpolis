@@ -5,7 +5,7 @@
 // A terminal Termpolis watches now keeps its screen as the output draws it (watchScreen), and the reads
 // use it; the window stays for the offset reads.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { atIdleBox, liveness, look, runAccountSwitch } from '../../src/main/accountSwitch'
+import { atIdleBox, liveness, look, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
@@ -15,13 +15,15 @@ import {
 import type { OutputBuffers } from '../../src/main/terminalOutputBuffer'
 import { stopKind } from '../../src/shared/agentStatusDetector'
 import { COLS, PAST_THE_WINDOW, ROWS, claudeTurn, limitReply, paintClaude, working } from './_longRun'
-import { FakeTerminal, keys } from './_switchTerminal'
+import { FakeTerminal, keys, arm } from './_switchTerminal'
 import { _resetTerminalAccountsForTest, noteTypedInput, registerAccountsIpc } from '../../src/main/accountsIpc'
 import { ACCOUNTS_IPC } from '../../src/shared/agentAccounts'
 import type { LimitLook } from '../../src/shared/accountLimits'
 import { createSandbox } from './_agentIntegrationManagerFixture'
 import type { Sandbox } from './_agentIntegrationManagerFixture'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const ID = 't1'
 
@@ -132,9 +134,11 @@ describe('switching an agent that has worked past the window (F-R2-2)', () => {
 
   async function switchIt(main: 'window' | 'kept') {
     const t = new FakeTerminal({ agent: 'claude', family: 'posix', start: 'idle', exit: 'hint', main, worked: 40_000 })
+    // Recorded as main records it (accountsIpc.ts setStart): the shell had reported its prompt when the line went in, so the marks count
+    // from the line though it has left the window (switchGate.ts markFloor, HOLD-C R5).
     const outcome = await runAccountSwitch(
       { terminalId: 't1', targetId: B.id, shellType: 'gitbash' },
-      { io: t.io(), target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()] }, newSessionId: () => NEW_ID, record: () => undefined },
+      { io: t.io(), target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()], prompted: true }, newSessionId: () => NEW_ID, record: () => undefined },
     )
     return { t, outcome }
   }

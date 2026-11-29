@@ -34,7 +34,7 @@ vi.mock('child_process', async (importOriginal) => {
   return { ...actual, execSync: vi.fn() }
 })
 // What the OS says runs in a terminal is shellAlone.test.ts's; here, only whose question it gets.
-vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true) }))
+vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })) }))
 
 const { existsSync, writeFileSync } = await import('fs')
 const { execSync } = await import('child_process')
@@ -59,8 +59,10 @@ const {
   computeWindowsPty,
   isShellInForeground,
   terminalLumopolis,
+  terminalPromptState,
+  terminalInputHolder,
 } = await import('../../src/main/terminalManager')
-const { shellAlone } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
 
 afterAll(async () => {
   const { rmSync } = await vi.importActual<typeof import('fs')>('fs')
@@ -349,6 +351,35 @@ describe('terminalManager', () => {
     expect(shellAloneSince('alone-2', 5500)).toBe(false)
     expect(shellAloneSince('no-such-terminal', 0)).toBeNull()
     now.mockRestore()
+  })
+
+  // HOLD-C R5 H5-1W/U: who holds the terminal's input is asked of the OS for that terminal's own shell, its pts named where the pty has one.
+  it('asks the OS who holds the terminal\'s input, for its own shell and pts; null with no such terminal or no pid', async () => {
+    spawnTerminal('holder-1', '/bin/zsh', '/tmp', vi.fn())
+    vi.mocked(inputHolder).mockClear()
+    expect(await terminalInputHolder('holder-1')).toEqual({ shell: true })
+    expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', null, process.platform)
+    const pts = mockPty as unknown as { ptsName?: string }
+    try {
+      pts.ptsName = '/dev/pts/7'
+      await terminalInputHolder('holder-1')
+      expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', '/dev/pts/7', process.platform)
+      // A pty whose pts can't be read is asked with none (the OS then can't tell on Unix).
+      Object.defineProperty(pts, 'ptsName', { configurable: true, get: () => { throw new Error('gone') } })
+      await terminalInputHolder('holder-1')
+      expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', null, process.platform)
+    } finally {
+      delete pts.ptsName
+    }
+    vi.mocked(inputHolder).mockClear()
+    expect(await terminalInputHolder('no-such-terminal')).toBeNull()
+    mockPty.pid = 0
+    try {
+      expect(await terminalInputHolder('holder-1')).toBeNull()
+    } finally {
+      mockPty.pid = 12345
+    }
+    expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
   })
 
   it('gives no answer the OS gave for a shell the terminal no longer runs, or one asked before it started', async () => {
@@ -797,6 +828,35 @@ describe('terminalManager', () => {
       // Its own mark becomes the verified one; any other is never passed on as a mark.
       expect(seen.startsWith('$ \x1b]7378;' + 'v'.repeat(32) + '\x07')).toBe(true)
       expect(seen).not.toContain('\x1b]7378;' + '0'.repeat(32))
+    })
+
+    // HOLD-C R5 (Opus R5 1, H5-2): bash is given the nonce too (R4 gave it none, so its marks were void and no shell key could go out),
+    // and cmd's is in its PROMPT, out of the environment. On Windows the filter reads output as ConPTY sends it: the line break before a
+    // prompt can arrive after the mark.
+    it('Git Bash and cmd are started with their prompt nonce, and a mark that carries it is read as the shell\'s (Opus R5 1)', () => {
+      spawnTerminal('sv-pn-bash', 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\tmp', vi.fn())
+      const env = lastCall()[2]!.env as Record<string, string>
+      const nonce = env.TERMPOLIS_PROMPT_NONCE
+      expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+      expect(env.PROMPT_COMMAND).toContain('${TERMPOLIS_PROMPT_NONCE-}')
+      expect(env.PROMPT_COMMAND).toContain(String.raw`\e]7378;${'$'}{__termpolis_pn}\a`)
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 0, entered: false })
+      const out = mockPty.onData.mock.calls.at(-1)![0]
+      out('R5-ok\x1b]7378;' + nonce + '\x07\r\n$ ')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false })
+      out('ls\r\n')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: true })
+
+      spawnTerminal('sv-pn-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
+      const cenv = lastCall()[2]!.env as Record<string, string>
+      expect(cenv).not.toHaveProperty('TERMPOLIS_PROMPT_NONCE')
+      const cn = /\$e\]7378;([0-9a-f]{32})\$e\\$/.exec(cenv.PROMPT)
+      expect(cn).not.toBeNull()
+      expect(cn![1]).not.toBe(nonce)
+      mockPty.onData.mock.calls.at(-1)![0]('C:\\tmp>\x1b]7378;' + cn![1] + '\x1b\\')
+      expect(terminalPromptState('sv-pn-cmd')).toEqual({ marks: 1, entered: false })
+      // A terminal it doesn't know, or one with integration off: no state, so no key.
+      expect(terminalPromptState('nope')).toBeNull()
     })
 
     it('PowerShell 7 (pwsh.exe) launches with shell integration', () => {

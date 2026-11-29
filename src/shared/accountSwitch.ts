@@ -452,6 +452,9 @@ export const RELAUNCH_HELD = {
   account: 'Termpolis is switching this agent\'s account; try again in a few seconds',
   model: 'Termpolis is changing this agent\'s model; try again in a few seconds',
   worker: 'Termpolis is restarting this worker; wait for system\'s next message',
+  /** A prompt Termpolis is sending (submit_prompt, the phone's): its text, the wait for its echo and its Enter hold the terminal as one
+   *  (HOLD-C R5 H5-4). */
+  submit: 'Termpolis is sending a prompt to this terminal. Try again in a moment.',
 } as const
 
 export type RelaunchHold = keyof typeof RELAUNCH_HELD
