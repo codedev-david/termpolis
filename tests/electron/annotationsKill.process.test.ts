@@ -120,6 +120,7 @@ interface Change { life: number; status: Status }
 interface Stats {
   seeds: number; lives: number; beforeReady: number; acked: number; copies: number; unansweredLanded: number; changes: number
   inFlight: number; seconds: number; guarded: number; ms: number
+  retriedLanded: number; retriedRefused: number; oldIdRefused: number; unackedDeduped: number
 }
 interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; seconds: string[][]; log: string[]; ready: Set<number>; stats: Stats }
 
@@ -139,7 +140,7 @@ const post = (p: ChildProcess | undefined, msg: unknown, run: Run): void => {
   }
 }
 
-interface WriterMsg { ready?: true; g?: number; answer?: AnnotationAnswer; designStart?: number; designAck?: number; designFail?: number; err?: string }
+interface WriterMsg { ready?: true; g?: number; id?: string; answer?: AnnotationAnswer; designStart?: number; designAck?: number; designFail?: number; err?: string }
 interface HostMsg { rid?: number; intent?: AnnotationIntent; done?: string }
 
 /** One life of the writer and its hosts, ended by a kill at a random point. */
@@ -188,7 +189,14 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
   // before it makes any other write; the rest once the writer has answered a random number of the hosts' intents (or the
   // hosts are gone), the design changes running all along.
   const early = rand() < 0.15
-  if (early) setTimeout(stop, Math.floor(rand() * 40))
+  // D10-9: a seed whose earlier lives all died before a write was answered keeps its last life going until one op is
+  // acknowledged (or the guard below ends it), so every seed lands a writer-issued id: the oracle's "at least one op in
+  // #applied" is then a check of the store, never of where the random kills fell.
+  const acked = (): boolean => [...run.sent.values()].some((s) => s.status === 'ok' && s.intent.op !== 'list')
+  const needOne = n === LIVES - 1 && !acked()
+  const mayStop = (): boolean => !needOne || acked()
+  const earlyAt = Math.floor(rand() * 40)
+  if (early && !needOne) setTimeout(stop, earlyAt)
   const killAfter = Math.floor(rand() * 12)
   const secondAt = rand() < 0.5 ? Math.floor(rand() * 20) : -1
   let answered = 0
@@ -196,7 +204,7 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
   writer.on('message', (m: WriterMsg) => {
     if (m.ready) {
       run.ready.add(n)
-      if (killAfter === 0) stop()
+      if (killAfter === 0 && mayStop()) stop()
       // A second launch while the writer runs: it must write nothing (its renames are logged) and have its add refused.
       if (secondAt >= 0) {
         setTimeout(() => {
@@ -207,7 +215,7 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
       }
       for (let k = 0; k < 2 && !over; k++) {
         const host = forked(['client', dir, `s${seed}l${n}c${k}`, String(Math.floor(rand() * 2 ** 31)), String(3 + Math.floor(rand() * 6))])
-        host.once('exit', () => { if (++hostsGone === 2) stop() })
+        host.once('exit', () => { if (++hostsGone === 2 && mayStop()) stop() })
         const hostKillAt = rand() < 0.3 ? 1 + Math.floor(rand() * 6) : Infinity
         let fromHost = 0
         host.on('message', (h: HostMsg) => {
@@ -221,13 +229,20 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
       }
       return
     }
+    if (m.g !== undefined && m.id !== undefined) {
+      // The op id main chose for the write, told before the write goes out.
+      const s = run.sent.get(m.g)!
+      s.intent = { ...s.intent, id: m.id } as AnnotationIntent
+      return
+    }
     if (m.g !== undefined) {
       const s = run.sent.get(m.g)!
       s.status = m.answer?.ok ? 'ok' : 'fail'
       if (m.answer && !m.answer.ok) run.log.push(`[life ${n}] intent ${m.g} refused: ${JSON.stringify(m.answer.error)}`)
       const to = rids.get(m.g)
       if (to && m.answer) post(to.host, { rid: to.rid, answer: m.answer }, run)
-      if (++answered >= killAfter) stop()
+      // A held last life ends at its first acknowledged op once the hosts are gone (they ask nothing more).
+      if ((++answered >= killAfter || hostsGone === 2) && mayStop()) stop()
       return
     }
     if (m.designStart !== undefined) run.changes.set(m.designStart, { life: n, status: 'sent' })
@@ -310,18 +325,62 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
     if (has) landed.push([g, s])
     if (has && s.status === 'sent') stats.unansweredLanded++
   }
+  // D10-9: the op-id path is exercised, never vacuously passed: every seed lands at least one writer-issued id in #applied.
+  if (landed.length === 0) problems.push(`no op of the ${run.sent.size} sent landed in #applied: the writers' ids never reached the store`)
   landed.sort((x, y) => (committed.get(x[1].intent.id) ?? Infinity) - (committed.get(y[1].intent.id) ?? Infinity))
+  // D9-2 where it matters: a killed writer's op asked again WITH its old id, in the session the restart made, is answered
+  // from the file's applied list when it landed (ok, and written no second time) and refused when it did not (nothing
+  // written), whether it was answered failed or never answered. Every unacknowledged op is asked, and one acknowledged one.
+  const withId = [...run.sent].filter(([, s]) => s.intent.op !== 'list' && s.intent.id !== undefined)
+  const retry = [...withId.filter(([, s]) => s.status !== 'ok'), ...withId.filter(([, s]) => s.status === 'ok').slice(0, 1)]
+  const rawBefore = JSON.stringify(raw)
+  for (const [g, s] of retry) {
+    const answer = await answerAnnotationIntent(notes, s.intent)
+    const has = applied.has(s.intent.id)
+    if (has && !answer.ok) problems.push(`op ${g} landed, yet asked again with its id it was refused: ${JSON.stringify(answer.error)}`)
+    if (!has && (answer.ok || answer.error.code !== 'WORLD_SAVE_FAILED')) {
+      problems.push(`op ${g} (${s.status}) never landed, yet asked again with its old id it was not refused: ${JSON.stringify(answer)}`)
+    }
+    if (has) stats.retriedLanded++
+    else stats.retriedRefused++
+  }
+  if (JSON.stringify(await rawOf(dir, KILL_PROJECT)) !== rawBefore) problems.push("asking killed writers' ops again with their ids changed the notes file")
+  if (JSON.stringify(texts(await notes.list(KILL_PROJECT))) !== JSON.stringify(project)) problems.push("asking killed writers' ops again with their ids changed the notes")
   // The replay: the template, adopted, then the landed ops in commit order through the production store, no kill.
   const again = mkdtempSync(join(root, `s${seed}-replay-`))
   cpSync(template, again, { recursive: true })
   const replay = createAnnotationStore(again)
   await adoptAnnotationAliases(again, KILL_PROJECT, [KILL_ALIAS])
+  // Before the ids are dropped: a killed writer's op with its old id, in this new session, is refused and changes nothing
+  // (the first landed op, the one the replay makes first, or else any op the writers sent).
+  const old = landed[0] ?? withId[0]
+  if (old !== undefined) {
+    const rawFresh = JSON.stringify(await rawOf(again, KILL_PROJECT))
+    const listFresh = JSON.stringify(texts(await replay.list(KILL_PROJECT)))
+    const answer = await answerAnnotationIntent(replay, old[1].intent)
+    if (answer.ok || answer.error.code !== 'WORLD_SAVE_FAILED') problems.push(`op ${old[0]} with its old id was not refused in a new session: ${JSON.stringify(answer)}`)
+    if (JSON.stringify(await rawOf(again, KILL_PROJECT)) !== rawFresh) problems.push(`op ${old[0]} with its old id, refused, changed the notes file`)
+    if (JSON.stringify(texts(await replay.list(KILL_PROJECT))) !== listFresh) problems.push(`op ${old[0]} with its old id, refused, changed the notes`)
+    stats.oldIdRefused++
+  }
   for (const [g, s] of landed) {
-    const answer = await answerAnnotationIntent(replay, s.intent)
+    // Replayed as fresh writes: the op ids are of the killed writers' sessions, which a new session never applies.
+    const { id: _id, ...fresh } = s.intent as AnnotationIntent & { id?: string }
+    const answer = await answerAnnotationIntent(replay, fresh)
     if (!answer.ok) problems.push(`replaying op ${g} failed: ${JSON.stringify(answer.error)}`)
   }
   const want = texts(await replay.list(KILL_PROJECT))
   if (JSON.stringify(project) !== JSON.stringify(want)) problems.push(`the project shows ${JSON.stringify(project)}, the landed ops make ${JSON.stringify(want)}`)
+  // The dedupe: an add that landed but was never acknowledged shows its note at most once, as often as the replay (which
+  // made it exactly once) shows it, so neither the kill, the restart nor the retry above applied it twice.
+  const count = (byItem: Record<string, string[]>, item: string, text: string): number => (byItem[item] ?? []).filter((t) => t === text).length
+  for (const [g, s] of landed) {
+    if (s.status !== 'sent' || s.intent.op !== 'add') continue
+    const { itemId, claim } = s.intent
+    const shown = count(project, itemId, claim.text)
+    if (shown > 1 || shown !== count(want, itemId, claim.text)) problems.push(`unacknowledged op ${g} shows ${shown} times, the replay ${count(want, itemId, claim.text)}`)
+    stats.unackedDeduped++
+  }
   // The design: every acknowledged change, plus per life at most its one unanswered change, and that only once logged.
   const acked = [...run.changes].filter(([, c]) => c.status === 'ok').map(([i]) => i)
   const open = [...run.changes].filter(([, c]) => c.status === 'sent').map(([i]) => i)
@@ -347,7 +406,7 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
 describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)', () => {
   it(`${SEEDS} seeds: every acknowledged write survives a kill and a restart, an unanswered one shows only past its commit point, copies and adoption land whole, and a second launch writes nothing`, async () => {
     const failures: string[] = []
-    const stats: Stats = { seeds: 0, lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0 }
+    const stats: Stats = { seeds: 0, lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0, retriedLanded: 0, retriedRefused: 0, oldIdRefused: 0, unackedDeduped: 0 }
     let next = 0
     let late = false
     const t0 = Date.now()
@@ -385,6 +444,12 @@ describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)',
     expect(stats.lives).toBe(SEEDS * LIVES)
     expect(stats.beforeReady).toBeGreaterThan(0)
     expect(stats.unansweredLanded).toBeGreaterThan(0)
+    // D9-2 was asked, not stepped around: old ids refused in every seed's new session and after the restart, and the
+    // landed but unacknowledged ops checked for a second apply.
+    expect(stats.oldIdRefused).toBe(SEEDS)
+    expect(stats.retriedRefused).toBeGreaterThan(0)
+    expect(stats.retriedLanded).toBeGreaterThan(SEEDS / 2)
+    expect(stats.unackedDeduped).toBeGreaterThan(0)
     expect(stats.inFlight).toBeGreaterThan(SEEDS)
     expect(stats.acked).toBeGreaterThan(SEEDS * 5)
     expect(stats.copies).toBeGreaterThan(SEEDS / 2)

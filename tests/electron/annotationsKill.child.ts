@@ -14,7 +14,7 @@
 import { closeSync, fsyncSync, openSync, promises, readFileSync, writeSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import {
-  adoptAnnotationAliases, annotationClient, answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, MOVED_SUFFIX, PENDING_KEY,
+  adoptAnnotationAliases, annotationClient, answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, MOVED_SUFFIX, nextAnnotationOp, PENDING_KEY,
   startAnnotationWrites, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore
 } from '../../src/main/world/annotations'
 import { createDesigner, type Designer } from '../../src/main/world/designer'
@@ -133,7 +133,12 @@ async function writer(dir: string, first: number, log: string): Promise<void> {
   // Main holding the lock: writes armed, what a crash left settled.
   startAnnotationWrites(store)
   process.on('message', (m: { g: number; intent: AnnotationIntent }) => {
-    void answerAnnotationIntent(store, m.intent).then((answer) => tell({ g: m.g, answer }))
+    // DSN R9 (D9-2): main chooses every write's op id (worldClient's nextAnnotationOp), of its own session, before the write
+    // goes out, and the parent learns it first: a write that lands is always one it knows the id of.
+    const intent = m.intent.op === 'list' || m.intent.id !== undefined ? m.intent : { ...m.intent, id: nextAnnotationOp() }
+    void (intent === m.intent ? Promise.resolve() : tell({ g: m.g, id: intent.id }))
+      .then(() => answerAnnotationIntent(store, intent))
+      .then((answer) => tell({ g: m.g, answer }))
   })
   await adoptAnnotationAliases(dir, KILL_PROJECT, [KILL_ALIAS])
   await tell({ ready: true })
