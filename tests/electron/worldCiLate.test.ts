@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import type { CompileDeps, CompileInput } from '../../src/main/world/compile'
 import type { TestRun } from '../../src/main/world/testStatus'
 import { CI_ASK_MS, CI_MEMO_MS, ciOf, createWorldHost, RUNS_WAIT_MS, type WorldHead, type WorldHostDeps, type WorldHostResponse } from '../../src/main/world/worldHost'
@@ -452,7 +453,8 @@ describe('with the real compiler, the late CI answer lands on the map (WP4b #26)
       out.push(m)
       if (m.kind === 'runs' && m.source === 'transcript') queueMicrotask(() => void ref.host?.handle({ kind: 'runs-result', id: m.id, runs: [], files: [] }))
     }
-    const host = (ref.host = createWorldHost(post, { createStore: () => store, runsTimeoutMs: 60_000, ciAskMs: 20 }))
+    // The notes in this process's own store: the host's default asks main for them (DSN R6, D6-1a), and no main answers here.
+    const host = (ref.host = createWorldHost(post, { createStore: () => store, createAnnotations: (ud) => createAnnotationStore(ud), runsTimeoutMs: 60_000, ciAskMs: 20 }))
     await host.handle({ kind: 'init', userDataPath: join(dir, 'ud'), labelling: false })
     const s: GraphSnapshot = { root: dir, files: ['src/a.test.ts', 'src/a.ts'], symbols: [], callEdges: [], fileImports: { 'src/a.test.ts': ['./a'] } }
     await host.handle({ kind: 'call', id: 1, fn: 'compile', args: ['k1', s, HEAD] })
