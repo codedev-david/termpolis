@@ -247,6 +247,34 @@ describe('D6-1a: one writer, one queue for the folder', () => {
     expect(await bad).toBeInstanceOf(Error)
   })
 
+  it('a design add handed the handle of a transaction on another file is its own write, final at once, not pending on a save', async () => {
+    const store = createAnnotationStore(dir)
+    await store.transact('project', async (h) => {
+      await store.add('design:other', 'api', person('own write'), { tx: h })
+    })
+    expect((await store.list('design:other')).api.map((c) => c.text)).toEqual(['own write'])
+  })
+
+  it('a write handed the handle while the transaction waits for its other joined work is waited for too', async () => {
+    // The note 'two' takes long to write, so a transaction that stopped waiting early would end with it unwritten.
+    const written: string[] = []
+    const store = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes('two')) await new Promise<void>((r) => { setTimeout(r, 80) })
+        await write(file, text)
+        written.push(text)
+      }
+    })
+    await store.transact('k', async (h) => {
+      // Not awaited: slow work joined on another file, and a quick add that hands the handle to 'two' once it has finished,
+      // while the transaction is still waiting for the slow work.
+      void store.transact('k2', () => new Promise<void>((r) => { setTimeout(r, 40) }), h)
+      void store.add('k', 'b1', person('one'), { tx: h }).then(() => store.add('k', 'b1', person('two'), { tx: h }))
+    })
+    expect(written.some((t) => t.includes('two'))).toBe(true)
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['one', 'two'])
+  })
+
   it('a write a transaction left running waits, once that transaction ends, behind the next write holding the queue', async () => {
     const store = createAnnotationStore(dir)
     let fire: () => void = () => undefined
