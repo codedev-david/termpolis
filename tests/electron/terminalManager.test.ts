@@ -831,8 +831,8 @@ describe('terminalManager', () => {
     })
 
     // HOLD-C R5 (Opus R5 1, H5-2): bash is given the nonce too (R4 gave it none, so its marks were void and no shell key could go out),
-    // and cmd's is in its PROMPT, out of the environment. On Windows the filter reads output as ConPTY sends it: the line break before a
-    // prompt can arrive after the mark.
+    // and cmd's is in its PROMPT, out of the environment. A line is entered only by an accepted mark, never a line feed (HOLD-C R6: ConPTY
+    // can bring the line break before a prompt after its mark); cmd's own PROMPT carries its folder.
     it('Git Bash and cmd are started with their prompt nonce, and a mark that carries it is read as the shell\'s (Opus R5 1)', () => {
       spawnTerminal('sv-pn-bash', 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\tmp', vi.fn())
       const env = lastCall()[2]!.env as Record<string, string>
@@ -840,21 +840,23 @@ describe('terminalManager', () => {
       expect(nonce).toMatch(/^[0-9a-f]{32}$/)
       expect(env.PROMPT_COMMAND).toContain('${TERMPOLIS_PROMPT_NONCE-}')
       expect(env.PROMPT_COMMAND).toContain(String.raw`\e]7378;${'$'}{__termpolis_pn}\a`)
-      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 0, entered: false })
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 0, entered: false, hooked: false, path: null })
       const out = mockPty.onData.mock.calls.at(-1)![0]
-      out('R5-ok\x1b]7378;' + nonce + '\x07\r\n$ ')
-      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false })
+      out('R5-ok\x1b]7378;' + nonce + ';H\x07\r\n$ ')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false, hooked: true, path: null })
       out('ls\r\n')
-      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: true })
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false, hooked: true, path: null })
+      out('\x1b]7378;' + nonce + ';C\x07')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: true, hooked: true, path: null })
 
       spawnTerminal('sv-pn-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
       const cenv = lastCall()[2]!.env as Record<string, string>
       expect(cenv).not.toHaveProperty('TERMPOLIS_PROMPT_NONCE')
-      const cn = /\$e\]7378;([0-9a-f]{32})\$e\\$/.exec(cenv.PROMPT)
+      const cn = /\$e\]7378;([0-9a-f]{32})(;P;\$p)?\$e\\$/.exec(cenv.PROMPT)
       expect(cn).not.toBeNull()
       expect(cn![1]).not.toBe(nonce)
-      mockPty.onData.mock.calls.at(-1)![0]('C:\\tmp>\x1b]7378;' + cn![1] + '\x1b\\')
-      expect(terminalPromptState('sv-pn-cmd')).toEqual({ marks: 1, entered: false })
+      mockPty.onData.mock.calls.at(-1)![0]('C:\\tmp>\x1b]7378;' + cn![1] + ';P;C:\\tmp\x1b\\')
+      expect(terminalPromptState('sv-pn-cmd')).toEqual({ marks: 1, entered: false, hooked: false, path: 'C:\\tmp' })
       // A terminal it doesn't know, or one with integration off: no state, so no key.
       expect(terminalPromptState('nope')).toBeNull()
     })

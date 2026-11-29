@@ -85,10 +85,35 @@ interface Cursor {
 /** The main screen or the alternate one. Each keeps its own scroll region and saved cursor, as
  *  xterm's do; the cursor itself is shared, carried across a switch. */
 interface ScreenBuffer {
-  grid: string[][]
+  grid: Row[]
   top: number
   bottom: number
   saved: Cursor
+}
+
+/** A row of cells. `wrapped`, as xterm's isWrapped: the row was reached by an autowrap from the one above, and no line feed has come
+ *  into it since. It travels with the row as the screen scrolls. */
+type Row = string[] & { wrapped?: boolean }
+
+/** Where the shell's verified prompt mark was drawn (HOLD-C R6): the row counted from the start of the main screen's output (rows
+ *  scrolled off it included), and the column, `cols` where a wrap was pending (what follows starts the next row). */
+interface MarkCell {
+  row: number
+  x: number
+}
+
+export interface ScreenOptions {
+  /** The body every verified prompt mark's OSC starts with (shellIntegration.ts PROMPT_MARK_HEAD without its ESC ]): the screen records
+   *  where the latest one was drawn, as it parses it, for promptLine. */
+  mark?: string
+}
+
+/** What lies from the latest verified prompt mark to the cursor (promptLine). */
+export interface PromptLine {
+  /** The cells from the mark to the cursor, rows joined, untrimmed. */
+  text: string
+  /** One logical line: the cursor at or after the mark, and every row break between them a wrap. */
+  oneLine: boolean
 }
 
 export class TerminalScreen {
@@ -110,12 +135,19 @@ export class TerminalScreen {
 
   private state = GROUND
   private seq = ''
+  private readonly markPrefix: string | undefined
+  /** The latest verified prompt mark's cell; null for none, or one a change of the screen around it has lost. Null whenever the
+   *  alternate screen is up: entering it clears the mark, and a mark printed on it is none. */
+  private markCell: MarkCell | null = null
+  /** Rows scrolled off the top of the whole main screen. */
+  private scrolled = 0
 
-  constructor(size: ScreenSize = DEFAULT_SCREEN) {
+  constructor(size: ScreenSize = DEFAULT_SCREEN, opts: ScreenOptions = {}) {
     this.cols = Math.max(1, Math.floor(size.cols))
     this.rows = Math.max(1, Math.floor(size.rows))
     this.main = this.newBuffer()
     this.alt = this.newBuffer()
+    this.markPrefix = opts.mark
   }
 
   /** Feeds output in; it may stop anywhere, mid-sequence included. */
@@ -171,11 +203,59 @@ export class TerminalScreen {
     return off
   }
 
+  /** Each visible row's wrap flag, top to bottom, as xterm's isWrapped. */
+  wrappedRows(): boolean[] {
+    return this.grid().map((r) => r.wrapped === true)
+  }
+
+  /** What lies from the latest verified prompt mark to the cursor (HOLD-C R6 H6-3): null where no mark was seen (or the screen was
+   *  made without its prefix), the alternate screen is up, the mark has scrolled off, or a wipe, a reset, inserted or deleted lines or a
+   *  scroll of a region or downward has lost its place. */
+  promptLine(): PromptLine | null {
+    const mark = this.markCell
+    if (!mark) return null
+    const top = mark.row - this.scrolled
+    if (top < 0) return null
+    const grid = this.main.grid
+    const endX = this.wrapPending ? this.cols : this.x
+    if (this.y < top || (this.y === top && endX < mark.x)) return { text: '', oneLine: false }
+    let text = ''
+    let oneLine = true
+    for (let r = top; r <= this.y; r++) {
+      if (r > top && !this.wraps(r)) oneLine = false
+      text += grid[r].slice(r === top ? mark.x : 0, r === this.y ? endX : this.cols).join('')
+    }
+    return { text, oneLine }
+  }
+
+  /** The logical line the cursor is on, its rows joined across wraps (H6-2): the cells before the cursor, untrimmed, and those after it,
+   *  trailing blanks trimmed. Null on the alternate screen. */
+  cursorLine(): { before: string; after: string } | null {
+    if (this.inAlt) return null
+    const grid = this.main.grid
+    const endX = this.wrapPending ? this.cols : this.x
+    let start = this.y
+    while (start > 0 && this.wraps(start)) start--
+    let before = ''
+    for (let r = start; r < this.y; r++) before += grid[r].join('')
+    before += grid[this.y].slice(0, endX).join('')
+    let after = grid[this.y].slice(endX).join('')
+    for (let r = this.y + 1; r < this.rows && this.wraps(r); r++) after += grid[r].join('')
+    return { before, after: after.trimEnd() }
+  }
+
+  /** Whether row `r` continues the one above: wrapped into, or that row filled to its last column (readline moves into its own wrapped
+   *  row with a line feed, which clears the flag). */
+  private wraps(r: number): boolean {
+    const grid = this.main.grid
+    return grid[r].wrapped === true || grid[r - 1][this.cols - 1] !== ' '
+  }
+
   private get buf(): ScreenBuffer {
     return this.inAlt ? this.alt : this.main
   }
 
-  private grid(): string[][] {
+  private grid(): Row[] {
     return this.buf.grid
   }
 
@@ -183,11 +263,11 @@ export class TerminalScreen {
     return { grid: this.blankGrid(), top: 0, bottom: this.rows - 1, saved: { x: 0, y: 0 } }
   }
 
-  private blankRow(): string[] {
+  private blankRow(): Row {
     return new Array<string>(this.cols).fill(' ')
   }
 
-  private blankGrid(): string[][] {
+  private blankGrid(): Row[] {
     return Array.from({ length: this.rows }, () => this.blankRow())
   }
 
@@ -208,6 +288,8 @@ export class TerminalScreen {
       case 0x0b:
       case 0x0c:
         this.lineFeed()
+        // As xterm: a line feed into a row clears its wrap flag (a scroll's new row has none).
+        this.grid()[this.y].wrapped = false
         break
       case 0x08:
         this.x = Math.max(0, this.x - 1)
@@ -268,6 +350,9 @@ export class TerminalScreen {
 
   private endOsc(): void {
     this.state = GROUND
+    if (this.markPrefix !== undefined && this.seq.startsWith(this.markPrefix)) {
+      this.markCell = this.inAlt ? null : { row: this.scrolled + this.y, x: this.wrapPending ? this.cols : this.x }
+    }
     const sep = this.seq.indexOf(';')
     const id = sep < 0 ? this.seq : this.seq.slice(0, sep)
     if (id === '0' || id === '2') this.title = sep < 0 ? '' : this.seq.slice(sep + 1)
@@ -286,6 +371,7 @@ export class TerminalScreen {
       if (this.autowrap) {
         this.x = 0
         this.lineFeed()
+        grid[this.y].wrapped = true
       }
       this.wrapPending = false
     }
@@ -317,6 +403,11 @@ export class TerminalScreen {
 
   private scrollUp(n: number): void {
     const grid = this.grid()
+    // The whole main screen scrolling moves the mark's row up with the rest; a region's scroll moves only some rows.
+    if (!this.inAlt) {
+      if (this.buf.top === 0 && this.buf.bottom === this.rows - 1) this.scrolled += n
+      else this.markCell = null
+    }
     for (let i = 0; i < n; i++) {
       const [gone] = grid.splice(this.buf.top, 1)
       if (this.buf.top === 0 && !this.inAlt) {
@@ -329,6 +420,7 @@ export class TerminalScreen {
 
   private scrollDown(n: number): void {
     const grid = this.grid()
+    this.markCell = null
     for (let i = 0; i < n; i++) {
       grid.splice(this.buf.bottom, 1)
       grid.splice(this.buf.top, 0, this.blankRow())
@@ -347,6 +439,7 @@ export class TerminalScreen {
     this.inAlt = false
     this.autowrap = true
     this.title = ''
+    this.markCell = null
     this.moveTo(0, 0)
   }
 
@@ -473,6 +566,7 @@ export class TerminalScreen {
           if (!this.inAlt) {
             this.alt.grid = this.blankGrid()
             this.inAlt = true
+            this.markCell = null
           }
         } else {
           this.inAlt = false
@@ -482,9 +576,11 @@ export class TerminalScreen {
     }
   }
 
-  private eraseInLine(row: string[], mode: number): void {
+  private eraseInLine(row: Row, mode: number): void {
     const [from, to] = mode === 0 ? [this.x, this.cols] : mode === 1 ? [0, this.x + 1] : [0, this.cols]
     for (let x = from; x < to; x++) row[x] = ' '
+    // As xterm: erasing a row from its first cell clears its wrap flag.
+    if (from === 0 && mode !== 1) row.wrapped = false
   }
 
   private eraseInDisplay(mode: number): void {
@@ -493,9 +589,11 @@ export class TerminalScreen {
       this.eraseInLine(grid[this.y], 0)
       for (let y = this.y + 1; y < this.rows; y++) grid[y] = this.blankRow()
     } else if (mode === 1) {
+      this.markCell = null
       this.eraseInLine(grid[this.y], 1)
       for (let y = 0; y < this.y; y++) grid[y] = this.blankRow()
     } else if (mode === 2) {
+      this.markCell = null
       for (let y = 0; y < this.rows; y++) grid[y] = this.blankRow()
     }
     // 3 clears the scrollback, which this model doesn't keep; the screen stays as it is.
@@ -503,6 +601,7 @@ export class TerminalScreen {
 
   private insertLines(n: number): void {
     if (this.y < this.buf.top || this.y > this.buf.bottom) return
+    this.markCell = null
     const grid = this.grid()
     for (let i = 0; i < Math.min(n, this.buf.bottom - this.y + 1); i++) {
       grid.splice(this.buf.bottom, 1)
@@ -513,6 +612,7 @@ export class TerminalScreen {
 
   private deleteLines(n: number): void {
     if (this.y < this.buf.top || this.y > this.buf.bottom) return
+    this.markCell = null
     const grid = this.grid()
     for (let i = 0; i < Math.min(n, this.buf.bottom - this.y + 1); i++) {
       grid.splice(this.y, 1)

@@ -179,3 +179,144 @@ describe('resizeReportOf', () => {
     expect(resizeReportOf(`${E}[8;99999;99999t`)).toEqual({ cols: 1000, rows: 500 })
   })
 })
+
+// HOLD-C R6 (H6-2, H6-3): the screen rule. The screen records where the shell's verified prompt mark was drawn, as it parses it, and
+// says what lies from there to the cursor and whether it is one logical line (every row break between them a wrap); and the cursor's
+// own logical line, joined across wraps.
+describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
+  const MARK = `${E}]7378;${'v'.repeat(32)}\x07`
+  const HOOKED = `${E}]7378;${'v'.repeat(32)};H\x07`
+  const marked = (raw: string, cols = 20, rows = 6): TerminalScreen => {
+    const s = new TerminalScreen({ cols, rows }, { mark: `7378;${'v'.repeat(32)}` })
+    s.write(raw)
+    return s
+  }
+
+  it('no mark seen, or no mark prefix given: no prompt line', () => {
+    expect(marked('$ abc').promptLine()).toBeNull()
+    const plain = new TerminalScreen({ cols: 20, rows: 6 })
+    plain.write(`$ ${MARK}abc`)
+    expect(plain.promptLine()).toBeNull()
+  })
+
+  it('the text from the mark to the cursor, on one row', () => {
+    expect(marked(`user@host:~$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true })
+    expect(marked(`$ ${HOOKED}`).promptLine()).toEqual({ text: '', oneLine: true })
+    // An accepted mark ('c' nonce letters) or another 7378 is no prompt mark.
+    expect(marked(`$ ${E}]7378;${'c'.repeat(32)};C\x07x`).promptLine()).toBeNull()
+    expect(marked(`$ ${E}]7379;${'v'.repeat(32)}\x07x`).promptLine()).toBeNull()
+  })
+
+  it('the latest mark counts; a backspace and an erase take text back', () => {
+    expect(marked(`$ ${MARK}old\r\n$ ${MARK}ne\b \bw`).promptLine()).toEqual({ text: 'nw', oneLine: true })
+    expect(marked(`$ ${MARK}abcdef${E}[3D${E}[K`).promptLine()).toEqual({ text: 'abc', oneLine: true })
+  })
+
+  it('a line typed past the last column wraps: one logical line, its text joined', () => {
+    // 20 columns: "$ " then 25 letters, the row filled and autowrapped.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}bcdefgh`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bcdefgh', oneLine: true })
+    // The prompt itself wraps (bash 3.2's long prompt): the mark is on the second row.
+    expect(marked(`${'p'.repeat(25)}$ ${MARK}claude`).promptLine()).toEqual({ text: 'claude', oneLine: true })
+  })
+
+  it('readline moving down into its own wrapped row with a line feed is still a wrap: the row above is filled to the last column', () => {
+    // The letters fill the row; readline then writes "\r\n" (or " \r") and goes on: xterm clears isWrapped on a line feed.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}\r\nbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
+    expect(marked(`$ ${MARK}${'a'.repeat(18)} \rbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
+  })
+
+  it('a line feed after a row that is not full is a line entered: not one logical line', () => {
+    expect(marked(`$ ${MARK}claude\r\nWelcome`).promptLine()).toEqual({ text: 'claude' + ' '.repeat(12) + 'Welcome', oneLine: false })
+    // bash 3.2's long prompt wrapped, a line entered at it: the break after the typed text is a line feed.
+    expect(marked(`${'p'.repeat(25)}$ ${MARK}ls\r\nx`).promptLine()!.oneLine).toBe(false)
+  })
+
+  it('the cursor before the mark, or moved above it: not one line', () => {
+    expect(marked(`$ ${MARK}abc\r`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`\r\n$ ${MARK}abc${E}[1;1H`).promptLine()!.oneLine).toBe(false)
+  })
+
+  it('a mark drawn with a wrap pending (the prompt filling its row) starts on the next row', () => {
+    expect(marked(`${'p'.repeat(20)}${MARK}ab`).promptLine()).toEqual({ text: 'ab', oneLine: true })
+    expect(marked(`${'p'.repeat(20)}${MARK}`).promptLine()).toEqual({ text: '', oneLine: true })
+  })
+
+  it('a cursor with a wrap pending is after the last column', () => {
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}`).promptLine()).toEqual({ text: 'a'.repeat(18), oneLine: true })
+  })
+
+  it('scrolling keeps the mark\'s place, until it scrolls off the screen', () => {
+    expect(marked(`${'x\r\n'.repeat(5)}$ ${MARK}${'a'.repeat(18)}bc`, 20, 6).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true })
+    expect(marked(`$ ${MARK}ls\r\n${'x\r\n'.repeat(5)}`, 20, 6).promptLine()).toBeNull()
+    // A full-screen scroll (CSI S) moves it up with the rest.
+    expect(marked(`\r\n\r\n$ ${MARK}ab${E}[1S`).promptLine()).toEqual({ text: 'ab' + ' '.repeat(20), oneLine: false })
+  })
+
+  it('the alternate screen, a wipe, a reset, inserted or deleted lines or a region scroll lose the mark', () => {
+    expect(marked(`$ ${MARK}vim${E}[?1049h`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}vim${E}[?1049h${E}[?1049l`).promptLine()).toBeNull()
+    // A mark printed on the alternate screen is none, there or back on the main one.
+    expect(marked(`${E}[?1049h$ ${MARK}x`).promptLine()).toBeNull()
+    expect(marked(`${E}[?1049h$ ${MARK}x${E}[?1049l`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[2J`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[1J`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}c`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[L`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[M`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[T`).promptLine()).toBeNull()
+    // A reverse index above the top of the screen scrolls down; elsewhere it only moves the cursor up.
+    expect(marked(`\r\n$ ${MARK}x${E}M`).promptLine()).not.toBeNull()
+    expect(marked(`$ ${MARK}x${E}M`).promptLine()).toBeNull()
+    expect(marked(`$ ${MARK}x${E}[2;4r${E}[4;1H\n`).promptLine()).toBeNull()
+    // An erase below the cursor keeps it.
+    expect(marked(`$ ${MARK}x${E}[J`).promptLine()).toEqual({ text: 'x', oneLine: true })
+  })
+
+  it('wrap flags follow xterm\'s isWrapped: set by an autowrap, cleared by a line feed into the row, carried by a scroll', async () => {
+    const raws = [
+      `${'a'.repeat(25)}\r\nb`,
+      `${'a'.repeat(45)}`,
+      `${'a'.repeat(20)}\r\nb`,
+      `${'a'.repeat(25)}${E}[1;1H\n${E}[2;1Hz`,
+      `${'x\r\n'.repeat(4)}${'a'.repeat(50)}`,
+      // An erase from a row's first cell clears its flag (to its end, the whole row, or below); one before the cursor, or from a
+      // later cell, keeps it.
+      `${'a'.repeat(25)}\r${E}[K`,
+      `${'a'.repeat(25)}\r${E}[2K`,
+      `${'a'.repeat(25)}\r${E}[J`,
+      `${'a'.repeat(25)}\r${E}[1K`,
+      `${'a'.repeat(25)}${E}[3G${E}[K`,
+    ]
+    for (const raw of raws) {
+      const term = new HeadlessTerminal({ cols: 20, rows: 6, allowProposedApi: true, scrollback: 0 })
+      await new Promise<void>((resolve) => term.write(raw, resolve))
+      const want: boolean[] = []
+      for (let i = 0; i < 6; i++) want.push(term.buffer.active.getLine(term.buffer.active.viewportY + i)?.isWrapped ?? false)
+      term.dispose()
+      const s = new TerminalScreen({ cols: 20, rows: 6 })
+      s.write(raw)
+      expect(s.wrappedRows(), JSON.stringify(raw)).toEqual(want)
+    }
+  })
+
+  it('cursorLine: the cursor\'s logical line, joined across wraps, before the cursor and after it', () => {
+    const s = (raw: string): TerminalScreen => { const t = new TerminalScreen({ cols: 20, rows: 6 }); t.write(raw); return t }
+    expect(s('C:\\repo>').cursorLine()).toEqual({ before: 'C:\\repo>', after: '' })
+    expect(s('out\r\n\r\nC:\\repo>ab').cursorLine()).toEqual({ before: 'C:\\repo>ab', after: '' })
+    expect(s(`C:\\repo>${'a'.repeat(20)}b`).cursorLine()).toEqual({ before: `C:\\repo>${'a'.repeat(20)}b`, after: '' })
+    expect(s('C:\\repo>abc\b\b').cursorLine()).toEqual({ before: 'C:\\repo>a', after: 'bc' })
+    // ConPTY repainting a wrapped line with a cursor move: the row above is filled to its last column.
+    expect(s(`C:\\${'r'.repeat(17)}${E}[2;1H>x`).cursorLine()).toEqual({ before: `C:\\${'r'.repeat(17)}>x`, after: '' })
+    // What follows on a wrapped row after the cursor.
+    expect(s(`C:\\repo>${'a'.repeat(15)}${E}[1;9H`).cursorLine()).toEqual({ before: 'C:\\repo>', after: 'a'.repeat(15) })
+    expect(s('x').cursorLine()).toEqual({ before: 'x', after: '' })
+    // A wrap pending: the cursor is after the last column.
+    expect(s(`C:\\repo>${'a'.repeat(12)}`).cursorLine()).toEqual({ before: `C:\\repo>${'a'.repeat(12)}`, after: '' })
+  })
+
+  it('cursorLine on the alternate screen is null', () => {
+    const t = new TerminalScreen({ cols: 20, rows: 6 })
+    t.write(`C:\\repo>${E}[?1049hx`)
+    expect(t.cursorLine()).toBeNull()
+  })
+})

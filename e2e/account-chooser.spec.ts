@@ -50,6 +50,27 @@ test.beforeAll(() => {
   ensureE2eBuild()
 })
 
+/** The worlds open now: a failed case prints why the switch gate refused each key in them. */
+const openWorlds = new Set<World>()
+
+/** The switch gate's refusals in a world's app.log, each with its reason code (HOLD-C R6 H6-5). */
+function gateRefusals(w: World): string[] {
+  try {
+    return fs.readFileSync(path.join(w.userData, 'app.log'), 'utf-8').split('\n').filter((l) => l.includes('[switch gate]'))
+  } catch {
+    return []
+  }
+}
+
+// eslint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return
+  for (const w of openWorlds) {
+    const lines = gateRefusals(w)
+    console.log(`[account-chooser] ${testInfo.title}: the switch gate's refusals (${w.userData}):\n${lines.length ? lines.join('\n') : '(none)'}`)
+  }
+})
+
 // ── The app and its scratch world ─────────────────────────────────────────────────────────
 
 /** The app on a fresh scratch home and registry. `prepare` changes the world before it opens. */
@@ -80,11 +101,14 @@ async function openWorld(label: string, prepare: (home: ChooserHome) => void = (
   await dismissOnboarding(page)
   await page.waitForLoadState('domcontentloaded')
   await expect(page.locator(`button[title^="${LAUNCH_TITLE.claude}"]`).first()).toBeVisible({ timeout: 30_000 })
-  return { app, page, home, userData }
+  const w = { app, page, home, userData }
+  openWorlds.add(w)
+  return w
 }
 
 async function closeWorld(w: World | undefined): Promise<void> {
   if (!w) return
+  openWorlds.delete(w)
   await quitApp(w.app)
   removeChooserHome(w.home)
 }

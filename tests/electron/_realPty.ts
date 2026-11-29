@@ -157,7 +157,7 @@ export class RealTerminal {
       env = { ...env, ...integrationEnv(kind, env, path, nonce), ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }) }
       args = [...args, ...integrationArgs(kind, path)]
     }
-    this.marks = nonce === null ? null : createPromptMarkFilter(nonce, { conpty: process.platform === 'win32' })
+    this.marks = nonce === null ? null : createPromptMarkFilter(nonce)
     this.proc = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
     this.proc.onData((chunk) => {
       const d = this.marks ? this.marks.push(chunk) : chunk

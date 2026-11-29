@@ -24,6 +24,7 @@ import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExi
 import { FakeTerminal, ID, ID2, keys, typeAt, arm } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
 import type { TermScript } from './_switchTerminal'
+import { MARK_WAIT_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
@@ -36,6 +37,8 @@ interface Run {
   outcome: SwitchOutcome
   recorded: Array<{ accountId: string; start: { at: number; commands: string[] }; sessionId: string | null }>
   progress: string[]
+  /** What the gate wrote to main's log for each key it refused (HOLD-C R6 H6-5). */
+  logs: string[]
 }
 
 async function run(script: TermScript, over: Partial<SwitchContext> = {}, req: Partial<SwitchRequest> = {}, prep?: (t: FakeTerminal) => void): Promise<Run> {
@@ -43,12 +46,13 @@ async function run(script: TermScript, over: Partial<SwitchContext> = {}, req: P
   prep?.(t)
   const recorded: Run['recorded'] = []
   const progress: string[] = []
+  const logs: string[] = []
   const target = script.agent === 'codex' ? CODEX_B : B
   const io = t.io()
   const outcome = await runAccountSwitch(
     { terminalId: 't1', targetId: target.id, shellType: script.family === 'posix' ? 'gitbash' : script.family, ...req },
     {
-      io: { ...io, progress: (p) => progress.push(p.step) },
+      io: { ...io, progress: (p) => progress.push(p.step), log: (l) => logs.push(l) },
       target,
       agent: script.agent,
       // As main's record holds it once a look saw the agent up (limitLook.ts seenUpAt): the OS's "only the shell" is its exit (F4).
@@ -58,7 +62,7 @@ async function run(script: TermScript, over: Partial<SwitchContext> = {}, req: P
       ...over,
     },
   )
-  return { t, outcome, recorded, progress }
+  return { t, outcome, recorded, progress, logs }
 }
 
 const claude = (over: Partial<TermScript> = {}): TermScript => ({ agent: 'claude', family: 'posix', start: 'idle', exit: 'hint', ...over })
@@ -433,11 +437,14 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
     expect(LINE_CLEAR.cmd).toBe('\u001b')
   })
 
-  it('enters nothing when the line never shows', async () => {
+  // HOLD-C R6 H6-3: a shell key goes only where the screen shows the shell's line ending with what the switch typed there, so the
+  // Backspaces that would take back a first part the shell never drew are refused too, and the switch types nothing more.
+  it('enters nothing when the line never shows, and types nothing more where the screen does not show what it typed', async () => {
     const r = await run(claude({ start: 'gone-hint', shellDead: true }))
-    expect(r.outcome).toEqual({ kind: 'didnt-start', line: `export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}` })
-    // Nothing proved the shell was the receiver, so what was typed is taken back with Backspaces and no key that does more (SW3-8).
-    expect(r.t.writes.slice(-1)).toEqual(['\x7f'.repeat(ECHO_PROBE_CHARS)])
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed' })
+    expect(r.t.writes.slice(-1)).toEqual([`export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --model opus --resume ${ID}`.slice(0, ECHO_PROBE_CHARS)])
+    expect(r.t.writes.join('')).not.toContain('\x7f')
+    expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
     expect(r.recorded).toEqual([])
   })
 
@@ -472,22 +479,25 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
 
   it('gives up on a shell that echoes nothing of the first part after one wait, and types no more', async () => {
     const r = await run(claude({ shellCharMs: 5000 }))
-    expect(r.outcome).toMatchObject({ kind: 'didnt-start' })
+    // The take-back is a shell key, and the screen does not show the first part it would take back (H6-3): refused, after the gate's
+    // wait for the prompt.
+    expect(r.outcome).toMatchObject({ kind: 'exit-unconfirmed' })
+    expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
     expect(r.t.writes).not.toContain(LINE.slice(ECHO_PROBE_CHARS))
     const typedAt = r.t.writeClocks[r.t.writes.indexOf(LINE.slice(0, ECHO_PROBE_CHARS))]
     const wait = r.t.clock - typedAt
-    expect(wait).toBeGreaterThanOrEqual(ECHO_MS + ECHO_PROBE_CHARS * ECHO_SLOW_CHAR_MS)
-    expect(wait).toBeLessThanOrEqual(ECHO_MS + ECHO_PROBE_CHARS * ECHO_SLOW_CHAR_MS + 2 * POLL_MS)
+    expect(wait).toBeGreaterThanOrEqual(ECHO_MS + ECHO_PROBE_CHARS * ECHO_SLOW_CHAR_MS + MARK_WAIT_MS)
+    expect(wait).toBeLessThanOrEqual(ECHO_MS + ECHO_PROBE_CHARS * ECHO_SLOW_CHAR_MS + MARK_WAIT_MS + 2 * POLL_MS)
     expect(r.t.ran.filter(Boolean)).toEqual([])
   })
 
   it('gives up on a shell that read the first part and stopped, after a wait that follows how long that took', async () => {
     const r = await run(claude({ shellCharMs: 40, shellStallsAfter: ECHO_PROBE_CHARS }))
-    expect(r.outcome).toMatchObject({ kind: 'didnt-start' })
-    // The rest was typed, never shown, and taken back out with the line's clear: nothing ran. The first part showed at the shell, so
-    // it is the shell that holds all of it and its own clear takes all of it (a Backspace for each character would be as long).
-    expect(r.t.writes).toContain(LINE.slice(ECHO_PROBE_CHARS))
-    expect(r.t.writes.slice(-1)).toEqual([LINE_CLEAR.posix])
+    // The rest was typed and never shown, so the screen does not end with what was typed: the line's clear is a shell key and is
+    // refused (H6-3), and nothing ran.
+    expect(r.outcome).toMatchObject({ kind: 'exit-unconfirmed' })
+    expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
+    expect(r.t.writes.slice(-1)).toEqual([LINE.slice(ECHO_PROBE_CHARS)])
     expect(r.t.ran.filter(Boolean)).toEqual([])
     const typedAt = r.t.writeClocks[r.t.writes.indexOf(LINE.slice(ECHO_PROBE_CHARS))]
     // ECHO_MS, and for each of the rest twice the time the first part took a character (as the
@@ -495,8 +505,8 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
     const rest = LINE.length - ECHO_PROBE_CHARS
     const perChar = Math.ceil((ECHO_PROBE_CHARS * 40 + POLL_MS) / ECHO_PROBE_CHARS)
     const wait = r.t.clock - typedAt
-    expect(wait).toBeGreaterThanOrEqual(ECHO_MS + rest * 2 * 40)
-    expect(wait).toBeLessThanOrEqual(ECHO_MS + rest * 2 * perChar + 2 * POLL_MS)
+    expect(wait).toBeGreaterThanOrEqual(ECHO_MS + rest * 2 * 40 + MARK_WAIT_MS)
+    expect(wait).toBeLessThanOrEqual(ECHO_MS + rest * 2 * perChar + MARK_WAIT_MS + 2 * POLL_MS)
   })
 
   it('refuses when a shell of another family reported since: one started inside this one', async () => {
@@ -604,9 +614,11 @@ describe('Codex', () => {
     expect(r.outcome).toEqual({ kind: 'fresh', why: 'not-found' })
   })
 
-  it("says the new session didn't start when its line never showed", async () => {
+  it("types nothing more when the new session's line never showed (HOLD-C R6 H6-3: its take-back is refused)", async () => {
     const r = await run(codex({ relaunch: ['not-found', 'box'], deadAfterRelaunches: 1 }))
-    expect(r.outcome).toEqual({ kind: 'didnt-start', line: `& { $env:CODEX_HOME = 'C:\\Users\\me\\.codex-b'; codex -m gpt-5.6-sol }` })
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true })
+    expect(r.logs).toEqual(['[switch gate] t1: shell key refused: screen-mismatch'])
+    expect(r.t.writes.join('')).not.toContain('\x7f')
   })
 
   it('keeps a worker\'s approval and sandbox flags', async () => {
@@ -880,7 +892,9 @@ describe('G1: a line longer than the pane can show', () => {
   it('is given up on at the lock\'s end through the whole switch too, not minutes later (the engine hands its deadline on)', async () => {
     const instructions = 'Termpolis memory for this folder; '.repeat(40).trim()
     const r = await run(codex({ start: 'gone-hint', shellCharMs: 150 }), {}, { instructions })
-    expect(r.outcome.kind).toBe('didnt-start')
+    // The line never showed whole, so its clear is refused (H6-3) or past the lock: nothing more is typed either way.
+    expect(r.outcome.kind).toBe('exit-unconfirmed')
+    expect(r.t.ran.filter(Boolean)).toEqual([])
     expect(r.t.clock).toBeLessThanOrEqual(LOCK_MS + 2 * POLL_MS)
   })
 })

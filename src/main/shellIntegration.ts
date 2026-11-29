@@ -53,6 +53,11 @@ import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
  * mark, as the output arrives, to PROMPT_MARK, of the same length (the renderer's offsets match main's), and every other 7378 sequence to
  * 7379, so a mark in the output buffer is one this terminal's shell printed: nothing else knows the nonce, and nothing can print
  * PROMPT_MARK itself (its letters are no nonce's).
+ *
+ * HOLD-C R6: after the nonce a mark may carry a suffix. `;H` is a prompt mark from a shell that prints accepted marks; `;P;<folder>` is
+ * cmd's own prompt with the folder it shows; `;C` is an accepted mark, printed as the shell takes a line. Whether a line was entered is
+ * read from these marks or from the drawn screen, never from line feeds: ConPTY passes marks through ahead of the text it paints, and
+ * readline wraps long lines.
  */
 export const PROMPT_NONCE_ENV = 'TERMPOLIS_PROMPT_NONCE'
 /** The OSC number the mark is printed under, and the one any other use of it is rewritten to. */
@@ -66,101 +71,140 @@ export const PROMPT_MARK_HEAD = MARK_OSC + 'v'.repeat(PROMPT_NONCE_CHARS)
 export const PROMPT_MARK = PROMPT_MARK_HEAD + '\x07'
 /** The same, ended by ST, as cmd's PROMPT prints it (a cmd prompt has no BEL), kept the length it came in (HOLD-C R5 H5-2). */
 export const PROMPT_MARK_ST = PROMPT_MARK_HEAD + '\x1b\\'
+/** A verified accepted mark's text up to its suffix (HOLD-C R6 H6-1, H6-3): the shell printed `<nonce>;C` as it took a line the user
+ *  entered (PowerShell's PSConsoleHostReadLine returning, bash's PS0, zsh's preexec, fish's fish_preexec). Its letters are no nonce's
+ *  and differ from a prompt mark's. */
+export const ACCEPT_MARK_HEAD = MARK_OSC + 'c'.repeat(PROMPT_NONCE_CHARS)
+/** A verified accepted mark, as main's buffer holds it. */
+export const ACCEPT_MARK = ACCEPT_MARK_HEAD + ';C\x07'
+/** A verified prompt mark from a shell whose integration prints an accepted mark for each line it takes (`<nonce>;H`). */
+export const HOOKED_MARK = PROMPT_MARK_HEAD + ';H\x07'
 /** The shells whose integration prints the mark at the end of each prompt (HOLD-C R5 H5-2): an unknown shell has no integration. */
 export const nonceShell = (kind: ShellKind): boolean => kind !== 'unknown'
 
-/** Where the latest verified prompt mark in `raw` is, and its length; null for none. */
-export function lastPromptMark(raw: string): { at: number; len: number } | null {
+/** A control character: none is in a mark's path. */
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/
+
+/** The longest mark held across chunks while it may still be one (a cmd mark carries its folder's path). */
+const MARK_HOLD_MAX = 4096
+
+/** A verified prompt mark found in the output: where, its length, whether its shell prints accepted marks (`;H`), and the folder a cmd
+ *  prompt with Termpolis's own PROMPT showed (`;P;<path>`, HOLD-C R6 H6-2), null for any other. */
+export interface FoundMark {
+  at: number
+  len: number
+  hooked: boolean
+  path: string | null
+}
+
+/** Where the latest verified prompt mark in `raw` is, its length and what it says; null for none. */
+export function lastPromptMark(raw: string): FoundMark | null {
   const at = raw.lastIndexOf(PROMPT_MARK_HEAD)
   if (at < 0) return null
-  return { at, len: raw.startsWith(PROMPT_MARK, at) ? PROMPT_MARK.length : PROMPT_MARK_ST.length }
+  let i = at + PROMPT_MARK_HEAD.length
+  let hooked = false
+  let path: string | null = null
+  if (raw.startsWith(';H', i)) {
+    hooked = true
+    i += 2
+  } else if (raw.startsWith(';P;', i)) {
+    const bel = raw.indexOf('\x07', i)
+    const st = raw.indexOf('\x1b\\', i)
+    const end = bel < 0 ? st : st < 0 ? bel : Math.min(bel, st)
+    if (end > i + 3) {
+      path = raw.slice(i + 3, end)
+      i = end
+    }
+  }
+  const len = i - at + (raw[i] === '\x07' ? 1 : raw.startsWith('\x1b\\', i) ? 2 : 0)
+  return { at, len, hooked, path }
 }
 
 /** Whether `raw` holds a verified prompt mark. */
 export const hasPromptMark = (raw: string): boolean => raw.includes(PROMPT_MARK_HEAD)
+
+/** Whether `raw` holds a verified accepted mark at or after `from`: a line the shell took after the prompt there (H6-1, H6-3). */
+export const acceptedAfter = (raw: string, from: number): boolean => raw.includes(ACCEPT_MARK_HEAD, from)
 
 export interface PromptMarkFilter {
   /** The chunk with each mark checked, all but a tail that may be the start of one, which is held for the next chunk. */
   push(chunk: string): string
   /** What is held, with a 7378 in it voided: the output's end. */
   flush(): string
-  /** How many verified marks the shell has printed, and whether a line was entered after the latest (HOLD-C R5 H5-1W/U (b)): a line
-   *  feed after it, or a 133;C. Each mark ends its prompt, so only a line entered there, or what that line ran, prints either. */
+  /** How many verified prompt marks the shell has printed, whether it took a line after the latest (an accepted mark after it, HOLD-C
+   *  R6: never a line feed), whether that prompt's shell prints accepted marks, and the folder its cmd prompt showed. */
   state(): PromptState
 }
 
-export interface PromptState { marks: number; entered: boolean }
+export interface PromptState { marks: number; entered: boolean; hooked: boolean; path: string | null }
 
-export interface PromptMarkOptions {
-  /** Windows: ConPTY passes a sequence through as it comes, ahead of the text and line breaks it paints, so the line break before a
-   *  prompt can arrive after the prompt's mark. A line feed counts as a line entered only once text has followed the mark (the prompt,
-   *  or what was typed at it); a 133;C always counts. A line is entered by typing it, so its text comes first. */
-  conpty?: boolean
+/** What a mark's body (between `ESC ] 7378 ;` and its end) is under `nonce`: a prompt mark (plain, hooked, or with cmd's folder), an
+ *  accepted mark, or nothing (void). */
+function markKind(body: string, nonce: string | null): { kind: 'prompt' | 'accepted'; hooked: boolean; path: string | null } | null {
+  if (nonce === null || !body.startsWith(nonce)) return null
+  const s = body.slice(nonce.length)
+  if (s === '') return { kind: 'prompt', hooked: false, path: null }
+  if (s === ';H') return { kind: 'prompt', hooked: true, path: null }
+  if (s === ';C') return { kind: 'accepted', hooked: false, path: null }
+  if (s.startsWith(';P;') && s.length > 3 && !CONTROL.test(s.slice(3))) return { kind: 'prompt', hooked: false, path: s.slice(3) }
+  return null
 }
 
-/** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). */
-export function createPromptMarkFilter(nonce: string | null, opts: PromptMarkOptions = {}): PromptMarkFilter {
-  const bel = nonce === null ? null : MARK_OSC + nonce + '\x07'
-  const st = nonce === null ? null : MARK_OSC + nonce + '\x1b\\'
+/** Whether an unended body may still become a mark's: a start of the nonce, or the nonce and a start of a suffix. */
+function mayBeMark(body: string, nonce: string): boolean {
+  if (body.length <= nonce.length) return nonce.startsWith(body)
+  if (!body.startsWith(nonce)) return false
+  const s = body.slice(nonce.length)
+  if (s.length <= 3) return ';H'.startsWith(s) || ';C'.startsWith(s) || ';P;'.startsWith(s)
+  return s.startsWith(';P;') && !CONTROL.test(s.slice(3))
+}
+
+/** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). Each
+ *  verified mark is rewritten to the same length (PROMPT_MARK_HEAD or ACCEPT_MARK_HEAD and its suffix), every other 7378 to 7379. */
+export function createPromptMarkFilter(nonce: string | null): PromptMarkFilter {
   let held = ''
-  const state: PromptState = { marks: 0, entered: false }
-  // ConPTY: whether text has followed the latest mark, and where its escape sequences stand (none, after ESC, CSI, string, string's ESC).
-  let texted = false
-  let esc: 0 | 1 | 2 | 3 | 4 = 0
-  const scan = (text: string): void => {
-    for (const ch of text) {
-      const c = ch.charCodeAt(0)
-      if (esc === 0) {
-        if (c === 0x1b) esc = 1
-        else if (c === 0x0a) { if (texted) state.entered = true }
-        else if (c >= 0x20 && c !== 0x7f) texted = true
-      } else if (esc === 1) esc = ch === '[' ? 2 : ch === ']' || ch === 'P' || ch === '_' || ch === '^' ? 3 : 0
-      else if (esc === 2) { if (c >= 0x40 && c <= 0x7e) esc = 0 }
-      else if (esc === 3) { if (c === 0x07) esc = 0; else if (c === 0x1b) esc = 4 }
-      else esc = ch === '\\' ? 0 : 3
-    }
-  }
-  const seen = (text: string): string => {
-    if (state.marks > 0 && !state.entered) {
-      if (text.includes('\x1b]133;C')) state.entered = true
-      else if (!opts.conpty) state.entered = text.includes('\n')
-    }
-    if (opts.conpty && state.marks > 0 && !state.entered) scan(text)
-    return text
-  }
-  // Cut short at the chunk's end: what follows may finish it.
-  const cut = (rest: string, whole: string | null): boolean => whole !== null && rest.length < whole.length && whole.startsWith(rest)
+  const state: PromptState = { marks: 0, entered: false, hooked: false, path: null }
   const check = (text: string, end: boolean): string => {
     let out = ''
     let from = 0
     for (;;) {
       const at = text.indexOf(MARK_OSC, from)
       if (at < 0) break
+      out += text.slice(from, at)
+      const bodyAt = at + MARK_OSC.length
+      // The mark's end: BEL, or ST (ESC \). Any other ESC abandons it.
+      let stop = bodyAt
+      while (stop < text.length && text[stop] !== '\x07' && text[stop] !== '\x1b') stop++
+      const body = text.slice(bodyAt, stop)
+      const open = stop >= text.length - (text[stop] === '\x1b' ? 1 : 0)
       // A mark cut at the chunk's end: held whole, to be read with what follows.
-      if (!end && (cut(text.slice(at), bel) || cut(text.slice(at), st))) {
+      if (open && !end && nonce !== null && text.length - at <= MARK_HOLD_MAX && mayBeMark(body, nonce)) {
         held = text.slice(at)
-        return out + seen(text.slice(from, at))
+        return out
       }
-      out += seen(text.slice(from, at))
-      const whole = bel !== null && text.startsWith(bel, at) ? bel : st !== null && text.startsWith(st, at) ? st : null
-      if (whole !== null) {
-        out += whole === bel ? PROMPT_MARK : PROMPT_MARK_ST
-        from = at + whole.length
+      const term = open ? null : text[stop] === '\x07' ? '\x07' : text[stop + 1] === '\\' ? '\x1b\\' : null
+      const mark = term === null ? null : markKind(body, nonce)
+      if (term === null || mark === null) {
+        out += VOID_OSC
+        from = bodyAt
+        continue
+      }
+      if (mark.kind === 'accepted') {
+        out += ACCEPT_MARK_HEAD + ';C' + term
+        if (state.marks > 0) state.entered = true
+      } else {
+        out += PROMPT_MARK_HEAD + body.slice(PROMPT_NONCE_CHARS) + term
         state.marks++
         state.entered = false
-        texted = false
-        esc = 0
-      } else {
-        out += VOID_OSC
-        from = at + MARK_OSC.length
-        // The rest of a void mark is the sequence's, not text.
-        esc = 3
+        state.hooked = mark.hooked
+        state.path = mark.path
       }
+      from = stop + term.length
     }
     // The start of the mark's opening itself, cut at the end ("ESC ] 73"): held as well.
     const tail = end ? 0 : openingTail(text.slice(from))
     held = text.slice(text.length - tail)
-    return out + seen(text.slice(from, text.length - tail))
+    return out + text.slice(from, text.length - tail)
   }
   return {
     push: (chunk) => check(held + chunk, false),
@@ -236,8 +280,21 @@ if (-not $global:__termpolis_wrapped) {
       $tp = (Get-Location).ProviderPath
       if ($tp) { [Console]::Write("$([char]27)]9;9;$tp$([char]7)") }
     } catch { }
-    # The prompt mark ends the prompt (HOLD-C R5): after it only the line being typed.
-    return "$rendered$([char]27)]7378;$global:__termpolis_pn$([char]7)"
+    # The prompt mark ends the prompt (HOLD-C R5): after it only the line being typed. ";H" while the line reader below is ours, so each
+    # line it takes prints an accepted mark (HOLD-C R6 H6-1).
+    $h = ''
+    if ("\${function:PSConsoleHostReadLine}".Contains('__termpolis_inner_readline')) { $h = ';H' }
+    return "$rendered$([char]27)]7378;$global:__termpolis_pn$h$([char]7)"
+  }
+  # The accepted mark (HOLD-C R6 H6-1), as VS Code's integration does: PSReadLine's line reader wrapped, so a line it returns is announced
+  # before PowerShell runs it. Without PSReadLine there is none, and the prompt mark carries no ";H".
+  if (Test-Path Function:\\PSConsoleHostReadLine) {
+    $global:__termpolis_inner_readline = \${function:PSConsoleHostReadLine}
+    function global:PSConsoleHostReadLine {
+      $line = & $global:__termpolis_inner_readline
+      [Console]::Write("$([char]27)]7378;$global:__termpolis_pn;C$([char]7)")
+      $line
+    }
   }
   # lumopolis [folder]: opens the Lumopolis pane on a folder (this one by default). A lumopolis of the
   # person's own, from their profile, is left alone.
@@ -363,9 +420,12 @@ export const ZSH_ZSHRC = ZSH_HEADER +
   // prompt, so a mark cut between two chunks of output is seen at the next one.
   // The prompt mark (HOLD-C R5) ends the prompt itself: put back at the end of PS1 at every prompt, after a theme's own hook set it.
   `function __termpolis_report_cwd { builtin printf '\\033]7;file://%s%s\\007\\033]7377;ready\\007' "\${HOST-}" "$PWD"; ` +
-  `builtin local __termpolis_m=$'%{\\e]7378;'"\${__termpolis_pn-}"$'\\a%}'; PS1="\${PS1%"$__termpolis_m"}$__termpolis_m"; }\n` +
+  `builtin local __termpolis_m=$'%{\\e]7378;'"\${__termpolis_pn-}"$';H\\a%}'; PS1="\${PS1%"$__termpolis_m"}$__termpolis_m"; }\n` +
+  // The accepted mark (HOLD-C R6 H6-3): preexec runs as zsh takes a line to run it, so the prompt mark above says ";H".
+  `function __termpolis_accepted { builtin printf '\\033]7378;%s;C\\007' "\${__termpolis_pn-}"; }\n` +
   'builtin autoload -Uz add-zsh-hook\n' +
   'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi\n' +
+  'if ! add-zsh-hook preexec __termpolis_accepted 2>/dev/null; then preexec_functions+=(__termpolis_accepted); fi\n' +
   `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi\n` +
   'builtin true\n'
 
@@ -394,7 +454,11 @@ if not builtin set -q __termpolis_wrapped
         if builtin functions -q __termpolis_user_prompt
             __termpolis_user_prompt
         end
-        builtin printf '\\e]7378;%s\\a' "$__termpolis_pn"
+        builtin printf '\\e]7378;%s;H\\a' "$__termpolis_pn"
+    end
+    # The accepted mark (HOLD-C R6 H6-3): fish_preexec fires as fish takes a line to run it.
+    function __termpolis_accepted --on-event fish_preexec
+        builtin printf '\\e]7378;%s;C\\a' "$__termpolis_pn"
     end
     if not builtin functions -q lumopolis
         function lumopolis --description 'Map a folder in Lumopolis'
@@ -524,7 +588,13 @@ export function integrationEnv(
         `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
       // The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
       // person's own command, which may set PS1 (a prompt theme).
-      const mark = `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\\a\\]'; case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac`
+      // bash 4.4 and later print PS0 as they take a line to run it: the accepted mark (HOLD-C R6 H6-3), put back at the end of PS0 at
+      // every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash 3.2 has no PS0.
+      const mark = `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\\a\\]'; ` +
+        `if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then ` +
+        `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn};H\\a\\]'; __termpolis_p0='\\e]7378;\${__termpolis_pn};C\\a'; ` +
+        `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; fi; ` +
+        `case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac`
       const prior = existing.PROMPT_COMMAND
       // Ours first: if the user's own command errors or exits non-zero, the report has
       // already been written.
@@ -539,7 +609,10 @@ export function integrationEnv(
       const prior = existing.PROMPT && existing.PROMPT.trim() ? existing.PROMPT : '$p$g'
       // The prompt's start and end (OSC 133 A and B) around it, and the prompt mark with the nonce at its end (HOLD-C R5 H5-2), ended
       // by ST: a cmd prompt has no BEL. PROMPT stays in what cmd runs inherit: the nonce is theirs to read (a documented limit).
-      const mark = nonce ? `$e]7378;${nonce}$e\\` : ''
+      // With Termpolis's own prompt (none set, or $P$G), the mark carries the folder ($p, HOLD-C R6 H6-2): the switch's shell key checks
+      // the settled screen's line reads exactly that, '>' and what it typed. cmd has no hook for a line taken; any other prompt has no key.
+      const own = !existing.PROMPT?.trim() || existing.PROMPT.trim().toLowerCase() === '$p$g'
+      const mark = nonce ? (own ? `$e]7378;${nonce};P;$p$e\\` : `$e]7378;${nonce}$e\\`) : ''
       out.PROMPT = `$e]133;A$e\\$e]9;9;$p$e\\${prior}$e]133;B$e\\${mark}`
       if (scriptPath) out[CMD_MACROS_ENV] = `"${scriptPath}"`
       break
