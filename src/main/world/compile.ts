@@ -762,6 +762,13 @@ export function buildTours(g: Grouping, labels: Labels): Tour[] {
       steps: order.map((id) => ({ ids: [id], caption: labels.districts[id].subtitle || labels.districts[id].name }))
     })
   }
+  if (order.length === 1 && g.buildings.length >= 2) {
+    tours.push({
+      id: 'tour-walk-through-parts',
+      title: 'Walk through the parts',
+      steps: g.buildings.map(({ id }) => ({ ids: [id], caption: stopCaption(labels.buildings[id]) }))
+    })
+  }
   const follow = followRequest(g, labels)
   if (follow) tours.push(follow)
   return tours
