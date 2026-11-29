@@ -445,13 +445,14 @@ export function validateWorld(
   const badCount = (n: unknown): boolean => n !== undefined && !(Number.isInteger(n) && (n as number) >= 0)
   const badCapped = badCount(doc.filesCapped)
   const badUnreadable = badCount(doc.filesUnreadable)
+  const badTooLarge = badCount(doc.filesTooLarge)
   const badNested = badCount(doc.nestedCapped)
   const badRead = badCount(doc.filesRead)
   const badListed = badCount(doc.filesListed)
   const badTooling = badCount(doc.toolingFolders)
   const badProvisional = doc.provisional !== undefined && doc.provisional !== true
   const badNewer = doc.savedByNewer !== undefined && doc.savedByNewer !== true
-  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badCapped || badUnreadable || badNested || badRead || badListed || badTooling || badProvisional || badNewer || cargo || processes) {
+  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badCapped || badUnreadable || badTooLarge || badNested || badRead || badListed || badTooling || badProvisional || badNewer || cargo || processes) {
     const rest: Record<string, unknown> = { ...doc }
     if (cargo) rest.cargo = cargo
     if (processes) rest.processes = processes
@@ -459,6 +460,7 @@ export function validateWorld(
     if (badHand) delete rest.runtimeHandSet
     if (badCapped) delete rest.filesCapped
     if (badUnreadable) delete rest.filesUnreadable
+    if (badTooLarge) delete rest.filesTooLarge
     if (badNested) delete rest.nestedCapped
     if (badRead) delete rest.filesRead
     if (badListed) delete rest.filesListed

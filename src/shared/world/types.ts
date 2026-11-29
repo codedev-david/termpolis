@@ -94,6 +94,8 @@ export interface WorldDoc {
   nestedCapped?: number
   /** Source files left out because their names are not valid UTF-8, so no read finds them. Absent when there are none. */
   filesUnreadable?: number
+  /** Source files shown as parts but too large to read. */
+  filesTooLarge?: number
   /** How many top-level dot-folders (.github, .storybook and the like) held source files the world leaves out as
    *  tooling (look spec §9.1). Absent when none did. */
   toolingFolders?: number

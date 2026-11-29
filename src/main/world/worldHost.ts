@@ -27,6 +27,7 @@ import type { StageCache, StageFile } from './stageCache'
 import { RUNS_WAIT_MS, type TestRun } from './testStatus'
 import { cleanTranscriptFiles, readTranscriptRuns, TRANSCRIPT_CACHE_MS } from './transcriptRuns'
 import { MAX_DETECT_FILE_CHARS } from './detectors'
+import { SOURCE_TOO_LARGE } from './readCap'
 import { confinedReader, isCloneRoot } from './folderSafety'
 import {
   CANCELLED_MESSAGE,
@@ -284,15 +285,16 @@ export interface ReadHandle {
 const openForRead = (p: string): Promise<ReadHandle> => fsp.open(p, 'r')
 
 /**
- * Reads a UTF-8 file, or null when it is missing, not a file, bigger than `max`, or unreadable.
+ * Reads a UTF-8 file, or null when it is missing, not a file, or unreadable. Files bigger than `max` return the supplied size marker or null.
  * A bounded read: one buffer of the file's size + 1 bytes, never more, so a file that grows past what
  * stat said (one being written) reads as absent instead of being read without limit.
  */
-export async function readCapped(
+export async function readCapped<T = never>(
   p: string,
   max = MAX_READ_BYTES,
-  open: (p: string) => Promise<ReadHandle> = openForRead
-): Promise<string | null> {
+  open: (p: string) => Promise<ReadHandle> = openForRead,
+  oversized?: T
+): Promise<string | null | T> {
   let handle: ReadHandle
   try {
     handle = await open(p)
@@ -301,7 +303,8 @@ export async function readCapped(
   }
   try {
     const st = await handle.stat()
-    if (!st.isFile() || st.size > max) return null
+    if (!st.isFile()) return null
+    if (st.size > max) return oversized ?? null
     const buf = Buffer.alloc(st.size + 1)
     let filled = 0
     for (;;) {
@@ -623,7 +626,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const createStore = deps.createStore ?? createWorldStore
   const createAnnotations = deps.createAnnotations ?? createAnnotationStore
   const readFile = deps.readFile ?? ((p: string) => readCapped(p))
-  const readSource = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES))
+  const readSource = deps.readSource ?? deps.readFile ?? ((p: string) => readCapped(p, MAX_SOURCE_READ_BYTES, openForRead, SOURCE_TOO_LARGE))
   const glob = deps.glob ?? ((root: string, patterns: string[], opts: { signal: AbortSignal }) => globFiles(root, patterns, undefined, opts.signal))
   const now = deps.now ?? Date.now
   const provisionalMin = deps.provisionalMinFiles ?? PROVISIONAL_MIN_FILES
@@ -852,8 +855,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     return runs
   }
 
-  /** A cloned repository is someone else's content: its reads never follow a link out of the clone. */
-  const confinedTo = (root: string, read: (p: string) => Promise<string | null>): ((p: string) => Promise<string | null>) => {
+  /** Project reads never follow a link outside the folder. Injected readers can serve virtual local files. */
+  const confinedTo = <T,>(root: string, read: (p: string) => Promise<T>): ((p: string) => Promise<T | null>) => {
     const inside = confinedReader(root, read)
     return (p) => inside(p).catch(() => null)
   }
@@ -999,8 +1002,8 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const depsFor = (st: HostState, projectKey: string, snap: GraphSnapshot, head: WorldHead, llm: LabelDeps['llm'], stopped?: () => boolean): CompileDeps => {
     const root = String(snap.root).replace(/\/+$/, '')
     const cloned = isCloneRoot(st.userDataPath, root)
-    const rf = cloned ? confinedTo(root, readFile) : readFile
-    const rs = cloned ? confinedTo(root, readSource) : readSource
+    const rf = cloned || !deps.readFile ? confinedTo(root, readFile) : readFile
+    const rs = cloned || !(deps.readSource ?? deps.readFile) ? confinedTo(root, readSource) : readSource
     const label: LabelDeps = {
       llm,
       ...(stopped ? { stopped } : {}),
@@ -1010,7 +1013,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       cache: st.store.labelCache,
       excerpt: async (file, line) => {
         const text = await rs(`${root}/${file}`)
-        return text === null ? '' : excerptOf(text, line)
+        return typeof text === 'string' ? excerptOf(text, line) : ''
       }
     }
     return {
@@ -1258,13 +1261,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       return res.ok ? { ok: true, changed: res.changed } : res
     },
     // The structure of a folder main has not indexed yet, read and parsed here rather than on main's
-    // thread. A clone's reads never follow a link out of it.
+    // thread. Project reads never follow a link outside the folder.
     // Each text read is scanned for the compile that follows (prescans), so it reads no file again. For a compile in
     // flight (`opts.projectKey`, with its commit) the reads report progress, and a big listing is drawn as a first
     // map before they finish (drawFirst).
     snapshotFromFiles: async (root: unknown, opts?: { projectKey?: unknown; head?: unknown }) => {
       if (!isStr(root) || root === '') throw new Error('worldHost: root required')
-      const read = isCloneRoot(st.userDataPath, root) ? confinedTo(root, readSource) : readSource
+      const read = isCloneRoot(st.userDataPath, root) || !(deps.readSource ?? deps.readFile) ? confinedTo(root, readSource) : readSource
       const early = opts && isStr(opts.projectKey) && opts.projectKey !== '' ? opts.projectKey : null
       const head = isHead(opts?.head) ? opts.head : { head: '', dirty: false }
       const scans = new Map<string, StageFile | null>()

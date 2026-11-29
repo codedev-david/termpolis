@@ -29,14 +29,15 @@ export interface StageFile {
  * The stage cache layout and the meaning of what it holds. BUMP THIS whenever a boundary detector, the
  * import reader, the package reader, the service-name reader or the grouping rules (group.ts) change: a cache written by an
  * older version is then ignored and the next compile reads and groups every file afresh, so a detector
- * fix reaches worlds that already exist. 10: a type declaration (.d.ts) names a building only after its code (groupcap).
+ * fix reaches worlds that already exist. 11: packages and apps can seed districts together,
+ * package locks are excluded, and oversized reads are recorded.
  */
-export const STAGE_CACHE_VERSION = 10
+export const STAGE_CACHE_VERSION = 11
 
 export interface StageCache {
   /** STAGE_CACHE_VERSION of the compiler that wrote it; any other value is no cache. */
   version: number
-  /** Repository-relative path to what its last read found. A file that could not be read has no entry. */
+  /** Repository-relative path to what its last read found. An oversized file has a size marker. Other unreadable files have no entry. */
   files: Record<string, StageFile>
   /** Hash of the files, their imports and their boundary signatures (lines left out). */
   structureHash: string
