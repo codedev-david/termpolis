@@ -211,7 +211,7 @@ const onDisk = (c: Claim): Claim => {
 
 /** What a notes file holds besides its claims' order: the claims, the mark, a design's pending adds and the intents applied. */
 interface Notes {
-  all: Record<string, Claim[]>
+  all: StoredClaims
   migrated: boolean
   pending: readonly PendingOp[]
   applied: readonly string[]
@@ -221,7 +221,7 @@ interface Notes {
  *  applied when there are any, and the change not committed yet (`staged`), if any. */
 const fileText = (n: Notes, staged?: Staged): string => {
   const out: Record<string, unknown> = Object.create(null)
-  for (const [id, list] of Object.entries(n.all)) out[id] = list.map(onDisk)
+  for (const id of Object.keys(n.all)) out[id] = claimsAt(n.all, id).onDisk()
   if (n.migrated) out[MIGRATED_KEY] = true
   if (n.pending.length > 0) {
     out[PENDING_KEY] = n.pending.map((p) => ({ op: p.op, key: p.key, itemId: p.itemId, evicted: p.evicted.map(onDisk), ...(p.moved !== undefined ? { moved: p.moved } : {}) }))
@@ -255,7 +255,7 @@ const isClaim = (c: Claim | null): c is Claim => c !== null
 const META_KEYS: ReadonlySet<string> = new Set([MIGRATED_KEY, PENDING_KEY, APPLIED_KEY, STAGED_KEY])
 
 /** The file holds `{ [itemId]: Claim[] }`; anything malformed in it is dropped rather than trusted. */
-function cleanFile(parsed: unknown): Record<string, Claim[]> {
+function cleanFile(parsed: unknown): StoredClaims {
   const out: Record<string, Claim[]> = Object.create(null)
   if (!isRec(parsed)) return out
   for (const [id, list] of Object.entries(parsed)) {
@@ -658,6 +658,9 @@ export async function recordAdoptionIntent(dir: string, key: string, olds: reado
  */
 export const MOVED_SUFFIX = '.moved'
 type Moved = Record<string, string[]>
+/** DSN R10 (D10-8): a world's claims as its file stores them, by part: those the record hides included. Read by claimsAt only. */
+type StoredClaims = Record<string, Claim[]> & { readonly [storedClaims]?: never }
+declare const storedClaims: unique symbol
 const claimKey = (c: Claim): string => JSON.stringify(c)
 
 /** What the record's text holds: the claims copied away from each id. None for no text, or text that does not parse; a key
@@ -706,12 +709,52 @@ function capStored(list: Claim[]): Claim[] {
   return [...list.filter((c) => !isRuntime(c)).slice(-2 * MAX_ANNOTATIONS_PER_ITEM), ...list.filter(isRuntime).slice(-2)]
 }
 
+/** DSN R10 (D10-8): one id's stored claims, as every decision and every dedupe takes them. The list itself stays inside. */
+interface IdClaims {
+  /** The claims that show (visibleClaims): what a cap's room, a dedupe of what shows and a runtime-names check count. */
+  visible(): Claim[]
+  /** Whether the list holds the claim's key, shown or hidden: a key is held once. */
+  holds(c: Claim): boolean
+  /** The list with `more` after its own (before it: `older`), capped by what shows (capShown). */
+  capped(more: readonly Claim[], older?: boolean): Claim[]
+  /** The list with `more` after its own, not capped (a copy that counted its room on the visible claims). */
+  appended(more: readonly Claim[]): Claim[]
+  /** The same id's claims less those `drop` matches. */
+  without(drop: (c: Claim) => boolean): IdClaims
+  /** The claims of the list that `kept` leaves out (an add's evicted ones). */
+  notIn(kept: readonly Claim[]): Claim[]
+  /** The claims of the list `other` does not hold, in order. */
+  missingFrom(other: IdClaims): Claim[]
+  /** The list as its file holds it (each claim with its op id). */
+  onDisk(): Claim[]
+}
+
+/** DSN R10 (D10-8): the view of a list, hidden by `hidden` (claimKeys). */
+function idView(list: readonly Claim[], hidden: ReadonlySet<string>): IdClaims {
+  const keys = new Set(list.map(claimKey))
+  return {
+    visible: () => visibleClaims(list, hidden),
+    holds: (c) => keys.has(claimKey(c)),
+    capped: (more, older = false) => capShown(older ? [...more, ...list] : [...list, ...more], hidden),
+    appended: (more) => [...list, ...more],
+    without: (drop) => idView(list.filter((c) => !drop(c)), hidden),
+    notIn: (kept) => list.filter((c) => !kept.includes(c)),
+    missingFrom: (other) => list.filter((c) => !other.holds(c)),
+    onDisk: () => list.map(onDisk)
+  }
+}
+
+/** DSN R10 (D10-8): the one reader of a stored claims record: `id`'s claims, less those `hidden` hides (none by default). */
+function claimsAt(all: StoredClaims, id: string, hidden: ReadonlySet<string> = new Set()): IdClaims {
+  return idView(all[id] ?? [], hidden)
+}
+
 /** holdb-review M4: the new key's record (`have`) with each older key's record added, so what an older key hid under an id
  *  stays hidden under the new key. A claim the new key's own file (`own`) shows under that id is newer than that record and
  *  stays shown, and so does one another older key in `found` shows there (holdb-codex-review round 2: the same note added
  *  there on its own): only the key that renamed it away hid it. Null when the record is unchanged. */
-function carried(own: Record<string, Claim[]>, have: Moved, found: ReadonlyArray<[string, Record<string, Claim[]>, Moved]>): Moved | null {
-  const records: Array<[Record<string, Claim[]>, Moved]> = [[own, have], ...found.map(([, claims, moved]): [Record<string, Claim[]>, Moved] => [claims, moved])]
+function carried(own: StoredClaims, have: Moved, found: ReadonlyArray<[string, Record<string, Claim[]>, Moved]>): Moved | null {
+  const records: Array<[StoredClaims, Moved]> = [[own, have], ...found.map(([, claims, moved]): [StoredClaims, Moved] => [claims, moved])]
   const shown = new Map<string, Set<string>>()
   for (const [claims, moved] of records) {
     for (const [id, list] of Object.entries(shownClaims(claims, moved))) shown.set(id, new Set([...(shown.get(id) ?? []), ...list.map(claimKey)]))
@@ -728,11 +771,11 @@ function carried(own: Record<string, Claim[]>, have: Moved, found: ReadonlyArray
 }
 
 /** The claims as shown: `all` less those the record says were copied away from their id. */
-function shownClaims(all: Record<string, Claim[]>, moved: Moved): Record<string, Claim[]> {
+function shownClaims(all: StoredClaims, moved: Moved): Record<string, Claim[]> {
   const out: Record<string, Claim[]> = Object.create(null)
-  for (const [id, list] of Object.entries(all)) {
+  for (const id of Object.keys(all)) {
     // DSN R8 (D8-3): the shown notes, capped (a file keeps the hidden ones besides: capStored).
-    const keep = capClaims(visibleClaims(list, new Set(moved[id] ?? [])))
+    const keep = capClaims(claimsAt(all, id, new Set(moved[id] ?? [])).visible())
     if (keep.length > 0) out[id] = keep
   }
   return out
@@ -846,8 +889,8 @@ const live = (scope: Scope): boolean => {
  * DSN R7 (D7-8), an accepted limit: what a rollback puts back goes first among the part's notes (oldest first, as it was),
  * not where it stood; the notes the rollback leaves keep their order.
  */
-function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[], record: Moved, decide: (p: PendingOp) => boolean | undefined): { all: Record<string, Claim[]>; moved: Moved | null; left: PendingOp[]; dropped: Set<string> } {
-  const out: Record<string, Claim[]> = Object.assign(Object.create(null), all)
+function rolledBack(all: StoredClaims, pending: readonly PendingOp[], record: Moved, decide: (p: PendingOp) => boolean | undefined): { all: StoredClaims; moved: Moved | null; left: PendingOp[]; dropped: Set<string> } {
+  const out: StoredClaims = Object.assign(Object.create(null), all)
   let moved: Moved | null = null
   const left: PendingOp[] = []
   const dropped = new Set<string>()
@@ -858,7 +901,7 @@ function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[],
     dropped.add(p.op)
     // DSN R8 (D8-3): capped by what shows, the note this op showed again hidden once more.
     const away = new Set([...((moved ?? record)[p.itemId] ?? []), ...(p.moved !== undefined ? [p.moved] : [])])
-    const next = capShown([...p.evicted, ...(out[p.itemId] ?? []).filter((c) => opOf.get(c) !== p.op)], away)
+    const next = claimsAt(out, p.itemId, away).without((c) => opOf.get(c) === p.op).capped(p.evicted, true)
     if (next.length > 0) out[p.itemId] = next
     else delete out[p.itemId]
     if (p.moved !== undefined) {
@@ -878,27 +921,26 @@ function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[],
  * DSN R8 (D8-3), R9 (D9-5): only what the new id shows counts toward its room (visibleClaims): a claim the record (`record`)
  * hides under it, copied away by an earlier rename, takes none, unless this copy shows it there again (movedAfter).
  */
-function copyInto(all: Record<string, Claim[]>, map: ReadonlyMap<string, string>, from: Record<string, Claim[]>, op: string, record: Moved): Record<string, Claim[]> | null {
-  let out: Record<string, Claim[]> | null = null
+function copyInto(all: StoredClaims, map: ReadonlyMap<string, string>, from: Record<string, Claim[]>, op: string, record: Moved): StoredClaims | null {
+  let out: StoredClaims | null = null
   for (const [id, list] of Object.entries(from)) {
     const to = map.get(id)
     if (to === undefined || to === id) continue
-    const have = (out ?? all)[to] ?? []
-    const seen = new Set(have.map(claimKey))
     const back = new Set(list.map(claimKey))
-    const shows = visibleClaims(have, new Set((record[to] ?? []).filter((k) => !back.has(k))))
-    const fresh = list.filter((c) => !seen.has(claimKey(c)))
+    const have = claimsAt(out ?? all, to, new Set((record[to] ?? []).filter((k) => !back.has(k))))
+    const shows = have.visible()
+    const fresh = list.filter((c) => !have.holds(c))
     const room = MAX_ANNOTATIONS_PER_ITEM - shows.filter((c) => !isRuntime(c)).length
     const notes = fresh.filter((c) => !isRuntime(c))
     const take = new Set([...(room > 0 ? notes.slice(-room) : []), ...(shows.some(isRuntime) ? [] : fresh.filter(isRuntime).slice(-1))])
     const add = fresh.filter((c) => take.has(c))
     if (add.length === 0) continue
-    out ??= Object.assign(Object.create(null), all) as Record<string, Claim[]>
-    out[to] = [...have, ...add.map((c) => {
+    out ??= Object.assign(Object.create(null), all) as StoredClaims
+    out[to] = have.appended(add.map((c) => {
       const copy: Claim = { ...c }
       opOf.set(copy, op)
       return copy
-    })]
+    }))
   }
   return out
 }
@@ -1383,16 +1425,16 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  the part (`moved`), is left out, and a runtime-names claim only when the part shows none (the store's is newer; D9-5:
    *  one hidden there is another part's). The part is capped as an add caps it, and each claim added carries `op`. True
    *  when one was added. */
-  const addInto = (all: Record<string, Claim[]>, moved: Moved, byItem: Record<string, Claim[]>, op?: string, older = false): boolean => {
+  const addInto = (all: StoredClaims, moved: Moved, byItem: Record<string, Claim[]>, op?: string, older = false): boolean => {
     let added = false
     for (const [id, list] of Object.entries(byItem)) {
-      const have = all[id] ?? []
       const hidden = new Set(moved[id] ?? [])
-      const held = new Set([...have.map(claimKey), ...hidden])
-      let named = visibleClaims(have, hidden).some(isRuntime)
+      const have = claimsAt(all, id, hidden)
+      const held = new Set(hidden)
+      let named = have.visible().some(isRuntime)
       const more: Claim[] = []
       for (const claim of list.map(cleanClaim)) {
-        if (claim === null || held.has(claimKey(claim))) continue
+        if (claim === null || have.holds(claim) || held.has(claimKey(claim))) continue
         if (isRuntime(claim)) {
           if (named) continue
           named = true
@@ -1404,7 +1446,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       if (more.length === 0) continue
       // DSN R10 (D10-2): a project snapshot's notes are older than any the store holds, so they go before, and the cap
       // drops them first.
-      all[id] = capShown(older ? [...more, ...have] : [...have, ...more], hidden)
+      all[id] = have.capped(more, older)
       added = true
     }
     return added
@@ -1454,13 +1496,13 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         const { all, migrated, backup, pending, applied, text } = stored
         if (answered(applied, asked)) return
         const prior = { notes: text, moved: movedText }
-        const before = all[itemId] ?? []
         const mine = claimKey(clean)
         const wasMoved = moved[itemId]?.includes(mine) ?? false
         const away = new Set((moved[itemId] ?? []).filter((k) => k !== mine))
+        const before = claimsAt(all, itemId, away)
         // DSN R4 (D4-6): the same note shown on the part already is not added again: no second slot under the cap. An
         // intent's op is still recorded as applied, so a replay is answered the same.
-        if (!wasMoved && visibleClaims(before, away).some((c) => claimKey(c) === mine)) {
+        if (!wasMoved && before.visible().some((c) => claimKey(c) === mine)) {
           if (asked !== undefined) await commit(w, key, { op: asked, asked, backup, notes: { all, migrated, pending, applied: remember(applied, asked) }, prior })
           return
         }
@@ -1468,10 +1510,9 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         opOf.set(clean, op)
         // HOLD-B #37: a note copied away from this id and added here again is this part's now: shown, once, as the newest.
         // DSN R8 (D8-3): capped by what shows: a note hidden under the id takes no place and is never evicted for a shown one.
-        const next = capShown([...(wasMoved ? before.filter((c) => claimKey(c) !== mine) : before), clean], away)
-        const kept = new Set(next)
+        const next = (wasMoved ? before.without((c) => claimKey(c) === mine) : before).capped([clean])
         all[itemId] = next
-        const entry: PendingOp[] = pends ? [{ op, key, itemId, evicted: before.filter((c) => !kept.has(c)), ...(wasMoved ? { moved: mine } : {}) }] : []
+        const entry: PendingOp[] = pends ? [{ op, key, itemId, evicted: before.notIn(next), ...(wasMoved ? { moved: mine } : {}) }] : []
         let movedNext: string | undefined
         if (wasMoved) {
           // DSN R9 (D9-1, Opus R9 L3): the record showing the note again goes down before the marker that commits the add.
@@ -1628,7 +1669,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         console.warn(`[world annotations] an older key's annotations could not be adopted in ${tries} tries and are no longer tried; their file is left as it was`)
         return { key: k, tries, next: ADOPT_GIVEN_UP }
       })
-      const found: Array<[string, Record<string, Claim[]>, Moved]> = []
+      const found: Array<[string, StoredClaims, Moved]> = []
       const unread: string[] = []
       for (const old of wanted) {
         // DSN R8 (D8-3): an older key's file is read as a transaction reads it, in this queue: a change or pending entries it
@@ -1673,17 +1714,18 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         if (fresh.length > 0) {
           const carry = carried(ownAll ?? {}, own.moved, fresh)
           const shownRecord = carry ?? own.moved
-          const merged: Record<string, Claim[]> = Object.create(null)
-          for (const claims of [...fresh.map(([, c]) => c), ...(ownAll ? [ownAll] : [])]) {
-            for (const [id, list] of Object.entries(claims)) {
-              const have = merged[id] ?? []
-              const seen = new Set(have.map((c) => JSON.stringify(c)))
-              merged[id] = [...have, ...list.filter((c) => !seen.has(JSON.stringify(c)))]
+          const merged: StoredClaims = Object.create(null)
+          const sources: StoredClaims[] = fresh.map(([, c]) => c)
+          if (ownAll) sources.push(ownAll)
+          for (const claims of sources) {
+            for (const id of Object.keys(claims)) {
+              const have = claimsAt(merged, id)
+              merged[id] = have.appended(claimsAt(claims, id).missingFrom(have))
             }
           }
           // DSN R8 (D8-3): capped by what shows under the new key (the record carried), so a note it hides there never takes
           // the place of one copied in. DSN R9 (D9-1): the carried record and the merged notes are one change.
-          for (const id of Object.keys(merged)) merged[id] = capShown(merged[id], new Set(shownRecord[id] ?? []))
+          for (const id of Object.keys(merged)) merged[id] = claimsAt(merged, id, new Set(shownRecord[id] ?? [])).capped([])
           await commit(queueWriter(tx), key, {
             op: randomUUID(),
             backup: null,

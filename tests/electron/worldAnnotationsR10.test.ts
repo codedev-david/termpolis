@@ -265,4 +265,19 @@ describe('DSN R10: Codex round 7 probes', () => {
     const a = createAnnotationStore(`${drive}:\\nowhere`)
     await expect(a.listStrict('project')).resolves.toEqual({ byItem: {}, migrated: false })
   })
+
+  it('Codex R7 LOW annotations.ts:781 (D10-8): an adoption caps a part by what shows under the new key, so notes copied away from it never evict an older key\'s note', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    await a.add('old', 'X', claim('older'))
+    for (let i = 0; i < MAX_ANNOTATIONS_PER_ITEM; i++) await a.add('project', 'X', claim('h' + i))
+    // X's notes are copied to Y: kept under X in the file, hidden there by the record.
+    await a.copyRenamed('project', { X: 'Y' })
+    expect((await a.list('project')).X).toBeUndefined()
+    // The older key is written down to adopt (the new key has a file of its own, so only a recorded key is taken).
+    expect(await recordAdoptionIntent(dir, 'project', ['old'])).toBe(true)
+    expect(await adoptAnnotationAliases(dir, 'project', ['old'])).toEqual(['old'])
+    const shown = await a.list('project')
+    expect(shown.X?.map((c) => c.text)).toEqual(['older'])
+    expect(shown.Y?.map((c) => c.text)).toEqual(Array.from({ length: MAX_ANNOTATIONS_PER_ITEM }, (_, i) => 'h' + i))
+  }))
 })
