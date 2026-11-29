@@ -396,6 +396,53 @@ describe('DSN R8: the edges of the rulings', () => {
 })
 
 describe('DSN R8: what each guard alone decides', () => {
+  it('D8-2: an op fenced while a nested transaction that outlived its root is still fencing the same file stays fenced, and is written down', () => sandbox(async (dir) => {
+    // op1 is fenced and written down as refused, but the write reports a failure, so it stays fenced in memory.
+    const failing = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        await write(file, text)
+        if (text.includes(REFUSED_KEY)) throw Error('reported failed after the rename')
+      }
+    })
+    await expect(failing.settleOp('B', 'op1')).rejects.toThrow('reported failed')
+    expect(JSON.parse(await readFile(notesFile(dir, 'B'), 'utf8'))[REFUSED_KEY]).toEqual(['op1'])
+    // Reads of B's file are counted; two of them are held: the nested begin's fence read and settleOp's first read.
+    let reads = 0
+    const gates = new Map<number, { reached: () => void, at: Promise<void>, open: () => void, opened: Promise<void> }>()
+    for (const n of [2, 3]) {
+      let reached!: () => void
+      let open!: () => void
+      const at = new Promise<void>((r) => { reached = r })
+      const opened = new Promise<void>((r) => { open = r })
+      gates.set(n, { reached, at, open, opened })
+    }
+    const a = createAnnotationStore(dir, {
+      readFile: async (file, enc) => {
+        if (file === notesFile(dir, 'B')) {
+          const gate = gates.get(++reads)
+          if (gate !== undefined) {
+            gate.reached()
+            await gate.opened
+          }
+        }
+        return readFile(file, enc)
+      }
+    })
+    let nested: Promise<void> = Promise.resolve()
+    await a.transact('A', async (tx) => {
+      nested = a.transact('B', async () => undefined, tx)
+      await gates.get(2)!.at // the nested begin is reading B for its fence (op1 only)
+    })
+    // The root ended, so the queue moves on: settleOp fences op2 on B in its turn, then reads B.
+    const answer = a.settleOp('B', 'op2')
+    await gates.get(3)!.at
+    gates.get(2)!.open() // the nested fence finds op1 written down and lets it go; op2, added meanwhile, is kept
+    await nested
+    gates.get(3)!.open()
+    expect(await answer).toBe('refused')
+    expect(JSON.parse(await readFile(notesFile(dir, 'B'), 'utf8'))[REFUSED_KEY]).toEqual(['op1', 'op2'])
+  }))
+
   it('D8-3: a pending copy whose record cannot be read is settled by no one: the write rejects and leaves the entry pending', () => sandbox(async (dir) => {
     const a = createAnnotationStore(dir)
     await a.add('k', 'old', note('kept'))
@@ -445,7 +492,9 @@ describe('DSN R8: what each guard alone decides', () => {
         slow = a.add('k', 'b1', note('slow'), { tx })
         await started
       })
-      // The function settled; its write still lands, so the transaction is still ending.
+      // The function settled (it returns once the slow write is landing); that write still lands, so the transaction is
+      // still ending. Waiting on the write itself, not on a fixed time, holds under any load.
+      await started
       await sleep(10)
       expect(await race(a.add('k', 'b1', note('late'), { tx: kept }).catch((e: unknown) => e), 300)).toMatchObject({ code: 'TX_ENDED' })
       release()
