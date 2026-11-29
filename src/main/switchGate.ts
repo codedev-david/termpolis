@@ -5,10 +5,11 @@
 // of the text it paints, and readline wraps a long line with one. It comes from marks the shell prints (an accepted mark as it takes a
 // line, a continuation mark as it asks for more of one: H7-2) or from the drawn screen:
 //
-//   agent  two answers from the OS, asked one after the other (inputHolder), both showing a pid proven to be the agent holding the
-//          terminal's input (H7-5): on Windows, on the console beside the shell's own; on macOS and Linux, in the foreground group. A pid
-//          is proven by the Termpolis MCP server the agent started (agentProof.ts (i)) or by this switch's own launch (proveLaunch, (ii));
-//          a program's name proves nothing. And: a line was entered at the shell's latest verified prompt (lineEntered), the agent's own
+//   agent  two answers from the OS, asked one after the other (inputHolder), both naming the same single pid proven to be the agent as
+//          the holder of the terminal's input (H8-1, H8-7: agentProof.ts provenHolder): on macOS and Linux, its group the foreground one
+//          and nothing else in it but its own ancestors and descendants; on Windows, nothing on the console but the shell's baseline and
+//          what the agent's announce found there. A pid is proven by the Termpolis MCP server the agent started (agentProof.ts (i)) or,
+//          on macOS and Linux, by this switch's own launch (proveLaunch, (ii)); a program's name proves nothing. And: a line was entered at the shell's latest verified prompt (lineEntered), the agent's own
 //          UI is at the screen's foot, and the shell has reported no prompt and printed no mark since the step began (`since`).
 //   shell  the OS, asked now with no output while it was asked, saying the shell holds the input (Windows: only the shell's own
 //          processes on the console; macOS and Linux: the foreground group is the shell's), the output quiet for QUIET_MS, and one rule
@@ -28,7 +29,7 @@
 // between the OS's snapshot and the write (milliseconds on macOS and Linux, under a second on Windows).
 import { PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark, hasPromptMark } from './shellIntegration'
 import { promptsIn } from './mcpServer'
-import type { InputHolder } from './shellAlone'
+import { provenHolder } from './agentProof'
 import { TerminalScreen, screenSizeOf } from '../shared/terminalScreen'
 import type { SwitchRefusal } from '../shared/accountSwitch'
 import type { AgentStartRecord, OsMemo, SwitchIO } from './accountSwitch'
@@ -64,8 +65,9 @@ export interface GateWriteOptions {
 export interface SwitchGate {
   /** Writes `data` if the OS authorizes a key of `kind` now and nothing vetoes it; false, and nothing written, otherwise. */
   write(kind: KeyKind, data: string, opts?: GateWriteOptions): Promise<boolean>
-  /** After the launch Enter (proof (ii), H7-5): asks the OS, a few times at most and never past `until`, which program came to hold the
-   *  input, and notes its pids as the agent's (SwitchIO.noteAgentPids). Nothing where no launch went out, or no program came. */
+  /** After the launch Enter (proof (ii), H7-5, H8-2): asks the OS, until the shell's first verified prompt after it and never past
+   *  `until`, which program came to hold the input, and hands that answer to SwitchIO.noteLaunch (macOS and Linux). Nothing where no
+   *  launch went out, or no program came in that window. */
   proveLaunch(until: number): Promise<void>
   /** How many writes went out. */
   readonly wrote: number
@@ -113,9 +115,12 @@ export const QUIET_MS = 200
 /** How long a shell key waits for that spell at most. */
 export const SETTLE_MAX_MS = 2000
 
-/** How long proveLaunch looks for the launched program at most, and how often. */
-export const PROVE_MS = 5000
+/** How often proveLaunch looks for the launched program: until the shell's first verified prompt after the launch, or the deadline
+ *  (H8-2). */
 export const PROVE_POLL_MS = 200
+/** The longest proveLaunch looks: its deadline is `until` or this long after it began, whichever is sooner. A launch that brings no
+ *  prompt (a CLI that printed its error and left the shell drawing nothing yet) leaves the rest of the switch its time. */
+export const PROVE_MS = 5000
 
 /** How often those waits look. */
 const MARK_POLL_MS = 50
@@ -128,14 +133,6 @@ function screenAt(io: SwitchIO, id: string, raw: string): TerminalScreen {
   const screen = new TerminalScreen(io.size(id) ?? screenSizeOf(raw), { mark: MARK_BODY })
   screen.write(raw)
   return screen
-}
-
-/** Whether an answer from the OS shows one of `proofs` holding the terminal's input (H7-5): on Windows (answers with `pids`) on the
- *  console, a program's process there; on macOS and Linux in the foreground group. */
-export function holds(h: InputHolder, proofs: readonly number[]): boolean {
-  if (h.shell) return false
-  const held = h.group ?? h.pids ?? []
-  return proofs.some((p) => held.includes(p))
 }
 
 /** Where this terminal's own shell's verified prompt marks count from for the agent `start` records: after its line; and where the shell
@@ -175,10 +172,12 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  *   (c) the whole logical input line, from the end of the prompt to its last non-blank cell (text right of the cursor included), is
  *       exactly `draft`, the cursor at its end; (d) its rows joined through real autowraps alone (TerminalScreen.wraps).
  *
- * Where the prompt ends is read two ways. macOS and Linux (in-order bytes): the mark's own cell, which the shell prints at the prompt's
- * end. Windows (ConPTY passes the mark through ahead of the text it paints, so its cell says nothing): the prompt's last line, which the
- * hooked mark carries (`;H;<tail>`, PowerShell and Git Bash), as the start of the cursor's logical line. A ConPTY mark with no `;H` is a
- * shell that prints no accepted mark (PowerShell without PSReadLine, bash before 4.4): 'no-hook'. (e), the quiet spell, is the caller's.
+ * The line is read from the mark's own cell (H8-4). macOS and Linux (in-order bytes): the shell prints it at the prompt's end. Windows
+ * (ConPTY passes the mark through ahead of the text it paints): the prompt is painted at that cell or at the start of a row after it, and
+ * the hooked mark carries its last line (`;H;<tail>`, PowerShell and Git Bash), which the line must start with there (TerminalScreen
+ * promptLine's head: the first such place is the line, so a prompt drawn twice is not one line). A stale or repainted mark refuses until
+ * the shell prints a new one. A ConPTY mark with no `;H` is a shell that prints no accepted mark (PowerShell without PSReadLine, bash
+ * before 4.4): 'no-hook'. (e), the quiet spell, is the caller's.
  */
 export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null): Refusal | null {
   const out = io.output(id)
@@ -187,17 +186,13 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   if (continuationAfter(out.raw, m.at + m.len)) return 'continuation'
   if (io.conpty === true && !m.hooked) return 'no-hook'
   if (acceptedAfter(out.raw, m.at + m.len)) return 'accepted-after-prompt'
-  const screen = screenAt(io, id, out.raw)
-  if (io.conpty === true) {
-    if (m.tail === null) return 'screen-mismatch'
-    const line = screen.cursorLine()
-    const row = screen.markRow()
-    const ok = line !== null && line.after === '' && row !== null && row <= line.top
-      && (draft === null ? line.before.startsWith(m.tail) : line.before === m.tail + draft)
-    return ok ? null : 'screen-mismatch'
-  }
-  const line = screen.promptLine()
-  return line !== null && line.oneLine && line.after === '' && (draft === null || line.text === draft) ? null : 'screen-mismatch'
+  // ConPTY: the prompt's last line, as the mark carries it, is where the line starts (TerminalScreen.promptLine's head); a mark with
+  // none, or an empty one, can't be placed and refuses until the next prompt.
+  const head = io.conpty === true ? m.tail : ''
+  if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'
+  const line = screenAt(io, id, out.raw).promptLine(head)
+  const ok = line !== null && line.oneLine && line.after === '' && (draft === null ? line.text.startsWith(head) : line.text === head + draft)
+  return ok ? null : 'screen-mismatch'
 }
 
 /** Whether this terminal's own shell's verified prompt (its mark since `floor`) is current, anything typed at it (promptRule). */
@@ -235,7 +230,7 @@ function atContinuation(io: SwitchIO, id: string): boolean {
 
 /** The line the shell has been typed at by this gate: what its keys leave there (Enter, the line clear, Esc and Ctrl+C empty it, a
  *  Backspace takes one character back). */
-function nextDraft(draft: string, data: string): string {
+export function nextDraft(draft: string, data: string): string {
   let d = draft
   for (const ch of data) {
     if (ch === '\r' || ch === '\n' || ch === '\x15' || ch === '\x1b' || ch === '\x03') d = ''
@@ -264,8 +259,6 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
   let agentDraft = ''
   // After a launch: the new agent's marks, from its Enter on.
   let launchedAt: number | null = null
-  // The pids on the console in the OS's last answer that the shell held the input (Windows), for proveLaunch.
-  let shellPids: number[] | null = null
 
   const floor = (): number | null => (launchedAt !== null ? launchedAt : markFloor(io, id, start))
   const typedNow = (): string => {
@@ -346,14 +339,13 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
       // Synchronous from here to the write (H5-3).
       const veto = rule() ?? mayWrite()
       if (veto !== null) return refuse('shell', veto)
-      shellPids = h.pids ?? null
       return put()
     }
     return refuse('shell', last)
   }
 
-  // An agent key: a bracketed pair of answers, both showing a pid proven to be the agent's holding the input (H7-5); output while they
-  // were asked is the agent's own (a spinner) and voids nothing.
+  // An agent key: a bracketed pair of answers, both naming the same single pid proven to be the agent's as the holder of the input
+  // (H8-1, H8-7: agentProof.ts provenHolder); output while they were asked is the agent's own (a spinner) and voids nothing.
   const agentKey = async (since: number, put: () => true): Promise<boolean> => {
     if (isCmd()) return refuse('agent', 'cmd-unsupported')
     if (!io.promptState) return refuse('agent', 'no-marks')
@@ -369,8 +361,9 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
       }
       ran()
       // Synchronous from here to the write (H5-3).
-      const proofs = io.agentPids?.(id) ?? []
-      if (!holds(a, proofs) || !holds(b, proofs)) {
+      const view = io.agentProof?.(id)
+      const pa = provenHolder(a, view)
+      if (pa === null || pa !== provenHolder(b, view)) {
         last = 'agent-unproven'
         continue
       }
@@ -408,19 +401,22 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
       return kind === 'shell' ? shellKey(put) : agentKey(o.since ?? began, put)
     },
     async proveLaunch(until) {
-      if (launchedAt === null || !io.noteAgentPids) return
+      const from = launchedAt
+      if (from === null || !io.noteLaunch) return
+      // The window (H8-2): from the launch Enter to the shell's first verified prompt after it, or the deadline (`until`, PROVE_MS at
+      // most). Both are checked again after each ask, so an answer that came back after the window closed is never noted. Windows
+      // shows no parents (an answer with no rows): nothing is noted, the look ends at its first answer, and its agent is proven by its
+      // announce alone (H8-7).
       const stop = Math.min(until, io.now() + PROVE_MS)
-      const before = shellPids ?? []
-      while (io.now() < stop) {
-        await io.sleep(PROVE_POLL_MS)
+      const closed = (): boolean => io.now() >= stop || lastPromptMark(io.outputFrom(id, from)) !== null
+      while (!closed()) {
+        await io.sleep(Math.min(PROVE_POLL_MS, stop - io.now()))
         const h = await ask()
-        if (!h || h.shell) continue
-        // Windows: what came onto the console since the shell's last answer; Unix: the group the shell's own child leads.
-        const unix = h.group !== undefined || h.leader !== undefined
-        const pids = unix
-          ? (h.child === true ? [...new Set([h.leader!, ...(h.group ?? [])])] : [])
-          : shellPids === null ? [] : (h.pids ?? []).filter((p) => !before.includes(p))
-        if (pids.length > 0) io.noteAgentPids(id, pids)
+        if (closed()) return
+        if (!h) continue
+        if (!h.rows) return
+        if (h.shell) continue
+        io.noteLaunch(id, h)
         return
       }
     },
