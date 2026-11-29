@@ -1,8 +1,10 @@
-// threeRenderer: a look check's search spread over frames (look plan A2.1, Round 11b, B2). Over seeded worlds and view
-// sizes, a line close-up whose kept look a grown card makes fail is searched again twice: in one go (the frozen test
-// clock never reaches LOOK_SLICE_MS) and a look a slice (lookSliceMs 0, the search stepped frame by frame). Both must
-// land on exactly the same camera: the same looks tried in the same order, the same one accepted.
+// threeRenderer: a look check and its search spread over frames (look plan A2.1, Round 11b, B2). Over seeded worlds and
+// view sizes, a line close-up's kept look is checked after a grown card, and searched again where it fails, twice: in
+// one go (the frozen test clock never reaches LOOK_SLICE_MS) and a step a slice (lookSliceMs 0, the check and the search
+// stepped frame by frame, a step one look's cheap tests or one probe ray). Both must run exactly the same probe rays in
+// the same order with the same hits (the same looks tried, the same one accepted) and land on the same camera.
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { LOOK_CHECK_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, smallText, withHarness } from './threeHarness'
@@ -61,12 +63,34 @@ function world(seed: number): World {
 /** Frames until none is queued (reduced motion: a still world sleeps). */
 const settle = (): void => { for (let i = 0; i < 400 && h.frames.pending() > 0; i++) h.frames.step() }
 
+interface Grown {
+  camera: ReturnType<ThreeRenderer['getCamera']>
+  /** Slices after the check's own task (0: the check, and any search, ended in it). */
+  slices: number
+  /** Every probe ray after the card grew, in order: its origin and direction, exactly, and what it met first. */
+  rays: string[]
+  /** Whether the kept look failed its check and was searched again (the search measures each line's ball). */
+  searched: boolean
+}
+
 /**
  * World `w` framed on its line under a short card, then the card grown: the camera where the renderer leaves it once
- * every slice has run, and how many slices of a search ran (0: the kept look held, or the search ended in the check).
+ * every slice has run, the slices, the probe rays, and whether a search ran.
  */
-async function grown(w: World, lookSliceMs?: number): Promise<{ camera: ReturnType<ThreeRenderer['getCamera']>; slices: number }> {
+async function grown(w: World, lookSliceMs?: number): Promise<Grown> {
   const measure = vi.spyOn(performance, 'measure')
+  const cast = THREE.Raycaster.prototype.intersectObjects
+  const rays: string[] = []
+  let on = false
+  const ray = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+    const hits = cast.apply(this, a)
+    if (on) {
+      const h = hits[0]
+      rays.push([...this.ray.origin.toArray(), ...this.ray.direction.toArray()].join(',') + (h ? ` ${String(h.object.userData.nodeId ?? h.object.userData.edgeId)}@${h.distance}` : ' -'))
+    }
+    return hits
+  })
+  const ball = vi.spyOn(THREE.Sphere.prototype, 'setFromPoints')
   const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, reducedMotion: true, lookSliceMs })
   try {
     boxCanvas(r.canvas, w.view[0], w.view[1])
@@ -79,6 +103,8 @@ async function grown(w: World, lookSliceMs?: number): Promise<{ camera: ReturnTy
     await r.frame(['e'], true)
     settle()
     const from = measure.mock.calls.length
+    const balls = ball.mock.calls.length
+    on = true
     r.setCardReserve(w.card[0], w.card[1])
     // A slice a frame, each in the 0 ms task its frame queued.
     for (let k = 0; k < 3000; k++) {
@@ -87,39 +113,62 @@ async function grown(w: World, lookSliceMs?: number): Promise<{ camera: ReturnTy
       vi.advanceTimersByTime(1)
       if (measure.mock.calls.length === n) break
     }
+    on = false
+    const searched = ball.mock.calls.length > balls
     settle()
-    return { camera: r.getCamera(), slices: measure.mock.calls.slice(from).filter((c) => c[0] === LOOK_CHECK_MEASURE).length }
+    return { camera: r.getCamera(), slices: measure.mock.calls.slice(from).filter((c) => c[0] === LOOK_CHECK_MEASURE).length, rays, searched }
   } finally {
     r.dispose()
     measure.mockRestore()
+    ray.mockRestore()
+    ball.mockRestore()
   }
 }
 
-describe('threeRenderer look check search: a look a slice lands exactly where the search in one go does', () => {
+/**
+ * The camera to a part in 1e12: once the same look is landed on (the same rays, above), the views differ at most in the
+ * last bit, by how many frames the orbit controls redrew it after (each takes the camera's offset round its sphere).
+ */
+const sameCamera = (a: Grown['camera'], b: Grown['camera'], seed: number): void => {
+  ;[...a.pos, ...a.target].forEach((v, i) => expect(v, `seed ${seed}`).toBeCloseTo([...b.pos, ...b.target][i], 9))
+}
+
+describe('threeRenderer look check and search: a step a slice runs exactly the rays, and lands where, the check in one go does', () => {
   const PARTS = 8
   const PER_PART = 30 // worlds whose search was spread, per part: 240 in all
   for (let part = 0; part < PARTS; part++) {
-    it(`seeded worlds and sizes, part ${part + 1} of ${PARTS}: the same camera, sliced or not`, async () => {
+    it(`seeded worlds and sizes, part ${part + 1} of ${PARTS}: the same rays and camera, sliced or not`, async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
         let spread = 0
         let held = 0
+        let heldSpread = 0
         let most = 0
+        let rays = 0
         for (let seed = part * 10_000; spread < PER_PART && seed < part * 10_000 + 400; seed++) {
           const w = world(seed)
           const once = await grown(w)
           const sliced = await grown(w, 0)
           expect(once.slices, `seed ${seed}`).toBe(0) // in one go: no slice after the check
-          expect(sliced.camera, `seed ${seed}`).toEqual(once.camera)
-          if (sliced.slices > 0) spread++
-          else held++
+          expect(sliced.searched, `seed ${seed}`).toBe(once.searched)
+          expect(sliced.rays, `seed ${seed}`).toEqual(once.rays)
+          sameCamera(sliced.camera, once.camera, seed)
+          if (once.searched) {
+            spread++
+            expect(sliced.slices, `seed ${seed}`).toBeGreaterThan(0)
+          } else {
+            held++
+            heldSpread = Math.max(heldSpread, sliced.slices)
+          }
           most = Math.max(most, sliced.slices)
+          rays = Math.max(rays, once.rays.length)
         }
         expect(spread).toBe(PER_PART)
         expect(held).toBeGreaterThan(0) // and kept looks that held, with no search, the same either way
-        // Some searches went on past the near looks (the world measured, then 2 sides x 4 lifts x 3 steps back: 25
-        // slices) and a look a slice into the wide pass, to its third look at least (each part's most is 29 to 34).
-        expect(most).toBeGreaterThan(27)
+        expect(heldSpread).toBeGreaterThan(0) // a held look's check spread too, a probe ray a slice
+        // Some searches went on past the near looks into the wide pass, a step a slice (each part's most is 31 to 72 slices).
+        expect(most).toBeGreaterThan(30)
+        expect(rays).toBeGreaterThan(9) // and probe rays: each part's most 10 to 42
       } finally {
         vi.useRealTimers()
       }
