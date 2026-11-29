@@ -143,6 +143,28 @@ describe('the first map of a big project (WP4a)', () => {
     expect(h.progress()[0]).toMatchObject({ stage: 'structure', pct: 0 })
     expect(pcts).toContain(40)
     for (let i = 1; i < pcts.length; i++) expect(pcts[i]).toBeGreaterThanOrEqual(pcts[i - 1])
+    // Main gave no run id: none is carried (FX-1).
+    for (const p of h.progress()) expect(p).not.toHaveProperty('run')
+  })
+
+  // FLAKES R2 (FX-1): main's id for the call carries from the source of its progress, the snapshot's posts and the
+  // compile's, so main's pacer routes by it alone; a junk id is none.
+  it("a person's run carries main's run id on every progress post of its snapshot and its compile", async () => {
+    const h = setup()
+    await h.init()
+    const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: 7 })
+    const fromSnap = h.progress().length
+    expect(fromSnap).toBeGreaterThan(1)
+    expect(h.progress().map((p) => p.stage)).toContain('boundaries')
+    await h.call<WorldDoc>('compile', 'k1', snap, HEAD, { run: 7 })
+    expect(h.progress().length).toBeGreaterThan(fromSnap)
+    for (const p of h.progress()) expect(p.run).toBe(7)
+    const g = setup()
+    await g.init()
+    const junk = await g.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: '7' })
+    await g.call<WorldDoc>('compile', 'k1', junk, HEAD, { run: 1.5 })
+    expect(g.progress().length).toBeGreaterThan(0)
+    for (const p of g.progress()) expect(p).not.toHaveProperty('run')
   })
 
   it('a read that runs past PRESCAN_TTL_MS keeps its first map up, says nothing, and the world grows from it (N1)', async () => {

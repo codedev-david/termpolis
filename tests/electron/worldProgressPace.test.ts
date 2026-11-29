@@ -75,102 +75,84 @@ describe('paceProgress', () => {
     expect(send).toHaveBeenCalledTimes(2) // the 60 it superseded never goes
   })
 
-  // FLAKES R1 (FR-1): progress is paced per run. A run's lane goes when the run settles, a new run starts, the
-  // project is removed or the pacer stops: what it held is dropped, never sent after.
-  describe('runs (FR-1)', () => {
+  // FLAKES R1 (FR-1) and R2 (FX-1): a run's progress carries the run's id from its source (the host's compile, the
+  // snapshot's reads, the clone), and goes to that run's lane only, while the run is open. A run's lane goes when it
+  // settles, the project is removed or updated, or the pacer stops: what it held is dropped, never sent after. Progress
+  // of a run that settled, or of one never begun here, is dropped. Progress no run claims (a watcher's recompile, a
+  // background refresh) has a lane of its project, which a new run of the project drops.
+  describe('runs (FR-1, FX-1)', () => {
+    const of = (run: number, pct: number, stage = 'structure', projectKey = 'k'): WorldProgressEvent => ({ ...ev(pct, stage, projectKey), run })
+
     it('a run that settles drops what its lane held: nothing for it is sent after', () => {
       const send = vi.fn()
       const p = paceProgress(send)
       const run = p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(5))
-      p.push(ev(6))
+      p.push(of(run, 5))
+      p.push(of(run, 6))
       p.end(run)
+      p.push(of(run, 7)) // late: the run has settled
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([[ev(5)]])
+      expect(send.mock.calls).toEqual([[of(run, 5)]])
     })
 
-    it("a new run starts a new lane: its first event goes at once, the last run's held one never", () => {
+    // Opus R2-1: begin B, push 10, begin C, push 20 then 21, end B, advance 200 ms: no extra send.
+    it("a run's held progress never goes after it settles while a later run of the project is open (Opus R2-1)", () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(0))
-      p.push(ev(1))
-      p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(0))
-      expect(send.mock.calls).toEqual([[ev(0)], [ev(0)]])
+      const b = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(b, 10))
+      const c = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(b, 20))
+      p.push(of(b, 21))
+      p.end(b)
+      vi.advanceTimersByTime(200)
+      expect(send.mock.calls).toEqual([[of(b, 10)]])
+      p.push(of(c, 0)) // the later run's own lane: its first event at once
+      expect(send.mock.calls).toEqual([[of(b, 10)], [of(c, 0)]])
+    })
+
+    // Codex R2 High progressPace.ts:71: compile A still emitting when relayout B of the project begins.
+    it("an earlier run's progress while a later one is open stays the earlier run's, and is dropped once it settles (Codex R2)", () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const a = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(a, 5))
+      const b = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(a, 6)) // a's lane, inside its interval: held, never shown as b's
+      p.push(of(b, 0)) // b's lane: at once
+      p.end(a) // a's held 6 goes with it
+      p.push(of(a, 7)) // a late event of a settled run opens no lane
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([[of(a, 5)], [of(b, 0)]])
+      p.end(b)
+      p.push(of(b, 1))
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
       expect(send).toHaveBeenCalledTimes(2)
     })
 
-    it('a run is found by its folder or by its project key', () => {
+    it('progress naming a run never begun here is dropped', () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      const byRoot = p.begin({ root: 'C:/repo', key: 'other' })
-      p.push(ev(5)) // root C:/repo, key k
-      p.push(ev(6))
-      p.end(byRoot)
-      const byKey = p.begin({ root: 'C:/elsewhere', key: 'k' })
-      p.push(ev(7))
-      p.push(ev(8))
-      p.end(byKey)
-      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(7)]])
+      p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(42, 5))
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send).not.toHaveBeenCalled()
     })
 
-    it("a run with no folder (a clone) is found by its key only, never by another clone's empty root", () => {
+    it("a new run drops what the project's lane with no run held, never another open run's lane", () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      const a = p.begin({ root: '', key: 'clone:a' })
-      const b: WorldProgressEvent = { root: '', projectKey: 'clone:b', stage: 'cloning', pct: 0 }
-      p.push(b)
-      p.push({ ...b, pct: 1 })
-      p.end(a) // clone:b is not a's: its held event still goes
+      const a = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(a, 5))
+      p.push(of(a, 6)) // held in a's lane
+      p.push(ev(50, 'boundaries')) // no run: the project's lane, at once
+      p.push(ev(51, 'boundaries')) // held there
+      const other = (pct: number): WorldProgressEvent => ({ root: 'C:/other', projectKey: 'other', stage: 'structure', pct })
+      p.push(other(5)) // another project's lane with no run
+      p.push(other(6))
+      p.begin({ root: 'C:/repo', key: 'k' }) // drops the project's lane with no run (51), keeps a's (6) and other's
       vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[b], [{ ...b, pct: 1 }]])
-    })
-
-    it('a run with neither folder nor key claims nothing', () => {
-      const send = vi.fn()
-      const p = paceProgress(send)
-      const none = p.begin({ root: '', key: '' })
-      const bare: WorldProgressEvent = { root: '', projectKey: '', stage: 'structure', pct: 5 }
-      p.push(bare)
-      p.push({ ...bare, pct: 6 })
-      p.end(none) // the event's lane is its project's, not this run's
-      vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[bare], [{ ...bare, pct: 6 }]])
-    })
-
-    it('two runs of one project: the later one owns the lane, and each settling drops only its own', () => {
-      const send = vi.fn()
-      const p = paceProgress(send)
-      const r1 = p.begin({ root: 'C:/repo', key: 'k' })
-      const r2 = p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(5))
-      p.push(ev(6))
-      p.end(r1) // not r2's lane: 6 is still to go
-      vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(6)]])
-      p.push(ev(7)) // inside the interval: held
-      p.end(r2) // and dropped with r2's lane
-      p.push(ev(7.5)) // r1 has ended too: no run, a lane of its own (a watcher's recompile), at once
-      p.push(ev(8))
-      vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(6)], [ev(7.5)], [ev(8)]])
-    })
-
-    it('a run still going after the later one settles takes the lane back, and its settling drops it', () => {
-      const send = vi.fn()
-      const p = paceProgress(send)
-      const r1 = p.begin({ root: 'C:/repo', key: 'k' })
-      const r2 = p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(5))
-      p.end(r2)
-      p.push(ev(6)) // r1's now: a new lane, at once
-      p.push(ev(7))
-      p.end(r1)
-      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(6)]])
+      expect(send.mock.calls).toEqual([[of(a, 5)], [ev(50, 'boundaries')], [other(5)], [of(a, 6)], [other(6)]])
     })
 
     it('ending a run twice, or one never begun, does nothing', () => {
@@ -186,32 +168,50 @@ describe('paceProgress', () => {
       expect(send.mock.calls).toEqual([[ev(5)], [ev(6)]])
     })
 
-    it("drop (an updated message, a removed project) ends the project's lane: held dropped, the next at once", () => {
+    it("drop (an updated message, a removed project) ends the project's lanes, its open runs' too: held dropped, the next at once", () => {
       const send = vi.fn()
       const p = paceProgress(send)
-      p.push(ev(5))
-      p.push(ev(6))
+      const run = p.begin({ root: 'C:/repo', key: 'k' })
+      p.push(of(run, 5))
+      p.push(of(run, 6))
+      p.push(ev(7)) // no run: the project's lane
+      p.push(ev(8))
       p.drop('none') // another project's: kept
       p.drop('k')
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([[ev(5)]])
-      p.push(ev(7))
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(7)]])
+      expect(send.mock.calls).toEqual([[of(run, 5)], [ev(7)]])
+      p.push(of(run, 9)) // the run is still open: a new lane, at once
+      expect(send).toHaveBeenLastCalledWith(of(run, 9))
+    })
+
+    it("drop finds a run's lanes by its folder too, and a clone's (no folder) by its key only", () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const byRoot = p.begin({ root: 'C:/repo', key: 'x' })
+      p.push(of(byRoot, 5, 'structure', 'x'))
+      p.push(of(byRoot, 6, 'structure', 'x'))
+      const clone = p.begin({ root: '', key: 'clone:a' })
+      const c = (pct: number): WorldProgressEvent => ({ root: '', projectKey: 'clone:a', stage: 'cloning', pct, run: clone })
+      p.push(c(0))
+      p.push(c(1))
+      p.drop('k', 'C:/repo') // the folder's: byRoot's lane goes
+      p.drop('clone:b') // another clone's empty folder names nothing: clone:a's lane stays
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send.mock.calls).toEqual([[of(byRoot, 5, 'structure', 'x')], [c(0)], [c(1)]])
     })
 
     it('stop ends every run and lane', () => {
       const send = vi.fn()
       const p = paceProgress(send)
       const run = p.begin({ root: 'C:/repo', key: 'k' })
-      p.push(ev(5))
-      p.push(ev(6))
+      p.push(of(run, 5))
+      p.push(of(run, 6))
       p.stop()
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      p.push(ev(6)) // after stop: no run is open, a fresh lane of the project
-      p.push(ev(7))
-      p.end(run) // the stopped run claims nothing: 7 is the project's, and goes
+      p.push(of(run, 7)) // the stopped run is no longer open: dropped
+      p.push(ev(8)) // no run: a fresh lane of the project
       vi.advanceTimersByTime(PROGRESS_PACE_MS)
-      expect(send.mock.calls).toEqual([[ev(5)], [ev(6)], [ev(7)]])
+      expect(send.mock.calls).toEqual([[of(run, 5)], [ev(8)]])
     })
   })
 

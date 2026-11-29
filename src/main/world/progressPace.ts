@@ -7,10 +7,13 @@
 // is all it can use. So: a lane's first event, a new stage and the end (100) go at once; within a stage, at most
 // one event an interval, and the latest one at the interval's end, so the bar never stops short of where it got to.
 //
-// Each run (a compile, a relayout, a clone the page asked for) owns its lane. The run's settling, a new run of the
-// same project, the project's removal, its updated message and stop each drop the lane: what it held is thrown away
-// and its timer cleared, before the caller sends the settle or updated message, so no progress of a run reaches the
-// page after the run has settled. Progress no run claims (a watcher's recompile) gets a lane of its project.
+// Each run (a compile, a relayout, a clone the page asked for) owns its lane, and its progress carries the run's id from
+// where the host made it (FLAKES R2, FX-1): an event goes to its own run's lane only, while that run is open, and is
+// dropped once the run has settled or when no run of that id was begun here. Nothing is given to a run by its project.
+// The run's settling, the project's removal, its updated message and stop each drop its lane: what it held is thrown
+// away and its timer cleared, before the caller sends the settle or updated message, so no progress of a run reaches
+// the page after the run has settled. Progress no run claims (a watcher's recompile, a background refresh) has a lane
+// of its project, which a new run of the project drops too.
 import type { WorldProgressEvent } from '../../shared/world/types'
 
 export const PROGRESS_PACE_MS = 100
@@ -23,7 +26,7 @@ export interface ProgressOwner {
 
 export interface ProgressPacer {
   push: (e: WorldProgressEvent) => void
-  /** Opens a run: drops the project's lanes and returns the run's id. */
+  /** Opens a run: drops the project's lane with no run and returns the run's id, which its progress carries. */
   begin: (owner: ProgressOwner) => number
   /** Closes a run (it settled): drops its lane. A run ended twice, or never begun, does nothing. */
   end: (run: number) => void
@@ -53,8 +56,8 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
     if (lane.timer) clearTimeout(lane.timer)
     lanes.delete(id)
   }
-  const dropOwned = (owner: ProgressOwner): void => {
-    for (const [id, lane] of [...lanes]) if (same(lane, owner)) close(id)
+  const dropOwned = (owner: ProgressOwner, unclaimedOnly = false): void => {
+    for (const [id, lane] of [...lanes]) if ((!unclaimedOnly || id.startsWith('k')) && same(lane, owner)) close(id)
   }
   const flush = (lane: Lane): void => {
     lane.timer = null
@@ -67,13 +70,13 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
   return {
     push: (e) => {
       const now = Date.now()
-      const from: ProgressOwner = { root: e.root, key: e.projectKey }
-      let run: (typeof runs)[number] | undefined
-      for (let i = runs.length - 1; i >= 0 && !run; i--) if (same(runs[i], from)) run = runs[i]
+      // A run's progress is its own run's only, while that run is open; progress of no run is its project's.
+      const run = e.run === undefined ? undefined : runs.find((r) => r.id === e.run)
+      if (e.run !== undefined && !run) return
       const id = run ? `r${run.id}` : `k${e.projectKey}`
       const lane = lanes.get(id)
       if (!lane) {
-        lanes.set(id, { ...(run ? { root: run.root, key: run.key } : from), stage: e.stage, at: now, pending: null, timer: null })
+        lanes.set(id, { ...(run ? { root: run.root, key: run.key } : { root: e.root, key: e.projectKey }), stage: e.stage, at: now, pending: null, timer: null })
         send(e)
         return
       }
@@ -90,7 +93,7 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
       if (!lane.timer) lane.timer = setTimeout(() => flush(lane), ms - (now - lane.at))
     },
     begin: (owner) => {
-      dropOwned(owner)
+      dropOwned(owner, true)
       runs.push({ ...owner, id: ++seq })
       return seq
     },

@@ -244,7 +244,8 @@ describe('registerWorldIpc', () => {
     expect(client.get).toHaveBeenCalledWith('C:/repo', { provisional: true })
     expect(await invoke('world:compile', { root: 'C:/repo' })).toEqual({ success: true, data: DOC })
     expect(await invoke('world:relayout', { root: 'C:/repo' })).toEqual({ success: true, data: DOC })
-    expect(client.relayout).toHaveBeenCalledWith('C:/repo')
+    expect(client.relayout).toHaveBeenCalledWith('C:/repo', { run: expect.any(Number) })
+    expect(client.compile).toHaveBeenCalledWith('C:/repo', { run: expect.any(Number) })
   })
 
   it('opening a world warms the asker (its memory primer) for that root, without waiting on it; a throwing warm is ignored (WPA)', async () => {
@@ -384,10 +385,11 @@ describe('registerWorldIpc', () => {
   })
 })
 
-// FLAKES R1 (FR-1): progress is paced per run. A call's run settles before its answer goes, dropping what its lane
-// held, so no progress of a run reaches the page after the run's answer or its world's updated message.
-describe('registerWorldIpc progress runs (FR-1)', () => {
-  const at = (pct: number, stage = 'structure'): WorldProgressEvent => ({ root: 'C:/repo', projectKey: 'k', stage, pct })
+// FLAKES R1 (FR-1) and R2 (FX-1): progress is paced per run. A call's run settles before its answer goes, dropping what
+// its lane held, so no progress of a run reaches the page after the run's answer or its world's updated message. The
+// run's id goes to the client with the call and comes back on the host's progress: the pacer routes by it alone.
+describe('registerWorldIpc progress runs (FR-1, FX-1)', () => {
+  const at = (pct: number, run?: number, stage = 'structure'): WorldProgressEvent => ({ root: 'C:/repo', projectKey: 'k', stage, pct, ...(run !== undefined ? { run } : {}) })
   const emit = (s: ReturnType<typeof setup>, e: WorldProgressEvent) => {
     for (const cb of s.progress) cb(e)
   }
@@ -400,89 +402,141 @@ describe('registerWorldIpc progress runs (FR-1)', () => {
       vi.useRealTimers()
     }
   }
+  /** A deferred answer: the promise and the function that settles it. */
+  const later = () => {
+    let settle!: (d: typeof DOC) => void
+    const done = new Promise<typeof DOC>((r) => (settle = r))
+    return { done, settle }
+  }
 
   // Codex probe (progress.test.ts).
   it('does not replay progress after an error response or update', async () => {
     await paced(async (send, s) => {
-      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
-        emit(s, at(5))
-        emit(s, at(6))
+      let run = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root, o) => {
+        run = o?.run as number
+        emit(s, at(5, run))
+        emit(s, at(6, run))
         throw new Error('graph missing')
       })
       expect(await s.invoke('world:compile', { root: 'C:/repo' })).toMatchObject({ success: false })
       for (const cb of s.updated) cb({ root: 'C:/repo', projectKey: 'k' })
       vi.advanceTimersByTime(PROGRESS_PACE_MS)
       expect(send.mock.calls.at(-1)?.[0]).toBe('world:updated')
-      expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:updated', { root: 'C:/repo', projectKey: 'k' }]])
+      expect(send.mock.calls).toEqual([['world:progress', at(5, run)], ['world:updated', { root: 'C:/repo', projectKey: 'k' }]])
     })
   })
 
   // Codex probe (progress.test.ts).
   it('sends the first event of a new same-stage run immediately', async () => {
     await paced(async (send, s) => {
-      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
-        emit(s, at(0))
-        emit(s, at(1))
+      const runs: number[] = []
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root, o) => {
+        runs.push(o?.run as number)
+        emit(s, at(0, o?.run))
+        emit(s, at(1, o?.run))
         throw new Error('graph missing')
       })
       await s.invoke('world:compile', { root: 'C:/repo' })
-      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
-        emit(s, at(0))
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root, o) => {
+        runs.push(o?.run as number)
+        emit(s, at(0, o?.run))
         return DOC
       })
       await s.invoke('world:compile', { root: 'C:/repo' })
-      expect(send).toHaveBeenCalledTimes(2)
-      expect(send.mock.calls).toEqual([['world:progress', at(0)], ['world:progress', at(0)]])
+      expect(runs[0]).not.toBe(runs[1])
+      expect(send.mock.calls).toEqual([['world:progress', at(0, runs[0])], ['world:progress', at(0, runs[1])]])
     })
   })
 
   // Opus F1: an event held inside the interval when the call answers was sent after the answer.
-  it.each(['world:get', 'world:compile', 'world:relayout'] as const)('%s: an event held when the call settles is never sent after it', async (ch) => {
+  it.each(['world:compile', 'world:relayout'] as const)('%s: an event held when the call settles is never sent after it, nor a late one', async (ch) => {
     await paced(async (send, s) => {
-      const work = async () => {
-        emit(s, at(5))
-        emit(s, at(6))
+      let run = -1
+      const work = async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        emit(s, at(5, run))
+        emit(s, at(6, run))
         return DOC
       }
-      vi.mocked(s.client.get).mockImplementationOnce(work)
       vi.mocked(s.client.compile).mockImplementationOnce(work)
       vi.mocked(s.client.relayout).mockImplementationOnce(work)
       expect(await s.invoke(ch, { root: 'C:/repo' })).toEqual({ success: true, data: DOC })
+      emit(s, at(7, run)) // late: the run has settled
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(5, run)]])
+    })
+  })
+
+  it("the pane's get is a run too (none of its progress after it), and asks the client for no run of its own", async () => {
+    await paced(async (send, s) => {
+      emit(s, at(5))
+      emit(s, at(6)) // the project's lane with no run: held
+      expect(await s.invoke('world:get', { root: 'C:/repo' })).toEqual({ success: true, data: DOC })
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
       expect(send.mock.calls).toEqual([['world:progress', at(5)]])
+      expect(s.client.get).toHaveBeenCalledWith('C:/repo', { provisional: true })
     })
   })
 
-  it("a run is the folder's: progress keyed by the folder's project key is held to it as well", async () => {
+  // Codex R2 High (progressPace.ts:71): compile A of a project still emitting when re-layout B of it begins.
+  it("a compile's progress while a re-layout of its project runs stays the compile's: never shown as the re-layout's, none after its answer (Codex R2)", async () => {
     await paced(async (send, s) => {
-      const root = 'C:/elsewhere'
-      const mine = { root: '', projectKey: (await import('../../src/main/projectKey')).projectKeyOf(root) as string, stage: 'structure', pct: 5 }
-      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
-        emit(s, mine)
-        emit(s, { ...mine, pct: 6 })
+      const a = later()
+      const b = later()
+      let ra = -1
+      let rb = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root, o) => {
+        ra = o?.run as number
+        return a.done
+      })
+      vi.mocked(s.client.relayout).mockImplementationOnce(async (_root, o) => {
+        rb = o?.run as number
+        return b.done
+      })
+      const ca = s.invoke('world:compile', { root: 'C:/repo' })
+      await Promise.resolve()
+      emit(s, at(5, ra))
+      const cb = s.invoke('world:relayout', { root: 'C:/repo' })
+      await Promise.resolve()
+      expect(rb).not.toBe(ra)
+      emit(s, at(6, ra)) // the compile's own lane, inside its interval: held there
+      emit(s, at(0, rb)) // the re-layout's lane: at once
+      a.settle(DOC)
+      await ca // the compile's held 6 goes with it
+      emit(s, at(7, ra)) // a late event of the settled compile opens no lane
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send.mock.calls).toEqual([['world:progress', at(5, ra)], ['world:progress', at(0, rb)]])
+      b.settle(DOC)
+      await cb
+      emit(s, at(1, rb))
+      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(send).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('progress naming a run that is not open is dropped, even while another run of the project is', async () => {
+    await paced(async (send, s) => {
+      let first = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root, o) => {
+        first = o?.run as number
         return DOC
       })
-      await s.invoke('world:compile', { root })
-      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([['world:progress', mine]])
+      await s.invoke('world:compile', { root: 'C:/repo' })
+      const next = later()
+      vi.mocked(s.client.compile).mockImplementationOnce(async () => next.done)
+      const going = s.invoke('world:compile', { root: 'C:/repo' })
+      await Promise.resolve()
+      emit(s, at(9, first))
+      emit(s, at(9, 999))
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      expect(send).not.toHaveBeenCalled()
+      next.settle(DOC)
+      await going
     })
   })
 
-  it('a bare name (no project key) is a run by its folder', async () => {
-    await paced(async (send, s) => {
-      const bare = { root: 'repo', projectKey: 'kb', stage: 'structure', pct: 5 }
-      vi.mocked(s.client.compile).mockImplementationOnce(async () => {
-        emit(s, bare)
-        emit(s, { ...bare, pct: 6 })
-        return DOC
-      })
-      await s.invoke('world:compile', { root: 'repo' })
-      vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
-      expect(send.mock.calls).toEqual([['world:progress', bare]])
-    })
-  })
-
-  it("a cancel is not a run: it leaves the compile's lane alone", async () => {
+  it("a cancel is not a run: it leaves the project's lane alone", async () => {
     await paced(async (send, s) => {
       emit(s, at(5))
       emit(s, at(6))

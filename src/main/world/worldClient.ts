@@ -78,8 +78,9 @@ export interface WorldClientOptions {
   /** The repository revision stamped on a world. Default: `{ head: '', dirty: false }`. */
   head?: (root: string) => Promise<WorldHead>
   /** The code-graph snapshot posted to the host. Default: the structure-only
-   *  `graphSnapshot(graphKeyForRoot(root), root, { structureOnly: true })` (the world reads no symbols). */
-  snapshot?: (root: string) => GraphSnapshot | Promise<GraphSnapshot>
+   *  `graphSnapshot(graphKeyForRoot(root), root, { structureOnly: true })` (the world reads no symbols). `run`: main's id
+   *  for the call whose compile asked for it, for snapshotFromFiles to carry on its progress (FX-1). */
+  snapshot?: (root: string, run?: number) => GraphSnapshot | Promise<GraphSnapshot>
   /** The design linked to a project (plan versus built), or null. Absent, or throwing: no plan. */
   planFor?: (projectKey: string) => Promise<WorldDoc | null>
   /** Whether a world is stored for a project. Default: the store file exists under userData. */
@@ -380,7 +381,8 @@ export function createWorldClient(
       }
       case 'progress':
         for (const w of pending.values()) if (w.key === m.projectKey) w.rearm?.()
-        emit(progressSubs, { root: roots.get(m.projectKey) ?? '', projectKey: m.projectKey, stage: m.stage, pct: m.pct })
+        // The run main's call gave the host travels back with its progress, so the pacer routes by it (FX-1).
+        emit(progressSubs, { root: roots.get(m.projectKey) ?? '', projectKey: m.projectKey, stage: m.stage, pct: m.pct, ...(typeof m.run === 'number' ? { run: m.run } : {}) })
         return
       case 'updated':
         emit(updatedSubs, {
@@ -522,7 +524,9 @@ export function createWorldClient(
   const compileStops = new Map<string, number>()
   const stopsOf = (key: string): number => compileStops.get(key) ?? 0
 
-  const compileRun = async (root: string, key: string, relayout: boolean, linked?: WorldDoc | null): Promise<WorldDoc> => {
+  /** `run`: main's id for the call that asked (world:compile, world:relayout), sent with the snapshot and the compile so
+   *  the host's progress for them carries it (FX-1). A refresh no call asked for has none. */
+  const compileRun = async (root: string, key: string, relayout: boolean, linked?: WorldDoc | null, run?: number): Promise<WorldDoc> => {
     const stops = stopsOf(key)
     const going = (): void => {
       if (stopsOf(key) !== stops) throw shownError(COMPILE_STOPPED_MESSAGE)
@@ -531,11 +535,11 @@ export function createWorldClient(
     going()
     compilingHead.set(key, head)
     try {
-      const snap = await snapshotOf(root)
+      const snap = await (run === undefined ? snapshotOf(root) : snapshotOf(root, run))
       going()
       const plan = linked === undefined ? await planOf(key) : linked
       going()
-      const extra = { ...(relayout ? { relayout: true } : {}), ...(plan ? { plan } : {}) }
+      const extra = { ...(relayout ? { relayout: true } : {}), ...(plan ? { plan } : {}), ...(run !== undefined ? { run } : {}) }
       const doc = await call<WorldDoc>('compile', Object.keys(extra).length > 0 ? [key, snap, head, extra] : [key, snap, head], key)
       known.add(key)
       return doc
@@ -544,19 +548,19 @@ export function createWorldClient(
     }
   }
 
-  const compileWith = (root: string, relayout: boolean, linked?: WorldDoc | null, background = false): Promise<WorldDoc> => {
+  const compileWith = (root: string, relayout: boolean, linked?: WorldDoc | null, background = false, run?: number): Promise<WorldDoc> => {
     let key: string
     try {
       key = keyOf(root, true)
     } catch (e) {
       return Promise.reject(e)
     }
-    const run = compileRun(root, key, relayout, linked)
+    const going = compileRun(root, key, relayout, linked, run)
     const runs = inFlight.get(key) ?? new Set<Promise<unknown>>()
     inFlight.set(key, runs)
-    runs.add(run)
+    runs.add(going)
     const done = (): void => {
-      runs.delete(run)
+      runs.delete(going)
       if (runs.size === 0 && inFlight.get(key) === runs) {
         inFlight.delete(key)
         // No run is left to hold the count it started with.
@@ -570,8 +574,8 @@ export function createWorldClient(
       done()
       if (!background) emit(updatedSubs, { root, projectKey: key, error: e instanceof Error ? e.message : String(e) })
     }
-    run.then(done, failed)
-    return run
+    going.then(done, failed)
+    return going
   }
 
   /**
@@ -611,10 +615,11 @@ export function createWorldClient(
   }
 
   return {
-    /** Compiles (or recompiles) the world for `root`, keeping stored positions, and returns it. */
-    compile: (root: string): Promise<WorldDoc> => compileWith(root, false),
+    /** Compiles (or recompiles) the world for `root`, keeping stored positions, and returns it. `opts.run`: main's id
+     *  for the call, which the host's progress for it carries (FX-1). */
+    compile: (root: string, opts: { run?: number } = {}): Promise<WorldDoc> => compileWith(root, false, undefined, false, opts.run),
     /** Compiles with a fresh layout: stored positions are ignored. */
-    relayout: (root: string): Promise<WorldDoc> => compileWith(root, true),
+    relayout: (root: string, opts: { run?: number } = {}): Promise<WorldDoc> => compileWith(root, true, undefined, false, opts.run),
     /** The stored world for `root`, or null when none was compiled yet. Returned at once; one from an
      *  older commit is also refreshed in the background (refreshIfStale) unless `opts.refresh` is false. */
     async get(root: string, opts: WorldGetOptions = {}): Promise<WorldDoc | null> {
@@ -735,10 +740,11 @@ export function createWorldClient(
     },
     /**
      * Shallow-clones a git source into userData (progress arrives on onProgress as `clone:<hash>`, root '').
-     * `access` is how the person chose to sign in; a token travels only as this call's argument.
+     * `access` is how the person chose to sign in; a token travels only as this call's argument. `run`: main's id for
+     * the call, which the clone's progress carries (FX-1).
      */
-    clone: (url: string, ref?: string, access?: RepoAccess): Promise<CloneSourceResult> =>
-      hiddenFrom(call<CloneSourceResult>('cloneSource', argsOf(url, ref, access)), tokenOf(access)),
+    clone: (url: string, ref?: string, access?: RepoAccess, run?: number): Promise<CloneSourceResult> =>
+      hiddenFrom(call<CloneSourceResult>('cloneSource', argsOf(url, ref, access, run)), tokenOf(access)),
     /**
      * Brings an opened repository up to date in the background: `login` is how it was opened (from the
      * registry), `access` a sign-in the person just gave. No progress is posted.
@@ -764,11 +770,14 @@ export function createWorldClient(
      * process, for a folder main has not indexed yet, so reading and parsing a whole repository never runs
      * on the main thread. A cloned repository is read confined to its folder.
      */
-    snapshotFromFiles: (root: string): Promise<GraphSnapshot> => {
+    snapshotFromFiles: (root: string, run?: number): Promise<GraphSnapshot> => {
       const key = keyOf(root)
       const head = compilingHead.get(key)
       // For a compile in flight: the host may draw a first map from the listing, and its progress keeps this call alive.
-      return head === undefined ? call('snapshotFromFiles', [root]) : call('snapshotFromFiles', [root, { projectKey: key, head }], key)
+      // That progress carries `run`, main's id for the call whose compile asked for this snapshot (FX-1).
+      return head === undefined
+        ? call('snapshotFromFiles', [root])
+        : call('snapshotFromFiles', [root, { projectKey: key, head, ...(run !== undefined ? { run } : {}) }], key)
     },
     /**
      * Resolves once no compile of `root`'s world is running (at once when none is), whatever they ended with. Main's

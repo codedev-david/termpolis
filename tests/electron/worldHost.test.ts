@@ -1526,6 +1526,16 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     ])
   })
 
+  // FLAKES R2 (FX-1): main's id for the clone call carries on its progress, from the run that posts it.
+  it("a clone carries main's run id on its 0 and its 100; a junk id is none", async () => {
+    const h = harness({ cloneRepo: async () => ({ ok: true, root: '/r' }) })
+    await h.init()
+    await call(h.send, 1, 'cloneSource', [URL1, 'main', undefined, 9])
+    await call(h.send, 2, 'cloneSource', [URL1, 'dev', undefined, 'x'])
+    expect(progress(h.out).map((m) => [m.pct, (m as { run?: number }).run])).toEqual([[0, 9], [100, 9], [0, undefined], [100, undefined]])
+    expect(progress(h.out)[2]).not.toHaveProperty('run')
+  })
+
   it('a failed clone posts no 100, and a rejection becomes an error result', async () => {
     let n = 0
     const h = harness({
@@ -2147,13 +2157,14 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       const e = call(h.send, 5, 'updateSource', [URL1, undefined, 'machine', { mode: 'machine' }])
       await tick()
       expect(progress(h.out)).toEqual([])
-      const f = call(h.send, 6, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
-      const g = call(h.send, 7, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
+      // The open that turned it on is the run its 0 and 100 carry (FX-1): main's id for that call, not the next joiner's.
+      const f = call(h.send, 6, 'cloneSource', [URL1, undefined, { mode: 'machine' }, 11])
+      const g = call(h.send, 7, 'cloneSource', [URL1, undefined, { mode: 'machine' }, 12])
       await tick()
       expect(runs).toHaveLength(4)
       releases[3]({ ok: true, root: '/r', changed: true })
       await Promise.all([e, f, g])
-      expect(progress(h.out).map((m) => (m as { pct: number }).pct)).toEqual([0, 100])
+      expect(progress(h.out).map((m) => [(m as { pct: number }).pct, (m as { run?: number }).run])).toEqual([[0, 11], [100, 11]])
       expect(h.results().map((m) => (m as { id: number }).id).sort()).toEqual([5, 6, 7])
     })
 

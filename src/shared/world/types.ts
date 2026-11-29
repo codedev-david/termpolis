@@ -129,8 +129,10 @@ export interface WorldReadResult {
   /** Each proposal against the built code (with `plan`). */
   plan?: { proposals: { id: string; title: string; missing: string[]; changed: string[]; extra: string[]; removes: string[]; /** When the design was last compiled into the world: the plan may be older than the design. */ planAt?: number }[] }
 }
-/** A compile stage's progress, pushed while a world compiles. `root` is the folder the renderer asked about. */
-export interface WorldProgressEvent { root: string; projectKey: string; stage: string; pct: number }
+/** A compile stage's progress, pushed while a world compiles. `root` is the folder the renderer asked about. `run`: main's
+ *  id for the call it belongs to (a compile, re-layout or clone the page asked for), carried from the host's source of
+ *  it (FLAKES R2, FX-1); none for a run no call asked for (a watcher's recompile, a background refresh). */
+export interface WorldProgressEvent { root: string; projectKey: string; stage: string; pct: number; run?: number }
 /** A stored world changed after files changed (the watcher's recompile finished). */
 /** A world was saved; with `error`, the run that drew a first map ended without one (the pane shows the error). */
 export interface WorldUpdatedEvent {

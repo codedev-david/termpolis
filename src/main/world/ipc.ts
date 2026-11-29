@@ -188,8 +188,9 @@ export interface WorldSourcesDeps {
   /** The native folder dialog: the chosen folder, or null when the user cancels. */
   pickFolder(): Promise<string | null>
   isEmpty(root: string): Promise<boolean>
-  /** Clones with the sign-in the person chose; a token is only this call's argument. */
-  clone(url: string, ref?: string, access?: RepoAccess): Promise<{ ok: true; root: string } | { ok: false; error: string; needsLogin?: NeedsLogin }>
+  /** Clones with the sign-in the person chose; a token is only this call's argument. `run`: the pacer's id for the call,
+   *  which the clone's progress carries back (FX-1). */
+  clone(url: string, ref?: string, access?: RepoAccess, run?: number): Promise<{ ok: true; root: string } | { ok: false; error: string; needsLogin?: NeedsLogin }>
   /** Updates a cloned repository: `login` is how it was opened, `access` a sign-in given now. */
   updateSource(
     url: string,
@@ -303,15 +304,17 @@ export function registerWorldIpc(
     }
   })
   // A call that runs a compile is a run of its own progress (FR-1): its lane goes before its answer does, so nothing
-  // it held reaches the page after the answer. The key is the world's project key (graphKeyForRoot's rule).
+  // it held reaches the page after the answer. The key is the world's project key (graphKeyForRoot's rule). The run's id
+  // goes to the client with the call, and the host's progress for it carries it back: the pacer routes by that id
+  // alone, never by which run of the project is newest (FLAKES R2, FX-1).
   const handler =
-    (run: (root: string) => Promise<unknown>, paced = true) =>
+    (run: (root: string, id: number) => Promise<unknown>, paced = true) =>
     async (_event: unknown, args?: unknown) => {
       const root = rootOf(args)
       if (!root) return err('root required')
       const id = paced ? pace.begin({ root, key: projectKeyOf(root) ?? '' }) : 0
       try {
-        return ok(await run(root))
+        return ok(await run(root, id))
       } catch (e) {
         // WP3 round 3: a failure main met itself before the host call (headOf, snapshotOf) is logged, never shown as it is.
         return err(windowMessage(e))
@@ -329,9 +332,9 @@ export function registerWorldIpc(
     // WP5 fix I5: the root's older keys go with the world (never saved), so the pane copies its saved views from them.
     return doc && Array.isArray(aliasKeys) && aliasKeys.length > 0 ? { ...doc, aliasKeys } : doc
   }))
-  ipc.handle('world:compile', handler((root) => client.compile(root)))
+  ipc.handle('world:compile', handler((root, run) => client.compile(root, { run })))
   ipc.handle('world:compile-cancel', handler(async (root) => (client.cancelCompile ? client.cancelCompile(root) : false), false))
-  ipc.handle('world:relayout', handler((root) => client.relayout(root)))
+  ipc.handle('world:relayout', handler((root, run) => client.relayout(root, { run })))
 
   // A person's confirmation: the only writer of person evidence. The claim is built here, never taken from the pane.
   ipc.handle('world:annotate', async (_event: unknown, args?: unknown) => {
@@ -516,7 +519,7 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     // The clone's progress is a run too (the host's key for it: clone:<cloneKey>), settled before its answer (FR-1).
     const run = pace.begin({ root: '', key: `clone:${cloneKey(target.url, target.ref)}` })
     try {
-      res = access ? await deps.clone(target.url, target.ref, access) : await deps.clone(target.url, target.ref)
+      res = await deps.clone(target.url, target.ref, access, run)
     } catch {
       return err(CLONE_FAILED)
     } finally {

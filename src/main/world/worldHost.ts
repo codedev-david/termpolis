@@ -141,7 +141,9 @@ export interface WorldReadyMsg { kind: 'ready'; pid: number }
 export interface WorldInitErrorMsg { kind: 'init-error'; error: SerializedError }
 export interface WorldOkMsg { kind: 'result'; id: number; ok: true; result: unknown }
 export interface WorldErrMsg { kind: 'result'; id: number; ok: false; error: SerializedError }
-export interface WorldProgressMsg { kind: 'progress'; projectKey: string; stage: string; pct: number }
+/** `run`: main's id for the call this progress belongs to (its compile, snapshot or clone), when main gave one (FLAKES
+ *  R2, FX-1): main's pacer routes by it alone. A run no call of main's asked for (a watcher's, a label pass) has none. */
+export interface WorldProgressMsg { kind: 'progress'; projectKey: string; stage: string; pct: number; run?: number }
 /** A world was saved (or, with `error`, the run that drew a first map ended without one: the pane drops that map and
  *  shows the error, fix round 1 I2). */
 export interface WorldUpdatedMsg {
@@ -583,6 +585,20 @@ function accessRun(access: unknown): { run: LoginRun } | { error: string } {
   return t.ok ? { run: { mode: 'token', value: t.value } } : { error: t.error }
 }
 
+/** Main's id for the call a run belongs to (FX-1): a whole number, or none. */
+const runOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined)
+
+/** A clone's progress: none (a background update is silent), or posted with main's id for the call that asked (FX-1). */
+type CloneProgress = { run?: number } | null
+
+const cloneProgress = (projectKey: string, pct: number, progress: { run?: number }): WorldProgressMsg => ({
+  kind: 'progress',
+  projectKey,
+  stage: 'cloning',
+  pct,
+  ...(progress.run !== undefined ? { run: progress.run } : {})
+})
+
 /** A background update with no access: a repository opened with this computer's login asks for no prompt. */
 function backgroundRun(login: unknown): LoginRun {
   return login === 'machine' ? { mode: 'machine', interactive: false } : { mode: 'none' }
@@ -724,11 +740,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    * pane's percentage only ever rises while that run goes on.
    */
   const runPct = new Map<string, number>()
-  const postProgress = (projectKey: string, stage: CompileStage, pct: number): void => {
+  const postProgress = (projectKey: string, stage: CompileStage, pct: number, run?: number): void => {
     const top = runPct.get(projectKey)
     const shown = top === undefined ? pct : Math.max(top, pct)
     if (top !== undefined) runPct.set(projectKey, shown)
-    post({ kind: 'progress', projectKey, stage, pct: shown })
+    post({ kind: 'progress', projectKey, stage, pct: shown, ...(run !== undefined ? { run } : {}) })
   }
   const llmTimeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS
   const llmQueueTimeoutMs = deps.llmQueueTimeoutMs ?? LLM_QUEUE_TIMEOUT_MS
@@ -751,7 +767,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const contextWaiting = new Map<number, (evidence: Evidence[]) => void>()
   const runsWaiting = new Map<number, (msg: RunsAnswer) => void>()
   /** cloneKey → the running clone and its abort controller: a repeat call joins it, cancel aborts it. */
-  const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: boolean }>()
+  const clones = new Map<string, { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: CloneProgress }>()
   // Calls waiting behind a different run, and how many cancels came while any waited, by clone key.
   // Both are dropped when the last waiter of a key is done.
   const queued = new Map<string, number>()
@@ -1033,8 +1049,9 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
 
   /** `llm` is main's model, the label cache only, or none (labelling off). `stopped`: given to the label run's pass only,
    *  which a removal stops (LabelDeps.stopped, checked before a batch reads its excerpts). A cache-only pass is never
-   *  stopped, so a world compiled while removed still takes its labels from the cache. */
-  const depsFor = (st: HostState, projectKey: string, snap: GraphSnapshot, head: WorldHead, llm: LabelDeps['llm'], stopped?: () => boolean, owner?: Stop): CompileDeps => {
+   *  stopped, so a world compiled while removed still takes its labels from the cache. `run`: main's id for the call
+   *  that asked for this compile, carried on its progress (FX-1). */
+  const depsFor = (st: HostState, projectKey: string, snap: GraphSnapshot, head: WorldHead, llm: LabelDeps['llm'], stopped?: () => boolean, owner?: Stop, run?: number): CompileDeps => {
     const root = String(snap.root).replace(/\/+$/, '')
     const cloned = isCloneRoot(st.userDataPath, root)
     const rf = cloned ? confinedTo(root, readFile) : readFile
@@ -1063,7 +1080,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       ...(cloned ? {} : { transcriptRuns: askTranscripts(projectKey, root), ciRuns: askCi(projectKey, head) }),
       annotations: () => st.annotations.list(projectKey),
       copyAnnotations: async (renames) => st.annotations.copyRenamed(projectKey, renames),
-      onProgress: (stage, pct) => postProgress(projectKey, stage, pct)
+      onProgress: (stage, pct) => postProgress(projectKey, stage, pct, run)
     }
   }
 
@@ -1160,8 +1177,9 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
 
   type Handler = (...args: never[]) => Promise<unknown>
   const handlers = (st: HostState): Record<string, Handler> => ({
-    compile: (projectKey: unknown, snap: GraphSnapshot, head: WorldHead, opts?: { relayout?: boolean; plan?: unknown }) => {
+    compile: (projectKey: unknown, snap: GraphSnapshot, head: WorldHead, opts?: { relayout?: boolean; plan?: unknown; run?: unknown }) => {
       const key = needKey(projectKey)
+      const run = runOf(opts?.run)
       const plan = planArg(opts?.plan)
       // Labelling on: the model's questions can outlast the RPC's timeout while the user sees nothing. So
       // this pass labels from the label cache only (a miss keeps the code-derived label and asks no model);
@@ -1210,7 +1228,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           const cache = await stagesOf(st, key)
           st.checked.delete(key)
           const input = { snap, projectKey: key, head, previous, ...stagedArg(cache), ...plan, ...(drawn ? { layoutFrom: drawn } : {}) }
-          const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null, undefined, stop), scans), stop))
+          const out = await compile(input, stoppable(withPrescan(depsFor(st, key, snap, head, labelled ? cacheOnly : null, undefined, stop, run), scans), stop))
           // Stopped while it ran: what it built from the reads it got is never saved.
           if (stop.stopped()) throw stoppedError()
           // The run's own progress is over: a label run after it reports from its own start.
@@ -1283,10 +1301,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       return true
     },
     read: async (projectKey: unknown, query: WorldQuery) => filterWorld(await st.store.load(needKey(projectKey)), query),
-    cloneSource: async (url: unknown, ref?: unknown, access?: unknown): Promise<CloneSourceResult> => {
+    cloneSource: async (url: unknown, ref?: unknown, access?: unknown, run?: unknown): Promise<CloneSourceResult> => {
       const asked = accessRun(access)
       if ('error' in asked) return { ok: false, error: asked.error }
-      const res = await runClone(st, url, ref, asked.run, true)
+      const res = await runClone(st, url, ref, asked.run, { run: runOf(run) })
       return res.ok ? { ok: true, root: res.root } : res
     },
     // Brings a repository Lumopolis already opened up to date. With no access it runs the way the entry
@@ -1296,7 +1314,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       if (login === 'token' && !isTokenAccess(access)) throw new Error('token update needs a token')
       const asked = access === undefined ? { run: backgroundRun(login) } : accessRun(access)
       if ('error' in asked) return { ok: false, error: asked.error }
-      const res = await runClone(st, url, ref, asked.run, false)
+      const res = await runClone(st, url, ref, asked.run, null)
       return res.ok ? { ok: true, changed: res.changed } : res
     },
     // The structure of a folder main has not indexed yet, read and parsed here rather than on main's
@@ -1304,9 +1322,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // Each text read is scanned for the compile that follows (prescans), so it reads no file again. For a compile in
     // flight (`opts.projectKey`, with its commit) the reads report progress, and a big listing is drawn as a first
     // map before they finish (drawFirst).
-    snapshotFromFiles: async (root: unknown, opts?: { projectKey?: unknown; head?: unknown }) => {
+    snapshotFromFiles: async (root: unknown, opts?: { projectKey?: unknown; head?: unknown; run?: unknown }) => {
       if (!isStr(root) || root === '') throw new Error('worldHost: root required')
       const early = opts && isStr(opts.projectKey) && opts.projectKey !== '' ? opts.projectKey : null
+      const run = runOf(opts?.run)
       const head = isHead(opts?.head) ? opts.head : { head: '', dirty: false }
       const scans = new Map<string, StageFile | null>()
       // The reads' progress, with a beat while a read is stuck (fix round 4, M1): for a person's run only. Its timer
@@ -1321,10 +1340,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       if (early !== null) {
         // A run already going for this project keeps its percentage: a second snapshot never takes it back (M1).
         runPct.set(early, runPct.get(early) ?? 0)
-        postProgress(early, 'structure', 0)
+        postProgress(early, 'structure', 0, run)
       }
       try {
-        if (early !== null) reads = readProgress((pct) => postProgress(early, 'boundaries', pct), 0)
+        if (early !== null) reads = readProgress((pct) => postProgress(early, 'boundaries', pct, run), 0)
         const beat = reads
         const work = snapshotFromFiles(root, {
           read: stop ? (p: string) => cutBy(stop, () => read(p), null) : read,
@@ -1400,7 +1419,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     url: unknown,
     ref: unknown,
     run: LoginRun,
-    progress: boolean,
+    progress: CloneProgress,
     since: number = now(),
     cancelsAtQueue?: number
   ): Promise<CloneResult> => {
@@ -1436,14 +1455,14 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           })
       }
       if (progress && !running.progress) {
-        running.progress = true
-        post({ kind: 'progress', projectKey, stage: 'cloning', pct: 0 })
+        running.progress = progress
+        post(cloneProgress(projectKey, 0, progress))
       }
       return running.done
     }
     const ctl = new AbortController()
-    if (progress) post({ kind: 'progress', projectKey, stage: 'cloning', pct: 0 })
-    const entry = { ctl, run, progress } as { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: boolean }
+    if (progress) post(cloneProgress(projectKey, 0, progress))
+    const entry = { ctl, run, progress } as { ctl: AbortController; done: Promise<CloneResult>; run: LoginRun; progress: CloneProgress }
     // The askpass check runs inside the registered entry: a cancel during it aborts ctl, and the run answers
     // Cancelled, whether the askpass was found (the clone stops before it looks for git) or not.
     const done = askpassReady(st, run)
@@ -1470,7 +1489,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
             : Promise.resolve({ ok: false, error: ctl.signal.aborted ? CANCELLED_MESSAGE : TOKEN_REJECTED_MESSAGE })
       )
       .then((res) => {
-        if (res.ok && entry.progress) post({ kind: 'progress', projectKey, stage: 'cloning', pct: 100 })
+        if (res.ok && entry.progress) post(cloneProgress(projectKey, 100, entry.progress))
         return res
       })
       .finally(() => clones.delete(hash))

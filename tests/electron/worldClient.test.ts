@@ -1070,12 +1070,15 @@ describe('createWorldClient', () => {
       const tok = { mode: 'token', value: 'neutral-value-2' } as const
       expect(await client.clone('https://h/a.git', undefined, machine)).toEqual({ ok: true, root: '/r' })
       expect(await client.clone('https://h/a.git', 'dev', tok)).toEqual({ ok: true, root: '/r' })
+      // Main's id for the clone call goes last, so the host's progress for it carries it (FX-1).
+      expect(await client.clone('https://h/a.git', undefined, undefined, 4)).toEqual({ ok: true, root: '/r' })
       expect(await client.updateSource('https://h/a.git')).toEqual({ ok: true, changed: true })
       expect(await client.updateSource('https://h/a.git', 'dev', 'machine')).toEqual({ ok: true, changed: true })
       expect(await client.updateSource('https://h/a.git', undefined, 'token', tok)).toEqual({ ok: true, changed: true })
       expect(spawned[0].calls().map((c) => [c.fn, c.args])).toEqual([
         ['cloneSource', ['https://h/a.git', undefined, machine]],
         ['cloneSource', ['https://h/a.git', 'dev', tok]],
+        ['cloneSource', ['https://h/a.git', undefined, undefined, 4]],
         ['updateSource', ['https://h/a.git']],
         ['updateSource', ['https://h/a.git', 'dev', 'machine']],
         ['updateSource', ['https://h/a.git', undefined, 'token', tok]]
@@ -1703,6 +1706,40 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
       ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true } }]],
       ['compile', [KEY, SNAP, { head: 'abc', dirty: true }]],
       ['snapshotFromFiles', [ROOT]]
+    ])
+  })
+
+  // FLAKES R2 (FX-1): main's id for the call goes to the host with the snapshot and the compile, and comes back on the
+  // host's progress, so the pacer routes by it alone. A refresh no call asked for sends none.
+  it("a compile or re-layout sends main's run id with its snapshot and its compile, and progress brings it back", async () => {
+    let client!: ReturnType<typeof setup>['client']
+    const snapshot = vi.fn((root: string, run?: number) => client.snapshotFromFiles(root, run))
+    const made = setup({ head: async () => ({ head: 'abc', dirty: true }), snapshot }, (x) => {
+      x.reply = (m) => ({ kind: 'result', id: m.id, ok: true, result: m.fn === 'snapshotFromFiles' ? SNAP : DOC })
+    })
+    client = made.client
+    const progress: unknown[] = []
+    client.onProgress((e) => progress.push(e))
+    expect(await client.compile(ROOT, { run: 7 })).toEqual(DOC)
+    expect(await client.relayout(ROOT, { run: 8 })).toEqual(DOC)
+    expect(snapshot.mock.calls).toEqual([[ROOT, 7], [ROOT, 8]])
+    // Outside a compile the snapshot posts no progress: it sends no run either.
+    expect(await client.snapshotFromFiles(ROOT, 9)).toEqual(SNAP)
+    const t = made.spawned[0]
+    expect(t.calls().map((c) => [c.fn, c.args])).toEqual([
+      ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: 7 }]],
+      ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { run: 7 }]],
+      ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: 8 }]],
+      ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { relayout: true, run: 8 }]],
+      ['snapshotFromFiles', [ROOT]]
+    ])
+    t.emit({ kind: 'progress', projectKey: KEY, stage: 'layout', pct: 50, run: 7 })
+    t.emit({ kind: 'progress', projectKey: KEY, stage: 'layout', pct: 60 })
+    t.emit({ kind: 'progress', projectKey: KEY, stage: 'layout', pct: 70, run: '7' as unknown as number })
+    expect(progress).toEqual([
+      { root: ROOT, projectKey: KEY, stage: 'layout', pct: 50, run: 7 },
+      { root: ROOT, projectKey: KEY, stage: 'layout', pct: 60 },
+      { root: ROOT, projectKey: KEY, stage: 'layout', pct: 70 }
     ])
   })
 

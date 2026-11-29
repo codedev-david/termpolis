@@ -2952,14 +2952,14 @@ const worldClient = createWorldClient(undefined, {
   // drive, an emptied folder) is an error, never an empty world saved over the stored one: that would
   // throw away every stored position. The ipc handler answers err(message), in the words for why the folder has
   // nothing to map (WP4b F-R9: empty, no language Lumopolis maps, or it cannot be read).
-  snapshot: async (root): Promise<GraphSnapshot> => {
+  snapshot: async (root, run): Promise<GraphSnapshot> => {
     const key = graphKeyForRoot(root)
     // graphSnapshot reads the in-memory graph only: no file or database access on this path. While a sweep of
     // the project is under way the graph holds only the files read so far (a terminal opened in the folder
     // starts one), and a world compiled from that would map part of the project: the world lists it itself.
     const snap = graphSnapshot(key, root, { structureOnly: true })
     if (snap.files.length > 0 && !graphSweeping(key)) return snap
-    const built = await worldClient.snapshotFromFiles(root)
+    const built = await worldClient.snapshotFromFiles(root, run)
     void worldClient.whenCompiled(root).then(() => indexInBackground(root))
     // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.
     if (built.files.length === 0) {
@@ -3046,7 +3046,7 @@ registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
     return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
   },
   isEmpty: (root) => isFolderEmpty(root),
-  clone: (url, ref, access) => worldClient.clone(url, ref, access),
+  clone: (url, ref, access, run) => worldClient.clone(url, ref, access, run),
   updateSource: (url, ref, login, access) => worldClient.updateSource(url, ref, login, access),
   cancelClone: (url, ref) => worldClient.cancelClone(url, ref),
   watch: (root) => watchRepoForGraphAndWorld(root),

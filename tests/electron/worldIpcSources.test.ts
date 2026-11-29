@@ -162,15 +162,20 @@ describe('registerWorldIpc sources handlers', () => {
     try {
       const send = vi.fn()
       let emit: (e: WorldProgressEvent) => void = () => undefined
-      const at = (pct: number): WorldProgressEvent => ({ root: '', projectKey: `clone:${cloneKey('https://example.com/a/shop.git', 'main')}`, stage: 'cloning', pct })
-      const clone = vi.fn(async () => {
+      let run = -1
+      const at = (pct: number): WorldProgressEvent => ({ root: '', projectKey: `clone:${cloneKey('https://example.com/a/shop.git', 'main')}`, stage: 'cloning', pct, run })
+      // The clone's progress carries the run's id main gave it (FX-1).
+      const clone = vi.fn(async (_url: string, _ref?: string, _access?: unknown, id?: number) => {
+        run = id as number
         emit(at(0))
         emit(at(50))
         return after()
       })
       const s = setup({ clone }, undefined, { onProgress: (cb) => { emit = cb; return () => undefined } }, send)
       await s.invoke('world:clone', { url: 'https://example.com/a/shop.git', ref: 'main' })
+      emit(at(60)) // late: the clone has settled
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
+      expect(run).toEqual(expect.any(Number))
       expect(send.mock.calls).toEqual([['world:progress', at(0)]])
     } finally {
       vi.useRealTimers()
@@ -182,9 +187,9 @@ describe('registerWorldIpc sources handlers', () => {
     const root = 'C:/ud/world/repos/abc'
     expect(await s.invoke('world:clone', { url: 'https://example.com/a/shop.git', ref: 'main' }))
       .toEqual({ success: true, data: entryOf({ kind: 'git', url: 'https://example.com/a/shop.git', ref: 'main', root }) })
-    expect(s.deps.clone).toHaveBeenCalledWith('https://example.com/a/shop.git', 'main')
+    expect(s.deps.clone).toHaveBeenCalledWith('https://example.com/a/shop.git', 'main', undefined, expect.any(Number))
     await s.invoke('world:clone', { url: 'git@example.com:a/shop.git' })
-    expect(s.deps.clone).toHaveBeenLastCalledWith('git@example.com:a/shop.git', undefined)
+    expect(s.deps.clone).toHaveBeenLastCalledWith('git@example.com:a/shop.git', undefined, undefined, expect.any(Number))
     expect(s.registry.upsert).toHaveBeenLastCalledWith({ kind: 'git', url: 'git@example.com:a/shop.git', root })
   })
 
@@ -309,9 +314,9 @@ describe('registerWorldIpc sources handlers', () => {
     expect(s.deps.clone).not.toHaveBeenCalled()
     // a known access is passed on exactly, with nothing else on it
     await s.invoke('world:clone', { url: 'https://example.com/r', access: { mode: 'machine' } })
-    expect(s.deps.clone).toHaveBeenLastCalledWith('https://example.com/r', undefined, { mode: 'machine' })
+    expect(s.deps.clone).toHaveBeenLastCalledWith('https://example.com/r', undefined, { mode: 'machine' }, expect.any(Number))
     await s.invoke('world:clone', { url: 'https://example.com/r', ref: 'dev', access: { mode: 'token', value: v } })
-    expect(s.deps.clone).toHaveBeenLastCalledWith('https://example.com/r', 'dev', { mode: 'token', value: v })
+    expect(s.deps.clone).toHaveBeenLastCalledWith('https://example.com/r', 'dev', { mode: 'token', value: v }, expect.any(Number))
   })
 
   it('a needsLogin clone answers ok with the actions data and saves nothing', async () => {
