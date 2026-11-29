@@ -173,6 +173,31 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     expect(await a.list(k)).toEqual({ c1: [note('n1')] })
   }))
 
+  it('an intent copy onto a full destination (only the record changes) is marked applied, so main never answers it refused', () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = createAnnotationStore(dir)
+    for (let i = 0; i < 20; i++) await a.add(k, 'c1', note(String(i)))
+    await a.add(k, 'b1', note('source'))
+    await a.copyRenamed(k, { b1: 'c1' }, { op: 'full' })
+    expect((await a.list(k)).b1).toBeUndefined()
+    expect((await raw(dir, k))['#applied']).toEqual(['full'])
+    expect(await a.settleOp(k, 'full')).toBe('applied')
+  }))
+
+  it('an intent copy taken back after its record failed is not marked applied, so main never answers it saved', () => sandbox(async (dir) => {
+    const k = 'project'
+    const a = createAnnotationStore(dir)
+    await a.add(k, 'b1', note('n1'))
+    const record = `${notesFile(dir, k)}.moved`
+    await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
+    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })).rejects.toThrow()
+    const after = await raw(dir, k)
+    expect(after['#pending']).toBeUndefined()
+    expect(after['#applied']).toBeUndefined()
+    expect(await a.list(k)).toEqual({ b1: [note('n1')] })
+    expect(await a.settleOp(k, 'cp')).toBe('refused')
+  }))
+
   it("a note added again where a record with no copies listed hid it removes the record once it holds nothing", () => sandbox(async (dir) => {
     const k = 'project'
     const a = createAnnotationStore(dir)
@@ -362,7 +387,14 @@ describe('DSN R7: Opus R7 findings', () => {
     vi.resetModules()
     const fresh = await import('../../src/main/world/annotations')
     const store = fresh.createAnnotationStore(dir)
-    await store.recover()
+    // It reads nothing to settle and warns of nothing: a second launch is not a fault.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await store.recover()
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
     expect(readFileSync(file, 'utf8')).toBe(before)
     await expect(store.add('project', 'x', note('x'))).rejects.toMatchObject({ code: 'WORLD_SAVE_FAILED' })
     expect(existsSync(notesFile(dir, 'project'))).toBe(false)
