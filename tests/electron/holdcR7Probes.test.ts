@@ -7,16 +7,18 @@
 // with OSC 133 and 633 around the shell's own marks.
 import { describe, it, expect } from 'vitest'
 import { ACCEPT_MARK, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationEnv } from '../../src/main/shellIntegration'
-import { MARK_WAIT_MS, PROVE_MS, PROVE_POLL_MS, QUIET_MS, SETTLE_MAX_MS, holds, lineEntered, promptRule, switchGate } from '../../src/main/switchGate'
+import { MARK_WAIT_MS, PROVE_MS, PROVE_POLL_MS, QUIET_MS, SETTLE_MAX_MS, lineEntered, promptRule, switchGate } from '../../src/main/switchGate'
 import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
 import type { SwitchIO, SwitchWiring } from '../../src/main/accountSwitch'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState } from '../../src/main/shellIntegration'
-import { AGENT_PID, arm, promptStateOf } from './_switchTerminal'
+import type { AgentClaim } from '../../src/main/agentProof'
+import { AGENT_CLAIM, AGENT_PID, SHELL_PID, agentInForeground, agentRows, arm, promptStateOf, proofViewOf } from './_switchTerminal'
 
 const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp/project\x07`
-const SHELL: InputHolder = { shell: true }
+/** The OS's answer on Unix (shellAlone.ts) with the shell leading the foreground: its rows come with it. */
+const SHELL: InputHolder = { shell: true, fg: SHELL_PID, rows: [{ ...agentRows()[0], tpgid: SHELL_PID }] }
 /** A hooked mark carrying the last line of its prompt (ConPTY: PowerShell, Git Bash, H7-1). */
 const hooked = (tail: string): string => PROMPT_MARK_HEAD + ';H;' + tail + '\x07'
 
@@ -27,7 +29,8 @@ interface Probe {
   /** Appends output, as the terminal printing it. */
   print: (s: string) => void
   asks: () => number
-  notes: number[][]
+  /** What the gate handed SwitchIO.noteLaunch. */
+  notes: InputHolder[]
 }
 
 interface ProbeOpts {
@@ -39,7 +42,7 @@ interface ProbeOpts {
   conpty?: boolean
   shell?: string
   marks?: PromptState | null
-  proofs?: number[]
+  proofs?: AgentClaim[]
 }
 
 /** A terminal printing `initial`, as the switch's IO sees it (switchGate.test.ts probe, with what these probes need). */
@@ -48,7 +51,7 @@ function probe(initial: string, opts: ProbeOpts = {}): Probe {
   let now = 0
   let asks = 0
   const keys: string[] = []
-  const notes: number[][] = []
+  const notes: InputHolder[] = []
   const wiring: SwitchWiring = {
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(Math.max(0, at)),
@@ -69,8 +72,8 @@ function probe(initial: string, opts: ProbeOpts = {}): Probe {
       return opts.holder ? opts.holder() : SHELL
     },
     promptState: () => (opts.marks !== undefined ? opts.marks : promptStateOf(raw)),
-    agentPids: () => opts.proofs ?? [AGENT_PID],
-    noteAgentPids: (_id, pids) => { notes.push(pids) },
+    agentProof: () => proofViewOf(opts.proofs ?? [AGENT_CLAIM]),
+    noteLaunch: (_id, h) => { notes.push(h) },
     ...(opts.conpty ? { conpty: true } : {}),
     ...(opts.shell ? { shell: () => opts.shell as never } : {}),
   }
@@ -167,7 +170,7 @@ describe('Codex R5 probes (hold-c-round5.test.ts), each refused by the one rule 
   })
 
   it(':99 Unix, the shell\'s node child in the foreground that no proof names: no agent key, agent-unproven (H7-5)', async () => {
-    const p = probe(REPORT + '$ ' + HOOKED_MARK + ACCEPT_MARK + '\r\nagent frame', { holder: () => ({ shell: false, child: true, comm: 'node', leader: 20, group: [20] }) })
+    const p = probe(REPORT + '$ ' + HOOKED_MARK + ACCEPT_MARK + '\r\nagent frame', { holder: () => ({ shell: false, child: true, comm: 'node', leader: 20, group: [20], fg: 20, rows: agentRows('node', 20) }) })
     const gate = gateOf(p.io)
     expect(await gate.write('agent', '/exit')).toBe(false)
     expect(p.keys).toEqual([])
@@ -325,7 +328,7 @@ describe('continuation marks (H7-2): the latest a continuation mark, every shell
       expect(p.asks()).toBe(0)
       expect(p.io.now()).toBe(0)
       // An agent key too: the line is not entered.
-      const a = probe(head + line + '> ' + CONT_MARK, { conpty, cols: 40, holder: () => ({ shell: false, pids: [AGENT_PID], own: 1, group: [AGENT_PID] }) })
+      const a = probe(head + line + '> ' + CONT_MARK, { conpty, cols: 40, holder: () => (conpty ? { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 } : agentInForeground()) })
       const ag = gateOf(a.io)
       expect(await ag.write('agent', '\x1b')).toBe(false)
       expect(ag.lastRefusal).toBe('continuation')
@@ -339,70 +342,93 @@ describe('continuation marks (H7-2): the latest a continuation mark, every shell
   })
 })
 
-describe('the proof of who holds the input (H7-5)', () => {
-  it('holds: a proven pid in the foreground group (Unix) or on the console (Windows); the shell, or a name, is no proof', () => {
-    expect(holds({ shell: false, leader: 7, group: [7, AGENT_PID] }, [AGENT_PID])).toBe(true)
-    expect(holds({ shell: false, pids: [10, AGENT_PID], own: 1 }, [AGENT_PID])).toBe(true)
-    expect(holds({ shell: false, leader: AGENT_PID, comm: 'claude', child: true }, [AGENT_PID])).toBe(false)
-    expect(holds({ shell: false, pids: [10, 11], own: 1 }, [AGENT_PID])).toBe(false)
-    expect(holds({ shell: true, pids: [AGENT_PID] }, [AGENT_PID])).toBe(false)
-    expect(holds({ shell: false, group: [AGENT_PID] }, [])).toBe(false)
-    // The group is read before the console list where both are given.
-    expect(holds({ shell: false, group: [1], pids: [AGENT_PID] }, [AGENT_PID])).toBe(false)
-  })
-
+describe('the proof of who holds the input (H7-5, H8-1, H8-2)', () => {
   it('both bracketed answers must show it: a proven agent in one answer and another program in the other is refused', async () => {
     let n = 0
-    const p = probe(REPORT + '$ ' + HOOKED_MARK + ACCEPT_MARK + '\r\nagent', { holder: () => (n++ % 2 === 0 ? { shell: false, group: [AGENT_PID] } : { shell: false, group: [99] }) })
+    const other: InputHolder = { shell: false, leader: 99, child: true, fg: 99, rows: agentRows('vim', 99) }
+    const p = probe(REPORT + '$ ' + HOOKED_MARK + ACCEPT_MARK + '\r\nagent', { holder: () => (n++ % 2 === 0 ? agentInForeground() : other) })
     const gate = gateOf(p.io)
     expect(await gate.write('agent', '\x1b')).toBe(false)
     expect(gate.lastRefusal).toBe('agent-unproven')
     expect(p.keys).toEqual([])
   })
 
-  it('proof (ii): after the gated launch Enter, the shell\'s own child leading the foreground is noted (Unix), and nothing else', async () => {
-    for (const [after, noted] of [
-      [{ shell: false, leader: 77, child: true, group: [77, 78] }, [[77, 78]]],
-      [{ shell: false, leader: 77, child: false, group: [77] }, []],
-    ] as Array<[InputHolder, number[][]]>) {
+  it('proof (ii): after the gated launch Enter, the first answer that is not the shell\'s, with its rows, goes to noteLaunch (Unix)', async () => {
+    const child: InputHolder = { shell: false, leader: 77, child: true, group: [77], fg: 77, rows: agentRows('node', 77) }
+    const stranger: InputHolder = { ...child, child: false }
+    for (const after of [child, stranger]) {
       let launched = false
       const p = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (launched ? after : SHELL) })
       const gate = gateOf(p.io, { record: () => {} })
       expect(await gate.write('shell', 'claude')).toBe(true)
       expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
       await gate.proveLaunch(Infinity)
-      expect(p.notes).toEqual(noted)
+      // agentProof.ts launchClaim keeps only the shell's own child (agentProof.test.ts): the gate hands it the answer either way.
+      expect(p.notes).toEqual([after])
     }
   })
 
-  it('proof (ii) on Windows: the pids that came onto the console since the shell\'s answer at the launch Enter', async () => {
+  it('proof (ii) on Windows: a console answer (no rows) is never noted, its agent is proven by its announce alone (H8-7)', async () => {
     let launched = false
     const p = probe(REPORT + hooked('$ ') + '$ ', { conpty: true, onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (launched ? { shell: false, pids: [10, 55], own: 1 } : { shell: true, pids: [10] }) })
     const gate = gateOf(p.io, { record: () => {} })
     expect(await gate.write('shell', 'claude')).toBe(true)
     expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
-    await gate.proveLaunch(Infinity)
-    expect(p.notes).toEqual([[55]])
+    const asked = p.asks()
+    await gate.proveLaunch(p.io.now() + 3 * PROVE_POLL_MS)
+    expect(p.notes).toEqual([])
+    // The first answer that is not the shell's ends the look: the agent came, and Windows shows no parents to note.
+    expect(p.asks() - asked).toBe(1)
   })
 
-  it('proveLaunch: nothing with no launch, nothing past its deadline, and no longer than PROVE_MS', async () => {
-    const p = probe(REPORT + '$ ' + HOOKED_MARK, { holder: () => ({ shell: false, leader: 5, child: true, group: [5] }) })
+  it('proveLaunch: nothing with no launch, and nothing past its deadline, looking every PROVE_POLL_MS until then', async () => {
+    const p = probe(REPORT + '$ ' + HOOKED_MARK, { holder: () => agentInForeground() })
     await gateOf(p.io).proveLaunch(Infinity)
     expect(p.notes).toEqual([])
     expect(p.asks()).toBe(0)
-    // A launch, the shell holding the input to the end: it looks every PROVE_POLL_MS until PROVE_MS, then gives up.
+    // A launch, the shell holding the input to the end: it looks every PROVE_POLL_MS until the deadline, then gives up.
     const q = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: echo })
     const gate = gateOf(q.io, { record: () => {} })
     expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
     const from = q.io.now()
-    await gate.proveLaunch(Infinity)
-    expect(q.io.now() - from).toBe(PROVE_MS)
+    const asked = q.asks()
+    await gate.proveLaunch(from + 5 * PROVE_POLL_MS + 1)
+    expect(q.io.now() - from).toBe(5 * PROVE_POLL_MS + 1)
+    expect(q.asks() - asked).toBe(6)
     expect(q.notes).toEqual([])
+    // No deadline of its own (Infinity), and no prompt after the launch: PROVE_MS, then the rest of the switch has its time.
     const r = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: echo })
     const g3 = gateOf(r.io, { record: () => {} })
     expect(await g3.write('shell', '\r', { launch: {} })).toBe(true)
-    await g3.proveLaunch(r.io.now() + 2 * PROVE_POLL_MS)
-    expect(r.asks()).toBe(1 + 2)
+    const at = r.io.now()
+    await g3.proveLaunch(Infinity)
+    expect(r.io.now() - at).toBe(PROVE_MS)
+    expect(r.notes).toEqual([])
+  })
+
+  it('launch-after-fresh-prompt (H8-2): a program in the foreground once a verified prompt came after the launch Enter is never noted', async () => {
+    const child: InputHolder = { shell: false, leader: 77, child: true, group: [77], fg: 77, rows: agentRows('node', 77) }
+    // The launch line ends at once and the shell prints its next prompt; the user then starts something else, which the OS shows.
+    let launched = false
+    const p = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') { launched = true; return raw + '\r\n$ ' + HOOKED_MARK } return echo(k, raw) }, holder: () => (launched ? child : SHELL) })
+    const gate = gateOf(p.io, { record: () => {} })
+    expect(await gate.write('shell', 'claude')).toBe(true)
+    expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
+    const before = p.asks()
+    await gate.proveLaunch(Infinity)
+    expect(p.notes).toEqual([])
+    // The window closed at the prompt: the OS is not even asked.
+    expect(p.asks() - before).toBe(0)
+    // The prompt arriving while the OS was asked: the answer came back after the window closed, and is not noted (re-checked after it).
+    let up = false
+    const q = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') up = true; return echo(k, raw) }, holder: () => (up ? child : SHELL), onAsk: (raw) => (up ? raw + '\r\n$ ' + HOOKED_MARK : raw) })
+    const g2 = gateOf(q.io, { record: () => {} })
+    expect(await g2.write('shell', 'claude')).toBe(true)
+    expect(await g2.write('shell', '\r', { launch: {} })).toBe(true)
+    const asked = q.asks()
+    await g2.proveLaunch(Infinity)
+    expect(q.asks() - asked).toBe(1)
+    expect(q.notes).toEqual([])
   })
 })
 

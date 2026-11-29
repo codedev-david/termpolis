@@ -54,8 +54,8 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
       promptState: (id) => term.io().promptState?.(id) ?? null,
       shell: (id) => term.io().shell?.(id) ?? null,
-      agentPids: (id) => term.io().agentPids?.(id) ?? [],
-      noteAgentPids: (id, pids) => term.io().noteAgentPids?.(id, pids),
+      agentProof: (id) => term.io().agentProof?.(id) ?? { claims: [], baseline: null },
+      noteLaunch: (id, h) => term.io().noteLaunch?.(id, h),
     },
     ...over,
   })

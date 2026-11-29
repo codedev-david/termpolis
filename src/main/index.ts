@@ -143,8 +143,8 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
-import { agentPids, noteAgentPid } from './agentProof'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, shellAloneSince, terminalInputHolder, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { proofView } from './agentProof'
+import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -3942,8 +3942,8 @@ registerAccountsIpc(ipcMain, {
     log: (line) => { console.warn(line) },
     // cmd gets no key (HOLD-C R7 H7-3), and an agent key needs a pid proven to be the agent's (H7-5, agentProof.ts).
     shell: (terminalId) => terminalShellKind(terminalId),
-    agentPids: (terminalId) => agentPids(terminalId),
-    noteAgentPids: (terminalId, pids) => { for (const pid of pids) noteAgentPid(terminalId, pid) },
+    agentProof: (terminalId) => proofView(terminalId),
+    noteLaunch: (terminalId, holder) => noteLaunch(terminalId, holder),
   },
   checkCwd: () => {
     const dir = join(app.getPath('userData'), 'account-checks')
@@ -4719,13 +4719,10 @@ async function semanticPoolOptions(
 
     // Start MCP server for AI agent integration
     const mcpHandlers: McpToolHandlers = {
-      // The agent's Termpolis MCP adapter says which terminal it runs in and its parent's pid: proof (i) of who holds the input there
-      // (HOLD-C R7 H7-5). Only for a terminal that exists here; the switch's gate still needs the OS to show that pid holding it.
-      noteAgent: (terminalId, pid) => {
-        if (!hasTerminal(terminalId)) return false
-        noteAgentPid(terminalId, pid)
-        return true
-      },
+      // The agent's Termpolis MCP adapter says which terminal it runs in, that spawn's value and its parent's pid: proof (i) of who holds
+      // the input there (HOLD-C R7 H7-5, R8 H8-3), kept only where the OS shows the pid as that terminal's; the switch's gate still needs
+      // the OS to show that pid holding the input.
+      noteAgent: (terminalId, spawn, pid) => announceAgent(terminalId, spawn, pid),
       listTerminals: () => {
         const session = loadSession()
         return remoteTerminals.merge(session.terminals.map(t => ({ id: t.id, name: t.name, shellType: t.shellType, cwd: t.cwd })))

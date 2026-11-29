@@ -13,6 +13,13 @@ import {
   CMD_LUMOPOLIS_MACROS,
   CMD_MACROS_ENV,
   INTEGRATION_FILES,
+  BASH_RCFILE,
+  BASH_LOGIN_ENV,
+  FISH_DATA_DIR,
+  FISH_VENDOR_FILE,
+  FISH_VENDOR_SCRIPT,
+  FISH_XDG_ENV,
+  XDG_DATA_DIRS_DEFAULT,
   integrationFile,
   integrationFileSet,
   LUMOPOLIS_USAGE,
@@ -63,16 +70,16 @@ describe('detectShellKind', () => {
 })
 
 describe('integrationArgs', () => {
-  it('dot-sources the wrapper for the PowerShell family and keeps the session open', () => {
+  it('dot-sources the wrapper for the PowerShell family, with no profile of its own (the wrapper runs them, HOLD-C R8 H8-5), and keeps the session open', () => {
     expect(integrationArgs('powershell', 'C:\\scripts\\si.ps1'))
-      .toEqual(['-NoExit', '-Command', ". 'C:\\scripts\\si.ps1'"])
+      .toEqual(['-NoProfile', '-NoExit', '-Command', ". 'C:\\scripts\\si.ps1'"])
     expect(integrationArgs('pwsh', '/tmp/si.ps1'))
-      .toEqual(['-NoExit', '-Command', ". '/tmp/si.ps1'"])
+      .toEqual(['-NoProfile', '-NoExit', '-Command', ". '/tmp/si.ps1'"])
   })
 
   it("escapes a single quote in the script path by doubling it", () => {
     expect(integrationArgs('powershell', "C:\\Users\\o'brien\\si.ps1"))
-      .toEqual(['-NoExit', '-Command', ". 'C:\\Users\\o''brien\\si.ps1'"])
+      .toEqual(['-NoProfile', '-NoExit', '-Command', ". 'C:\\Users\\o''brien\\si.ps1'"])
   })
 
   it("loads cmd's lumopolis macro with doskey, the file named through the environment (no quotes in argv)", () => {
@@ -81,9 +88,15 @@ describe('integrationArgs', () => {
   })
 
   it('adds nothing for shells integrated through the environment', () => {
-    for (const kind of ['bash', 'zsh', 'unknown'] as const) {
+    for (const kind of ['zsh', 'unknown'] as const) {
       expect(integrationArgs(kind, '/tmp/si.ps1')).toEqual([])
     }
+  })
+
+  it('bash reads its rcfile in place of ~/.bashrc (HOLD-C R8 H8-5), a Windows path with forward slashes', () => {
+    expect(integrationArgs('bash', '/home/a/.config/Termpolis/termpolis-bash.rc')).toEqual(['--rcfile', '/home/a/.config/Termpolis/termpolis-bash.rc'])
+    expect(integrationArgs('bash', 'C:\\Users\\a b\\termpolis-bash.rc')).toEqual(['--rcfile', 'C:/Users/a b/termpolis-bash.rc'])
+    expect(integrationArgs('bash', null)).toEqual([])
   })
 
   it('adds nothing when no script was written', () => {
@@ -113,7 +126,8 @@ describe('integrationEnv', () => {
     // 4.4 and later print the accepted mark in PS0 as they take a line, and say so in the prompt mark (";H"); bash 3.2 has no PS0.
     const pc = env.PROMPT_COMMAND!
     const parts = [
-      String.raw`__termpolis_pn=${'$'}{__termpolis_pn-${'$'}{TERMPOLIS_PROMPT_NONCE-}}; builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null; `,
+      // HOLD-C R8 H8-5: the nonce is taken by the rcfile; at each prompt it is only out of the environment again and kept unexported.
+      String.raw`builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null; `,
       String.raw`builtin printf '\033]7;file://%s%s\007' "${'$'}{HOSTNAME:-}" "$PWD"; `,
       // The prompt mark and (HOLD-C R7 H7-2) the continuation mark, each naming the nonce's variable, never its value (H7-4).
       String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a\]'; __termpolis_p2='\[\e]7378;${'$'}{__termpolis_pn};2\a\]'; `,
@@ -150,11 +164,23 @@ describe('integrationEnv', () => {
     }
   })
 
-  it('adds nothing for fish (its file travels in argv) and unknown shells, nor for zsh without its files', () => {
+  it('adds nothing for unknown shells, nor for zsh or fish without their files', () => {
     for (const kind of ['zsh', 'fish', 'unknown'] as const) {
       expect(integrationEnv(kind)).toEqual({})
     }
-    expect(integrationEnv('fish', {}, '/data/termpolis-integration.fish')).toEqual({})
+  })
+
+  it("fish (HOLD-C R8 H8-5): XDG_DATA_DIRS leads to its vendor_conf.d file, the person's own value kept after it and beside it", () => {
+    // None of the person's: the XDG default after Termpolis's folder, so fish still reads what is installed; nothing to put back.
+    expect(integrationEnv('fish', {}, '/data/termpolis-integration.fish')).toEqual({ [INTEGRATION_MARKER]: '1', XDG_DATA_DIRS: `/data/${FISH_DATA_DIR}:${XDG_DATA_DIRS_DEFAULT}` })
+    expect(integrationEnv('fish', { XDG_DATA_DIRS: '/opt/share:/usr/share' }, '/data/termpolis-integration.fish'))
+      .toEqual({ [INTEGRATION_MARKER]: '1', XDG_DATA_DIRS: `/data/${FISH_DATA_DIR}:/opt/share:/usr/share`, [FISH_XDG_ENV]: '/opt/share:/usr/share' })
+    // An empty one is still the person's, put back as it was.
+    expect(integrationEnv('fish', { XDG_DATA_DIRS: '' }, '/data/termpolis-integration.fish'))
+      .toEqual({ [INTEGRATION_MARKER]: '1', XDG_DATA_DIRS: `/data/${FISH_DATA_DIR}:${XDG_DATA_DIRS_DEFAULT}`, [FISH_XDG_ENV]: '' })
+    // A Windows data folder (MSYS2's or Cygwin's fish, given no nonce): nothing.
+    expect(integrationEnv('fish', {}, 'C:\\Users\\a\\termpolis-integration.fish')).toEqual({})
+    expect(integrationEnv('fish', {}, 'C:/Users/a/termpolis-integration.fish')).toEqual({})
   })
 
   it("zsh: ZDOTDIR points at Termpolis's folder, and a ZDOTDIR of the person's own travels beside it", () => {
@@ -214,11 +240,11 @@ describe('integrationDisabled', () => {
 })
 
 describe('needsScriptFile', () => {
-  it('is true for every shell but bash (env only) and unknown ones', () => {
-    for (const kind of ['powershell', 'pwsh', 'cmd', 'zsh', 'fish'] as const) {
+  it('is true for every known shell (bash reads its rcfile since HOLD-C R8 H8-5), false for unknown ones', () => {
+    for (const kind of ['powershell', 'pwsh', 'cmd', 'zsh', 'fish', 'bash'] as const) {
       expect(needsScriptFile(kind)).toBe(true)
     }
-    for (const kind of ['bash', 'unknown'] as const) {
+    for (const kind of ['unknown'] as const) {
       expect(needsScriptFile(kind)).toBe(false)
     }
   })
@@ -228,8 +254,13 @@ describe('needsScriptFile', () => {
     expect(integrationFile('pwsh')).toEqual({ name: 'termpolis-shell-integration.ps1', content: POWERSHELL_INTEGRATION_SCRIPT })
     expect(integrationFile('cmd')).toEqual({ name: 'termpolis-lumopolis.doskey', content: CMD_LUMOPOLIS_MACROS })
     expect(integrationFile('zsh')).toBe(INTEGRATION_FILES.zsh)
-    expect(integrationFile('fish')).toEqual({ name: 'termpolis-integration.fish', content: FISH_INTEGRATION_SCRIPT })
-    expect(integrationFile('bash')).toBeNull()
+    expect(integrationFile('fish')).toEqual({
+      name: 'termpolis-integration.fish',
+      content: FISH_INTEGRATION_SCRIPT,
+      siblings: [{ name: FISH_VENDOR_FILE, content: FISH_VENDOR_SCRIPT }],
+    })
+    expect(FISH_VENDOR_FILE).toBe('termpolis-fish/fish/vendor_conf.d/termpolis-prompt-nonce.fish')
+    expect(integrationFile('bash')).toEqual({ name: 'termpolis-bash.rc', content: BASH_RCFILE })
   })
 
   it("zsh's four start-up files live together in Termpolis's own folder, .zshenv first", () => {
@@ -442,8 +473,10 @@ describe('the fish integration file', () => {
     expect(f).toContain(String.raw`        builtin printf '\e]7378;%s;H\a' "$__termpolis_pn"` + '\n    end')
     // The accepted mark (HOLD-C R6 H6-3), as fish takes a line to run it.
     expect(f).toContain('function __termpolis_accepted --on-event fish_preexec\n' + String.raw`        builtin printf '\e]7378;%s;C\a' "$__termpolis_pn"`)
-    // The prompt mark's nonce, read once and out of the environment before anything is started (HOLD-C R4, H4-3).
-    expect(f).toContain('builtin set -gu __termpolis_pn "$TERMPOLIS_PROMPT_NONCE"\n    builtin set -e TERMPOLIS_PROMPT_NONCE')
+    // The prompt mark's nonce was taken by the vendor_conf.d file before config.fish (HOLD-C R8 H8-5); a fish that never read that file
+    // has none (its marks void), and the environment's copy goes.
+    expect(f).toContain("if not builtin set -q __termpolis_pn\n        builtin set -gu __termpolis_pn ''\n    end\n    builtin set -e TERMPOLIS_PROMPT_NONCE")
+    expect(f).not.toContain('"$TERMPOLIS_PROMPT_NONCE"')
     // The continuation mark (HOLD-C R7 H7-2): fish prints it from its Enter binding when the line is not done.
     expect(f).toContain(String.raw`builtin printf '\e]7378;%s;2\a' "$__termpolis_pn"`)
   })
@@ -518,5 +551,35 @@ describe('lumopolisWay (#29)', () => {
     expect(LUMOPOLIS_READY_SEQUENCE).toBe('\x1b]7377;ready\x07')
     const hook = ZSH_ZSHRC.split('\n').find((l) => l.startsWith('function __termpolis_report_cwd'))!
     expect(hook).toContain(String.raw`\033]7377;ready\007`)
+  })
+})
+
+describe("fish's vendor_conf.d file (HOLD-C R8 H8-5)", () => {
+  it('takes the nonce into a global never exported, out of the environment, and puts XDG_DATA_DIRS back as fish was given it', () => {
+    expect(FISH_VENDOR_SCRIPT).toBe([
+      '# Termpolis shell integration for fish, written by Termpolis on each run.',
+      'if not builtin set -q __termpolis_pn',
+      '    builtin set -gu __termpolis_pn "$TERMPOLIS_PROMPT_NONCE"',
+      'end',
+      'builtin set -e TERMPOLIS_PROMPT_NONCE',
+      `if builtin set -q ${FISH_XDG_ENV}`,
+      `    builtin set -gx XDG_DATA_DIRS "$${FISH_XDG_ENV}"`,
+      `    builtin set -e ${FISH_XDG_ENV}`,
+      'else',
+      '    builtin set -e XDG_DATA_DIRS',
+      'end',
+      '',
+    ].join('\n'))
+  })
+})
+
+describe("bash's rcfile (HOLD-C R8 H8-5)", () => {
+  it('takes the nonce out of the environment first, then reads the login files or ~/.bashrc as bash would have', () => {
+    const lines = BASH_RCFILE.split('\n')
+    expect(lines[1]).toBe('__termpolis_pn="${TERMPOLIS_PROMPT_NONCE-}"; builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null')
+    expect(BASH_RCFILE).toContain(`if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then\n  builtin unset ${BASH_LOGIN_ENV}\n  if [ -r /etc/profile ]; then builtin source /etc/profile; fi`)
+    expect(BASH_RCFILE).toContain('  if [ -r ~/.bash_profile ]; then builtin source ~/.bash_profile\n  elif [ -r ~/.bash_login ]; then builtin source ~/.bash_login\n  elif [ -r ~/.profile ]; then builtin source ~/.profile\n  fi')
+    expect(BASH_RCFILE).toContain('elif [ -r ~/.bashrc ]; then\n  builtin source ~/.bashrc\nfi\nbuiltin true\n')
+    expect(BASH_LOGIN_ENV).toBe('TERMPOLIS_BASH_LOGIN')
   })
 })
