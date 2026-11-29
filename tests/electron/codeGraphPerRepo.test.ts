@@ -13,6 +13,9 @@ import {
   resolveCodeRefs,
   activeProjectKey,
   graphKeyForRoot,
+  graphStale,
+  reindexPaths,
+  CODE_GRAPH_VERSION,
   ALL_REPOS,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
@@ -83,6 +86,43 @@ describe('per-repo code graph (C1)', () => {
     expect(codeGraphStats(keyB).symbols).toBe(2)
     expect(codeCallers('shared', keyA).map((s) => s.name)).toEqual(['alpha']) // A's edges
     expect(codeCallers('shared', keyB).map((s) => s.name)).toEqual(['beta']) // B's edges — not clobbered
+  })
+
+  // WP6 fix round 2, W2-3 (P19/F09 upgrade): a graph saved before WP6 left an oversized file out and kept a file
+  // linked out of the folder, and the world compiles from it. A saved graph without this format's version loads (the
+  // code tools keep working) but is stale until a full build replaces it; a file edit alone never makes it current.
+  it('W2-3: a graph saved before this format is stale until one full build, and a current one is not', async () => {
+    const file = path.join(dir, `code-graph-${keyA}.json`)
+    const old = { symbols: [{ id: '/repos/alpha/a.ts#alpha@1', name: 'alpha', kind: 'function', file: '/repos/alpha/a.ts', startLine: 1, endLine: 1, lang: 'typescript', refs: [] }], imports: [['/repos/alpha/a.ts', []], ['/repos/alpha/linked-out.ts', []]] }
+    fs.writeFileSync(file, JSON.stringify(old))
+    initCodeGraph(dir)
+    expect(codeSymbols('alpha', 50, keyA).map((s) => s.name)).toEqual(['alpha'])
+    expect(graphStale(keyA)).toBe(true)
+    // An edit re-indexes one file: still the old graph, and still saved without the version.
+    await reindexPaths(['/repos/alpha/a.ts'], async () => aSrc, keyA)
+    expect(graphStale(keyA)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).version).toBeUndefined()
+    _resetCodeGraphForTests()
+    initCodeGraph(dir)
+    expect(graphStale(keyA)).toBe(true)
+    // A sweep that cannot list, or lists nothing over a kept graph, leaves it stale.
+    await buildCodeGraph({ listFiles: async () => { throw new Error('gone') }, readFile: async () => '' }, keyA)
+    expect(graphStale(keyA)).toBe(true)
+    await buildCodeGraph({ listFiles: async () => [], readFile: async () => '' }, keyA)
+    expect(graphStale(keyA)).toBe(true)
+    // One full build: current, saved with the version, and current again once reloaded.
+    await buildRepo(keyA, '/repos/alpha/a.ts', aSrc)
+    expect(graphStale(keyA)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).version).toBe(CODE_GRAPH_VERSION)
+    _resetCodeGraphForTests()
+    initCodeGraph(dir)
+    expect(graphStale(keyA)).toBe(false)
+    expect(codeGraphStats(keyA).symbols).toBe(2)
+    // Another version (an older or a newer format) is stale too; a project never saved is not.
+    fs.writeFileSync(file, JSON.stringify({ ...old, version: CODE_GRAPH_VERSION - 1 }))
+    initCodeGraph(dir)
+    expect(graphStale(keyA)).toBe(true)
+    expect(graphStale(keyB)).toBe(false)
   })
 
   it('skips corrupt / non-matching files on init', () => {
