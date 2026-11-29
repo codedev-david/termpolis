@@ -173,6 +173,26 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     expect(await a.list(k)).toEqual({ c1: [note('n1')] })
   }))
 
+  it("a transaction's end whose own entry is no longer in the file (the file replaced under it) settles nothing and writes nothing", () => sandbox(async (dir) => {
+    const k = 'design:gone'
+    let writes = 0
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        writes++
+        await write(file, text)
+      }
+    })
+    const other = { op: 'other', key: k, itemId: '', evicted: [], copy: true }
+    await a.transact(k, async (tx) => {
+      await a.add(k, 'b1', note('mine'), { tx })
+      // The file as another writer left it: this transaction's entry gone, one of another op's still pending.
+      await writeFile(notesFile(dir, k), JSON.stringify({ ...(await raw(dir, k)), '#pending': [other] }))
+      writes = 0
+    })
+    expect(writes).toBe(0)
+    expect((await raw(dir, k))['#pending']).toEqual([other])
+  }))
+
   it('an intent copy onto a full destination (only the record changes) is marked applied, so main never answers it refused', () => sandbox(async (dir) => {
     const k = 'project'
     const a = createAnnotationStore(dir)
@@ -196,6 +216,10 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     expect(after['#applied']).toBeUndefined()
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
     expect(await a.settleOp(k, 'cp')).toBe('refused')
+    // Asked again, the refusal already stored: the same answer, and nothing written.
+    const once = await readFile(notesFile(dir, k), 'utf8')
+    expect(await a.settleOp(k, 'cp')).toBe('refused')
+    expect(await readFile(notesFile(dir, k), 'utf8')).toBe(once)
   }))
 
   it("a note added again where a record with no copies listed hid it removes the record once it holds nothing", () => sandbox(async (dir) => {
