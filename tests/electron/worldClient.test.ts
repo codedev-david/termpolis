@@ -1913,7 +1913,7 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
         expect(result).toEqual({ doc: null })
         expect(await annotations.list(KEY)).toEqual({ b1: [claim] })
       }
-      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('could not be read back')).map((c) => String(c[0]).split(': ').pop())).toEqual(['no world is stored', 'unreadable'])
     } finally {
       warn.mockRestore()
     }

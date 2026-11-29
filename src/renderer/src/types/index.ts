@@ -743,7 +743,7 @@ export interface TermpolisAPI {
    *  opened with a token asked without it, is `skipped`; one that needs a sign-in answers `needsLogin`. */
   worldUpdateSource: (key: string, access?: RepoAccess) => Promise<IpcResponse<{ changed: boolean } | { skipped: true } | CloneNeedsLogin>>
   /** Lumopolis Build it: link the design to the folder; answers the first prompt for the agent terminal. */
-  worldAnnotate: (key: string, itemId: string, text: string) => Promise<IpcResponse<WorldDoc>>
+  worldAnnotate: (key: string, itemId: string, text: string) => Promise<IpcResponse<WorldDoc | null>>
   worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => Promise<IpcResponse<BuildItResult>>
   /** Lumopolis export dialog: the world's name as the pane shows it, when it was saved, how described it is, the
    *  page's size with and without smart Ask, and the proposals a code world can export alone. */

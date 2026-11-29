@@ -16,13 +16,13 @@ import { graphKeyForRoot, graphSnapshot, type GraphSnapshot } from '../codeGraph
 import { killUtility } from '../utilityKill'
 import { abortError } from '../hostLane'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type WorldDoc, type WorldProgressEvent, type WorldQuery, type WorldReadResult, type WorldUpdatedEvent } from '../../shared/world/types'
-import { answerAnnotationIntent, mergeAnnotations, type AnnotationStore } from './annotations'
+import { addClaim, answerAnnotationIntent, cleanClaim, mergeAnnotations, type AnnotationStore } from './annotations'
 import type { CloneSourceResult, SerializedError, UpdateSourceResult, WorldHead, WorldHostRequest, WorldHostResponse } from './worldHost'
 import { hideValue, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import type { TestRun } from './testStatus'
 import type { CiAnswer } from './worldRuns'
 import { shownAsIs, shownError } from './windowError'
-import { WORLD_SAVE_FAILED, WorldReadError, worldFileName } from './worldStore'
+import { WORLD_SAVE_FAILED, worldFileName } from './worldStore'
 import { createLlmGate, GATE_SETTLE_GRACE_MS, type LlmGate } from './llmGate'
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS } from './label'
 import { linkedPlanStamp, planStamp } from '../../shared/world/reconcile'
@@ -652,8 +652,14 @@ export function createWorldClient(
     /**
      * Stores a person's claim on a building or line of the world `key` (a project key or a design:<id> key
      * this run knows or has stored) and answers the doc with it merged in. An unknown world or part rejects.
+     * DSN R8 (D8-2): the caller is told only the add's durable status. One that is stored answers success, null when the
+     * world cannot be read back to show it (the pane keeps what it shows, and the next load shows the note). One whose
+     * status cannot be learned is fenced first (settleOp), then reported failed: a late copy of it never lands after that.
+     * The op id is one per user action (this call), the same one on every ask about it.
+     * Accepted carry (Opus R7-7): a host stopped mid-rename-copy leaves the notes on the old ids until the next compile copies
+     * them again (the copy is taken back whole, never half applied).
      */
-    async annotate(key: string, itemId: string, claim: Claim): Promise<WorldDoc> {
+    async annotate(key: string, itemId: string, claim: Claim): Promise<WorldDoc | null> {
       if (typeof key !== 'string' || key === '') throw new Error('No world with that key.')
       if (!known.has(key)) {
         const stored = await Promise.resolve()
@@ -670,17 +676,36 @@ export function createWorldClient(
       } catch (err) {
         const store = opts.annotations
         if (!(err instanceof Error) || err.message !== HOST_STOPPED_MESSAGE || !store || key.startsWith('design:')) throw err
+        const failed = (): Error => toError({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
         let status: 'applied' | 'refused'
         try {
+          // The op is fenced before this answers: when its status cannot be learned, no later write lets it land.
           status = await store.settleOp(key, op)
-        } catch {
-          throw err
+        } catch (e) {
+          console.warn(`[world] a note's save could not be confirmed, so it is reported failed: ${String(e)}`)
+          throw failed()
         }
-        if (status === 'refused') throw toError({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
-        // Applied: the note is stored. The answer is the stored world with main's notes merged in, as the host answers it.
-        const doc = await call<WorldDoc | null>('get', [key]).catch(() => null)
-        if (!doc) throw new WorldReadError('WORLD_READ_FAILED')
-        return { ...mergeAnnotations(doc, await store.list(key)), generatedAt: Math.max(Date.now(), doc.generatedAt + 1) }
+        if (status === 'refused') throw failed()
+        // Applied: the note is stored, and nothing after this turns that into a failure. The answer is the stored world with
+        // main's notes merged in, as the host answers it, or the note on its own when they cannot be listed.
+        let doc: WorldDoc | null = null
+        let why = 'no world is stored'
+        try {
+          doc = await call<WorldDoc | null>('get', [key])
+        } catch (e) {
+          why = String(e)
+        }
+        if (!doc) {
+          console.warn(`[world] a note was stored but its world could not be read back to show it: ${why}`)
+          return null
+        }
+        const generatedAt = Math.max(Date.now(), doc.generatedAt + 1)
+        try {
+          return { ...mergeAnnotations(doc, await store.list(key)), generatedAt }
+        } catch (e) {
+          console.warn(`[world] a note was stored but the notes could not be read again; it is shown on its own: ${String(e)}`)
+          return { ...addClaim(doc, itemId, cleanClaim(claim) as Claim), generatedAt }
+        }
       }
     },
     /**

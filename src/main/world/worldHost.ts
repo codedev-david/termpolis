@@ -20,7 +20,7 @@ import type { GraphSnapshot } from '../codeGraph'
 import { lowerHostPriority } from '../hostPriority'
 import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
-import { annotationClient, createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore } from './annotations'
+import { addClaim, annotationClient, cleanClaim, createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationAnswer, type AnnotationIntent, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
 import { snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
@@ -1316,9 +1316,22 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         // A newer version's world is shown, not changed: an add would rewrite its notes file in this version's shape.
         if (doc.savedByNewer) throw new WorldSavedByNewerError()
         await (isStr(op) && op !== '' ? st.annotations.add(key, itemId, claim as Claim, { op }) : st.annotations.add(key, itemId, claim as Claim))
+        // DSN R8 (D8-2): the note is stored now, and the caller is told only that: neither a read of the notes after it nor
+        // the world's save turns it into a failure (each is logged). Notes that cannot be listed again show the one added.
+        let byItem: Record<string, Claim[]> | null = null
+        try {
+          byItem = await st.annotations.list(key)
+        } catch (err) {
+          console.warn(`[world host] a note was stored but the notes could not be read again; it is shown on its own: ${String(err)}`)
+        }
         // A new generation, so a pane holding the old one reloads (it skips a doc whose generatedAt it already shows).
-        const merged = { ...mergeAnnotations(doc, await st.annotations.list(key)), generatedAt: Math.max(now(), doc.generatedAt + 1) }
-        await st.store.save(merged)
+        const shown = byItem ? mergeAnnotations(doc, byItem) : addClaim(doc, itemId, cleanClaim(claim) as Claim)
+        const merged = { ...shown, generatedAt: Math.max(now(), doc.generatedAt + 1) }
+        try {
+          await st.store.save(merged)
+        } catch (err) {
+          console.warn(`[world host] a note was stored but the world could not be saved with it; the next load merges it: ${String(err)}`)
+        }
         bump(key)
         return merged
       })

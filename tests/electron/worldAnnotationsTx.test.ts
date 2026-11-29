@@ -205,46 +205,54 @@ describe('D6-1a: one writer, one queue for the folder', () => {
     expect((await a.list('k')).b2).toEqual([person('a on b2')])
   })
 
-  it('a write handed the transaction runs in it (no wait on itself), one not handed it queues behind it (D7-2), and one handed it after it ends queues again', async () => {
+  it('a write handed the transaction runs in it (no wait on itself), one not handed it queues behind it (D7-2), and one handed it after it ends rejects TX_ENDED, writing nothing (D8-1)', async () => {
     const store = createAnnotationStore(dir)
     let fire: () => void = () => undefined
     const go = new Promise<void>((r) => { fire = r })
-    let late: Promise<void> = Promise.resolve()
+    let late: Promise<unknown> = Promise.resolve()
     let unrelated: Promise<void> = Promise.resolve()
-    await store.transact('k', async (tx) => {
-      await store.add('k', 'b1', person('inside'), { tx })
-      unrelated = store.add('k', 'b1', person('unrelated'))
-      late = go.then(() => store.add('k', 'b1', person('after'), { tx }))
-      await new Promise<void>((r) => { setTimeout(r, 1) })
-      expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside'])
-    })
-    fire()
-    await Promise.all([late, unrelated])
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside', 'unrelated', 'after'])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await store.transact('k', async (tx) => {
+        await store.add('k', 'b1', person('inside'), { tx })
+        unrelated = store.add('k', 'b1', person('unrelated'))
+        late = go.then(() => store.add('k', 'b1', person('after'), { tx })).catch((e: unknown) => e)
+        await new Promise<void>((r) => { setTimeout(r, 1) })
+        expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside'])
+      })
+      fire()
+      expect(await late).toMatchObject({ code: 'TX_ENDED' })
+      await unrelated
+    } finally {
+      warn.mockRestore()
+    }
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['inside', 'unrelated'])
   })
 
-  it('a transaction ends only once the work handed its handle has finished, so a joined write still running is never lost to the next write', async () => {
+  it('DSN R8 (D8-1): a transaction ends when its function settles: a write handed its handle and left running writes nothing after that', async () => {
     const store = createAnnotationStore(dir)
-    let joined: Promise<void> = Promise.resolve()
+    let joined: Promise<unknown> = Promise.resolve()
     let unrelated: Promise<void> = Promise.resolve()
-    let joinedDone = false
-    const tx = store.transact('k', async (h) => {
-      // Not awaited: the work returns while its joined add still runs.
-      joined = store.add('k', 'b1', person('joined'), { tx: h }).then(() => { joinedDone = true })
-      unrelated = store.add('k', 'b1', person('unrelated'))
-    })
-    await tx
-    expect(joinedDone).toBe(true)
-    await Promise.all([joined, unrelated])
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['joined', 'unrelated'])
-    // A joined write that rejects is waited for too, and the transaction keeps its own answer.
-    let bad: Promise<unknown> = Promise.resolve()
-    expect(await store.transact('k', async (h) => {
-      bad = store.add('k', 'b1', { text: '' } as Claim, { tx: h }).catch((e: unknown) => e)
-      bad = store.transact('k2', async () => { throw new Error('joined on another file') }, h).catch((e: unknown) => e)
-      return 'answer'
-    })).toBe('answer')
-    expect(await bad).toBeInstanceOf(Error)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await store.transact('k', async (h) => {
+        // Not awaited: the work returns while its add still reads, so the add's write comes after the end.
+        joined = store.add('k', 'b1', person('joined'), { tx: h }).catch((e: unknown) => e)
+        unrelated = store.add('k', 'b1', person('unrelated'))
+      })
+      expect(await joined).toMatchObject({ code: 'TX_ENDED' })
+      await unrelated
+      expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['unrelated'])
+      // Work on another file handed the handle and left running rejects too, and the transaction keeps its own answer.
+      let bad: Promise<unknown> = Promise.resolve()
+      expect(await store.transact('k', async (h) => {
+        bad = store.transact('k2', async () => { throw new Error('joined on another file') }, h).catch((e: unknown) => e)
+        return 'answer'
+      })).toBe('answer')
+      expect(await bad).toBeInstanceOf(Error)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('a design add handed the handle of a transaction on another file is its own write, final at once, not pending on a save', async () => {
@@ -255,51 +263,100 @@ describe('D6-1a: one writer, one queue for the folder', () => {
     expect((await store.list('design:other')).api.map((c) => c.text)).toEqual(['own write'])
   })
 
-  it('a write handed the handle while the transaction waits for its other joined work is waited for too', async () => {
-    // The note 'two' takes long to write, so a transaction that stopped waiting early would end with it unwritten.
-    const written: string[] = []
+  it('DSN R8 (D8-1): a write already landing when the function settles is waited for before the queue moves on', async () => {
+    let started: () => void = () => undefined
+    const landing = new Promise<void>((r) => { started = r })
+    const order: string[] = []
     const store = createAnnotationStore(dir, {
       writeFileAtomic: async (file, text, write) => {
-        if (text.includes('two')) await new Promise<void>((r) => { setTimeout(r, 80) })
+        if (text.includes('slow')) {
+          started()
+          await new Promise<void>((r) => { setTimeout(r, 80) })
+        }
         await write(file, text)
-        written.push(text)
+        order.push(text.includes('next') ? 'next' : 'slow')
       }
     })
+    let slow: Promise<void> = Promise.resolve()
     await store.transact('k', async (h) => {
-      // Not awaited: slow work joined on another file, and a quick add that hands the handle to 'two' once it has finished,
-      // while the transaction is still waiting for the slow work.
-      void store.transact('k2', () => new Promise<void>((r) => { setTimeout(r, 40) }), h)
-      void store.add('k', 'b1', person('one'), { tx: h }).then(() => store.add('k', 'b1', person('two'), { tx: h }))
+      slow = store.add('k', 'b1', person('slow'), { tx: h })
+      await landing
     })
-    expect(written.some((t) => t.includes('two'))).toBe(true)
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['one', 'two'])
+    expect(order).toEqual(['slow'])
+    await slow
+    await store.add('k', 'b1', person('next'))
+    expect(order).toEqual(['slow', 'next'])
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['slow', 'next'])
   })
 
-  it('a write a transaction left running waits, once that transaction ends, behind the next write holding the queue', async () => {
+  it('DSN R8 (D8-1): a transaction run inside another, on another file, writes nothing once the one holding the queue ended', async () => {
     const store = createAnnotationStore(dir)
-    let fire: () => void = () => undefined
-    const go = new Promise<void>((r) => { fire = r })
-    let late: Promise<void> = Promise.resolve()
-    await store.transact('k', async (tx) => {
-      late = go.then(() => store.add('k', 'b1', person('left over'), { tx }))
-    })
+    let go: () => void = () => undefined
+    const gate = new Promise<void>((r) => { go = r })
+    let inner: Promise<unknown> = Promise.resolve()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await store.transact('k', async (h) => {
+        inner = store.transact('k2', async (h2) => {
+          await gate
+          await store.add('k2', 'b1', person('too late'), { tx: h2 })
+        }, h).catch((e: unknown) => e)
+        // Let the inner transaction start before this one ends.
+        await new Promise<void>((r) => { setTimeout(r, 10) })
+      })
+      go()
+      expect(await inner).toMatchObject({ code: 'TX_ENDED' })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(await exists(annotationsFile('k2'))).toBe(false)
+  })
+
+  it('DSN R8 (D8-1): a call still on the handle\'s chain when the function settles rejects TX_ENDED when its turn comes', async () => {
     let release: () => void = () => undefined
     const held = new Promise<void>((r) => { release = r })
-    let entered: () => void = () => undefined
-    const inside = new Promise<void>((r) => { entered = r })
-    const hold = store.transact('k', async (tx) => {
-      entered()
-      await held
-      await store.add('k', 'b1', person('holder'), { tx })
+    const store = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes('first')) await held
+        await write(file, text)
+      }
     })
-    await inside
-    fire()
-    await new Promise<void>((r) => { setTimeout(r, 30) })
-    expect(await exists(annotationsFile('k'))).toBe(false) // the left-over add waits: nothing written yet
-    release()
-    await hold
-    await late
-    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['holder', 'left over'])
+    let second: Promise<unknown> = Promise.resolve()
+    let first: Promise<unknown> = Promise.resolve()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const done = store.transact('k', async (h) => {
+        first = store.add('k', 'b1', person('first'), { tx: h })
+        second = store.add('k', 'b1', person('second'), { tx: h }).catch((e: unknown) => e)
+        await new Promise<void>((r) => { setTimeout(r, 20) })
+      })
+      await new Promise<void>((r) => { setTimeout(r, 40) })
+      release()
+      await done
+      await first
+      expect(await second).toMatchObject({ code: 'TX_ENDED' })
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('ended'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['first'])
+  })
+
+  it('DSN R8 (D8-1): a handle used after its function settled rejects TX_ENDED at once, and the next write holding the queue lands alone', async () => {
+    const store = createAnnotationStore(dir)
+    let kept: StoreTx | undefined
+    await store.transact('k', async (tx) => { kept = tx })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await store.transact('k', async (tx) => {
+        await expect(store.add('k', 'b1', person('left over'), { tx: kept })).rejects.toMatchObject({ code: 'TX_ENDED' })
+        await expect(store.reading('k', async () => 'read', kept)).rejects.toMatchObject({ code: 'TX_ENDED' })
+        await store.add('k', 'b1', person('holder'), { tx })
+      })
+    } finally {
+      warn.mockRestore()
+    }
+    expect((await store.list('k')).b1.map((c) => c.text)).toEqual(['holder'])
   })
 
   it("a write handed the transaction on another key of the folder runs in it too and never waits on the queue it holds; an adoption started meanwhile waits for it (D7-2)", async () => {

@@ -12,6 +12,9 @@
 // implicitly, only work handed its handle runs in it (D7-2); a rename copy is an op in the queue settled like a design's add
 // (D7-3); what shows is what the design (or the copy's record) records (D7-4); and an intent carries its op id, so a replay is
 // answered from the first result (D7-5).
+// DSN R8: a transaction is one sequential owner whose calls run one at a time and which ends when its function settles
+// (D8-1); a caller is told only an op's durable status (D8-2); only the notes shown under an id count toward its cap (D8-3).
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -75,13 +78,19 @@ export interface AnnotationStore {
    */
   listStrict(key: string, missing?: Record<string, Claim[]>, tx?: StoreTx): Promise<{ byItem: Record<string, Claim[]>; migrated: boolean }>
   /** DSN R5: runs `work` as one transaction on the key's annotations (createAnnotationStore says how). DSN R7 (D7-2): with
-   *  the handle of a running transaction (`tx`), it runs in that one; without it, it queues behind every write. */
+   *  the handle of a running transaction (`tx`), it runs in that one; without it, it queues behind every write. DSN R8
+   *  (D8-1): calls handed one handle run one at a time, each after the one before it settled, and a handle used once the
+   *  function it was handed to settled rejects (TX_ENDED), writing nothing. `work` must await all it starts: awaiting, inside
+   *  a transaction, a call on the same folder made without the handle never returns (it queues behind the transaction). */
   transact<T>(key: string, work: (tx: StoreTx) => Promise<T>, tx?: StoreTx): Promise<T>
   /** DSN R7 (D7-4): runs `work`, a read of a design and its notes together, in the folder's queue, so no write lands between
-   *  the two (a newer generation's note never shows on an older design). With a running transaction's handle it runs at once. */
+   *  the two (a newer generation's note never shows on an older design). With a running transaction's handle it runs at once
+   *  (a handle whose transaction ended rejects, TX_ENDED, D8-1). */
   reading<T>(key: string, work: () => Promise<T>, tx?: StoreTx): Promise<T>
   /** DSN R7 (D7-5): whether the op an intent carried was applied. One that was not is refused from now on, in the same
-   *  write, so a late copy of the intent never applies it: the answer is final either way. */
+   *  write, so a late copy of the intent never applies it: the answer is final either way. DSN R8 (D8-2): the op is fenced
+   *  first, in this process: when the answer cannot be learned (this rejects), every later write to the key's file refuses it
+   *  unless it was applied already, and the next transaction there writes the refusal down before anything else (begin). */
   settleOp(key: string, op: string): Promise<'applied' | 'refused'>
   /** DSN R6 (D6-3): at start-up, settles every file's pending adds as a transaction would (createAnnotationStore says how).
    *  Never rejects: a file that cannot be settled now is logged, and the next transaction on its key settles it first.
@@ -123,6 +132,24 @@ const isRuntime = (c: Claim): boolean => isRuntimeText(c.text)
 /** The claims of one item as kept: the newest MAX_ANNOTATIONS_PER_ITEM notes, plus at most one runtime-names claim (the newest), which no cap counts. */
 function capClaims(list: Claim[]): Claim[] {
   return [...list.filter((c) => !isRuntime(c)).slice(-MAX_ANNOTATIONS_PER_ITEM), ...list.filter(isRuntime).slice(-1)]
+}
+
+/**
+ * DSN R8 (D8-3): one item's claims capped by what shows: the claims a rename hid under the id (`away`, claimKeys: MOVED_SUFFIX)
+ * are capped among themselves, apart from those it shows, so a hidden note never takes a shown one's place, and a note
+ * added or copied there never evicts a hidden one (an older build still shows it under the id: WP5 fix I2). Each group
+ * keeps its newest, as capClaims keeps them, in their order.
+ */
+function capShown(list: Claim[], away: ReadonlySet<string>): Claim[] {
+  if (away.size === 0) return capClaims(list)
+  const keep = new Set([...capClaims(list.filter((c) => !away.has(claimKey(c)))), ...capClaims(list.filter((c) => away.has(claimKey(c))))])
+  const kept = list.filter((c) => keep.has(c))
+  return [...kept.filter((c) => !isRuntime(c)), ...kept.filter(isRuntime)]
+}
+
+/** DSN R8 (D8-3): the most a file keeps under one id, read back or written: what capShown keeps, the shown and the hidden. */
+function capStored(list: Claim[]): Claim[] {
+  return [...list.filter((c) => !isRuntime(c)).slice(-2 * MAX_ANNOTATIONS_PER_ITEM), ...list.filter(isRuntime).slice(-2)]
 }
 
 /**
@@ -207,7 +234,7 @@ function cleanFile(parsed: unknown): Record<string, Claim[]> {
   if (!isRec(parsed)) return out
   for (const [id, list] of Object.entries(parsed)) {
     if (id === PENDING_KEY || id === APPLIED_KEY || id === REFUSED_KEY || !Array.isArray(list)) continue
-    const claims = capClaims(list.map(readClaim).filter(isClaim))
+    const claims = capStored(list.map(readClaim).filter(isClaim))
     if (claims.length > 0) out[id] = claims
   }
   return out
@@ -245,9 +272,12 @@ const folderId = (folder: string): string => resolve(folder)
  * on it before, whether that failed or not. Main is the one process that writes annotations, so this one queue decides the
  * order of every write. It never runs work at once because other work is running: nothing joins implicitly. Work inside a
  * transaction runs in it only when handed the transaction's handle (transact, reading); anything else, a timer or promise
- * the transaction started included, queues behind it. So a call made inside a transaction without its handle waits for that
- * transaction, which waits for the call: every production call inside a transaction passes the handle (an accepted design
- * rule, D7-2; withAnnotations and designer.ts do).
+ * the transaction started included, queues behind it.
+ * DSN R8 (D8-1): a transaction ends when its function settles, so the queue moves on then, whatever that function started
+ * and left running. A call on the folder made without the handle while a transaction runs queues normally and runs after
+ * it; awaiting such a call inside the transaction is a programming error (it waits for the transaction, which waits for
+ * it), so every production call inside a transaction passes the handle (withAnnotations and designer.ts do). Dev and test
+ * builds report one that waits SELF_WAIT_MS behind the transaction it was started in (createAnnotationStore's `queued`).
  */
 function serialized<T>(folder: string, work: () => Promise<T>): Promise<T> {
   const id = folderId(folder)
@@ -262,6 +292,19 @@ function serialized<T>(folder: string, work: () => Promise<T>): Promise<T> {
 
 /** DSN R7 (D7-1): the error every write path rejects with before main holds the single-instance lock: nothing is written. */
 const notArmed = (): Error => Object.assign(new Error(WORLD_SAVE_FAILED), { name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
+
+/** DSN R8 (D8-1): the error a handle used after its transaction ended rejects with (its code TX_ENDED): nothing is written. */
+const txEnded = (): Error => Object.assign(new Error(WORLD_SAVE_FAILED), { name: 'WorldSaveError', code: 'TX_ENDED' })
+
+/** DSN R8 (D8-1): how long a call made without the handle may wait behind the open transaction it was started in before a
+ *  dev or test build reports it (awaited there, it never runs). A call that is not awaited there runs once it ends. */
+export const SELF_WAIT_MS = 1000
+const devChecks = (): boolean => process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development'
+const SELF_WAIT = "[world annotations] a call made without its handle waits behind the transaction it was started in; awaited there it never runs: pass the handle"
+
+/** DSN R8 (D8-2): each notes file's op ids settleOp fenced and could not yet write down as refused (the file's resolved path
+ *  -> op ids). Shared by every store in the process, as the folder's queue is. */
+const fences = new Map<string, Set<string>>()
 
 /**
  * DSN R7 (D7-1): lets main write annotations, once it holds the single-instance lock, and settles at once what a crash left
@@ -308,23 +351,6 @@ async function writeAtomic(target: string, text: string): Promise<void> {
 
 /** Beside a new key's file: the older keys whose files could not be read when it was adopted, to be tried on a later open. */
 export const ADOPT_PENDING_SUFFIX = '.adopt-pending'
-
-/** An older key's claims; 'none' when its file is missing, empty or does not parse (nothing to take, now or later);
- *  'unread' when it exists but could not be read even after the retries (held by another program, say): tried again later. */
-async function readAlias(file: string, sleep: Sleep): Promise<Record<string, Claim[]> | 'none' | 'unread'> {
-  let text: string
-  try {
-    text = await retryLocked(() => readFile(file, 'utf8'), sleep)
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unread'
-  }
-  try {
-    const claims = cleanFile(JSON.parse(text))
-    return Object.keys(claims).length > 0 ? claims : 'none'
-  } catch {
-    return 'none'
-  }
-}
 
 /** WP3 round 3 (M5): an older key that cannot be adopted is tried on at most ADOPT_RETRY_OPENS opens in all, each try
  *  after the first only once ADOPT_RETRY_BACKOFF_MS has passed, doubled after every try (1, 2, 4 ... 64 minutes: about two
@@ -421,22 +447,29 @@ export const MOVED_SUFFIX = '.moved'
 type Moved = Record<string, string[]>
 const claimKey = (c: Claim): string => JSON.stringify(c)
 
-/** The record, empty when it is missing or cannot be read (what the file holds then shows, as before the record). */
-async function readMoved(file: string): Promise<Moved> {
-  const out: Moved = Object.create(null)
+/** DSN R8 (D8-3): what the record's text holds: the claims copied away from each id, and the rename copies that landed
+ *  (MOVED_OPS_KEY). None of either for no text, or text that does not parse. */
+function parseMoved(text: string | null): { moved: Moved; ops: string[] } {
+  const moved: Moved = Object.create(null)
   let parsed: unknown
   try {
-    parsed = JSON.parse(await readFile(file, 'utf8'))
+    parsed = text === null ? undefined : JSON.parse(text)
   } catch {
-    return out
+    parsed = undefined
   }
-  if (!isRec(parsed)) return out
+  if (!isRec(parsed)) return { moved, ops: [] }
   for (const [id, list] of Object.entries(parsed)) {
     if (id === MOVED_OPS_KEY) continue
     const keys = Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : []
-    if (keys.length > 0) out[id] = keys
+    if (keys.length > 0) moved[id] = keys
   }
-  return out
+  const ops = parsed[MOVED_OPS_KEY]
+  return { moved, ops: Array.isArray(ops) ? ops.filter((o): o is string => typeof o === 'string' && o !== '') : [] }
+}
+
+/** The record, empty when it is missing or cannot be read (what the file holds then shows, as before the record). */
+async function readMoved(file: string): Promise<Moved> {
+  return parseMoved(await readFile(file, 'utf8').catch(() => null)).moved
 }
 
 /**
@@ -459,14 +492,7 @@ async function readMovedOps(file: string, sleep: Sleep = pause, read: (file: str
     if (isMissing(err) || codeOf(err) === 'EISDIR') return []
     throw err
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return []
-  }
-  const list = isRec(parsed) ? parsed[MOVED_OPS_KEY] : undefined
-  return Array.isArray(list) ? list.filter((o): o is string => typeof o === 'string' && o !== '') : []
+  return parseMoved(text).ops
 }
 
 /** Writes the record, keeping its list of copies that landed with `addOps` added (D7-3), or removes it when it holds
@@ -508,7 +534,8 @@ function shownClaims(all: Record<string, Claim[]>, moved: Moved): Record<string,
   const out: Record<string, Claim[]> = Object.create(null)
   for (const [id, list] of Object.entries(all)) {
     const away = new Set(moved[id] ?? [])
-    const keep = list.filter((c) => !away.has(claimKey(c)))
+    // DSN R8 (D8-3): the shown notes, capped (a file keeps the hidden ones besides: capStored).
+    const keep = capClaims(list.filter((c) => !away.has(claimKey(c))))
     if (keep.length > 0) out[id] = keep
   }
   return out
@@ -557,8 +584,8 @@ export interface AnnotationStoreDeps {
 }
 
 /** One transaction on a world's annotations, inside its folder's queue: the adds it wrote pending, the op ids a design's
- *  save recorded in it, whether it still runs (`open`): the handle of one that ended joins nothing (D7-2), and the work
- *  handed its handle still running (`joined`), which it waits for before it ends. */
+ *  save recorded in it, whether it still runs (`open`), and (DSN R8, D8-1) the transaction holding the queue it runs in
+ *  (`root`: itself, for one the queue ran) with, on a root, the writes still landing (`writes`), which its end waits for. */
 interface Tx {
   key: string
   file: string
@@ -566,11 +593,31 @@ interface Tx {
   ops: string[]
   recorded: Set<string>
   open: boolean
-  joined: Set<Promise<unknown>>
+  root: Tx
+  writes: Set<Promise<void>>
 }
 
-/** DSN R7 (D7-2): the transaction each handle stands for. Work runs in a transaction only when handed its handle. */
-const txOf = new WeakMap<StoreTx, Tx>()
+/** DSN R8 (D8-1): the one sequential owner a handle stands for: its transaction, the tail of the calls handed the handle
+ *  (each runs once the one before it settled, and reads what it left), and whether the function handed it still runs. */
+interface Owner {
+  tx: Tx
+  chain: Promise<unknown>
+  open: boolean
+}
+
+/** DSN R7 (D7-2), R8 (D8-1): the owner each handle stands for. Work runs in a transaction only when handed its handle. */
+const ownerOf = new WeakMap<StoreTx, Owner>()
+
+/** DSN R8 (D8-1): the transaction the running code was started in, for the dev check on a call made without its handle. */
+const context = new AsyncLocalStorage<Tx>()
+
+const noop = (): void => undefined
+
+/** DSN R8 (D8-1): the error for a handle used after the function it was handed to settled, logged where it is made. */
+const ended = (): Error => {
+  console.warn("[world annotations] a transaction's handle was used after the transaction ended; nothing was written")
+  return txEnded()
+}
 
 /** No such file: a missing file reads as none. */
 const isMissing = (err: unknown): boolean => codeOf(err) === 'ENOENT'
@@ -596,7 +643,9 @@ function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[],
     dropped.add(p.op)
     const items = p.copy ? Object.keys(out) : [p.itemId]
     for (const id of items) {
-      const next = capClaims([...(p.copy ? [] : p.evicted), ...(out[id] ?? []).filter((c) => opOf.get(c) !== p.op)])
+      // DSN R8 (D8-3): capped by what shows, the note this op showed again hidden once more.
+      const away = new Set([...((moved ?? record)[id] ?? []), ...(id === p.itemId && p.moved !== undefined ? [p.moved] : [])])
+      const next = capShown([...(p.copy ? [] : p.evicted), ...(out[id] ?? []).filter((c) => opOf.get(c) !== p.op)], away)
       if (next.length > 0) out[id] = next
       else delete out[id]
     }
@@ -615,18 +664,23 @@ function rolledBack(all: Record<string, Claim[]>, pending: readonly PendingOp[],
  * old id's notes (the newest) as its cap has room for, and a runtime-names claim only when it holds none. What is not
  * copied stays under the old id (hidden there by the record, not lost). Each copy is a new claim carrying `op`, so a
  * rollback takes back exactly the copies.
+ * DSN R8 (D8-3): only what the new id shows counts toward its room: a claim the record (`record`) hides under it, copied
+ * away by an earlier rename, takes none, unless this copy shows it there again (movedAfter).
  */
-function copyInto(all: Record<string, Claim[]>, map: ReadonlyMap<string, string>, from: Record<string, Claim[]>, op: string): Record<string, Claim[]> | null {
+function copyInto(all: Record<string, Claim[]>, map: ReadonlyMap<string, string>, from: Record<string, Claim[]>, op: string, record: Moved): Record<string, Claim[]> | null {
   let out: Record<string, Claim[]> | null = null
   for (const [id, list] of Object.entries(from)) {
     const to = map.get(id)
     if (to === undefined || to === id) continue
     const have = (out ?? all)[to] ?? []
     const seen = new Set(have.map(claimKey))
+    const away = new Set(record[to] ?? [])
+    const back = new Set(list.map(claimKey))
+    const shows = have.filter((c) => !away.has(claimKey(c)) || back.has(claimKey(c)))
     const fresh = list.filter((c) => !seen.has(claimKey(c)))
-    const room = MAX_ANNOTATIONS_PER_ITEM - have.filter((c) => !isRuntime(c)).length
+    const room = MAX_ANNOTATIONS_PER_ITEM - shows.filter((c) => !isRuntime(c)).length
     const notes = fresh.filter((c) => !isRuntime(c))
-    const take = new Set([...(room > 0 ? notes.slice(-room) : []), ...(have.some(isRuntime) ? [] : fresh.filter(isRuntime).slice(-1))])
+    const take = new Set([...(room > 0 ? notes.slice(-room) : []), ...(shows.some(isRuntime) ? [] : fresh.filter(isRuntime).slice(-1))])
     const add = fresh.filter((c) => take.has(c))
     if (add.length === 0) continue
     out ??= Object.assign(Object.create(null), all) as Record<string, Claim[]>
@@ -658,10 +712,10 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   const now = deps.now ?? Date.now
   const writeFileAtomic = deps.writeFileAtomic ?? ((file, text, write) => write(file, text))
 
-  /** The running transaction a handle stands for, when it runs on this folder. */
-  const openTx = (handle: StoreTx | undefined): Tx | undefined => {
-    const tx = handle === undefined ? undefined : txOf.get(handle)
-    return tx?.open && tx.folder === folderId(folder) ? tx : undefined
+  /** DSN R8 (D8-1): the owner a handle stands for, when its transaction is on this folder (running or ended). */
+  const ownerIn = (handle: StoreTx | undefined): Owner | undefined => {
+    const owner = handle === undefined ? undefined : ownerOf.get(handle)
+    return owner?.tx.folder === folderId(folder) ? owner : undefined
   }
   /** Whether the transaction is on the key's file. */
   const onFile = (tx: Tx, key: string): boolean => resolve(tx.file) === resolve(fileOf(key))
@@ -740,25 +794,48 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    * by its design's op ids (all taken back when the design cannot be read), a rename copy by the record of copies that
    * landed (taken back when it cannot be read). With pending entries, the file is read again after those, so what they say
    * is never older than the file it is applied to.
+   * DSN R8 (D8-3): the record is read once, and both what it hides and the copies it lists come from that one read, so a
+   * copy that commits meanwhile is either taken back and its notes shown where they were, or kept and shown where it put
+   * them: never taken back by one read and hidden by another. A record that cannot be read is none (nothing hidden, no copy
+   * landed).
    */
   const visible = async (key: string): Promise<{ stored: Stored; moved: Moved }> => {
     const file = fileOf(key)
     let stored = parse(await readRaw(file))
-    if (stored.pending.length === 0) return { stored, moved: await readMoved(movedOf(key)) }
+    const record = parseMoved(await retryLocked(() => readText(movedOf(key), 'utf8'), sleep).catch(() => null))
+    if (stored.pending.length === 0) return { stored, moved: record.moved }
     const inDesign = stored.pending.some((p) => !p.copy) ? await recordedOps(key).catch(() => new Set<string>()) : new Set<string>()
-    const landed = stored.pending.some((p) => p.copy) ? await committedOps(key).catch(() => new Set<string>()) : new Set<string>()
-    const record = await readMoved(movedOf(key))
+    const landed = new Set(record.ops)
     stored = parse(await readRaw(file))
-    const back = rolledBack(stored.all, stored.pending, record, (p) => (p.copy ? landed.has(p.op) : inDesign.has(p.op)))
-    return { stored: { all: back.all, migrated: stored.migrated, pending: [], marks: stored.marks }, moved: back.moved ?? record }
+    const back = rolledBack(stored.all, stored.pending, record.moved, (p) => (p.copy ? landed.has(p.op) : inDesign.has(p.op)))
+    return { stored: { all: back.all, migrated: stored.migrated, pending: [], marks: stored.marks }, moved: back.moved ?? record.moved }
   }
 
   /** The stored annotations as the transaction holds them. Rejects (ANNOTATIONS_READ_FAILED) when they cannot be read. */
   const readTx = (tx: Tx): Promise<StoredForWrite> => readStrict(tx.file, ', so nothing was added')
 
+  /**
+   * DSN R8 (D8-1): runs `write`, one of the transaction `tx`'s writes, only while it may write: while `tx` runs and the
+   * transaction holding the queue (its root) does, or for a settling write of `tx`'s end (`byEnd`), while that root does.
+   * Otherwise it rejects (TX_ENDED), writing nothing: the queue may have moved on. A write let through is one the root's end
+   * waits for, so none is left landing beside the next transaction.
+   */
+  const guarded = (tx: Tx, byEnd: boolean, write: () => Promise<void>): Promise<void> => {
+    if (!(byEnd || tx.open) || !(tx.root === tx || tx.root.open)) return Promise.reject(txEnded())
+    const out = write()
+    const landing = out.then(noop, noop)
+    tx.root.writes.add(landing)
+    void landing.then(() => tx.root.writes.delete(landing))
+    return out
+  }
+
+  /** The transaction's record of claims copied away (writeMoved), with the rename copies `ops` that landed. */
+  const writeRecord = (tx: Tx, moved: Moved, ops: readonly string[] = [], byEnd = false): Promise<void> =>
+    guarded(tx, byEnd, () => writeMoved(movedOf(tx.key), moved, ops))
+
   /** Writes the claims, the pending entries and the intents' op ids, after the backup the read asked for. Without that
    *  backup it writes nothing. */
-  const writeTx = async (tx: Tx, all: Record<string, Claim[]>, migrated: boolean, backup: StoredForWrite['backup'], pending: readonly PendingOp[], marks: Marks): Promise<void> => {
+  const writeTx = (tx: Tx, all: Record<string, Claim[]>, migrated: boolean, backup: StoredForWrite['backup'], pending: readonly PendingOp[], marks: Marks, byEnd = false): Promise<void> => guarded(tx, byEnd, async () => {
     if (backup === 'move') {
       // Kept for inspection, never written over: without the backup nothing is written.
       if (!(await moveAside(tx.file, { now, sleep }))) {
@@ -770,108 +847,148 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       throw new WorldReadError('ANNOTATIONS_READ_FAILED')
     }
     await writeFileAtomic(tx.file, fileText(all, migrated, pending, marks), (file, t) => writeAtomic(file, t))
-  }
+  })
 
   /**
    * DSN R6 (D6-3), R7 (D7-3): settles the file's pending entries as one commit: `decide`, handed each entry and the rename
    * copies that landed, says which are final (they leave the list), which are taken back (rolledBack; their op ids leave the
    * applied list too, so a host's replay applies them) and which stay pending (undefined). The record of claims copied away is
    * written first, so a failure between the two leaves the entries pending and hidden, and settling again changes the record
-   * no further. Rejects when a write fails, leaving the entries pending.
+   * no further. Rejects when a write fails, leaving the entries pending. `byEnd`: the settling of `tx`'s end (guarded).
    */
-  const settle = async (tx: Tx, decide: (p: PendingOp, landed: ReadonlySet<string>) => boolean | undefined): Promise<void> => {
+  const settle = async (tx: Tx, decide: (p: PendingOp, landed: ReadonlySet<string>) => boolean | undefined, byEnd = false): Promise<void> => {
     const { all, migrated, backup, pending, marks } = await readTx(tx)
     if (pending.length === 0) return
     const landed = pending.some((p) => p.copy) ? await committedOps(tx.key) : new Set<string>()
     const record = await readMoved(movedOf(tx.key))
     const back = rolledBack(all, pending, record, (p) => decide(p, landed))
     if (back.left.length === pending.length) return
-    if (back.moved !== null) await writeMoved(movedOf(tx.key), back.moved)
-    await writeTx(tx, back.all, migrated, backup, back.left, { applied: marks.applied.filter((o) => !back.dropped.has(o)), refused: marks.refused })
+    if (back.moved !== null) await writeRecord(tx, back.moved, [], byEnd)
+    await writeTx(tx, back.all, migrated, backup, back.left, { applied: marks.applied.filter((o) => !back.dropped.has(o)), refused: marks.refused }, byEnd)
+  }
+
+  /** DSN R8 (D8-2): writes down as refused each op settleOp fenced on the transaction's file and could not write down, unless
+   *  it was applied already. Rejects, the ops still fenced, when that write fails. */
+  const fence = async (tx: Tx): Promise<void> => {
+    const fenced = fences.get(resolve(tx.file))
+    if (fenced === undefined) return
+    const ops = [...fenced]
+    const { all, migrated, backup, pending, marks } = await readTx(tx)
+    const due = ops.filter((op) => !marks.applied.includes(op) && !marks.refused.includes(op))
+    if (due.length > 0) await writeTx(tx, all, migrated, backup, pending, { ...marks, refused: due.reduce((list, op) => remember(list, op), marks.refused) })
+    for (const op of ops) fenced.delete(op)
+    if (fenced.size === 0) fences.delete(resolve(tx.file))
   }
 
   /** A transaction's first read: the annotations, with any pending entries an earlier transaction left (a crash, a failed
    *  commit) settled first, a design's adds by what the design records and rename copies by the record of those that
-   *  landed. Rejects, writing nothing, when the annotations cannot be read, or the design or record cannot be while entries
-   *  are pending; rejects when the settling write fails. */
-  const begin = async (key: string): Promise<Tx> => {
-    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, joined: new Set() }
+   *  landed, then (DSN R8, D8-2) the ops settleOp fenced on the file written down as refused. Rejects, writing nothing, when
+   *  the annotations cannot be read, or the design or record cannot be while entries are pending; rejects when the settling
+   *  or fencing write fails. `root`: the transaction holding the queue, for one run inside it (D8-1). */
+  const begin = async (key: string, root?: Tx): Promise<Tx> => {
+    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set() }
+    tx.root = root ?? tx
     const { pending } = await readTx(tx)
     if (pending.length > 0) {
       const inDesign = pending.some((p) => !p.copy) ? await recordedOps(key) : new Set<string>()
       await settle(tx, (p, landed) => (p.copy ? landed.has(p.op) : inDesign.has(p.op)))
     }
+    await fence(tx)
     return tx
   }
 
-  /** A transaction's end: its handle joins nothing from now on, and the adds it wrote pending are final when the design's
-   *  save recorded their op ids (StoreTx.recorded, or the design file says so), taken back otherwise. A settling write that
-   *  fails is logged and left pending, to be settled by the next transaction or start-up; it does not change the answer. */
+  /** A transaction's end: it writes nothing more, its writes still landing are waited for, and the adds it wrote pending are
+   *  final when the design's save recorded their op ids (StoreTx.recorded, or the design file says so), taken back otherwise.
+   *  A settling write that fails is logged and left pending, to be settled by the next transaction or start-up; it does not
+   *  change the answer. So is one of a transaction run inside another that ended first (D8-1: the queue may have moved on). */
   const end = async (tx: Tx): Promise<void> => {
     tx.open = false
+    while (tx.writes.size > 0) await Promise.allSettled([...tx.writes])
     if (tx.ops.length === 0) return
     try {
       const onDisk = await recordedOps(tx.key).catch(() => new Set<string>())
-      await settle(tx, (p) => (tx.ops.includes(p.op) ? tx.recorded.has(p.op) || onDisk.has(p.op) : undefined))
+      await settle(tx, (p) => (tx.ops.includes(p.op) ? tx.recorded.has(p.op) || onDisk.has(p.op) : undefined), true)
     } catch (err) {
       console.warn(`[world annotations] a transaction's pending notes could not be settled now; the next one settles them: ${String(err)}`)
     }
   }
 
-  /** Waits for the work handed the transaction's handle that is still running, the work it starts meanwhile too. */
-  const settled = async (tx: Tx): Promise<void> => {
-    while (tx.joined.size > 0) await Promise.allSettled([...tx.joined])
-  }
-
-  /** Runs `work` as a transaction on the key's file, here and now (its caller holds the folder's queue). It ends only once
-   *  every work handed its handle has finished, so a write joined to it is never left running beside the next one. */
-  const run = async <T>(key: string, work: (tx: StoreTx) => Promise<T>): Promise<T> => {
-    const tx = await begin(key)
+  /** DSN R8 (D8-1): runs `work` in the transaction `tx` as a new owner, handed a handle of its own: the calls handed that
+   *  handle run one at a time, and it ends when `work` settles, whatever `work` started and left running. */
+  const within = async <T>(tx: Tx, work: (tx: StoreTx) => Promise<T>): Promise<T> => {
+    const owner: Owner = { tx, chain: Promise.resolve(), open: true }
     const handle: StoreTx = {
       pending: () => [...tx.ops],
       recorded: (ops) => { for (const op of ops) tx.recorded.add(op) }
     }
-    txOf.set(handle, tx)
+    ownerOf.set(handle, owner)
     try {
-      const out = await work(handle)
-      await settled(tx)
-      await end(tx)
-      return out
-    } catch (err) {
-      await settled(tx)
-      await end(tx)
-      throw err
+      return await context.run(tx, () => work(handle))
+    } finally {
+      owner.open = false
     }
   }
 
-  /** Runs `work` joined to the running transaction `outer`, which waits for it before it ends. */
-  const joining = <T>(outer: Tx, work: () => Promise<T>): Promise<T> => {
-    const p = work()
-    const tracked = p.then(() => undefined, () => undefined)
-    outer.joined.add(tracked)
-    void tracked.then(() => outer.joined.delete(tracked))
-    return p
+  /** Runs `work` as a transaction on the key's file, here and now: its caller holds the folder's queue, or is the running
+   *  transaction `root` that holds it. It ends when `work` settles (D8-1). */
+  const run = async <T>(key: string, work: (tx: StoreTx) => Promise<T>, root?: Tx): Promise<T> => {
+    const tx = await begin(key, root)
+    try {
+      return await within(tx, work)
+    } finally {
+      await end(tx)
+    }
+  }
+
+  /** DSN R8 (D8-1): runs `fn` on the owner's chain, after every call handed its handle before, once that settled. A handle
+   *  whose function settled rejects (TX_ENDED), now or when its turn comes, and runs nothing. */
+  const onChain = <T>(owner: Owner, fn: () => Promise<T>): Promise<T> => {
+    if (!owner.open) return Promise.reject(ended())
+    const next = owner.chain.then(() => {
+      if (!owner.open) throw ended()
+      return fn()
+    })
+    owner.chain = next.then(noop, noop)
+    return next
+  }
+
+  /** The folder's queue (serialized). DSN R8 (D8-1), in dev and test builds: a call made without the handle inside a running
+   *  transaction on the folder that still waits SELF_WAIT_MS later, while that transaction runs, is reported: awaited
+   *  there, it never runs. */
+  const queued = <T>(work: () => Promise<T>): Promise<T> => {
+    const inside = context.getStore()
+    if (inside === undefined || inside.folder !== folderId(folder) || !devChecks()) return serialized(folder, work)
+    const timer = setTimeout(() => {
+      if (inside.root.open) console.error(SELF_WAIT)
+    }, SELF_WAIT_MS)
+    timer.unref()
+    return serialized(folder, () => {
+      clearTimeout(timer)
+      return work()
+    })
   }
 
   /**
    * DSN R6, R7: the one transaction for every change to a world's notes, claims and names. It runs in the folder's queue
    * (serialized), so no other write of this process to the folder runs meanwhile, and main is the one process that writes.
    * It settles what an earlier one left pending (begin), runs `work`, and then settles the adds it wrote pending (end),
-   * whether `work` resolved or rejected. D7-2: only work handed `tx`, the handle of a running transaction, runs in it: on the
-   * same file it joins it, and on another file of the folder it runs as a transaction of its own at once (the running one
-   * holds the queue). Without a handle it queues behind every write. D7-1: before main holds the single-instance lock it
-   * rejects (WORLD_SAVE_FAILED), writing nothing.
+   * whether `work` resolved or rejected. D7-1: before main holds the single-instance lock it rejects (WORLD_SAVE_FAILED),
+   * writing nothing. D7-2: only work handed `tx`, the handle of a running transaction, runs in it; without a handle it
+   * queues behind every write.
+   * DSN R8 (D8-1): a transaction is one sequential owner. A call handed its handle runs on the handle's chain, after the one
+   * before it settled (on the same file in that transaction, on another file of the folder as a transaction of its own run
+   * inside it), handed a handle of its own. The transaction ends when its function settles: a handle used after that rejects
+   * (TX_ENDED) and writes nothing, and work it left running writes nothing more once it ended (guarded).
    */
   const transact = <T>(key: string, work: (tx: StoreTx) => Promise<T>, handle?: StoreTx): Promise<T> => {
     if (!annotationWritesArmed()) return Promise.reject(notArmed())
-    const outer = openTx(handle)
-    if (outer && onFile(outer, key)) return joining(outer, () => work(handle as StoreTx))
-    if (outer) return joining(outer, () => run(key, work))
-    return serialized(folder, () => run(key, work))
+    const owner = ownerIn(handle)
+    if (owner === undefined) return queued(() => run(key, work))
+    return onChain(owner, () => (onFile(owner.tx, key) ? within(owner.tx, work) : run(key, work, owner.tx.root)))
   }
 
   /** The transaction a handle given to transact's work stands for. */
-  const txIn = (handle: StoreTx): Tx => txOf.get(handle) as Tx
+  const txIn = (handle: StoreTx): Tx => (ownerOf.get(handle) as Owner).tx
 
   /** Adds each claim of `byItem` a part does not hold yet, after its own, in the order given: one held, or copied away from
    *  the part (`moved`), is left out, and a runtime-names claim only when the part holds none (the store's is newer). The
@@ -894,7 +1011,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         more.push(claim)
       }
       if (more.length === 0) continue
-      all[id] = capClaims([...have, ...more])
+      all[id] = capShown([...have, ...more], new Set(moved[id] ?? []))
       added = true
     }
     return added
@@ -920,13 +1037,15 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       }
     },
     listStrict: async (key, missing, handle) => {
-      const tx = openTx(handle)
+      const owner = ownerIn(handle)
+      if (owner !== undefined && !owner.open) throw ended()
       let stored: Stored
       let moved: Moved
-      if (tx && onFile(tx, key)) {
-        // Inside its transaction, handed its handle, a writer sees every add, its own pending ones included.
-        stored = await readTx(tx)
-        moved = await readMoved(movedOf(key))
+      if (owner !== undefined && onFile(owner.tx, key)) {
+        // Inside its transaction, handed its handle, a writer sees every add, its own pending ones included: on the handle's
+        // chain (D8-1), after the calls handed it before.
+        const { tx } = owner
+        ;({ stored, moved } = await onChain(owner, async () => ({ stored: await readTx(tx), moved: await readMoved(movedOf(key)) })))
       } else {
         try {
           ;({ stored, moved } = await visible(key))
@@ -940,15 +1059,19 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       return { byItem: shownClaims(stored.all, moved), migrated: stored.migrated }
     },
     transact,
-    reading: (_key, work, handle) => (openTx(handle) ? work() : serialized(folder, work)),
+    reading: (_key, work, handle) => {
+      const owner = ownerIn(handle)
+      if (owner === undefined) return queued(work)
+      return owner.open ? work() : Promise.reject(ended())
+    },
     add: async (key, itemId, claim, opts = {}) => {
       const clean = cleanClaim(claim)
       if (clean === null) throw new Error('annotation needs text, a state and evidence')
       const asked = opts.op
       // D6-3, D7-2: an add handed the running transaction of a design (the designer's annotate) is pending until its save
       // records it.
-      const outer = openTx(opts.tx)
-      const pends = key.startsWith('design:') && outer !== undefined && onFile(outer, key)
+      const outer = ownerIn(opts.tx)
+      const pends = key.startsWith('design:') && outer !== undefined && onFile(outer.tx, key)
       await transact(key, async (handle) => {
         const tx = txIn(handle)
         const { all, migrated, backup, pending, marks } = await readTx(tx)
@@ -966,7 +1089,9 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         const op = asked ?? randomUUID()
         opOf.set(clean, op)
         // HOLD-B #37: a note copied away from this id and added here again is this part's now: shown, once, as the newest.
-        const next = capClaims([...(wasMoved ? before.filter((c) => claimKey(c) !== mine) : before), clean])
+        // DSN R8 (D8-3): capped by what shows: a note hidden under the id takes no place and is never evicted for a shown one.
+        const away = new Set((moved[itemId] ?? []).filter((k) => k !== mine))
+        const next = capShown([...(wasMoved ? before.filter((c) => claimKey(c) !== mine) : before), clean], away)
         const kept = new Set(next)
         all[itemId] = next
         const entry: PendingOp[] = pends ? [{ op, key, itemId, evicted: before.filter((c) => !kept.has(c)), ...(wasMoved ? { moved: mine } : {}) }] : []
@@ -977,7 +1102,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
           const left = moved[itemId].filter((k) => k !== mine)
           if (left.length > 0) moved[itemId] = left
           else delete moved[itemId]
-          await writeMoved(movedOf(key), moved)
+          await writeRecord(tx, moved)
         }
       }, opts.tx)
     },
@@ -1004,7 +1129,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         const record = await readMoved(movedOf(key))
         const shown = shownClaims(all, record)
         const op = asked ?? randomUUID()
-        const copied = copyInto(all, map, shown, op)
+        const copied = copyInto(all, map, shown, op, record)
         const moved = movedAfter(shown, map, record)
         if (copied === null && moved === null) {
           // Nothing to copy or record: only an intent's op is marked applied, one write.
@@ -1014,7 +1139,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         if (copied === null && asked === undefined) {
           // Only the record changes, and no op is to be marked: its one write is the whole copy (whole or not at all), and the
           // notes file is left as it is.
-          await writeMoved(movedOf(key), moved as Moved)
+          await writeRecord(tx, moved as Moved)
           return
         }
         // D7-3: the copies (none when the new id has no room: the old id's notes stay there, hidden by the record) go down
@@ -1027,7 +1152,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         const ours = (p: PendingOp, landed: ReadonlySet<string>): boolean | undefined => (p.op === op ? landed.has(op) : undefined)
         try {
           // A copy always changes the record (what it copies leaves the old id), so `moved` is set here.
-          await writeMoved(movedOf(key), moved as Moved, [op])
+          await writeRecord(tx, moved as Moved, [op])
         } catch (err) {
           // Not committed: taken back now when it can be, else by the next transaction or start-up (hidden till then).
           await settle(tx, ours).catch((e: unknown) => console.warn(`[world annotations] a rename copy that failed could not be taken back now; the next write does: ${String(e)}`))
@@ -1037,14 +1162,18 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         await settle(tx, ours).catch((e: unknown) => console.warn(`[world annotations] a rename copy landed but its entry could not be settled now; the next write does: ${String(e)}`))
       }, opts.tx)
     },
-    settleOp: (key, op) =>
-      transact(key, async (handle) => {
-        const tx = txIn(handle)
-        const { all, migrated, backup, pending, marks } = await readTx(tx)
-        if (marks.applied.includes(op)) return 'applied' as const
-        if (!marks.refused.includes(op)) await writeTx(tx, all, migrated, backup, pending, { ...marks, refused: remember(marks.refused, op) })
-        return 'refused' as const
-      }),
+    settleOp: (key, op) => {
+      if (!annotationWritesArmed()) return Promise.reject(notArmed())
+      return queued(() => {
+        // DSN R8 (D8-2): fenced first, in its turn in the queue: the transaction's begin writes it down as refused unless it was
+        // applied, and when it cannot, every later transaction on the file does so before anything else, so a late intent
+        // never lands after this rejected (its caller then reports the save failed).
+        const file = resolve(fileOf(key))
+        const fenced = fences.get(file) ?? new Set<string>()
+        fences.set(file, fenced.add(op))
+        return run(key, async (handle) => ((await readTx(txIn(handle))).marks.applied.includes(op) ? 'applied' as const : 'refused' as const))
+      })
+    },
     recover: async () => {
       // D7-1: a launch without the single-instance lock settles nothing: the live writer's transaction may own the entries.
       if (!annotationWritesArmed()) return
@@ -1100,9 +1229,16 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       const found: Array<[string, Record<string, Claim[]>]> = []
       const unread: string[] = []
       for (const old of wanted) {
-        const claims = await readAlias(fileOf(old), sleep)
-        if (claims === 'unread') unread.push(old)
-        else if (claims !== 'none') found.push([old, claims])
+        // DSN R8 (D8-3): an older key's file is read as a transaction reads it, in this queue: the pending entries it holds are
+        // settled first (a crash, a failed commit), and only the claims it then shows are copied: a note hidden under an id
+        // there, or a pending add that never committed, never reaches the new key.
+        try {
+          const { all } = await readTx(await begin(old))
+          const claims = shownClaims(all, await readMoved(movedOf(old)))
+          if (Object.keys(claims).length > 0) found.push([old, claims])
+        } catch {
+          unread.push(old)
+        }
       }
       if (!had && !pendingKeys && found.length === 0 && unread.length === 0) return []
       try {
@@ -1135,7 +1271,10 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
               merged[id] = [...have, ...list.filter((c) => !seen.has(JSON.stringify(c)))]
             }
           }
-          for (const id of Object.keys(merged)) merged[id] = capClaims(merged[id])
+          // DSN R8 (D8-3): capped by what shows under the new key (the record just carried), so a note it hides there never
+          // takes the place of one copied in.
+          const record = await readMoved(movedOf(key))
+          for (const id of Object.keys(merged)) merged[id] = capShown(merged[id], new Set(record[id] ?? []))
           await writeTx(tx, merged, own.migrated, null, own.pending, own.marks)
         }
         if (!first) await keepPending(pendingFile, record) // no key added: after the merged file
