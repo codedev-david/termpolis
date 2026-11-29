@@ -55,6 +55,9 @@ describe('TerminalScreen against @xterm/headless', () => {
     ['47 and 1049, switching or not, and their saved cursors', `main${E}[?47h${E}[5;5Halt${E}[?47lZ${E}[?1049l${E}[?1049h${E}[?1049hq${E}[?1049lr`],
     ['a scroll region and a saved cursor on each screen', `${E}[3;6r${E}[2;2H${E}7${E}[?1049h${E}[8;8H${E}7${E}[1;4r${E}[4;1H\n\nalt${E}8A${E}[?1049l${E}8B\n${E}[6;1H\n\nm`],
     ['erasing the scrollback only', `abc${E}[3Jd`],
+    // systemd 257's 80-systemd-osc-context.sh (Fedora, Ubuntu): an OSC 3008 ended by ST, between the echoed line and the prompt mark
+    // and before the line's own output (david-linux, bash 5.3).
+    ['an OSC 3008 ended by ST between a line and its output', `p $ ${E}]7378;n;H\x07echo x\r\n${E}[?2004l\r${E}]3008;start=7da4;type=command;cwd=/tmp${E}\\${E}]7378;n;C\x07x\r\n`],
     ['cursor moves far past every edge', `${E}[999;999Hz${E}[0;0Ha${E}[99Ab${E}[99Bc${E}[99Dd${E}[2;99rx${E}[5;3ry`],
     ['tab counts past the last stop, both ways', `ab${E}[300Ix${E}[2;5H${E}[300Zy${E}[3;9H${E}[2Zw`],
   ])('matches xterm on %s', async (_name, raw) => {
@@ -288,6 +291,9 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
       `${'a'.repeat(25)}\r${E}[J`,
       `${'a'.repeat(25)}\r${E}[1K`,
       `${'a'.repeat(25)}${E}[3G${E}[K`,
+      // zsh's margin redraw after a row filled to its last column (ZLE, seen on macOS and Ubuntu): a space that wraps, a carriage return
+      // and an erase from the first cell. xterm clears the new row's flag, so the row above is not joined to it.
+      `${'a'.repeat(20)} ${E}[K`,
     ]
     for (const raw of raws) {
       const term = new HeadlessTerminal({ cols: 20, rows: 6, allowProposedApi: true, scrollback: 0 })
