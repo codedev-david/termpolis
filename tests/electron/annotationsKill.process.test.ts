@@ -33,13 +33,42 @@ import { designClaim, designerOf, KILL_ALIAS, KILL_DESIGN, KILL_PROJECT, person 
 
 const SEEDS = 200
 const LIVES = 3
-// Seeds run side by side, as many as the processors allow up to 16 (each seed is a writer and two hosts at a time).
-const AT_ONCE = Math.max(4, Math.min(16, availableParallelism()))
+// Seeds run side by side (each seed is a writer and two hosts at a time, sometimes a second launch): one fewer than the
+// processors, so the test itself keeps one, at least 2 and at most 16. D9-7: no floor of 4, which on a 2- or 3-processor
+// runner put more seeds at once than it has processors and stretched every life's timing.
+const AT_ONCE = Math.max(2, Math.min(16, availableParallelism() - 1))
+// D9-7: the run's own deadline. When it passes, no further seed starts, every life under way is ended, every child is
+// killed and its exit awaited, and the test fails saying how many seeds it reached. ANNOTATIONS_KILL_BUDGET_MS sets it
+// (a tiny one proves that path). The test's limit sits past it, so the deadline ends a slow run, never vitest's timeout,
+// which fails the test but leaves its body running (and forking).
+const budgetFromEnv = Number(process.env.ANNOTATIONS_KILL_BUDGET_MS)
+const BUDGET_MS = Number.isFinite(budgetFromEnv) && budgetFromEnv > 0 ? budgetFromEnv : 600_000
+const TEST_LIMIT_MS = BUDGET_MS + 120_000
 const HOT = (item: string, n = MAX_ANNOTATIONS_PER_ITEM): string[] => Array.from({ length: n }, (_, k) => `hot-${item}-${k}`)
 
 let root = ''
 let child = ''
 let template = ''
+
+/** Every child the test forked that has not exited yet, with the promise of its exit. */
+const live = new Map<ChildProcess, Promise<void>>()
+/** The lives under way, each by its halt: kill its children now and end it. */
+const halts = new Set<() => void>()
+let aborted = false
+/** The seed workers, settled: what afterAll waits on before it removes anything. */
+let running: Promise<unknown> | undefined
+
+/** Stops the run: no seed or life starts after this, and every life and child under way is ended now. */
+function abortRun(): void {
+  aborted = true
+  for (const halt of halts) halt()
+  for (const p of live.keys()) kill(p)
+}
+/** Kills every child still alive and resolves once each one has exited. */
+async function reap(): Promise<void> {
+  for (const p of live.keys()) kill(p)
+  await Promise.all(live.values())
+}
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'tp-notes-kill-'))
@@ -64,9 +93,15 @@ beforeAll(async () => {
   for (const text of HOT('z', 3)) await notes.add(KILL_ALIAS, 'z', person(text))
 }, 120_000)
 
-afterAll(() => {
+// D9-7: a test cut off by vitest's timeout keeps running its body, so this first stops it (no seed starts, every life
+// ends), waits for the workers to settle, kills every child still alive and awaits its exit, and only then removes the
+// root, whose files a live child could still hold open.
+afterAll(async () => {
+  abortRun()
+  await running
+  await reap()
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-})
+}, 120_000)
 
 const mulberry = (seed: number): (() => number) => {
   let s = seed >>> 0
@@ -83,8 +118,8 @@ type Status = 'sent' | 'ok' | 'fail'
 interface Sent { intent: AnnotationIntent; life: number; status: Status }
 interface Change { life: number; status: Status }
 interface Stats {
-  lives: number; beforeReady: number; acked: number; copies: number; unansweredLanded: number; changes: number; inFlight: number
-  seconds: number; guarded: number; ms: number
+  seeds: number; lives: number; beforeReady: number; acked: number; copies: number; unansweredLanded: number; changes: number
+  inFlight: number; seconds: number; guarded: number; ms: number
 }
 interface Run { sent: Map<number, Sent>; changes: Map<number, Change>; seconds: string[][]; log: string[]; ready: Set<number>; stats: Stats }
 
@@ -109,12 +144,19 @@ interface HostMsg { rid?: number; intent?: AnnotationIntent; done?: string }
 
 /** One life of the writer and its hosts, ended by a kill at a random point. */
 async function life(dir: string, log: string, n: number, seed: number, rand: () => number, run: Run, nextG: { g: number }): Promise<void> {
+  if (aborted) return
   const ended: Promise<void>[] = []
   const all: ChildProcess[] = []
   const forked = (args: string[]): ChildProcess => {
     const p = fork(child, args, { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
     all.push(p)
     ended.push(new Promise<void>((resolve) => { p.once('close', () => resolve()) }))
+    // D9-7: tracked until it exits, so a deadline or afterAll can kill it and wait for it (a fork that never started has
+    // no exit to wait for).
+    live.set(p, new Promise<void>((resolve) => {
+      p.once('exit', () => { live.delete(p); resolve() })
+      p.once('error', () => { if (p.pid === undefined) { live.delete(p); resolve() } })
+    }))
     // D7-7: a child's channel or pipe that breaks as it is killed is logged here, deterministically, never thrown later.
     p.on('error', (err) => run.log.push(`[life ${n} ${args[0]}] ${err.message}`))
     p.stderr?.on('error', () => undefined)
@@ -135,6 +177,13 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
       done()
     }, rand() < 0.4 ? 0 : Math.floor(rand() * 8))
   }
+  // D9-7: the run's abort ends this life at once, a stop already pending or not.
+  const halt = (): void => {
+    over = true
+    for (const p of all) kill(p)
+    done()
+  }
+  halts.add(halt)
   // Where the kill lands: some lives die while the writer settles what the last one left or adopts the older key's notes,
   // before it makes any other write; the rest once the writer has answered a random number of the hosts' intents (or the
   // hosts are gone), the design changes running all along.
@@ -195,6 +244,7 @@ async function life(dir: string, log: string, n: number, seed: number, rand: () 
     stop()
   }, 15_000)
   await end
+  halts.delete(halt)
   clearTimeout(guard)
   await Promise.all(ended)
   run.stats.lives++
@@ -227,7 +277,9 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
   cpSync(template, dir, { recursive: true })
   const run: Run = { sent: new Map(), changes: new Map(), seconds: [], log: [], ready: new Set(), stats }
   const nextG = { g: 0 }
-  for (let n = 0; n < LIVES; n++) await life(dir, log, n, seed, rand, run, nextG)
+  for (let n = 0; n < LIVES && !aborted; n++) await life(dir, log, n, seed, rand, run, nextG)
+  // An aborted run checks nothing more: its children are gone, and afterAll removes what this seed left.
+  if (aborted) return null
   const problems: string[] = []
   // The restart, as main makes it: the store settles what the last kill left, and the world's open adopts its older key.
   const notes = createAnnotationStore(dir)
@@ -287,6 +339,7 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
   stats.changes += acked.length
   stats.inFlight += open.length
   stats.seconds += run.seconds.length
+  stats.seeds++
   if (problems.length === 0) return null
   return JSON.stringify({ seed, problems, sent: [...run.sent].map(([g, s]) => [g, s.status, s.intent]), log: run.log.slice(0, 40) }, null, 1)
 }
@@ -294,15 +347,39 @@ async function seedRun(seed: number, stats: Stats): Promise<string | null> {
 describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)', () => {
   it(`${SEEDS} seeds: every acknowledged write survives a kill and a restart, an unanswered one shows only past its commit point, copies and adoption land whole, and a second launch writes nothing`, async () => {
     const failures: string[] = []
-    const stats: Stats = { lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0 }
+    const stats: Stats = { seeds: 0, lives: 0, beforeReady: 0, acked: 0, copies: 0, unansweredLanded: 0, changes: 0, inFlight: 0, seconds: 0, guarded: 0, ms: 0 }
     let next = 0
-    await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-      while (next < SEEDS) {
-        const bad = await seedRun(next++, stats)
-        if (bad) failures.push(bad)
+    let late = false
+    const t0 = Date.now()
+    const deadline = setTimeout(() => {
+      late = true
+      abortRun()
+    }, BUDGET_MS)
+    // A seed that throws stops the rest too, so the run fails at once rather than after every other seed.
+    const workers = Array.from({ length: AT_ONCE }, async () => {
+      try {
+        while (next < SEEDS && !aborted) {
+          const bad = await seedRun(next++, stats)
+          if (bad) failures.push(bad)
+        }
+      } catch (err) {
+        abortRun()
+        throw err
       }
-    }))
+    })
+    const allSettled = Promise.allSettled(workers)
+    running = allSettled
+    const settled = await allSettled
+    clearTimeout(deadline)
+    // Every life awaits its children, so none should be left; an abort or a throw may have cut one off.
+    await reap()
+    for (const s of settled) if (s.status === 'rejected') throw s.reason
+    if (late) {
+      expect.fail(`the ${BUDGET_MS} ms budget ran out after ${Date.now() - t0} ms: ${stats.seeds} of ${SEEDS} seeds finished and ${next} were ` +
+        `reached (${AT_ONCE} at once); the run was aborted, every child killed and its exit awaited. Stats so far: ${JSON.stringify(stats)}`)
+    }
     expect(failures.slice(0, 2)).toEqual([])
+    expect(stats.seeds).toBe(SEEDS)
     // The kills landed everywhere they should: lives killed while settling or adopting, writes landed with no answer, design
     // changes cut off, rename copies and second launches, and plenty of acknowledged writes on both sides.
     expect(stats.lives).toBe(SEEDS * LIVES)
@@ -313,6 +390,6 @@ describe('the production writer through kills (DSN R7: D7-1, D7-3, D7-5, D7-7)',
     expect(stats.copies).toBeGreaterThan(SEEDS / 2)
     expect(stats.changes).toBeGreaterThan(SEEDS)
     expect(stats.seconds).toBeGreaterThan(SEEDS / 2)
-    console.log(`[notes kill] ${JSON.stringify(stats)}`)
-  }, 600_000)
+    console.log(`[notes kill] ${AT_ONCE} at once, ${Date.now() - t0} ms of a ${BUDGET_MS} ms budget: ${JSON.stringify(stats)}`)
+  }, TEST_LIMIT_MS)
 })
