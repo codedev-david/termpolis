@@ -159,32 +159,24 @@ describe('Claude Code: the whole switch (§7.2)', () => {
     expect(bare.t.ran).toEqual([])
   })
 
-  it('clears what the box held before typing /exit, and resumes in a worktree as the hint printed it', async () => {
+  it('resumes in a worktree as the hint printed it; a box holding the user\'s own draft gets no key at all (HOLD-C R8 H8-6)', async () => {
     const t0: TermScript = claude({ worktree: 'feat-x' })
     const r = await run(t0, {}, {})
     expect(r.t.ran[1]).toBe(`export CLAUDE_CONFIG_DIR='C:\\Users\\me\\.claude-b' && claude --worktree "feat-x" --model opus --resume ${ID}`)
-    const held = new FakeTerminal(claude())
-    held.box = 'half a prompt'
-    held.out += held.frame()
-    const recorded: unknown[] = []
-    const outcome = await runAccountSwitch({ terminalId: 't9', targetId: 'acc_b', shellType: 'bash' }, {
-      io: held.io(), target: B, agent: 'claude', start: { at: held.launchedAt, commands: [held.launchLine()] },
-      newSessionId: () => NEW_ID, record: (x) => recorded.push(x),
-    })
-    expect(outcome.kind).toBe('switched')
-    expect(held.writes.slice(0, 3)).toEqual(['\u0015'.repeat(20), '/exit', '\r'])
-    expect(held.sentPrompts).toEqual([])
-  })
-
-  it('types nothing more when clearing the box doesn\'t empty it (HOLD-C R2, Codex MINOR 5: the clear went out)', async () => {
-    const t = new FakeTerminal(claude({ clearFails: true }))
-    t.box = 'kept'
-    t.out += t.frame()
-    const outcome = await runAccountSwitch({ terminalId: 't1', targetId: 'acc_b', shellType: 'bash' }, {
-      io: t.io(), target: B, agent: 'claude', newSessionId: () => NEW_ID, record: () => undefined,
-    })
-    expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
-    expect(t.writes).toEqual(['\u0015'.repeat(20)])
+    // The draft is the user's, not what the gate typed: never cleared (it was twenty Ctrl+U before H8-6), nothing typed after it.
+    for (const clearFails of [false, true]) {
+      const held = new FakeTerminal(claude({ clearFails }))
+      held.box = 'half a prompt'
+      held.out += held.frame()
+      const outcome = await runAccountSwitch({ terminalId: 't9', targetId: 'acc_b', shellType: 'bash' }, {
+        io: held.io(), target: B, agent: 'claude', start: { at: held.launchedAt, commands: [held.launchLine()] },
+        newSessionId: () => NEW_ID, record: () => undefined,
+      })
+      expect(outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+      expect(held.writes).toEqual([])
+      expect(held.box).toBe('half a prompt')
+      expect(held.sentPrompts).toEqual([])
+    }
   })
 })
 
@@ -291,7 +283,7 @@ describe('what the OS showed, carried to the outcome that stopped the switch (SA
     const menu = await run(claude({ start: 'menu', escCloses: false, os: 'tells', teardownMs: 90_000 }))
     expect(menu.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
     const noEcho = await run(claude({ exit: 'no-echo', os: 'tells', teardownMs: 90_000 }))
-    expect(noEcho.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
+    expect(noEcho.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, left: '/exit' })
   })
 
   it('says nothing of it where the OS was not asked, or could not tell', async () => {
@@ -309,10 +301,11 @@ describe('steps 3-4 (R3): the exit, shown', () => {
     expect(r.t.clock).toBeGreaterThanOrEqual(EXIT_CONFIRM_MS)
   })
 
-  it('takes its exit command back out of a box that never shows it', async () => {
+  it('sends no clear to a box that never shows its exit command, and says the command may be left there (HOLD-C R8 H8-6)', async () => {
+    // The box is not seen to hold exactly what was typed: the clear could take what it does hold, so it never goes out.
     const r = await run(claude({ exit: 'no-echo' }))
-    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
-    expect(r.t.writes).toEqual(['/exit', '\u0015'.repeat(20)])
+    expect(r.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, left: '/exit' })
+    expect(r.t.writes).toEqual(['/exit'])
     expect(r.t.clock).toBeGreaterThanOrEqual(ECHO_MS)
   })
 
@@ -654,7 +647,7 @@ describe('Codex 0.164 as it really draws (SWITCH-R1 C1, C2)', () => {
     cleanRun(r)
   })
 
-  it('still clears text it finds in a settled composer, and refuses when that stays (C1)', async () => {
+  it('sends no key to a settled composer that holds text the switch did not type, cleared or not (C1, HOLD-C R8 H8-6)', async () => {
     const hold = async (script: TermScript): Promise<{ t: FakeTerminal; outcome: SwitchOutcome }> => {
       const t = new FakeTerminal(script)
       t.box = 'half a prompt'
@@ -664,12 +657,12 @@ describe('Codex 0.164 as it really draws (SWITCH-R1 C1, C2)', () => {
       })
       return { t, outcome }
     }
-    const cleared = await hold(codex({ codexStatus: true }))
-    expect(cleared.t.writes.slice(0, 3)).toEqual(['\u0015'.repeat(20), '/quit', '\r'])
-    expect(cleared.outcome).toEqual({ kind: 'switched', resumed: true, sessionId: ID })
-    const held = await hold(codex({ codexStatus: true, clearFails: true }))
-    expect(held.outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
-    expect(held.t.writes).toEqual(['\u0015'.repeat(20)])
+    for (const clearFails of [false, true]) {
+      const held = await hold(codex({ codexStatus: true, clearFails }))
+      expect(held.outcome).toEqual({ kind: 'unknown-exit', osSees: true })
+      expect(held.t.writes).toEqual([])
+      expect(held.t.box).toBe('half a prompt')
+    }
   })
 
   it('does not call a switch done on the composer it draws while still "Resuming session…" (C2)', async () => {

@@ -16,7 +16,7 @@ import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import limits from '../fixtures/agentScreensLimit.json'
 import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
-import { FakeTerminal, ID, arm, holderOf, promptStateOf } from './_switchTerminal'
+import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
 import { QUIET_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
@@ -68,7 +68,7 @@ function probe(initial: string, repaint: (raw: string, now: number) => string = 
 
 /** `io` with the OS's word, given both ways main asks it: shellAlone and inputHolder (HOLD-C R5). */
 function withOs(io: SwitchIO, alone: boolean): SwitchIO {
-  return { ...io, shellAlone: async () => alone, inputHolder: async () => holderOf(alone), agentPids: () => [4242] }
+  return { ...io, shellAlone: async () => alone, inputHolder: async () => holderOf(alone), agentProof: () => proofViewOf([AGENT_CLAIM]) }
 }
 
 function switchOf(io: SwitchIO, agent: AccountAgent = 'claude', start: SwitchContext['start'] = { at: 0, commands: [agent] }): Promise<SwitchOutcome> {
@@ -545,12 +545,12 @@ describe('HOLD-C R2-1 (Codex MINOR 4, accountSwitchRun.ts:156): an outcome after
   })
 })
 
-describe('HOLD-C R2 Codex MINOR 5 (accountSwitch.ts:911): a draft the clear did not remove', () => {
-  it('is exit-unconfirmed ("typed nothing more"), not a refusal that says nothing was typed, once the clear went out', async () => {
+describe('HOLD-C R2 Codex MINOR 5 (accountSwitch.ts:911), R8 H8-6: a draft in the agent box', () => {
+  it('a draft the gate did not type gets no key, not even the clear: unknown-exit ("typed nothing")', async () => {
     const p = probe(REPORT + '$ ' + PROMPT_MARK + 'claude\r\n' + 'Claude Code\r\n' + RULE + '\r\n❯ draft\r\n' + RULE)
-    // The OS sees Claude Code run, started by a line entered at the shell's marked prompt: the clear goes out only on that (H3-1, R5).
+    // The OS sees Claude Code run, started by a line entered at the shell's marked prompt; the box holds the user's text, not the gate's.
     const outcome = await switchOf(withOs(p.io, false))
-    expect(p.keys).not.toEqual([])
-    expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true })
+    expect(p.keys).toEqual([])
+    expect(outcome).toEqual({ kind: 'unknown-exit', osSees: true })
   })
 })

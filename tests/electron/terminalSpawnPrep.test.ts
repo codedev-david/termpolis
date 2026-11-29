@@ -142,9 +142,20 @@ describe('prepareSpawn', () => {
   })
 
   it('has no script for a shell that needs none, or when integration is turned off', async () => {
-    expect((await prepareSpawn(process.cwd(), '/bin/bash')).integrationScript).toBeNull()
+    expect((await prepareSpawn(process.cwd(), '/usr/bin/nu')).integrationScript).toBeNull()
+    // bash has its rcfile since HOLD-C R8 H8-5.
+    expect((await prepareSpawn(process.cwd(), '/bin/bash')).integrationScript).toMatch(/termpolis-bash\.rc$/)
     process.env.TERMPOLIS_DISABLE_SHELL_INTEGRATION = '1'
     expect((await prepareSpawn(process.cwd(), PS)).integrationScript).toBeNull()
+  })
+
+  it('writes nothing, and answers null, where the data folder is not a full path (never a file in the folder the app runs in)', async () => {
+    const was = H.userData
+    H.userData = ''
+    try {
+      expect((await prepareSpawn(process.cwd(), '/bin/bash')).integrationScript).toBeNull()
+      expect(existsSync(join(process.cwd(), 'termpolis-bash.rc'))).toBe(false)
+    } finally { H.userData = was }
   })
 
   it('answers null for the script when the data folder cannot be written (the terminal then opens as before)', async () => {

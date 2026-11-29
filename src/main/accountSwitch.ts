@@ -43,6 +43,7 @@ import { drawn, promptLatest, promptsIn, sinceStarted } from './mcpServer'
 import { afterMark, markFloor, markLatest, switchGate } from './switchGate'
 import type { GateLease, RawWrite, Refusal, SwitchGate } from './switchGate'
 import type { InputHolder } from './shellAlone'
+import type { ProofView } from './agentProof'
 import type { PromptState, ShellKind } from './shellIntegration'
 
 /** A switch holds its terminal at most this long, whatever happens. A slow teardown of the agent
@@ -62,8 +63,6 @@ export const EXIT_CONFIRM_MS = 8000
 export const ESC_WAIT_MS = 2000
 /** How long a turn gets to stop after Esc, when the user asked for that. */
 export const STOP_WAIT_MS = 5000
-/** How long the box gets to empty after its text is cleared. */
-export const CLEAR_WAIT_MS = 3000
 /** How long a typed command or line gets to show (steps 3 and 8). */
 export const ECHO_MS = 2000
 /** A line typed at a shell goes in two parts: its first ECHO_PROBE_CHARS characters, then the rest
@@ -151,11 +150,12 @@ export interface SwitchIO {
   /** The kind of the terminal's own shell (terminalManager.ts terminalShellKind): cmd gets no key at all (HOLD-C R7 H7-3). Absent or
    *  null: not known. */
   shell?(terminalId: string): ShellKind | null
-  /** The pids proven to be an agent's in the terminal (agentProof.ts, HOLD-C R7 H7-5): what an agent key needs the OS to show holding
-   *  the input. Absent: none, and no agent key goes out. */
-  agentPids?(terminalId: string): number[]
-  /** Notes pids as the agent's: what the switch's own launch started (switchGate.ts proveLaunch). Absent: nothing is noted. */
-  noteAgentPids?(terminalId: string, pids: number[]): void
+  /** The claims of who the agent in the terminal is, and the console's baseline (agentProof.ts proofView, HOLD-C R8 H8-1, H8-7): what
+   *  an agent key needs both of its answers from the OS to name the same pid by (provenHolder). Absent: none, and no agent key goes out. */
+  agentProof?(terminalId: string): ProofView
+  /** The OS's answer that the switch's own launch brought (switchGate.ts proveLaunch, H8-2): its foreground group's leader is noted as
+   *  the agent's on macOS and Linux (agentProof.ts launchClaim). Absent: nothing is noted. */
+  noteLaunch?(terminalId: string, holder: InputHolder): void
 }
 
 /** What main wires a switch with: the IO and the writer, which accountsIpc.ts arms the IO with (switchGate.ts armSwitchIO). */
@@ -600,28 +600,40 @@ function boxShows(l: Look, text: string): boolean {
   return !!rows && bare(rows[0].replace(/^\s*(?:│\s)?[❯>›]?\s*/, '')) === bare(text)
 }
 
+/** The agent's box holds exactly `text` and nothing else (HOLD-C R8 H8-6): its first row the glyph and `text`, every other row
+ *  blank. */
+function boxHoldsExactly(l: Look, text: string): boolean {
+  const rows = l.box >= 0 ? inputBoxRows(l.lines) : null
+  // A screen shows no blanks at either end of what is typed (the probe ends in one): only the text between is compared.
+  const shown = text.trim()
+  if (!rows || shown === '') return false
+  const first = rows[0].replace(/^\s*(?:│\s)?[❯>›]?\s*/, '').replace(/\s*│?\s*$/, '')
+  return first === shown && rows.slice(1).every((r) => r.replace(/[│\s]/g, '') === '')
+}
+
+/** Takes what this gate's keys left typed back out of the agent's box (H8-6, as H7-1 (c) for the shell): the clear (Ctrl+U) goes out
+ *  only where the box holds exactly that, through the gate; anything else there (the user's own text, a draft the gate did not type)
+ *  gets no key, and the card says what was left (gate.left). True where the clear went out. */
+async function takeBackFromBox(io: SwitchIO, id: string, gate: SwitchGate): Promise<boolean> {
+  if (!boxHoldsExactly(look(io, id), gate.left)) return false
+  return gate.write('agent', CLEAR_BOX_KEYS)
+}
+
 /** Types `text` into the agent's own box, at its idle box `l`, and presses Enter only once its box
- *  shows it: what an agent is exited with (step 3). The box is emptied first (Ctrl+U, as submit
- *  clears one). Every key is the agent's, through `gate`, which asks for the OS's word that the agent runs right before each
- *  (HOLD-C R4, H4-1); the Enter also needs no prompt reported since `since` (the exit command's mark, H3-2). A key refused is
- *  'withheld', and nothing more is typed. */
-export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, gate: SwitchGate, since?: number): Promise<'entered' | 'not-shown' | 'held' | 'withheld'> {
-  if (!emptyInputBox(l.lines)) {
-    if (!(await gate.write('agent', CLEAR_BOX_KEYS))) return 'withheld'
-    const cleared = await waitFor(io, CLEAR_WAIT_MS, () => {
-      const now = atIdleBox(io, id)
-      return now && emptyInputBox(now.lines)
-    })
-    if (!cleared) return 'held'
-  }
+ *  shows it: what an agent is exited with (step 3). A box that holds anything (a draft of the user's) is never cleared: no key
+ *  goes out, and it is 'withheld' (HOLD-C R8 H8-6). Every key is the agent's, through `gate`, which asks for the OS's word that the
+ *  agent runs right before each (HOLD-C R4, H4-1); the Enter also needs no prompt reported since `since` (the exit command's mark,
+ *  H3-2). A key refused is 'withheld', and nothing more is typed. */
+export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, gate: SwitchGate, since?: number): Promise<'entered' | 'not-shown' | 'withheld'> {
+  if (!emptyInputBox(l.lines)) return 'withheld'
   if (!(await gate.write('agent', text))) return 'withheld'
   const shown = await waitFor(io, ECHO_MS, () => {
     const now = look(io, id)
     return now.box >= 0 && boxShows(now, text)
   })
   if (!shown) {
-    // Never shown in the box: taken back out, wherever it went.
-    await gate.write('agent', CLEAR_BOX_KEYS)
+    // Never shown in the box: taken back out only where the box holds exactly it (H8-6); else it stays, and the card says so.
+    await takeBackFromBox(io, id, gate)
     return 'not-shown'
   }
   return (await gate.write('agent', '\r', since !== undefined ? { since } : {})) ? 'entered' : 'withheld'
@@ -801,6 +813,12 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
     if (gate.typed !== '' && !lastWasTakeBack && !(last !== null && TAKE_BACK_FUTILE.has(last))) await gate.write('shell', takeBack(gate.typed))
     return { outcome: 'unauthorized', ...(why ? { refusal: why } : {}), ...(gate.left ? { left: gate.left } : {}) }
   }
+  // What was typed landed in the agent's box: it is taken back out where the box holds exactly what the gate typed (H8-6), and the
+  // agent is alive. Anything else there gets no key: the agent may still run, and the card says what was left (exit-unconfirmed).
+  const inTheBox = async (): Promise<Typed> => {
+    if (!boxHoldsExactly(look(io, id), gate.left)) return { outcome: 'unauthorized', ...(gate.left ? { left: gate.left } : {}) }
+    return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused()
+  }
   // No wait here outlasts the lock the switch holds the terminal under: a shell that reads a long line
   // very slowly is given up on at its end, not minutes later (SWITCH-R1 G1).
   const wait = (ms: number): number => Math.min(ms, until - io.now())
@@ -821,7 +839,7 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
     const at = io.end(id)
     if (!(await key('shell', probe))) return refused()
     const where = await waitFor(io, wait(Math.max(ECHO_MS + probe.length * ECHO_SLOW_CHAR_MS, silentFor)), () => landed(look(io, id), probe, io.outputFrom(id, at)))
-    if (where === 'box') return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused()
+    if (where === 'box') return inTheBox()
     if (where === 'shell') {
       if (!(await key('shell', LINE_CLEAR[family]))) return refused()
       return typeLine(io, id, family, line, mark, until, true, gate, launch)
@@ -886,7 +904,7 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
       return (await key('shell', LINE_CLEAR[family])) ? { outcome: 'didnt-start' } : refused()
     }
   }
-  if (where === 'box') return (await key('agent', CLEAR_BOX_KEYS)) ? { outcome: 'agent-alive' } : refused()
+  if (where === 'box') return inTheBox()
   if (where === 'shell') {
     // The launch: recorded by the gate as the Enter goes out, and only then (H4-6).
     if (!(await key('shell', '\r', { launch }))) return refused()

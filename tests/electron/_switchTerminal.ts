@@ -7,9 +7,10 @@
 // Ctrl+D closed the shell.
 import { typeAtPrompt } from '../../src/main/accountSwitch'
 import type { SwitchIO, SwitchWiring, Typed } from '../../src/main/accountSwitch'
-import { armSwitchIO } from '../../src/main/switchGate'
+import { armSwitchIO, nextDraft } from '../../src/main/switchGate'
 import type { SwitchGate } from '../../src/main/switchGate'
-import type { InputHolder } from '../../src/main/shellAlone'
+import type { InputHolder, PsRow } from '../../src/main/shellAlone'
+import type { AgentClaim, ProofView } from '../../src/main/agentProof'
 import type { PromptState } from '../../src/main/shellIntegration'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
@@ -529,13 +530,13 @@ export class FakeTerminal {
     if (this.alone() === null) return null
     if (this.mode === 'shell' && this.clock >= this.goneAt) return { shell: true, ...(this.s.foreground ? {} : { pids: [100] }) }
     return this.s.foreground
-      ? { shell: false, leader: AGENT_PID, comm: this.s.agent, child: true, group: [AGENT_PID] }
-      : { shell: false, pids: [100, AGENT_PID], own: 1 }
+      ? agentInForeground(this.s.agent)
+      : { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 }
   }
 
-  /** The pids proven to be the agent's here (agentProof.ts, HOLD-C R7 H7-5): its MCP server's report, unless the script says it has none
-   *  (`proof: false`), and whatever a launch proved since. */
-  proofs: number[] = []
+  /** The claims proven to be the agent's here (agentProof.ts, HOLD-C R7 H7-5, R8 H8-3): its MCP server's announce, unless the script
+   *  says it has none (`proof: false`), and whatever a launch proved since. */
+  proofs: AgentClaim[] = []
 
   /** The state of the shell's verified marks, as the filter keeps it (shellIntegration.ts PromptState). */
   promptState(): PromptState {
@@ -571,14 +572,43 @@ export class FakeTerminal {
       ...(this.s.os !== 'none' ? { shellAlone: async () => this.alone(), inputHolder: async () => this.holder() } : {}),
       ...(this.s.marks !== false ? { promptState: () => this.promptState() } : {}),
       shell: () => (this.s.family === 'cmd' ? 'cmd' : this.s.family === 'powershell' ? 'powershell' : 'bash'),
-      agentPids: () => (this.s.proof === false ? this.proofs : [AGENT_PID, ...this.proofs]),
-      noteAgentPids: (_id, pids) => { this.proofs.push(...pids) },
+      agentProof: () => proofViewOf(this.s.proof === false ? this.proofs : [AGENT_CLAIM, ...this.proofs]),
+      noteLaunch: (_id, h) => {
+        const row = h.shell ? undefined : h.rows?.find((r) => r.pid === h.leader)
+        if (row) this.proofs.push({ pid: row.pid, start: row.start })
+      },
     }
   }
 }
 
 /** The agent's pid, as the OS shows it holding the input and its MCP server reports it (H7-5). */
 export const AGENT_PID = 4242
+/** The terminal's shell's pid, as the OS shows it (on Windows, the shell alone on its console: the baseline, H8-7). */
+export const SHELL_PID = 100
+/** When the agent started, as ps lstart shows it (H8-3 (b)). */
+export const AGENT_START = 'Sun Nov 29 10:04:05 2026'
+
+/** The OS's rows for a shell and the agent it started, the agent leading the foreground group (macOS and Linux, H8-1). */
+export function agentRows(comm = 'node', pid = AGENT_PID, start = AGENT_START): PsRow[] {
+  return [
+    { pid: SHELL_PID, ppid: 1, pgid: SHELL_PID, tpgid: pid, start: 'Sun Nov 29 09:00:00 2026', comm: 'bash' },
+    { pid, ppid: SHELL_PID, pgid: pid, tpgid: pid, start, comm },
+  ]
+}
+
+/** The OS's answer with the agent in the foreground (macOS and Linux): the group's leader, the shell's child, with its rows. */
+export function agentInForeground(comm = 'node'): InputHolder {
+  return { shell: false, leader: AGENT_PID, comm, child: true, group: [AGENT_PID], fg: AGENT_PID, rows: agentRows(comm) }
+}
+
+/** The agent's announce, as main keeps it (agentProof.ts AgentClaim): its start time for macOS and Linux, the console as it found it
+ *  for Windows. */
+export const AGENT_CLAIM: AgentClaim = { pid: AGENT_PID, start: AGENT_START, snapshot: [SHELL_PID, AGENT_PID] }
+
+/** What the gate weighs answers against (agentProof.ts ProofView): `claims`, and the shell alone on its console as the baseline. */
+export function proofViewOf(claims: AgentClaim[], baseline: number[] | null = [SHELL_PID]): ProofView {
+  return { claims, baseline }
+}
 
 /** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, whether an accepted
  *  mark followed the latest (HOLD-C R6: never a line feed), and what the latest says. */
@@ -592,7 +622,7 @@ export function promptStateOf(raw: string): PromptState {
 /** The OS's answer as inputHolder gives it (shellAlone.ts), from a shellAlone-style word: true the shell alone, false a program (the
  *  foreground group's leader, the shell's child, under the name a script's interpreter runs as, which names any agent), null none. */
 export function holderOf(alone: boolean | null): InputHolder | null {
-  return alone === null ? null : alone ? { shell: true } : { shell: false, leader: 4242, comm: 'node', child: true, group: [4242] }
+  return alone === null ? null : alone ? { shell: true } : agentInForeground()
 }
 
 /** The IO a switch is given (accountsIpc.ts arms main's the same way): its writer only the gate can reach (HOLD-C R5 H5-5). An IO
@@ -605,15 +635,18 @@ export function arm<T extends object>(io: T): SwitchIO {
 export const keys = (t: FakeTerminal): string => t.writes.join('')
 
 /** A gate that lets every key through (switchGate.ts's shape): for the tests of how a line is typed and looked at, apart from what
- *  authorizes each key, which tests/electron/switchGate.test.ts covers. */
+ *  authorizes each key, which tests/electron/switchGate.test.ts covers. `left` is what its keys left typed, as the real gate's
+ *  (H8-6: a take-back from the agent's box needs the box to hold exactly that); no prompt here empties it. */
 export function openGate(io: SwitchWiring, id: string): SwitchGate {
   let wrote = 0
   let lastAt = io.end(id)
+  let left = ''
   return {
     async write(_kind, data) {
       lastAt = io.end(id)
       io.write(id, data)
       wrote++
+      left = nextDraft(left, data)
       return true
     },
     async proveLaunch() {},
@@ -621,7 +654,7 @@ export function openGate(io: SwitchWiring, id: string): SwitchGate {
     get lastAt() { return lastAt },
     lastRefusal: null,
     typed: '',
-    left: '',
+    get left() { return left },
   }
 }
 

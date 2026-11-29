@@ -17,7 +17,7 @@ import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import { atShellPrompt, promptReported } from '../../src/renderer/src/lib/promptReport'
-import { FakeTerminal, ID, arm, holderOf, promptStateOf } from './_switchTerminal'
+import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { PROMPT_MARK } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -71,7 +71,7 @@ function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => 
     now: () => now,
     ...(opts.alone ? { shellAlone: async () => opts.alone!(), inputHolder: async () => holderOf(opts.alone!()) } : {}),
     promptState: () => promptStateOf(raw),
-    agentPids: () => [4242],
+    agentProof: () => proofViewOf([AGENT_CLAIM]),
   }
   return { io, keys, raw: () => raw }
 }
