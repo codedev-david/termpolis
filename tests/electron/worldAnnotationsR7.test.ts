@@ -1,0 +1,274 @@
+// @vitest-environment node
+// DSN R7: Codex's round 4 probes (designer-round4.test.ts, all six) and Opus R7's findings 1 to 4, each by name, as tests of
+// what the rulings ("DSN R7", D7-1 to D7-6) say must hold. Each was red on f0b6b349 (R6).
+import { fork } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { build } from 'esbuild'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, pendingAdoptionKeys, withAnnotations } from '../../src/main/world/annotations'
+import { layoutPlacer } from '../../src/main/world/designer'
+import { createWorldStore, type StoreTx } from '../../src/main/world/worldStore'
+import { applyDesignPatch, emptyDesignDoc } from '../../src/shared/world/designPatch'
+import type { Claim, WorldDoc } from '../../src/shared/world/types'
+
+const note = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'person', ref: 'probe' }] })
+const gate = (): { open: () => void; wait: Promise<void> } => {
+  let open!: () => void
+  const wait = new Promise<void>((r) => { open = r })
+  return { open, wait }
+}
+const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms) })
+const hash = (k: string): string => createHash('sha256').update(k).digest('hex')
+const notesFile = (dir: string, k: string): string => join(dir, 'world', 'annotations', `${hash(k)}.json`)
+const sandbox = async (run: (dir: string) => Promise<void>): Promise<void> => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsn-r7-'))
+  try {
+    await run(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+const designDoc = (k: string, gen = 1): WorldDoc =>
+  applyDesignPatch(emptyDesignDoc(k, gen), [
+    { op: 'addDistrict', id: 'core', name: 'Core' },
+    { op: 'addBuilding', id: 'api', districtId: 'core', name: 'API' }
+  ], layoutPlacer).doc
+
+// D7-1's second process: a launch that never got the single-instance lock, so it never arms its writes. It tries start-up
+// recovery and an add, and exits 0 only when neither wrote (the add refused).
+let root = ''
+let secondLaunch = ''
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'dsn-r7-child-'))
+  secondLaunch = join(root, 'second.cjs')
+  await build({
+    stdin: {
+      contents: `import { createAnnotationStore } from './src/main/world/annotations'
+const store = createAnnotationStore(process.argv[2])
+store.recover().then(() => store.add('project', 'x', { text: 'second', state: 'observed', evidence: [{ kind: 'person', ref: 'p' }] }))
+  .then(() => process.exit(3), () => process.exit(0))`,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    platform: 'node', format: 'cjs', bundle: true, outfile: secondLaunch, logLevel: 'silent'
+  })
+}, 60_000)
+afterAll(async () => {
+  if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
+
+describe('DSN R7: Codex round 4 probes', () => {
+  it('R4-1 (D7-2): an unrelated add started during a transaction is unaffected by that transaction\'s rollback', () => sandbox(async (dir) => {
+    let written!: () => void
+    const wrote = new Promise<void>((r) => { written = r })
+    const a = createAnnotationStore(dir, { writeFileAtomic: async (file, text, write) => { await write(file, text); written() } })
+    const k = 'design:probe'
+    let detached!: Promise<void>
+    await expect(a.transact(k, async () => {
+      // Started from a timer and from a promise during the transaction, with no handle: neither joins it.
+      detached = new Promise<void>((r) => { setTimeout(r, 0) }).then(() => createAnnotationStore(dir).add(k, 'api', note('unrelated')))
+      await Promise.race([wrote, sleep(300)])
+      throw Error('abort outer')
+    })).rejects.toThrow('abort outer')
+    await expect(detached).resolves.toBeUndefined()
+    expect((await a.list(k)).api).toEqual([note('unrelated')])
+  }))
+
+  it('R4-2 / Opus R7-2 (D7-3): copyRenamed waits in the queue for an earlier add and copies its note', () => sandbox(async (dir) => {
+    const entered = gate()
+    const release = gate()
+    let held = true
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (held) {
+          held = false
+          entered.open()
+          await release.wait
+        }
+        await write(file, text)
+      }
+    })
+    const earlier = a.add('project', 'old', note('hot'))
+    await entered.wait
+    const copying = a.copyRenamed('project', { old: 'new' })
+    const early = await Promise.race([copying.then(() => 'copied'), sleep(200).then(() => 'waiting')])
+    release.open()
+    await earlier
+    await copying
+    expect(early).toBe('waiting')
+    expect((await a.list('project')).new).toEqual([note('hot')])
+    // The old id keeps it in its file, hidden there (WP5 fix I2).
+    expect((await a.list('project')).old).toBeUndefined()
+  }))
+
+  it('R4-3 (D7-4): a reader holding the old design never shows the newer generation\'s note', () => sandbox(async (dir) => {
+    const k = 'design:probe'
+    const raw = createWorldStore(dir)
+    const doc = designDoc(k)
+    await raw.save(doc)
+    const a = createAnnotationStore(dir)
+    const writer = withAnnotations(raw, a)
+    const entered = gate()
+    const release = gate()
+    const reader = withAnnotations({ ...raw, load: async (key: string) => {
+      const old = await raw.load(key)
+      entered.open()
+      await release.wait
+      return old
+    } }, a)
+    const reading = reader.load(k)
+    await entered.wait
+    const writing = writer.transact!(k, async (tx: StoreTx) => {
+      await a.add(k, 'api', note('new'), { tx })
+      await writer.save({ ...doc, generatedAt: 2 }, { tx })
+    })
+    await Promise.race([writing, sleep(300)])
+    release.open()
+    const seen = await reading
+    await writing
+    expect(seen?.generatedAt).toBe(1)
+    expect(seen?.buildings[0].claims).not.toContainEqual(note('new'))
+    const after = await writer.load(k)
+    expect(after?.generatedAt).toBe(2)
+    expect(after?.buildings[0].claims).toContainEqual(note('new'))
+  }))
+
+  it('R4-4 (D7-5): a repeated intent is answered from its first result and never applied again, even after eviction', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const intent = { op: 'add', id: 'op-retry', key: 'project', itemId: 'api', claim: note('retry') }
+    expect(await answerAnnotationIntent(a, intent)).toEqual({ ok: true })
+    for (let i = 0; i < 20; i++) await a.add('project', 'api', note(String(i)))
+    expect(await answerAnnotationIntent(a, intent)).toEqual({ ok: true })
+    const notes = (await a.list('project')).api
+    expect(notes).not.toContainEqual(note('retry'))
+    expect(notes).toEqual(Array.from({ length: 20 }, (_, i) => note(String(i))))
+  }))
+
+  it('R4-5 (D7-3): a rename copy whose record write fails is taken back and never evicts a destination note', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const k = 'project'
+    for (let i = 0; i < 19; i++) await a.add(k, 'new', note(String(i)))
+    await a.add(k, 'old', note('source'))
+    await mkdir(join(dir, 'world', 'annotations', `${hash(k)}.json.moved`))
+    await expect(a.copyRenamed(k, { old: 'new' })).rejects.toThrow()
+    expect((await a.list(k)).new).toEqual(Array.from({ length: 19 }, (_, i) => note(String(i))))
+    expect((await a.list(k)).old).toEqual([note('source')])
+    expect(JSON.parse(await readFile(notesFile(dir, k), 'utf8'))['#pending']).toBeUndefined()
+  }))
+
+  it('R4-5b (D7-3): a rename copy onto a full destination keeps every destination note; the copies past the cap stay on the old id, hidden', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const k = 'project'
+    for (let i = 0; i < 20; i++) await a.add(k, 'new', note(String(i)))
+    await a.add(k, 'old', note('source'))
+    await a.copyRenamed(k, { old: 'new' })
+    expect((await a.list(k)).new).toEqual(Array.from({ length: 20 }, (_, i) => note(String(i))))
+    expect((await a.list(k)).old).toBeUndefined()
+    const file = JSON.parse(await readFile(notesFile(dir, k), 'utf8')) as Record<string, Array<{ text: string }>>
+    expect(file.old.map((c) => c.text)).toEqual(['source'])
+  }))
+
+  it('R4-6 / D7-1: a second launch during a live transaction never rolls back the first writer\'s acknowledged note', () => sandbox(async (dir) => {
+    const k = 'design:probe'
+    const a = createAnnotationStore(dir)
+    const raw = createWorldStore(dir)
+    const writer = withAnnotations(raw, a)
+    const doc = designDoc(k)
+    await raw.save(doc)
+    await writer.transact!(k, async (tx: StoreTx) => {
+      await a.add(k, 'api', note('victim'), { tx })
+      const child = fork(secondLaunch, [dir], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+      expect((await once(child, 'exit'))[0]).toBe(0)
+      await writer.save({ ...doc, generatedAt: 2 }, { tx })
+    })
+    expect((await writer.load(k))?.generatedAt).toBe(2)
+    expect((await writer.load(k))?.buildings[0].claims).toEqual([note('victim')])
+    expect(existsSync(notesFile(dir, 'project'))).toBe(false)
+  }), 60_000)
+})
+
+describe('DSN R7: Opus R7 findings', () => {
+  it('Opus R7-1 (D7-1): before main holds the single-instance lock the store writes nothing: no recovery, no add, no adoption', () => sandbox(async (dir) => {
+    const k = 'design:probe'
+    // A pending add its design does not record: recovery would take it back.
+    const armed = createAnnotationStore(dir)
+    await createWorldStore(dir).save(designDoc(k))
+    await expect(armed.transact(k, async (tx) => {
+      await armed.add(k, 'api', note('pending'), { tx })
+      throw new Error('crash before the save')
+    })).rejects.toThrow()
+    const file = notesFile(dir, k)
+    // The transaction's end took it back; write a pending one by hand, as a crash would leave it.
+    await writeFile(file, JSON.stringify({ api: [{ ...note('left'), op: 'op-left' }], '#pending': [{ op: 'op-left', key: k, itemId: 'api', evicted: [] }] }))
+    await writeFile(join(dir, 'world', 'annotations', `${hash('old')}.json`), JSON.stringify({ api: [note('aliased')] }))
+    const before = readFileSync(file, 'utf8')
+    vi.resetModules()
+    const fresh = await import('../../src/main/world/annotations')
+    const store = fresh.createAnnotationStore(dir)
+    await store.recover()
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    await expect(store.add('project', 'x', note('x'))).rejects.toMatchObject({ code: 'WORLD_SAVE_FAILED' })
+    expect(existsSync(notesFile(dir, 'project'))).toBe(false)
+    expect(await fresh.adoptAnnotationAliases(dir, 'new', ['old'])).toEqual([])
+    expect(existsSync(notesFile(dir, 'new'))).toBe(false)
+    // Once armed (main got the lock), start-up recovery settles it.
+    const writes = await import('../../src/main/world/annotationWrites')
+    fresh.startAnnotationWrites(store)
+    expect(writes.annotationWritesArmed()).toBe(true)
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))['#pending']).toBeUndefined())
+    vi.resetModules()
+  }))
+
+  it('Opus R7-1 (D7-1): main arms the store only after app.requestSingleInstanceLock() succeeds, and recovers there', () => {
+    const src = readFileSync(join(process.cwd(), 'src/main/index.ts'), 'utf8')
+    expect(src).not.toMatch(/void worldDesignAnnotations\.recover\(\)/)
+    const lock = src.indexOf('const gotTheLock = app.requestSingleInstanceLock()')
+    const start = src.indexOf('startAnnotationWrites(worldDesignAnnotations)')
+    expect(lock).toBeGreaterThan(0)
+    expect(start).toBeGreaterThan(lock)
+    expect(src.slice(lock, start)).toContain('} else {')
+  })
+
+  it('Opus R7-3 (D7-2): inside a transaction, work without its handle never joins it: a read sees only what is final', () => sandbox(async (dir) => {
+    const k = 'design:probe'
+    await createWorldStore(dir).save(designDoc(k))
+    const a = createAnnotationStore(dir)
+    let outside: Record<string, Claim[]> = {}
+    let inside: Record<string, Claim[]> = {}
+    await expect(a.transact(k, async (tx) => {
+      await a.add(k, 'api', note('pending'), { tx })
+      inside = (await a.listStrict(k, undefined, tx)).byItem
+      outside = (await a.listStrict(k)).byItem
+      throw new Error('not saved')
+    })).rejects.toThrow()
+    expect(inside.api).toEqual([note('pending')])
+    expect(outside.api).toBeUndefined()
+    expect((await a.list(k)).api).toBeUndefined()
+  }))
+
+  it('Opus R7-4 (D7-6): adoption reads its retry record and the older files inside the queue', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const holding = gate()
+    const held = gate()
+    const hold = a.transact('new', async () => {
+      held.open()
+      await holding.wait
+    })
+    await held.wait
+    const adopting = adoptAnnotationAliases(dir, 'new', ['old'])
+    await sleep(50)
+    // Written while an earlier write holds the queue: adoption, queued after it, must see it.
+    await mkdir(join(dir, 'world', 'annotations'), { recursive: true })
+    await writeFile(join(dir, 'world', 'annotations', `${hash('old')}.json`), JSON.stringify({ api: [note('aliased')] }))
+    holding.open()
+    await hold
+    expect(await adopting).toEqual(['old'])
+    expect((await a.list('new')).api).toEqual([note('aliased')])
+    expect(await pendingAdoptionKeys(dir, 'new')).toEqual([])
+  }))
+})

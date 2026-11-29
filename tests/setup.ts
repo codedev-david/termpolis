@@ -2,6 +2,11 @@ import '@testing-library/jest-dom'
 import { afterAll, vi } from 'vitest'
 import { makeScratchAgentHome } from './agentHomeScratch'
 import { ensureGitOnPath } from './gitPath'
+import { armAnnotationWrites } from '../src/main/world/annotationWrites'
+
+// DSN R7 (D7-1): a test process stands for the main that holds the single-instance lock, so annotation writes are armed.
+// A test of the refusal before the lock loads a fresh copy of the store (vi.resetModules) or runs a child process.
+armAnnotationWrites()
 
 // Several tests spawn a real `git`. Whether they could find one used to depend
 // on the PATH of whatever shell launched vitest — green under Git Bash, twelve
