@@ -15,7 +15,7 @@ import { graphKeyForRoot, graphSnapshot, type GraphSnapshot } from '../codeGraph
 import { killUtility } from '../utilityKill'
 import { abortError } from '../hostLane'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type WorldDoc, type WorldProgressEvent, type WorldQuery, type WorldReadResult, type WorldUpdatedEvent } from '../../shared/world/types'
-import { addClaim, answerAnnotationIntent, cleanClaim, mergeAnnotations, nextAnnotationOp, type AnnotationStore } from './annotations'
+import { addClaim, answerAnnotationIntent, cleanClaim, mergeAnnotations, withAnnotationOp, type AnnotationStore } from './annotations'
 import type { CloneSourceResult, SerializedError, UpdateSourceResult, WorldHead, WorldHostRequest, WorldHostResponse } from './worldHost'
 import { hideValue, type RepoAccess, type RepoLogin } from '../../shared/world/repoAccess'
 import type { TestRun } from './testStatus'
@@ -672,43 +672,46 @@ export function createWorldClient(
       // DSN R9 (D9-2): the op id is of this main's session, in sequence, so its refusal never expires (nextAnnotationOp).
       // Any failure is settled so, not only a stopped host: an add main applied is never reported failed, and one it did not
       // keeps its own error.
-      const op = nextAnnotationOp()
-      try {
-        return await call<WorldDoc>('annotate', [key, itemId, claim, op])
-      } catch (err) {
-        const store = opts.annotations
-        if (!store || key.startsWith('design:')) throw err
-        const failed = (): Error => toError({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
-        let status: 'applied' | 'refused'
+      // DSN R10 (D10-5): issued and settled in one place (withAnnotationOp), after every check above: an id no write took is
+      // settled refused once this settles, so a rejected design call never holds the watermark back.
+      return withAnnotationOp(async (op) => {
         try {
-          // The op is fenced before this answers: when its status cannot be learned, no later write lets it land.
-          status = await store.settleOp(key, op)
-        } catch (e) {
-          console.warn(`[world] a note's save could not be confirmed, so it is reported failed: ${String(e)}`)
-          throw failed()
+          return await call<WorldDoc>('annotate', [key, itemId, claim, op])
+        } catch (err) {
+          const store = opts.annotations
+          if (!store || key.startsWith('design:')) throw err
+          const failed = (): Error => toError({ message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' })
+          let status: 'applied' | 'refused'
+          try {
+            // The op is fenced before this answers: when its status cannot be learned, no later write lets it land.
+            status = await store.settleOp(key, op)
+          } catch (e) {
+            console.warn(`[world] a note's save could not be confirmed, so it is reported failed: ${String(e)}`)
+            throw failed()
+          }
+          if (status === 'refused') throw err instanceof Error && err.message === HOST_STOPPED_MESSAGE ? failed() : err
+          // Applied: the note is stored, and nothing after this turns that into a failure. The answer is the stored world with
+          // main's notes merged in, as the host answers it, or the note on its own when they cannot be listed.
+          let doc: WorldDoc | null = null
+          let why = 'no world is stored'
+          try {
+            doc = await call<WorldDoc | null>('get', [key])
+          } catch (e) {
+            why = String(e)
+          }
+          if (!doc) {
+            console.warn(`[world] a note was stored but its world could not be read back to show it: ${why}`)
+            return null
+          }
+          const generatedAt = Math.max(Date.now(), doc.generatedAt + 1)
+          try {
+            return { ...mergeAnnotations(doc, (await store.listStrict(key)).byItem), generatedAt }
+          } catch (e) {
+            console.warn(`[world] a note was stored but the notes could not be read again; it is shown on its own: ${String(e)}`)
+            return { ...addClaim(doc, itemId, cleanClaim(claim) as Claim), generatedAt }
+          }
         }
-        if (status === 'refused') throw err instanceof Error && err.message === HOST_STOPPED_MESSAGE ? failed() : err
-        // Applied: the note is stored, and nothing after this turns that into a failure. The answer is the stored world with
-        // main's notes merged in, as the host answers it, or the note on its own when they cannot be listed.
-        let doc: WorldDoc | null = null
-        let why = 'no world is stored'
-        try {
-          doc = await call<WorldDoc | null>('get', [key])
-        } catch (e) {
-          why = String(e)
-        }
-        if (!doc) {
-          console.warn(`[world] a note was stored but its world could not be read back to show it: ${why}`)
-          return null
-        }
-        const generatedAt = Math.max(Date.now(), doc.generatedAt + 1)
-        try {
-          return { ...mergeAnnotations(doc, (await store.listStrict(key)).byItem), generatedAt }
-        } catch (e) {
-          console.warn(`[world] a note was stored but the notes could not be read again; it is shown on its own: ${String(e)}`)
-          return { ...addClaim(doc, itemId, cleanClaim(claim) as Claim), generatedAt }
-        }
-      }
+      })
     },
     /**
      * Whether a world exists for `root`: compiled or loaded this run, or stored on disk. Never starts

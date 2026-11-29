@@ -54,12 +54,63 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
   // the set of ways into the disk.
   const FS = ['writeFile', 'rename', 'rm', 'unlink', 'mkdir', 'copyFile', 'fsp.writeFile', 'fsp.rm', 'fsp.rename', 'fsp.mkdir',
     'writeAtomic', 'writeFileAtomic', 'renameRetrying', 'keepPending', 'moveAside', 'copyAside']
+  // DSN R10 (D10-3): the raw file calls, and the ways into them: the four primitives and what is built on them.
+  const RAW = ['writeFile', 'rename', 'rm', 'unlink', 'mkdir', 'copyFile', 'appendFile', 'open', 'truncate', 'symlink', 'link', 'cp', 'rmdir',
+    'fsp.writeFile', 'fsp.rm', 'fsp.rename', 'fsp.mkdir', 'fsp.open', 'fsp.copyFile', 'fsp.unlink', 'fsp.appendFile', 'seam']
+  const PRIMITIVES = ['checkedRename', 'checkedWriteFile', 'checkedRemove', 'checkedMkdir']
+  const WAYS_IN = [...PRIMITIVES, 'writeAtomic', 'writeFileAtomic', 'keepPending', 'moveAside', 'copyAside', 'removeFile']
+
+  it('Codex R7 HIGH annotations.ts:415/:430 (D10-3): annotations.ts makes no file call outside its four guarded primitives, each asking the check right before it (a rename before each attempt)', () => {
+    const src = readFileSync('src/main/world/annotations.ts', 'utf8')
+    // Only these come from the file system; the writing ones are used only by the primitives (and the real rename handed to
+    // a backup, whose every call storeFiles.ts makes inside checked: the next test).
+    expect(src).toContain("import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'")
+    expect(src).not.toMatch(/from 'node:fs'|require\(/)
+    const raw = writesIn('src/main/world/annotations.ts', RAW, []).map((w) => w.at).sort()
+    expect(raw).toEqual(['checkedMkdir > mkdir', 'checkedRemove > rm', 'checkedRename > seam', 'checkedWriteFile > writeFile'])
+    const used: string[] = []
+    walk(parse('src/main/world/annotations.ts'), (n) => {
+      if (ts.isIdentifier(n) && ['rename', 'rm', 'writeFile', 'mkdir'].includes(n.text) && !ts.isImportSpecifier(n.parent) &&
+        !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) &&
+        !(ts.isParameter(n.parent) && n.parent.name === n) && !(ts.isPropertySignature(n.parent) && n.parent.name === n)) used.push(`${chainOf(n).join(' > ')}: ${n.text}`)
+    })
+    expect(used.sort()).toEqual([
+      'buildStore > backupDeps > rename: rename',
+      'checkedMkdir: mkdir', 'checkedRemove: rm', 'checkedRename: rename', 'checkedWriteFile: writeFile'
+    ])
+    // Each asks the check immediately before its call; the rename inside its loop, so before every attempt.
+    expect(src).toMatch(/for \(let attempt = 1; ; attempt\+\+\) \{\s*try \{\s*check\(\)\s*return await seam\(from, to, rename\)/)
+    expect(src).toMatch(/checkedWriteFile[^{]*\{\s*check\(\)\s*await writeFile\(file, data\)\s*\}/)
+    expect(src).toMatch(/checkedRemove[^{]*\{\s*check\(\)\s*await rm\(file, \{ force: true \}\)\s*\}/)
+    expect(src).toMatch(/checkedMkdir[^{]*\{\s*check\(\)\s*await mkdir\(folder, \{ recursive: true \}\)\s*\}/)
+  })
+
+  it('Codex R7 HIGH annotations.ts:415/:430 (D10-3): every file call a backup makes (storeFiles.ts) asks the writer\'s check right before it, a retried rename before each attempt', () => {
+    const writes = writesIn('src/main/world/storeFiles.ts', RAW.concat('write'), ['checked'])
+    expect(writes.map((w) => `${w.guarded ? 'checked' : 'open'}: ${w.at}`).sort()).toEqual([
+      'checked: claimBackup > fsp.open',
+      'checked: copyAside > write',
+      'checked: moveAside > rename',
+      'checked: pruneBackups > fsp.rm',
+      // Its own claimed, empty backup name, taken back after the move or copy failed: no one's file.
+      'open: copyAside > fsp.rm',
+      'open: moveAside > fsp.rm'
+    ])
+    const src = readFileSync('src/main/world/storeFiles.ts', 'utf8')
+    expect(src).toContain('retryLocked(() => checked(deps, () => rename(file, target))')
+  })
 
   it('annotations.ts: inside the store every write is the callback of guardedWrite (the issuing handle\'s check, its root waiting for it); the rest are listed with why', () => {
-    const writes = writesIn('src/main/world/annotations.ts', FS, ['guardedWrite'])
+    const writes = writesIn('src/main/world/annotations.ts', WAYS_IN, ['guardedWrite'])
     expect(writes.map((w) => `${w.guarded ? 'guarded' : 'open'}: ${w.at}`).sort()).toEqual(Object.keys(EXPECTED_ANNOTATION_WRITES).sort())
     // Inside the store all are guarded but adoption's (its intent record, keep, and its backup), made in the folder's queue for no handle.
     expect(writes.filter((w) => w.at.startsWith('buildStore > ') && !w.guarded && !/^buildStore > (keep|adopt) > /.test(w.at))).toEqual([])
+    // A guarded write hands the primitives the writer's check; the open ones hand them none, as they hold the folder's queue.
+    const src = readFileSync('src/main/world/annotations.ts', 'utf8')
+    expect(src).toContain('writeAtomic(f, t, w.check, renameSeam)')
+    expect(src).toContain('removeFile(file, () => checkedRemove(file, w.check))')
+    expect(src).toContain('moveAside(file, backupDeps(w.check))')
+    expect(src).toContain('copyAside(file, backupDeps(w.check))')
   })
 
   it('worldStore.ts: a save writes through its handle (tx.write, the guard) and asks tx.check right before the rename', () => {
@@ -124,21 +175,22 @@ describe('DSN R9 (D9-5): only visible notes decide', () => {
 
 /** Every way annotations.ts writes a file, and the guard it goes through. */
 const EXPECTED_ANNOTATION_WRITES: Record<string, string> = {
-  'guarded: buildStore > backUp > copyAside': "a read's backup, for the writer: guardedWrite asks its check first",
+  'guarded: buildStore > backUp > copyAside': "a read's backup, for the writer: backupDeps(w.check), asked before each of its file calls",
   'guarded: buildStore > backUp > moveAside': 'the same, moved aside',
-  'guarded: buildStore > restore > rm': 'a file put back to none, for the writer: guardedWrite, and its check again right before',
-  'guarded: buildStore > writeVia > writeAtomic': 'every notes and record write: guardedWrite, then the check right before the write and the rename',
+  'guarded: buildStore > restore > checkedRemove': 'a file put back to none, for the writer: guardedWrite, and its check right before the removal',
+  'guarded: buildStore > restore > removeFile': 'the seam that removal goes through, inside the same guardedWrite',
+  'guarded: buildStore > writeVia > writeAtomic': "every notes and record write: guardedWrite, then the writer's check before each file call",
   'guarded: buildStore > writeVia > writeFileAtomic': 'the seam writeVia goes through, inside the same guardedWrite',
   'open: buildStore > adopt > copyAside': "adoption's backup of the new key's file, in the folder's queue (serialized), for no handle",
+  'open: buildStore > keep > checkedRemove': 'the intent record removed, in the folder\'s queue for no handle',
   'open: buildStore > keep > keepPending': "the adoption intent's record, written in the folder's queue for no handle (recordIntent, adopt)",
+  'open: buildStore > keep > removeFile': 'the seam that removal goes through',
   'open: buildStore > keep > writeAtomic': 'the same record, written whole',
   'open: buildStore > keep > writeFileAtomic': 'the same record, through the seam',
-  'open: keepPending > rm': 'the intent record removed: only called by keep',
-  'open: renameRetrying > rename': 'the rename of writeAtomic: only called by it',
-  'open: writeAtomic > mkdir': 'writeAtomic itself: its callers are listed above',
-  'open: writeAtomic > renameRetrying': 'writeAtomic itself, after its check',
-  'open: writeAtomic > rm': 'writeAtomic removing its own temp file',
-  'open: writeAtomic > writeFile': 'writeAtomic itself, after its check'
+  'open: writeAtomic > checkedMkdir': 'writeAtomic itself: its callers are listed above, with the check they hand it',
+  'open: writeAtomic > checkedRemove': 'writeAtomic removing its own temp file (no one\'s write, so no check)',
+  'open: writeAtomic > checkedRename': 'writeAtomic itself, the check before each attempt',
+  'open: writeAtomic > checkedWriteFile': 'writeAtomic itself, the check right before'
 }
 
 /** Every way worldStore.ts writes a file. Only save writes a design's snapshot, through its handle (tx.write, tx.check). */

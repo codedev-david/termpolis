@@ -22,7 +22,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Claim, ClaimState, Evidence, EvidenceKind, WorldDoc } from '../../shared/world/types'
 import { isRuntimeText, namesOfRuntimeText, runtimeText } from '../../shared/world/runtimeNames'
 import { annotationWritesArmed, armAnnotationWrites } from './annotationWrites'
-import { copyAside, moveAside, retryLocked, type Sleep } from './storeFiles'
+import { copyAside, moveAside, retryLocked, type BackupDeps, type Sleep } from './storeFiles'
 import { WORLD_SAVE_FAILED, WorldReadError, worldFileName, type StoreTx, type WorldLoadOptions, type WorldStore } from './worldStore'
 
 export const MAX_ANNOTATION_TEXT = 400
@@ -156,8 +156,22 @@ export const APPLIED_KEY = '#applied'
 /** DSN R9 (D9-1): a change of more than one write that has not committed yet (Staged); never an item id. */
 export const STAGED_KEY = '#staged'
 export const MAX_OP_MARKS = 512
+/** DSN R10 (D10-1): the start of an adoption's marker in the applied list: `adopt:` and the sha256 of the older key whose
+ *  notes the merge brought in. An intent's op id never starts with it (intentOf). */
+export const ADOPT_MARK = 'adopt:'
+/** DSN R10 (D10-1): the applied list's marker that the older key's notes were merged into the file's key. */
+export const adoptMarkOf = (old: string): string => `${ADOPT_MARK}${createHash('sha256').update(old).digest('hex')}`
+const isAdoptMark = (o: string): boolean => o.startsWith(ADOPT_MARK)
+/** The applied list capped, in its order: the newest MAX_OP_MARKS intents' op ids, and apart from them (D10-1: so no number
+ *  of later intents pushes one out and lets a record a crash left bring evicted notes back) the newest MAX_OP_MARKS adoption
+ *  markers, one per older key of the folder (a few). */
+const capMarks = (list: readonly string[]): string[] => {
+  let ops = list.filter((o) => !isAdoptMark(o)).length - MAX_OP_MARKS
+  let marks = list.filter(isAdoptMark).length - MAX_OP_MARKS
+  return list.filter((o) => (isAdoptMark(o) ? marks-- <= 0 : ops-- <= 0))
+}
 /** The list with `op` remembered as its newest entry, the oldest dropped past MAX_OP_MARKS. */
-const remember = (list: readonly string[], op: string): string[] => [...list.filter((o) => o !== op), op].slice(-MAX_OP_MARKS)
+const remember = (list: readonly string[], op: string): string[] => capMarks([...list.filter((o) => o !== op), op])
 
 /**
  * DSN R6 (D6-3): an add written inside a design's transaction, not final until the design's save records its op id. It
@@ -266,7 +280,7 @@ function cleanPending(parsed: unknown): PendingOp[] {
 /** The file's op ids applied, newest last; any entry not a non-empty string is dropped. */
 function cleanApplied(parsed: unknown): string[] {
   const list = isRec(parsed) ? parsed[APPLIED_KEY] : undefined
-  return Array.isArray(list) ? list.filter((o): o is string => typeof o === 'string' && o !== '').slice(-MAX_OP_MARKS) : []
+  return Array.isArray(list) ? capMarks(list.filter((o): o is string => typeof o === 'string' && o !== '')) : []
 }
 
 const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
@@ -352,6 +366,9 @@ const settledOps = new Map<number, 'applied' | 'refused'>()
 const doubtOps = new Map<string, string>()
 /** The op ids of no session's sequence (a test's) that settleOp refused. Production issues none (nextAnnotationOp). */
 const refusedOther = new Set<string>()
+/** DSN R10 (D10-4): the ops of a design's adds written pending (a hint, never an answer): the transaction's end, or the next
+ *  one on the file, settles each applied or refused by what the design recorded. settleOp reads the file for them. */
+const pendingOps = new Set<string>()
 
 /** DSN R9 (D9-2): a new op id for an intent: this main session's id and the next number of its sequence. */
 export function nextAnnotationOp(): string {
@@ -360,7 +377,22 @@ export function nextAnnotationOp(): string {
 
 /** DSN R9 (D9-2): how many op ids the session holds a status for, apart from the watermark (bounded: a test reads it). */
 export function trackedAnnotationOps(): number {
-  return settledOps.size + doubtOps.size + refusedOther.size
+  return settledOps.size + doubtOps.size + refusedOther.size + pendingOps.size
+}
+
+/**
+ * DSN R10 (D10-5): issues an op id for one user action and settles it in the same place: `work` is handed the id, and once it
+ * settles, an id no write took (still open, and not pending in a design's transaction) is settled refused, whether `work`
+ * resolved, threw or rejected. So no id is left open below later ones, and the watermark always moves past it. The caller
+ * makes every check that can refuse the action before this issues the id.
+ */
+export async function withAnnotationOp<T>(work: (op: string) => Promise<T>): Promise<T> {
+  const op = nextAnnotationOp()
+  try {
+    return await work(op)
+  } finally {
+    if (trackedStatus(op) === 'open' && !pendingOps.has(op)) settleTracked(op, 'refused')
+  }
 }
 
 /** The op's number in this session's sequence; null for an id of another session's sequence; undefined for one of none. */
@@ -385,6 +417,7 @@ const trackedStatus = (op: string): 'applied' | 'refused' | 'doubt' | 'open' => 
 /** Settles an op: once every number below N is settled, they compact into the watermark N (D9-2: bounded, no expiry). */
 const settleTracked = (op: string, status: 'applied' | 'refused'): void => {
   doubtOps.delete(op)
+  pendingOps.delete(op)
   const seq = seqOf(op)
   if (seq === undefined) {
     if (status === 'refused') refusedOther.add(op)
@@ -412,10 +445,21 @@ export const ANNOTATION_RENAME_RETRY_CODES: readonly string[] = ['EPERM', 'EACCE
 const ANNOTATION_RENAME_ATTEMPTS = 5
 export const ANNOTATION_RENAME_RETRY_TOTAL_MS = 100 * ((ANNOTATION_RENAME_ATTEMPTS - 1) * ANNOTATION_RENAME_ATTEMPTS) / 2
 
-async function renameRetrying(from: string, to: string): Promise<void> {
+/** DSN R10 (D10-3): the seam a rename goes through (a test's, to fail an attempt): handed the real rename. */
+type RenameSeam = (from: string, to: string, rename: (from: string, to: string) => Promise<void>) => Promise<void>
+const plainRename: RenameSeam = (from, to, real) => real(from, to)
+
+// ── DSN R10 (D10-3): the one guarded primitive per file call ──────────────────────────────────────────────────────────
+// Every write, rename, removal and folder made in this file is one of these four. Each asks `check` (the issuing handle's
+// guard; noop for work that holds the folder's queue itself) immediately before its file call, and a rename before EACH of
+// its attempts, so a retry after the owner ended never lands (worldAnnotationsR9Static.test.ts lists them).
+
+/** A rename, tried again while Windows refuses it for a moment, `check` asked before each attempt. */
+async function checkedRename(from: string, to: string, check: () => void, seam: RenameSeam): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await rename(from, to)
+      check()
+      return await seam(from, to, rename)
     } catch (err) {
       if (attempt >= ANNOTATION_RENAME_ATTEMPTS || !ANNOTATION_RENAME_RETRY_CODES.includes(codeOf(err))) throw err
       await pause(100 * attempt)
@@ -423,20 +467,37 @@ async function renameRetrying(from: string, to: string): Promise<void> {
   }
 }
 
+/** A file's bytes written, `check` asked right before. */
+async function checkedWriteFile(file: string, data: string | Buffer, check: () => void): Promise<void> {
+  check()
+  await writeFile(file, data)
+}
+
+/** A file removed (none there is fine), `check` asked right before. */
+async function checkedRemove(file: string, check: () => void): Promise<void> {
+  check()
+  await rm(file, { force: true })
+}
+
+/** A folder made (with its parents), `check` asked right before. */
+async function checkedMkdir(folder: string, check: () => void): Promise<void> {
+  check()
+  await mkdir(folder, { recursive: true })
+}
+
 /** Write `text` to `target` whole or not at all: a temp file beside it, then a rename (tried again while Windows refuses it
  *  for a moment). The temp file never outlives a failure. DSN R7 (D7-3): its folder is made here, by the first write, so a
- *  transaction that writes nothing leaves no folder behind. DSN R9 (D9-3a): `check` (the issuing handle's guard) is asked
- *  right before the file is written and again right before the rename, and stops the write when it throws. */
-async function writeAtomic(target: string, text: string, check: () => void = noop): Promise<void> {
+ *  transaction that writes nothing leaves no folder behind. DSN R9 (D9-3a), R10 (D10-3): `check` (the issuing handle's
+ *  guard) is asked right before each file call, each rename attempt included, and stops the write when it throws. */
+async function writeAtomic(target: string, text: string, check: () => void, seam: RenameSeam): Promise<void> {
   const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-  await mkdir(dirname(target), { recursive: true })
+  await checkedMkdir(dirname(target), check)
   try {
-    check()
-    await writeFile(tmp, text, 'utf8')
-    check()
-    await renameRetrying(tmp, target)
+    await checkedWriteFile(tmp, text, check)
+    await checkedRename(tmp, target, check, seam)
   } catch (err) {
-    await rm(tmp, { force: true })
+    // Its own temp file, removed whatever the guard says: it is no one's write.
+    await checkedRemove(tmp, noop)
     throw err
   }
 }
@@ -492,12 +553,15 @@ async function readPending(file: string): Promise<PendingKey[] | null> {
 
 /** Records the older keys still to adopt (through `write`), or removes the record when there are none. Resolves whether
  *  that landed. */
-async function keepPending(file: string, keys: PendingKey[], write: (file: string, text: string) => Promise<void>): Promise<boolean> {
+async function keepPending(file: string, keys: PendingKey[], write: (file: string, text: string) => Promise<void>, remove: (file: string) => Promise<void>): Promise<boolean> {
   try {
     if (keys.length > 0) await write(file, JSON.stringify(keys))
-    else await rm(file, { force: true })
+    else await remove(file)
     return true
-  } catch {
+  } catch (err) {
+    // DSN R10 (D10-1): a record left behind is harmless (the next open finds its keys' markers applied and merges nothing),
+    // but it is logged.
+    console.warn(`[world annotations] an adoption's record could not be ${keys.length > 0 ? 'written' : 'removed'}; the next open tries again: ${String(err)}`)
     return false
   }
 }
@@ -684,6 +748,8 @@ export interface AnnotationStoreDeps {
   writeFileAtomic?: (file: string, text: string, write: (file: string, text: string) => Promise<void>) => Promise<void>
   /** DSN R9 (D9-1): the removal of a record put back to none or emptied (handed the real removal, to make it or fail it). */
   removeFile?: (file: string, remove: () => Promise<void>) => Promise<void>
+  /** DSN R10 (D10-3): each attempt of a rename (handed the real rename, to make it or fail it). */
+  rename?: RenameSeam
 }
 
 /** One transaction on a world's annotations, inside its folder's queue: the adds it wrote pending, the op ids a design's
@@ -731,6 +797,9 @@ const ended = (): Error => {
 
 /** No such file: a missing file reads as none. */
 const isMissing = (err: unknown): boolean => codeOf(err) === 'ENOENT'
+
+/** DSN R10 (D10-4): whether the file as read holds the op applied: marked applied, and not a design's add still pending. */
+const appliedIn = (stored: Pick<Stored, 'applied' | 'pending'>, op: string): boolean => stored.applied.includes(op) && !stored.pending.some((p) => p.op === op)
 
 /** DSN R9 (D9-3a): whether the owner and every owner it was made in still run: only then may it write. */
 const live = (scope: Scope): boolean => {
@@ -848,6 +917,10 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   const now = deps.now ?? Date.now
   const writeFileAtomic = deps.writeFileAtomic ?? ((file, text, write) => write(file, text))
   const removeFile = deps.removeFile ?? ((_file, remove) => remove())
+  const renameSeam = deps.rename ?? plainRename
+  /** DSN R10 (D10-3): what a backup (storeFiles) is handed: the writer's check, asked before each of its file calls, and the
+   *  rename seam. */
+  const backupDeps = (check: () => void): BackupDeps => ({ now, sleep, check, rename: (from, to) => renameSeam(String(from), String(to), rename) })
 
   /** DSN R8 (D8-1): the owner a handle stands for, when its transaction is on this folder (running or ended). */
   const scopeIn = (handle: StoreTx | undefined): Scope | undefined => {
@@ -993,25 +1066,21 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     return out
   }
   /** A file written whole for the writer, through the seam (writeFileAtomic). */
-  const writeVia = (w: Writer, file: string, text: string): Promise<void> => guardedWrite(w, () => writeFileAtomic(file, text, (f, t) => writeAtomic(f, t, w.check)))
+  const writeVia = (w: Writer, file: string, text: string): Promise<void> => guardedWrite(w, () => writeFileAtomic(file, text, (f, t) => writeAtomic(f, t, w.check, renameSeam)))
   /** A file as it was: its text, or no file. */
   const restore = (w: Writer, file: string, text: string | null): Promise<void> =>
     text === null
-      ? guardedWrite(w, () => removeFile(file, async () => {
-          w.check()
-          await rm(file, { force: true })
-        }))
+      ? guardedWrite(w, () => removeFile(file, () => checkedRemove(file, w.check)))
       : writeVia(w, file, text)
   /** The backup a read asked for, before the file is written over. Without it nothing is written. */
   const backUp = (w: Writer, file: string, backup: 'move' | 'copy'): Promise<void> => guardedWrite(w, async () => {
-    w.check()
     if (backup === 'move') {
       // Kept for inspection, never written over: without the backup nothing is written.
-      if (!(await moveAside(file, { now, sleep }))) {
+      if (!(await moveAside(file, backupDeps(w.check)))) {
         console.warn("[world annotations] a world's annotations do not parse and could not be moved aside, so nothing was added")
         throw new WorldReadError('ANNOTATIONS_READ_FAILED')
       }
-    } else if (!(await copyAside(file, { now, sleep }))) {
+    } else if (!(await copyAside(file, backupDeps(w.check)))) {
       console.warn("[world annotations] a world's annotations hold notes this version cannot read and could not be backed up, so nothing was added")
       throw new WorldReadError('ANNOTATIONS_READ_FAILED')
     }
@@ -1079,7 +1148,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         throw err
       }
       if (text === notes && (c.moved === undefined || movedDone)) {
-        if (c.asked !== undefined) settleTracked(c.asked, 'applied')
+        landed(c)
         return
       }
       if (c.moved !== undefined && parse(text).staged?.op === c.op) {
@@ -1088,7 +1157,14 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       if (c.asked !== undefined) settleTracked(c.asked, 'refused')
       throw err
     }
-    if (c.asked !== undefined) settleTracked(c.asked, 'applied')
+    landed(c)
+  }
+  /** DSN R10 (D10-4): a change's commit landed. Its intent's op is applied, unless the change wrote it pending (a design's add,
+   *  final only once its save records it): then it is only a hint, and the transaction's end settles it (settlePending). */
+  const landed = (c: Change): void => {
+    if (c.asked === undefined) return
+    if (c.notes.pending.some((p) => p.op === c.asked)) pendingOps.add(c.asked)
+    else settleTracked(c.asked, 'applied')
   }
 
   /** DSN R6 (D6-3): settles the file's pending design adds as one change (commit): `decide` says which are final (they leave
@@ -1105,6 +1181,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       ...(back.moved !== null ? { moved: JSON.stringify(back.moved) } : {}),
       prior: { notes: stored.text, moved: movedText }
     })
+    // DSN R10 (D10-4): settled now it is durable: a final add's op applied, one taken back refused.
+    for (const p of stored.pending) if (!back.left.includes(p)) settleTracked(p.op, back.dropped.has(p.op) ? 'refused' : 'applied')
   }
 
   /** A transaction's first read: the annotations, with a change a failure left not committed put back (D9-1) and any
@@ -1124,8 +1202,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     const file = resolve(tx.file)
     const doubts = [...doubtOps].filter(([, f]) => f === file).map(([op]) => op)
     if (doubts.length > 0) {
-      const { applied } = (await readForWrite(w, key, quiet)).stored
-      for (const op of doubts) settleTracked(op, applied.includes(op) ? 'applied' : 'refused')
+      const { stored: now } = await readForWrite(w, key, quiet)
+      for (const op of doubts) settleTracked(op, appliedIn(now, op) ? 'applied' : 'refused')
     }
     return tx
   }
@@ -1278,13 +1356,13 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     return added
   }
 
-  /** D7-5, D9-2: whether an intent's op was answered already: true when applied (the file's marker, or this session's
-   *  record), and a rejection when refused (settled refused, below the watermark, or another session's). */
+  /** D7-5, D9-2: whether an intent's op was answered already: true when the file marks it applied (DSN R10, D10-4: the file
+   *  alone, never this session's memory), and a rejection when refused (settled refused, below the watermark, or another
+   *  session's). */
   const answered = (applied: readonly string[], asked: string | undefined): boolean => {
     if (asked === undefined) return false
-    const status = trackedStatus(asked)
-    if (applied.includes(asked) || status === 'applied') return true
-    if (status === 'refused') throw writeRefused()
+    if (applied.includes(asked)) return true
+    if (trackedStatus(asked) === 'refused') throw writeRefused()
     return false
   }
 
@@ -1398,18 +1476,19 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         // own op ids above the watermark exactly: one never applied is refused from now on, with no read. Any other (in
         // doubt, below the watermark, another session's, or of no session) is answered by what its file holds, read as a
         // transaction reads it (a change a failure left is put back first), and refused from then on unless applied.
+        // DSN R10 (D10-4): applied is answered only from the file, read now; this session's memory answers only refused.
         const status = trackedStatus(op)
         const seq = seqOf(op)
         const mine = typeof seq === 'number' && seq >= watermark
-        if (status === 'applied' || (mine && status === 'refused')) return status
-        if (mine && status === 'open') {
+        if (mine && status === 'refused') return status
+        if (mine && status === 'open' && !pendingOps.has(op)) {
           settleTracked(op, 'refused')
           return 'refused'
         }
         try {
           return await run(key, async (handle) => {
-            const { applied } = (await readForWrite(scopeWriter(scopeOf(handle)), key)).stored
-            const answer = applied.includes(op) ? 'applied' as const : 'refused' as const
+            const { stored } = await readForWrite(scopeWriter(scopeOf(handle)), key)
+            const answer = appliedIn(stored, op) ? 'applied' as const : 'refused' as const
             settleTracked(op, answer)
             return answer
           })
@@ -1444,7 +1523,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   }
 
   /** A record of keys still to adopt, written through the seam. */
-  const keep = (file: string, keys: PendingKey[]): Promise<boolean> => keepPending(file, keys, (f, t) => writeFileAtomic(f, t, (ff, tt) => writeAtomic(ff, tt)))
+  const keep = (file: string, keys: PendingKey[]): Promise<boolean> => keepPending(file, keys, (f, t) => writeFileAtomic(f, t, (ff, tt) => writeAtomic(ff, tt, noop, renameSeam)), (f) => removeFile(f, () => checkedRemove(f, noop)))
 
   /** recordAdoptionIntent (its comment says how), in the folder's queue. */
   const recordIntent = (key: string, olds: readonly string[]): Promise<boolean> => {
@@ -1521,7 +1600,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
           tx = await begin(key)
           own = await readForWrite(queueWriter(tx), key)
           // N1: notes this version cannot read are backed up before anything is written over them.
-          if (own.stored.backup === 'move' || (own.stored.backup === 'copy' && !(await copyAside(target, { now, sleep })))) throw new Error('not adoptable')
+          if (own.stored.backup === 'move' || (own.stored.backup === 'copy' && !(await copyAside(target, backupDeps(noop))))) throw new Error('not adoptable')
         } catch {
           // A held-back merge never loses the new key's notes. Every key read or held stays in the record (or, for a file
           // that appeared meanwhile, goes in it) as tried once more, so a later open tries again after its back-off.
@@ -1529,15 +1608,19 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
           return []
         }
         const ownAll = own.stored.text !== null ? own.stored.all : null
-        const record = [...later, ...triedNow(unread)]
+        // DSN R10 (D10-1): an older key whose merge this file marks applied is never merged again: a record a crash or a
+        // failed removal left names it still, and merging it again would bring back the notes evicted since. It is done.
+        const done = (old: string): boolean => own.stored.applied.includes(adoptMarkOf(old))
+        const fresh = found.filter(([old]) => !done(old))
+        const record = [...later, ...triedNow(unread.filter((old) => !done(old)))]
         // On a first adoption every key in `unread` is new to the record: it goes down before the merged file.
         const first = !had && unread.length > 0
         if (first && !(await keep(pendingFile, record))) return []
-        if (found.length > 0) {
-          const carry = carried(ownAll ?? {}, own.moved, found)
+        if (fresh.length > 0) {
+          const carry = carried(ownAll ?? {}, own.moved, fresh)
           const shownRecord = carry ?? own.moved
           const merged: Record<string, Claim[]> = Object.create(null)
-          for (const claims of [...found.map(([, c]) => c), ...(ownAll ? [ownAll] : [])]) {
+          for (const claims of [...fresh.map(([, c]) => c), ...(ownAll ? [ownAll] : [])]) {
             for (const [id, list] of Object.entries(claims)) {
               const have = merged[id] ?? []
               const seen = new Set(have.map((c) => JSON.stringify(c)))
@@ -1550,7 +1633,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
           await commit(queueWriter(tx), key, {
             op: randomUUID(),
             backup: null,
-            notes: { all: merged, migrated: own.stored.migrated, pending: own.stored.pending, applied: own.stored.applied },
+            notes: { all: merged, migrated: own.stored.migrated, pending: own.stored.pending, applied: fresh.reduce((list, [old]) => remember(list, adoptMarkOf(old)), [...own.stored.applied]) },
             ...(carry !== null ? { moved: JSON.stringify(carry) } : {}),
             prior: { notes: own.stored.text, moved: own.movedText }
           })
@@ -1845,7 +1928,7 @@ function intentOf(raw: unknown): AnnotationIntent | null {
   if (!isRec(raw) || typeof raw.key !== 'string' || raw.key === '') return null
   if (raw.op === 'list') return { op: 'list', key: raw.key, ...(isRec(raw.missing) ? { missing: raw.missing as Record<string, Claim[]> } : {}) }
   if (raw.key.startsWith('design:')) return null
-  if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id === '')) return null
+  if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id === '' || isAdoptMark(raw.id))) return null
   const id = raw.id === undefined ? {} : { id: raw.id }
   if (raw.op === 'add' && typeof raw.itemId === 'string') return { op: 'add', ...id, key: raw.key, itemId: raw.itemId, claim: raw.claim as Claim }
   if (raw.op === 'copyRenamed' && isRec(raw.renames) && Object.values(raw.renames).every((v) => typeof v === 'string')) {
