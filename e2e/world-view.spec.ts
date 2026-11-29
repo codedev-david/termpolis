@@ -68,6 +68,9 @@ const MARGIN_COLS = 10
 /** The negative control (TF-4 of the FLAKES TYPEFLAKE ruling), never set on main: the renderer busy-loops 60 ms on
  *  every 5th key pressed while a compile runs, app lag the canary must not hide, so test 5 must fail. */
 const STALL_CONTROL = process.env.TERMPOLIS_E2E_TYPING_STALL_CONTROL === '1'
+/** The diag soak's switch, never set on main (FLAKES R2 code ruling, notes): only then is memory sampled each second
+ *  over the typing (TF-5), as vm_stat on macOS is itself a process started inside the window being measured. */
+const TYPING_DIAG = process.env.TERMPOLIS_E2E_TYPING_DIAG === '1'
 
 /** A bigger project for the typing measurement: 2,040 files, about 3 s for the first compile on a
  *  CI runner (2,400 took 3.5 to 4 s there, and 21 to 28 s on a slow laptop). The keys come from
@@ -518,7 +521,8 @@ test.describe.serial('Lumopolis in the real app', () => {
     })
 
     // The canary's clock is mapped onto the page's performance.now() by reading the page between two hrtime reads here
-    // (the shortest round trip of 15), before the typing and after it. Memory is read every second (TF-5).
+    // (the shortest round trip of 15), before the typing and after it. Memory is read every second (TF-5)
+    // only in the diag soak.
     const clockPairs = async (): Promise<ClockPair[]> => {
       const pairs: ClockPair[] = []
       for (let i = 0; i < 15; i++) {
@@ -529,7 +533,7 @@ test.describe.serial('Lumopolis in the real app', () => {
       return pairs
     }
     const clockBefore = clockOffset(await clockPairs())
-    const memory = startMemoryWatch(memoryReader(process.platform), 1_000)
+    const memory = TYPING_DIAG ? startMemoryWatch(memoryReader(process.platform), 1_000) : null
     if (STALL_CONTROL) console.log('[typing while compiling] NEGATIVE CONTROL (TF-4): the renderer busy-loops 60 ms on every 5th key pressed while a compile runs, so this test must fail')
 
     // The load: main builds the bigger project's code graph, then its utility process compiles it.
@@ -574,7 +578,7 @@ test.describe.serial('Lumopolis in the real app', () => {
     await until('every key to echo', allEchoed)
     await clearLine()
     const canaryRecord = await canary.stop()
-    const memorySamples = memory.stop()
+    const memorySamples = memory?.stop() ?? null
     const clockAfter = clockOffset(await clockPairs())
 
     const r = await page.evaluate(() => {
@@ -677,7 +681,9 @@ test.describe.serial('Lumopolis in the real app', () => {
     const canaryText = canaryRecord
       ? `${stallReport(verdict, stalls, typing, P95_BUDGET_MS, canaryRecord)}; canary ${canaryRecord.ticks} ticks at a ${canaryRecord.stepMs} ms median step, ${canaryRecord.late.length} late; clock offset drift ${(clockAfter.offset - clockBefore.offset).toFixed(2)} ms (round trips ${clockBefore.rtt.toFixed(2)}/${clockAfter.rtt.toFixed(2)} ms)`
       : 'canary: no record'
-    const memoryText = memorySummary(memorySamples, { start: typing.start + offset, end: typing.end + offset })
+    const memoryText = memorySamples
+      ? memorySummary(memorySamples, { start: typing.start + offset, end: typing.end + offset })
+      : 'memory: not sampled (TERMPOLIS_E2E_TYPING_DIAG is off)'
     const runs = r.runs.map((w, k) => `${(w.end - w.start).toFixed(0)} ms/${during.filter((x) => x.run === k).length} keys`).join(', ')
     // For comparison only (not asserted): the keys pressed with no compile running (the warm-up, the
     // gaps between compiles and the tail), so a slow machine's own echo shows apart from the compiles' cost.
