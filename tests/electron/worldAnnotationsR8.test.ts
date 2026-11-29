@@ -1,0 +1,320 @@
+// @vitest-environment node
+// DSN R8: Codex's round 5 probes (designer-round5.test.ts, all four) and Opus R8's findings 1 to 6, each by name, as tests of
+// what the rulings ("DSN R8", D8-1 to D8-3) say must hold. Each was red on 47b7b411 (R7).
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, MAX_ANNOTATIONS_PER_ITEM, PENDING_KEY, REFUSED_KEY } from '../../src/main/world/annotations'
+import type { StoreTx } from '../../src/main/world/worldStore'
+import type { Claim } from '../../src/shared/world/types'
+
+const note = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'person', ref: 'probe' }] })
+const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms) })
+const hash = (k: string): string => createHash('sha256').update(k).digest('hex')
+const notesFile = (dir: string, k: string): string => join(dir, 'world', 'annotations', `${hash(k)}.json`)
+const texts = (list: Claim[] | undefined): string[] => (list ?? []).map((c) => c.text)
+const exists = async (file: string): Promise<boolean> => readFile(file).then(() => true, () => false)
+const sandbox = async (run: (dir: string) => Promise<void>): Promise<void> => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsn-r8-'))
+  try {
+    await run(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+const race = <T>(p: Promise<T>, ms: number): Promise<T | 'blocked'> => Promise.race([p, sleep(ms).then(() => 'blocked' as const)])
+
+describe('DSN R8: Codex round 5 probes', () => {
+  it('R5-1 (D8-1): two writes with the same handle run one at a time, the second reading what the first left: both notes land', () => sandbox(async (dir) => {
+    let writes = 0
+    // The first write is slow: run side by side, the second would read the file before it and write over it.
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (++writes === 1) await sleep(60)
+        await write(file, text)
+      }
+    })
+    await a.transact('project', (tx) => Promise.all([a.add('project', 'api', note('one'), { tx }), a.add('project', 'api', note('two'), { tx })]))
+    expect(texts((await a.list('project')).api)).toEqual(['one', 'two'])
+  }))
+
+  it('R5-2 (D8-1): a transaction ends when its function settles: a nested task waiting for fresh queued work never pins the queue', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    let entered!: () => void
+    const inside = new Promise<void>((r) => { entered = r })
+    let nested: Promise<unknown> = Promise.resolve()
+    const outer = a.transact('project', async (tx) => {
+      nested = a.transact('project', async () => {
+        entered()
+        await a.add('unrelated', 'api', note('queued'))
+      }, tx).catch((e: unknown) => e)
+    })
+    await inside
+    expect(await race(outer.then(() => 'finished'), 1000)).toBe('finished')
+    await nested
+    expect(texts((await a.list('unrelated')).api)).toEqual(['queued'])
+  }))
+
+  it('R5-3 (D8-2): a project annotation whose note is durably applied answers success though the world save after it fails', () => sandbox(async (dir) => {
+    const { createWorldHost } = await import('../../src/main/world/worldHost')
+    const { createWorldStore } = await import('../../src/main/world/worldStore')
+    const doc = JSON.parse(await readFile('tests/shared/fixtures/world.min.json', 'utf8'))
+    const raw = createWorldStore(dir)
+    await raw.save(doc)
+    const a = createAnnotationStore(dir)
+    const messages: unknown[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const host = createWorldHost((m) => messages.push(m), {
+        createStore: () => ({ ...raw, save: async () => { throw Error('save failed') } }),
+        createAnnotations: () => a
+      })
+      await host.handle({ kind: 'init', userDataPath: dir })
+      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, doc.buildings[0].id, note('durable'), 'op'] })
+      const answer = messages.find((m) => (m as { id?: number }).id === 1) as { ok: boolean; result: { buildings: Array<{ id: string; claims: Claim[] }> } }
+      expect(answer).toMatchObject({ kind: 'result', id: 1, ok: true })
+      expect(texts(answer.result.buildings[0].claims)).toContain('durable')
+      expect(await a.settleOp(doc.projectKey, 'op')).toBe('applied')
+      expect((await a.list(doc.projectKey))[doc.buildings[0].id]).toEqual([note('durable')])
+      expect(warn.mock.calls.some((c) => String(c.join(' ')).includes('save failed'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('R5-4 (D8-3): adopting a crashed alias before recovery never takes its uncommitted rename copy', () => sandbox(async (dir) => {
+    const normal = createAnnotationStore(dir)
+    await normal.add('alias', 'old', note('source'))
+    const crashed = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        await write(file, text)
+        throw Error('stopped after notes rename')
+      }
+    })
+    await expect(crashed.copyRenamed('alias', { old: 'new' })).rejects.toThrow('stopped')
+    expect((await normal.list('alias')).new).toBeUndefined()
+    expect(await adoptAnnotationAliases(dir, 'target', ['alias'])).toEqual(['alias'])
+    await normal.recover()
+    expect((await normal.list('target')).new).toBeUndefined()
+    expect((await normal.list('target')).old).toEqual([note('source')])
+    expect(JSON.parse(await readFile(notesFile(dir, 'target'), 'utf8')).new).toBeUndefined()
+  }))
+})
+
+describe('DSN R8: Opus R8 findings', () => {
+  it('Opus R8-1 (D8-3): notes hidden under a reused id use no copy room: a rename onto it copies what it shows', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    for (let i = 1; i <= MAX_ANNOTATIONS_PER_ITEM; i++) await a.add('k', 'a', note(`a${i}`))
+    await a.copyRenamed('k', { a: 'b' })
+    for (let i = 1; i <= 3; i++) await a.add('k', 'x', note(`x${i}`))
+    await a.copyRenamed('k', { x: 'a' })
+    const shown = await a.list('k')
+    expect(texts(shown.a)).toEqual(['x1', 'x2', 'x3'])
+    expect(shown.x).toBeUndefined()
+    expect(shown.b).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+  }))
+
+  it('Opus R8-1 (D8-3): an add counts only the notes shown toward the cap, and never evicts a hidden note for a shown one', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    for (let i = 1; i <= MAX_ANNOTATIONS_PER_ITEM; i++) await a.add('k', 'a', note(`a${i}`))
+    await a.copyRenamed('k', { a: 'b' })
+    for (let i = 1; i <= MAX_ANNOTATIONS_PER_ITEM + 1; i++) await a.add('k', 'a', note(`n${i}`))
+    expect(texts((await a.list('k')).a)).toEqual(Array.from({ length: MAX_ANNOTATIONS_PER_ITEM }, (_, i) => `n${i + 2}`))
+    // The file keeps the hidden notes under the old id (an older build shows them there).
+    const file = JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8')) as Record<string, Array<{ text: string }>>
+    expect(file.a.filter((c) => c.text.startsWith('a'))).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+  }))
+
+  it('Opus R8-2 (D8-2): a project annotation whose notes cannot be listed again after the add answers success with the note', () => sandbox(async (dir) => {
+    const { createWorldHost } = await import('../../src/main/world/worldHost')
+    const { createWorldStore } = await import('../../src/main/world/worldStore')
+    const doc = JSON.parse(await readFile('tests/shared/fixtures/world.min.json', 'utf8'))
+    const raw = createWorldStore(dir)
+    await raw.save(doc)
+    const real = createAnnotationStore(dir)
+    let added = false
+    const a = {
+      ...real,
+      add: async (...args: Parameters<typeof real.add>) => { await real.add(...args); added = true },
+      list: async (key: string) => { if (added) throw Error('list locked'); return real.list(key) }
+    }
+    const messages: unknown[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const host = createWorldHost((m) => messages.push(m), { createStore: () => raw, createAnnotations: () => a })
+      await host.handle({ kind: 'init', userDataPath: dir })
+      const id = doc.buildings[0].id
+      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, id, note('listed'), 'op2'] })
+      const answer = messages.find((m) => (m as { id?: number }).id === 1) as { ok: boolean; result: { generatedAt: number; buildings: Array<{ id: string; claims: Claim[] }> } }
+      expect(answer).toMatchObject({ kind: 'result', id: 1, ok: true })
+      expect(texts(answer.result.buildings[0].claims)).toContain('listed')
+      expect(answer.result.generatedAt).toBeGreaterThan(doc.generatedAt)
+      expect(warn.mock.calls.some((c) => String(c.join(' ')).includes('list locked'))).toBe(true)
+      expect((await real.list(doc.projectKey))[id]).toEqual([note('listed')])
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('Opus R8-4 (D8-3): a reader reads the record once, so a copy that commits meanwhile still shows its note somewhere', () => sandbox(async (dir) => {
+    const seed = createAnnotationStore(dir)
+    await seed.add('k', 'old', note('kept'))
+    // The copy commits (its record lists the op) but its entry is not settled: the write after the record fails.
+    let failing = false
+    const copier = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (failing) throw Error('settle write failed')
+        await write(file, text)
+        if (text.includes(PENDING_KEY)) failing = true
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await copier.copyRenamed('k', { old: 'new' })
+    } finally {
+      warn.mockRestore()
+    }
+    const record = `${notesFile(dir, 'k')}.moved`
+    const committed = await readFile(record, 'utf8')
+    await rm(record)
+    // The reader's read of the record comes just before the commit: it finds none, and the commit lands right after.
+    let recordReads = 0
+    const reader = createAnnotationStore(dir, {
+      readFile: async (file, enc) => {
+        if (file.endsWith('.moved') && ++recordReads === 1) {
+          await writeFile(record, committed, 'utf8')
+          throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })
+        }
+        return readFile(file, enc)
+      }
+    })
+    const shown = await reader.list('k')
+    expect(Object.values(shown).flat().map((c) => c.text)).toContain('kept')
+    expect(recordReads).toBe(1)
+  }))
+
+  it('Opus R8-5 (D8-1): a handle used after its transaction ended rejects TX_ENDED, writes nothing and is logged', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    let kept: StoreTx | undefined
+    await a.transact('k', async (tx) => { kept = tx })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await expect(a.add('k', 'b1', note('late'), { tx: kept })).rejects.toMatchObject({ code: 'TX_ENDED' })
+      await expect(a.transact('k', async () => 'ran', kept)).rejects.toMatchObject({ code: 'TX_ENDED' })
+      await expect(a.listStrict('k', undefined, kept)).rejects.toMatchObject({ code: 'TX_ENDED' })
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('ended'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    expect(await exists(notesFile(dir, 'k'))).toBe(false)
+  }))
+
+  it('Opus R8-5 (D8-1): work handed the handle that never settles does not wedge the folder: the transaction ends with its function', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const done = a.transact('k', async (tx) => {
+      void a.transact('k', () => new Promise<void>(() => undefined), tx)
+      void a.transact('k2', () => new Promise<void>(() => undefined), tx)
+      return 'done'
+    })
+    expect(await race(done, 1000)).toBe('done')
+    expect(await race(a.add('k', 'b1', note('after')).then(() => 'added'), 1000)).toBe('added')
+  }))
+
+  it('Opus R8-5 (D8-1): two writes on another file through one handle run one at a time: both notes land', () => sandbox(async (dir) => {
+    let writes = 0
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (++writes === 1) await sleep(60)
+        await write(file, text)
+      }
+    })
+    await a.transact('project', (tx) => Promise.all([a.add('other', 'b1', note('one'), { tx }), a.add('other', 'b1', note('two'), { tx })]))
+    expect(texts((await a.list('other')).b1)).toEqual(['one', 'two'])
+  }))
+
+  it('Opus R8-5 (D8-1): awaiting a write without the handle inside its transaction is reported by the dev assertion', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let unstick!: () => void
+    const unstuck = new Promise<void>((r) => { unstick = r })
+    try {
+      const outer = a.transact('k', async () => {
+        // A programming error: this add queues behind the transaction it is awaited in. The race only lets the test end.
+        await Promise.race([a.add('k', 'b1', note('waits on itself')), unstuck])
+      })
+      await vi.waitFor(() => expect(error.mock.calls.some((c) => String(c[0]).includes('without its handle'))).toBe(true), { timeout: 4000 })
+      unstick()
+      await outer
+    } finally {
+      error.mockRestore()
+    }
+  }))
+
+  it('Opus R8-3 (D8-2): an op whose fence cannot be written stays fenced: its late intent is refused, writes nothing, and the next write fences it', () => sandbox(async (dir) => {
+    let failRefusal = 2
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes(REFUSED_KEY) && failRefusal-- > 0) throw Object.assign(new Error('disk full'), { code: 'ENOSPC', syscall: 'write' })
+        await write(file, text)
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await expect(a.settleOp('k', 'lost')).rejects.toThrow()
+      // The late intent arrives: its transaction's begin cannot write the fence either, so nothing is written.
+      expect(await answerAnnotationIntent(a, { op: 'add', id: 'lost', key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false })
+      expect(await a.list('k')).toEqual({})
+      // Again, once the disk takes writes: the begin writes the fence, and the intent is refused.
+      expect(await answerAnnotationIntent(a, { op: 'add', id: 'lost', key: 'k', itemId: 'b1', claim: note('late') })).toMatchObject({ ok: false, error: { code: 'WORLD_SAVE_FAILED' } })
+      expect(await a.list('k')).toEqual({})
+      expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[REFUSED_KEY]).toEqual(['lost'])
+      expect(await a.settleOp('k', 'lost')).toBe('refused')
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('Opus R8-3 (D8-2): an op fenced and not yet written down is written by the next transaction on its file, whatever it does', () => sandbox(async (dir) => {
+    let failRefusal = 1
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes(REFUSED_KEY) && failRefusal-- > 0) throw new Error('held')
+        await write(file, text)
+      }
+    })
+    await expect(a.settleOp('k', 'lost')).rejects.toThrow('held')
+    await a.add('k', 'b1', note('unrelated'))
+    const file = JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))
+    expect(file[REFUSED_KEY]).toEqual(['lost'])
+    expect(texts(file.b1)).toEqual(['unrelated'])
+  }))
+
+  it('Opus R8-6 (D8-3): adoption settles the alias file\'s pending copy first: one that landed is adopted and the entry leaves the alias file', () => sandbox(async (dir) => {
+    const seed = createAnnotationStore(dir)
+    await seed.add('alias', 'old', note('source'))
+    let failing = false
+    const copier = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (failing) throw Error('settle write failed')
+        await write(file, text)
+        if (text.includes(PENDING_KEY)) failing = true
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await copier.copyRenamed('alias', { old: 'new' })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(JSON.parse(await readFile(notesFile(dir, 'alias'), 'utf8'))[PENDING_KEY]).toHaveLength(1)
+    expect(await adoptAnnotationAliases(dir, 'target', ['alias'])).toEqual(['alias'])
+    expect(JSON.parse(await readFile(notesFile(dir, 'alias'), 'utf8'))[PENDING_KEY]).toBeUndefined()
+    const target = await seed.list('target')
+    expect(target.new).toEqual([note('source')])
+    expect(target.old).toBeUndefined()
+    // Only what shows is copied: the note the rename hid under the old id stays in the alias file alone.
+    expect(JSON.parse(await readFile(notesFile(dir, 'target'), 'utf8')).old).toBeUndefined()
+  }))
+})
