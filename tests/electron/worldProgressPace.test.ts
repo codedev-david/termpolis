@@ -249,6 +249,52 @@ describe('paceProgress', () => {
       vi.advanceTimersByTime(PROGRESS_PACE_MS)
       expect(send.mock.calls).toEqual([[of(run, 5)], [ev(8)]])
     })
+
+    // FLAKES R4 (FR4-1, Opus L3): a pane that opens while a run of its project is open asks for that run and shows it.
+    it("openRun gives the project's newest open run, by its folder or its key, and null when none is open", () => {
+      const p = paceProgress(vi.fn())
+      expect(p.openRun({ root: 'C:/repo', key: 'k' })).toBeNull()
+      const a = p.begin({ root: 'C:/repo', key: 'k' })
+      const b = p.begin({ root: 'C:/repo', key: 'k' })
+      const other = p.begin({ root: 'C:/other', key: 'o' })
+      expect(p.openRun({ root: 'C:/repo', key: '' })).toBe(b)
+      expect(p.openRun({ root: '', key: 'k' })).toBe(b)
+      expect(p.openRun({ root: 'C:/other', key: 'o' })).toBe(other)
+      expect(p.openRun({ root: 'C:/none', key: 'none' })).toBeNull()
+      p.end(b)
+      expect(p.openRun({ root: 'C:/repo', key: 'k' })).toBe(a)
+      p.end(a)
+      expect(p.openRun({ root: 'C:/repo', key: 'k' })).toBeNull()
+    })
+
+    it('a run a pane opened on says it is over when it ends, carrying its ask; a run no pane opened on ends saying nothing', () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const asked = p.begin({ root: 'C:/repo', key: 'k', ask: 4 })
+      const plain = p.begin({ root: 'C:/other', key: 'o' })
+      const quiet = p.begin({ root: 'C:/third', key: 't' })
+      expect(p.openRun({ root: 'C:/repo', key: 'k' })).toBe(asked)
+      expect(p.openRun({ root: 'C:/other', key: 'o' })).toBe(plain)
+      p.end(asked)
+      p.end(plain)
+      p.end(quiet)
+      p.end(asked) // ended already: nothing more
+      expect(send.mock.calls).toEqual([
+        [{ root: 'C:/repo', projectKey: 'k', stage: '', pct: 100, run: asked, ask: 4, done: true }],
+        [{ root: 'C:/other', projectKey: 'o', stage: '', pct: 100, run: plain, done: true }]
+      ])
+    })
+
+    it("askOf gives an open run's ask: none for a run begun without one, an ended run or one never begun", () => {
+      const p = paceProgress(vi.fn())
+      const asked = p.begin({ root: 'C:/repo', key: 'k', ask: 9 })
+      const plain = p.begin({ root: 'C:/repo', key: 'k' })
+      expect(p.askOf(asked)).toBe(9)
+      expect(p.askOf(plain)).toBeUndefined()
+      expect(p.askOf(999)).toBeUndefined()
+      p.end(asked)
+      expect(p.askOf(asked)).toBeUndefined()
+    })
   })
 
   it('paces each project on its own', () => {

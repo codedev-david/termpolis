@@ -735,6 +735,8 @@ export interface TermpolisAPI {
   worldUpdateCancel: (key: string) => Promise<IpcResponse<boolean>>
   /** Stops the map of `root` being made: nothing of it is saved (WP4b F-R6). */
   worldCompileCancel: (root: string) => Promise<IpcResponse<boolean>>
+  /** The open run of the project, whose progress a pane that opened on it shows (FR4-1); null when none is open. */
+  worldAttach: (root: string) => Promise<IpcResponse<number | null>>
   /** Lumopolis home: forget a world (its files are left alone). */
   worldRemoveSource: (key: string) => Promise<IpcResponse<boolean>>
   /** Lumopolis home/switcher: a recent world was opened, so it is marked opened now (null if unknown). */

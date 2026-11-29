@@ -1388,6 +1388,7 @@ describe('preload — workflow orchestrator bridge', () => {
       [() => api.worldCloneCancel('https://x/r'), 'world:clone-cancel', { url: 'https://x/r' }],
       [() => api.worldUpdateCancel('kg'), 'world:update-cancel', { key: 'kg' }],
       [() => api.worldCompileCancel('C:/r'), 'world:compile-cancel', { root: 'C:/r' }],
+      [() => api.worldAttach('C:/r'), 'world:attach', { root: 'C:/r' }],
       [() => api.worldRemoveSource('design:d1'), 'world:remove-source', { key: 'design:d1' }],
       [() => api.worldTouchSource('kf'), 'world:touch-source', { key: 'kf' }],
       [() => api.worldDesignGet('design:d1'), 'world:design-get', { key: 'design:d1' }],

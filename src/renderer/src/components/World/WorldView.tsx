@@ -64,6 +64,7 @@ import type { BuildAgent } from './BuildItDialog'
 import { CONFIRM_FAILED, NAMES_FAILED, RELAYOUT_FAILED, UI_FAILED, type OpenTarget } from './worldTargets'
 import { FRAME_RATE_EVENT, WORLD_OPENED_EVENT } from './worldOpen'
 import { filesNotice, nextFilesNotice, savedByNewerNotice } from './worldNotes'
+import { nextAsk } from './askNumber'
 
 export interface WorldViewProps {
   /** A folder inside the project (the active terminal's cwd). Empty when there is none. */
@@ -169,11 +170,6 @@ const labelCostLine = (tokens: number): string =>
 
 /** True while the 2D map is chosen (kept between sessions). */
 const MAP2D_KEY = 'termpolis.world.map2d'
-/**
- * The last number given to a compile a pane waits on (FLAKES R3, FR3-1). Main carries it on that run's progress, so a
- * pane shows the run it waits on and no other. One counter for the window, so two panes never share a number.
- */
-let lastAsk = 0
 const readMap2d = (): boolean => {
   try { return localStorage.getItem(MAP2D_KEY) === '1' } catch { return false }
 }
@@ -415,25 +411,34 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   /** Bumped by every opening of a world (and Try again): a pushed failure read for an earlier one is dropped (m2). */
   const runGenRef = useRef(0)
   /**
-   * The compiles this pane waits on, oldest first, by the number it gave each (FR3-1), and the one whose progress the
-   * bar shows. A run's progress shows only while the pane waits on it, and an older run never takes the bar back from a
-   * newer one that reported; progress no run claims shows as before (main drops it while a run of the project is open).
+   * The runs this pane waits on, oldest first, and the one whose progress the bar shows (FR3-1): `a<n>` for a compile it
+   * asked for under its number n, `r<id>` for a run of its project that was going when it opened (main's id for it,
+   * FLAKES R4, FR4-1). A run's progress and messages are the pane's only while it waits on that run, and an older run
+   * never takes the bar back from a newer one that reported. While it waits on any, nothing no run claims moves the bar.
    */
-  const asksRef = useRef<number[]>([])
-  const shownAskRef = useRef<number | null>(null)
+  const waitsRef = useRef<string[]>([])
+  const shownRef = useRef<string | null>(null)
   const askFor = (): number => {
-    const ask = ++lastAsk
-    asksRef.current.push(ask)
+    const ask = nextAsk()
+    waitsRef.current.push(`a${ask}`)
     return ask
   }
-  /** A compile the pane waited on settled: true when the bar showed it (or nothing), so the bar may clear. */
-  const settleAsk = (ask: number): boolean => {
-    asksRef.current = asksRef.current.filter((a) => a !== ask)
-    const shown = shownAskRef.current
-    if (shown !== null && shown !== ask) return false
-    shownAskRef.current = null
+  /** The run the pane waits on that a message of main's is from, or null when it waits on none of them. */
+  const waitOf = (e: { ask?: number; run?: number }): string | null => {
+    const waits = waitsRef.current
+    if (e.ask !== undefined && waits.includes(`a${e.ask}`)) return `a${e.ask}`
+    if (e.run !== undefined && waits.includes(`r${e.run}`)) return `r${e.run}`
+    return null
+  }
+  /** A run the pane waited on is over: true when the bar showed it (or nothing), so the bar may clear. */
+  const settleWait = (wait: string): boolean => {
+    waitsRef.current = waitsRef.current.filter((w) => w !== wait)
+    const shown = shownRef.current
+    if (shown !== null && shown !== wait) return false
+    shownRef.current = null
     return true
   }
+  const settleAsk = (ask: number): boolean => settleWait(`a${ask}`)
   const [askLink] = useState<WorldAskLink>(() => ({
     onEscape: (fn) => { askEscRef.current = fn },
     setBusy: (b) => {
@@ -548,11 +553,24 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (worldRoot === null) return
     const at = worldRoot
     let ask: number | null = null
+    // A run of the project going as the pane opens on its world (its first map, another pane's re-layout): the pane
+    // shows its progress until main says it is over (FR4-1, Opus L3).
+    let attached: string | null = null
+    const attach = (): void => {
+      api.worldAttach(at).then(
+        (r) => {
+          if (!live || !r.success || r.data === null) return
+          attached = `r${r.data}`
+          waitsRef.current.push(attached)
+        },
+        () => undefined,
+      )
+    }
     api.worldGet(at)
       .then((res) => {
         if (!live) return
         if (!res.success) { setError(res.error); return }
-        if (res.data) { setDoc(res.data); return }
+        if (res.data) { setDoc(res.data); attach(); return }
         setMapping(true)
         const mine = askFor()
         ask = mine
@@ -579,7 +597,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         setDoc((d) => (d && d.provisional === true ? null : d))
         setError(messageOf(e))
       })
-    return () => { live = false }
+    return () => {
+      live = false
+      if (attached !== null) settleWait(attached)
+    }
   }, [worldRoot, designKey, attempt, refresh])
 
   // A repository update that brought new files down: map the world again. The compile saves it and main
@@ -614,21 +635,35 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       e.root === rootRef.current || (docRef.current !== null && e.projectKey === docRef.current.projectKey)
     const offProgress = window.termpolis.onWorldProgress((e) => {
       if (!mine(e)) return
-      if (e.ask !== undefined) {
+      if (e.done === true) {
+        // A run the pane opened on is over (FR4-1): its bar goes with it, unless the bar shows a newer run.
+        const wait = `r${e.run}`
+        if (waitsRef.current.includes(wait) && settleWait(wait)) setProgress(null)
+        return
+      }
+      const wait = waitOf(e)
+      if (wait !== null) {
         // A run the pane waits on, and no older than the one the bar shows (FR3-1).
-        const asks = asksRef.current
-        const at = asks.indexOf(e.ask)
-        const shown = shownAskRef.current === null ? -1 : asks.indexOf(shownAskRef.current)
-        if (at < 0 || at < shown) return
-        shownAskRef.current = e.ask
-      } else if (e.run !== undefined) return // a run someone else waits on (another window, a clone)
+        const waits = waitsRef.current
+        const shown = shownRef.current === null ? -1 : waits.indexOf(shownRef.current)
+        if (waits.indexOf(wait) < shown) return
+        shownRef.current = wait
+      } else if (e.ask !== undefined || e.run !== undefined || waitsRef.current.length > 0) {
+        // A run someone else waits on (another pane or window, a clone), or progress no run claims while the pane waits
+        // on a run (FR4-1).
+        return
+      }
       setProgress({ stage: e.stage, pct: e.pct })
     })
     const offUpdated = window.termpolis.onWorldUpdated((e) => {
       const at = rootRef.current
       if (!mine(e) || at === null) return
-      // A saved world ends the run that made it; a run that goes on reports its progress again.
-      setProgress(null)
+      // While the pane waits on a run, another run's world, first map or failure never touches it, nor does a failure
+      // no run claims (FR4-1); a world saved with no run (a watcher's) still loads. The bar is the run's: its end clears it.
+      const waiting = waitsRef.current.length > 0
+      if (waiting && waitOf(e) === null && (e.ask !== undefined || e.run !== undefined || typeof e.error === 'string')) return
+      // Waiting on nothing, a saved world ends what the bar showed (a watcher's recompile); one that goes on reports again.
+      if (!waiting) setProgress(null)
       // The run that drew the first map ended without a world (it failed, or the world process stopped).
       const failed = typeof e.error === 'string' ? e.error : null
       const gen = runGenRef.current

@@ -1311,7 +1311,9 @@ describe('createWorldHost', () => {
       const h = harness({ compile })
       await h.init(false)
       await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
-      await new Promise((r) => setTimeout(r, 20))
+      // The world is saved and said; a follow-up, had one been queued, would have started by the next turn (FR4-6).
+      await vi.waitFor(() => expect(h.out.filter((m) => m.kind === 'updated')).toHaveLength(1))
+      await tick()
       expect(compile).toHaveBeenCalledTimes(1)
       expect(h.store.saves).toHaveLength(1)
       expect(h.out.filter((m) => m.kind === 'updated')).toHaveLength(1)
@@ -1375,7 +1377,8 @@ describe('createWorldHost', () => {
       await h.init(true)
       // Every part came from the cache (the first pass asked nothing): one compile is enough.
       await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(), HEAD] })
-      await new Promise((r) => setTimeout(r, 20))
+      await vi.waitFor(() => expect(h.store.saves).toHaveLength(1))
+      await tick() // a follow-up, had one been queued, would have started by now (FR4-6)
       expect(compile).toHaveBeenCalledTimes(1)
       // A miss queues a follow-up, but labelling is turned off before it runs.
       miss = true
@@ -1384,7 +1387,8 @@ describe('createWorldHost', () => {
       await h.send({ kind: 'settings', labelling: false })
       release()
       await done
-      await new Promise((r) => setTimeout(r, 20))
+      await vi.waitFor(() => expect(h.store.saves).toHaveLength(2))
+      await tick() // the follow-up queued before labelling went off, had it run, would have started by now (FR4-6)
       expect(compile).toHaveBeenCalledTimes(2)
       expect(h.out.some((m) => m.kind === 'llm')).toBe(false)
     })
@@ -1411,13 +1415,16 @@ describe('createWorldHost', () => {
 
   it('notifyChanged never makes a first world, and ignores a non-array file list', async () => {
     const compile = vi.fn(async (input: CompileInput) => doc(input.projectKey))
-    const h = harness({ compile, debounceMs: 1 })
+    const h = harness({ compile, debounceMs: 1 }, memStore({ k3: doc('k3') }))
     await h.init()
     await h.send({ kind: 'call', id: 1, fn: 'notifyChanged', args: ['k1', snap(), HEAD, ['src/a.ts']] })
     await h.send({ kind: 'call', id: 2, fn: 'notifyChanged', args: ['k2', snap(), HEAD, 'nope'] })
-    await new Promise((r) => setTimeout(r, 30))
-    expect(compile).not.toHaveBeenCalled()
-    expect(h.out.some((m) => m.kind === 'updated')).toBe(false)
+    // A stored world's change, sent last with the same debounce: its recompile comes after the other two's would have,
+    // so once it is said they have had their turn (FR4-6: no fixed sleep).
+    await h.send({ kind: 'call', id: 3, fn: 'notifyChanged', args: ['k3', snap(), HEAD, ['src/a.ts']] })
+    await vi.waitFor(() => expect(h.out.some((m) => m.kind === 'updated')).toBe(true))
+    expect(compile.mock.calls.map(([input]) => input.projectKey)).toEqual(['k3'])
+    expect(h.out.filter((m) => m.kind === 'updated')).toEqual([{ kind: 'updated', projectKey: 'k3' }])
   })
 
   it('a valid linked design rides into compile, its labelled follow-up and the watcher recompile; an invalid one is dropped', async () => {
@@ -2397,6 +2404,7 @@ function stagedStore(initial: Record<string, WorldDoc> = {}) {
 
 const until = async (ok: () => boolean): Promise<void> => {
   for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
+  if (!ok()) throw new Error('until: still not true after 2 s')
 }
 
 describe('fileSnapshot', () => {
@@ -3194,5 +3202,130 @@ describe("each run's progress is its own (FR3-1)", () => {
     }
     // Run 21 rose on its own: 90, then 95.
     expect(h.out.filter((m) => m.kind === 'progress' && m.run === 21).map((m) => (m as { pct: number }).pct)).toEqual([90, 95])
+  })
+})
+
+// FLAKES R4 (FR4-2): one RunState per run in the host, keyed by main's id for the run, never by folder or project. Its
+// prescan, its percentage and its first map are its own, so another run of the same folder never takes them.
+describe('one RunState per run (FR4-2)', () => {
+  const files = Array.from({ length: 30 }, (_, i) => `src/f${i}.ts`)
+  const pctsOf = (out: WorldHostResponse[], run: number): number[] =>
+    out.filter((m) => m.kind === 'progress' && m.run === run).map((m) => (m as { pct: number }).pct)
+  const lastOf = (xs: number[]): number | undefined => xs[xs.length - 1]
+
+  it('preserves the snapshot high-water mark if a concurrent compile consumes its prescan (Codex R4 probe worldProgressPercent)', async () => {
+    const h = harness({
+      compile: async (input, deps) => {
+        deps.onProgress?.('structure', 1)
+        return doc(input.projectKey) as never
+      },
+      listFiles: async () => files,
+      readSource: async () => 'export const a = 1'
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 22 }] })
+    expect(lastOf(pctsOf(h.out, 22))).toBe(40)
+    // Another run's compile of the same folder comes first: it starts from 0 and takes nothing of run 22's.
+    await h.send({ kind: 'call', id: 2, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 21 }] })
+    expect(pctsOf(h.out, 21)).toEqual([1])
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 22 }] })
+    expect(lastOf(pctsOf(h.out, 22))).toBe(40)
+  })
+
+  it('overlapping compiles on one folder each keep their own prescan and percent', async () => {
+    const scanned: boolean[] = []
+    const h = harness({
+      compile: async (input, deps) => {
+        scanned.push(deps.scanned?.('src/f0.ts') !== undefined)
+        deps.onProgress?.('structure', 2)
+        return doc(input.projectKey) as never
+      },
+      listFiles: async () => files,
+      readSource: async () => 'export const a = 1'
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 31 }] })
+    await h.send({ kind: 'call', id: 2, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 32 }] })
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 32 }] })
+    await h.send({ kind: 'call', id: 4, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 31 }] })
+    // Each compile scanned from its own snapshot's text, and each run only rose from where its snapshot got to.
+    expect(scanned).toEqual([true, true])
+    expect(lastOf(pctsOf(h.out, 31))).toBe(40)
+    expect(lastOf(pctsOf(h.out, 32))).toBe(40)
+    // A compile with no snapshot of its own scans nothing from another's.
+    await h.send({ kind: 'call', id: 5, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 33 }] })
+    expect(scanned).toEqual([true, true, false])
+    expect(pctsOf(h.out, 33)).toEqual([2])
+    for (const run of [31, 32, 33]) await h.send({ kind: 'call', id: 10 + run, fn: 'endRun', args: [run] })
+    expect(h.host.openRuns()).toBe(0)
+  })
+
+  // FLAKES R5 (mutant host#2): a run's scans are for the one compile that follows its snapshot. A second compile of the
+  // run (the files may have changed since) scans what it reads, never the text the snapshot read before.
+  it("a run's scans serve its one compile: a second compile of the run takes none", async () => {
+    const scanned: boolean[] = []
+    const h = harness({
+      compile: async (input, deps) => {
+        scanned.push(deps.scanned?.('src/f0.ts') !== undefined)
+        return doc(input.projectKey) as never
+      },
+      listFiles: async () => files,
+      readSource: async () => 'export const a = 1'
+    })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 41 }] })
+    await h.send({ kind: 'call', id: 2, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 41 }] })
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 41 }] })
+    expect(scanned).toEqual([true, false])
+    await h.send({ kind: 'call', id: 4, fn: 'endRun', args: [41] })
+    expect(h.host.openRuns()).toBe(0)
+  })
+
+  // FLAKES R5 (changed-line coverage, worldHost.ts compile `state.pct ?? 0`): a run's compile that ended while its own
+  // snapshot still read leaves the run with no high-water mark; the scans that snapshot then keeps go to a later compile
+  // of the run, which takes them and starts its bar from 0.
+  it("a run's scans kept after a compile of the run ended go to its next compile, which starts its bar from 0", async () => {
+    let open!: () => void
+    const reading = new Promise<void>((r) => { open = r })
+    const scanned: boolean[] = []
+    const h = harness({
+      compile: async (input, deps) => {
+        scanned.push(deps.scanned?.('src/f0.ts') !== undefined)
+        deps.onProgress?.('structure', 3)
+        return doc(input.projectKey) as never
+      },
+      listFiles: async () => files,
+      readSource: async () => {
+        await reading
+        return 'export const a = 1'
+      }
+    })
+    await h.init(false)
+    const snapshot = h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 52 }] })
+    await vi.waitFor(() => expect(pctsOf(h.out, 52)).toContain(0))
+    await h.send({ kind: 'call', id: 2, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 52 }] })
+    open()
+    await snapshot
+    const before = pctsOf(h.out, 52).length
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['k1', snap('/repo'), HEAD, { run: 52 }] })
+    expect(scanned).toEqual([false, true])
+    expect(pctsOf(h.out, 52).slice(before)).toEqual([3])
+    await h.send({ kind: 'call', id: 4, fn: 'endRun', args: [52] })
+    expect(h.host.openRuns()).toBe(0)
+  })
+
+  // FLAKES R5 (changed-line coverage, worldHost.ts endRun `?? ''`): an end for no run main could have asked for ends nothing.
+  it('an end for a junk run ends nothing and leaves an open run open', async () => {
+    const h = harness({ listFiles: async () => files, readSource: async () => 'export const a = 1' })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/repo', { projectKey: 'k1', run: 61 }] })
+    expect(h.host.openRuns()).toBe(1)
+    for (const [i, junk] of [[2, 'x'], [3, -1], [4, undefined]] as const) {
+      await h.send({ kind: 'call', id: i, fn: 'endRun', args: [junk] })
+      expect((h.results().find((r) => r.id === i) as { result?: unknown }).result).toBe(false)
+    }
+    expect(h.host.openRuns()).toBe(1)
+    await h.send({ kind: 'call', id: 5, fn: 'endRun', args: [61] })
+    expect(h.host.openRuns()).toBe(0)
   })
 })

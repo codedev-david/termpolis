@@ -166,6 +166,10 @@ const normaliseFiles = (files: string[]): string[] =>
  */
 export const TYPING_NOTE_MS = 200
 
+/** The run an event carries on to main: main's id for the call that asked; none for a run no call asked for (numbered
+ *  below 0 here, FR4-2) or none at all. */
+const callRun = (run: unknown): { run?: number } => (typeof run === 'number' && run > 0 ? { run } : {})
+
 export function createWorldClient(
   spawn: () => WorldHostTransport = () => createWorldHostTransport(),
   opts: WorldClientOptions = {}
@@ -381,15 +385,18 @@ export function createWorldClient(
       }
       case 'progress':
         for (const w of pending.values()) if (w.key === m.projectKey) w.rearm?.()
-        // The run main's call gave the host travels back with its progress, so the pacer routes by it (FX-1).
-        emit(progressSubs, { root: roots.get(m.projectKey) ?? '', projectKey: m.projectKey, stage: m.stage, pct: m.pct, ...(typeof m.run === 'number' ? { run: m.run } : {}) })
+        // The run main's call gave the host travels back with its progress, so the pacer routes by it (FX-1). A run no
+        // call asked for (a background refresh's, numbered below 0 here) is told as no run's.
+        emit(progressSubs, { root: roots.get(m.projectKey) ?? '', projectKey: m.projectKey, stage: m.stage, pct: m.pct, ...callRun(m.run) })
         return
       case 'updated':
+        // Its run travels back too, so main tells only the page that waits on that run (FR4-1).
         emit(updatedSubs, {
           root: roots.get(m.projectKey) ?? '',
           projectKey: m.projectKey,
           ...(typeof m.error === 'string' ? { error: m.error } : {}),
-          ...(m.statusOnly === true ? { statusOnly: true as const } : {})
+          ...(m.statusOnly === true ? { statusOnly: true as const } : {}),
+          ...callRun(m.run)
         })
         return
       case 'llm':
@@ -523,28 +530,35 @@ export function createWorldClient(
    *  sees the count move since it started goes no further: it never asks the host to compile (WP4b F-R6). */
   const compileStops = new Map<string, number>()
   const stopsOf = (key: string): number => compileStops.get(key) ?? 0
+  /** A run no call asked for (a background refresh) still has an id of its own for the host's run state (FLAKES R4,
+   *  FR4-2), below 0 so it never meets main's ids, which start at 1. */
+  let quietRuns = 0
 
   /** `run`: main's id for the call that asked (world:compile, world:relayout), sent with the snapshot and the compile so
    *  the host's progress for them carries it (FX-1). A refresh no call asked for has none. */
-  const compileRun = async (root: string, key: string, relayout: boolean, linked?: WorldDoc | null, run?: number): Promise<WorldDoc> => {
+  const compileRun = async (root: string, key: string, relayout: boolean, linked: WorldDoc | null | undefined, run: number): Promise<WorldDoc> => {
     const stops = stopsOf(key)
     const going = (): void => {
       if (stopsOf(key) !== stops) throw shownError(COMPILE_STOPPED_MESSAGE)
     }
-    const head = await headOf(root)
-    going()
-    compilingHead.set(key, head)
+    let head: WorldHead | undefined
     try {
-      const snap = await (run === undefined ? snapshotOf(root) : snapshotOf(root, run))
+      head = await headOf(root)
+      going()
+      compilingHead.set(key, head)
+      const snap = await snapshotOf(root, run)
       going()
       const plan = linked === undefined ? await planOf(key) : linked
       going()
-      const extra = { ...(relayout ? { relayout: true } : {}), ...(plan ? { plan } : {}), ...(run !== undefined ? { run } : {}) }
-      const doc = await call<WorldDoc>('compile', Object.keys(extra).length > 0 ? [key, snap, head, extra] : [key, snap, head], key)
+      const extra = { ...(relayout ? { relayout: true } : {}), ...(plan ? { plan } : {}), run }
+      const doc = await call<WorldDoc>('compile', [key, snap, head, extra], key)
       known.add(key)
       return doc
     } finally {
-      if (compilingHead.get(key) === head) compilingHead.delete(key)
+      if (head && compilingHead.get(key) === head) compilingHead.delete(key)
+      // The run's one end, whatever ended it (a world, a throw, a stop, a stop between its snapshot and its compile):
+      // the host deletes the run's state (FR4-2). A host gone or never started holds none.
+      if (live && !disposed) void call('endRun', [run]).catch(() => undefined)
     }
   }
 
@@ -555,7 +569,8 @@ export function createWorldClient(
     } catch (e) {
       return Promise.reject(e)
     }
-    const going = compileRun(root, key, relayout, linked, run)
+    const id = run ?? -++quietRuns
+    const going = compileRun(root, key, relayout, linked, id)
     const runs = inFlight.get(key) ?? new Set<Promise<unknown>>()
     inFlight.set(key, runs)
     runs.add(going)
@@ -572,7 +587,7 @@ export function createWorldClient(
     // A background refresh is not: its world is stored, so it drew no first map and no pane waits on it (m5).
     const failed = (e: unknown): void => {
       done()
-      if (!background) emit(updatedSubs, { root, projectKey: key, error: e instanceof Error ? e.message : String(e) })
+      if (!background) emit(updatedSubs, { root, projectKey: key, error: e instanceof Error ? e.message : String(e), ...callRun(id) })
     }
     going.then(done, failed)
     return going
@@ -773,11 +788,12 @@ export function createWorldClient(
     snapshotFromFiles: (root: string, run?: number): Promise<GraphSnapshot> => {
       const key = keyOf(root)
       const head = compilingHead.get(key)
-      // For a compile in flight: the host may draw a first map from the listing, and its progress keeps this call alive.
-      // That progress carries `run`, main's id for the call whose compile asked for this snapshot (FX-1).
-      return head === undefined
+      // For a compile in flight, from its run (`run`, the id compileRun gave it): the host may draw a first map from the
+      // listing, its progress keeps this call alive and carries the run (FX-1), and its scans are kept in that run's
+      // state for its compile (FR4-2). A snapshot no run asked for is a call alone.
+      return head === undefined || run === undefined
         ? call('snapshotFromFiles', [root])
-        : call('snapshotFromFiles', [root, { projectKey: key, head, ...(run !== undefined ? { run } : {}) }], key)
+        : call('snapshotFromFiles', [root, { projectKey: key, head, run }], key)
     },
     /**
      * Resolves once no compile of `root`'s world is running (at once when none is), whatever they ended with. Main's

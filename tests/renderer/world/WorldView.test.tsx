@@ -69,6 +69,7 @@ function bridge(over: Record<string, unknown> = {}) {
     gitFindRoot: vi.fn(async (cwd: string) => ok<string | null>(cwd)),
     worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([])),
     worldGet: vi.fn(async (_root: string): Promise<Res<WorldDoc | null>> => ok(minimal())),
+    worldAttach: vi.fn(async (_root: string): Promise<Res<number | null>> => ok(null)),
     worldCompile: vi.fn(async (_root: string): Promise<Res<WorldDoc>> => ok(minimal())),
     worldMapProject: vi.fn(async (root: string) => ok({ key: root, source: { kind: 'project', root }, title: root, lastOpened: 1 } as WorldEntry)),
     worldRelayout: vi.fn(async (_root: string): Promise<Res<WorldDoc>> => ok(minimal())),
@@ -244,7 +245,7 @@ describe('WorldView', () => {
     fireEvent.click(screen.getByTestId('world-retry'))
     await settle()
     expect(b.api.worldCompile).toHaveBeenCalledTimes(2)
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40, run: 2, ask: b.api.worldCompile.mock.calls[1][1] as number })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
     await act(async () => { again.resolve(ok(minimal())) })
     await settle()
@@ -267,24 +268,25 @@ describe('WorldView', () => {
     expect(stage()).toHaveAttribute('role', 'status')
     expect(stage()).toHaveTextContent(/^Mapping started$/)
     expect(b.api.worldCompile).toHaveBeenCalledWith('/repo', expect.any(Number))
+    const ask = b.api.worldCompile.mock.calls[0][1] as number
 
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40, run: 1, ask })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
     expect(screen.getByTestId('world-progress-text')).toHaveTextContent('40% · layout')
     expect(stage()).toHaveTextContent(/^Mapping: layout$/)
     // A read's twentieth of a point moves the bar itself; the text and the reader keep the whole percent (fix round 3).
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'boundaries', pct: 12.35 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'boundaries', pct: 12.35, run: 1, ask })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '12')
     expect(screen.getByRole('progressbar').firstElementChild).toHaveStyle({ width: '12.35%' })
     expect(screen.getByTestId('world-progress-text')).toHaveTextContent('12% · boundaries')
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 40, run: 1, ask })
     // Someone else's compile is not ours.
     b.progress({ root: '/other', projectKey: 'other', stage: 'labels', pct: 90 })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
     // The bar stays within 0..100.
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'done', pct: 140 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'done', pct: 140, run: 1, ask })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
-    b.progress({ root: '/repo', projectKey: 'k', stage: 'start', pct: -3 })
+    b.progress({ root: '/repo', projectKey: 'k', stage: 'start', pct: -3, run: 1, ask })
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
 
     const doc = minimal()
@@ -3608,5 +3610,90 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     } finally {
       delete (window as any).windowControls
     }
+  })
+})
+
+// FLAKES R4 (FR4-1): everything the pane shows for a run belongs to that run. The four Codex R4 probes
+// (worldProgressView.test.tsx), then the same rules for messages that carry their run.
+describe('WorldView shows only the runs it waits on (FR4-1)', () => {
+  it('does not show compile A progress as relayout B progress for the same project (Codex R4 probe worldProgressView)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
+    await mount()
+    const pace = paceProgress(b.progress)
+    const owner = { root: '/repo', key: 'k' }
+    const a = pace.begin(owner)
+    const newer = pace.begin({ ...owner, ask: b.api.worldCompile.mock.calls[0][1] })
+    const event = { root: '/repo', projectKey: 'k' }
+    pace.push({ ...event, stage: 'layout', pct: 40, run: newer })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+    pace.push({ ...event, stage: 'boundaries', pct: 12, run: a })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+    pace.stop()
+  })
+
+  it('retains progress across a provisional world push during the active snapshot (Codex R4 probe worldProgressView)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile })
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    const ask = worldCompile.mock.calls[0][1]
+    b.progress({ ...event, run: 1, ask, stage: 'structure', pct: 20 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '20')
+    await b.updated(event)
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '20')
+  })
+
+  it('ignores an untagged event during a locally pending request (Codex R4 probe worldProgressView)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile })
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    b.progress({ ...event, stage: 'structure', pct: 12 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
+  })
+
+  it('keeps the active provisional map when a different compile fails (Codex R4 probe worldProgressView)', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const worldGet = vi.fn(async () => ok<WorldDoc | null>(null))
+    const b = bridge({ worldGet, worldCompile })
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated(event)
+    b.progress({ ...event, run: 1, ask: worldCompile.mock.calls[0][1], stage: 'structure', pct: 20 })
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await b.updated({ ...event, error: 'Other compile failed' })
+    expect(screen.queryByText('Other compile failed')).toBeNull()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+  })
+
+  it("the run's own first map loads and keeps its bar; another run's first map or failure never touches the pane; its own failure does", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const worldGet = vi.fn(async () => ok<WorldDoc | null>(null))
+    const b = bridge({ worldGet, worldCompile })
+    await mount()
+    const ask = worldCompile.mock.calls[0][1]
+    const event = { root: '/repo', projectKey: 'k' }
+    b.progress({ ...event, run: 1, ask, stage: 'structure', pct: 20 })
+    worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    const gets = worldGet.mock.calls.length
+    await b.updated({ ...event, run: 2, ask: ask + 1, provisional: true }) // another pane's run: not even fetched
+    await b.updated({ ...event, run: 3, provisional: true }) // a run no pane here asked for
+    expect(worldGet.mock.calls.length).toBe(gets)
+    await b.updated({ ...event, run: 1, ask, provisional: true })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await b.updated({ ...event, run: 2, ask: ask + 1, error: 'Their compile failed' })
+    await settle()
+    expect(screen.queryByText('Their compile failed')).toBeNull()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await b.updated({ ...event, run: 1, ask, error: 'This compile failed' })
+    await settle()
+    expect(screen.getByText('This compile failed')).toBeInTheDocument()
   })
 })

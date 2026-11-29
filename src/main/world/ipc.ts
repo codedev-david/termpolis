@@ -33,6 +33,8 @@
 //   world:design-get { key }         → ok(WorldDoc)
 //   world:build-it { key, root, agent, confirmNonEmpty? } → ok(BuildItResult)  (links the design to the folder; the
 //                                      renderer then opens the agent terminal there with the first prompt)
+//   world:attach { root }            → ok(number | null)  (the open run of the project a pane opened on, whose
+//                                      progress it then shows, until that run's last event says done)
 //   world:progress / world:updated           (webContents.send, while a world compiles / after a
 //                                             watcher-driven recompile saved)
 // Export (exportIpc.ts, registered beside these; the renderer names a world, main loads and titles it):
@@ -344,6 +346,12 @@ export function registerWorldIpc(
   ipc.handle('world:compile', handler((root, run) => client.compile(root, { run })))
   ipc.handle('world:compile-cancel', handler(async (root) => (client.cancelCompile ? client.cancelCompile(root) : false), false))
   ipc.handle('world:relayout', handler((root, run) => client.relayout(root, { run })))
+  // A pane that opens while a run of its project is open shows that run's progress (FLAKES R4, FR4-1, Opus L3).
+  ipc.handle('world:attach', async (_event: unknown, args?: unknown) => {
+    const root = rootOf(args)
+    if (!root) return err('root required')
+    return ok(pace.openRun({ root, key: projectKeyOf(root) ?? '' }))
+  })
 
   // A person's confirmation: the only writer of person evidence. The claim is built here, never taken from the pane.
   ipc.handle('world:annotate', async (_event: unknown, args?: unknown) => {
@@ -438,8 +446,10 @@ export function registerWorldIpc(
   const offUpdated = client.onUpdated((e) => {
     // The world is new: what its lane held is older than this, and never follows it (FR-1).
     pace.drop(e.projectKey, e.root)
+    // A run's message carries the page's ask for it, as its progress does, so only that page acts on it (FR4-1).
+    const ask = e.run === undefined ? undefined : pace.askOf(e.run)
     try {
-      win()?.webContents.send('world:updated', e)
+      win()?.webContents.send('world:updated', ask === undefined ? e : { ...e, ask })
     } catch {
       // window gone
     }

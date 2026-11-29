@@ -73,6 +73,7 @@ import '@xterm/xterm/css/xterm.css'
 
 import { askHardwareWebgl, hardwareWebglNow, watchHardwareWebgl } from '../../lib/webglSupport'
 import { watchInputOrigin, type InputOrigin } from '../../lib/inputOrigin'
+import { keepChildren } from '../../lib/keepChildren'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
@@ -1266,9 +1267,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // the lease and the pane watches again; acquire takes WebGL only while the page's current answer is hardware, and
     // any other answer (none, or still being asked) means the DOM, and the pane watches for the next one.
     // FLAKES R3 (FR3-2): taking WebGL is all or nothing. An addon whose making or activation throws (xterm registers it
-    // before activate runs) is disposed, the lease is handed back once, and the pane stays on the DOM watching for a new
-    // answer, never asking the budget again with the answer that just failed. A context the browser restores is checked
-    // against the page's answer as it stands then: an answer of none (the GPU back in software) drops it to the DOM.
+    // before activate runs) is disposed, every element it added to xterm's screen is removed (R4, FR4-3), the lease is
+    // handed back once, and the pane stays on the DOM watching for a new answer, never asking the budget again with the
+    // answer that just failed. A context the browser restores is checked against the page's answer as it stands then: an
+    // answer of none (the GPU back in software) drops it to the DOM.
     let webglState: 'watching' | 'leased' | 'closed' = 'watching'
     let releaseWebglPane: (() => void) | null = null
     let stopWatchingWebgl: (() => void) | null = null
@@ -1336,6 +1338,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             throw new Error('no hardware WebGL answer')
           }
           let a: WebglAddon | null = null
+          // What xterm's screen element holds before the addon is made, put back exactly if its activation throws
+          // (FR4-3): an addon that attached its canvases and threw before registering their cleanup leaves them.
+          const restoreScreen = keepChildren(host.querySelector('.xterm-screen'))
           try {
             a = new WebglAddon()
             const made = a
@@ -1349,6 +1354,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           } catch (e) {
             broken = true
             if (a) { try { a.dispose() } catch { /* half made */ } }
+            restoreScreen()
             queueMicrotask(() => handBack(false))
             throw e
           }
@@ -1739,7 +1745,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       if (historyParses.count > 0 && data === FOCUS_OUT) return
       // Pass data to PTY: as a person's typing only when it came from their key, paste, IME or drop in this pane, never
       // by what its bytes look like (FLAKES R3, FR3-3).
-      echo.write(data, origin.active())
+      echo.write(data, origin.tag(data))
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
 
       // Record input if recording

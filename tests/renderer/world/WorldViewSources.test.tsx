@@ -72,6 +72,7 @@ function bridge(over: Record<string, unknown> = {}) {
     gitFindRoot: vi.fn(async (cwd: string) => ok<string | null>(cwd)),
     worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([FOLDER, DESIGN])),
     worldGet: vi.fn(async (_root: string): Promise<Res<WorldDoc | null>> => ok(minimal())),
+    worldAttach: vi.fn(async (_root: string): Promise<Res<number | null>> => ok(null)),
     worldCompile: vi.fn(async (_root: string): Promise<Res<WorldDoc>> => ok(minimal())),
     worldRelayout: vi.fn(async (_root: string): Promise<Res<WorldDoc>> => ok(minimal())),
     worldDesignGet: vi.fn(async (_key: string): Promise<Res<WorldDoc>> => ok(designDoc())),
@@ -911,12 +912,14 @@ describe('WorldView sign in needed', () => {
     expect(screen.queryByTestId('world-export-saved-at')).toBeNull()
   })
 
+  // The world opened has a run going (FR4-1): the pane opened on it shows its bar, which the recompile ending leaves.
   it('a recompile that settles after another world opened leaves that world\'s run alone', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const p = progressHub()
     gitBridge(ok({ changed: true }), {
       worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([GIT, FOLDER])),
       worldCompile: vi.fn(() => compile.promise),
+      worldAttach: vi.fn(async (root: string) => ok<number | null>(root === 'C:/work/shop' ? 5 : null)),
       onWorldProgress: p.on,
       ...exportBits(),
     })
@@ -924,7 +927,7 @@ describe('WorldView sign in needed', () => {
     switchTo('kf')
     await settle()
     expect(screen.getByTestId('world-project')).toHaveTextContent('shop')
-    p.emit({ root: 'C:/work/shop', projectKey: 'k', stage: 'boundaries', pct: 40 })
+    p.emit({ root: 'C:/work/shop', projectKey: 'k', stage: 'boundaries', pct: 40, run: 5 })
     await act(async () => { compile.resolve(ok(minimal())) })
     await settle()
     fireEvent.click(screen.getByTestId('world-export'))
@@ -1000,7 +1003,7 @@ describe('WorldView sign in needed', () => {
     expect(await runSaid()).toBeNull()
   })
 
-  it('a run that ends after the shown one ended clears the bar, and a run that ended is never shown again (FR3-1)', async () => {
+  it('a run that ends after the shown one ended clears the bar, a run that ended is never shown again, and progress no run claims shows only once the pane waits on none (FR3-1, FR4-1)', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const relayout = deferred<Res<WorldDoc>>()
     const p = progressHub()
@@ -1014,9 +1017,9 @@ describe('WorldView sign in needed', () => {
     await act(async () => { relayout.resolve(ok(minimal())) })
     await settle()
     expect(await runSaid()).toBeNull()
-    // Progress no run claims shows as before; the recompile, ending, clears it (the bar shows no run it waits on).
+    // Progress no run claims is not shown while the pane still waits on the recompile (FR4-1, Codex R4 Low).
     p.emit({ root: 'C:/data/r', projectKey: 'k', stage: 'layout', pct: 50 })
-    expect(await runSaid()).toBe('updating')
+    expect(await runSaid()).toBeNull()
     await act(async () => { compile.resolve(ok(minimal())) })
     await settle()
     expect(await runSaid()).toBeNull()
@@ -1024,6 +1027,9 @@ describe('WorldView sign in needed', () => {
     p.emit(runEv(c, 'labelling', 90))
     p.emit(runEv(r, 'layout', 90, 2))
     expect(await runSaid()).toBeNull()
+    // Waiting on none, progress no run claims (a watcher's recompile) shows as before.
+    p.emit({ root: 'C:/data/r', projectKey: 'k', stage: 'layout', pct: 50 })
+    expect(await runSaid()).toBe('updating')
   })
 
   it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {
@@ -1053,6 +1059,127 @@ describe('WorldView sign in needed', () => {
     await act(async () => { again.resolve(ok(minimal())) })
     await settle()
     expect(await runSaid()).toBeNull()
+  })
+
+  // FLAKES R4 (FR4-1, Opus L3): a pane that opens while a run of its project is open (its first map, another pane's
+  // re-layout) asks main for that run and shows it until main says it is over; a newer run the pane asked for keeps the
+  // bar when the attached run ends, and the pane waits on none once both are over.
+  const repoEv = (stage: string, pct: number, extra: Partial<WorldProgressEvent> = {}): WorldProgressEvent => ({ root: '/repo', projectKey: 'k', stage, pct, ...extra })
+  it('a pane opened while a run of its project goes on shows that run until main says it is over (FR4-1)', async () => {
+    const p = progressHub()
+    const api = bridge({ worldAttach: vi.fn(async () => ok<number | null>(7)), onWorldProgress: p.on, ...exportBits() })
+    await mount('/repo')
+    expect(api.worldAttach).toHaveBeenCalledWith('/repo')
+    expect(api.worldCompile).not.toHaveBeenCalled()
+    p.emit(repoEv('boundaries', 30, { run: 8 })) // another run of the project, not the one the pane opened on
+    p.emit(repoEv('layout', 30)) // no run claims it, while the pane waits on one
+    expect(await runSaid()).toBeNull()
+    p.emit(repoEv('layout', 30, { run: 7 }))
+    expect(await runSaid()).toBe('updating')
+    p.emit(repoEv('', 100, { run: 8, done: true })) // a run the pane does not wait on ending changes nothing
+    expect(await runSaid()).toBe('updating')
+    p.emit(repoEv('', 100, { run: 7, done: true }))
+    expect(await runSaid()).toBeNull()
+    p.emit(repoEv('layout', 40, { run: 7 })) // over: never shown again
+    expect(await runSaid()).toBeNull()
+    p.emit(repoEv('layout', 50)) // waiting on none, progress no run claims shows as before
+    expect(await runSaid()).toBe('updating')
+  })
+
+  it('the run a pane opened on ending leaves the bar to the newer re-layout the pane asked for (FR4-1)', async () => {
+    const relayout = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = bridge({ worldAttach: vi.fn(async () => ok<number | null>(7)), worldRelayout: vi.fn(() => relayout.promise), onWorldProgress: p.on, ...exportBits() })
+    await mount('/repo')
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const r = (api.worldRelayout as ReturnType<typeof vi.fn>).mock.calls[0][1] as number
+    p.emit(repoEv('labelling', 60, { run: 7 }))
+    expect(await runSaid()).toBe('describing')
+    p.emit(repoEv('layout', 20, { run: 9, ask: r }))
+    expect(await runSaid()).toBe('updating')
+    p.emit(repoEv('labelling', 70, { run: 7 })) // older than the run shown: not shown
+    p.emit(repoEv('', 100, { run: 7, done: true }))
+    expect(await runSaid()).toBe('updating')
+    await act(async () => { relayout.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+  })
+
+  // FLAKES R5 (mutants page#8, #10): main tells every pane of the project that an attached run is over. A pane that never
+  // waited on that run keeps its bar as it is: one showing progress no run claims, and one whose own re-layout was that
+  // run (its bar goes with its own answer, never with main's word to the panes attached to it).
+  it("a run's end that a pane did not wait on leaves its bar as it is (FR4-1)", async () => {
+    const p = progressHub()
+    bridge({ worldAttach: vi.fn(async () => ok<number | null>(null)), onWorldProgress: p.on, ...exportBits() })
+    await mount('/repo')
+    p.emit(repoEv('layout', 50)) // waiting on none: progress no run claims shows
+    expect(await runSaid()).toBe('updating')
+    p.emit(repoEv('', 100, { run: 9, done: true }))
+    expect(await runSaid()).toBe('updating')
+  })
+
+  it("the end of a pane's own re-layout, told to the panes attached to it, leaves the bar to the pane's own answer (FR4-1)", async () => {
+    const relayout = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const api = bridge({ worldAttach: vi.fn(async () => ok<number | null>(null)), worldRelayout: vi.fn(() => relayout.promise), onWorldProgress: p.on, ...exportBits() })
+    await mount('/repo')
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const r = (api.worldRelayout as ReturnType<typeof vi.fn>).mock.calls[0][1] as number
+    p.emit(repoEv('layout', 20, { run: 9, ask: r }))
+    expect(await runSaid()).toBe('updating')
+    p.emit(repoEv('', 100, { run: 9, ask: r, done: true }))
+    expect(await runSaid()).toBe('updating')
+    await act(async () => { relayout.resolve(ok(minimal())) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+  })
+
+  it.each([
+    ['main has no run open', async () => ok<number | null>(null)],
+    ['main refuses', async () => ({ success: false, error: 'root required' })],
+    ['the call throws', async () => { throw new Error('gone') }],
+  ] as const)('a pane whose attach finds no run (%s) waits on none', async (_what, answer) => {
+    const p = progressHub()
+    bridge({ worldAttach: vi.fn(answer), onWorldProgress: p.on, ...exportBits() })
+    await mount('/repo')
+    p.emit(repoEv('layout', 50))
+    expect(await runSaid()).toBe('updating')
+  })
+
+  const shopEv = (pct: number): WorldProgressEvent => ({ root: 'C:/work/shop', projectKey: 'kf', stage: 'layout', pct })
+  it('an attach that answers after the pane moved to another world is dropped (FR4-1)', async () => {
+    const late = deferred<Res<number | null>>()
+    const p = progressHub()
+    const api = bridge({
+      worldAttach: vi.fn((root: string) => (root === '/repo' ? late.promise : Promise.resolve(ok<number | null>(null)))),
+      onWorldProgress: p.on,
+      ...exportBits(),
+    })
+    await mount('/repo')
+    switchTo('kf')
+    await settle()
+    expect(api.worldAttach).toHaveBeenLastCalledWith('C:/work/shop')
+    await act(async () => { late.resolve(ok(7)) })
+    await settle()
+    // Had the late run been taken up, the pane would wait on it and not show progress no run claims.
+    p.emit(shopEv(30))
+    expect(await runSaid()).toBe('updating')
+  })
+
+  it('a pane that leaves a world lets go of the run it opened on there (FR4-1)', async () => {
+    const p = progressHub()
+    bridge({
+      worldAttach: vi.fn(async (root: string) => ok<number | null>(root === '/repo' ? 7 : null)),
+      onWorldProgress: p.on,
+      ...exportBits(),
+    })
+    await mount('/repo')
+    switchTo('kf')
+    await settle()
+    p.emit(shopEv(30))
+    expect(await runSaid()).toBe('updating')
   })
 
   it('Sign in retries interactively and the notice goes away', async () => {

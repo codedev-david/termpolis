@@ -111,7 +111,9 @@ describe('createWorldClient', () => {
     const t = spawned[0]
     expect(t.posted[0]).toEqual({ kind: 'init', userDataPath: '/ud', labelling: true })
     expect(t.calls().map((c) => [c.fn, c.args])).toEqual([
-      ['compile', [KEY, SNAP, { head: '', dirty: false }]],
+      // A call no page asked for runs under an id of its own below 0, and its end tells the host so (FR4-2).
+      ['compile', [KEY, SNAP, { head: '', dirty: false }, { run: -1 }]],
+      ['endRun', [-1]],
       ['get', [KEY]]
     ])
   })
@@ -121,7 +123,7 @@ describe('createWorldClient', () => {
     const { client, spawned } = setup({ userDataPath: () => '/ud2', labelling: () => false, head })
     await client.relayout(ROOT)
     expect(spawned[0].posted[0]).toEqual({ kind: 'init', userDataPath: '/ud2', labelling: false })
-    expect(spawned[0].calls()[0].args).toEqual([KEY, SNAP, { head: 'abc', dirty: true }, { relayout: true }])
+    expect(spawned[0].calls()[0].args).toEqual([KEY, SNAP, { head: 'abc', dirty: true }, { relayout: true, run: -1 }])
     expect(head).toHaveBeenCalledWith(ROOT)
   })
 
@@ -969,7 +971,7 @@ describe('createWorldClient', () => {
       expect(spawn).not.toHaveBeenCalled()
       await client.compile(ROOT)
       expect(await client.cancelCompile(ROOT)).toBe(false)
-      expect(fns(spawned[0])).toEqual(['compile'])
+      expect(fns(spawned[0])).toEqual(['compile', 'endRun'])
     })
 
     it('a stop while the commit is looked up starts neither the snapshot nor the compile', async () => {
@@ -996,7 +998,8 @@ describe('createWorldClient', () => {
         expect(await client.cancelCompile(ROOT)).toBe(true)
         step.open()
         expect(await said).toBe(COMPILE_STOPPED_MESSAGE)
-        expect(fns(spawned[0])).toEqual(['get', 'cancelCompile'])
+        // The stopped run still ends in the host, so no run state is left behind (FR4-2).
+        expect(fns(spawned[0])).toEqual(['get', 'cancelCompile', 'endRun'])
       }
     })
 
@@ -1036,7 +1039,7 @@ describe('createWorldClient', () => {
       head.open()
       expect(await said).toBe(COMPILE_STOPPED_MESSAGE)
       expect(await client.compile(ROOT)).toEqual(DOC)
-      expect(fns(spawned[0])).toEqual(['get', 'cancelCompile', 'compile'])
+      expect(fns(spawned[0])).toEqual(['get', 'cancelCompile', 'endRun', 'compile', 'endRun'])
     })
   })
 
@@ -1176,7 +1179,7 @@ describe('createWorldClient', () => {
       await client.compile(ROOT)
       client.notifyChanged(ROOT, ['src\\a.ts', './src/b.ts', '', 7 as unknown as string])
       await vi.waitFor(() => expect(spawned[0].calls().map((c) => c.fn)).toContain('notifyChanged'))
-      expect(spawned[0].calls()[1].args).toEqual([KEY, SNAP, { head: 'h', dirty: false }, ['src/a.ts', 'src/b.ts']])
+      expect(spawned[0].calls().find((c) => c.fn === 'notifyChanged')?.args).toEqual([KEY, SNAP, { head: 'h', dirty: false }, ['src/a.ts', 'src/b.ts']])
     })
 
     it('asks for the snapshot, the git head and the linked plan at once, so a slow git costs no extra wait (round 3 D)', async () => {
@@ -1394,7 +1397,7 @@ describe('createWorldClient', () => {
       expect(await client.get(ROOT)).toEqual(at('old'))
       await vi.waitFor(() => expect(compiles(spawned[0])).toHaveLength(1))
       // The same compile world:compile runs (no relayout), so the host saves and pushes updated.
-      expect(compiles(spawned[0])[0].args).toEqual([KEY, SNAP, { head: 'new', dirty: false }])
+      expect(compiles(spawned[0])[0].args).toEqual([KEY, SNAP, { head: 'new', dirty: false }, { run: -1 }])
       expect(head).toHaveBeenCalledWith(ROOT)
     })
 
@@ -1556,15 +1559,15 @@ describe('createWorldClient', () => {
       const { client, spawned } = setup({ head, planFor })
       await client.compile(ROOT)
       await client.relayout(ROOT)
-      expect(compiles(spawned[0]).map((c) => c.args[3])).toEqual([{ plan: PLAN }, { relayout: true, plan: PLAN }])
+      expect(compiles(spawned[0]).map((c) => c.args[3])).toEqual([{ plan: PLAN, run: -1 }, { relayout: true, plan: PLAN, run: -2 }])
       expect(planFor).toHaveBeenCalledWith(KEY)
 
       const failing = setup({ head, planFor: async () => Promise.reject(new Error('registry gone')) })
       await failing.client.compile(ROOT)
-      expect(compiles(failing.spawned[0])[0].args).toHaveLength(3)
+      expect(compiles(failing.spawned[0])[0].args[3]).toEqual({ run: -1 })
       const none = setup({ head, planFor: async () => undefined as unknown as null })
       await none.client.compile(ROOT)
-      expect(compiles(none.spawned[0])[0].args).toHaveLength(3)
+      expect(compiles(none.spawned[0])[0].args[3]).toEqual({ run: -1 })
     })
 
     it('notifyChanged passes the linked design to the watcher recompile', async () => {
@@ -1573,7 +1576,7 @@ describe('createWorldClient', () => {
       await client.compile(ROOT)
       client.notifyChanged(ROOT, ['src/a.ts'])
       await vi.waitFor(() => expect(spawned[0].calls().map((c) => c.fn)).toContain('notifyChanged'))
-      expect(spawned[0].calls()[1].args).toEqual([KEY, SNAP, { head: 'h', dirty: false }, ['src/a.ts'], PLAN])
+      expect(spawned[0].calls().find((c) => c.fn === 'notifyChanged')?.args).toEqual([KEY, SNAP, { head: 'h', dirty: false }, ['src/a.ts'], PLAN])
     })
 
     it('a design saved since the world was compiled refreshes it at the same HEAD; a matching stamp does not', async () => {
@@ -1586,7 +1589,7 @@ describe('createWorldClient', () => {
       })
       await client.get(ROOT)
       await vi.waitFor(() => expect(compiles(spawned[0])).toHaveLength(1))
-      expect(compiles(spawned[0])[0].args[3]).toEqual({ plan: PLAN })
+      expect(compiles(spawned[0])[0].args[3]).toEqual({ plan: PLAN, run: -1 })
       for (let i = 0; i < 4; i++) await flush()
       stored = withPlan('h', 9)
       await client.get(ROOT)
@@ -1695,7 +1698,7 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
 
   it('the snapshot made for a compile in flight carries the project and commit, so the host can draw a first map', async () => {
     let client!: ReturnType<typeof setup>['client']
-    const made = setup({ head: async () => ({ head: 'abc', dirty: true }), snapshot: (root) => client.snapshotFromFiles(root) }, (x) => {
+    const made = setup({ head: async () => ({ head: 'abc', dirty: true }), snapshot: (root, run) => client.snapshotFromFiles(root, run) }, (x) => {
       x.reply = (m) => ({ kind: 'result', id: m.id, ok: true, result: m.fn === 'snapshotFromFiles' ? SNAP : DOC })
     })
     client = made.client
@@ -1703,8 +1706,9 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
     // On its own (no compile running) the snapshot asks for nothing more.
     expect(await client.snapshotFromFiles(ROOT)).toEqual(SNAP)
     expect(made.spawned[0].calls().map((c) => [c.fn, c.args])).toEqual([
-      ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true } }]],
-      ['compile', [KEY, SNAP, { head: 'abc', dirty: true }]],
+      ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: -1 }]],
+      ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { run: -1 }]],
+      ['endRun', [-1]],
       ['snapshotFromFiles', [ROOT]]
     ])
   })
@@ -1729,8 +1733,10 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
     expect(t.calls().map((c) => [c.fn, c.args])).toEqual([
       ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: 7 }]],
       ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { run: 7 }]],
+      ['endRun', [7]],
       ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: 8 }]],
       ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { relayout: true, run: 8 }]],
+      ['endRun', [8]],
       ['snapshotFromFiles', [ROOT]]
     ])
     t.emit({ kind: 'progress', projectKey: KEY, stage: 'layout', pct: 50, run: 7 })
@@ -1797,6 +1803,54 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
       { root: ROOT, projectKey: KEY },
       { root: ROOT, projectKey: KEY, statusOnly: true },
       { root: ROOT, projectKey: KEY }
+    ])
+  })
+
+  // FLAKES R5 (mutants client#4, #5): a run's failure and the host's pushes for a run carry that run on to main, so main
+  // tells only the page that waits on it (FR4-1); a run numbered below 0 here (one no call asked for) and junk carry none.
+  it("a failed run's push and the host's pushes carry main's run id; a quiet run's and junk carry none (FR4-1)", async () => {
+    const { client, spawned } = setup({}, (x) => {
+      x.reply = (m) => (m.fn === 'compile' ? { kind: 'result', id: m.id, ok: false, error: { message: 'disk full' } } : { kind: 'result', id: m.id, ok: true, result: null })
+    })
+    const updated: unknown[] = []
+    client.onUpdated((e) => updated.push(e))
+    await expect(client.compile(ROOT, { run: 7 })).rejects.toThrow('disk full')
+    await flush()
+    expect(updated).toEqual([{ root: ROOT, projectKey: KEY, error: 'disk full', run: 7 }])
+    const t = spawned[0]
+    t.emit({ kind: 'updated', projectKey: KEY, run: 4 })
+    t.emit({ kind: 'updated', projectKey: KEY, error: 'store said no', run: 5 })
+    t.emit({ kind: 'updated', projectKey: KEY, run: -2 })
+    t.emit({ kind: 'updated', projectKey: KEY, run: '4' as unknown as number })
+    expect(updated.slice(1)).toEqual([
+      { root: ROOT, projectKey: KEY, run: 4 },
+      { root: ROOT, projectKey: KEY, error: 'store said no', run: 5 },
+      { root: ROOT, projectKey: KEY },
+      { root: ROOT, projectKey: KEY }
+    ])
+  })
+
+  // FLAKES R5 (mutant client#6): a snapshot no run asked for is a call alone even while a compile of the folder is in
+  // flight: it carries no project, commit or run, so the host draws no first map and keeps no scans for it (FR4-2).
+  it('a snapshot with no run while a compile of the folder is in flight asks for the snapshot alone (FR4-2)', async () => {
+    const box = {} as { client: ReturnType<typeof setup>['client'] }
+    const made = setup({ head: async () => ({ head: 'abc', dirty: true }), snapshot: (root, run) => box.client.snapshotFromFiles(root, run) }, (x) => {
+      x.reply = (m) => (m.fn === 'compile' ? undefined : { kind: 'result', id: m.id, ok: true, result: m.fn === 'snapshotFromFiles' ? SNAP : null })
+    })
+    const { client } = made
+    box.client = client
+    const compiling = client.compile(ROOT, { run: 3 })
+    await vi.waitFor(() => expect(made.spawned[0]?.calls().some((c) => c.fn === 'compile')).toBe(true))
+    const t = made.spawned[0]
+    expect(await client.snapshotFromFiles(ROOT)).toEqual(SNAP)
+    const compile = t.calls().find((c) => c.fn === 'compile') as CallMsg
+    t.emit({ kind: 'result', id: compile.id, ok: true, result: DOC })
+    expect(await compiling).toEqual(DOC)
+    expect(t.calls().map((c) => [c.fn, c.args])).toEqual([
+      ['snapshotFromFiles', [ROOT, { projectKey: KEY, head: { head: 'abc', dirty: true }, run: 3 }]],
+      ['compile', [KEY, SNAP, { head: 'abc', dirty: true }, { run: 3 }]],
+      ['snapshotFromFiles', [ROOT]],
+      ['endRun', [3]]
     ])
   })
 })

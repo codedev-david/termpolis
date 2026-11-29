@@ -58,6 +58,7 @@ function bridge(over: Record<string, unknown> = {}) {
     gitFindRoot: vi.fn(async (cwd: string) => ok<string | null>(cwd)),
     worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([])),
     worldGet: vi.fn(async (_root: string): Promise<Res<WorldDoc | null>> => ok(minimal())),
+    worldAttach: vi.fn(async (_root: string): Promise<Res<number | null>> => ok(null)),
     worldCompile: vi.fn(async (): Promise<Res<WorldDoc>> => ok(minimal())),
     worldRelayout: vi.fn(async (): Promise<Res<WorldDoc>> => ok(minimal())),
     onWorldProgress: vi.fn(() => () => undefined),

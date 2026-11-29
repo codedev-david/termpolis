@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PROGRESS_PACE_MS } from '../../src/main/world/progressPace'
+import { projectKeyOf } from '../../src/main/projectKey'
 import { ANNOTATE_FAILED, DESIGN_FAILED, SETTINGS_FAILED, SETTINGS_LOAD_FAILED, registerWorldIpc, type WorldAsker, type WorldDesigner, type WorldIpcClient } from '../../src/main/world/ipc'
 import { DESIGN_NOT_FOUND, DESIGN_SAVE_FAILED, DesignFailure } from '../../src/main/world/designer'
 import type { WorldDoc, WorldProgressEvent, WorldUpdatedEvent } from '../../src/shared/world/types'
@@ -61,7 +62,7 @@ function setup(win: () => Win | null | undefined = () => null, settings = fakeSe
 
 describe('registerWorldIpc', () => {
   it('registers world:get, world:compile, world:relayout the annotation and the settings pair', () => {
-    expect([...setup().handlers.keys()]).toEqual(['world:get', 'world:compile', 'world:compile-cancel', 'world:relayout', 'world:annotate', 'world:settings-get', 'world:settings-set'])
+    expect([...setup().handlers.keys()]).toEqual(['world:get', 'world:compile', 'world:compile-cancel', 'world:relayout', 'world:attach', 'world:annotate', 'world:settings-get', 'world:settings-set'])
   })
 
   it('world:settings-get answers the stored settings', async () => {
@@ -605,6 +606,72 @@ describe('registerWorldIpc progress runs (FR-1, FX-1)', () => {
       for (const cb of s.updated) cb({ root: 'C:/repo', projectKey: 'k' })
       vi.advanceTimersByTime(PROGRESS_PACE_MS * 2)
       expect(send.mock.calls).toEqual([['world:progress', at(5)], ['world:updated', { root: 'C:/repo', projectKey: 'k' }]])
+    })
+  })
+
+  // FLAKES R4 (FR4-1): every message that changes the page's world carries the run that made it, and the page's ask for
+  // that run; a pane opening while a run of its project is open asks for it and is told when it is over (Opus L3).
+  it("a run's updated message carries the page's ask for it; another run's, or one no run claims, carries none", async () => {
+    await paced(async (send, s) => {
+      const going = later()
+      let run = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        return going.done
+      })
+      const call = s.invoke('world:compile', { root: 'C:/repo', ask: 6 })
+      await Promise.resolve()
+      const up = (extra: Partial<WorldUpdatedEvent>): WorldUpdatedEvent => ({ root: 'C:/repo', projectKey: 'k', ...extra })
+      for (const cb of s.updated) cb(up({ run, provisional: true }))
+      for (const cb of s.updated) cb(up({ run: run + 100, error: 'other failed' }))
+      for (const cb of s.updated) cb(up({}))
+      going.settle(DOC)
+      await call
+      expect(send.mock.calls).toEqual([
+        ['world:updated', up({ run, provisional: true, ask: 6 })],
+        ['world:updated', up({ run: run + 100, error: 'other failed' })],
+        ['world:updated', up({})]
+      ])
+    })
+  })
+
+  it("world:attach gives the project's open run and says when it ends; null when none is open; a root is required", async () => {
+    await paced(async (send, s) => {
+      expect(await s.invoke('world:attach', {})).toEqual({ success: false, error: 'root required' })
+      expect(await s.invoke('world:attach', { root: 'C:/repo' })).toEqual({ success: true, data: null })
+      const going = later()
+      let run = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        return going.done
+      })
+      const call = s.invoke('world:compile', { root: 'C:/repo', ask: 2 })
+      await Promise.resolve()
+      expect(await s.invoke('world:attach', { root: 'C:/repo' })).toEqual({ success: true, data: run })
+      going.settle(DOC)
+      await call
+      expect(send.mock.calls).toEqual([['world:progress', { root: 'C:/repo', projectKey: projectKeyOf('C:/repo'), stage: '', pct: 100, run, ask: 2, done: true }]])
+      expect(await s.invoke('world:attach', { root: 'C:/repo' })).toEqual({ success: true, data: null })
+    })
+  })
+
+  // FLAKES R5 (changed-line coverage, ipc.ts world:attach `?? ''`): a folder with no project key (a bare name) is its own
+  // lane, so a pane of it attaches to its open run all the same.
+  it('world:attach finds the open run of a folder with no project key (a bare name)', async () => {
+    await paced(async (_send, s) => {
+      const going = later()
+      let run = -1
+      vi.mocked(s.client.compile).mockImplementationOnce(async (_root: string, o?: { run?: number }) => {
+        run = o?.run as number
+        return going.done
+      })
+      const call = s.invoke('world:compile', { root: 'shop', ask: 4 })
+      await Promise.resolve()
+      expect(run).toBeGreaterThan(0)
+      expect(await s.invoke('world:attach', { root: 'shop' })).toEqual({ success: true, data: run })
+      going.settle(DOC)
+      await call
+      expect(await s.invoke('world:attach', { root: 'shop' })).toEqual({ success: true, data: null })
     })
   })
 })

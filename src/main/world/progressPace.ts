@@ -19,6 +19,9 @@
 // of a run the page waits on, and a run's lane is the only one of its project that can hold anything while it is open:
 // its end leaves nothing of the project's to go after it (Opus L4). A run begun with the page's ask (its own number
 // for the call it waits on) carries the ask on every event it sends, so the page shows that call's run and no other.
+//
+// FLAKES R4 (FR4-1, Opus L3): a page that opens on a project while a run of it is open asks for that run (openRun) and
+// shows its progress by its id. Such a run, once it ends, sends one last event with `done`, so that page lets go of it.
 import type { WorldProgressEvent } from '../../shared/world/types'
 
 export const PROGRESS_PACE_MS = 100
@@ -37,6 +40,10 @@ export interface ProgressPacer {
   begin: (owner: ProgressOwner) => number
   /** Closes a run (it settled): drops its lane. A run ended twice, or never begun, does nothing. */
   end: (run: number) => void
+  /** The newest open run of the project, for a page that opens on it, or null (FR4-1): its end sends `done`. */
+  openRun: (owner: ProgressOwner) => number | null
+  /** The page's ask for an open run, carried on the run's updated messages too (FR4-1); none for a run settled. */
+  askOf: (run: number) => number | undefined
   /** Drops the project's lanes (its updated message, its removal). */
   drop: (key: string, root?: string) => void
   stop: () => void
@@ -54,7 +61,7 @@ const same = (a: ProgressOwner, b: ProgressOwner): boolean => (a.root !== '' && 
 
 export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRESS_PACE_MS): ProgressPacer {
   let seq = 0
-  const runs: Array<ProgressOwner & { id: number }> = []
+  const runs: Array<ProgressOwner & { id: number; attached?: true }> = []
   /** Whether a run of this project (by folder or key) is open. */
   const open = (owner: ProgressOwner): boolean => runs.some((r) => same(r, owner))
   // A run's lane is `r<id>`; progress no run claims has `k<project key>`.
@@ -111,9 +118,21 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
     },
     end: (run) => {
       const i = runs.findIndex((r) => r.id === run)
-      if (i >= 0) runs.splice(i, 1)
+      const ended = i >= 0 ? runs.splice(i, 1)[0] : undefined
       close(`r${run}`)
+      // A page that opened on the run hears it is over, after anything the run held was dropped (FR4-1).
+      if (ended?.attached) send({ root: ended.root, projectKey: ended.key, stage: '', pct: 100, run, ...(ended.ask !== undefined ? { ask: ended.ask } : {}), done: true })
     },
+    openRun: (owner) => {
+      for (let i = runs.length - 1; i >= 0; i--) {
+        const r = runs[i]
+        if (!same(r, owner)) continue
+        r.attached = true
+        return r.id
+      }
+      return null
+    },
+    askOf: (run) => runs.find((r) => r.id === run)?.ask,
     drop: (key, root = '') => {
       dropOwned({ root, key })
     },

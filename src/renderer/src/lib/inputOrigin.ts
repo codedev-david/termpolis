@@ -1,27 +1,33 @@
 /**
- * Where a pane's input came from (FLAKES R3, FR3-3). Main counts a write as a person's typing, which makes the world
- * compile give way, only when the page tags it 'user', and it reads no bytes to decide: a tag is the whole answer. So
- * the tag has to follow where the data came from, never what it looks like. Shift+F3 is `CSI 1;2R`, the same bytes as
- * a cursor-position reply, and a focus report `CSI I` is no key at all.
+ * Where a pane's input came from (FLAKES R3, FR3-3; R4, FR4-4). Main counts a write as a person's typing, which makes
+ * the world compile give way, only when the page tags it 'user', and it reads no bytes to decide: a tag is the whole
+ * answer. So the tag has to follow where the data came from, never what it looks like. Shift+F3 is `CSI 1;2R`, the same
+ * bytes as a cursor-position reply, and a focus report `CSI I` is no key at all.
  *
  * xterm emits everything through one onData: a person's keys, a paste, an IME's text, and also its own focus reports,
- * mouse reports and answers to the program's queries (DA, CPR, colours). The keys, paste and composition are emitted
- * while xterm handles the browser's event for them, in the same turn, and the rest never is: a focus report comes from
- * a focus event, a mouse report from a mouse event, an answer from parsing the program's output. So the pane's data is
- * a person's while the event being handled (`window.event`) is a real keyboard, input, paste, composition or drop
- * event in that pane, or while the pane itself replays one (a paste made after the clipboard answered, `during`).
+ * mouse reports and answers to the program's queries (DA, CPR, colours). The keys and paste are emitted while xterm
+ * handles the browser's event for them, in the same turn, and the rest never is: a focus report comes from a focus
+ * event, a mouse report from a mouse event, an answer from parsing the program's output. So the pane's data is a
+ * person's while the event being handled (`window.event`) is a real keyboard, input, paste, composition or drop event in
+ * that pane, or while the pane itself replays one (a paste made after the clipboard answered, `during`).
  *
- * xterm hands an IME's committed text over in a 0 ms timer of its own, started by its compositionend handler (and by a
- * keydown the IME holds, keyCode 229), not in the event's turn. Those two events keep the origin a person's until a
- * timer started after xterm's has run, so that text is tagged and nothing later is.
+ * xterm hands an IME's committed text over later, in a 0 ms timer of its own that its compositionend handler starts.
+ * No time window decides that text (FR4-4): compositionend keeps the text it committed, once, and the next data equal
+ * to it is a person's and uses it up. Anything else, a program's CPR or DA reply included, is not, however soon it
+ * comes. A commit with no text keeps nothing, and a commit xterm never sends is dropped at the next key: xterm sends a
+ * pending commit in that key's own handling, which the key's event already tags.
  */
 
 /** The events whose handling makes the data xterm emits a person's. */
 const PERSON_EVENTS = new Set(['keydown', 'keypress', 'beforeinput', 'input', 'paste', 'compositionend', 'drop'])
 
+/** Keys that leave an IME's composition going: the IME's own key (229) and Shift, Control and Alt (as xterm's keydown). */
+const KEEPS_COMPOSING = new Set([229, 16, 17, 18])
+
 export interface InputOrigin {
-  /** True while the data xterm emits now is a person's input in this pane. */
-  active(): boolean
+  /** Whether `data`, which xterm emits now, is a person's input in this pane. Ask it once for each emission: an IME's
+   *  commit it matches is used up. */
+  tag(data: string): boolean
   /** Runs `fn` as a person's input: a paste the pane makes after the clipboard answers it. */
   during<T>(fn: () => T): T
   /** Stops watching the pane. */
@@ -33,8 +39,6 @@ export interface InputOriginDeps {
   currentEvent?: () => Event | undefined
   /** Whether an event is the browser's own, not one a script made. */
   trusted?: (e: Event) => boolean
-  /** Runs `fn` in a later turn (a 0 ms timer). */
-  later?: (fn: () => void) => void
 }
 
 const browserEvent = (): Event | undefined => (globalThis as { event?: Event }).event
@@ -49,23 +53,28 @@ export function trustScriptEventsForTests(on: boolean): void {
 export function watchInputOrigin(host: HTMLElement, deps: InputOriginDeps = {}): InputOrigin {
   const currentEvent = deps.currentEvent ?? browserEvent
   const trusted = deps.trusted ?? ((e: Event): boolean => e.isTrusted || trustScriptEvents)
-  const later = deps.later ?? ((fn: () => void): void => { setTimeout(fn, 0) })
   let replaying = 0
-  let composing = 0
+  /** The text the last composition committed, until xterm sends it (or a key drops it). */
+  let committed: string | null = null
   const inHost = (e: Event): boolean => e.target instanceof Node && host.contains(e.target)
-  // Captured on the host, so it runs before xterm's own handler on its textarea starts the timer that commits the text;
-  // a timer started from a timer started now runs after that one.
+  // Captured on the host, so each runs before xterm's own handler on its textarea.
   const onCommit = (e: Event): void => {
     if (!trusted(e)) return
-    if (e.type === 'keydown' && (e as KeyboardEvent).keyCode !== 229) return
-    composing++
-    later(() => later(() => { composing-- }))
+    const text = (e as CompositionEvent).data
+    committed = typeof text === 'string' && text !== '' ? text : null
+  }
+  const onKey = (e: Event): void => {
+    if (trusted(e) && !KEEPS_COMPOSING.has((e as KeyboardEvent).keyCode)) committed = null
   }
   host.addEventListener('compositionend', onCommit, true)
-  host.addEventListener('keydown', onCommit, true)
+  host.addEventListener('keydown', onKey, true)
   return {
-    active: () => {
-      if (replaying > 0 || composing > 0) return true
+    tag: (data) => {
+      if (committed !== null && data === committed) {
+        committed = null
+        return true
+      }
+      if (replaying > 0) return true
       const e = currentEvent()
       return e !== undefined && PERSON_EVENTS.has(e.type) && trusted(e) && inHost(e)
     },
@@ -74,8 +83,9 @@ export function watchInputOrigin(host: HTMLElement, deps: InputOriginDeps = {}):
       try { return fn() } finally { replaying-- }
     },
     dispose: () => {
+      committed = null
       host.removeEventListener('compositionend', onCommit, true)
-      host.removeEventListener('keydown', onCommit, true)
+      host.removeEventListener('keydown', onKey, true)
     },
   }
 }

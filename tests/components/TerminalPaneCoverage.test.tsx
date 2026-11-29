@@ -901,6 +901,56 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
           expect(H.webglAddons).toHaveLength(2)
         })
 
+        // FLAKES R4 (FR4-3, Codex R4 Medium TerminalPane.tsx:1347, probe webglPartialConstruction): an addon attaches its
+        // canvases to xterm's screen element while it activates, and one that throws before it registers their cleanup
+        // left them there through its dispose. The screen is put back exactly as it was.
+        it('an activation that attached two canvases and threw leaves no canvas behind and the screen as it was', async () => {
+          let screen: HTMLElement | null = null
+          H.term.open.mockImplementation((el: HTMLElement) => {
+            screen = document.createElement('div')
+            screen.className = 'xterm-screen'
+            screen.append(document.createElement('div'), document.createElement('span')) // xterm's own children
+            el.appendChild(screen)
+          })
+          H.term.loadAddon.mockImplementation((a: any) => {
+            if (!H.webglAddons.includes(a)) return
+            ;(screen as HTMLElement).append(document.createElement('canvas'), document.createElement('canvas'))
+            throw new Error('activate: shader failed') // before the canvases' cleanup is registered: dispose leaves them
+          })
+          try {
+            render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+            const own = Array.from((screen as unknown as HTMLElement).children)
+            ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+            await answered()
+            expect(H.webglAddons[0].dispose).toHaveBeenCalledTimes(1)
+            expect(host().querySelectorAll('canvas')).toHaveLength(0)
+            expect(Array.from((screen as unknown as HTMLElement).children)).toEqual(own)
+          } finally {
+            H.term.open.mockImplementation(() => undefined)
+            H.term.loadAddon.mockImplementation(() => undefined)
+          }
+        })
+
+        it('an addon that cannot be made, with a screen element, leaves the screen as it was', async () => {
+          let screen: HTMLElement | null = null
+          H.term.open.mockImplementation((el: HTMLElement) => {
+            screen = document.createElement('div')
+            screen.className = 'xterm-screen'
+            screen.append(document.createElement('canvas'))
+            el.appendChild(screen)
+          })
+          H.webglThrows.on = true
+          try {
+            render(<TerminalPane {...defaultProps} terminalId="term-a" />)
+            ProbeWorker.made[0].answer('ANGLE (Apple M2)')
+            await answered()
+            expect((screen as unknown as HTMLElement).querySelectorAll('canvas')).toHaveLength(1) // xterm's own stays
+          } finally {
+            H.webglThrows.on = false
+            H.term.open.mockImplementation(() => undefined)
+          }
+        })
+
         // Opus R3 L2: a context the browser restores after a loss keeps WebGL only while the page's answer is hardware.
         it('a context restored when the page answers none drops to the DOM, and one restored on hardware keeps WebGL', async () => {
           const a = render(<TerminalPane {...defaultProps} terminalId="term-a" />)

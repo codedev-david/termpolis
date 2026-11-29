@@ -133,13 +133,22 @@ export interface WorldReadResult {
  *  id for the call it belongs to (a compile, re-layout or clone the page asked for), carried from the host's source of
  *  it (FLAKES R2, FX-1); none for a run no call asked for (a watcher's recompile, a background refresh). `ask`: the page's
  *  own number for the call, when it gave one (FLAKES R3, FR3-1), so it shows the run it waits on and no other. */
-export interface WorldProgressEvent { root: string; projectKey: string; stage: string; pct: number; run?: number; ask?: number }
+export interface WorldProgressEvent {
+  root: string; projectKey: string; stage: string; pct: number; run?: number; ask?: number
+  /** The run is over (FLAKES R4, FR4-1): sent once, only for a run a page opened on (world:attach), which lets go of it. */
+  done?: true
+}
 /** A stored world changed after files changed (the watcher's recompile finished). */
 /** A world was saved; with `error`, the run that drew a first map ended without one (the pane shows the error). */
 export interface WorldUpdatedEvent {
   root: string; projectKey: string; error?: string
   /** The world changed test status only (CI's late answer, WP4b fix round 1, M6): the pane restyles the parts in place. */
   statusOnly?: true
+  /** Main's id for the run whose world, first map or failure this is (FLAKES R4, FR4-1); none for a watcher's save or a
+   *  run no call asked for. Main tells only the page that waits on that run. */
+  run?: number
+  /** The page's own number for the call that run belongs to (FR4-1), as on progress. */
+  ask?: number
 }
 /** PENDING SIGN-OFF (WP4b F-R6): what a mapping the person stopped (world:compile-cancel) answers. */
 export const COMPILE_STOPPED_MESSAGE = 'Lumopolis stopped mapping this project.'
