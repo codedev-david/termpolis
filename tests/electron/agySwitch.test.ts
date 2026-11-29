@@ -396,7 +396,8 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
   const PROBE = LINE.slice(0, 16)
   const REST = LINE.slice(16)
 
-  /** A shell that reports nothing, reads at once and draws what it was sent late, printing a dot every 4 s meanwhile: the first part
+  /** A shell that reports nothing, reads at once and draws what it was sent late, setting its title every 4 s meanwhile (output that draws
+   *  nothing on the line, which must end with what was typed, HOLD-C R6 H6-3): the first part
    *  `probeMs[0]` after it was typed (the probe-first look at where it lands) and `probeMs[1]` the second time (the ordinary steps), and
    *  the rest `restMs` after that (never, when it is Infinity). agy itself never comes back. */
   function slowest(probeMs: [number, number], restMs: number) {
@@ -410,7 +411,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       while (later.length > 0 && later[0].at <= now) raw += later.shift()!.text
     }
     const echo = (d: string, after: number): void => {
-      for (let t = 4000; t < after && t < 200_000; t += 4000) later.push({ at: now + t, text: '.' })
+      for (let t = 4000; t < after && t < 200_000; t += 4000) later.push({ at: now + t, text: '\x1b]0;.\x07' })
       if (after !== Infinity) later.push({ at: now + after, text: d })
     }
     const io: SwitchIO = {

@@ -318,7 +318,7 @@ export function spawnTerminal(
     ...(promptNonce !== null && shellKind !== 'cmd' ? { [PROMPT_NONCE_ENV]: promptNonce } : {}),
   } as Record<string, string>
   // Every terminal's output is checked: a shell given no nonce prints no mark that counts, whatever it prints.
-  const marks = createPromptMarkFilter(promptNonce, { conpty: process.platform === 'win32' })
+  const marks = createPromptMarkFilter(promptNonce)
   promptFilters.set(id, { filter: marks, marked: promptNonce !== null })
   const args = [
     ...getShellArgs(executable),
