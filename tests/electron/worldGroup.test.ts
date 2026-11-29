@@ -230,7 +230,19 @@ describe('resolveImport', () => {
   })
 })
 
+it('seeds districts from the children of packages and apps together', () => {
+  const g = groupProject(snap({}, ['apps/admin/index.ts', 'apps/web/index.ts', 'packages/auth/index.ts', 'packages/ui/index.ts']), [])
+  expect(g.districts.map((d) => d.id)).toEqual(['d-apps-admin', 'd-apps-web', 'd-packages-auth', 'd-packages-ui'])
+})
+
 describe('groupProject', () => {
+  it('keeps the majority folder when packages and apps together hold only a minority', () => {
+    const g = groupProject(snap({}, [
+      'apps/admin/index.ts', 'packages/ui/index.ts', 'feature/a/index.ts', 'feature/b/index.ts', 'feature/c/index.ts'
+    ]), [])
+    expect(g.districts.map((d) => d.id)).toEqual(['d-apps', 'd-feature-a', 'd-feature-b', 'd-feature-c', 'd-packages'])
+  })
+
   it('every fork/worker target becomes its own building with process = target name', () => {
     const s = snap({
       'src/main/index.ts': ['./store', './util', 'electron', './util.js'],

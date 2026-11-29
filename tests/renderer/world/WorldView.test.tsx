@@ -378,8 +378,13 @@ describe('WorldView', () => {
     expect(viewer().play).toHaveBeenCalledTimes(1)
   })
 
-  it('a world with no tours shows a disabled tours menu', async () => {
-    bridge({ worldGet: vi.fn(async () => ok({ ...minimal(), tours: [] })) })
+  it('a one-part world shows a disabled tours menu', async () => {
+    const doc = minimal()
+    const [building] = doc.buildings
+    const district = doc.districts.find(({ id }) => id === building.districtId)!
+    bridge({ worldGet: vi.fn(async () => ok({
+      ...doc, districts: [{ ...district, members: [building.id] }], buildings: [building], edges: [], tours: []
+    })) })
     await mount()
     const select = screen.getByRole('combobox', { name: 'Tours' }) as HTMLSelectElement
     expect(select.disabled).toBe(true)
