@@ -595,6 +595,8 @@ interface Tx {
   open: boolean
   root: Tx
   writes: Set<Promise<void>>
+  /** An older key's read for adoption: a file that cannot be read is not logged here; adoption's back-off logs once. */
+  quiet: boolean
 }
 
 /** DSN R8 (D8-1): the one sequential owner a handle stands for: its transaction, the tail of the calls handed the handle
@@ -751,11 +753,11 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   }
 
   /** The stored annotations, read strictly: a file that cannot be read rejects (ANNOTATIONS_READ_FAILED). */
-  const readStrict = async (file: string, what: string): Promise<StoredForWrite> => {
+  const readStrict = async (file: string, what: string, quiet = false): Promise<StoredForWrite> => {
     try {
       return parse(await readRaw(file))
     } catch (err) {
-      console.warn(`[world annotations] a world's annotations could not be read${what}: ${String(err)}`)
+      if (!quiet) console.warn(`[world annotations] a world's annotations could not be read${what}: ${String(err)}`)
       throw new WorldReadError('ANNOTATIONS_READ_FAILED')
     }
   }
@@ -812,7 +814,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
   }
 
   /** The stored annotations as the transaction holds them. Rejects (ANNOTATIONS_READ_FAILED) when they cannot be read. */
-  const readTx = (tx: Tx): Promise<StoredForWrite> => readStrict(tx.file, ', so nothing was added')
+  const readTx = (tx: Tx): Promise<StoredForWrite> => readStrict(tx.file, ', so nothing was added', tx.quiet)
 
   /**
    * DSN R8 (D8-1): runs `write`, one of the transaction `tx`'s writes, only while it may write: while `tx` runs and the
@@ -885,8 +887,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  landed, then (DSN R8, D8-2) the ops settleOp fenced on the file written down as refused. Rejects, writing nothing, when
    *  the annotations cannot be read, or the design or record cannot be while entries are pending; rejects when the settling
    *  or fencing write fails. `root`: the transaction holding the queue, for one run inside it (D8-1). */
-  const begin = async (key: string, root?: Tx): Promise<Tx> => {
-    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set() }
+  const begin = async (key: string, root?: Tx, quiet = false): Promise<Tx> => {
+    const tx: Tx = { key, file: fileOf(key), folder: folderId(folder), ops: [], recorded: new Set(), open: true, root: undefined as unknown as Tx, writes: new Set(), quiet }
     tx.root = root ?? tx
     const { pending } = await readTx(tx)
     if (pending.length > 0) {
@@ -1231,9 +1233,10 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       for (const old of wanted) {
         // DSN R8 (D8-3): an older key's file is read as a transaction reads it, in this queue: the pending entries it holds are
         // settled first (a crash, a failed commit), and only the claims it then shows are copied: a note hidden under an id
-        // there, or a pending add that never committed, never reaches the new key.
+        // there, or a pending add that never committed, never reaches the new key. It reads quietly: a key held through
+        // every try logs once, when it is given up on (M5), not on every open's read.
         try {
-          const { all } = await readTx(await begin(old))
+          const { all } = await readTx(await begin(old, undefined, true))
           const claims = shownClaims(all, await readMoved(movedOf(old)))
           if (Object.keys(claims).length > 0) found.push([old, claims])
         } catch {
