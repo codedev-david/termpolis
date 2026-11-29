@@ -394,3 +394,108 @@ describe('DSN R8: the edges of the rulings', () => {
     expect(await pendingAdoptionKeys(dir, 'new')).toEqual(['old'])
   }))
 })
+
+describe('DSN R8: what each guard alone decides', () => {
+  it('D8-1: a handle whose function settled rejects at once, not behind a call of its own still landing', () => sandbox(async (dir) => {
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })
+    let landing!: () => void
+    const started = new Promise<void>((r) => { landing = r })
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes('slow')) {
+          landing()
+          await held
+        }
+        await write(file, text)
+      }
+    })
+    let kept: StoreTx | undefined
+    let slow: Promise<void> = Promise.resolve()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const done = a.transact('k', async (tx) => {
+        kept = tx
+        slow = a.add('k', 'b1', note('slow'), { tx })
+        await started
+      })
+      // The function settled; its write still lands, so the transaction is still ending.
+      await sleep(10)
+      expect(await race(a.add('k', 'b1', note('late'), { tx: kept }).catch((e: unknown) => e), 300)).toMatchObject({ code: 'TX_ENDED' })
+      release()
+      await done
+      await slow
+    } finally {
+      release()
+      warn.mockRestore()
+    }
+    expect(texts((await a.list('k')).b1)).toEqual(['slow'])
+  }))
+
+  it('D8-1: a handle of a transaction on another folder stands for nothing here: the call runs as any call without one', () => sandbox(async (dir) => {
+    const other = await mkdtemp(join(tmpdir(), 'dsn-r8-other-'))
+    try {
+      const a = createAnnotationStore(dir)
+      const b = createAnnotationStore(other)
+      let kept: StoreTx | undefined
+      await a.transact('k', async (tx) => { kept = tx })
+      await b.add('k', 'b1', note('here'), { tx: kept })
+      expect(await b.reading('k', async () => 'read', kept)).toBe('read')
+      expect(texts((await b.list('k')).b1)).toEqual(['here'])
+    } finally {
+      await rm(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }))
+
+  it('D8-1: a strict read through an ended handle rejects TX_ENDED for another key of the folder too', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    await a.add('k2', 'b1', note('there'))
+    let kept: StoreTx | undefined
+    await a.transact('k', async (tx) => { kept = tx })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await expect(a.listStrict('k2', undefined, kept)).rejects.toMatchObject({ code: 'TX_ENDED' })
+    } finally {
+      warn.mockRestore()
+    }
+  }))
+
+  it('D8-1: a strict read through the handle waits on its chain for the add handed it before, and sees that add', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        if (text.includes('first')) await sleep(60)
+        await write(file, text)
+      }
+    })
+    await a.transact('k', async (tx) => {
+      const first = a.add('k', 'b1', note('first'), { tx })
+      const seen = await a.listStrict('k', undefined, tx)
+      expect(texts(seen.byItem.b1)).toEqual(['first'])
+      await first
+    })
+  }))
+
+  it('D8-3: a rename copy taken back keeps the notes hidden under an id beside the ones it shows (each capped apart)', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    for (let i = 1; i <= MAX_ANNOTATIONS_PER_ITEM; i++) await a.add('k', 'a', note(`a${i}`))
+    await a.copyRenamed('k', { a: 'b' })
+    for (let i = 1; i <= MAX_ANNOTATIONS_PER_ITEM; i++) await a.add('k', 'a', note(`n${i}`))
+    await a.add('k', 'z', note('z1'))
+    // A copy whose notes file is written (its entry pending) but whose record never is: the next transaction takes it back.
+    const crashed = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        await write(file, text)
+        throw Error('stopped after notes rename')
+      }
+    })
+    await expect(crashed.copyRenamed('k', { z: 'y' })).rejects.toThrow('stopped')
+    await a.add('k', 'other', note('next'))
+    const file = JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8')) as Record<string, Array<{ text: string }>>
+    expect(file[PENDING_KEY]).toBeUndefined()
+    expect(file.a.filter((c) => c.text.startsWith('a'))).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+    const shown = await a.list('k')
+    expect(texts(shown.a)).toEqual(Array.from({ length: MAX_ANNOTATIONS_PER_ITEM }, (_, i) => `n${i + 1}`))
+    expect(shown.y).toBeUndefined()
+    expect(texts(shown.z)).toEqual(['z1'])
+  }))
+})
