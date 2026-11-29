@@ -106,7 +106,8 @@ describe('stopping the first mapping of a project (WP4b F-R6)', () => {
     await h.init()
     const reads = gate()
     h.state.readGate = reads.wait
-    const snapshot = h.call<GraphSnapshot>('snapshotFromFiles', '/r', early)
+    // Main's run, as a person's mapping always is: only a run draws a first map (FLAKES R4, FR4-2).
+    const snapshot = h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early, run: 1 })
     await until(() => h.readSource.mock.calls.length > 0 && h.failures().length === 0 && h.out.some((m) => m.kind === 'updated'))
     const asked = h.readSource.mock.calls.length
     expect(await h.call('cancelCompile', 'k1')).toEqual({ ok: true, result: true })
