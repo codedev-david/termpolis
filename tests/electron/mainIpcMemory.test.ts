@@ -4161,7 +4161,9 @@ describe('Lumopolis world wiring in index.ts', () => {
     expect(world.client.get).toHaveBeenCalledWith('/repos/x', { provisional: true })
     expect(await invoke('world:compile', { root: '/repos/x' })).toEqual({ success: true, data: { projectKey: 'k' } })
     expect(await invoke('world:relayout', { root: '/repos/x' })).toEqual({ success: true, data: { projectKey: 'k' } })
-    expect(world.client.relayout).toHaveBeenCalledWith('/repos/x')
+    // Each call goes with its pacer id, which the host's progress for it carries back (FLAKES R2, FX-1).
+    expect(world.client.compile).toHaveBeenCalledWith('/repos/x', { run: expect.any(Number) })
+    expect(world.client.relayout).toHaveBeenCalledWith('/repos/x', { run: expect.any(Number) })
   })
 
   it('world:ask runs the agent read-only with no memory write, through runHeadless', async () => {
@@ -4314,7 +4316,7 @@ describe('Lumopolis world wiring in index.ts', () => {
     world.client.whenCompiled.mockImplementationOnce(() => new Promise<void>((r) => { compiled = r }))
     // The build never settles here, yet the snapshot answers: the hook does not wait on it.
     expect(await world.opts.snapshot('/repos/y')).toEqual({ root: '/repos/y', files: ['h.ts'], symbols: [], callEdges: [], fileImports: { 'h.ts': [] } })
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repos/y')
+    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repos/y', undefined)
     expect(world.client.whenCompiled).toHaveBeenCalledWith('/repos/y')
     await new Promise((r) => setTimeout(r, 5))
     expect(cg.buildCodeGraph).not.toHaveBeenCalled()
@@ -4407,9 +4409,9 @@ describe('Lumopolis world wiring in index.ts', () => {
   it('a world is never compiled from a code graph still being swept: the graph holds only the files read so far, so the world lists the folder itself', async () => {
     world.client.snapshotFromFiles.mockClear()
     cg.graphSweeping.mockReturnValueOnce(true)
-    const snap = await world.opts.snapshot('/repo/mid-sweep')
+    const snap = await world.opts.snapshot('/repo/mid-sweep', 7)
     expect(cg.graphSweeping).toHaveBeenCalledWith('key:/repo/mid-sweep')
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/mid-sweep')
+    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/mid-sweep', 7) // the run's id goes with it (FX-1)
     expect(snap.files).toEqual(['h.ts'])
     // Once the sweep is over the graph is the project again, and no listing is made.
     world.client.snapshotFromFiles.mockClear()
@@ -4423,7 +4425,7 @@ describe('Lumopolis world wiring in index.ts', () => {
     world.client.snapshotFromFiles.mockResolvedValueOnce(empty)
     // In its own plain words (WP4b F-R9): a snapshot with no reason reads as an empty folder.
     await expect(world.opts.snapshot('/mnt/gone')).rejects.toThrow('This folder has no files Lumopolis can map yet.')
-    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/mnt/gone') // it did look first
+    expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/mnt/gone', undefined) // it did look first
     // Through the real ipc handler: a rejected compile is answered err(message), never a saved world.
     world.client.compile.mockImplementationOnce(async (root: string) => world.opts.snapshot(root))
     cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
