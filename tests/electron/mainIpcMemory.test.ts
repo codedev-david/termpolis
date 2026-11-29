@@ -275,6 +275,7 @@ const cg = vi.hoisted(() => ({
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`),
   graphSnapshot: vi.fn((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any),
   graphSweeping: vi.fn((_key: string) => false),
+  graphStale: vi.fn((_key: string) => false),
   resolveCodeRefs: vi.fn(() => [{ symbol: 'foo', file: 'a.ts' }]),
   resolveToken: vi.fn(() => ({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })),
   ALL_REPOS: '__ALL_REPOS__',
@@ -1199,6 +1200,9 @@ describe('memory:ingest-code', () => {
     // Async read, not readFileSync — the watch path starves the loop exactly like the full sweep.
     expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
     expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
+    // Confined as the sweep is (WP6 F09): a watched file linked out of the project is never read.
+    await expect(readFile('/repos/x/outside.ts')).rejects.toThrow('outside the folder')
+    expect(fsMock.promises.readFile).not.toHaveBeenCalledWith('/outside.ts', 'utf8')
   })
 
   it('hands the re-index promise back to the watch gate, so two re-indexes never overlap', async () => {
@@ -4400,6 +4404,39 @@ describe('Lumopolis world wiring in index.ts', () => {
     world.client.snapshotFromFiles.mockClear()
     expect((await world.opts.snapshot('/repo/mid-sweep')).files).toEqual(['a.ts'])
     expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
+  })
+
+  // WP6 fix round 2, W2-3 (P19/F09 upgrade): a code graph saved before WP6 (an oversized file left out, a file linked
+  // out of the folder kept) is never the world's snapshot: the world lists the folder itself, and the graph is built
+  // again once, in the background after that compile, so the snapshot never waits on it. A current graph is used as is.
+  it('W2-3: a code graph saved before this format is rebuilt once in the background, and a current one is used as is', async () => {
+    const stale = new Set(['key:/repo/old'])
+    cg.graphStale.mockImplementation((key: string) => stale.has(key))
+    let finish!: (v: unknown) => void
+    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
+    try {
+      const snap = await world.opts.snapshot('/repo/old')
+      expect(cg.graphStale).toHaveBeenCalledWith('key:/repo/old')
+      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/old')
+      expect(snap.files).toEqual(['h.ts'])
+      await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+      expect((cg.buildCodeGraph.mock.calls[0] as unknown as [unknown, string])[1]).toBe('key:/repo/old')
+      // Another compile while that build runs starts no second one.
+      await world.opts.snapshot('/repo/old')
+      await new Promise((r) => setTimeout(r, 5))
+      expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
+      // Built: the graph is current, so it is the snapshot, with no listing and no build.
+      stale.delete('key:/repo/old')
+      finish({ symbols: 1, edges: 0 })
+      await new Promise((r) => setTimeout(r, 5))
+      world.client.snapshotFromFiles.mockClear()
+      expect((await world.opts.snapshot('/repo/old')).files).toEqual(['a.ts'])
+      await new Promise((r) => setTimeout(r, 5))
+      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
+      expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
+    } finally {
+      cg.graphStale.mockImplementation(() => false)
+    }
   })
 
   it('a folder with no source files is an error, so world:compile never saves an empty world; a Build it folder linked to a design may start empty', async () => {
