@@ -16,7 +16,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { extractFile, extractReferences, languageForFile, type CodeSymbol, type SymbolKind, type FileExtract } from './codeGraphExtract'
 import { extractFileTS } from './codeGraphTreeSitter'
-import { isIndexableCodeFile, discoverRepoFiles, repoListingNotes } from './codeIngest'
+import { isIndexableCodeFile, discoverRepoFiles, readProjectCode, repoListingNotes } from './codeIngest'
 import { projectKeyOf } from './projectKey'
 import { MAP_FILE_CAP } from './repoFileList'
 // A code-graph JSON is one object (not line-streamable), but reading a file past the V8 string limit
@@ -343,7 +343,7 @@ const YIELD_EVERY = 16
 /** Re-index a repo's code graph from disk — used by the file-watch freshness path (codeWatch). */
 export async function reindexRepoGraph(root: string): Promise<CodeGraphStats> {
   return buildCodeGraph(
-    { listFiles: () => discoverRepoFiles(root), readFile: (f) => fs.promises.readFile(f, 'utf8') },
+    { listFiles: () => discoverRepoFiles(root), readFile: readProjectCode(root) },
     graphKeyForRoot(root),
   )
 }
@@ -411,6 +411,8 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
     }
     if (content.length > cap) {
       sweepCounters.skippedLarge++
+      // Keep the path for Lumopolis without adding symbols or imports.
+      st.fileImports.set(file, [])
       continue
     }
     sweepCounters.parsed++
@@ -447,6 +449,7 @@ async function reindexPathsImpl(
 ): Promise<number> {
   const key = projectKey ?? activeKey
   const st = stateFor(key)
+  const cap = maxGraphFileChars()
   let n = 0
   let sinceYield = 0
   for (const file of files) {
@@ -461,6 +464,10 @@ async function reindexPathsImpl(
       content = await readFile(file)
     } catch {
       continue // gone / unreadable — leave it removed
+    }
+    if (content.length > cap) {
+      st.fileImports.set(file, [])
+      continue
     }
     const ex = (await extractFileTS(file, content)) ?? extractFile(file, content)
     if (ex) n += indexExtract(st, ex, content)
