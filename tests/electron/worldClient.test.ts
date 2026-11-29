@@ -1973,4 +1973,17 @@ describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by
       expect(annotations.settleOp.mock.calls[0]).toEqual([KEY, expect.stringMatching(/^[0-9a-f-]{36}:[0-9]+$/)])
     }
   })
+
+  it('Codex R7 MED annotations.ts:386 / worldClient.ts:675 (D10-5): an op a rejected design annotate was issued is settled, so 600 refusals after it still compact into the watermark', async () => {
+    const { nextAnnotationOp, trackedAnnotationOps } = await import('../../src/main/world/annotations')
+    const annotations = createAnnotationStore(notes)
+    const { client } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
+      t.reply = (m) => ({ kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'No part with that id.' } })
+    })
+    await expect(client.annotate('design:d1', 'b1', claim as never)).rejects.toThrow('No part with that id.')
+    const before = trackedAnnotationOps()
+    for (let i = 0; i < 600; i++) expect(await annotations.settleOp(KEY, nextAnnotationOp())).toBe('refused')
+    // Bounded: no op is left open below the refusals, so they fold into the watermark.
+    expect(trackedAnnotationOps()).toBeLessThanOrEqual(before)
+  })
 })
