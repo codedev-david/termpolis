@@ -64,6 +64,10 @@ const {
 })
 
 vi.mock('fs', () => ({ ...fsMock, default: fsMock }))
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  realpath: vi.fn(async (p: string) => p.endsWith('/outside.ts') ? '/outside.ts' : p),
+}))
 
 vi.mock('electron', () => ({
   app: {
@@ -1186,14 +1190,14 @@ describe('memory:ingest-code', () => {
     await expect(graphDeps.pause()).resolves.toBeUndefined()
     expect(graphDeps.listFiles()).toEqual(['a.ts'])
     expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/x')
-    await expect(graphDeps.readFile('a.ts')).resolves.toBe('{}')
+    await expect(graphDeps.readFile('/repos/x/a.ts')).resolves.toBe('{}')
     // It must be a REAL async read. The sweep awaits this once per file, and an `await` on the
     // already-resolved promise that an async-wrapped readFileSync returns yields only a microtask —
     // which Node drains WITHOUT running the event loop. That made the whole sweep one unbroken 2.8s
     // block: no PTY, no IPC, "(Not Responding)". This test previously asserted readFileSync, which is
     // how the freeze shipped, so pin the property that actually matters in BOTH directions.
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
   })
 
   it('keeps the graph FRESH: a watched source change re-indexes just those files', async () => {
@@ -1210,10 +1214,10 @@ describe('memory:ingest-code', () => {
     onChange('/repos/x', ['a.ts', 'b.ts'])
     expect(cg.reindexWatchedChange).toHaveBeenCalledWith('/repos/x', ['a.ts', 'b.ts'], expect.any(Function))
     const readFile = cg.reindexWatchedChange.mock.calls[0][2] as (f: string) => Promise<string>
-    await expect(readFile('a.ts')).resolves.toBe('{}')
+    await expect(readFile('/repos/x/a.ts')).resolves.toBe('{}')
     // Async read, not readFileSync — the watch path starves the loop exactly like the full sweep.
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/x/a.ts', 'utf8')
   })
 
   it('hands the re-index promise back to the watch gate, so two re-indexes never overlap', async () => {
@@ -1260,9 +1264,16 @@ describe('code-graph:build', () => {
     const deps = cg.buildCodeGraph.mock.calls[0][0]
     expect(deps.listFiles()).toEqual(['a.ts'])
     expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/y')
-    await expect(deps.readFile('a.ts')).resolves.toBe('{}')
-    expect(fsMock.promises.readFile).toHaveBeenCalledWith('a.ts', 'utf8')
-    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('a.ts', 'utf8')
+    await expect(deps.readFile('/repos/y/a.ts')).resolves.toBe('{}')
+    expect(fsMock.promises.readFile).toHaveBeenCalledWith('/repos/y/a.ts', 'utf8')
+    expect(fsMock.readFileSync).not.toHaveBeenCalledWith('/repos/y/a.ts', 'utf8')
+  })
+
+  it('rejects a discovered path whose resolved file is outside the project', async () => {
+    await invoke('code-graph:build', { repoRoot: '/repos/y' })
+    const deps = cg.buildCodeGraph.mock.calls[0][0]
+    await expect(deps.readFile('/repos/y/outside.ts')).rejects.toThrow('outside the folder')
+    expect(fsMock.promises.readFile).not.toHaveBeenCalledWith('/outside.ts', 'utf8')
   })
 
   it('degrades to {success:false,error} when the build throws', async () => {
@@ -4332,7 +4343,7 @@ describe('Lumopolis world wiring in index.ts', () => {
     await expect(deps.pause()).resolves.toBeUndefined() // sweepPause: the governor, then the typing gate
     await deps.listFiles()
     expect(mneme.discoverRepoFiles).toHaveBeenCalledWith('/repos/y')
-    await expect(deps.readFile('a.ts')).resolves.toBe('{}')
+    await expect(deps.readFile('/repos/y/a.ts')).resolves.toBe('{}')
     // A second first-world compile while that index runs starts no second one.
     cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
     await world.opts.snapshot('/repos/y')

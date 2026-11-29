@@ -21,7 +21,7 @@ import { isIgnored, isToolingPath, toolingFolderCount } from './group'
 import { access, opendir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { walkFolder, type WalkResult } from './folderWalk'
-import { cappedReads, eachLimit, READ_CONCURRENCY, readOrder } from './readCap'
+import { cappedReads, eachLimit, READ_CONCURRENCY, readOrder, SOURCE_TOO_LARGE, type SourceText } from './readCap'
 import { readRootIgnore } from './rootIgnore'
 import { configEnv, inheritedEnv, loginConfig, loginEnv } from './gitLogin'
 import { NO_GIT_MESSAGE, nodeExecFile } from './gitSource'
@@ -201,7 +201,7 @@ export interface FileSnapshotDeps {
   /** Folder-relative files under `root` (default: listSourceFiles). */
   listFiles?: (root: string) => Promise<FileListing>
   /** Reads one file by its absolute path; null or a rejection reads as absent. */
-  read: (p: string) => Promise<string | null>
+  read: (p: string) => Promise<SourceText>
   /** Files read at once (default READ_CONCURRENCY). */
   concurrency?: number
   /**
@@ -209,8 +209,8 @@ export interface FileSnapshotDeps {
    * can be drawn from it (grouping needs only paths) while the reads go on.
    */
   onListed?: (paths: GraphSnapshot) => void
-  /** Each text read, so a scan of it never has to read the file again (the compile's boundary scan). */
-  onText?: (rel: string, text: string) => void
+  /** Text or a size marker for the compile, which need not read the file again. */
+  onText?: (rel: string, text: Exclude<SourceText, null>) => void
   /** Reads done out of the reads there are, after each read. */
   onRead?: (done: number, total: number) => void
   /** Why a folder with no file to map has none (default: whyNoFiles). */
@@ -287,8 +287,9 @@ export async function snapshotFromFiles(root: string, deps: FileSnapshotDeps): P
     deps.onRead?.(++done, toRead.length)
     if (content === null) return
     readAny = true
-    // Too long to scan: shown like a file past the read cap, with no imports.
-    if (content.length > MAX_SNAPSHOT_FILE_CHARS) {
+    // Too long to scan: keep the part even when the bounded reader never loaded the text.
+    if (content === SOURCE_TOO_LARGE || content.length > MAX_SNAPSHOT_FILE_CHARS) {
+      deps.onText?.(rel, SOURCE_TOO_LARGE)
       found[i] = []
       return
     }

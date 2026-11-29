@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterAll } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { execFileSync } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
+import { promisify } from 'node:util'
+import { graphKeyForRoot, graphSnapshot, reindexRepoGraph } from '../../src/main/codeGraph'
 import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
 import {
   isIndexableCodeFile,
@@ -441,6 +443,29 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
       expect(writes.some((w) => w.content.includes('SECRET=abc'))).toBe(false) // .env never embedded
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('never indexes a tracked source symlink outside the repository', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'code-ingest-link-'))
+    try {
+      const root = path.join(dir, 'repo')
+      await fs.promises.mkdir(root)
+      await fs.promises.writeFile(path.join(dir, 'outside.ts'), 'export function outsideOnly() { return 2 }')
+      await fs.promises.writeFile(path.join(root, 'inside.ts'), 'export function insideOnly() { return 1 }')
+      await fs.promises.symlink(path.join(dir, 'outside.ts'), path.join(root, 'link.ts'))
+      const git = promisify(execFile)
+      await git('git', ['init', '-q'], { cwd: root })
+      await git('git', ['add', '--', 'inside.ts', 'link.ts'], { cwd: root })
+
+      const writes: string[] = []
+      await runCodeIngest({ write: async ({ content }) => { writes.push(content) } }, { repoRoot: root })
+      expect(writes.join('\n')).toContain('insideOnly')
+      expect(writes.join('\n')).not.toContain('outsideOnly')
+      await reindexRepoGraph(root)
+      expect(graphSnapshot(graphKeyForRoot(root), root).files).toEqual(['inside.ts'])
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true })
     }
   })
 

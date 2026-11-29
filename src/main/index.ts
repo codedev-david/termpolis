@@ -338,7 +338,7 @@ import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
 import { noFilesMessage } from '../shared/world/types'
-import { confinedReader, isCloneRoot, isFolderEmpty } from './world/folderSafety'
+import { confinedReader, isFolderEmpty } from './world/folderSafety'
 import { registerWorldIpc } from './world/ipc'
 import { registerWorldExportIpc } from './world/exportIpc'
 import { resolveExportAssets } from './world/export'
@@ -2757,7 +2757,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
       // only a microtask — Node drains those to completion WITHOUT running the event loop. That made
       // the whole repo sweep one unbroken 2.8s block: no PTY, no IPC, "(Not Responding)". A real
       // async read hits the threadpool and gives the main thread back between files.
-      codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => sweepPause() }, graphKeyForRoot(opts.repoRoot))
+      codeGraph = await buildGraphFor(opts.repoRoot)
       // Keep the graph FRESH: watch the repo and, on source-file changes (debounced), incrementally
       // re-index just the changed files (AST-first) with a full-sweep fallback — so edits show up in
       // seconds without re-parsing the whole tree. reindexWatchedChange owns the incremental-vs-full
@@ -2774,11 +2774,10 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
   } catch (e: any) { return err(e.message) }
 })
 
-/** Indexes `root` into the code graph (async reads, paused while the app sheds load). A cloned repository is
- *  someone else's content: a committed symlink never leads a read out of the clone. */
+/** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. */
 function buildGraphFor(root: string) {
   const read = (f: string): Promise<string> => fsPromises.readFile(f, 'utf8')
-  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: isCloneRoot(worldUserData, root) ? confinedReader(root, read) : read, pause: () => sweepPause() }, graphKeyForRoot(root))
+  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read), pause: () => sweepPause() }, graphKeyForRoot(root))
 }
 /** Background indexes started for a first world, one per graph key at a time. */
 const worldGraphBuilds = new Map<string, Promise<void>>()
@@ -2983,7 +2982,7 @@ function watchRepoForGraphAndWorld(repoRoot: string): boolean {
     ...fsBackedWatchDeps(
       fsWatch,
       (root, files) => {
-        const reindexed = reindexWatchedChange(root, files, (f) => fsPromises.readFile(f, 'utf8'))
+        const reindexed = reindexWatchedChange(root, files, confinedReader(root, (f) => fsPromises.readFile(f, 'utf8')))
         void Promise.resolve(reindexed).then(() => worldClient.notifyChanged(root, files))
         return reindexed
       },

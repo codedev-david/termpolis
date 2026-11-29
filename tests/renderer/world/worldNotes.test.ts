@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { cappedNotice, filesNotice, isFilesNotice, nestedCappedNotice, nextFilesNotice, provisionalNotice, readCappedNotice, savedByNewerNotice, toolingNotice, unreadableNotice } from '../../../src/renderer/src/components/World/worldNotes'
 
 describe('worldNotes: what the pane says about the files a world maps', () => {
+  it('says when files were too big to read and clears the note when they fit', () => {
+    const one = filesNotice({ filesTooLarge: 1 })
+    expect(one).toBe('One file was too big to read.')
+    expect(nextFilesNotice(null, one)).toBeNull()
+    expect(filesNotice({ filesTooLarge: 1_250 })).toBe('1,250 files were too big to read.')
+    expect(filesNotice({ filesTooLarge: 0 })).toBeNull()
+  })
+
   it('WP4a: a listing read in part says every file is shown and how many were read; a first map says it is still reading', () => {
     expect(readCappedNotice(50000, 20000)).toBe('All 50,000 files are shown, but only 20,000 were read for the lines between them.')
     expect(provisionalNotice()).toBe('Still reading the files: lines and details fill in when they are done.')
