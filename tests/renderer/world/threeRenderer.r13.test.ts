@@ -643,3 +643,135 @@ describe('Round 13, LR13-6: timers in owned slots, none after dispose', () => {
     vi.useRealTimers()
   })
 })
+
+describe('Round 13: every piece of a search, a step of its own, lands where the search in one go does', () => {
+  /** Three lines: e (the one framed), f just beside it (near the camera's looks: the clearance walks it), g far off. */
+  const lines = (): SceneModel => ({
+    districts: [district('d1', [0, 0, -150], 400)],
+    buildings: [
+      bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]), bldg('s', [-40, 0, 14]), bldg('t', [40, 0, 14]),
+      bldg('u', [-40, 0, -300]), bldg('v', [40, 0, -300]),
+    ],
+    conduits: [conduit('e', [-40, 0, 0], [40, 0, 0]), conduit('f', [-40, 0, 14], [40, 0, 14]), conduit('g', [-40, 0, -300], [40, 0, -300])],
+    orbs: [],
+  })
+  /** Line `id`'s pick tube (the hidden one), and the middle of its ring `ring` in the world (its 5 corners' mean). */
+  const tubeOf = (id: string): THREE.Mesh => withData(sceneOf(), 'edgeId').filter((m) => m.userData.edgeId === id && !(m.material as THREE.Material).visible)[0]
+  const ringAt = (m: THREE.Mesh, ring: number): THREE.Vector3 => {
+    sceneOf().updateMatrixWorld()
+    const at = m.geometry.getAttribute('position')
+    const c = new THREE.Vector3()
+    for (let k = 0; k < 5; k++) c.add(new THREE.Vector3().fromBufferAttribute(at, ring * 6 + k))
+    return c.divideScalar(5).applyMatrix4(m.matrixWorld)
+  }
+  /** Every ray cast also hits `tube` at `at`, twice, nearest of all (`only`: and nothing else). Undone by the result. */
+  function fakeHits(tube: THREE.Mesh, at: THREE.Vector3, only: boolean): () => void {
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      const fakes = [1e-4, 2e-4].map((distance) => ({ distance, point: at.clone(), object: tube }) as THREE.Intersection)
+      return only ? fakes : [...fakes, ...real]
+    } as typeof cast)
+    return () => spy.mockRestore()
+  }
+
+  it.each(['real', 'a far line in front of every hit', 'only a far line hit'] as const)('three lines, the rays %s: a cap of a single unit lands exactly where the search in one go does', (rays) => {
+    const land = (over: Partial<Opts>): { camera: Cam; steps: number } => {
+      let steps = 0
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: Infinity, lookSliceMs: Infinity, ...over, lookStep: () => { steps++ } })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(lines(), smallText(), false)
+      h.frames.step()
+      void r.flyTo({ pos: [0, 40, 120], target: [0, 0, 0] }, true)
+      r.setSelected('e')
+      h.frames.step()
+      fakeTimers()
+      const g = tubeOf('g')
+      const undo = rays === 'real' ? (): void => {} : fakeHits(g, ringAt(g, 12), rays === 'only a far line hit')
+      try {
+        r.setCardReserve(380, 100)
+        r.stopChanges() // a new pose: the world measured again
+        void r.frame(['e'], false)
+        settleAll()
+        h.frames.run(400)
+        return { camera: r.getCamera(), steps }
+      } finally {
+        undo()
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const whole = land({})
+    const one = land({ lookUnits: 1 })
+    expect(one.camera).toEqual(whole.camera)
+    expect(one.steps).toBeGreaterThan(whole.steps * 4)
+  })
+
+  it("a click on a line by its end picks the end's building, the search for that end spread over steps as any other", () => {
+    const pickAt = (over: Partial<Opts>): ReturnType<ThreeRenderer['pick']> => {
+      const { r } = setup(0, 0, over)
+      const e = tubeOf('e')
+      const undo = fakeHits(e, ringAt(e, 0), true)
+      try {
+        return r.pick(400, 300)
+      } finally {
+        undo()
+        r.dispose()
+      }
+    }
+    expect(pickAt({})).toEqual({ kind: 'node', id: 'p' })
+    expect(pickAt({ lookUnits: 1 })).toEqual({ kind: 'node', id: 'p' })
+  })
+
+  it("Round 13, LR13-3: a hand that moves the camera between a frame and the search's slice ends the search in that slice, nothing searched", () => {
+    fakeTimers()
+    let steps = 0
+    const { r } = setup(0, 0, { lookStep: () => { steps++ } })
+    try {
+      void r.frame(['e'], true)
+      h.frames.step() // the slice's frame: its task queued
+      const n = steps
+      r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -0.001, bubbles: true, cancelable: true }))
+      const hand = r.getCamera()
+      vi.advanceTimersByTime(1) // the slice
+      expect(steps).toBe(n)
+      expect(vi.getTimerCount()).toBe(0) // nothing queued after it
+      cycle(250)
+      expect(steps).toBe(n)
+      expect(r.getCamera().pos[2]).toBeCloseTo(hand.pos[2], 8)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("Round 13, LR13-5: a kept look's check under way when the view is resized is only re-aimed by the resize, and checked afresh at the size that held", () => {
+    const land = (during: boolean): { camera: Cam; went: boolean } => {
+      resizeHost(h.host, 800, 600) // each run from the same size
+      fakeTimers()
+      let steps = 0
+      const { r, resize } = setup(Infinity, 0, { lookUnits: 1, lookStep: () => { steps++ } })
+      try {
+        void r.frame(['e'], true)
+        settleAll()
+        r.setCardReserve(380, 100) // the kept look checked, a step a frame
+        cycle(2)
+        const n = steps
+        cycle(1)
+        const went = steps > n // still under way
+        if (!during) settleAll()
+        resize(700)
+        settleAll()
+        h.frames.run(400)
+        return { camera: r.getCamera(), went }
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const after = land(false)
+    const during = land(true)
+    expect([after.went, during.went]).toEqual([true, true])
+    expect(during.camera).toEqual(after.camera)
+  })
+})

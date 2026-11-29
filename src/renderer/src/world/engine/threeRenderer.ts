@@ -2039,16 +2039,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const chunkBalls = new WeakMap<THREE.BufferGeometry, Float64Array>()
   const pickBall = new THREE.Sphere()
+  /** A pick shape's index: every pick shape (a floor's box, an orb's sphere, a line's tube) is indexed (chunksOf). */
+  const indexOf = (geo: THREE.BufferGeometry): THREE.BufferAttribute => geo.getIndex() as THREE.BufferAttribute
   /** What working out a shape's balls costs (chunksOf): reading each of its corners, twice over. */
   function chunkCost(geo: THREE.BufferGeometry): number {
     if (chunkBalls.has(geo)) return 1
-    return 2 * Math.max(geo.getIndex()?.count ?? 0, geo.getAttribute('position').count)
+    return 2 * Math.max(indexOf(geo).count, geo.getAttribute('position').count)
   }
   function chunksOf(geo: THREE.BufferGeometry): Float64Array {
     const known = chunkBalls.get(geo)
     if (known) return known
     const at = geo.getAttribute('position')
-    const ix = geo.getIndex() as THREE.BufferAttribute // every pick shape (a box, a sphere, a tube) is indexed
+    const ix = indexOf(geo)
     const corners = ix.count
     const tris = Math.ceil(corners / 3 / PICK_CHUNK)
     if (tris === 1) {
@@ -2075,7 +2077,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** How many triangles a ray cast at `o` may test (its pick shape's, all of them at worst). */
   function trianglesOf(o: THREE.Object3D): number {
     const geo = (o as THREE.Mesh).geometry
-    return Math.ceil((geo.getIndex()?.count ?? geo.getAttribute('position').count) / 3)
+    return Math.ceil(indexOf(geo).count / 3)
   }
   /**
    * The world as a line's search measures it (Round 13, LR13-1 and LR13-2), once per pose of the world and tier
@@ -2115,6 +2117,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const { objs } = m
     // Each pick object's matrix in the world, worked out down its chain of parents from the first not yet placed
     // (three's updateMatrixWorld from the root, done here a chain at a time): its rays and its balls are the pose's.
+    // Nothing in the world turns an object's matrixAutoUpdate off, so every matrix is made from its position.
     const placed = new Set<THREE.Object3D>()
     const chain: THREE.Object3D[] = []
     for (const o of objs) {
@@ -2124,7 +2127,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       units += chain.length * MATRIX_UNITS
       for (let k = chain.length - 1; k >= 0; k--) {
         const q = chain[k]
-        if (q.matrixAutoUpdate) q.updateMatrix()
+        q.updateMatrix()
         if (q.parent) q.matrixWorld.multiplyMatrices(q.parent.matrixWorld, q.matrix)
         else q.matrixWorld.copy(q.matrix)
         placed.add(q)
@@ -2323,7 +2326,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       batch.push(o)
       cost += c
     }
-    if (batch.length > 0) cast()
+    cast() // the last batch (none, for no objects: a ray at nothing)
     if (full(hits.length)) {
       yield
       aim()
@@ -2456,9 +2459,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * a kept look (lineLook) rather than searching.
    */
   let looking: {
-    e: EdgeRec; key: string; run: LineSearch; gen: number; best: { shot: Shot | null } | null; paused: boolean; state: { held: boolean }
+    e: EdgeRec; key: string; run: LineSearch; best: { shot: Shot | null } | null; paused: boolean; state: { held: boolean }
   } | null = null
-  let lookGen = 0
   /**
    * A search just ended: its shot, given the rig once (lineShot) as the search in one go would have given it. The rig
    * asks for the shot of the line the search was for: only a new framing (frame, which drops the search) changes it.
@@ -2466,9 +2468,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let landed: Shot | null = null
   const lookSliceMs = opts.lookSliceMs ?? LOOK_SLICE_MS
   const lookShotMs = opts.lookShotMs ?? LOOK_SHOT_MS
-  /** Drops the search under way: its queued frame and slice are cancelled, and a slice already running finds another generation. */
+  /** Drops the search under way: its queued frame and slice are cancelled, and a slice already running finds none. */
   function dropLook(): void {
-    lookGen++
     looking = null
     stopSlices()
   }
@@ -2506,16 +2507,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The next slice in a task of its own after the next frame: the frame drawn first, the slice not in its task. */
   function nextSlice(): void {
     stopSlices()
-    const gen = lookGen
     sliceFrame = requestAnimationFrame(() => {
       sliceFrame = 0
-      arm('slice', () => lookSlice(gen), 0)
+      arm('slice', lookSlice, 0)
     })
   }
-  /** One slice of the search under way (generation `gen`): named LOOK_CHECK_MEASURE, as the check that started it. */
-  function lookSlice(gen: number): void {
-    const l = looking
-    if (!l || l.gen !== gen) return
+  /**
+   * One slice of the search under way: named LOOK_CHECK_MEASURE, as the check that started it. A slice is queued only
+   * for the search under way (nextSlice), and the search is changed only with its queued slice cancelled (dropLook,
+   * pauseLook: stopSlices), so the slice that runs is the search's own.
+   */
+  function lookSlice(): void {
+    const l = looking as NonNullable<typeof looking>
     // A camera moved since the rig or the search last put it is the hand's (LR13-3): the search ends with it.
     ownerCheck()
     if (looking !== l) return
@@ -2536,11 +2539,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
     if (!out) {
       // A new framing whose own task found no look yet (`best`): its flight sets off in the slice that finds one.
+      // (the glide asks for no search: lineShot gives the rig the shot it is handed, `landed`)
       if (l.best?.shot) {
         aimAt(l.best.shot)
         l.best = null
       }
-      if (looking === l) nextSlice()
+      nextSlice()
       return
     }
     looking = null
@@ -2591,12 +2595,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (l && l.key === key) {
       // The search under way for this line (LR13-5). A resize only re-aims a kept look still being checked (its check
       // goes on at the settle, from the look re-aimed then); the settle's check goes on with a paused search, or, for a
-      // paused check of a kept look, checks the look re-aimed to the size that held. Until then the camera keeps its look.
+      // check of a kept look, checks the look re-aimed to the size that held (that check is always paused by then: a
+      // resize pauses it, and a settle is pending only after a resize or a hidden slice, each of which pauses it). Until
+      // then the camera keeps its look.
       if (l.state.held) {
-        if (!sizing) {
-          if (!l.paused) return heading()
-          dropLook()
-        }
+        if (!sizing) dropLook()
       } else {
         if (!sizing && l.paused) resumeLook()
         return heading()
@@ -2633,7 +2636,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, out)
     dropLook() // one search at a time: a slice queued for one before (a framing's, which the settle's check asks again) never runs
-    looking = { e, key, run, gen: lookGen, best: !recheck && !best.shot ? best : null, paused: false, state }
+    looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }
     nextSlice()
     // Until the search ends a check's camera keeps its look: where it is headed, so a glide to it changes nothing. A
     // new framing's flight sets off at once to the best look the search has found so far (with none found yet, from the
@@ -2694,8 +2697,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** What a line's close-up frames: the arch and each end building's upper part (`points`), and the ends' name points. */
   function* lineFrame(e: EdgeRec): Generator<void, { pts: V3[]; names: V3[]; points: V3[] }, void> {
     // The arch, and each end building's upper part up to its name: in a tall, busy district the
-    // whole towers would fill the picture and squeeze the line itself to a sliver at the top.
-    if (full(e.path.length)) yield
+    // whole towers would fill the picture and squeeze the line itself to a sliver at the top. (Its one caller, the
+    // search, calls it first in a step of its own: nothing of the step is spent before the arch is read.)
     units += e.path.length
     const pts: V3[] = e.path.map((p) => [p.x, p.y, p.z])
     // Each end's name point, framed with room for its name over it (withNameRoom), as a clicked building's is.
