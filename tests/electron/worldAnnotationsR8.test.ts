@@ -396,6 +396,32 @@ describe('DSN R8: the edges of the rulings', () => {
 })
 
 describe('DSN R8: what each guard alone decides', () => {
+  it('D8-3: a pending copy whose record cannot be read is settled by no one: the write rejects and leaves the entry pending', () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    await a.add('k', 'old', note('kept'))
+    const crashed = createAnnotationStore(dir, {
+      writeFileAtomic: async (file, text, write) => {
+        await write(file, text)
+        throw Error('stopped after notes rename')
+      }
+    })
+    await expect(crashed.copyRenamed('k', { old: 'new' })).rejects.toThrow('stopped')
+    const unreadable = createAnnotationStore(dir, {
+      readFile: async (file, enc) => {
+        if (file.endsWith('.moved')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        return readFile(file, enc)
+      }
+    })
+    await expect(unreadable.add('k', 'b1', note('blocked'))).rejects.toBeTruthy()
+    expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[PENDING_KEY]).toHaveLength(1)
+    await a.add('k', 'b1', note('after'))
+    const shown = await a.list('k')
+    expect(texts(shown.old)).toEqual(['kept'])
+    expect(shown.new).toBeUndefined()
+    expect(texts(shown.b1)).toEqual(['after'])
+    expect(JSON.parse(await readFile(notesFile(dir, 'k'), 'utf8'))[PENDING_KEY]).toBeUndefined()
+  }))
+
   it('D8-1: a handle whose function settled rejects at once, not behind a call of its own still landing', () => sandbox(async (dir) => {
     let release!: () => void
     const held = new Promise<void>((r) => { release = r })
