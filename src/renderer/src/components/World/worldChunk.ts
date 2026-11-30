@@ -13,7 +13,7 @@
  * gives a page loaded from file:// no Resource Timing entries at all, so the page cannot see its own requests.
  */
 import type { WorldView } from './WorldView'
-import { WORLD_CHUNK } from './worldChunkName'
+import { WORLD_CHUNK, WORLD_RETRY } from './worldChunkName'
 import { hangsWorldLoad } from '../../lib/testAgents'
 
 /** How long the pane waits on a load before it says the load is slow and offers Try again. */
@@ -56,7 +56,7 @@ export type WorldLoader = (() => Promise<{ default: typeof WorldView }>) & {
 
 /** Where attempt `n` asks for the World chunk: next to the entry chunk, or the dev server's module. */
 export function worldAttemptUrl(base: string, dev: boolean, n: number): string {
-  return new URL((dev ? './index.ts' : './' + WORLD_CHUNK) + '?attempt=' + n, base).href
+  return new URL((dev ? './index.ts?attempt=' : WORLD_RETRY) + n, base).href
 }
 
 export function createWorldLoader(s: WorldChunkSources): WorldLoader {
