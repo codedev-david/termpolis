@@ -380,7 +380,8 @@ describe('per-repo code graph (C1)', () => {
 
   // R3-2 with a saved graph being confined when the build starts: the build is under way from its call, through its wait
   // for the confinement, until it ends; what is read meanwhile is the confined graph; and a reset during the wait
-  // forgets the build as it does one listing.
+  // forgets the build as it does one listing. A regression pin: this ordering already held when the test was written
+  // (88e8c5a2), so it passed there by design; it keeps the conditional wait from losing it.
   it('R3-2/W4-1: a build that waits for a saved graph being confined is under way from its call, and a reset in the wait forgets it', async () => {
     const p = linkedProject()
     const graphFile = path.join(dir, `code-graph-${p.key}.json`)
