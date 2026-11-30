@@ -1369,6 +1369,31 @@ describe('ProcessesSettings', () => {
       expect(text('processes-summary')).toContain('412 processes scanned')
     })
 
+    it('a cancelled scan that answers while the next one runs leaves the next one waiting', async () => {
+      const first = deferred<unknown>()
+      const second = deferred<unknown>()
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
+        processesCancelScan: vi.fn().mockResolvedValue(ok(true)),
+      })
+      openTab()
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      fireEvent.click(screen.getByTestId('processes-scan'))
+      expect(screen.getByTestId('processes-cancel')).toBeInTheDocument()
+      await act(async () => {
+        first.resolve(ok(scan()))
+      })
+      // Still the second scan's wait, with its Cancel.
+      expect(screen.getByTestId('processes-loading')).toBeInTheDocument()
+      expect(screen.getByTestId('processes-cancel')).toBeInTheDocument()
+      await act(async () => {
+        second.resolve(ok(scan({ totalProcesses: 9 })))
+      })
+      expect(text('processes-summary')).toContain('9 processes scanned')
+      expect(screen.queryByTestId('processes-cancel')).toBeNull()
+    })
+
     it('Cancel still lets go of the scan when main has no cancel channel', async () => {
       const first = deferred<unknown>()
       mockApi({ processesScanStuck: vi.fn().mockReturnValue(first.promise) })

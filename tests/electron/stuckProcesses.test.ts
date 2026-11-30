@@ -848,6 +848,9 @@ describe('takeProcessSnapshot — Windows', () => {
     await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', signal: 'SIGTERM' } }))).rejects.toThrow(
       'Windows took longer than 300 seconds',
     )
+    await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', killed: true } }))).rejects.toThrow(
+      'Windows took longer than 300 seconds',
+    )
     await expect(
       failWith(() => {
         throw 'boom'
@@ -2715,6 +2718,11 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(basic.basic).toBe(true)
     expect(basic.warnings).toEqual(['w'])
     expect(full.basic).toBeUndefined()
+    // Still a basic list when Termpolis is missing from it, so Kill refuses it for that reason.
+    const lost = classify([proc(201, { name: 'claude' })], { basic: true })
+    expect(lost.rows).toEqual([])
+    expect(lost.basic).toBe(true)
+    expect(lost.warnings).toEqual([SELF_MISSING])
   })
 
   it('lists Git and AI agents by name, and frozen shells and tools, from this session only, frozen first', async () => {
@@ -2763,6 +2771,18 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
       row(211, 'git', false),
       row(214, 'agent', false, { agent: 'gemini' }),
     ])
+  })
+
+  it('never lists Termpolis itself, whatever its name', async () => {
+    const procs = [proc(SELF, { name: 'git', created: NOW - 50 * MIN }), proc(201, { name: 'git', created: NOW - 5 * MIN })]
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.basic?.map((b) => b.pid)).toEqual([201])
   })
 
   it('lists nothing from a basic list that does not hold Termpolis itself, and says so', async () => {
@@ -2864,6 +2884,8 @@ describe('an incomplete process list (1.63.3 R4)', () => {
     }
     // Rows after the count: it was not the last line.
     expect(whole('TERMPOLIS-ROWS\n{"i":7}\nTERMPOLIS-END {"end":1,"e":0}\n{"i":8}\n')).toBe(false)
+    // Only the last line counts, even when an earlier count would have matched.
+    expect(whole('TERMPOLIS-ROWS\n{"i":7}\nTERMPOLIS-END {"end":1,"e":0}\nTERMPOLIS-END x\n')).toBe(false)
     // The count is never a row of its own, and a row that cannot be read leaves the list incomplete even when counted.
     expect(parseWindowsList(`${rows}TERMPOLIS-END {"end":2,"e":0}`)).toEqual({
       procs: [expect.objectContaining({ pid: 7 }), expect.objectContaining({ pid: 8 })],
@@ -2919,7 +2941,7 @@ describe('an incomplete process list (1.63.3 R4)', () => {
 
   it('lists what a scan killed part way had written, as incomplete, and says it timed out', async () => {
     const one = 'TERMPOLIS-ROWS\r\n{"i":4,"p":0,"n":"System","x":0}\r\n'
-    for (const error of [KILLED, { message: 'Command failed', signal: 'SIGTERM' }, { message: 'Command timed out', code: 1 }]) {
+    for (const error of [KILLED, { message: 'Command failed', signal: 'SIGTERM' }, { message: 'Command failed', killed: true }, { message: 'Command timed out', code: 1 }]) {
       const out = await winSnap({ stdout: one, stderr: '', error })
       expect(out.procs, error.message).toEqual([SYSTEM])
       expect(out.incomplete, error.message).toBe(true)
