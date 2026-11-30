@@ -23,7 +23,7 @@ export type PartKind = 'floor' | 'block'
 export function partDrawn(kind: PartKind, tier: ZoomTier, exploded: boolean): boolean {
   if (tier === 'districts') return false
   const floors = exploded || tier === 'floors'
-  return kind === 'floor' ? floors : !floors
+  return kind === 'floor' ? false : !floors
 }
 
 /**
