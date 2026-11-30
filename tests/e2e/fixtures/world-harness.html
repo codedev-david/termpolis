@@ -32,7 +32,7 @@
     const query = new URLSearchParams(location.search)
     const motion = query.get('motion') === '1'
     // ?nomax=1: a GPU with no MAX blend equation (WebGL 1 without EXT_blend_minmax), which software GL is not. No WebGL 2
-    // context is given, and the WebGL 1 one hides the extension, so the Flat slabs take the screened fallback (slabBlend).
+    // context is given, and the WebGL 1 one hides the extension, so the Flat slabs take the additive fallback (slabBlend).
     if (query.get('nomax') === '1') {
       const real = HTMLCanvasElement.prototype.getContext
       HTMLCanvasElement.prototype.getContext = function (kind, attrs) {
