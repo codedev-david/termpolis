@@ -21,12 +21,26 @@ function worldChunkName() {
   return m[1]
 }
 
-/** The specifiers of a chunk's static imports and re-exports (`import x from`, `import"..."`, `export * from`). */
+/**
+ * The specifiers of a chunk's static imports and re-exports (`import x from`, `import"..."`, `export * from`).
+ * Rollup writes all of them in one block at the top of the chunk, before any code (a banner comment may come
+ * first), so only that block is read: further down, a string such as "Proposal to export" followed by another
+ * string would read as an import.
+ */
 function staticImports(src) {
   const out = []
-  const re = /(?:^|[;\s}])(?:import|export)\s*(?:[\w$*{}\s,]+?\s*from\s*)?["']([^"']+)["']/g
-  for (let m = re.exec(src); m !== null; m = re.exec(src)) out.push(m[1])
-  return out
+  const skip = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y
+  const statement = /(?:import|export)\s*(?:[\w$*{}\s,]+?\s*from\s*)?["']([^"']+)["']\s*;?/y
+  let at = 0
+  for (;;) {
+    skip.lastIndex = at
+    skip.exec(src)
+    statement.lastIndex = skip.lastIndex
+    const m = statement.exec(src)
+    if (m === null) return out
+    out.push(m[1])
+    at = statement.lastIndex
+  }
 }
 
 /** The specifiers a chunk imports lazily, with import("..."). */
