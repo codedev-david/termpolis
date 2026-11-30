@@ -9,7 +9,7 @@ import {
   bldg, boxCanvas, cameraOf, DEFAULT_OPTS, district, emptyText, floorsOf, makeHost, orb, packetBatches, rendererOf, sceneOf,
   smallCity, smallText, stagePart, withHarness, withData, worldOf,
 } from './threeHarness'
-import { MOTION_HZ } from '../../../src/renderer/src/world/engine/holoShaders'
+import { MOTION_HZ } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))

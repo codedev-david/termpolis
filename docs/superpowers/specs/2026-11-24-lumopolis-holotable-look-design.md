@@ -53,7 +53,7 @@ Blueprint and Glass stay as palettes on the new materials. What happens to Neon 
 
 ### 3.2 Materials
 
-Every Holotable material is an additive `ShaderMaterial` with `depthWrite: false`, except the opaque pick proxies, which never draw. Shaders are plain GLSL strings in one module, `holoShaders.ts`. They run under WebGL2 through three's `ShaderMaterial`, so `fwidth` needs no extension. Uniforms are built by pure functions that can be unit-tested.
+Every Holotable material is an additive `ShaderMaterial` with `depthWrite: false`, except the opaque pick proxies, which never draw. Shaders are plain GLSL strings in one module section, the Shaders section of `themes.ts` (first written as `holoShaders.ts`; ruling LB-1 merged the look's modules into `themes.ts`). They run under WebGL2 through three's `ShaderMaterial`, so `fwidth` needs no extension. Uniforms are built by pure functions that can be unit-tested.
 
 - **Hologram slab** (a floor or a block, instanced through the existing `batching.ts` pools): a fresnel fill, edge lines from `fwidth`, scan lines `sin(worldY * 6.5 - t * 2.2)`, a slow vertical sweep band and a brighter roof. Per-instance state uses the spike's encoding: selected ≥ 1.5, hovered ≥ 0.75, related 0.25 to 0.75, dimmed ≤ -0.5. Gain is `1 + 0.8 hover + 0.35 related + 0.9 selected`, and dimmed parts are multiplied by 0.14. The spike's per-slab flicker is **dropped** (§7, photosensitivity).
 - **District plate** (a hex SDF on one quad per district): rim, inner rim, a 5-unit grid, a halo and a faint wall. The expanding wave runs only on a change animation (`animateChanges` rise) or when a district is focused, never idly. Focus eases at `easeShare` by time, not 0.15 a frame: lit is 0.5 to 0.7, dimmed is -0.5.
@@ -347,7 +347,7 @@ Everything else in this doc is a builder's call, recorded here so a reviewer can
 |---|---|
 | The selected-tower white-out breaks the 0.5% white budget | per-material clamp, stack-scaled fill, column alpha cap (§3.3); the threshold is never raised |
 | Only one GPU measured | a hardware perf run on three machines before the go/no-go (D3) |
-| `threeRenderer.ts` (3236 lines) grows into a bigger knot | all new logic lives in new pure modules (`holoPalette`, `holoShaders`, `holoMarks`, `frameSampler`, `qualityGovernor`, `lineShotCache`); `threeRenderer` only wires them |
+| `threeRenderer.ts` (3236 lines) grows into a bigger knot | all new logic lives in new pure modules (`frameSampler`, `qualityGovernor`, `lineShotCache`) and in the look's sections of `themes.ts` (palette, marks, shaders; first `holoPalette`, `holoMarks`, `holoShaders`, merged by ruling LB-1); `threeRenderer` only wires them |
 | Shader compile differs by backend (ANGLE D3D11, Metal, SwiftShader) | `world-engine` e2e asserts `drawn().shaderErrors === 0` on all three OSes; `renderer.debug.checkShaderErrors` and an `onShaderError` counter run in test mode |
 | The CI perf numbers are noisy | blocking checks test behaviour only, with wide margins; absolute fps is reported |
 | The governor flaps between tiers | two-window drop, 10 s rise, one rise per session, lockout after two drops; unit-tested on recorded gap traces |

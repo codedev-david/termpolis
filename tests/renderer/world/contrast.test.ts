@@ -9,9 +9,8 @@
 // brightest plate colour over every district hue, folded, at full gain, or the holo edge colour, whichever is
 // brighter) and checks ink on that bare slab is under 4.5:1: without the halo the labels would not hold the ratio.
 import { describe, expect, it, vi } from 'vitest'
-import { labelHalo, PALETTES, plateColor } from '../../../src/renderer/src/world/engine/holoPalette'
+import { labelHalo, PALETTES, plateColor, THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 import { DEFAULT_OPTS, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))

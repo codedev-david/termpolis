@@ -12,8 +12,7 @@ import { ACTION_GAP_MS } from '../../../src/renderer/src/world/engine/actionQueu
 import type { TourStop } from '../../../src/renderer/src/world/engine/cards'
 import { DEFAULT_LAYERS } from '../../../src/renderer/src/world/engine/sceneModel'
 import { building, minimal, rich } from './helpers'
-import { PALETTES } from '../../../src/renderer/src/world/engine/holoPalette'
-import { THEMES } from '../../../src/renderer/src/world/engine/themes'
+import { PALETTES, THEMES } from '../../../src/renderer/src/world/engine/themes'
 
 const { createThreeRenderer } = vi.hoisted(() => ({ createThreeRenderer: vi.fn() }))
 vi.mock('../../../src/renderer/src/world/engine/threeRenderer', () => ({ createThreeRenderer }))
