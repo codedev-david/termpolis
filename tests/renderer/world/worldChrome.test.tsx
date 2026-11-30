@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { chromeCss, PANEL_BLUR, PANEL_BORDER, PANEL_FILL, WorldChromeStyle } from '../../../src/renderer/src/components/World/worldChrome'
 import { SOLID_PANEL } from '../../../src/renderer/src/components/World/worldPane'
+import * as themes from '../../../src/renderer/src/world/engine/themes'
 import { focusRing, focusRingInset, MONO_FONT, PALETTES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 
 // The pane's one chrome stylesheet (look spec 3.7 and 7): the panels over the map, their overlines, and the focus ring
@@ -32,6 +33,8 @@ describe('the Lumopolis pane chrome (worldChrome)', () => {
     expect(PANEL_BLUR).toBe('blur(10px)')
     // the solid fill is the same gradient with nothing of the map through it
     expect(SOLID_PANEL).not.toMatch(/rgba/)
+    // one panel for the pane and the exported page (Task 16): the engine's themes hold it
+    expect([PANEL_FILL, PANEL_BORDER, PANEL_BLUR, SOLID_PANEL]).toEqual([themes.PANEL_FILL, themes.PANEL_BORDER, themes.PANEL_BLUR, themes.PANEL_SOLID])
   })
 
   it('the card has an amber left rule and every panel head is a mono amber overline', () => {
