@@ -1138,6 +1138,13 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       vi.advanceTimersByTime(1000)
       settleAll()
       h.frames.run(50)
+      if (held(c.r) !== null) {
+        const tr: string[] = []
+        const f = (): string => { const p = cameraOf().position; const ms = c.r.motionState() as unknown as Record<string, unknown>; return `d${drawn(c.r)} q${h.frames.pending()} h${held(c.r)} fa${ms.framedAt} cam ${p.x.toFixed(6)},${p.y.toFixed(6)},${p.z.toFixed(6)} fog ${(sceneOf().fog as THREE.FogExp2 | null)?.density} t${vi.getTimerCount()} ${JSON.stringify(c.r.drawnCounts()).slice(0, 600)}` }
+        for (let i = 0; i < 6; i++) { tr.push(f()); h.frames.step() }
+        tr.push(f())
+        throw new Error(`DIAG ${tr.join(' || ')}`)
+      }
       expect(held(c.r)).toBeNull()
       expect(c.r.motionState().framedAt).toBeGreaterThan(at)
     } finally {
