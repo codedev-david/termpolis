@@ -15,7 +15,7 @@
 // The two run side by side, so the file takes about three minutes rather than five.
 
 import { describe, it, expect } from 'vitest'
-import { scanStuckProcesses } from '../../src/main/stuckProcesses'
+import { INCOMPLETE_WARNING, scanStuckProcesses } from '../../src/main/stuckProcesses'
 
 const onRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
 
@@ -33,6 +33,9 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
   it.concurrent('a WMI answer that takes 130 s, past the old 120 s limit, still gives the full list', async () => {
     const { scan, ms } = await timedScan(130)
     expect(scan.basic).toBeUndefined()
+    // R4: the list ended with its own count, so it is whole and can drive a kill.
+    expect(scan.incomplete).toBeUndefined()
+    expect(scan.warnings).not.toContain(INCOMPLETE_WARNING)
     expect(scan.warnings).not.toContain('Termpolis could not find itself in the process list, so nothing was flagged.')
     expect(scan.totalProcesses).toBeGreaterThan(10)
     expect(ms).toBeGreaterThanOrEqual(130_000)
