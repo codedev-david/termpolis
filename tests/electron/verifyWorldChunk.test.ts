@@ -145,7 +145,7 @@ describe('the renderer build names the World chunk', () => {
   it('gives the World module its fixed name, on any OS', async () => {
     const name = await chunkFileNames()
     expect(name({ facadeModuleId: '/home/r/termpolis/src/renderer/src/components/World/index.ts', name: 'index' })).toBe(`assets/${check.worldChunkName()}`)
-    expect(name({ facadeModuleId: 'C:\r\termpolis\src\renderer\src\components\World\index.ts', name: 'index' })).toBe('assets/lumopolis-world.js')
+    expect(name({ facadeModuleId: String.raw`C:\r\termpolis\src\renderer\src\components\World\index.ts`, name: 'index' })).toBe('assets/lumopolis-world.js')
     expect(name({ facadeModuleId: '/r/src/renderer/src/components/World/index.tsx', name: 'index' })).toBe('assets/lumopolis-world.js')
   })
 

@@ -46,6 +46,10 @@ jobs:
       # upgrade that compiles the same source differently gets past it. This reads what was built.
       - name: Verify the renderer CSS keeps Tailwind 3 parity
         run: node scripts/verifyRendererCss.cjs out/renderer
+      # Lumopolis's Try again loads the World chunk again at lumopolis-world.js?attempt=N (OF-3). This fails a
+      # build that renames that chunk, splits it, or stops the entry from loading it under that name.
+      - name: Verify the World chunk keeps its fixed name
+        run: node scripts/verifyWorldChunk.cjs out/renderer
 
   # The relay is a separate npm project with its own lockfile, and its tests run
   # inside real workerd rather than a mock -- Durable Object storage, alarms and

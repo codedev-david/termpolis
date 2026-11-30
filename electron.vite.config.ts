@@ -3,6 +3,7 @@ import { build as viteBuild, type Plugin } from 'vite'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import pkg from './package.json'
+import { WORLD_CHUNK } from './src/renderer/src/components/World/worldChunkName'
 
 // Injected so Sentry and the About modal always report the shipped version.
 process.env.VITE_APP_VERSION = pkg.version
@@ -139,6 +140,16 @@ export default defineConfig({
     worker: {
       format: 'es'
     },
-    plugins: [react()]
+    plugins: [react()],
+    build: {
+      rollupOptions: {
+        output: {
+          // Lumopolis's Try again loads the World chunk again at lumopolis-world.js?attempt=N (OF-3,
+          // components/World/worldChunk.ts), so that chunk has one fixed name; scripts/verifyWorldChunk.cjs checks it.
+          chunkFileNames: (chunk: { facadeModuleId: string | null }) =>
+            /[\\/]components[\\/]World[\\/]index\.tsx?$/.test(chunk.facadeModuleId ?? '') ? `assets/${WORLD_CHUNK}` : 'assets/[name]-[hash].js'
+        }
+      }
+    }
   }
 })
