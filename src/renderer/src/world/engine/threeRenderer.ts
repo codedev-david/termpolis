@@ -1920,7 +1920,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
     endTurn() // a flight ends the idle turn
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
-    wake()
     return flight
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
