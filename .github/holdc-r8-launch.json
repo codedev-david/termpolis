@@ -1,0 +1,338 @@
+[
+ {
+  "id": "launch-14",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "      if (!baselineReady) then()\n      else void",
+  "replace": "      if (true) then()\n      else void",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-15",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "baselineReady(t.id)).catch(() => null).then(then)",
+  "replace": "baselineReady(t.id)).then(then)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-16",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "else void Promise.resolve().then(() => baselineReady(t.id))",
+  "replace": "else void baselineReady(t.id)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-20",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "      atBaseline(t, () => {\n        write(t.id, '\\r')",
+  "replace": "      ((_t: AgentLaunchTarget, f: () => void) => f())(t, () => {\n        write(t.id, '\\r')",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-21",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "setTimeout(() => atBaseline(t, () => type(t)), COMMAND_DELAY_MS)",
+  "replace": "setTimeout(() => type(t), COMMAND_DELAY_MS)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-22",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "      else void Promise.resolve().then(() => baselineReady(t.id)).catch(() => null).then(then)",
+  "replace": "      else then()",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-0",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  const baseline = (): Promise<unknown> => (hostPlatform() === 'win32'",
+  "replace": "  const baseline = (): Promise<unknown> => (false",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "prof-1",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  const baseline = (): Promise<unknown> => (hostPlatform() === 'win32'",
+  "replace": "  const baseline = (): Promise<unknown> => (true",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "prof-2",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "terminalBaselineReady?.(id)).catch(() => null)",
+  "replace": "terminalBaselineReady?.(id))",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "prof-3",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  await claudeTrusted\n  await baseline()\n",
+  "replace": "  await claudeTrusted\n",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "prof-4",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  })\n  await baseline()\n  writeIfAlive(built.line + '\\r')",
+  "replace": "  })\n  writeIfAlive(built.line + '\\r')",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "prof-5",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "? Promise.resolve().then(() => window.termpolis.terminalBaselineReady?.(id))",
+  "replace": "? Promise.resolve(window.termpolis.terminalBaselineReady?.(id))",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts"
+  ]
+ },
+ {
+  "id": "launch-17",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "    : hostPlatform() === 'win32' ? (id: string)",
+  "replace": "    : true ? (id: string)",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-18",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "Promise.resolve(window.termpolis?.terminalBaselineReady?.(id))",
+  "replace": "Promise.resolve()",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-19",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "options.baselineReady !== undefined ? options.baselineReady",
+  "replace": "false ? options.baselineReady",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "hc9-0",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "if (navigator.platform.startsWith('Mac') && (availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))) return 'zsh'",
+  "replace": "if (false) return 'zsh'",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-1",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "(availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))",
+  "replace": "(availableShells.some(s => s.type === 'zsh'))",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-2",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "(availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))",
+  "replace": "(true)",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-3",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "if (navigator.platform.startsWith('Mac') && (",
+  "replace": "if ((",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-4",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  return resolveShellType('bash', availableShells)\n}",
+  "replace": "  return 'bash'\n}",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-5",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "return navigator.platform.startsWith('Win') ? 'powershell' : agentShellType(availableShells)",
+  "replace": "return navigator.platform.startsWith('Win') ? 'powershell' : 'bash'",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-6",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "return navigator.platform.startsWith('Win') ? 'powershell' : agentShellType(availableShells)",
+  "replace": "return agentShellType(availableShells)",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-7",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (profileShell === AGENT_SHELL) return agentShellType(availableShells)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-8",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (profileShell === AGENT_SHELL) return agentShellType(availableShells)\n",
+  "replace": "  if (profileShell === AGENT_SHELL || profileShell === 'bash') return agentShellType(availableShells)\n",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-9",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "command: 'claude', shell: AGENT_SHELL,",
+  "replace": "command: 'claude', shell: 'bash',",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-10",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "command: 'codex', shell: AGENT_SHELL,",
+  "replace": "command: 'codex', shell: 'bash',",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ },
+ {
+  "id": "hc9-11",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "command: 'agy', shell: AGENT_SHELL,",
+  "replace": "command: 'agy', shell: 'bash',",
+  "tests": [
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/AIProfiles.test.tsx"
+  ]
+ }
+]
