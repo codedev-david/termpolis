@@ -13,7 +13,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { createThreeRenderer, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, resizeHost, sceneOf, smallText, withData, withHarness } from './threeHarness'
+import { bldg, boxCanvas, cameraOf, conduit, dampingWatch, DEFAULT_OPTS, district, resizeHost, sceneOf, smallText, withData, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -1237,17 +1237,19 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
    * left (2 half pixels there), spent in one jump on the next wake. With reduced motion on and off: the renderer's
    * controls (caught as they are made) have damping on and a share past 0 when the hand lets go, either way.
    */
-  const glideAfterDrag = (button: 0 | 2, reducedMotion: boolean): void => {
-    let controls: OrbitControls | undefined
-    // The spy calls through; the renderer's OrbitControls is the one whose listeners were added while it was made.
+  /** base, with the renderer's OrbitControls caught as it is made (the one whose listeners were added then). */
+  const withControls = (reducedMotion: boolean): { c: Ctx; controls: OrbitControls | undefined } => {
+    // The spy calls through.
     const made = vi.spyOn(THREE.EventDispatcher.prototype, 'addEventListener')
-    let c: Ctx
     try {
-      c = base({}, reducedMotion)
-      controls = (made.mock.contexts as unknown[]).find((x): x is OrbitControls => x instanceof OrbitControls)
+      const c = base({}, reducedMotion)
+      return { c, controls: (made.mock.contexts as unknown[]).find((x): x is OrbitControls => x instanceof OrbitControls) }
     } finally {
       made.mockRestore()
     }
+  }
+  const glideAfterDrag = (button: 0 | 2, reducedMotion: boolean): void => {
+    const { c, controls } = withControls(reducedMotion)
     try {
       expect(controls, 'the renderer made its OrbitControls').toBeDefined()
       // Frames until the framing is at rest, and with reduced motion on (nothing looping) until the loop sleeps. With it
@@ -1295,6 +1297,8 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       }
       for (let i = 0; i < 600; i++) { c.r.requestFrame(); h.frames.step() }
       expect(away(c.r.getCamera()), 'the pose after 600 more updates').toBeLessThan(halfPx)
+      // The harness's watch of the share (each read with damping off fails the test as it ends) saw the loop's reads.
+      expect(dampingWatch.reads, "the watch saw the glide's share read").toBeGreaterThan(600)
     } finally {
       c.r.dispose()
       vi.useRealTimers()
@@ -1308,5 +1312,37 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
     ['turn', 'off', 0, false],
   ] as Array<[string, string, 0 | 2, boolean]>)('a %s released at speed (real OrbitControls, damping on; reduced motion %s): at rest, and asleep when nothing loops, with under half a pixel of its glide left', (_, __, button, reducedMotion) => {
     glideAfterDrag(button, reducedMotion)
+  })
+
+  /**
+   * The lead's ruling on the damping check: halt (a flight's start spends the drag's glide at once) is the one writer
+   * that turns damping off, for its own update. It turns it on again however that update ends: here the update throws
+   * (a flight begun from a drag's glide). Damping is on after it, and the frames after read the glide's share with
+   * damping on (the harness fails a test whose loop read it with damping off).
+   */
+  it.each([true, false])("halt's update throws (reduced motion %s): damping is on again, and the loop's frames after read the share with it on", (reducedMotion) => {
+    const { c, controls } = withControls(reducedMotion)
+    try {
+      expect(controls, 'the renderer made its OrbitControls').toBeDefined()
+      const oc = controls as OrbitControls
+      let during: boolean | undefined
+      const update = vi.spyOn(oc, 'update').mockImplementationOnce(() => {
+        during = oc.enableDamping
+        throw new Error('update failed')
+      })
+      expect(() => c.r.flyTo({ pos: [0, 2.5, 6], target: [0, 0, 0] }, true), 'the throw reaches the caller').toThrow('update failed')
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(during, 'halt turned damping off for its update').toBe(false)
+      expect(oc.enableDamping, 'and on again as the update threw').toBe(true)
+      const reads = dampingWatch.reads
+      for (let i = 0; i < 20; i++) { c.r.requestFrame(); h.frames.step() }
+      expect(dampingWatch.reads, "the loop's frames after read the share").toBeGreaterThan(reads)
+      expect(dampingWatch.off, 'none with damping off').toEqual([])
+      void c.r.flyTo({ pos: [0, 2.5, 6], target: [0, 0, 0] }, true) // a flight after it halts as ever
+      expect(oc.enableDamping).toBe(true)
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
   })
 })
