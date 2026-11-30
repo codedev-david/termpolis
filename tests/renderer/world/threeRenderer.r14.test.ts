@@ -9,7 +9,8 @@
 // out a divider's drag (Codex R15 Medium and Opus R14-2, as designed by the lead's ruling).
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { createThreeRenderer, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, resizeHost, sceneOf, smallText, withData, withHarness } from './threeHarness'
@@ -1157,7 +1158,7 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       }
       const at = drawn(c.r)
       expect(at - from).toBeGreaterThan(20) // frames were drawn during the search (the edges' packets loop)
-      cameraOf().position.x += 1e-4 // under OrbitControls' change: the frame that finds it is not `moving`
+      cameraOf().position.x += 1e-4 // under POSE_STILL (OrbitControls' change too): the frame that finds it is not `moving`
       const hand = cameraOf().position.clone()
       for (let i = 0; i < 30 && !framed(c.r); i++) h.frames.step()
       expect(held(c.r)).toBeNull()
@@ -1168,5 +1169,143 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       c.r.dispose()
       vi.useRealTimers()
     }
+  })
+
+  /** The overview landed at once (reduced motion), its tasks run. */
+  const atOverview = (): Ctx => {
+    const c = base()
+    void c.r.overview(false)
+    settleAll()
+    return c
+  }
+
+  // A cause pin, not a guard of the fix: it pins what OrbitControls r160 does (the cause found in Round 15), so a three
+  // that stops doing it shows here. The fix's guards are the test below and the glide tests after it.
+  it("cause pin: real OrbitControls at the overview's pose: update() answers a change on every call while the pose stands still (its clamp of the target rounds)", () => {
+    const c = atOverview()
+    try {
+      const { pos, target } = c.r.getCamera()
+      const eye = new THREE.PerspectiveCamera(55, 800 / 600, 0.1, 5000)
+      eye.position.set(pos[0], pos[1], pos[2])
+      const controls = new OrbitControls(eye, document.createElement('div'))
+      try {
+        controls.enableDamping = true
+        controls.target.set(target[0], target[1], target[2])
+        controls.update() // the first, from no last pose
+        const p0 = eye.position.clone()
+        const t0 = controls.target.clone()
+        const q0 = eye.quaternion.clone()
+        const answers: boolean[] = []
+        for (let i = 0; i < 10; i++) answers.push(controls.update())
+        expect(answers).toEqual(new Array(10).fill(true))
+        expect(eye.position.distanceTo(p0)).toBeLessThan(1e-9)
+        expect(controls.target.distanceTo(t0)).toBeLessThan(1e-9)
+        expect(8 * (1 - Math.abs(eye.quaternion.dot(q0)))).toBeLessThan(1e-12)
+      } finally {
+        controls.dispose()
+      }
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('the overview landed, the camera standing still there: framed, and the loop sleeps within SETTLE_FRAMES frames of the frame that found it at rest', () => {
+    const c = atOverview()
+    try {
+      for (let i = 0; i < 300 && !framed(c.r); i++) cycle(1)
+      expect(framed(c.r)).toBe(true)
+      const restFrame = c.r.motionState().framedAt as number
+      sleep(c.r)
+      expect(drawn(c.r) - restFrame).toBeLessThanOrEqual(SETTLE_FRAMES)
+      expect(held(c.r)).toBeNull()
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  /**
+   * The lead's damping ruling: the glide after a drag is not cut off. Real OrbitControls (damping on, its share by the
+   * frame's time): a drag released at speed at 6.5 units from the target (near minDistance, 6, where a unit is the most
+   * pixels), then frames until the framing is at rest and, with reduced motion on (nothing looping), the loop sleeps.
+   * What is left of the glide is then under half a pixel: the pose there (at sleep; with reduced motion off, where the
+   * packets loop on and the loop never sleeps, on the frame that found the rest) is within half a pixel of the pose after
+   * 600 more updates, and the first frame of a wake 5 s later (an update with a share near 1, which spends all that is
+   * left) moves it less than half a pixel. Half a pixel of the tallest view
+   * drawn, 2880 px, as viewMath's POSE_STILL counts it. Before the ruling the loop slept with about 2.3e-3 units of a pan
+   * left (2 half pixels there), spent in one jump on the next wake. With reduced motion on and off: the renderer's
+   * controls (caught as they are made) have damping on and a share past 0 when the hand lets go, either way.
+   */
+  const glideAfterDrag = (button: 0 | 2, reducedMotion: boolean): void => {
+    let controls: OrbitControls | undefined
+    const listen = THREE.EventDispatcher.prototype.addEventListener as (...a: unknown[]) => void
+    const made = vi.spyOn(THREE.EventDispatcher.prototype, 'addEventListener').mockImplementation(function (this: unknown, ...a: unknown[]) {
+      if (this instanceof OrbitControls) controls = this
+      listen.apply(this, a)
+    } as never)
+    let c: Ctx
+    try {
+      c = base({}, reducedMotion)
+    } finally {
+      made.mockRestore()
+    }
+    try {
+      expect(controls, 'the renderer made its OrbitControls').toBeDefined()
+      void c.r.flyTo({ pos: [0, 2.5, 6], target: [0, 0, 0] }, true)
+      settleAll()
+      sleep(c.r)
+      const canvas = c.r.canvas
+      Object.defineProperty(canvas, 'clientWidth', { configurable: true, value: 800 })
+      Object.defineProperty(canvas, 'clientHeight', { configurable: true, value: 600 })
+      canvas.setPointerCapture = (): void => {}
+      canvas.releasePointerCapture = (): void => {}
+      const move = (type: string, x: number): void => {
+        const e = (): PointerEvent => new PointerEvent(type, { pointerId: 1, button, clientX: x, clientY: 300, pointerType: 'mouse', bubbles: true })
+        if (type === 'pointermove') canvas.ownerDocument.dispatchEvent(e())
+        canvas.dispatchEvent(e())
+      }
+      const before = c.r.getCamera()
+      move('pointerdown', 300)
+      for (let k = 1; k <= 8; k++) { move('pointermove', 300 + k * 12); h.frames.step() } // 12 px a frame, then let go
+      move('pointerup', 396)
+      expect(controls?.enableDamping, 'damping on at release').toBe(true)
+      expect(controls?.dampingFactor, 'a share past 0 at release').toBeGreaterThan(0)
+      expect(controls?.autoRotate, 'no opening turn').toBe(false)
+      expect(framed(c.r), 'the release asked for a frame').toBe(false)
+      for (let i = 0; i < 600 && !framed(c.r); i++) h.frames.step()
+      expect(framed(c.r), 'the glide came to rest').toBe(true)
+      // Reduced motion on: the loop sleeps (nothing looping), and the pose is taken there. Off: the packets and the fog
+      // loop on and the loop never sleeps, so the pose is taken on the frame that found the glide at rest.
+      if (reducedMotion) sleep(c.r)
+      const at = c.r.getCamera()
+      const d = Math.hypot(at.pos[0] - at.target[0], at.pos[1] - at.target[1], at.pos[2] - at.target[2])
+      expect(d).toBeGreaterThan(6)
+      expect(d).toBeLessThan(7)
+      expect(Math.hypot(...before.pos.map((v, k) => v - at.pos[k])), 'the drag moved the camera').toBeGreaterThan(0.1)
+      const halfPx = d * Math.tan(THREE.MathUtils.degToRad(cameraOf().fov / 2)) / 2880
+      const away = (b: { pos: number[]; target: number[] }): number =>
+        Math.max(Math.hypot(...b.pos.map((v, k) => v - at.pos[k])), Math.hypot(...b.target.map((v, k) => v - at.target[k])))
+      if (reducedMotion) {
+        h.frames.advance(5000)
+        c.r.requestFrame()
+        h.frames.step()
+        expect(away(c.r.getCamera()), 'the first frame of a later wake').toBeLessThan(halfPx)
+      }
+      for (let i = 0; i < 600; i++) { c.r.requestFrame(); h.frames.step() }
+      expect(away(c.r.getCamera()), 'the pose after 600 more updates').toBeLessThan(halfPx)
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  }
+
+  it.each([
+    ['pan', 'on', 2, true],
+    ['turn', 'on', 0, true],
+    ['pan', 'off', 2, false],
+    ['turn', 'off', 0, false],
+  ] as Array<[string, string, 0 | 2, boolean]>)('a %s released at speed (real OrbitControls, damping on; reduced motion %s): at rest, and asleep when nothing loops, with under half a pixel of its glide left', (_, __, button, reducedMotion) => {
+    glideAfterDrag(button, reducedMotion)
   })
 })
