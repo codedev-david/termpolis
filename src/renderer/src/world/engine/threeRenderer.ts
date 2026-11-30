@@ -4208,6 +4208,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    // SABOTAGE (not shipped, Round 15): about 1 s after each rest begins, the camera is re-aimed late, with nothing of
+    // the renderer's state saying one was to come. settled() must fail.
+    if (restAt === frameNo) setTimeout(() => {
+      if (disposed) return
+      rig.to({ pos: [camera.position.x + 9, camera.position.y + 5, camera.position.z + 3], target: [controls.target.x, controls.target.y, controls.target.z] }, false)
+      wake()
+    }, 1000)
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**
