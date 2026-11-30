@@ -369,10 +369,9 @@ class Heap<T> {
   }
 }
 
-/** `root/<first segment>` for files below `root`, `root` itself for files directly in it. */
-function topDir(file: string, root: string): string | null {
+/** `root/<first segment>` for a file below `root` ('' is the repository root), `root` itself for one directly in it. */
+function topDir(file: string, root: string): string {
   const prefix = root ? `${root}/` : ''
-  if (!file.startsWith(prefix)) return null
   const rest = file.slice(prefix.length)
   const i = rest.indexOf('/')
   return i < 0 ? root : prefix + rest.slice(0, i)
@@ -408,7 +407,7 @@ function seedDistricts(files: readonly string[]): { dirs: string[]; seedOf: Int3
   const roots = seedRoots(files)
   const dirOfFile = files.map((f) => {
     const root = roots.find((dir) => f.startsWith(`${dir}/`)) ?? ''
-    return topDir(f, root) as string
+    return topDir(f, root)
   })
   const dirs = [...new Set(dirOfFile)].sort()
   const at = new Map(dirs.map((d, i) => [d, i]))
