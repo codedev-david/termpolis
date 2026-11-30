@@ -12,8 +12,8 @@ import { delimiter, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { killProcessTree } from '../../src/main/processTree'
-import { PROMPT_NONCE_ENV, createPromptMarkFilter, integrationArgs, integrationEnv, integrationFile } from '../../src/main/shellIntegration'
-import type { PromptMarkFilter } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationEnv, integrationFile, integrationLaunch } from '../../src/main/shellIntegration'
+import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
 import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
@@ -53,7 +53,7 @@ export function shellsHere(): ShellSpec[] {
   const out: ShellSpec[] = []
   if (process.platform === 'win32') {
     const bash = GIT_BASH.find((p) => existsSync(p))
-    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '--norc', '-i'] })
+    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '-i'] })
     const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
     if (existsSync(ps)) out.push({ shellType: 'powershell', family: 'powershell', file: ps, args: ['-NoLogo', '-NoProfile'] })
     const cmd = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe'
@@ -65,7 +65,7 @@ export function shellsHere(): ShellSpec[] {
   // app's switch refuses there).
   const found = ['/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'].filter((f) => existsSync(f))
   const file = found.find(bashHooked) ?? found[0]
-  if (file) out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '--norc', '-i'] })
+  if (file) out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '-i'] })
   return out
 }
 
@@ -142,7 +142,7 @@ export class RealTerminal {
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
     // that report where its terminal's shell sends one, instead of reading a quiet spell as "the prompt is back". The harness's bash,
-    // started with --noprofile --norc, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
+    // once started with no integration, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
     // PROMPT_COMMAND (David's rc has one) is replaced, not chained: a test's shell is the same on every machine.
     // PowerShell and cmd get Termpolis's own integration as well (shellIntegration.ts: the dot-sourced prompt wrapper, the PROMPT
     // string), so their prompts report too: the switch types only on the shell's word that the agent is gone (HOLD-C), and a
@@ -152,19 +152,24 @@ export class RealTerminal {
     let env = opts.env
     let args = shell.args
     const nonce = opts.bare ? null : randomBytes(16).toString('hex')
-    if (nonce !== null && shell.family === 'posix') {
-      const rest = { ...env }
-      delete rest.PROMPT_COMMAND
-      env = { ...rest, ...integrationEnv('bash', rest, null, nonce), [PROMPT_NONCE_ENV]: nonce }
-    }
-    if (nonce !== null && shell.family !== 'posix') {
-      const kind = shell.family === 'cmd' ? 'cmd' : 'powershell'
+    if (nonce !== null) {
+      // Each shell gets its integration file and its start as terminalManager.ts gives them (integrationLaunch): bash its rcfile, which
+      // takes the nonce out of the environment before any startup file runs (HOLD-C R8 H8-5) and reads ~/.bashrc of the HOME the test
+      // set. No --norc: it would keep bash from reading the rcfile too, and its marks would carry no nonce.
+      const kind: ShellKind = shell.family === 'posix' ? 'bash' : shell.family === 'cmd' ? 'cmd' : 'powershell'
       const file = integrationFile(kind)!
       this.dir = mkdtempSync(join(tmpdir(), 'termpolis-realpty-'))
       const path = join(this.dir, file.name)
       writeFileSync(path, file.content)
-      env = { ...env, ...integrationEnv(kind, env, path, nonce), ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }) }
-      args = [...args, ...integrationArgs(kind, path)]
+      const base = { ...env }
+      if (kind === 'bash') delete base.PROMPT_COMMAND
+      const launch = integrationLaunch(kind, shell.args, path)
+      env = {
+        ...base, ...integrationEnv(kind, base, path, nonce),
+        ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }),
+        ...(launch.login ? { [BASH_LOGIN_ENV]: '1' } : {}),
+      }
+      args = launch.args
     }
     this.marks = nonce === null ? null : createPromptMarkFilter(nonce)
     this.proc = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })

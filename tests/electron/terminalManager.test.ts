@@ -140,6 +140,17 @@ describe('terminalManager', () => {
     expect(env.TERMPOLIS_PROMPT_NONCE).toMatch(/^[0-9a-f]{32}$/)
   })
 
+  // The real-shell tests' harness starts its bash with integrationLaunch too (realPtyHarness.test.ts): the two cannot drift apart.
+  it('spawnTerminal starts bash with exactly what integrationLaunch builds, its login flag included (HOLD-C R8)', async () => {
+    const { integrationLaunch } = await import('../../src/main/shellIntegration')
+    spawnTerminal('t3h', '/bin/bash', '/tmp', vi.fn())
+    const [, args, opts] = vi.mocked(pty.spawn).mock.calls[0]
+    const want = integrationLaunch('bash', ['--login'], join(USER_DATA, 'termpolis-bash.rc'))
+    expect(args).toEqual(want.args)
+    expect(want.login).toBe(true)
+    expect((opts?.env as Record<string, string>).TERMPOLIS_BASH_LOGIN).toBe('1')
+  })
+
   it('spawnTerminal keeps --login, and sets no login flag, for bash started as sh (it reads no rcfile)', () => {
     spawnTerminal('t3s', '/bin/sh', '/tmp', vi.fn())
     const [file, args, opts] = vi.mocked(pty.spawn).mock.calls[0]

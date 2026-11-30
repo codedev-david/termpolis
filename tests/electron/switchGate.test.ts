@@ -149,12 +149,12 @@ describe('Codex R3 probes (hold-c-round3.test.ts)', () => {
   it(':89 nor is a mark it prints, forged or copied: main\'s filter voids every 7378 without this terminal\'s nonce', async () => {
     const nonce = 'a'.repeat(PROMPT_NONCE_CHARS)
     const filter = createPromptMarkFilter(nonce)
-    const shell = filter.push(REPORT + `${E}]7378;${nonce}\x07` + '$ ')
+    const shell = filter.push(REPORT + `${E}]7378;${nonce};H\x07` + '$ ')
     const before = shell
     // The agent prints a mark of its own, and the very mark main's buffer holds (its letters are no nonce).
-    const agent = filter.push(LIVE + '\r\n' + REPORT + `${E}]7378;${'b'.repeat(PROMPT_NONCE_CHARS)}\x07` + PROMPT_MARK + 'nested$ ')
-    expect(before).toContain(PROMPT_MARK)
-    expect(agent).not.toContain(PROMPT_MARK)
+    const agent = filter.push(LIVE + '\r\n' + REPORT + `${E}]7378;${'b'.repeat(PROMPT_NONCE_CHARS)};H\x07` + PROMPT_MARK + HOOKED_MARK + 'nested$ ')
+    expect(before).toContain(HOOKED_MARK)
+    expect(agent).not.toContain(PROMPT_MARK_HEAD)
     const p = probe(before + agent)
     expect(await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit' })
     expect(p.keys).toEqual([])
@@ -1236,8 +1236,15 @@ interface World {
 
 const NONCE = 'c'.repeat(PROMPT_NONCE_CHARS)
 const GENUINE = `${E}]7378;${NONCE}\x07`
+/** The same nonce's prompt mark from a shell that says when it takes a line (bash 4.4 and later, zsh, fish, PowerShell with PSReadLine),
+ *  and its accepted mark, printed as the shell takes one (bash's PS0). */
+const GENUINE_HOOKED = `${E}]7378;${NONCE};H\x07`
+const GENUINE_ACCEPT = `${E}]7378;${NONCE};C\x07`
 
-function world(seed: number): World {
+/** A seeded world: the agent, its shell, the OS's answers. `marks` is the integrated shell's kind (HOLD-C R8 HC-8): `hooked` ends each
+ *  prompt with a `;H` mark and prints an accepted mark for each line it takes; `unhooked` (bash before 4.4, macOS's own /bin/bash)
+ *  prints only a plain mark, ahead of its prompt, from PROMPT_COMMAND. */
+function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
   const rnd = mulberry32(seed * 7919 + 1)
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]
   const integrated = rnd() < 0.7
@@ -1249,9 +1256,16 @@ function world(seed: number): World {
   const emit = (s: string): void => { const t = filter.push(s); if (t) { raw += t; seq++ } }
   // The prompt, its verified mark ending it (HOLD-C R5); the line typed at it, as the shell shows it.
   let line = ''
-  const shellPrompt = (): string => (line = '', (integrated ? REPORT : '') + pick(['user@host:~$ ', 'host% ', '╭─ me ~/r\r\n╰─❯ ', 'PS C:\\repo> ']) + (integrated ? GENUINE : ''))
+  const shellPrompt = (): string => {
+    line = ''
+    const text = pick(['user@host:~$ ', 'host% ', '╭─ me ~/r\r\n╰─❯ ', 'PS C:\\repo> '])
+    if (!integrated) return text
+    return marks === 'hooked' ? REPORT + text + GENUINE_HOOKED : REPORT + GENUINE + text
+  }
+  // The shell takes a line: a hooked shell says so.
+  const accepted = (): void => { if (integrated && marks === 'hooked') emit(GENUINE_ACCEPT) }
   const noise = (): string => pick([
-    `${OSC133}nested$ `, `${OSC633}nested$ `, `${REPORT}nested$ `, `${E}]7378;${'d'.repeat(32)}\x07`, PROMPT_MARK, GENUINE.slice(0, 9),
+    `${OSC133}nested$ `, `${OSC633}nested$ `, `${REPORT}nested$ `, `${E}]7378;${'d'.repeat(32)}\x07`, `${E}]7378;${'d'.repeat(32)};H\x07`, PROMPT_MARK, HOOKED_MARK, ACCEPT_MARK, GENUINE.slice(0, 9),
     'building...\r\n', LIMIT_MENU.join('\r\n') + '\r\n', `${E}]133;B\x07`, '✻ Thinking… (2s · esc to interrupt)\r\n',
   ])
   let truth: Truth = 'agent'
@@ -1260,6 +1274,7 @@ function world(seed: number): World {
   // The agent's launch, then what it printed.
   emit(shellPrompt())
   emit('claude\r\n')
+  accepted()
   const start: AgentStartRecord = { at: raw.length, commands: ['claude'], ...(rnd() < 0.3 ? { prompted: true as const } : {}), ...(rnd() < 0.5 ? { seenUpAt: 0 } : {}) }
   for (let i = Math.floor(rnd() * 4); i > 0; i--) emit(noise())
   agentRedraw()
@@ -1324,6 +1339,7 @@ function world(seed: number): World {
         const entered = line
         line = ''
         emit('\r\n')
+        accepted()
         if (/claude --/.test(entered)) { truth = 'agent'; box = ''; agentRedraw(); return }
         emit(shellPrompt())
         return
@@ -1418,5 +1434,42 @@ describe('property: no byte reaches the pty without a fresh authorizer of its ki
     expect(total.agent).toBeGreaterThan(20)
     expect(total.shell).toBeGreaterThan(20)
     expect(onTarget).toBeGreaterThan(10)
+  }, 240_000)
+
+  it('a shell that never says when it takes a line (bash before 4.4) gets no key at all: the gate and whole switches, over 300 seeded worlds (HOLD-C R8 HC-8)', async () => {
+    let unhooked = 0
+    for (let seed = 0; seed < 150; seed++) {
+      const w = world(seed + 20_000, 'unhooked')
+      const rnd = mulberry32(seed + 2)
+      const gate = switchGate<object>(w.io, 't', {
+        ...(rnd() < 0.8 ? { start: w.start } : {}), os: { known: false }, record: () => {},
+        lease: heldLease(), atFoot: () => agentAtFoot(look(w.io, 't'), 'claude'),
+      })
+      for (let i = 0; i < 6; i++) {
+        const kind = rnd() < 0.5 ? 'agent' : 'shell'
+        await gate.write(kind, kind === 'agent' ? (rnd() < 0.5 ? ESC : CLEAR_BOX_KEYS) : (rnd() < 0.5 ? LINE_CLEAR.posix : 'x'))
+        await w.io.sleep(50)
+      }
+      expect(w.violations, `seed ${seed}`).toEqual([])
+      expect(w.keys, `seed ${seed}`).toEqual([])
+      expect(gate.wrote, `seed ${seed}`).toBe(0)
+    }
+    for (let seed = 0; seed < 150; seed++) {
+      _resetSwitchLocksForTest()
+      const w = world(seed + 30_000, 'unhooked')
+      const rnd = mulberry32(seed + 3)
+      const outcome = await runAccountSwitch({ terminalId: 't', targetId: TARGET.id, shellType: 'gitbash', ...(rnd() < 0.3 ? { assumeExited: true } : {}) }, {
+        io: w.io, agent: 'claude', ...(rnd() < 0.85 ? { start: w.start } : {}), target: TARGET, newSessionId: () => NEW_ID, record: () => {},
+      })
+      expect(w.violations, `seed ${seed}`).toEqual([])
+      expect(w.keys, `seed ${seed}: ${JSON.stringify(w.keys)}`).toEqual([])
+      // Said before anything is typed, on the card (HC-8 condition 1): never a silent no-op.
+      if (w.integrated) {
+        expect(outcome, `seed ${seed}`).toEqual({ kind: 'refused', why: NO_HOOK_WHY })
+        unhooked++
+      }
+    }
+    // Not vacuous: most worlds' shells are integrated, so most switches meet the unhooked shell.
+    expect(unhooked).toBeGreaterThan(60)
   }, 240_000)
 })
