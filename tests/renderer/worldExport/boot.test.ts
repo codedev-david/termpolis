@@ -7,6 +7,7 @@ import type { WorldDoc } from '../../../src/shared/world/types'
 import * as ortWasm from 'onnxruntime-web/wasm'
 import type * as AskBoxModule from '../../../src/world-export/askBox'
 import type * as SmartAskModule from '../../../src/world-export/smartAsk'
+import { DEFAULT_THEME, PALETTES, PANEL_BORDER, PANEL_SOLID } from '../../../src/renderer/src/world/engine/themes'
 import { minimal } from '../world/helpers'
 import { addBlock, ensureDecompressionStream } from './helpers'
 
@@ -20,10 +21,22 @@ vi.mock('../../../src/world-export/smartAsk', async (importOriginal) => ({ ...(a
 vi.mock('../../../src/world-export/askBox', async (importOriginal) => ({ ...(await importOriginal<typeof AskBoxModule>()), mountAskBox }))
 
 const META = { project: 'Termpolis', exportedOn: '2026-11-21', head7: 'abc1234', dirty: false }
-const fakeViewer = () => ({
-  load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(),
-  apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), resetView: vi.fn(), setPaused: vi.fn(), dispose: vi.fn(),
-})
+/** What the fake city reports it drew (drawn()): on a GPU, at High, its tier picked for it (quality 'auto'). */
+const DRAWN = { software: false, frames: 3, shaderErrors: 0, perf: { tier: 'high', auto: true } }
+const fakeViewer = () => {
+  const graphics = new Set<(g: string) => void>()
+  return {
+    /** The viewer's graphics changed (a lost or restored WebGL context), as its on('graphics') reports it. */
+    lose: (g: string): void => { for (const cb of Array.from(graphics)) cb(g) },
+    on: vi.fn((ev: string, cb: (g: string) => void) => {
+      if (ev === 'graphics') graphics.add(cb)
+      return () => { graphics.delete(cb) }
+    }),
+    drawn: vi.fn(() => ({ ...DRAWN, perf: { ...DRAWN.perf } })),
+    load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(),
+    apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), resetView: vi.fn(), setPaused: vi.fn(), cancelActions: vi.fn(), dispose: vi.fn(),
+  }
+}
 
 /** Writes a page's blocks: the keyword-only three, plus the smart ones when `smart`. */
 function writePage(opts: { doc?: WorldDoc; smart?: boolean; skip?: string[]; replace?: Record<string, Uint8Array | object> } = {}): WorldDoc {
@@ -110,7 +123,8 @@ describe('boot', () => {
     expect(createWorldViewer).toHaveBeenCalledTimes(1)
     const [host, opts] = createWorldViewer.mock.calls[0]
     expect(host).toBe(document.querySelector('.wx-view'))
-    expect(opts).toMatchObject({ title: 'Termpolis', readOnly: true })
+    // quality 'auto': the engine's own ladder and watchdog pick the tier, as in the app (look spec 5)
+    expect(opts).toMatchObject({ title: 'Termpolis', readOnly: true, quality: 'auto', onTier: expect.any(Function) })
     const viewer = createWorldViewer.mock.results[0].value as ReturnType<typeof fakeViewer>
     expect(viewer.load).toHaveBeenCalledWith(doc)
     opts.renderCard('<h3>From the viewer</h3>')
@@ -119,6 +133,40 @@ describe('boot', () => {
     opts.onTourStop({ n: 2, of: 2, caption: 'Last.' })
     expect(document.querySelector('.wx-sr')!.textContent).toBe('Stop 2 of 2: Last.')
     expect(document.querySelector('.wx-title')!.textContent).toBe('Termpolis, exported from Termpolis on 2026-11-21 · commit abc1234')
+  })
+
+  it('makes the panels glass only over a city a GPU draws at High, from the tier the engine reports (look spec 3.7)', async () => {
+    writePage()
+    const viewer = fakeViewer()
+    let onTier: (t: string) => void = () => undefined
+    // The engine says its first tier while it is made, before the page has the viewer.
+    createWorldViewer.mockImplementation((_host: HTMLElement, o: { onTier: (t: string) => void }) => { onTier = o.onTier; o.onTier('low'); return viewer })
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    const solid = (): boolean => (document.querySelector('.wx-page') as HTMLElement).hasAttribute('data-solid')
+    expect(solid()).toBe(true)
+    onTier('high')
+    expect(solid()).toBe(false)
+    onTier('flat')
+    expect(solid()).toBe(true)
+    onTier('high')
+    // Restored in software (a lost GPU): opaque, with no blur, whatever the tier.
+    viewer.drawn.mockReturnValue({ ...DRAWN, software: true, perf: { ...DRAWN.perf } })
+    viewer.lose('restored')
+    expect(solid()).toBe(true)
+  })
+
+  it('reports what the city drew to the page\'s tests (window.__worldExport.view), and null with no city', async () => {
+    writePage()
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    expect(window.__worldExport.view()).toEqual({ software: false, tier: 'high', auto: true, shaderErrors: 0, frames: 3 })
+    document.body.innerHTML = ''
+    writePage()
+    hasWebGL.mockReturnValue(false)
+    await boot()
+    expect(await window.__worldExport.ready).toBe('keyword')
+    expect(window.__worldExport.view()).toBeNull()
   })
 
   it('sets window.__worldExport at once, read-only, and reports the state', async () => {
@@ -233,6 +281,10 @@ describe('boot', () => {
     expect(document.querySelector('.wx-page')).toBeNull()
     const p = document.querySelector('.wx-broken') as HTMLElement
     expect(p.textContent).toBe('This browser is too old to open this Lumopolis page. Open it in Chrome or Edge 80 or later, Firefox 113 or later, or Safari 16.4 or later.')
+    // In the first theme's palette: the opaque panel, its holo edge and the palette's ink (look spec 3.7).
+    const css = Array.from(document.querySelectorAll('style'), (s) => s.textContent).join('')
+    expect(css).toContain(`.wx-broken{margin:32px auto;max-width:560px;padding:16px 20px;border-radius:10px;border:1px solid ${PANEL_BORDER};background:${PANEL_SOLID};color:${PALETTES[DEFAULT_THEME].ink};`)
+    expect(p.getAttribute('style')).toBeNull()
     expect(p.parentElement).toBe(document.body)
     expect(document.querySelectorAll('.wx-broken')).toHaveLength(1)
     // Checked before any block is read, and nothing is mounted.
@@ -335,6 +387,8 @@ describe('boot', () => {
     visibleBroken()
     const viewer = createWorldViewer.mock.results[0].value as ReturnType<typeof fakeViewer>
     expect(viewer.dispose).toHaveBeenCalledTimes(1)
+    // the disposed city reports nothing
+    expect(window.__worldExport.view()).toBeNull()
     // The removed page's listeners go with it.
     expect(onDocument).toHaveBeenCalledWith('keydown', expect.any(Function))
     expect(onWindow).toHaveBeenCalledWith('resize', expect.any(Function))
