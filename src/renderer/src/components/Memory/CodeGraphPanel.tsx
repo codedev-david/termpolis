@@ -55,7 +55,16 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
     setStatus('')
     try {
       const [ex, imp] = await Promise.all([window.termpolis.codeGraphExplore(name), window.termpolis.codeGraphImpact(name)])
-      setSelected(ex.success ? ex.data : null)
+      const data = ex.success ? ex.data : null
+      if (data !== null && 'waiting' in data) {
+        // No graph to answer from yet (WP6 W5-5): say why, rather than show nothing as if the symbol were not there.
+        setSelected(null)
+        setStatus(data.waiting === 'indexing'
+          ? 'This project is still being indexed. Try again once that is done.'
+          : 'This project is not indexed yet. Open it in a terminal, or click Rebuild.')
+      } else {
+        setSelected(data)
+      }
       setImpact(imp.success ? imp.data.length : null)
     } finally {
       setBusy(false)
@@ -183,6 +192,11 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
           <div className="mb-1">
             <span className="text-[#888]">Callees:</span> {selected.callees.map((c) => c.name).join(', ') || '—'}
           </div>
+          {selected.indexing && (
+            <div data-testid="code-graph-indexing" className="text-[#888]">
+              This project is still being indexed. Its source shows here once that is done.
+            </div>
+          )}
           {selected.source && (
             <pre data-testid="code-graph-source" className="bg-[#1e1e1e] border border-[#2d2d30] rounded p-2 text-[11px] overflow-auto max-h-48 whitespace-pre">
               {selected.source}

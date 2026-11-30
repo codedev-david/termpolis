@@ -210,6 +210,12 @@ export interface CodeExploreResult {
   source: string
   callers: CodeSymbolHit[]
   callees: CodeSymbolHit[]
+  /** The project is still being indexed: its source cannot be read yet (WP6 W5-2). */
+  indexing?: true
+}
+/** Explore's answer when the project has no graph yet: being indexed, or not indexed until it is opened (WP6 W5-5). */
+export interface CodeExploreWaiting {
+  waiting: 'indexing' | 'not-indexed'
 }
 
 export interface ProxyTotalsView {
@@ -687,7 +693,7 @@ export interface TermpolisAPI {
   // Native code graph (structural) — powers the in-app Code Graph browser + the code_* MCP tools.
   codeGraphStats: () => Promise<IpcResponse<CodeGraphStats>>
   codeGraphSearch: (query: string, limit?: number) => Promise<IpcResponse<CodeSymbolHit[]>>
-  codeGraphExplore: (query: string) => Promise<IpcResponse<CodeExploreResult | null>>
+  codeGraphExplore: (query: string) => Promise<IpcResponse<CodeExploreResult | CodeExploreWaiting | null>>
   codeGraphImpact: (name: string) => Promise<IpcResponse<CodeSymbolHit[]>>
   codeGraphCallers: (name: string) => Promise<IpcResponse<CodeSymbolHit[]>>
   codeGraphBuild: (repoRoot: string) => Promise<IpcResponse<CodeGraphStats>>
