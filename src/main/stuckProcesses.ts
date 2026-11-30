@@ -1487,7 +1487,7 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
   const shown = (p: ProcRecord): string =>
     p.cmd ? (p.cmdCut ? displayCommand(p.cmd, homeDir, true) : displayCommand(p.cmd, homeDir)) : displayCommand(p.name, homeDir)
   const rows: StuckRow[] = []
-  const addRow = (root: ProcRecord, tree: number[]): void => {
+  const addRow = (root: ProcRecord, tree: number[], bareRuntime = false): void => {
     for (const pid of tree) covered.add(pid)
     const members = tree.map((pid) => byPid.get(pid) as ProcRecord)
     const mi = tree.map(info)
@@ -1510,11 +1510,14 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
       ? [...new Set(members.flatMap((m) => listening.get(m.pid) ?? []))].sort((a, b) => a - b)
       : []
     // An orphan that may still be working gets time first: a headless agent may be a deliberate
-    // `nohup` job and a git a long clone. git's own detached upkeep ends by itself, so it never is.
+    // `nohup` job, a git a long clone, and a bare runtime (Windows: node, Python and the like) a dev
+    // server someone detached. git's own detached upkeep ends by itself, so it never is.
     const orphanDone =
       category === 'agent'
         ? age(members[headlessAt]) >= AGENT_ORPHAN_STUCK_MS
-        : category === 'leftover' || (!mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS)
+        : category === 'leftover'
+          ? !bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS
+          : !mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS
     const stuck =
       !snap.incomplete &&
       listening !== null &&
@@ -1567,16 +1570,18 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
     const tree = treeOf(p.pid)
     if (tree.some(attended)) continue
     const members = tree.map(info)
-    // Windows never re-parents, so an orphaned shell or tool there is almost always junk (an MSYS
-    // program that only looked orphaned was already re-linked to its POSIX parent). On POSIX
-    // everything a closed terminal or a GUI launcher started is "orphaned" — only a tree that
+    // Windows never re-parents, so an orphaned shell, tool or runtime there is almost always junk
+    // (an MSYS program that only looked orphaned was already re-linked to its POSIX parent). On
+    // POSIX everything a closed terminal or a GUI launcher started is "orphaned" — only a tree that
     // holds git, an agent or an MCP server is worth showing.
+    const bareRuntime = win && i.runtime && !core(i)
     const eligible =
       core(i) ||
+      bareRuntime ||
       (win
         ? i.shellish || (i.wrapper && members.some((m) => core(m) || m.shellish))
         : (i.shellish || i.wrapper) && members.some(core))
-    if (eligible) addRow(p, tree)
+    if (eligible) addRow(p, tree, bareRuntime)
   }
 
   // 3. Every other headless agent, alive or not — "what is running without a window?"
