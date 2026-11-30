@@ -3695,6 +3695,34 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
     })
 
+    // Lead ruling on 7af8bd01: the allowance ends with main's answer. Once the fetch sent after the end is answered, a
+    // dead run's first map still shown fails at the next check, whatever that answer was.
+    for (const how of ['finds no map', 'answers a failure', 'throws'] as const) {
+      it(`a dead run's first map still shown once the fetch sent after its end ${how} (killed by "a first map shows with no run going": the allowance ends with the answer, FLAKES R10)`, async () => {
+        const fetched = deferred<Res<WorldDoc | null>>()
+        let heard: ((e: WorldUpdatedEvent) => void) | undefined
+        const api = watched({
+          worldGet: vi.fn((_root: string) => fetched.promise),
+          onWorldUpdated: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { heard = cb; return () => undefined }),
+        })
+        api.onWorldUpdated(() => undefined)
+        render(<p>Still reading the files</p>) // the pane as it would be had it kept run 2's first map
+        const shown = firstMap(2)
+        heard!({ root: '/repo', projectKey: 'k', run: 2 }) // run 2 goes: its map is fine
+        neverBlankFor(() => shown)
+        heard!({ root: '/repo', projectKey: 'k', run: 2, error: 'Its compile failed' }) // its end is heard...
+        expect(() => neverBlankFor(() => shown)).toThrow('a first map shows with no run going and no failure said') // ...with no fetch after it
+        const sent = api.worldGet('/repo') // the fetch sent after the end: while it is out, the map may stay
+        neverBlankFor(() => shown)
+        if (how === 'finds no map') fetched.resolve(ok(null))
+        else if (how === 'answers a failure') fetched.resolve(fail('The world process stopped'))
+        else fetched.reject(new Error('the call failed'))
+        await sent.catch(() => undefined)
+        expect(going().out.size).toBe(0)
+        expect(() => neverBlankFor(() => shown)).toThrow('a first map shows with no run going and no failure said')
+      })
+    }
+
     it('an empty pane with no bar, while a run goes (killed by "an empty pane with no bar")', () => {
       render(<div data-testid="world-empty" />)
       expect(() => neverBlank()).toThrow('an empty pane with no bar')
