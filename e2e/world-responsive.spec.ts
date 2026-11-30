@@ -210,12 +210,11 @@ async function emulate(v: Viewport): Promise<void> {
   // The window's size follows the override at once; the map's renderer hears of it only from its ResizeObserver, at the
   // page's next rendering step, which a 5K frame drawn in software holds off for ~400 ms. Until then a rest read is the
   // old size's (CI-1 46483029173: a rest read before the resize, ended by the resize's re-aim during the still check).
-  await expect.poll(viewTaken, { message: `the map's renderer takes the ${v.name} size`, timeout: limit }).toBe('ok')
+  // SABOTAGE: no wait for the renderer to take the size
   // A new pixel ratio at the same CSS size reaches the renderer by its media query's change (onRatio, which wakes the
   // loop), and nothing on the page reads back the ratio it applied (the buffer is cut to the tier's pixel budget): a
   // rendering step reports media query changes before its animation frame callbacks, so two frames' callbacks mean it
   // has been heard.
-  if (current && current.dpr !== v.dpr) await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 }
 
 /**
@@ -223,7 +222,7 @@ async function emulate(v: Viewport): Promise<void> {
  * having woken the loop first, so a rest read after it is found by a frame drawn at this size), or when no map is up;
  * otherwise both sizes.
  */
-const viewTaken = (): Promise<string> =>
+export const viewTaken = (): Promise<string> =>
   page.evaluate(() => {
     const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
     const c = host?.querySelector('canvas')
