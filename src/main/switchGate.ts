@@ -27,7 +27,8 @@
 //
 // What is left (H5-3): bytes the terminal has printed and main has not read yet can't void an answer; a program can start in the moment
 // between the OS's snapshot and the write (milliseconds on macOS and Linux, under a second on Windows).
-import { PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark, hasPromptMark } from './shellIntegration'
+import { PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastBufferMark, lastPromptMark, hasPromptMark } from './shellIntegration'
+import type { ShellKind } from './shellIntegration'
 import { promptsIn } from './mcpServer'
 import { provenHolder } from './agentProof'
 import { TerminalScreen, screenSizeOf } from '../shared/terminalScreen'
@@ -183,8 +184,17 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  * the shell prints a new one. A mark with no `;H` is a shell that prints no accepted mark (PowerShell without PSReadLine, bash before 4.4,
  * which since HOLD-C R8 HC-8 prints it from PROMPT_COMMAND, ahead of its prompt): 'no-hook', on every OS. (e), the quiet spell, is the
  * caller's.
+ *
+ * Text after the cursor (HOLD-C R8, the lead's option (b): zsh-autosuggestions draws the rest of a line from the history there, dim, the
+ * cursor put back). It passes only on zsh's word that the line ends at the cursor: the latest verified buffer mark (shellIntegration.ts),
+ * after the latest prompt mark and at or after `typedAt` (where the output ended as the gate's last key went out), saying CURSOR ==
+ * #BUFFER == the draft's length in characters; the text up to the cursor still exactly the prompt's head and the draft, its rows joined by
+ * the soft rule as before (`joined`; what is after the cursor is no part of the line). With no draft, or no such mark (a shell that
+ * prints none: bash, fish, PowerShell, zsh before 5.3, a zsh over ssh, a terminal whose integration did not load), text after the cursor
+ * refuses as before; where it is all that differs, as 'after-cursor', whose card says clearing the line won't bring the switch through. A
+ * buffer mark that says the cursor is short of the line's end (text of the line after it) refuses as 'screen-mismatch'.
  */
-export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null): Refusal | null {
+export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null, typedAt: number | null = null): Refusal | null {
   const out = io.output(id)
   const m = out ? lastPromptMark(out.raw) : null
   if (floor === null || !out || !m || out.end - (out.raw.length - m.at) < floor) return 'mark-stale'
@@ -196,9 +206,25 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   const head = io.conpty === true ? m.tail : ''
   if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'
   const line = screenAt(io, id, out.raw).promptLine(head)
-  const ok = line !== null && line.after === '' &&
-    (draft === null ? line.oneLine && line.text.startsWith(head) : line.text === head + draft && line.soft)
-  return ok ? null : 'screen-mismatch'
+  // zsh's word on the line, read only for a draft this gate typed: its latest buffer mark, printed since that prompt and that key.
+  const b = draft === null || typedAt === null ? null : lastBufferMark(out.raw)
+  const buf = b !== null && b.at > m.at && out.end - (out.raw.length - b.at) >= typedAt! ? b : null
+  const n = draft === null ? -1 : [...draft].length
+  const bufEnds = buf !== null && buf.cursor === n && buf.length === n
+  const ok = line !== null && (line.after === '' || bufEnds) &&
+    (draft === null ? line.oneLine && line.text.startsWith(head) : line.text === head + draft && (bufEnds ? line.joined : line.soft))
+  if (ok) return null
+  // All that differs is text after the cursor, and nothing says whether it is the line's: its own words (a suggestion comes back).
+  const afterOnly = line !== null && draft !== null && buf === null && line.text === head + draft && line.joined
+  return afterOnly ? afterCursorFor(io.shell?.(id)) : 'screen-mismatch'
+}
+
+/** Which 'after-cursor' a shell's refusal is: its card's way out differs by the shell (HOLD-C R8 option (b), the lead's copy). */
+export function afterCursorFor(shell: ShellKind | null | undefined): Refusal {
+  if (shell === 'zsh') return 'after-cursor-zsh'
+  if (shell === 'fish') return 'after-cursor-fish'
+  if (shell === 'pwsh' || shell === 'powershell') return 'after-cursor-pwsh'
+  return 'after-cursor'
 }
 
 /** Whether this terminal's shell prints verified prompt marks that say no `;H` (its latest one, as main's filter read it): a shell that
@@ -282,7 +308,7 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
     const m = out ? lastPromptMark(out.raw) : null
     return out && m && out.end - (out.raw.length - m.at) >= draftAt ? '' : draft
   }
-  const rule = (): Refusal | null => promptRule(io, id, floor(), typedNow())
+  const rule = (): Refusal | null => promptRule(io, id, floor(), typedNow(), draftAt)
   const ran = (): void => {
     os.known = true
     os.runs = (os.runs ?? 0) + 1
