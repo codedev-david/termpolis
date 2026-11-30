@@ -112,7 +112,7 @@ describe('WorldPaneBoundary', () => {
     await act(async () => {
       render(<WorldPaneBoundary {...props} overlay={{ left: 240 }} onClose={onClose} load={() => new Promise(() => {})} />)
     })
-    expect(screen.getByRole('status')).toHaveTextContent('Opening Lumopolis…')
+    expect(within(screen.getByTestId('world-view-opening')).getByRole('status')).toHaveTextContent('Opening Lumopolis…')
     expect(screen.getByTestId('world-view-opening')).toHaveStyle({ position: 'absolute', left: '240px' })
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledOnce()
@@ -406,7 +406,7 @@ describe('WorldPaneBoundary: a load that hangs', () => {
       await pass(WORLD_OPEN_SLOW_MS)
       expect(screen.getByRole('heading', { name: SLOW_HEADING })).toHaveFocus()
       // The focused heading is read with its line; a status saying it as well would read it twice (A11Y M2).
-      expect(within(screen.getByTestId('world-pane-slow')).getByRole('status')).toHaveTextContent(/^$/)
+      expect(screen.getByTestId('world-pane-status')).toHaveTextContent(/^$/)
       expect(screen.queryByRole('alert')).toBeNull()
     })
 
@@ -418,7 +418,7 @@ describe('WorldPaneBoundary: a load that hangs', () => {
       expect(document.activeElement).toBe(document.body)
       await pass(WORLD_OPEN_SLOW_MS)
       expect(screen.getByRole('heading', { name: SLOW_HEADING })).toHaveFocus()
-      expect(within(screen.getByTestId('world-pane-slow')).getByRole('status')).toHaveTextContent(/^$/)
+      expect(screen.getByTestId('world-pane-status')).toHaveTextContent(/^$/)
     })
 
     it('with the focus in a terminal, the focus stays there and the status says it', async () => {
@@ -429,7 +429,44 @@ describe('WorldPaneBoundary: a load that hangs', () => {
       terminal.focus()
       await pass(WORLD_OPEN_SLOW_MS)
       expect(terminal).toHaveFocus()
-      expect(within(screen.getByTestId('world-pane-slow')).getByRole('status')).toHaveTextContent(`${SLOW_HEADING}. ${SLOW_LINE}`)
+      expect(screen.getByTestId('world-pane-status')).toHaveTextContent(`${SLOW_HEADING}. ${SLOW_LINE}`)
+    })
+
+    it('the status is in the page, empty, from the first render, and the same node gets the text when the pane turns slow', async () => {
+      useClock()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const load = vi.fn(never)
+      await renderPane(load)
+      const terminal = screen.getByRole('button', { name: 'Terminal' })
+      terminal.focus()
+      const status = screen.getByTestId('world-pane-status')
+      expect(status).toHaveAttribute('role', 'status')
+      expect(status).toHaveTextContent(/^$/)
+      expect(status.closest('[data-testid="world-view-opening"]')).toBeNull()
+      await pass(WORLD_OPEN_SLOW_MS - 1)
+      expect(screen.getByTestId('world-pane-status')).toBe(status)
+      expect(status).toHaveTextContent(/^$/)
+      await pass(1)
+      expect(screen.getByTestId('world-pane-slow')).toBeVisible()
+      expect(screen.getByTestId('world-pane-status')).toBe(status)
+      expect(status).toBeInTheDocument()
+      expect(status).toHaveTextContent(`${SLOW_HEADING}. ${SLOW_LINE}`)
+
+      // Try again leaves it in the page, empty, for the next wait.
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await flush()
+      expect(screen.getByTestId('world-pane-status')).toHaveTextContent(/^$/)
+    })
+
+    it('the status goes when the world opens', async () => {
+      useClock()
+      const arrive = deferred()
+      await renderPane(() => arrive.promise)
+      expect(screen.getByTestId('world-pane-status')).toBeInTheDocument()
+      arrive.resolve(countingWorld('World map').module)
+      await flush()
+      expect(screen.getByText('World map')).toBeVisible()
+      expect(screen.queryByTestId('world-pane-status')).toBeNull()
     })
 
     it("Try again from the slow pane gives the focus to the opening's Close", async () => {
