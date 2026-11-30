@@ -1,0 +1,23 @@
+[
+ {
+  "id": "ipc-leave-guard-always",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      if (inFlight === run) inFlight = null\n      run.ctl.abort()",
+  "replace": "      inFlight = null\n      run.ctl.abort()",
+  "tests": ["tests/electron/stuckProcessIpc.test.ts", "-t", "pin:"]
+ },
+ {
+  "id": "ui-cancel-catch-removed",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "void api?.processesCancelScan?.()?.catch(() => {})",
+  "replace": "void api?.processesCancelScan?.()",
+  "tests": ["tests/renderer/processesSettings.test.tsx", "-t", "pin:"]
+ },
+ {
+  "id": "basic-unknown-start-aged",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "const ageMs = p.created > 0 ? Math.max(0, snap.takenAt - p.created) : 0",
+  "replace": "const ageMs = Math.max(0, snap.takenAt - p.created)",
+  "tests": ["tests/electron/stuckProcesses.test.ts", "-t", "pin:"]
+ }
+]
