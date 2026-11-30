@@ -701,6 +701,17 @@ export function integrationArgs(kind: ShellKind, scriptPath: string | null): str
 }
 
 /**
+ * How a shell of `kind` started with its own arguments `shellArgs` is given its integration file at `scriptPath` (null: none): the
+ * arguments it is spawned with, and whether bash's rcfile reads the login files itself (`login`: BASH_LOGIN_ENV goes in its
+ * environment). bash reads an rcfile only when it is no login shell, so where it would have been one, --login comes out. The one
+ * place a shell's start is built: Termpolis's terminals (terminalManager.ts) and the real-shell tests' harness both call it.
+ */
+export function integrationLaunch(kind: ShellKind, shellArgs: string[], scriptPath: string | null): { args: string[]; login: boolean } {
+  const login = kind === 'bash' && scriptPath !== null && shellArgs.includes('--login')
+  return { args: [...(login ? shellArgs.filter((a) => a !== '--login') : shellArgs), ...integrationArgs(kind, scriptPath)], login }
+}
+
+/**
  * Environment additions that make a shell report its directory.
  *
  * `existing` is the environment the child will otherwise inherit; it is read, never

@@ -47,7 +47,7 @@ import {
 } from './agentProof'
 import {
   detectShellKind,
-  integrationArgs,
+  integrationLaunch,
   integrationEnv,
   integrationDisabled,
   integrationFile,
@@ -337,9 +337,10 @@ export function spawnTerminal(
   // a Windows path (MSYS2, Cygwin), which XDG_DATA_DIRS cannot lead to the file that takes it early.
   const promptNonce = integrate && nonceShell(shellKind) && scriptPath !== null && !(shellKind === 'fish' && /^[A-Za-z]:[\\/]/.test(scriptPath))
     ? randomBytes(16).toString('hex') : null
-  // bash reads an rcfile only when it is no login shell: where it would have been one, the rcfile reads the login files instead.
-  const shellArgs = getShellArgs(executable)
-  const rcLogin = integrate && shellKind === 'bash' && scriptPath !== null && shellArgs.includes('--login')
+  // bash reads an rcfile only when it is no login shell: where it would have been one, the rcfile reads the login files instead
+  // (integrationLaunch, which the real-shell tests' harness builds its shells with too). No integration: no file, nothing added.
+  const launch = integrationLaunch(shellKind, getShellArgs(executable), scriptPath)
+  const rcLogin = launch.login
   const env = {
     ...baseEnv,
     ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath, promptNonce), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
@@ -358,10 +359,7 @@ export function spawnTerminal(
   })
   const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
   promptFilters.set(id, marking)
-  const args = [
-    ...(rcLogin ? shellArgs.filter((a) => a !== '--login') : shellArgs),
-    ...(integrate ? integrationArgs(shellKind, scriptPath) : []),
-  ]
+  const args = launch.args
 
   const spawnOpts = { name: 'xterm-256color', cols: SPAWN_COLS, rows: SPAWN_ROWS, cwd: resolvedCwd, env }
   const facts: LumopolisFacts = { lumopolis: integrate ? lumopolisWay(shellKind, scriptPath) : 'none', startedAt: Date.now() }
