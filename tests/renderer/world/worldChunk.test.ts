@@ -72,8 +72,8 @@ describe('createWorldLoader', () => {
     void load()
     expect(s.first).toHaveBeenCalledOnce()
     expect(s.fresh.mock.calls).toEqual([
-      [worldAttemptUrl(PACKAGED_ENTRY, false, 1)],
-      [worldAttemptUrl(PACKAGED_ENTRY, false, 2)],
+      ['file:///C:/Program%20Files/Termpolis/resources/app.asar/out/renderer/assets/lumopolis-world.js?attempt=1'],
+      ['file:///C:/Program%20Files/Termpolis/resources/app.asar/out/renderer/assets/lumopolis-world.js?attempt=2'],
     ])
   })
 
@@ -159,6 +159,8 @@ describe('the hang switch in a packaged app', () => {
     expect(insideAsar('file:///C:\\Termpolis\\resources\\app.asar\\out\\renderer\\index.html')).toBe(true)
     expect(insideAsar('file:///home/runner/work/termpolis/out/renderer/index.html')).toBe(false)
     expect(insideAsar('http://localhost:5173/')).toBe(false)
+    // Only a folder named app.asar counts, not a name that merely contains it.
+    expect(insideAsar('file:///home/me/webapp.asar-notes/termpolis/out/renderer/index.html')).toBe(false)
   })
 
   it('is ignored by a packaged app even when switched on', () => {
