@@ -1,71 +1,159 @@
-import { Component, createRef, lazy, Suspense, type ComponentProps, type LazyExoticComponent } from 'react'
+import { Component, createRef, lazy, Suspense, useEffect, useState, type ComponentProps, type LazyExoticComponent } from 'react'
 import type { WorldView } from './WorldView'
 import {
   WORLD_OPENING_BACKGROUND, WorldPaneOpening, worldPaneStyle, type WorldPaneOverlay,
 } from './worldPane'
+import { WORLD_OPEN_SLOW_MS, worldOpenEvidence } from './worldChunk'
+
+type Loaded = { default: typeof WorldView }
 
 type Props = ComponentProps<typeof WorldView> & {
-  load: () => Promise<{ default: typeof WorldView }>
+  load: () => Promise<Loaded>
   width: number
   overlay: WorldPaneOverlay | null
 }
 
 interface State {
   failed: boolean
+  /** The load has run past WORLD_OPEN_SLOW_MS (OF-3): the pane says so and offers Try again. */
+  slow: boolean
+  /** The slow heading takes the focus: the focus was in the opening, or nowhere. Otherwise the status says it. */
+  slowFocus: boolean
   View: LazyExoticComponent<typeof WorldView>
   /** The focus was in the failure when the pane started over: the opening's Close takes it, so it is not lost. */
   refocus: boolean
 }
 
+const SLOW_HEADING = 'Lumopolis is taking longer than usual to open'
+const SLOW_LINE = 'It may be stuck. Try again starts it over. Your terminals keep working.'
+
+/** The slow pane's status: filled after it mounts, so a screen reader hears it, when the heading did not take the focus. */
+function SlowStatus({ announce }: { announce: boolean }): JSX.Element {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    if (announce) setText(`${SLOW_HEADING}. ${SLOW_LINE}`)
+  }, [announce])
+  return <div role="status" className="sr-only">{text}</div>
+}
+
 export class WorldPaneBoundary extends Component<Props, State> {
-  state: State = { failed: false, View: lazy(this.props.load), refocus: false }
-  private failure = createRef<HTMLDivElement>()
+  /** Settles with the first load to open, from any attempt: every attempt opens that one (OF-3). */
+  private open!: (loaded: Loaded) => void
+  private opened = new Promise<Loaded>((resolve) => { this.open = resolve })
+  private wait: ReturnType<typeof setTimeout> | undefined
+  private panel = createRef<HTMLDivElement>()
+  state: State = { failed: false, slow: false, slowFocus: false, View: this.attempt(), refocus: false }
 
   // React logs the caught error to console.error when it commits this fallback.
   static getDerivedStateFromError(): Pick<State, 'failed'> {
     return { failed: true }
   }
 
+  componentDidMount(): void {
+    this.startWait()
+  }
+
   componentDidUpdate(prev: Props): void {
+    if (!this.state.failed) return
+    // A load that failed is not slow.
+    this.stopWait()
     // A pane stuck on "couldn't open" tries again when another world or terminal is asked for.
-    if (this.state.failed && (prev.request !== this.props.request || prev.root !== this.props.root)) this.retry()
+    if (prev.request !== this.props.request || prev.root !== this.props.root) this.retry()
+  }
+
+  componentWillUnmount(): void {
+    this.stopWait()
+  }
+
+  /**
+   * A fresh lazy component for each attempt (React caches a rejection on one). It opens with the first load
+   * of any attempt to arrive, and fails only when its own load does.
+   */
+  private attempt(): LazyExoticComponent<typeof WorldView> {
+    return lazy(() => new Promise<Loaded>((resolve, reject) => {
+      void this.opened.then(resolve)
+      this.props.load().then(this.won, reject)
+    }))
+  }
+
+  private won = (loaded: Loaded): void => {
+    this.stopWait()
+    this.open(loaded)
+  }
+
+  private startWait(): void {
+    this.stopWait()
+    const started = performance.now()
+    this.wait = setTimeout(() => {
+      this.wait = undefined
+      console.warn(worldOpenEvidence(performance.now() - started))
+      const focused = document.activeElement
+      const slowFocus = !focused || focused === document.body || focused.closest('[data-testid="world-view-opening"]') !== null
+      this.setState({ slow: true, slowFocus })
+    }, WORLD_OPEN_SLOW_MS)
+  }
+
+  private stopWait = (): void => {
+    clearTimeout(this.wait)
+    this.wait = undefined
   }
 
   private retry = (): void => {
-    // React caches rejections on the lazy component, so each retry needs a fresh one.
-    const refocus = this.failure.current?.contains(document.activeElement) === true
-    this.setState({ failed: false, View: lazy(this.props.load), refocus })
+    const refocus = this.panel.current?.contains(document.activeElement) === true
+    this.startWait()
+    this.setState({ failed: false, slow: false, View: this.attempt(), refocus })
   }
 
   private focusHeading = (heading: HTMLHeadingElement | null): void => {
     heading?.focus()
   }
 
+  private buttons(onClose: () => void): JSX.Element {
+    return (
+      <div className="flex gap-3">
+        <button type="button" className="rounded bg-[#0078d4] px-3 py-1.5 text-xs text-white hover:bg-[#106ebe]" onClick={this.retry}>Try again</button>
+        <button type="button" className="rounded bg-[#3c3c3c] px-3 py-1.5 text-xs hover:bg-[#4c4c4c]" onClick={onClose}>Close</button>
+      </div>
+    )
+  }
+
   render(): JSX.Element {
     const { load: _load, ...viewProps } = this.props
     const { width, overlay, onClose } = viewProps
-    const { failed, View, refocus } = this.state
+    const { failed, slow, slowFocus, View, refocus } = this.state
     if (failed) {
       // The heading takes the focus and is read with the line under it (A11Y M2): no alert as well, which a screen
       // reader would read a second time.
       return (
         <div style={worldPaneStyle(WORLD_OPENING_BACKGROUND, width, overlay)}>
-          <div ref={this.failure} data-testid="world-pane-failed" className="m-auto flex flex-col items-center gap-3 p-4 text-center">
+          <div ref={this.panel} data-testid="world-pane-failed" className="m-auto flex flex-col items-center gap-3 p-4 text-center">
             <h2 tabIndex={-1} ref={this.focusHeading} aria-describedby="world-pane-failed-text" className="text-lg font-semibold">
               Lumopolis couldn't open
             </h2>
             <p id="world-pane-failed-text" className="text-sm text-[#9ca3af]">Something stopped Lumopolis from loading. Your terminals are fine.</p>
-            <div className="flex gap-3">
-              <button type="button" className="rounded bg-[#0078d4] px-3 py-1.5 text-xs text-white hover:bg-[#106ebe]" onClick={this.retry}>Try again</button>
-              <button type="button" className="rounded bg-[#3c3c3c] px-3 py-1.5 text-xs hover:bg-[#4c4c4c]" onClick={onClose}>Close</button>
-            </div>
+            {this.buttons(onClose)}
           </div>
         </div>
       )
     }
 
+    // Slow swaps only the fallback: the pending load goes on, and still opens the world if it arrives first.
+    const fallback = slow
+      ? (
+        <div style={worldPaneStyle(WORLD_OPENING_BACKGROUND, width, overlay)}>
+          <div ref={this.panel} data-testid="world-pane-slow" className="m-auto flex flex-col items-center gap-3 p-4 text-center">
+            <h2 tabIndex={-1} ref={slowFocus ? this.focusHeading : undefined} aria-describedby="world-pane-slow-text" className="text-lg font-semibold">
+              {SLOW_HEADING}
+            </h2>
+            <p id="world-pane-slow-text" className="text-sm text-[#9ca3af]">{SLOW_LINE}</p>
+            <SlowStatus announce={!slowFocus} />
+            {this.buttons(onClose)}
+          </div>
+        </div>
+      )
+      : <WorldPaneOpening width={width} overlay={overlay} onClose={onClose} takeFocus={refocus} />
     return (
-      <Suspense fallback={<WorldPaneOpening width={width} overlay={overlay} onClose={onClose} takeFocus={refocus} />}>
+      <Suspense fallback={fallback}>
         <View {...viewProps} />
       </Suspense>
     )

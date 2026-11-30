@@ -114,6 +114,8 @@ export interface WorldAppOptions {
   noWebGL?: boolean
   /** Added to the profile's world settings (labelling is always off), e.g. a Quality the map is held at. */
   worldSettings?: Record<string, unknown>
+  /** What Electron runs instead of out/main/index.js, e.g. an app.asar packed from out/. */
+  appPath?: string
 }
 
 export interface WorldApp {
@@ -135,7 +137,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
 
   const app = await electron.launch({
     args: [
-      path.resolve('out/main/index.js'),
+      opts.appPath ?? path.resolve('out/main/index.js'),
       `--user-data-dir=${userDataDir}`,
       // Software GL (SwiftShader), so a runner with no GPU still gets a WebGL context; or, for noWebGL, no GPU
       // and no software fallback, as on a machine without WebGL.
