@@ -1,0 +1,234 @@
+[
+ {
+  "id": "R3-1a",
+  "file": "src/main/codeGraph.ts",
+  "find": "if (savedSymbol(s)) addSymbolRec(st, s)",
+  "replace": "if (true) addSymbolRec(st, s as SymbolRec)",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1b",
+  "file": "src/main/codeGraph.ts",
+  "find": "Array.isArray(s.refs) && s.refs.every(isText)",
+  "replace": "Array.isArray(s.refs)",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1c",
+  "file": "src/main/codeGraph.ts",
+  "find": "Array.isArray(v[1]) && v[1].every(isText)",
+  "replace": "Array.isArray(v[1])",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1d",
+  "file": "src/main/codeGraph.ts",
+  "find": "data.version !== CODE_GRAPH_VERSION || !wellFormed",
+  "replace": "data.version !== CODE_GRAPH_VERSION",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1e",
+  "file": "src/main/codeGraph.ts",
+  "find": "let wellFormed = Array.isArray(data.symbols) && Array.isArray(data.imports)",
+  "replace": "let wellFormed = true",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1f",
+  "file": "src/main/codeGraph.ts",
+  "find": "typeof v === 'number' && Number.isFinite(v)",
+  "replace": "typeof v === 'number'",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-1g",
+  "file": "src/main/index.ts",
+  "find": "    if (!graphSweeping(key) && !graphStale(key)) {\n      const snap = graphSnapshot(key, root, { structureOnly: true })\n      if (snap.files.length > 0) return snap\n    }",
+  "replace": "    const snap = graphSnapshot(key, root, { structureOnly: true })\n    if (snap.files.length > 0 && !graphSweeping(key) && !graphStale(key)) return snap",
+  "tests": [
+   "tests/electron/mainIpcMemory.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-2a",
+  "file": "src/main/codeGraph.ts",
+  "find": "const next = newState()",
+  "replace": "const next = stateFor(projectKey); for (const m of [next.symbolsById, next.idsByFile, next.idsByName, next.idsByBasename, next.fileImports, next.fileKeys]) m.clear()",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-2"
+  ]
+ },
+ {
+  "id": "R3-2b",
+  "file": "src/main/codeGraph.ts",
+  "find": "for (const st of [live, ...(filling.get(key) ?? [])])",
+  "replace": "for (const st of [live])",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-2"
+  ]
+ },
+ {
+  "id": "R3-2c",
+  "file": "src/main/codeGraph.ts",
+  "find": "if (st === live) n += added",
+  "replace": "n += added",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-2"
+  ]
+ },
+ {
+  "id": "R3-3a",
+  "file": "src/main/codeGraph.ts",
+  "find": "return confinedReader(at, async",
+  "replace": "return ((_r: string, g: (f: string) => Promise<string>) => g)(at, async",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-3"
+  ]
+ },
+ {
+  "id": "R3-3b",
+  "file": "src/main/codeGraph.ts",
+  "find": "if (up === at) throw new Error('outside the project')",
+  "replace": "if (up === at) break",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-3"
+  ]
+ },
+ {
+  "id": "R3-3c",
+  "file": "src/main/codeGraph.ts",
+  "find": "projectKey === ALL_REPOS ? [...graphs.entries()]",
+  "replace": "projectKey === ALL_REPOS ? [...graphs.values()].map((s): [string, GraphState] => [activeKey, s])",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-3"
+  ]
+ },
+ {
+  "id": "R3-1h",
+  "file": "src/main/codeGraph.ts",
+  "find": "if (typeof data !== 'object' || data === null) continue // not a graph at all: skipped as corrupt",
+  "replace": "// mutant: no skip",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-1"
+  ]
+ },
+ {
+  "id": "R3-2d",
+  "file": "src/main/codeGraph.ts",
+  "find": "if (fills.size === 0) filling.delete(projectKey)",
+  "replace": "filling.delete(projectKey)",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-2"
+  ]
+ },
+ {
+  "id": "R3-2e",
+  "file": "src/main/codeGraph.ts",
+  "find": "(await extractFileTS(file, content)) ?? extractFile(file, content), content }",
+  "replace": "(await extractFileTS(file, content)), content }",
+  "tests": [
+   "tests/electron/codeGraphPerRepo.test.ts",
+   "-t",
+   "R3-2"
+  ]
+ },
+ {
+  "id": "R3-3d",
+  "file": "src/main/codeGraph.ts",
+  "find": "(await fsp.stat(f)).size > MAX_SINGLE_STRING_BYTES ? ''",
+  "replace": "(await fsp.stat(f)).size < 0 ? ''",
+  "tests": [
+   "tests/electron/codeGraphExploreLimit.test.ts",
+   "-t",
+   "R3-3"
+  ]
+ },
+ {
+  "id": "R3W-ingest-direct",
+  "file": "src/main/index.ts",
+  "find": "codeGraph = await buildGraphFor(opts.repoRoot)",
+  "replace": "codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8') }, graphKeyForRoot(opts.repoRoot))",
+  "tests": [
+   "tests/electron/governorWiring.test.ts"
+  ]
+ },
+ {
+  "id": "R3W-ingest-inline-pause",
+  "file": "src/main/index.ts",
+  "find": "codeGraph = await buildGraphFor(opts.repoRoot)",
+  "replace": "codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => sweepPause() }, graphKeyForRoot(opts.repoRoot))",
+  "tests": [
+   "tests/electron/governorWiring.test.ts"
+  ]
+ },
+ {
+  "id": "R3W-build-no-pause",
+  "file": "src/main/index.ts",
+  "find": "readFile: confinedReader(root, read), pause: () => sweepPause() }",
+  "replace": "readFile: confinedReader(root, read) }",
+  "tests": [
+   "tests/electron/governorWiring.test.ts"
+  ]
+ },
+ {
+  "id": "R3W-build-other-pause",
+  "file": "src/main/index.ts",
+  "find": "readFile: confinedReader(root, read), pause: () => sweepPause() }",
+  "replace": "readFile: confinedReader(root, read), pause: () => whenNotShed() }",
+  "tests": [
+   "tests/electron/governorWiring.test.ts"
+  ]
+ },
+ {
+  "id": "R3W-build-pause-dropped-call",
+  "file": "src/main/index.ts",
+  "find": "readFile: confinedReader(root, read), pause: () => sweepPause() }",
+  "replace": "readFile: confinedReader(root, read), pause: () => undefined }",
+  "tests": [
+   "tests/electron/governorWiring.test.ts"
+  ]
+ }
+]
