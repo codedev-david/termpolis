@@ -205,6 +205,9 @@ describe('per-repo code graph (C1)', () => {
       { version: CODE_GRAPH_VERSION, symbols: [good, { ...good, endLine: 3 }], imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: { alpha: good }, imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: [good], imports: { 'a.ts': [] } },
+      // A list missing: a build writes both.
+      { version: CODE_GRAPH_VERSION, symbols: [good] },
+      { version: CODE_GRAPH_VERSION, imports: [[f, []]] },
     ]
     // A line number JSON reads as Infinity (1e999) is not a line either.
     const infinite = JSON.stringify({ version: CODE_GRAPH_VERSION, symbols: [good, { ...good, startLine: 0 }], imports: [] }).replace('"startLine":0', '"startLine":1e999')

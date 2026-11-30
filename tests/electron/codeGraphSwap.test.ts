@@ -3,6 +3,9 @@
 // what the fill read, so the fill drops its own result for that path and the watcher's stands. A file deleted then is
 // never put back, and a file the fill finds too big keeps no symbols the watcher gave it earlier.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 
 /** Parses held until released, by file (one parse each). Every parse here takes the line rules (null from the AST). */
 const held = new Map<string, { reached: () => void; release: Promise<void> }>()
@@ -19,7 +22,18 @@ vi.mock('../../src/main/codeGraphTreeSitter', async (importOriginal) => ({
   }),
 }))
 
-import { buildCodeGraph, reindexPaths, codeSymbols, graphSnapshot, graphSweeping, _resetCodeGraphForTests } from '../../src/main/codeGraph'
+import {
+  buildCodeGraph,
+  reindexPaths,
+  codeSymbols,
+  graphSnapshot,
+  graphSweeping,
+  graphStale,
+  graphKeyForRoot,
+  initCodeGraph,
+  codeGraphReady,
+  _resetCodeGraphForTests,
+} from '../../src/main/codeGraph'
 
 const KEY = 'swap'
 const A = '/repo/a.ts'
@@ -136,5 +150,57 @@ describe('W4-2: a file the fill finds too big keeps no symbols', () => {
     g.open()
     await build
     expect({ names: names(), files: files() }).toEqual({ names: ['smallNow'], files: ['big.ts'] })
+  })
+})
+
+describe('W4-2: full builds of one project can overlap, and share the revisions until the last of them ends', () => {
+  it('a build that ends first leaves the revisions a build still filling needs', async () => {
+    const Y = '/repo/y.ts'
+    const asked = gate()
+    let readA!: (text: string) => void
+    const late = buildCodeGraph({ listFiles: async () => [A], readFile: () => { asked.hit(); return new Promise<string>((r) => { readA = r }) } }, KEY)
+    await asked.reached // the late build is reading a.ts, before the watcher's edit
+    const g = holdParse(Y)
+    const early = buildCodeGraph({ listFiles: async () => [Y], readFile: async () => 'export function why() { return 0 }\n' }, KEY)
+    await g.reached // both are filling
+    await reindexPaths([A], async () => 'export function newA() { return 2 }\n', KEY)
+    g.open()
+    await early // the first to end, while the other still fills
+    expect(graphSweeping(KEY)).toBe(true)
+    readA('export function oldA() { return 1 }\n') // what it read before the edit
+    await late
+    expect({ sweeping: graphSweeping(KEY), names: names() }).toEqual({ sweeping: false, names: ['newA'] })
+  })
+})
+
+describe('W4-1: a build that installs its graph while a saved one is still being confined keeps it', () => {
+  it('the confined graph is thrown away, and the graph stays the build\'s', async () => {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-race-')))
+    try {
+      const dir = path.join(base, 'graphs')
+      const proj = path.join(base, 'proj')
+      fs.mkdirSync(dir)
+      fs.mkdirSync(proj)
+      const file = path.join(proj, 'in.ts')
+      fs.writeFileSync(file, 'export function legacyFn() { return 1 }\n')
+      const key = graphKeyForRoot(proj)
+      // Saved before this format, and wholly inside the project: confined, it would all be kept.
+      const legacyRec = { id: `${file}#legacyFn@1`, name: 'legacyFn', kind: 'function', file, startLine: 1, endLine: 1, lang: 'typescript', refs: [] }
+      fs.writeFileSync(path.join(dir, `code-graph-${key}.json`), JSON.stringify({ symbols: [legacyRec], imports: [[file, []]] }))
+      const g = holdParse(file)
+      const build = buildCodeGraph({ listFiles: async () => [file], readFile: async () => 'export function built() { return 2 }\n' }, key)
+      await g.reached // the build is filling
+      initCodeGraph(dir) // the saved graph loads, and its confinement starts on the file system
+      expect(graphStale(key)).toBe(true)
+      // The fill ends and the build installs its graph in this same turn (no file call in between), so before the
+      // confinement's first real-path check can come back.
+      g.open()
+      await build
+      await codeGraphReady()
+      expect({ names: codeSymbols('', 50, key).map((s) => s.name), stale: graphStale(key) }).toEqual({ names: ['built'], stale: false })
+    } finally {
+      _resetCodeGraphForTests()
+      fs.rmSync(base, { recursive: true, force: true })
+    }
   })
 })
