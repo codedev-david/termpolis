@@ -122,18 +122,30 @@ describe('integrationArgs', () => {
 describe('integrationLaunch (HOLD-C R8: both terminalManager and the real-shell harness start shells with it)', () => {
   it('bash that would be a login shell loses --login, gets its rcfile, and is told to read the login files', () => {
     expect(integrationLaunch('bash', ['--login'], '/u/termpolis-bash.rc')).toEqual({ args: ['--rcfile', '/u/termpolis-bash.rc'], login: true })
-    expect(integrationLaunch('bash', ['--login', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['-i', '--rcfile', '/u/termpolis-bash.rc'], login: true })
+    expect(integrationLaunch('bash', ['--login', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['--rcfile', '/u/termpolis-bash.rc', '-i'], login: true })
   })
 
   it('bash that is no login shell keeps its arguments, gets its rcfile, and reads ~/.bashrc as before', () => {
-    expect(integrationLaunch('bash', ['--noprofile', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['--noprofile', '-i', '--rcfile', '/u/termpolis-bash.rc'], login: false })
+    expect(integrationLaunch('bash', ['--noprofile', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['--rcfile', '/u/termpolis-bash.rc', '--noprofile', '-i'], login: false })
+  })
+
+  // bash reads its long options only ahead of its first short one: `bash --noprofile -i --rcfile f` stops at once with
+  // "--: invalid option", so the harness's bash never started (HOLD-C R8 green 46349155288, every real-PTY bash test on all three OSes).
+  it('bash is given every long option ahead of its first short one, as bash requires', () => {
+    for (const own of [['--noprofile', '-i'], ['--login', '-i'], ['-i'], ['--login'], []]) {
+      const { args } = integrationLaunch('bash', own, '/u/termpolis-bash.rc')
+      const firstShort = args.findIndex((a) => /^-[^-]/.test(a))
+      const lastLong = args.reduce((n, a, i) => (a.startsWith('--') ? i : n), -1)
+      expect(args).toContain('--rcfile')
+      if (firstShort >= 0) expect(lastLong, args.join(' ')).toBeLessThan(firstShort)
+    }
   })
 
   it('bash with no integration file keeps --login and gets nothing added', () => {
     expect(integrationLaunch('bash', ['--login'], null)).toEqual({ args: ['--login'], login: false })
   })
 
-  it('every other shell keeps its own arguments, with its integration after them, and is never a login rcfile', () => {
+  it('every other shell keeps its own arguments, with its integration after them (bash alone takes its rcfile first), and is never a login rcfile', () => {
     expect(integrationLaunch('zsh', ['--login'], '/u/z/.zshrc')).toEqual({ args: ['--login', ...integrationArgs('zsh', '/u/z/.zshrc')], login: false })
     expect(integrationLaunch('powershell', [], 'C:\\s\\si.ps1')).toEqual({ args: integrationArgs('powershell', 'C:\\s\\si.ps1'), login: false })
     expect(integrationLaunch('cmd', [], null)).toEqual({ args: [], login: false })
