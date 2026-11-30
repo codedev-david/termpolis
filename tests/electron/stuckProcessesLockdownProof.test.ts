@@ -27,9 +27,10 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, describe, it, expect } from 'vitest'
 import { BASIC_LIST_MARKER, parseWindowsList, windowsScanScript } from '../../src/main/stuckProcesses'
-import { LOCKDOWN_OPT_IN, lockdownProofGate } from './lockdownProofGate'
+import { LOCKDOWN_OPT_IN, lockdownProofGate, lockdownSkipNote } from './lockdownProofGate'
 
 const gate = lockdownProofGate(process.env, process.platform)
+const skipNote = lockdownSkipNote(process.env, process.platform)
 
 const PS = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const POLICY_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
@@ -204,7 +205,10 @@ describe.runIf(gate === 'refuse')('Settings ▸ Processes under Windows lockdown
 })
 
 describe.runIf(gate === 'skip')('Settings ▸ Processes under Windows lockdown, elsewhere', () => {
-  it('does not lock down this machine', () => {
+  // The note is the test's own name and a log line, so the report says the proof was skipped, never that it passed.
+  it(`does not lock down this machine (${skipNote})`, () => {
+    console.log(`[windows-proof] ${skipNote}`)
     expect(gate).toBe('skip')
+    expect(skipNote).toMatch(/^lockdown proof skipped: /)
   })
 })

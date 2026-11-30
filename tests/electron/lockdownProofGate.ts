@@ -23,3 +23,12 @@ export function lockdownProofGate(env: Record<string, string | undefined>, platf
   if (env[LOCKDOWN_OPT_IN] === '1') return 'run'
   return env.GITHUB_WORKFLOW === HAND_RUN_WORKFLOW ? 'skip' : 'refuse'
 }
+
+/** What the proof prints when it skips, so a skipped proof can never be read as one that ran. Null when it does not skip. */
+export function lockdownSkipNote(env: Record<string, string | undefined>, platform: string): string | null {
+  if (lockdownProofGate(env, platform) !== 'skip') return null
+  if (platform === 'win32' && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted') {
+    return 'lockdown proof skipped: Unit run without opt-in'
+  }
+  return 'lockdown proof skipped: not a GitHub-hosted Windows runner'
+}
