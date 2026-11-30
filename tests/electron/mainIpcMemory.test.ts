@@ -701,14 +701,33 @@ describe('memory:write', () => {
 // ===========================================================================
 // memory:search
 // ===========================================================================
+// 1.63.3: a store that answers as the real one does for a query naming a handoff id (swarmMemoryNamedId.test.ts pins it):
+// the named note at score 1 first only when the search asks for named ids, then the transcript line that quotes the id.
+const NAMED_NOTE = 'mem-1764000000000-7-abcdef'
+function namedStore(o: { namedIds?: boolean; limit?: number }): Array<{ id: string; score: number; kind: string; agentId: string; content: string }> {
+  const echo = { id: 'echo', score: 0.9, kind: 'message', agentId: 'claude-history', content: `assistant: ${NAMED_NOTE}` }
+  const note = { id: NAMED_NOTE, score: 1, kind: 'note', agentId: 'term-1', content: 'Handoff. Next step: run the unit tests.' }
+  return (o.namedIds ? [note, echo] : [echo]).slice(0, o.limit ?? 10)
+}
+
 describe('memory:search', () => {
   it('forwards every filter and returns the hits', async () => {
     mem.memorySearch.mockResolvedValueOnce([{ id: 'h1', score: 0.9 }])
     const r = await invoke('memory:search', { query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1' })
     expect(r).toEqual({ success: true, data: [{ id: 'h1', score: 0.9 }] })
     expect(mem.memorySearch).toHaveBeenCalledWith({
-      query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1', lane: 'interactive',
+      query: 'flaky test', limit: 3, agentId: 'codex', kind: 'lesson', taskId: 't1', namedIds: true, lane: 'interactive',
     })
+  })
+
+  // 1.63.3 round 2: the Memory panel's search is one of the two doors that look a named memory id up (swarmMemory.ts).
+  // The store below answers as the real store does (swarmMemoryNamedId.test.ts): the named note at score 1 comes first only
+  // when the search asks for it; without that, only the transcript line that quotes the id matches.
+  it('a memory id typed into the Memory panel finds that memory first, at score 1 (1.63.3)', async () => {
+    mem.memorySearch.mockImplementation(async (o: any) => namedStore(o))
+    const r = await invoke('memory:search', { query: NAMED_NOTE })
+    expect(r.success).toBe(true)
+    expect(r.data[0]).toMatchObject({ id: NAMED_NOTE, score: 1 })
   })
 
   it('rides the interactive lane: a person is waiting on a search from the UI (WPA fix I5)', async () => {
@@ -2176,8 +2195,21 @@ describe('MCP memory tools', () => {
     expect(res).toEqual([{ id: 's1', score: 0.7 }])
     expect(mem.memorySearch).toHaveBeenCalledWith({
       query: 'q', limit: 5, agentId: 'a', kind: 'lesson', taskId: 't', project: 'p', diversify: true, fuseGraph: true,
+      namedIds: true, // 1.63.3: an agent typed the query, so a memory id in it finds that memory
       lane: 'interactive', // WPA: an agent waits on it, so it goes ahead of the host's background work
     })
+  })
+
+  // 1.63.3 round 2: the relay's fresh session asks with this exact prompt, through this handler and its read path
+  // (fillVisible, visibleNotes, the correction overlay's re-sort, the borrowed notes). The store answers as the real one does.
+  it('memory_search with the relay prompt serves the handoff note first, at score 1, through the real read path (1.63.3)', async () => {
+    mem.memorySearch.mockImplementation(async (o: any) => namedStore(o))
+    const res = await mcp.memorySearch({ query: `Continue from handoff ${NAMED_NOTE}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else.`, diversify: true })
+    expect(res[0]).toMatchObject({ id: NAMED_NOTE, score: 1, content: 'Handoff. Next step: run the unit tests.' })
+    // The lead's question: the door adds no project of its own when the agent passes none (no cwd default).
+    const asked = mem.memorySearch.mock.calls.map((c: any[]) => c[0]).filter((o: any) => o.namedIds)
+    expect(asked).toHaveLength(1)
+    expect(asked[0].project).toBeUndefined()
   })
 
   it('memory_search books the recall as a VECTOR path when the embedder is ready', async () => {
