@@ -37,12 +37,12 @@ describe('relayLaunchLine', () => {
     expect(line).toContain('--permission-mode plan')
     expect(line).toContain('--model haiku')
     expect(line).not.toContain('--model opus')
-    expect(line.endsWith(`"Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step."`)).toBe(true)
+    expect(line.endsWith(`"Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`)).toBe(true)
   })
 
-  it('1.63.3: the first prompt asks for the handoff by id and to carry on with its next step, word for word', () => {
+  it('1.63.3: the first prompt asks for the handoff by id, to carry on with its next step, and to say so when the id is not found, word for word', () => {
     const line = relayLaunchLine(null, null, 'claude', ID)
-    expect(line).toBe(`claude "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step."`)
+    expect(line).toBe(`claude "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`)
   })
 
   it('1.63.3: the first prompt stays shell-safe in bash, PowerShell and cmd: no quote, $, backtick, ! or % inside it', () => {
@@ -50,7 +50,8 @@ describe('relayLaunchLine', () => {
     const prompt = /"([^"]*)"$/.exec(line)?.[1] ?? ''
     expect(prompt).toContain(ID)
     expect(prompt).toContain('carry on with its next step')
-    for (const ch of ['"', "'", '$', '`', '!', '%']) expect(prompt).not.toContain(ch)
+    expect(prompt).toContain('If that id is not found, say so before doing anything else.')
+    for (const ch of ['"', "'", '$', '`', '!', '%', '^']) expect(prompt).not.toContain(ch)
     expect(line.split('"')).toHaveLength(3) // exactly one quoted argument
   })
 
@@ -99,7 +100,7 @@ describe('launchFromHandoff', () => {
     const io = fakeIo({ alone: [false, true] })
     expect(await launchFromHandoff(io, ID, 'sonnet', null, 'claude --model opus')).toEqual({ started: true, id: ID })
     expect(io.writes.slice(0, 3)).toEqual(['\x03', '\x03', '\x03'])
-    expect(io.writes[3]).toBe(`claude --model sonnet "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step."\r`)
+    expect(io.writes[3]).toBe(`claude --model sonnet "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
   })
 
   it('types nothing when the agent never quits, or the model cannot start', async () => {
