@@ -482,13 +482,13 @@ export const STACK_FALL = 0.12
 export const SLAB_STATE = { selected: 1.5, hovered: 1, related: 0.5, rest: 0, dimmed: -1 } as const
 /**
  * A slab's gain where bloom adds its glow (High and Low), and at Flat, where nothing does (look spec §3.3): `flat` with
- * the slabs blended by max (each keeps the brightest layer under it), `flatScreen` where they can only screen (a
- * WebGL 1 context without EXT_blend_minmax: slabBlend), cut so overlapping floors still stay below white. Measured in
- * SwiftShader on WebGL 1 with the extension withheld and the slabs adding, a Termpolis repo card at 0.6 was 4.4% white,
- * at 0.15 0.58%, and at 0.12 0.29%, with the overview's mean over the background still 21 and more; screened, the
- * world-engine dense district stays under the 0.197% budget.
+ * the slabs blended by max (each keeps the brightest layer under it), `flatAdded` where they can only add (a WebGL 1
+ * context without EXT_blend_minmax), cut so overlapping floors still stay below white: measured in SwiftShader on
+ * WebGL 1 with the extension withheld, a Termpolis repo card at 0.6 was 4.4% white, at 0.15 0.58%, and at 0.12 0.29%
+ * (budget 0.5%), with the overview's mean over the background still 21 and more; world-engine's dense district (49
+ * towers of 6 to 14 floors) peaks at 0.027% white on it, inside look spec §3.3's 0.197% budget.
  */
-export const SLAB_GAIN = { bloomed: 0.8, flat: 1.3, flatScreen: 0.12 } as const
+export const SLAB_GAIN = { bloomed: 0.8, flat: 1.3, flatAdded: 0.12 } as const
 /** Each look's `aLook` code: by it the shader draws a wire with no fill, a fog veil or a fading pulse. */
 export const LOOK_CODE: Record<Look, number> = { solid: 0, wire: 1, amber: 2, fog: 3, fading: 4 }
 /** The slab's fill at rest (its fresnel, scan lines, sweep and roof are scaled by it). */
@@ -518,7 +518,7 @@ export const stackFill = (stack: number): number => 1 / (1 + STACK_FALL * stack)
 
 /** The slab's gain at `tier`: higher at Flat, where no bloom adds its glow, unless the slabs there can only add (`max` false). */
 export const slabTierGain = (tier: TierName, max = true): number =>
-  TIER_LOOK[tier].bloom ? SLAB_GAIN.bloomed : max ? SLAB_GAIN.flat : SLAB_GAIN.flatScreen
+  TIER_LOOK[tier].bloom ? SLAB_GAIN.bloomed : max ? SLAB_GAIN.flat : SLAB_GAIN.flatAdded
 
 const LOOK_TEST = 'float lookIs(float l, float c) { return step(c - 0.5, l) * (1.0 - step(c + 0.5, l)); }\n'
 
@@ -800,32 +800,24 @@ export interface SlabLook {
  * composer tone-maps once. At Flat each layer is tone-mapped and encoded on its own straight to the screen, where a sum
  * of encoded layers runs to white wherever floors overlap: there the slab keeps the brightest layer (look spec §3.3).
  * `max` false: the context has no MAX blend equation (WebGL 1 without EXT_blend_minmax, where three.js would hand GL an
- * undefined equation), so at Flat the slabs screen, on the cut gain SLAB_GAIN.flatScreen (slabTierGain): a layer adds
- * its light times what is left below white, `s + d (1 - s)`, so where floors overlap each adds less than the last and
- * a pile of them closes on white instead of running into it (look spec §3.3's budget, world-engine's dense district).
+ * undefined equation), so the slabs add at Flat too, on the cut gain SLAB_GAIN.flatAdded (slabTierGain).
  */
 export function slabBlend(m: THREE.Material, tier: TierName, max = true): void {
-  if (tier !== 'flat') {
+  if (tier !== 'flat' || !max) {
     m.blending = THREE.AdditiveBlending
     return
   }
   m.blending = THREE.CustomBlending
-  m.blendEquation = max ? THREE.MaxEquation : THREE.AddEquation
+  m.blendEquation = THREE.MaxEquation
   m.blendSrc = THREE.OneFactor
-  m.blendDst = max ? THREE.OneFactor : THREE.OneMinusSrcColorFactor
+  m.blendDst = THREE.OneFactor
 }
 
-/**
- * How a slab lays its light onto what is behind it: 'max' (slabBlend at Flat on a context with MAX), 'screen' (at Flat
- * without it), or 'add'.
- */
-export type SlabBlend = 'max' | 'screen' | 'add'
-/** How material `m` blends now (slabBlend set it): by MAX, screening, or adding. */
-export const slabBlendOf = (m: THREE.Material): SlabBlend => {
-  if (m.blending !== THREE.CustomBlending) return 'add'
-  if (m.blendEquation === THREE.MaxEquation) return 'max'
-  return m.blendEquation === THREE.AddEquation && m.blendSrc === THREE.OneFactor && m.blendDst === THREE.OneMinusSrcColorFactor ? 'screen' : 'add'
-}
+/** How a slab adds onto what is behind it: 'max' (slabBlend at Flat on a context with MAX), or 'add'. */
+export type SlabBlend = 'max' | 'add'
+/** How material `m` blends now (slabBlend set it): by MAX, or adding. */
+export const slabBlendOf = (m: THREE.Material): SlabBlend =>
+  m.blending === THREE.CustomBlending && m.blendEquation === THREE.MaxEquation ? 'max' : 'add'
 
 /**
  * The slab look at `tier`, its heat colour `heat` (`#rrggbb`); `max`: the context blends by MAX (slabBlend). `scale`

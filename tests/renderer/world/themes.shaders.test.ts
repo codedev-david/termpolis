@@ -284,9 +284,9 @@ describe('themes, section 4: Shaders', () => {
     expect([slabTierGain('high'), slabTierGain('low'), slabTierGain('flat')]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.bloomed, SLAB_GAIN.flat])
     expect(SLAB_GAIN.flat).toBeGreaterThan(SLAB_GAIN.bloomed)
     expect(slabUniforms('flat', '#000000', true).uGain.value).toBe(SLAB_GAIN.flat)
-    // A context with no MAX blend: the Flat slabs screen (slabBlend), on the cut gain; the bloomed tiers are as they were.
-    expect([slabTierGain('high', false), slabTierGain('flat', false)]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.flatScreen])
-    expect(slabUniforms('flat', '#000000', true, false).uGain.value).toBe(SLAB_GAIN.flatScreen)
+    // A context with no MAX blend: the Flat slabs add (slabBlend), on the cut gain; the bloomed tiers are as they were.
+    expect([slabTierGain('high', false), slabTierGain('flat', false)]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.flatAdded])
+    expect(slabUniforms('flat', '#000000', true, false).uGain.value).toBe(SLAB_GAIN.flatAdded)
     const p = plateUniforms('low', { heat: '#ff8a3d', ghost: '#88a0b8', fogTint: '#203040' })
     expect([p.uFar.value, p.uWire.value, p.uFade.value, p.uGain.value]).toEqual([0, 1, 1, PLATE_GAIN.bloomed])
     expect([p.uHeatColor.value, p.uGhost.value, p.uFogTint.value]).toEqual([linearRgb('#ff8a3d'), linearRgb('#88a0b8'), linearRgb('#203040')])
@@ -299,7 +299,7 @@ describe('themes, section 4: Shaders', () => {
     // was 2.6% white at High; at fill 0.3 and gain 0.8 it is under 0.2% in every palette and tier. Flat keeps its
     // raised gain: there the slabs keep their brightest layer (slabBlend), so overlaps never sum to white.
     expect(SLAB_FILL).toBe(0.3)
-    expect(SLAB_GAIN).toEqual({ bloomed: 0.8, flat: 1.3, flatScreen: 0.12 })
+    expect(SLAB_GAIN).toEqual({ bloomed: 0.8, flat: 1.3, flatAdded: 0.12 })
   })
 
   it('a plate focus eases by time, not per frame', () => {
