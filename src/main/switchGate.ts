@@ -170,7 +170,11 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  *   (a) the latest verified prompt mark, at or after `floor`, on the visible screen;
  *   (b) no accepted mark and no continuation mark after it (H7-2: at a continuation prompt, nothing);
  *   (c) the whole logical input line, from the end of the prompt to its last non-blank cell (text right of the cursor included), is
- *       exactly `draft`, the cursor at its end; (d) its rows joined through real autowraps alone (TerminalScreen.wraps).
+ *       exactly `draft`, the cursor at its end; (d) its rows joined through real autowraps alone (TerminalScreen.wraps), or, with a
+ *       draft (HOLD-C R8 ruling 3), soft wraps too: a row break after a row filled to its last column (zsh's margin redraw clears
+ *       xterm's wrap flag), taken as a wrap only where the joined text is exactly the draft and the cursor sits at its end, nothing but
+ *       blanks after it on the line so joined (promptLine's `soft`; one logical line with text after the cursor on a soft-wrapped row is
+ *       refused too).
  *
  * The line is read from the mark's own cell (H8-4). macOS and Linux (in-order bytes): the shell prints it at the prompt's end. Windows
  * (ConPTY passes the mark through ahead of the text it paints): the prompt is painted at that cell or at the start of a row after it, and
@@ -192,7 +196,8 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   const head = io.conpty === true ? m.tail : ''
   if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'
   const line = screenAt(io, id, out.raw).promptLine(head)
-  const ok = line !== null && line.oneLine && line.after === '' && (draft === null ? line.text.startsWith(head) : line.text === head + draft)
+  const ok = line !== null && line.after === '' &&
+    (draft === null ? line.oneLine && line.text.startsWith(head) : line.text === head + draft && line.soft)
   return ok ? null : 'screen-mismatch'
 }
 

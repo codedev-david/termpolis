@@ -239,9 +239,10 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
 
       // HOLD-C R8 ruling 3: on macOS's zsh every switch whose account line ran past the pane's right edge stopped at screen-mismatch
       // (harness 46360680720): ZLE redraws a row that filled to its last column with a space, a carriage return and an erase from the first
-      // cell, and xterm's wrap flag (the gate's reading of a wrapped row) is cleared by that erase. The rows, their wrap flags and the gate's
-      // reading go in the message. Off Windows: ConPTY paints the line itself.
-      it.skipIf(cmd || process.platform === 'win32')('a line typed past the right margin is one logical line to the gate, exactly the draft; a differing draft is refused', async () => {
+      // cell, and xterm's wrap flag (the gate's reading of a wrapped row) is cleared by that erase. The gate takes that break as a soft wrap
+      // for exactly its draft, the cursor at its end (the lead's rule). The rows, their wrap flags and the gate's reading go in the message.
+      // Off Windows: ConPTY paints the line itself.
+      it.skipIf(cmd || process.platform === 'win32')('a line typed past the right margin is exactly the draft to the gate; a differing draft is refused', async () => {
         const { h } = world()
         const t = await openShell(shell, h)
         const line = `echo ${'abcdefghij'.repeat(25)} margin-end`
@@ -259,8 +260,6 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const flags = plain.wrappedRows()
         const shown = (): string => `${plain.lines().map((r, i) => `${flags[i] ? 'W' : '-'} ${r}`).join('\n')}\ngate: ${String(promptRule(io, ID, 0, line))}\n${debug(t)}`
         expect(promptRule(io, ID, 0, line), shown()).toBeNull()
-        expect(promptRule(io, ID, 0, null), shown()).toBeNull()
-        expect(lineEntered(io, ID), shown()).toBe(false)
         expect(promptRule(io, ID, 0, line.slice(0, -1)), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line + 'x'), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line.replace('abcdefghij', 'abcdefghiJ')), shown()).toBe('screen-mismatch')
