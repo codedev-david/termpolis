@@ -56,6 +56,8 @@ export interface ProcRecord {
   suspended: boolean
   /** Windows session id or POSIX uid. Only processes in the app's own scope are ever listed. */
   scope?: number
+  /** Windows: the executable WMI reports (ExecutablePath), not argv[0]. Absent when it would not say. */
+  exe?: string
   /** `cmd` was cut at MAX_CMDLINE_CHARS (or one fewer, to keep a surrogate pair whole), so its last word may be partial. */
   cmdCut?: true
 }
@@ -264,6 +266,30 @@ const TOOLS = new Set([
 ])
 const RUNTIMES = new Set(['node', 'bun', 'deno', 'npx', 'npm', 'pnpm', 'yarn', 'uv', 'uvx'])
 const PYTHON_RE = /^python(\d+(\.\d+)*)?w?$/
+/**
+ * Windows: where a general-purpose Node.js or Python lives, matched against the lower-cased executable path. Only a
+ * bare orphaned runtime from one of these is ever marked stuck: another app's own node.exe or python.exe, under its
+ * own folder with its launcher gone, may still be doing that app's work, so it is listed and left to a person.
+ */
+const RUNTIME_INSTALL_RES = [
+  /^[a-z]:\/program files(?: \(x86\))?\/nodejs\/node\.exe$/, // the Node.js installer
+  /\/nvm\/v\d[^/]*\/node\.exe$/, // nvm-windows
+  /\/fnm\/node-versions\/v\d[^/]*\/installation\/node\.exe$/, // fnm
+  /\/volta\/tools\/image\/node\/\d[^/]*\/node\.exe$/, // Volta
+  /\/scoop\/apps\/(?:nodejs[^/]*\/[^/]+\/node|python[^/]*\/[^/]+\/pythonw?)\.exe$/, // Scoop
+  /^[a-z]:\/program files(?: \(x86\))?\/python\d*\/pythonw?\.exe$/, // python.org, for all users
+  /\/appdata\/local\/programs\/python\/python\d+(?:-32|-arm64)?\/pythonw?\.exe$/, // python.org, per user
+  /\/windowsapps\/pythonsoftwarefoundation\.python\.[^/]+\/pythonw?(?:\d+(?:\.\d+)*)?\.exe$/, // Microsoft Store
+  /\/uv\/python\/cpython-[^/]+\/pythonw?\.exe$/, // a Python uv installed
+  /\/\.local\/bin\/uvx?\.exe$/, // uv and uvx
+]
+
+/** Windows: `exe` is a general-purpose Node.js, Python or uv install (RUNTIME_INSTALL_RES). An unknown path is not. */
+function runtimeInstall(exe: string | undefined): boolean {
+  if (!exe) return false
+  const p = exe.toLowerCase().replace(/\\/g, '/')
+  return RUNTIME_INSTALL_RES.some((re) => re.test(p))
+}
 const PTY_HOSTS = new Set(['openconsole', 'winpty-agent'])
 /** A tree with one of these in it is waiting on a person, not stuck. */
 const INTERACTIVE_CHILDREN = new Set([
@@ -780,6 +806,7 @@ function windowsRecord(e: unknown): ProcRecord | null {
     memBytes: num(e.m),
     suspended: e.s === true,
     scope: num(e.x),
+    ...(typeof e.a === 'string' && e.a ? { exe: e.a } : {}),
     // FullLanguage cuts in PowerShell and says so (z); Constrained Language Mode sends it whole and it is cut here.
     ...(e.z === 1 || cmd.length < raw.length ? { cmdCut: true as const } : {}),
   }
@@ -1001,7 +1028,7 @@ const TIMEOUT_MESSAGE = `Could not list processes: Windows took longer than ${SC
  * another count, is incomplete (parseWindowsList), since a missing parent row would make its child look orphaned.
  */
 /** The WMI fields both passes read. */
-const WMI_PROPS = 'ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId'
+const WMI_PROPS = 'ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId'
 
 const CLM_SCAN =
   `'${ROW_LIST_MARKER}'; ` +
@@ -1010,7 +1037,7 @@ const CLM_SCAN =
   "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
   `$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ${WMI_PROPS} -ErrorVariable ce) { $j++; ` +
   "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
-  "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; " +
+  "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; " +
   "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
   `'${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })`
 
@@ -1064,7 +1091,7 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
     `$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $y = 1; $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}); ` +
     `if ([char]::IsHighSurrogate($c, ${MAX_CMDLINE_CHARS - 1})) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS - 1}) } }; ` +
     '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
-    '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
+    '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; a = [string]$w.ExecutablePath; t = $t; ' +
     'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; z = $y } }; ' +
     `[pscustomobject]@{ end = $j; e = @($ce).Count } }).AddArgument(${delay}); $h = $q.BeginInvoke(); ` +
     '$a = @(Get-Process); $s = @{}; foreach ($p in $a) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
@@ -1073,7 +1100,7 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
     `$r = @(); if ($h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, ${CIM_WAIT_MS} - $w0.ElapsedMilliseconds))) { try { $r = @($q.EndInvoke($h)) } catch {} }; ` +
     // The runspace's last object is its count, not a row.
     '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; ' +
-    'if ($r.Count -gt 0) { $o = foreach ($w in $r) { [pscustomobject]@{ i = $w.i; p = $w.p; n = $w.n; c = $w.c; t = $w.t; ' +
+    'if ($r.Count -gt 0) { $o = foreach ($w in $r) { [pscustomobject]@{ i = $w.i; p = $w.p; n = $w.n; c = $w.c; a = $w.a; t = $w.t; ' +
     'u = $w.u; m = $w.m; x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }; ConvertTo-Json -InputObject @($o) -Compress; ' +
     `if ($fin) { '${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } ` +
     "else { $e = [datetime]'1970-01-01'; " +
@@ -1505,13 +1532,15 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
       : []
     // An orphan that may still be working gets time first: a headless agent may be a deliberate
     // `nohup` job, a git a long clone, and a bare runtime (Windows: node, Python and the like) a dev
-    // server someone detached. git's own detached upkeep ends by itself, so it never is.
+    // server someone detached. git's own detached upkeep ends by itself, so it never is. A bare runtime that is
+    // not a general-purpose install (runtimeInstall) is another app's own, and never is either.
     const orphanDone =
-      category === 'agent'
+      (!bareRuntime || runtimeInstall(root.exe)) &&
+      (category === 'agent'
         ? age(members[headlessAt]) >= AGENT_ORPHAN_STUCK_MS
         : category === 'leftover'
           ? !bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS
-          : !mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS
+          : !mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS)
     const stuck =
       !snap.incomplete &&
       listening !== null &&

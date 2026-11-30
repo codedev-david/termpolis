@@ -518,8 +518,8 @@ describe('ProcessesSettings', () => {
       expect(explained).toContain(
         'Stuck means it serves no TCP port, nothing interactive is open in it (see below), and it is either ' +
           'frozen (Windows only: every thread suspended, in a process over a minute old) or orphaned: the program ' +
-          'that started it has exited — a headless agent, or on Windows a node, Python or other runtime, once it ' +
-          'has been running for an hour, git once it has ' +
+          'that started it has exited — a headless agent, or on Windows a node or Python from a standard Node.js, nvm, ' +
+          'fnm, Volta, Scoop, Python or uv install, once it has been running for an hour, git once it has ' +
           "run for 30 minutes (never git's own gc or maintenance), anything else as soon as it is listed. It is " +
           'judged from process state alone, so a download or script you detached on purpose looks the same: ' +
           'check the command before you kill.',
@@ -527,8 +527,8 @@ describe('ProcessesSettings', () => {
       expect(explained).toContain(
         'Also listed, but only marked stuck if frozen (Windows): anything whose parent is still running (its ' +
           'row does not say “parent exited”), an orphaned headless agent, or on Windows an orphaned runtime, ' +
-          'under an hour old, and orphaned git ' +
-          'under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked ' +
+          'under an hour old, on Windows an orphaned runtime from any other folder at any age (another app may run ' +
+          'its own node or Python), and orphaned git under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked ' +
           'stuck — it may be a server you started on purpose. An orphan is listed once it is 5 minutes old (a ' +
           'headless agent at any age; on Windows, a frozen process after a minute).',
       )
