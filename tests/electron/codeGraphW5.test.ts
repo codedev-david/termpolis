@@ -519,6 +519,29 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
     expect(names(key)).toEqual(['alpha'])
     expect(saved(key).root).toBe(lower)
     expect((await codeExplore('alpha', undefined, key))?.source).toBe(fn('alpha').trimEnd())
+    // PROJ's graph is replaced, never merged (on Windows and macOS it was installed first): no path, symbol or edge of
+    // it is left, in the graph or in the saved file.
+    expect(await codeExplore('upper', undefined, key)).toBeNull()
+    expect(saved(key).imports.map(([f]) => f)).toEqual([path.join(lower, 'a.ts')])
+    expect(JSON.stringify(saved(key))).not.toMatch(/PROJ|upper/)
+    // PROJ comes back, a folder of its own (stood in for by a denied stat where the disk folds case): its watcher and
+    // its build are refused, naming proj...
+    hang.gone = null
+    hang.fail = other
+    if (process.platform === 'linux') {
+      fs.mkdirSync(other)
+      fs.writeFileSync(path.join(other, 'a.ts'), fn('upper'))
+    }
+    const buildOther = (): Promise<unknown> =>
+      buildCodeGraph({ root: other, listFiles: async () => [path.join(other, 'a.ts')], readFile: read }, key)
+    await reindexWatchedChange(other, ['a.ts'], read)
+    expect(await buildOther()).toEqual({ files: 1, symbols: 1, edges: 0, caseVariantOf: 'proj' })
+    expect({ names: names(key), root: saved(key).root }).toEqual({ names: ['alpha'], root: lower })
+    // ...unless the pane opens PROJ, which outranks proj's claim: proj's graph is set aside, and PROJ's is built.
+    await openedInPane(other)
+    hang.fail = null
+    expect(await buildOther()).toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect({ names: names(key), root: saved(key).root }).toEqual({ names: [process.platform === 'linux' ? 'upper' : 'alpha'], root: other })
   })
 
   it("a gone folder's claim passes to a build only if no other folder took it meanwhile", async () => {
