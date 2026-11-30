@@ -16,7 +16,6 @@ const PromptTemplates = lazy(() => import('./components/PromptTemplates/PromptTe
 const ContextPanel = lazy(() => import('./components/ContextPanel/ContextPanel').then(m => ({ default: m.ContextPanel })))
 const Memory = lazy(() => import('./components/Memory/Memory').then(m => ({ default: m.Memory })))
 // Lumopolis (world view): its own chunk, so the engine and Three.js load only when it opens.
-const loadWorldView = () => import('./components/World').then(m => ({ default: m.WorldView }))
 const ActivityFeed = lazy(() => import('./components/ActivityFeed/ActivityFeed').then(m => ({ default: m.ActivityFeed })))
 const ContextPinsPanel = lazy(() => import('./components/ContextPins/ContextPinsPanel').then(m => ({ default: m.ContextPinsPanel })))
 const RedundancyPanel = lazy(() => import('./components/RedundancyPanel/RedundancyPanel').then(m => ({ default: m.RedundancyPanel })))
@@ -31,6 +30,7 @@ const AppLogModal = lazy(() => import('./components/AppLogModal/AppLogModal').th
 import { TitleBar } from './components/TitleBar/TitleBar'
 import { useWorldPaneWidth } from './components/World/worldPane'
 import { WorldPaneBoundary } from './components/World/WorldPaneBoundary'
+import { loadWorldView } from './components/World/worldChunk'
 import { WorldPaneDivider } from './components/World/WorldPaneDivider'
 import { useWorldPane } from './components/World/worldOpen'
 import { LumopolisNotice } from './components/World/LumopolisNotice'

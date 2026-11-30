@@ -1,12 +1,14 @@
 /**
  * The proof, inside an asar, that Lumopolis's Try again gets a real second load (OF-3).
  *
- * A packaged app loads its page from resources/app.asar, and the e2e suite runs the unpacked out/ folder,
- * so this builds a small app.asar the same shape (a page under the same CSP, an entry chunk, a lazily
- * imported chunk that imports the entry's shared module) and runs Electron on it. It shows that inside the
- * asar a second import() of the same address returns the same module, and that the address with
- * `?attempt=1` (what worldAttemptUrl builds) loads and evaluates the chunk afresh, sharing the modules it
- * imports with the page.
+ * A packaged app loads its page from resources/app.asar, and the e2e suite runs the unpacked out/ folder.
+ * Two checks:
+ *  1. The real build: out/ packed into an app.asar and run. Inside it, the World chunk at the address the
+ *     retry builds (lumopolis-world.js?attempt=1, next to the entry chunk) loads and evaluates afresh, and
+ *     the e2e hang switch is ignored there, as in a packaged app.
+ *  2. A small fixture the same shape (a page under the same CSP, an entry chunk, a lazily imported chunk
+ *     that imports a module the page shares), which counts evaluations: a second import() of the same
+ *     address returns the same module, the ?attempt=1 address evaluates afresh, and both share imports.
  */
 import { test, expect } from '@playwright/test'
 import { _electron as electron } from 'playwright'
@@ -15,6 +17,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+import { ensureE2eBuild, quitApp } from './helpers/launch'
+import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 
 attachRendererLogOnFailure()
 
@@ -105,4 +109,77 @@ test('inside app.asar, the World chunk at ?attempt=1 loads and evaluates afresh'
   } finally {
     await app.close()
   }
+})
+
+test.describe('the real build, packed into app.asar', () => {
+  // Under the repo, so the app's externalized packages still resolve from its node_modules, as they do
+  // from the unpacked out/ the other specs run.
+  let staging: string
+  let project: string
+  let userDataDir: string | undefined
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    ensureE2eBuild()
+    staging = fs.mkdtempSync(path.resolve('.asar-proof-'))
+    const src = path.join(staging, 'src')
+    fs.mkdirSync(src)
+    fs.copyFileSync(path.resolve('package.json'), path.join(src, 'package.json'))
+    fs.cpSync(path.resolve('out'), path.join(src, 'out'), { recursive: true })
+    await createPackage(src, path.join(staging, 'app.asar'))
+    project = makeRepo('asar', PROJECT_FILES)
+  })
+
+  test.afterAll(() => {
+    removeDirs([project, ...(userDataDir ? [userDataDir] : [])])
+    try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* still held */ }
+  })
+
+  test('the retry address loads the built World chunk afresh, and the hang switch is ignored', async () => {
+    test.setTimeout(120_000)
+    const launched = await launchWorldApp({ appPath: path.join(staging, 'app.asar'), env: { TERMPOLIS_TEST_WORLD_HANG: '1' } })
+    userDataDir = launched.userDataDir
+    const { app, page } = launched
+    try {
+      const proof: Record<string, unknown> = await page.evaluate(async () => {
+        const entry = (document.querySelector('script[type="module"][src]') as HTMLScriptElement).src
+        const at = (s: string): string => new URL(s, entry).href
+        try {
+          const first = await import(/* @vite-ignore */ at('./lumopolis-world.js'))
+          const again = await import(/* @vite-ignore */ at('./lumopolis-world.js'))
+          const fresh = await import(/* @vite-ignore */ at('./lumopolis-world.js?attempt=1'))
+          return {
+            page: location.href,
+            entry,
+            sameRecordAgain: first === again,
+            freshIsNewRecord: fresh !== first,
+            firstHasView: typeof first.WorldView === 'function',
+            freshHasView: typeof fresh.WorldView === 'function',
+            freshEvaluatedAgain: fresh.WorldView !== first.WorldView,
+          }
+        } catch (e) {
+          return { error: String((e as Error)?.stack ?? e) }
+        }
+      })
+      expect(proof).not.toHaveProperty('error')
+      expect(decodeURIComponent(String(proof.page))).toMatch(/[\\/]app\.asar[\\/]out[\\/]renderer[\\/]index\.html$/)
+      expect(decodeURIComponent(String(proof.entry))).toMatch(/[\\/]app\.asar[\\/]out[\\/]renderer[\\/]assets[\\/][^/\\]+\.js$/)
+      expect(proof).toMatchObject({
+        sameRecordAgain: true,
+        freshIsNewRecord: true,
+        firstHasView: true,
+        freshHasView: true,
+        freshEvaluatedAgain: true,
+      })
+
+      // Inside app.asar the hang switch does nothing: the pane opens on its first load, never slow.
+      await createTerminal(page, 'Asar', project)
+      await paletteType(page, 'Open Lumopolis')
+      await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
+      await expectPaneOpens(page)
+      await expect(page.locator('[data-testid="world-pane-slow"]')).toHaveCount(0)
+    } finally {
+      await quitApp(app)
+    }
+  })
 })
