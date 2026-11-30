@@ -1004,6 +1004,9 @@ export interface StuckScanView {
   /** Only when Windows' process details service (WMI) did not answer: what Get-Process alone found. Nothing in it is
    *  stuck, and nothing can be ended from it. `processes` is then empty. */
   basic?: BasicProcessView[]
+  /** Windows did not return the whole list: the rows are shown, but none is marked orphaned or stuck, and nothing can
+   *  be ended from this scan. */
+  incomplete?: true
 }
 
 export interface BasicProcessView {

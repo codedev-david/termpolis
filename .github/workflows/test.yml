@@ -217,13 +217,17 @@ jobs:
           TERMPOLIS_LOCKDOWN_PROOF: '1'
         run: npx vitest run tests/electron/stuckProcessesLockdownProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=lockdown-output.json
       # Whatever happened in the proof (a crash, a timeout, a cancelled run), the lockdown policy goes: deleting a value
-      # that is not there is fine, one still there afterwards fails the job.
+      # that is not there is fine. It counts as gone only when reg query says, in its own words, that there is no such
+      # value (REG_NOT_FOUND in lockdownProofGate.ts); a value still there, or a query that failed any other way, fails
+      # the job.
       - name: Constrained Language Mode proof cleanup (lockdown policy removed)
         if: always() && matrix.os == 'windows-latest'
         shell: cmd
         run: |
           reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f >nul 2>&1
-          reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy >nul 2>&1 && (echo ::error::the lockdown policy is still set & exit /b 1)
+          reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy > lockdown-query.txt 2>&1
+          if not errorlevel 1 (echo ::error::the lockdown policy is still set & exit /b 1)
+          findstr /i /c:"unable to find the specified registry key or value" lockdown-query.txt >nul || (echo ::error::could not confirm the lockdown policy is gone & type lockdown-query.txt & exit /b 1)
           echo the lockdown policy is not set
       - name: Unit tests
         if: matrix.os != 'windows-latest'
