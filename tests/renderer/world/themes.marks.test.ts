@@ -1,4 +1,4 @@
-// holoMarks: every mark the Holotable look draws is a data mark (from the scene model, so from doc fields) or one of
+// themes.marks: every mark the Holotable look draws is a data mark (from the scene model, so from doc fields) or one of
 // the named stage marks of look spec §4.3, which vary only with the layout's extent, the tier and time.
 import { describe, expect, it } from 'vitest'
 import {

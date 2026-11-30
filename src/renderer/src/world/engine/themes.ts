@@ -793,6 +793,8 @@ export interface SlabLook {
   tick(time: number, wire: number, fade: number): void
   /** How its live materials blend now (slabBlendOf), each way once: the path the slabs are drawn on. */
   blend(): SlabBlend[]
+  /** The gain its live materials draw with now (their uGain, the tier's times `scale`), each value once. */
+  gain(): number[]
 }
 
 /**
@@ -849,6 +851,7 @@ export function createSlabLook(tier: TierName, heat: string, max = true, scale =
       u.uFade.value = fade
     },
     blend: () => [...new Set([...made].map(slabBlendOf))],
+    gain: () => [...new Set([...made].map((m) => m.uniforms.uGain.value as number))],
   }
 }
 

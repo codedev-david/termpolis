@@ -131,6 +131,21 @@ describe('themes, section 5: Slabs and plates', () => {
     }
   })
 
+  it('a look reports the gain its live materials draw with now, each value once', () => {
+    const look = createSlabLook('flat', '#ff8a3d', true, 0.14)
+    expect(look.gain()).toEqual([]) // no material made yet
+    const [a, b] = [look.material(true), look.material(false)]
+    expect(look.gain()).toEqual([SLAB_GAIN.flat * 0.14]) // the two share the look's gain
+    look.setTier('high')
+    expect(look.gain()).toEqual([SLAB_GAIN.bloomed * 0.14])
+    a.uniforms.uGain = { value: 2 } // a material on a gain of its own is counted apart
+    expect(look.gain()).toEqual([2, SLAB_GAIN.bloomed * 0.14])
+    a.dispose()
+    expect(look.gain()).toEqual([SLAB_GAIN.bloomed * 0.14]) // the disposed one is not counted
+    b.dispose()
+    expect(look.gain()).toEqual([])
+  })
+
   it('a slab instance carries its state, heat, stack, look and edge colour', () => {
     const g = addSlabAttributes(new THREE.BoxGeometry(1, 1, 1), 4, true)
     for (const a of SLAB_ATTRS) {
