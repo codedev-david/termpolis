@@ -95,8 +95,9 @@ describe('threeRenderer themes', () => {
       plate.getColorAt(0, pc)
       expect(pc.getHex()).toBe(new THREE.Color(plateColor(120)).multiplyScalar(memberGain(1)).getHex())
       // the dashed line in the ghost colour; the fogged external in the fog tint
-      const dashed = world.getObjectsByProperty('type', 'Line').find((l) => (l as THREE.Line).material instanceof THREE.LineDashedMaterial) as THREE.Line
-      expect((dashed.material as THREE.LineDashedMaterial).color.getHex()).toBe(p.ghost)
+      const dashed = world.children.find((c) => c.userData.ribbon === 'dashed') as THREE.Mesh
+      const dc = dashed.geometry.getAttribute('aColor')
+      expect(new THREE.Color(dc.getX(0), dc.getY(0), dc.getZ(0)).getHex()).toBe(p.ghost)
       const ext = withData(world, 'nodeId').find((m) => m.userData.nodeId === 'ext') as THREE.Mesh
       expect((ext.material as THREE.MeshStandardMaterial).emissive.getHex()).toBe(p.fogTint)
       // the grid, and the bloom (a small city glows at full strength)

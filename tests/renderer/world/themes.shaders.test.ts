@@ -6,13 +6,16 @@ import {
   shaftParts, shaftUniforms, STAGE_MAX, TRACK_Y, easePlate, HEX_SIDES, LOOK_CODE, PLATE_EASE_RATE, PLATE_FOCUS,
   PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, plateFocusTarget, plateTierGain, plateUniforms, SLAB_DIM,
   SLAB_FILL, SLAB_FRAG, SLAB_GAIN, SLAB_STATE, SLAB_VERT, slabGain, slabState, slabTierGain, slabUniforms, stackFill,
-  STACK_FALL, gradeOf, type StageMark,
+  STACK_FALL, gradeOf, type StageMark, RIBBON_FRAG, RIBBON_VERT, ribbonUniforms,
 } from '../../../src/renderer/src/world/engine/themes'
 import * as themes from '../../../src/renderer/src/world/engine/themes'
 
-const SHADERS = { DISC_VERT, DISC_FRAG, SHAFT_VERT, SHAFT_FRAG, BEAM_VERT, BEAM_FRAG, GRADE_VERT, GRADE_FRAG, SLAB_VERT, SLAB_FRAG, PLATE_VERT, PLATE_FRAG }
+const SHADERS = {
+  DISC_VERT, DISC_FRAG, SHAFT_VERT, SHAFT_FRAG, BEAM_VERT, BEAM_FRAG, GRADE_VERT, GRADE_FRAG, SLAB_VERT, SLAB_FRAG, PLATE_VERT, PLATE_FRAG,
+  RIBBON_VERT, RIBBON_FRAG,
+}
 /** The fragments that light the world: each tone mapped, in the output's colour space, and clamped below white. */
-const LIT = [DISC_FRAG, SHAFT_FRAG, BEAM_FRAG, SLAB_FRAG, PLATE_FRAG]
+const LIT = [DISC_FRAG, SHAFT_FRAG, BEAM_FRAG, SLAB_FRAG, PLATE_FRAG, RIBBON_FRAG]
 const disc: Extract<StageMark, { kind: 'disc' }> = { kind: 'disc', center: [1, 2], radius: 40, color: '#3fd0ff', arcColor: '#ffae42', moving: true }
 
 /**
@@ -129,6 +132,10 @@ describe('themes, section 4: Shaders', () => {
     // The vertex shaders take three's own matrices and attributes, and the shafts' strength as an attribute.
     for (const src of [DISC_VERT, SHAFT_VERT, BEAM_VERT, GRADE_VERT]) expect(declared(src)).toEqual([])
     expect(SHAFT_VERT).toMatch(/attribute float aK;/)
+    // A ribbon's uniforms are split between its two stages: together they are its factory's, no more and no fewer.
+    const ribbon = [...new Set([...declared(RIBBON_VERT), ...declared(RIBBON_FRAG)])].sort()
+    expect(ribbon).toEqual(Object.keys(ribbonUniforms(false, 1, '#ffae42')).sort())
+    for (const a of ['aTangent', 'aSide', 'aT', 'aEdge', 'aWidth', 'aAlong', 'aState', 'aColor']) expect(RIBBON_VERT).toMatch(new RegExp(`attribute \\w+ ${a};`))
   })
 
   it('the disc factory takes the radius and colours from the disc mark, with more gain where no bloom adds glow', () => {

@@ -1303,6 +1303,8 @@ describe('WorldView', () => {
       expect(probe().generatedAt()).toBe(minimal().generatedAt)
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
+      viewer().cameraRegion.mockReturnValueOnce(['b1', 'e1'])
+      expect(probe().cameraRegion()).toEqual(['b1', 'e1'])
       expect(probe().drawn()).toEqual({ layers: expect.objectContaining({ processes: false }), processShells: 0, conduits: 4, software: false })
       // The renderer's wake notes, passed on as the viewer has them (none from a viewer without them).
       expect(probe().wakes()).toEqual([])

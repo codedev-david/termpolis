@@ -143,6 +143,8 @@ export interface WorldProbe {
   selection(): string[]
   /** The building, external or district the pointer hovers now, as the viewer's last hover event named it, or null. */
   hovered(): string | null
+  /** The ids a question carries as the camera's region (world-view spec 5.6). */
+  cameraRegion(): string[]
 }
 
 /** The e2e harness's frame-time window on window.__worldPerf (look spec §6.1): the counted frames between begin() and end(). */
@@ -1028,7 +1030,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const probe: WorldProbe = {
       screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), wakes: () => viewer.wakeNotes?.() ?? [],
       cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, generatedAt: () => doc.generatedAt, apply: (a) => viewer.apply(a),
-      selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current,
+      selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current, cameraRegion: () => viewer.cameraRegion(),
     }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
