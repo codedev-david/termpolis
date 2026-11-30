@@ -706,14 +706,14 @@ describe('the gate', () => {
         .toEqual({ kind: 'refused', why: NO_HOOK_WHY })
       expect(p.keys).toEqual([])
     }
-    // The words: what the shell is, and what to do (zsh or bash 4.4 and later).
+    // The words: what the shell is, and what to do (zsh or bash 4.4 and later). The exact copy is pinned in accountSwitchCopy.test.ts.
     for (const words of [NO_HOOK_WHY, REFUSAL_SAYS['no-hook']!]) {
-      expect(words).toContain('bash older than 4.4')
+      expect(words).toContain('bash before 4.4')
       expect(words).toContain('/bin/bash')
       expect(words).toContain('zsh, bash 4.4 or later')
     }
     expect(NO_HOOK_WHY.endsWith('.')).toBe(false)
-    expect(REFUSAL_SAYS['no-hook']!.endsWith('PSReadLine.')).toBe(true)
+    expect(REFUSAL_SAYS['no-hook']!.endsWith('again with Zsh.')).toBe(true)
   })
 
   it('a mark followed by the agent\'s drawing, or a wipe, is not latest', () => {
