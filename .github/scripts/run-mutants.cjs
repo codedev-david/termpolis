@@ -107,14 +107,21 @@ for (const m of mine) {
     row.note = `cannot read ${m.file}: ${e.message}`
     continue
   }
-  const hits = count(original, m.find)
+  // A Windows checkout has CRLF line ends (core.autocrlf), so a find text that spans lines is
+  // written with \n in the mutants file but sits in the file with \r\n: match it in the file's own
+  // line ending, and write the replacement the same way.
+  const crlf = original.includes('\r\n')
+  const eol = (s) => (crlf ? String(s).replace(/\r?\n/g, '\r\n') : s)
+  const find = eol(m.find)
+  const replace = eol(m.replace)
+  const hits = count(original, find)
   const n = m.occurrence || 1
   if (m.occurrence ? hits < n : hits !== 1) {
     row.note = `find text matches ${hits} time(s)`
     continue
   }
-  const at = nthIndex(original, m.find, n)
-  const mutated = original.slice(0, at) + m.replace + original.slice(at + m.find.length)
+  const at = nthIndex(original, find, n)
+  const mutated = original.slice(0, at) + replace + original.slice(at + find.length)
   if (mutated === original) {
     row.note = 'replace equals find'
     continue
