@@ -552,9 +552,16 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 }
 
 export function writeToTerminal(id: string, data: string): void {
+  noteTerminalWritten(id)
+  try { processes.get(id)?.pty.write(data) } catch {}
+}
+
+/** A write to terminal `id` made by main or by the pty host itself (the direct typing line on Windows, directTyping.ts, which main hears
+ *  of only after the host wrote it): counted, so a prompt printed before it is not taken for the prompt a launch's line lands at
+ *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435). */
+export function noteTerminalWritten(id: string): void {
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
   if (marking) marking.typed++
-  try { processes.get(id)?.pty.write(data) } catch {}
 }
 
 /** A relaunch holds terminal `id` until `until` (0: no longer): what the renderer types straight to the pty host must go
