@@ -428,8 +428,16 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await apply({ type: 'focus', ids: [lines[0]] })
     const first = (await region()).find((id) => lines.includes(id))
     expect(first).toBeTruthy()
+    console.log(`[6d-diag] lines ${JSON.stringify(lines)} region ${JSON.stringify(await region())} first ${first}`)
+    const before6 = new Set(fs.readdirSync(pidDir))
     await ask('Show me the flow')
     await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    console.log(`[6d-diag] region after answer ${JSON.stringify(await region())}`)
+    for (const f of fs.readdirSync(pidDir).filter((x) => x.endsWith('.prompt') && !before6.has(x))) {
+      const t = fs.readFileSync(path.join(pidDir, f), 'utf8')
+      if (t.includes('Show me the flow')) console.log(`[6d-diag] prompt chars ${t.length}
+${t.slice(t.indexOf('WORLD DATA'), t.indexOf('QUESTION'))}`)
+    }
     expect(await walked()).toBe(first)
     // A line other than that one is selected, so it leads the question's detail and the answer walks it instead.
     const line = lines.find((id) => id !== first) as string

@@ -113,6 +113,7 @@ function runWorldAnswer(args, at) {
     try { require('fs').writeFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, `${process.pid}.pid`), String(process.pid)); } catch { /* best effort */ }
   }
   readPrompt(args, at).then((prompt) => {
+    if (process.env.MOCK_CLAUDE_PID_DIR) { try { require('fs').writeFileSync(require('path').join(process.env.MOCK_CLAUDE_PID_DIR, `${process.pid}.prompt`), prompt); } catch { /* diag */ } }
     if (prompt.includes('You are labelling one district')) {
       // The labelling run Lumopolis makes when it compiles a world (src/main/world/labelPrompt.ts):
       // one how-claim per listed building, citing the first excerpt label the prompt carries, so
