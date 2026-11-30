@@ -63,6 +63,9 @@ export interface AgentLaunchOptions {
   onRefused?: (id: string, why: string) => void
   /** Shows a one-line notice. Defaults to the app's notice bar. */
   notify?: (message: string) => void
+  /** What a timed launch waits on before it types a target's agent: main's word that the console was read with the shell alone at
+   *  the prompt the line lands at (HOLD-C R8 H8-7 (e)). Defaults to the preload's on Windows, and to none elsewhere. */
+  baselineReady?: ((id: string) => Promise<unknown>) | null
 }
 
 /**
@@ -183,6 +186,11 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   let catalog: ModelCatalog | null = null
   void catalogForLaunch().then((c) => { catalog = c })
   const notify = options.notify ?? ((message: string) => useTerminalStore.getState().setMemoryNotice(message))
+  // Windows proves an agent against the console read at its prompt, with the shell alone there (HOLD-C R8 H8-7): typed before
+  // that one reading came back, or ahead of the prompt as typeahead, the reading shows the agent, and its announce is refused (the
+  // Windows soak of 46323573837). The wait has a cap in main; whatever it answers, the agent is typed then.
+  const baselineReady = options.baselineReady !== undefined ? options.baselineReady
+    : hostPlatform() === 'win32' ? (id: string) => Promise.resolve(window.termpolis?.terminalBaselineReady?.(id)) : null
 
   /** Types a target's agent: its command as is, or main's line on its account. However it ends,
    *  its terminal's launch is marked typed or failed (markAgentLaunch), a throw included. */
@@ -229,7 +237,10 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
     if (ready.length === 0) return
     for (const t of ready) write(t.id, '\r')
     setTimeout(() => {
-      for (const t of ready) type(t)
+      for (const t of ready) {
+        if (!baselineReady) type(t)
+        else void Promise.resolve().then(() => baselineReady(t.id)).catch(() => null).then(() => type(t))
+      }
     }, COMMAND_DELAY_MS)
   }
   setTimeout(() => {
