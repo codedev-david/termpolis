@@ -200,7 +200,8 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
     })
     expect(saves).toEqual([
       // DSN R10 (D10-2): a project world saved with its compiled claims only, on the caller's handle as given.
-      'withAnnotations > saveProject: out, opts',
+      // DSN R12 (D12-2): it replaces only a snapshot whose notes moved (replaces, checked just before the rename).
+      'withAnnotations > saveProject: out, { ...opts, replaces }',
       'withAnnotations > save: out, { ...opts, tx }'
     ])
     const src = readFileSync('src/main/world/annotations.ts', 'utf8')
@@ -221,8 +222,10 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
       }
     })
     const queuing = (name: string): string[] => {
-      const call = entries.get(name)?.initializer
-      expect(call !== undefined && ts.isCallExpression(call), `${name} is found, a call`).toBe(true)
+      // Each entry is an arrow whose body is the call: (key, ..., handle) => known(handle, ...).
+      const entry = entries.get(name)?.initializer
+      const call = entry !== undefined && ts.isArrowFunction(entry) ? entry.body : undefined
+      expect(call !== undefined && ts.isCallExpression(call), `${name} is found, an arrow returning a call`).toBe(true)
       const known = call as ts.CallExpression
       // It runs inside known(handle, ...): a handle is told apart once the folder's name is known (DSN R11, N3).
       expect(`${known.expression.getText()}(${known.arguments[0]?.getText()}, ...) of ${known.arguments.length}`, name).toBe('known(handle, ...) of 2')

@@ -168,7 +168,7 @@ describe('DSN R12 (D12-2, Codex R11 MED): a project save replaces only the snaps
     }
   }))
 
-  it('a snapshot note of a compiled claim's shape, spaced, is no note: it never blocks the move of the others, nor the save', () => sandbox(async (dir) => {
+  it("a snapshot note of a compiled claim's shape, spaced, is no note: it never blocks the move of the others, nor the save", () => sandbox(async (dir) => {
     const doc = world()
     const id = doc.buildings[0].id
     await createWorldStore(dir).save(withNotes(doc, id, [agent('legacy'), { ...seen, text: ' Seen in code ' }]))
@@ -180,7 +180,7 @@ describe('DSN R12 (D12-2, Codex R11 MED): a project save replaces only the snaps
   }))
 })
 
-describe('DSN R12 (Opus R12 nit 1): a move of a snapshot's notes that keeps failing', () => {
+describe("DSN R12 (Opus R12 nit 1): a move of a snapshot's notes that keeps failing", () => {
   it('is logged once until one succeeds, and again when a later one fails', () => sandbox(async (dir) => {
     const doc = world()
     const id = doc.buildings[0].id
