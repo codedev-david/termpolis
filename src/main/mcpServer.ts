@@ -2026,7 +2026,7 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
         // ask again once its agent is up.
         handlers.noteAgent!(terminal, spawn, pid).then((said) => {
           if (said === 'no-terminal') return deny(404, 'Not found', 'agent note for no terminal')
-          if (said === 'unproven') return deny(409, 'Conflict', 'agent note not shown by the OS')
+          if (said === 'unproven') { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Conflict', diag: (globalThis as unknown as { __diagAnnounce?: () => string }).__diagAnnounce?.() ?? '' })); return }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ ok: true }))
         }, () => deny(500, 'Internal error', 'agent note failed'))

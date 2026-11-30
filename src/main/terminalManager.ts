@@ -749,6 +749,8 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
 /** An MCP adapter in terminal `id` says `pid` is its agent (HOLD-C R8 H8-3): kept only where `spawn` is the value this spawn of the
  *  terminal's shell was given and the OS shows `pid` as that terminal's (agentProof.ts announceClaim). 'no-terminal' where there is no
  *  such terminal or the value is not its own; 'unproven' where the OS does not show it so. */
+import { DIAG_ANNOUNCE } from './agentProof'
+;(globalThis as unknown as { __diagAnnounce?: () => string }).__diagAnnounce = () => DIAG_ANNOUNCE.why
 export async function announceAgent(id: string, spawn: unknown, pid: unknown): Promise<'ok' | 'no-terminal' | 'unproven'> {
   const proc = processes.get(id)
   if (!proc?.pty.pid || !spawnMatches(id, spawn)) return 'no-terminal'
@@ -756,7 +758,11 @@ export async function announceAgent(id: string, spawn: unknown, pid: unknown): P
   const token = proofToken(id)
   const h = await terminalInputHolder(id).catch(() => null)
   if (processes.get(id) !== proc || !proc.pty.pid) return 'no-terminal'
-  return announceClaim(id, token, h, proc.pty.pid, pid) ? 'ok' : 'unproven'
+  const ok = announceClaim(id, token, h, proc.pty.pid, pid)
+  const m = promptFilters.get(id)
+  DIAG_ANNOUNCE.why += ' marking=' + JSON.stringify(m ? { typed: m.typed, promptTyped: m.promptTyped, marked: m.marked, state: m.filter?.state() } : null) +
+    ' tokenNow=' + JSON.stringify(proofToken(id))
+  return ok ? 'ok' : 'unproven'
 }
 
 /** The switch's launch Enter brought `h` into terminal `id` (switchGate.ts proveLaunch, macOS and Linux): its leader is kept as the

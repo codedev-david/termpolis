@@ -167,6 +167,7 @@ async function launchAgent(w: World, agent: Agent): Promise<string> {
   await expect.poll(() => eventsOf(w, agent, 'start').length, { timeout: 60_000, message: `the mock ${agent} to start` }).toBe(starts + 1)
   // Its Termpolis MCP server has told the app which pid it runs as (H7-5), as a real agent's does as it starts.
   await expect.poll(() => eventsOf(w, agent, 'announce').slice(-1)[0]?.status, { timeout: 30_000, message: `the mock ${agent}'s announce` }).toBe(200)
+    .catch((e: Error) => { throw new Error(`${e.message}\nDIAG announces: ${JSON.stringify(eventsOf(w, agent, 'announce'))}\nDIAG starts: ${JSON.stringify(eventsOf(w, agent, 'start'))}`) })
   await expect.poll(() => screenOf(w.page, id), { timeout: 30_000, message: `the mock ${agent}'s box` }).toContain(BOX_FOOTER[agent])
   return id
 }

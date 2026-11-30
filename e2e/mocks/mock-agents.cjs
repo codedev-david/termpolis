@@ -244,9 +244,10 @@ const post = () => {
     hostname: '127.0.0.1', port: Number(port), path: '/mcp/agent', method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'Content-Length': Buffer.byteLength(data) },
   }, (res) => {
-    res.resume()
+    let rb = ''
+    res.on('data', (c) => { rb += c })
     res.on('end', () => {
-      process.stdout.write(JSON.stringify({ status: res.statusCode, pid: process.ppid, child: process.pid, tries }) + '\\n')
+      process.stdout.write(JSON.stringify({ status: res.statusCode, pid: process.ppid, child: process.pid, tries, body: rb }) + '\\n')
       if (res.statusCode === 409 && tries < 5) { tries++; setTimeout(post, 1000 * tries) }
     })
   })

@@ -141,8 +141,11 @@ function ancestors(rows: readonly PsRow[], pid: number): number[] {
 /** An adapter said `pid` is the agent in `id` (proof (i)), and `h` is the OS's answer asked at `token` since: the claim is kept where
  *  no prompt came since the ask began and the OS shows it that terminal's (macOS and Linux: a descendant of the shell `shellPid` on its
  *  tty, with a start time; Windows: on the console, absent from the baseline). True where it was kept. */
+export const DIAG_ANNOUNCE: { why: string } = { why: '' }
 export function announceClaim(id: string, token: ProofToken, h: InputHolder | null, shellPid: number, pid: number): boolean {
   const s = states.get(id)
+  DIAG_ANNOUNCE.why = JSON.stringify({ s: s ? { epoch: s.epoch, accepted: s.accepted, shellSet: s.shellSet, claims: s.claims.length } : null,
+    token, h: h ? { shell: h.shell, pids: h.pids, own: h.own, rows: h.rows ? h.rows.length : undefined } : null, shellPid, pid, t: Date.now() })
   if (!s || !h || !validPid(pid) || pid === shellPid || token.epoch !== s.epoch) return false
   if (h.rows) {
     const row = h.rows.find((r) => r.pid === pid)
