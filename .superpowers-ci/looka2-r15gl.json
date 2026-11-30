@@ -1,0 +1,497 @@
+[
+  {
+    "id": "quiet-no-looking",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+    "replace": "    return !rig.flying() && timers.settle === null && changes.active() === 0\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "rest-no-quiet",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null\n",
+    "replace": "    restAt = !moving ? restAt ?? frameNo : null\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "quiet-no-flying",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+    "replace": "    return looking === null && timers.settle === null && changes.active() === 0\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "quiet-no-changes",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+    "replace": "    return !rig.flying() && looking === null && timers.settle === null\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "framed-no-recheck",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "        framedAt: framingQuiet() ? restAt : null,\n",
+    "replace": "        framedAt: restAt,\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "held-flight-first",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (looking !== null) return 'looking'\n    if (rig.flying()) return 'flight'\n",
+    "replace": "    if (rig.flying()) return 'flight'\n    if (looking !== null) return 'looking'\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "stopflight-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.\n      wake()\n",
+    "replace": "      // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "wake-no-restat",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "frame-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    const flight = rig.frame({ ids: [...ids], around, from }, instant)\n    wake()\n",
+    "replace": "    const flight = rig.frame({ ids: [...ids], around, from }, instant)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "overview-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      const flight = rig.overview(instant)\n      wake()\n",
+    "replace": "      const flight = rig.overview(instant)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "flyto-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      const flight = rig.to(pose, instant)\n      wake()\n",
+    "replace": "      const flight = rig.to(pose, instant)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "reframe-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    dropLook() // the search under way was for the panels before: the check below starts one for these, under its rules\n    wake()\n",
+    "replace": "    dropLook() // the search under way was for the panels before: the check below starts one for these, under its rules\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "drawworld-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    applyFocus()\n    applyTier()\n    wake()\n  }\n",
+    "replace": "    applyFocus()\n    applyTier()\n  }\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "setexploded-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      fogTarget = fogFor()\n      regroup = true\n      wake()\n",
+    "replace": "      fogTarget = fogFor()\n      regroup = true\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "aimat-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      landed = null\n    }\n    wake()\n  }\n",
+    "replace": "      landed = null\n    }\n  }\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "settle-outer-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      }, 0)\n      wake()\n    }, BUFFER_SETTLE_MS)\n",
+    "replace": "      }, 0)\n    }, BUFFER_SETTLE_MS)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "settle-inner-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "        nameSpan(LOOK_CHECK_MEASURE, start, performance.now())\n        wake()\n      }, 0)\n",
+    "replace": "        nameSpan(LOOK_CHECK_MEASURE, start, performance.now())\n      }, 0)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "onratio-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (owed) armSettle()\n    wake()\n  }\n",
+    "replace": "    if (owed) armSettle()\n  }\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "settier-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      if (owed) armSettle()\n      newWindow()\n      wake()\n",
+    "replace": "      if (owed) armSettle()\n      newWindow()\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "animatechanges-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now\n      refill = true\n      wake()\n",
+    "replace": "      movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now\n      refill = true\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "keepghosts-no-wake",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      movePose(() => changes.keep(groups, performance.now()))\n      wake()\n",
+    "replace": "      movePose(() => changes.keep(groups, performance.now()))\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "loop-trusts-update",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    loopUpdate = true\n    try {\n      controls.update(dt)\n    } finally {\n      loopUpdate = false\n    }\n    const spent = controls.dampingFactor\n    const glide = spent > 0 ? (1 - spent) / spent : 0\n    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true\n",
+    "replace": "    let updated = false\n    loopUpdate = true\n    try {\n      updated = controls.update(dt)\n    } finally {\n      loopUpdate = false\n    }\n    if (updated && !turning) moving = true\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "change-wakes-in-loop",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake() }\n",
+    "replace": "  const onControlChange = (): void => { rig.move(); wake() }\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "loop-update-unflagged",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    loopUpdate = true\n    try {\n      controls.update(dt)\n",
+    "replace": "    try {\n      controls.update(dt)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "glide-unchecked",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    const glide = spent > 0 ? (1 - spent) / spent : 0\n",
+    "replace": "    const glide = 0\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "glide-share-inverted",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    const glide = spent > 0 ? (1 - spent) / spent : 0\n",
+    "replace": "    const glide = spent > 0 ? spent / (1 - spent) : 0\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r14.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-pos-dropped",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(distSq(from.pos, to.pos) * k <= POSE_STILL * POSE_STILL) ||\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-target-dropped",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(distSq(from.target, to.target) * k <= POSE_STILL * POSE_STILL) ||\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-turn-dropped",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(turned * k <= TURN_STILL * TURN_STILL) ||\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-zoom-dropped",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(turned * k <= TURN_STILL * TURN_STILL) ||\n    !(Math.abs(to.zoom - from.zoom) * scale <= to.zoom * ZOOM_STILL)\n",
+    "replace": "    !(turned * k <= TURN_STILL * TURN_STILL)\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-target-exact",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(distSq(from.target, to.target) * k <= POSE_STILL * POSE_STILL) ||\n",
+    "replace": "    !(distSq(from.target, to.target) * k <= 0) ||\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-pos-exact",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(distSq(from.pos, to.pos) * k <= POSE_STILL * POSE_STILL) ||\n",
+    "replace": "    !(distSq(from.pos, to.pos) * k <= 0) ||\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-turn-no-abs",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  const turned = 8 * (1 - Math.abs(from.turn.x * to.turn.x + from.turn.y * to.turn.y + from.turn.z * to.turn.z + from.turn.w * to.turn.w))\n",
+    "replace": "  const turned = 8 * (1 - (from.turn.x * to.turn.x + from.turn.y * to.turn.y + from.turn.z * to.turn.z + from.turn.w * to.turn.w))\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-zoom-unscaled",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(Math.abs(to.zoom - from.zoom) * scale <= to.zoom * ZOOM_STILL)\n",
+    "replace": "    !(Math.abs(to.zoom - from.zoom) * scale <= ZOOM_STILL)\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "still-dist-no-z",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "const distSq = (a: XYZ, b: XYZ): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2\n",
+    "replace": "const distSq = (a: XYZ, b: XYZ): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "watch-no-rebase",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    keepPose(at, now)\n    return true\n",
+    "replace": "    return true\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "watch-ref-pos",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  into.pos = { x: now.pos.x, y: now.pos.y, z: now.pos.z }\n",
+    "replace": "  into.pos = now.pos\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "watch-ref-target",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  into.target = { x: now.target.x, y: now.target.y, z: now.target.z }\n",
+    "replace": "  into.target = now.target\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "watch-ref-turn",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  into.turn = { x: now.turn.x, y: now.turn.y, z: now.turn.z, w: now.turn.w }\n",
+    "replace": "  into.turn = now.turn\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "watch-last-frame",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    if (!gliding && !poseMoved(at, now)) return false\n    keepPose(at, now)\n    return true\n",
+    "replace": "    const moved = gliding || poseMoved(at, now)\n    keepPose(at, now)\n    return moved\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "scale-unsquared",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  const k = scale * scale\n",
+    "replace": "  const k = scale\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "scale-zoom-dropped",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    !(Math.abs(to.zoom - from.zoom) * scale <= to.zoom * ZOOM_STILL)\n",
+    "replace": "    !(Math.abs(to.zoom - from.zoom) <= to.zoom * ZOOM_STILL)\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "glide-dropped-v",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    const gliding = tail > 0 && poseMoved(last, now, tail)\n",
+    "replace": "    const gliding = false\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "last-only-moving",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    const gliding = tail > 0 && poseMoved(last, now, tail)\n    keepPose(last, now)\n    if (!gliding && !poseMoved(at, now)) return false\n    keepPose(at, now)\n    return true\n",
+    "replace": "    const gliding = tail > 0 && poseMoved(last, now, tail)\n    if (!gliding && !poseMoved(at, now)) return false\n    keepPose(last, now)\n    keepPose(at, now)\n    return true\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  },
+  {
+    "id": "last-from-at",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "    const gliding = tail > 0 && poseMoved(last, now, tail)\n",
+    "replace": "    const gliding = tail > 0 && poseMoved(at, now, tail)\n",
+    "tests": [
+      "tests/renderer/world/viewMath.test.ts",
+      "--bail",
+      "1"
+    ]
+  }
+]
