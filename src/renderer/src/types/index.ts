@@ -13,7 +13,7 @@ import type { SignInInput, SignInStartRequest, SignInState } from '../../../shar
 import type { LimitLook } from '../../../shared/accountLimits'
 import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
-import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
+import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldReply, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
 
 export type ShellType = 'bash' | 'zsh' | 'cmd' | 'powershell' | 'gitbash'
@@ -695,7 +695,7 @@ export interface TermpolisAPI {
   codeGraphCallers: (name: string) => Promise<IpcResponse<CodeSymbolHit[]>>
   codeGraphBuild: (repoRoot: string) => Promise<IpcResponse<CodeGraphStats>>
   /** Lumopolis: the stored world for a project root, or null when none was compiled yet. */
-  worldGet: (root: string) => Promise<IpcResponse<WorldDoc | null>>
+  worldGet: (root: string) => Promise<IpcResponse<WorldReply | null>>
   /** Lumopolis: compile (or incrementally refresh) the world for a project root. `ask`: the page's number for the call, carried on its progress (FR3-1). */
   worldCompile: (root: string, ask?: number) => Promise<IpcResponse<WorldDoc>>
   /** Lumopolis: compile again, throwing away the previous layout. */

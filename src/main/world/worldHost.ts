@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import type { GraphSnapshot } from '../codeGraph'
 import { lowerHostPriority } from '../hostPriority'
 import { cardText } from './cardText'
-import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
+import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldFirstMap, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
 import { createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationStore } from './annotations'
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
 import { readerFailure, snapshotFromFiles, type FileListing } from './fileSnapshot'
@@ -729,9 +729,10 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   }
   /** A push's run: main's id, so main tells only the page that waits on that run (FR4-1). */
   const runTag = (state?: RunState): { run?: number } => (state?.run !== undefined ? { run: state.run } : {})
-  /** The first map the pane is shown for a project: the one a run of it drew, if any is up. */
-  const firstShown = (key: string): WorldDoc | undefined => {
-    for (const s of runs.values()) if (s.key === key && s.provisional) return s.provisional
+  /** The first map the pane is shown for a project: the one a run of it drew, if any is up. It names the run that holds it
+   *  now (main's id, 0 for a call with no id), so a pane that heard that run end drops it (FLAKES R10). */
+  const firstShown = (key: string): WorldFirstMap | undefined => {
+    for (const s of runs.values()) if (s.key === key && s.provisional) return { ...s.provisional, provisional: true, mapRun: s.run ?? 0 }
     return undefined
   }
   /** A run of the project draws, shows or compiles a first map: no second one is drawn (M1). */
