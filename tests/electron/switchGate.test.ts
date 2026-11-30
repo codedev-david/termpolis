@@ -616,39 +616,85 @@ describe('the gate', () => {
     expect(promptRule(win('C:\\repo>' + `${E}]133;A${E}\\${E}]9;9;C:\\repo${E}\\C:\\repo>${E}]133;B${E}\\`).io, 'probe', 0, '')).toBe('mark-stale')
   })
 
-  // HOLD-C R8 ruling 3 (the macOS zsh screen-mismatch, harness 46360680720): zsh's ZLE, when a row fills to its last column and more is
-  // to come, writes a space (the autowrap), a carriage return and an erase from the first cell, then the next character, a carriage
-  // return and that character again ("'/var \r\e[K/\r/folders" in the trace). xterm clears the new row's isWrapped on that erase, and the
-  // gate read the row as a line entered: every key at a zsh line wider than the pane was refused. The row was reached by the real
-  // autowrap and no line feed came into it (H7-1 (d)): one logical line, exactly the draft. A real mismatch is still refused.
-  it('zsh past the right margin (HOLD-C R8 ruling 3): its space, carriage return and erase keep one logical line; a real mismatch is still refused', () => {
-    const zle = (text: string, col: number, cols: number): string => {
-      let out = ''
-      for (const ch of text) {
-        if (col === cols) {
-          out += ` \r${E}[K${ch}\r`
-          col = 0
-        }
-        out += ch
-        col++
+  // HOLD-C R8 ruling 3 (the macOS zsh screen-mismatch, harness 46360680720, e2e soak 46364786385): zsh's ZLE, when a row fills to its
+  // last column and more is to come, writes a space (the autowrap), a carriage return and an erase from the first cell, then the next
+  // character, a carriage return and that character again ("'/var \r\e[K/\r/folders" in the trace). xterm clears the new row's isWrapped
+  // on that erase, and the gate read two rows: every key at a zsh line wider than the pane was refused. The lead's rule: such a break is
+  // a soft wrap only where (1) the row above is filled to its last column, (2) the joined text is exactly the draft and (3) the cursor
+  // sits at its end. Anything else is refused as before.
+  const zle = (text: string, col: number, cols: number): string => {
+    let out = ''
+    for (const ch of text) {
+      if (col === cols) {
+        out += ` \r${E}[K${ch}\r`
+        col = 0
       }
-      return out
+      out += ch
+      col++
     }
+    return out
+  }
+  const ACCOUNT_LINE = "export CLAUDE_CONFIG_DIR='/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/x/.claude-b' && claude --resume 3f2a9c1e"
+
+  it('zsh past the right margin, the e2e soak\'s 94 columns (HOLD-C R8 ruling 3): every key of the account line is the draft at its prompt', () => {
+    // The soak's pane: 94 columns, a 79-column prompt, so "export CLAUDE_C" fills the row and the "O" is redrawn on the next one (the
+    // gate read {"text":"export CLAUDE_CO","oneLine":false,"after":""} and refused).
+    const prompt = 'runner@host ' + 'w'.repeat(56) + ' project % '
+    expect(prompt.length).toBe(79)
+    const io = (raw: string): SwitchIO => probe(raw, { cols: 94, rows: 12 }).io
+    for (let i = 1; i <= ACCOUNT_LINE.length; i++) {
+      const draft = ACCOUNT_LINE.slice(0, i)
+      expect(promptRule(io(REPORT + prompt + HOOKED_MARK + zle(draft, 79, 94)), 'probe', 0, draft), draft).toBeNull()
+    }
+    const drawn = REPORT + prompt + HOOKED_MARK + zle('export CLAUDE_CO', 79, 94)
+    expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_CO')).toBeNull()
+    expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_C')).toBe('screen-mismatch')
+    expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_CX')).toBe('screen-mismatch')
+  })
+
+  it('zsh past the right margin (HOLD-C R8 ruling 3): a soft wrap only after a full row, for exactly the draft, the cursor at its end', () => {
     const cols = 40
     const io = (raw: string): SwitchIO => probe(raw, { cols, rows: 10 }).io
     const rule = (raw: string, draft: string | null): string | null => promptRule(io(raw), 'probe', 0, draft)
-    const typed = "export CLAUDE_CONFIG_DIR='/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/x/.claude-b' && claude --resume 3f2a9c1e"
-    const drawn = REPORT + 'runner@host project % ' + HOOKED_MARK + zle(typed, 22, cols)
+    const at = (tail: string): string => REPORT + 'runner@host project % ' + HOOKED_MARK + tail
+    const typed = ACCOUNT_LINE
+    const drawn = at(zle(typed, 22, cols))
     expect(rule(drawn, typed)).toBeNull()
-    expect(rule(drawn, null)).toBeNull()
-    expect(lineEntered(io(drawn), 'probe')).toBe(false)
-    // Still refused: a draft the screen does not end with, one more key than the draft, a line feed into the row, a line entered.
+    // (1) The row above filled to its last column. A break before it, the joined text still exactly the draft (the blank cells are in
+    // it): by a cursor move into the next row, or a line feed. A full row and then a line feed: two lines (H7-1 (d)).
+    const short = typed.slice(0, 15)
+    const gap = ' '.repeat(cols - 22 - 15)
+    expect(rule(at(short + `${E}[2;1H` + typed.slice(15)), short + gap + typed.slice(15))).toBe('screen-mismatch')
+    expect(rule(at(short + '\r\n' + typed.slice(15)), short + gap + typed.slice(15))).toBe('screen-mismatch')
+    expect(rule(at(typed.slice(0, 18) + '\r\n' + typed.slice(18)), typed)).toBe('screen-mismatch')
+    expect(rule(at(typed.slice(0, 18) + '\r\n' + zle(typed.slice(18), 0, cols)), typed)).toBe('screen-mismatch')
+    expect(rule(drawn + '\r\n', typed)).toBe('screen-mismatch')
+    // (2) The joined text exactly the draft: one character changed, one short, one more.
+    expect(rule(drawn, typed.replace('claude-b', 'claude-c'))).toBe('screen-mismatch')
     expect(rule(drawn, typed.slice(0, -1))).toBe('screen-mismatch')
     expect(rule(drawn, typed + 'x')).toBe('screen-mismatch')
-    expect(rule(drawn + '\r\n', typed)).toBe('screen-mismatch')
-    const broken = REPORT + 'runner@host project % ' + HOOKED_MARK + typed.slice(0, 18) + '\r\n' + typed.slice(18)
-    expect(rule(broken, typed)).toBe('screen-mismatch')
+    // (3) The cursor where the joined text ends. Extra text right of the cursor on its row; the cursor a cell back from the end.
+    expect(rule(at(zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBe('screen-mismatch')
+    expect(rule(drawn + `${E}[D`, typed.slice(0, -1))).toBe('screen-mismatch')
+    // A full row followed by extra text on the next row: a 5-column prompt, so the draft ends at the last column of its third row, and
+    // "extra" redrawn on the fourth; the cursor back at the draft's end (its last cell printed again, the wrap pending). The joined line
+    // goes on past the cursor, though xterm's (no wrap flag on the redrawn row) ends there.
+    const five = (tail: string): string => REPORT + 'ab % ' + HOOKED_MARK + tail
+    expect((5 + typed.length) % cols).toBe(0)
+    const back = (line: string): string => `${E}[1A${E}[${cols}G${line.slice(-1)}`
+    expect(rule(five(zle(typed, 5, cols)), typed)).toBeNull()
+    expect(rule(five(zle(typed + 'extra', 5, cols)) + back(typed), typed)).toBe('screen-mismatch')
+    // One logical line to xterm, the same: the draft fills the prompt's row and "XYZ" is redrawn on the next. Before ruling 3 the gate
+    // took it (xterm's line ends at the cursor); the line joined through the soft wrap does not.
+    const row = typed.slice(0, 18)
+    expect(rule(at(zle(row, 22, cols)), row)).toBeNull()
+    expect(rule(at(zle(row + 'XYZ', 22, cols)) + back(row), row)).toBe('screen-mismatch')
+    // No draft: only one logical line, as before (the soft wrap is the draft's alone).
+    expect(rule(drawn, null)).toBe('screen-mismatch')
+    expect(rule(at(typed.slice(0, 10)), null)).toBeNull()
+    // A real mismatch, as before: a line entered.
     expect(lineEntered(io(drawn + '\r\n' + FRAME), 'probe')).toBe(true)
+    expect(rule(drawn + '\r\n' + FRAME, typed)).toBe('screen-mismatch')
   })
 
   it('macOS and Linux (H6-3): the screen from the mark to the cursor one logical line ending in the draft; an accepted mark vetoes', async () => {
