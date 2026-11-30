@@ -230,6 +230,25 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
     expect(marked(`$ ${MARK}${'a'.repeat(18)} \rbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true, after: '' })
   })
 
+  it('zsh\'s margin redraw keeps one logical line (HOLD-C R8 ruling 3): the row was reached by the autowrap, and no line feed came into it', async () => {
+    // 20 columns: "$ " and 18 letters fill the row; ZLE writes a space (the autowrap), "\r", an erase from the first cell, the next
+    // letter, "\r" and the letter again. xterm clears the new row's isWrapped on that erase (wrappedRows follows it), but the line is one.
+    const raw = `$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\rbcd`
+    expect(marked(raw).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bcd', oneLine: true, after: '' })
+    expect(marked(raw).wrappedRows()).toEqual([false, false, false, false, false, false])
+    expect(await xtermRows(raw, 20, 6)).toEqual(['$ ' + 'a'.repeat(18), 'bcd', '', '', '', ''])
+    // Twice over, the row after it too.
+    const two = `$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\r${'b'.repeat(20)} \r${E}[Kc\rcd`
+    expect(marked(two).promptLine()).toEqual({ text: 'a'.repeat(18) + 'b'.repeat(20) + 'cd', oneLine: true, after: '' })
+    // A line feed into the row still breaks it, with or without the redraw; so does a row the autowrap never reached.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\rbcd${E}[1A\n`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}\r\n${E}[Kb\rbcd`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`$ ${MARK}ab\r\n${E}[2;1H${E}[Kbcd`).promptLine()!.oneLine).toBe(false)
+    // An index (ESC D) or next line (ESC E) into the wrapped row is a line feed too.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}bcd${E}[1A${E}D`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}bcd${E}[1A${E}E${E}[3C`).promptLine()!.oneLine).toBe(false)
+  })
+
   it('a line feed after a row that is not full is a line entered: not one logical line', () => {
     expect(marked(`$ ${MARK}claude\r\nWelcome`).promptLine()).toEqual({ text: 'claude' + ' '.repeat(12) + 'Welcome', oneLine: false, after: '' })
     // bash 3.2's long prompt wrapped, a line entered at it: the break after the typed text is a line feed.
@@ -292,7 +311,8 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
       `${'a'.repeat(25)}\r${E}[1K`,
       `${'a'.repeat(25)}${E}[3G${E}[K`,
       // zsh's margin redraw after a row filled to its last column (ZLE, seen on macOS and Ubuntu): a space that wraps, a carriage return
-      // and an erase from the first cell. xterm clears the new row's flag, so the row above is not joined to it.
+      // and an erase from the first cell. xterm clears the new row's flag, and wrappedRows with it; the gate's join keeps the line one
+      // (promptLine, HOLD-C R8 ruling 3).
       `${'a'.repeat(20)} ${E}[K`,
     ]
     for (const raw of raws) {
