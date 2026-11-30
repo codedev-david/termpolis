@@ -135,6 +135,9 @@ jobs:
       - name: Install fish (macOS)
         if: matrix.os == 'macos-latest'
         run: brew install fish
+      - name: Build the Job Object addon (Windows, refs that have it)
+        if: matrix.os == 'windows-latest' && hashFiles('native/winjob/binding.gyp') != ''
+        run: npx node-gyp rebuild -C native/winjob --arch=x64
       - name: Unit tests
         if: inputs.mutants == ''
         shell: bash
