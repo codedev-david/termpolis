@@ -1560,7 +1560,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * search under way, or its flight) is asked for again in the new one (Round 13, LR13-4: the rig's reissue looks the line
    * up by its id; one gone from the world ends the framing where the camera is).
    */
+  // PERFDIAG (not shipped): the draw and frame times on the wall clock, the same patch at main and at head (R15).
+  const pdHost = globalThis as unknown as { __perfDiag?: string[] }
+  if (!pdHost.__perfDiag) pdHost.__perfDiag = []
+  const pdLog = pdHost.__perfDiag
+  const pd = (m: string): void => { if (pdLog.length < 4000) pdLog.push(`${Date.now()} ${m}`) }
+  let pdLast = 0
+  let pdDraws = 0
+  let pdDrawEnd = 0
   function draw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
+    const pdT = performance.now()
+    pdDraw(model, text, allEdgeLabels)
+    pd(`draw ${++pdDraws} ${(performance.now() - pdT).toFixed(0)}ms nodes=${nodes.size}`)
+    pdDrawEnd = performance.now()
+  }
+  function pdDraw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
     const open = framingOpen()
     movePose(() => drawWorld(model, text, allEdgeLabels))
     if (open) rig.reissue()
@@ -4023,6 +4037,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function drawFrame(): FrameMotion {
     frameNo++
+    const pdT0 = performance.now()
+    const pdNow = Date.now()
+    if (pdLast && pdNow - pdLast > 400) pd(`gap ${pdNow - pdLast}ms before frame ${frameNo}`)
+    pdLast = pdNow
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
     // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
@@ -4148,7 +4166,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
     if (showNames()) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
+    const pdT1 = performance.now()
     batchFrame()
+    const pdT2 = performance.now()
     renderer.info.reset()
     if (composer) composer.render()
     else renderer.render(scene, camera)
@@ -4156,6 +4176,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     presented++
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
+    const pdAfter = pdDrawEnd ? done - pdDrawEnd : -1
+    if (pdDrawEnd) pd(`first frame after draw ${pdDraws}: ${pdAfter.toFixed(0)}ms`)
+    pdDrawEnd = 0
+    if (done - pdT0 > 250 || presented <= 3) pd(`frame ${frameNo} presented ${presented} total ${(done - pdT0).toFixed(0)} pre ${(pdT1 - pdT0).toFixed(0)} batch ${(pdT2 - pdT1).toFixed(0)} render ${(done - pdT2).toFixed(0)}ms firstFrameMs=${firstFrameMs === null ? 'null' : firstFrameMs.toFixed(0)}`)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)

@@ -1379,6 +1379,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await expect.poll(() => provisional(root), { timeout: 240_000 }).toBe(false)
       await settled(180_000)
     }
+    console.log(`[perf diag] ${await page.evaluate(() => ((globalThis as unknown as { __perfDiag?: string[] }).__perfDiag ?? []).splice(0).join(' | '))}`)
     const width = await split(null)
     expect(width, 'the pane sits beside the terminals at 1920x1080').not.toBeNull()
     expect((await paneState()).overlays, 'the pane has a divider at 1920x1080').toBe(false)
