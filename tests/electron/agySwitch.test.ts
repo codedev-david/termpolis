@@ -14,7 +14,7 @@ import { LOCK_MS, POLL_MS, _resetSwitchLocksForTest, locks, relaunchLockReason }
 import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import type { AgyStepRequest } from '../../src/shared/accountSwitch'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { HOOKED_MARK } from '../../src/main/shellIntegration'
 import { FakeTerminal, ID, keys, arm } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
@@ -414,7 +414,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
   function slowest(probeMs: [number, number], restMs: number) {
     let now = 0
     // The shell's own verified prompt mark (HOLD-C R4, H4-3), and an OS that sees only the shell: the gate's word for each key.
-    let raw = `me@host MINGW64 /c/repo\r\n$ ${PROMPT_MARK}`
+    let raw = `me@host MINGW64 /c/repo\r\n$ ${HOOKED_MARK}`
     let probes = 0
     // What the line shows of what was typed since its prompt: the line clear (^E^U) Backspaces over it and erases to the end, as readline.
     let shown = 0
@@ -424,7 +424,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       while (later.length > 0 && later[0].at <= now) {
         const l = later.shift()!
         raw += l.text
-        shown = l.typed ? shown + l.text.length : l.text.includes(PROMPT_MARK) ? 0 : shown
+        shown = l.typed ? shown + l.text.length : l.text.includes(HOOKED_MARK) ? 0 : shown
       }
     }
     const echo = (d: string, after: number): void => {
@@ -438,7 +438,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       size: () => ({ cols: 120, rows: 30 }),
       write: (_id, d) => {
         settle()
-        if (d === '\r') later.push({ at: now + 30, text: `\r\n$ ${PROMPT_MARK}` })
+        if (d === '\r') later.push({ at: now + 30, text: `\r\n$ ${HOOKED_MARK}` })
         else if (d === '\u0005\u0015') {
           raw += '\b'.repeat(shown) + '\x1b[K'
           shown = 0

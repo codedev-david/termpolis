@@ -17,7 +17,7 @@ import limits from '../fixtures/agentScreensLimit.json'
 import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
 import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { HOOKED_MARK } from '../../src/main/shellIntegration'
 import { QUIET_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -120,9 +120,9 @@ describe('Codex R3 MINOR (accountSwitch.ts:458): what changes between two looks 
 
 describe('Opus R3-3: a boxed clock prompt', () => {
   /** The shell's prompt, then the agent's line, its frame, its exit, and the shell's ruled prompt with its clock. */
-  const before = REPORT + '$ ' + PROMPT_MARK
+  const before = REPORT + '$ ' + HOOKED_MARK
   // The clock is part of the prompt, before its mark (HOLD-C R5: the mark ends the prompt); its ticks only move the cursor.
-  const exited = before + 'claude\r\n' + WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE + '\r\n' + '\r\nGoodbye!\r\n' + RULED_SHELL + PROMPT_MARK
+  const exited = before + 'claude\r\n' + WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE + '\r\n' + '\r\nGoodbye!\r\n' + RULED_SHELL + HOOKED_MARK
 
   it.each([false, true])('reads the shell back where its report came after the agent ran and the OS sees only the shell (the clock ticking: %s), and types the relaunch', async (ticks) => {
     // The clock ticks once a second, so the output goes quiet between ticks for the quiet spell every shell key waits for (H7-1 (e)).
@@ -452,8 +452,8 @@ describe('HOLD-C R2 C2 (Codex MAJOR, accountSwitch.ts:398): /exit goes only to a
 
   it.each(['bash', 'zsh'] as const)('the same exit over %s switches where the shell marked its prompt after the start and the OS sees only the shell', async (shell) => {
     // This shell's verified mark at the end of its prompt (HOLD-C R4 H4-3, R5), and the OS's "only the shell" (R5 H5-1W/U).
-    const before = REPORT + '$ ' + PROMPT_MARK
-    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPTS[shell] + PROMPT_MARK)
+    const before = REPORT + '$ ' + HOOKED_MARK
+    const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPTS[shell] + HOOKED_MARK)
     await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
     expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
@@ -547,7 +547,7 @@ describe('HOLD-C R2-1 (Codex MINOR 4, accountSwitchRun.ts:156): an outcome after
 
 describe('HOLD-C R2 Codex MINOR 5 (accountSwitch.ts:911), R8 H8-6: a draft in the agent box', () => {
   it('a draft the gate did not type gets no key, not even the clear: unknown-exit ("typed nothing")', async () => {
-    const p = probe(REPORT + '$ ' + PROMPT_MARK + 'claude\r\n' + 'Claude Code\r\n' + RULE + '\r\n❯ draft\r\n' + RULE)
+    const p = probe(REPORT + '$ ' + HOOKED_MARK + 'claude\r\n' + 'Claude Code\r\n' + RULE + '\r\n❯ draft\r\n' + RULE)
     // The OS sees Claude Code run, started by a line entered at the shell's marked prompt; the box holds the user's text, not the gate's.
     const outcome = await switchOf(withOs(p.io, false))
     expect(p.keys).toEqual([])

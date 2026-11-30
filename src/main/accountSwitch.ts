@@ -32,7 +32,7 @@ import { isBusyOnScreen, inputBoxRow, inputBoxRows, emptyInputBox, detectAgentSt
 import type { ScreenSize } from '../shared/terminalScreen'
 import {
   ASKS_USER, CLEAR_BOX_KEYS, CODEX_STARTING, EXIT_COMMAND, LINE_CLEAR, RELAUNCH_HELD, RESUME_NOT_FOUND, SIGN_IN_SCREEN, carryForSwitch, exitHintOf,
-  PROMPT_REPORT, nestedShellReported, ownReport, relaunchCommand,
+  NO_HOOK_WHY, PROMPT_REPORT, nestedShellReported, ownReport, relaunchCommand,
 } from '../shared/accountSwitch'
 import type { ExitHint, RelaunchHold, RelaunchSpec, SwitchOutcome, SwitchProgress, SwitchRequest } from '../shared/accountSwitch'
 import { PROMPT_SETTLE_MS, aloneNow, waitForExit } from '../shared/agentExit'
@@ -40,7 +40,7 @@ import type { ExitWatch } from '../shared/agentExit'
 import { ACCOUNT_AGENT_LABEL, accountEnv, accountLine, familyOf } from '../shared/agentAccounts'
 import type { AccountAgent, AgentAccount, ShellFamily } from '../shared/agentAccounts'
 import { drawn, promptLatest, promptsIn, sinceStarted } from './mcpServer'
-import { afterMark, markFloor, markLatest, switchGate } from './switchGate'
+import { afterMark, markFloor, markLatest, shellUnhooked, switchGate } from './switchGate'
 import type { GateLease, RawWrite, Refusal, SwitchGate } from './switchGate'
 import type { InputHolder } from './shellAlone'
 import type { ProofView } from './agentProof'
@@ -1008,6 +1008,9 @@ export async function runAccountSwitch(req: SwitchRequest, ctx: SwitchContext): 
   // The line must be one Termpolis can type here before anything is done to the agent.
   const probe = accountLine(family, env, agent)
   if ('refused' in probe) return { kind: 'refused', why: probe.refused }
+  // A shell that never says when it takes a line (bash before 4.4, macOS's own /bin/bash): its gate would refuse every key, so the
+  // switch says why now, with nothing typed and the agent left as it is (HOLD-C R8 HC-8).
+  if (shellUnhooked(io, id)) return { kind: 'refused', why: NO_HOOK_WHY }
   const lease = await leaseForSwitch(io, id, ctx.lockKind ?? 'account')
   if (typeof lease === 'string') return { kind: 'refused', why: lease }
   const os: OsMemo = { known: false }

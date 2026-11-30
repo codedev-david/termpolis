@@ -18,7 +18,7 @@ import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import { atShellPrompt, promptReported } from '../../src/renderer/src/lib/promptReport'
 import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { HOOKED_MARK } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -27,9 +27,9 @@ const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp/project\x07`
 const OSC133 = `${E}]133;A\x07`
 const OSC633 = `${E}]633;A\x07`
-/** A prompt of this terminal's shell: its report, its text, and its verified mark at the end (shellIntegration.ts PROMPT_MARK, HOLD-C R4
+/** A prompt of this terminal's shell: its report, its text, and its verified mark at the end (shellIntegration.ts HOOKED_MARK: zsh, fish, bash 4.4 and later; HOLD-C R4
  *  H4-3; at the prompt's end since R5). An agent's keys need one followed by the line that started it (R5 H5-1W/U (b)). */
-const marked = (prompt: string): string => REPORT + prompt + PROMPT_MARK
+const marked = (prompt: string): string => REPORT + prompt + HOOKED_MARK
 const AT_PROMPT = marked('$ ')
 const WIPE = `${E}[H${E}[2J`
 const RULE = '─'.repeat(20)
@@ -238,8 +238,8 @@ describe('H3-1, H3-4: the shell\'s word still switches over a retained frame (Co
   // HOLD-C R5 H5-1W/U: the shell's key needs both the OS's "only the shell", asked fresh, and the shell's verified mark the latest thing
   // there (H4-3, at the prompt's end). Either alone, a bare report, or an OSC 133 or 633 mark (any program can print one) authorizes no key.
   const EVIDENCE = {
-    'mark-os': { pre: REPORT, post: PROMPT_MARK, os: true },
-    mark: { pre: REPORT, post: PROMPT_MARK, os: false },
+    'mark-os': { pre: REPORT, post: HOOKED_MARK, os: true },
+    mark: { pre: REPORT, post: HOOKED_MARK, os: false },
     os: { pre: '', post: '', os: true },
     cwd: { pre: REPORT, post: '', os: false },
     'cwd-os': { pre: REPORT, post: '', os: true },

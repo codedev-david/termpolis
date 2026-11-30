@@ -176,15 +176,16 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  * (ConPTY passes the mark through ahead of the text it paints): the prompt is painted at that cell or at the start of a row after it, and
  * the hooked mark carries its last line (`;H;<tail>`, PowerShell and Git Bash), which the line must start with there (TerminalScreen
  * promptLine's head: the first such place is the line, so a prompt drawn twice is not one line). A stale or repainted mark refuses until
- * the shell prints a new one. A ConPTY mark with no `;H` is a shell that prints no accepted mark (PowerShell without PSReadLine, bash
- * before 4.4): 'no-hook'. (e), the quiet spell, is the caller's.
+ * the shell prints a new one. A mark with no `;H` is a shell that prints no accepted mark (PowerShell without PSReadLine, bash before 4.4,
+ * which since HOLD-C R8 HC-8 prints it from PROMPT_COMMAND, ahead of its prompt): 'no-hook', on every OS. (e), the quiet spell, is the
+ * caller's.
  */
 export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null): Refusal | null {
   const out = io.output(id)
   const m = out ? lastPromptMark(out.raw) : null
   if (floor === null || !out || !m || out.end - (out.raw.length - m.at) < floor) return 'mark-stale'
   if (continuationAfter(out.raw, m.at + m.len)) return 'continuation'
-  if (io.conpty === true && !m.hooked) return 'no-hook'
+  if (!m.hooked) return 'no-hook'
   if (acceptedAfter(out.raw, m.at + m.len)) return 'accepted-after-prompt'
   // ConPTY: the prompt's last line, as the mark carries it, is where the line starts (TerminalScreen.promptLine's head); a mark with
   // none, or an empty one, can't be placed and refuses until the next prompt.
@@ -193,6 +194,14 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   const line = screenAt(io, id, out.raw).promptLine(head)
   const ok = line !== null && line.oneLine && line.after === '' && (draft === null ? line.text.startsWith(head) : line.text === head + draft)
   return ok ? null : 'screen-mismatch'
+}
+
+/** Whether this terminal's shell prints verified prompt marks that say no `;H` (its latest one, as main's filter read it): a shell that
+ *  never says when it takes a line (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). The switch types
+ *  nothing into it, and says why before it starts (HOLD-C R8 HC-8: the gate fails closed there). */
+export function shellUnhooked(io: SwitchIO, id: string): boolean {
+  const st = io.promptState?.(id) ?? null
+  return st !== null && st.marks > 0 && !st.hooked
 }
 
 /** Whether this terminal's own shell's verified prompt (its mark since `floor`) is current, anything typed at it (promptRule). */
@@ -349,6 +358,7 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
   const agentKey = async (since: number, put: () => true): Promise<boolean> => {
     if (isCmd()) return refuse('agent', 'cmd-unsupported')
     if (!io.promptState) return refuse('agent', 'no-marks')
+    if (shellUnhooked(io, id)) return refuse('agent', 'no-hook')
     let last: Refusal = 'no-os'
     for (let i = 0; i < FRESH_TRIES; i++) {
       const a = await ask()

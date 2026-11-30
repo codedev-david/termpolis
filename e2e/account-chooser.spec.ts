@@ -73,12 +73,17 @@ test.afterEach(async ({}, testInfo) => {
 
 // ── The app and its scratch world ─────────────────────────────────────────────────────────
 
-/** The app on a fresh scratch home and registry. `prepare` changes the world before it opens. */
-async function openWorld(label: string, prepare: (home: ChooserHome) => void = () => undefined): Promise<World> {
+/** The app on a fresh scratch home and registry. `prepare` changes the world before it opens. On macOS the terminals run zsh unless
+ *  `bash` is asked for: macOS's own /bin/bash is 3.2, which says nothing when it takes a line, so the switch refuses there (HOLD-C R8
+ *  HC-8, the last group below). */
+async function openWorld(label: string, prepare: (home: ChooserHome) => void = () => undefined, opts: { bash?: boolean } = {}): Promise<World> {
   const home = makeChooserHome()
   prepare(home)
   const userData = e2eUserDataDir(label)
   seedRegistry(userData, home)
+  if (process.platform === 'darwin') {
+    fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], defaultShell: opts.bash ? 'bash' : 'zsh', viewMode: 'tabs' }))
+  }
   const env: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
     // A developer's own profile variables must not reach the app or its terminals.
@@ -632,5 +637,46 @@ test.describe.serial('Gemini CLI at its usage limit', () => {
     await sheet.locator('[data-testid="agy-switch-done-close"]').click()
     await expect(sheet).toHaveCount(0)
     await expect(chipOf(w, term)).toContainText('google-two')
+  })
+})
+
+// ── macOS's own /bin/bash (HOLD-C R8 HC-8) ─────────────────────────────────────────────────
+
+/** What the card says where the shell says nothing when it takes a line (src/shared/accountSwitch.ts NO_HOOK_WHY). */
+const NO_HOOK_WORDS = "Termpolis didn't switch: this terminal's shell doesn't tell Termpolis when it takes a line (bash older than 4.4, like macOS's own /bin/bash"
+
+test.describe.serial("Claude Code in macOS's own /bin/bash 3.2", () => {
+  test.skip(process.platform !== 'darwin', "macOS only: /bin/bash 3.2 is macOS's own")
+  let w: World
+
+  test.beforeAll(async () => {
+    test.setTimeout(180_000)
+    w = await openWorld('account-chooser-bash32', undefined, { bash: true })
+  })
+
+  test.afterAll(async () => {
+    await closeWorld(w)
+  })
+
+  test('1. a switch is refused at once, the reason on its card, and not one key reaches the agent or the shell', async () => {
+    const term = await launchAgent(w, 'claude')
+    // The agent runs, watched, in bash 3.2.
+    await expect(chipOf(w, term)).toBeVisible({ timeout: 30_000 })
+    const linesBefore = eventsOf(w, 'claude', 'line').length
+    await pickFromChip(w, term, 'side')
+    const card = paneOf(w, term).locator('[data-testid="switch-error"]')
+    await expect(card).toBeVisible({ timeout: 60_000 })
+    await expect(card).toContainText(NO_HOOK_WORDS)
+    await expect(card).toContainText('zsh, bash 4.4 or later')
+    await expect(card).toContainText('Nothing was typed.')
+    // The agent was never asked to exit, nothing was typed at it, and it still runs on main.
+    await w.page.waitForTimeout(3000)
+    expect(eventsOf(w, 'claude', 'line')).toHaveLength(linesBefore)
+    expect(eventsOf(w, 'claude').filter((e) => e.event === 'key')).toEqual([])
+    expect(eventsOf(w, 'claude', 'exit')).toEqual([])
+    expect(eventsOf(w, 'claude', 'start')).toHaveLength(1)
+    await expect(chipOf(w, term)).toContainText('main')
+    await card.locator('[data-testid="switch-action-close"]').click()
+    await expect(card).toHaveCount(0)
   })
 })
