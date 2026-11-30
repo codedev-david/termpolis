@@ -10,7 +10,8 @@
 // - and the cheap items: a temp name per save, this format's paths confined at load, a build's finally clearing only
 //   its own fill, duplicate import keys refused, and the bounded waits (graphLoaded, openedInPane).
 // The case-variant tests run only on Linux: there `Repo` and `repo` are two folders, and the key folds case only where
-// the platform says names do (darwin is faked); on Windows and macOS the two spellings are one folder.
+// the platform says names do (darwin is faked); on Windows and macOS the two spellings are one folder. The tests "on
+// every OS" stand a mocked stat or access in for the second folder there: one denied (hang.fail) or gone (hang.gone).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
@@ -18,16 +19,29 @@ import * as path from 'path'
 import { execFileSync } from 'child_process'
 
 /** A real path (or a stat) that never comes back, under `hang.on`: a hung mount. */
-const hang = vi.hoisted(() => ({ on: null as string | null, fail: null as string | null }))
+const hang = vi.hoisted(() => ({
+  on: null as string | null,
+  fail: null as string | null,
+  gone: null as string | null,
+  holdAccess: null as { hit: () => void; release: Promise<void> } | null,
+}))
 vi.mock('fs/promises', async (importOriginal) => {
   const m = await importOriginal<typeof import('fs/promises')>()
   const hung = (p: unknown): boolean => hang.on !== null && String(p).startsWith(hang.on)
   const realpath = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {}) : (m.realpath as any)(p, ...r))) as typeof m.realpath
-  // Under `hang.fail`, a stat that fails (a folder gone or denied): a spelling then not known to be the same folder.
-  const failed = (p: unknown): boolean => hang.fail !== null && String(p).startsWith(hang.fail)
-  const stat = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {})
-    : failed(p) ? Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })) : (m.stat as any)(p, ...r))) as typeof m.stat
-  return { ...m, default: { ...m, realpath, stat }, realpath, stat }
+  // Under `hang.fail`, a folder that is there but whose stat is denied: a spelling not known to be the same folder.
+  // Under `hang.gone`, a folder that is not there (on Windows and macOS a case spelling of a folder always is).
+  const under = (at: string | null, p: unknown): boolean => at !== null && String(p).startsWith(at)
+  const fail = (code: string): Promise<never> => Promise.reject(Object.assign(new Error(code), { code }))
+  const stat = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {}) : under(hang.gone, p) ? fail('ENOENT')
+    : under(hang.fail, p) ? fail('EACCES') : (m.stat as any)(p, ...r))) as typeof m.stat
+  // `hang.holdAccess` holds the check that a folder is gone until it is released.
+  const access = (async (p: string, ...r: unknown[]) => {
+    const hold = hang.holdAccess
+    if (hold !== null) { hold.hit(); await hold.release }
+    return under(hang.gone, p) ? fail('ENOENT') : under(hang.fail, p) ? fail('EACCES') : (m.access as any)(p, ...r)
+  }) as typeof m.access
+  return { ...m, default: { ...m, realpath, stat, access }, realpath, stat, access }
 })
 
 import {
@@ -64,6 +78,8 @@ afterEach(() => {
   _resetCodeGraphForTests()
   hang.on = null
   hang.fail = null
+  hang.gone = null
+  hang.holdAccess = null
   vi.useRealTimers()
   Object.defineProperty(process, 'platform', { value: platform })
   fs.rmSync(base, { recursive: true, force: true })
@@ -448,6 +464,81 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
     g.open()
     expect(await build).toEqual({ files: 1, symbols: 1, edges: 0, caseVariantOf: 'PROJ' })
     expect(names(key)).toEqual(['upper'])
+    // PROJ's graph is this format's: confined and served as current, so Explore answers from it (never 'not-indexed').
+    expect({ waiting: graphWaiting(key), stale: graphStale(key) }).toEqual({ waiting: null, stale: false })
+    expect((await codeExplore('upper', undefined, key))?.symbol.name).toBe('upper')
+  })
+
+  it("a build of the owner's folder spelled otherwise is let through", async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    if (process.platform === 'linux') {
+      fs.symlinkSync(lower, other) // one folder under two spellings, as on a disk that folds case
+      foldCase()
+    }
+    const key = graphKeyForRoot(lower)
+    initCodeGraph(gdir)
+    await openedInPane(other)
+    expect(await buildCodeGraph({ root: lower, listFiles: async () => [path.join(lower, 'a.ts')], readFile: read }, key))
+      .toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect(names(key)).toEqual(['alpha'])
+  })
+
+  it('a saved graph of this format that confinement empties is built again from its folder: indexing meanwhile', async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    if (process.platform === 'linux') {
+      fs.mkdirSync(other)
+      foldCase()
+    }
+    const key = graphKeyForRoot(lower)
+    const b = path.join(other, 'b.ts') // not there: nothing of the graph is left
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: other, symbols: [rec(b, 'gone')], imports: [[b, []]] }))
+    const g = gate()
+    const rebuild = vi.fn(async (_root: string) => { g.hit(); await g.release })
+    initCodeGraph(gdir, { rebuild })
+    await g.reached
+    expect({ built: rebuild.mock.calls, waiting: graphWaiting(key), explore: await codeExplore('gone', undefined, key) })
+      .toEqual({ built: [[other]], waiting: 'indexing', explore: null })
+    g.open()
+    await vi.waitFor(() => expect(graphWaiting(key)).toBeNull())
+  })
+
+  it('a saved graph whose folder is gone (renamed in case) gives way: the folder there now claims the key, and is served', async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ') // never made: on Linux it was renamed to proj
+    if (process.platform === 'linux') foldCase()
+    const key = graphKeyForRoot(lower)
+    const a = path.join(other, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: other, symbols: [rec(a, 'upper')], imports: [[a, []]] }))
+    hang.gone = other // elsewhere PROJ is proj's spelling, so it is made to read as gone
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    expect(await buildCodeGraph({ root: lower, listFiles: async () => [path.join(lower, 'a.ts')], readFile: read }, key))
+      .toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect(names(key)).toEqual(['alpha'])
+    expect(saved(key).root).toBe(lower)
+    expect((await codeExplore('alpha', undefined, key))?.source).toBe(fn('alpha').trimEnd())
+  })
+
+  it("a gone folder's claim passes to a build only if no other folder took it meanwhile", async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    const pane = path.join(base, 'Proj')
+    if (process.platform === 'linux') foldCase()
+    const key = graphKeyForRoot(lower)
+    initCodeGraph(gdir)
+    await openedInPane(other) // PROJ claims the key, and is gone
+    hang.gone = other
+    const g = gate()
+    hang.holdAccess = { hit: g.hit, release: g.release }
+    const build = buildCodeGraph({ root: lower, listFiles: async () => [path.join(lower, 'a.ts')], readFile: read }, key)
+    await g.reached // the build is checking that PROJ is gone
+    hang.holdAccess = null
+    await openedInPane(pane) // and the pane opens Proj meanwhile: Proj owns the key
+    g.open()
+    expect(await build).toEqual({ files: 0, symbols: 0, edges: 0, caseVariantOf: 'Proj' })
+    expect(names(key)).toEqual([])
   })
 })
 

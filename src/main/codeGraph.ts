@@ -362,11 +362,16 @@ function confineSaved(key: string, st: GraphState, gen: number, savedRoot?: stri
     files.forEach((file, i) => { if (kept[i] === null) removeFile(st, file) })
     edgesOf(st)
     const current = (): boolean => gen === loadGen && asides.get(key) === epoch && !graphs.has(key)
-    if (!current() || (st.symbolsById.size === 0 && st.fileImports.size === 0)) return
+    const empty = st.symbolsById.size === 0 && st.fileImports.size === 0
+    if (!current()) return
     if (!st.stale) {
-      graphs.set(key, st)
+      if (!empty) graphs.set(key, st)
+      // Nothing of it is left (its files gone, or out of its folder): the folder saved with it, which claimed the key,
+      // is built again (W5-2), so Explore says it is being indexed, never an empty answer with no build to come.
+      else if (savedRoot !== undefined) scheduleRebuild(key, savedRoot, gen, epoch)
       return
     }
+    if (empty) return
     // A legacy graph names no folder. Its paths name one (W5-5): more than one, or one beside another folder of the
     // same key (`repo` and `Repo` where names fold case), and which is the project is not known, so it is set aside.
     // Spellings of one folder (`Repo` and `repo` where the disk folds case) are one folder: grouped by real path (a
@@ -462,7 +467,22 @@ function claimRoot(key: string, root: string): boolean | Promise<boolean> {
     roots.set(key, root)
     return true
   }
-  return cur === root || sameFolder(cur, root)
+  return cur === root || claimFrom(key, cur, root)
+}
+
+/** Whether `root`, spelled otherwise than `cur` (the folder that claimed `key`), may build it (W5-3): when it is `cur`'s
+ *  folder, or when `cur` is gone (renamed in case, or deleted), and the claim then passes to `root` unless another
+ *  folder took it meanwhile. A folder that is there but cannot be checked keeps its claim (it fails closed). */
+async function claimFrom(key: string, cur: string, root: string): Promise<boolean> {
+  if (await sameFolder(cur, root)) return true
+  if (!(await isGone(cur)) || roots.get(key) !== cur) return false
+  roots.set(key, root)
+  return true
+}
+
+/** Whether nothing is at `p`: a folder that cannot be read is there. */
+function isGone(p: string): Promise<boolean> {
+  return fsp.access(p).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT')
 }
 
 /**
