@@ -9,8 +9,11 @@
  * pid, nothing is listed, and no pid is used after the spawn turn.
  *
  *   createJob()          -> an External that owns the job handle (its finalizer closes the handle)
- *   assign(job, pid)     -> 0, or the Win32 error code of OpenProcess / AssignProcessToJobObject
- *   terminate(job)       -> 0, or the Win32 error code of TerminateJobObject
+ *   assign(job, pid)     -> 0, or the Win32 error code of OpenProcess / AssignProcessToJobObject;
+ *                           ERROR_INVALID_PARAMETER (87) for a number that is not a pid (NaN, an infinity, a
+ *                           fraction, below 1 or above 4294967295); a TypeError for a value that is not a number
+ *   terminate(job)       -> 0, or the Win32 error code of TerminateJobObject. Every member exits with
+ *                           kRunCancelledExitCode, "cancelled by Termpolis" (RUN_CANCELLED_EXIT_CODE in winJob.ts)
  *   activeCount(job)     -> how many processes are in the job now, or -1 when that cannot be read
  *   close(job)           -> closes the handle (idempotent); KILL_ON_JOB_CLOSE then ends every member
  *
@@ -21,8 +24,10 @@
  * Endpoint security: this file talks to kernel32 only (plus the N-API calls into the host). The process is
  * opened with exactly the two rights AssignProcessToJobObject needs and the handle is closed straight away.
  * It never lists processes or a job's members, never reads or writes another process's memory and never
- * starts a thread in another process. tests/electron/winjobStatic.test.ts holds this file to that, by name
- * and through the built module's import table.
+ * starts a thread in another process. tests/electron/winjobStatic.test.ts holds this file to that: every name
+ * in it is on a closed list (the Win32 calls on a fixed list, each only ever called directly, never taken as a
+ * pointer), the preprocessor lines are fixed (no macro can build or rename a call), the job information
+ * classes are named constants, and the built module's import table is pinned.
  */
 #ifndef NAPI_VERSION
 #define NAPI_VERSION 8
@@ -38,6 +43,10 @@ typedef struct RunJob {
 static const napi_type_tag kRunJobTag = { 0x7465726d706f6c69ULL, 0x732d77696e6a6f62ULL };
 
 #define WINJOB_ARG_ERROR "ERR_WINJOB_ARG"
+
+/* The exit code of every process terminate() ends: "cancelled by Termpolis". Bit 29 marks an
+ * application-defined code, so it is never a Windows status. winJob.ts names it RUN_CANCELLED_EXIT_CODE. */
+static const DWORD kRunCancelledExitCode = 0x20005450;
 
 static void close_job(RunJob* job) {
   if (job->handle != NULL) {
@@ -136,6 +145,7 @@ static napi_value js_assign(napi_env env, napi_callback_info info) {
   napi_value args[2];
   napi_valuetype type;
   double pid_value;
+  DWORD pid;
   RunJob* job;
   HANDLE process;
   DWORD result;
@@ -144,15 +154,20 @@ static napi_value js_assign(napi_env env, napi_callback_info info) {
   job = unwrap_job(env, argc, args);
   if (job == NULL) return NULL;
   if (argc < 2 || napi_typeof(env, args[1], &type) != napi_ok || type != napi_number ||
-      napi_get_value_double(env, args[1], &pid_value) != napi_ok ||
-      pid_value < 1 || pid_value > 4294967295.0 || pid_value != (double)(DWORD)pid_value) {
-    napi_throw_type_error(env, WINJOB_ARG_ERROR, "expected a pid (a positive integer)");
+      napi_get_value_double(env, args[1], &pid_value) != napi_ok) {
+    napi_throw_type_error(env, WINJOB_ARG_ERROR, "expected a pid (a number)");
     return NULL;
   }
+  /* A pid is a whole number from 1 to 4294967295, checked before the conversion to DWORD, which C leaves
+   * undefined for NaN, an infinity or a value out of range. Every comparison with NaN is false, so NaN
+   * fails the range test; the conversion back to double catches a fraction. */
+  if (!(pid_value >= 1.0 && pid_value <= 4294967295.0)) return number_of(env, ERROR_INVALID_PARAMETER);
+  pid = (DWORD)pid_value;
+  if ((double)pid != pid_value) return number_of(env, ERROR_INVALID_PARAMETER);
   if (job->handle == NULL) return number_of(env, ERROR_INVALID_HANDLE);
 
   /* Only what AssignProcessToJobObject needs. The handle lives for this call alone. */
-  process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)pid_value);
+  process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid);
   if (process == NULL) return number_of(env, GetLastError());
   result = AssignProcessToJobObject(job->handle, process) ? 0 : GetLastError();
   CloseHandle(process);
@@ -167,7 +182,7 @@ static napi_value js_terminate(napi_env env, napi_callback_info info) {
   job = unwrap_job(env, argc, args);
   if (job == NULL) return NULL;
   if (job->handle == NULL) return number_of(env, ERROR_INVALID_HANDLE);
-  return number_of(env, TerminateJobObject(job->handle, 1) ? 0 : GetLastError());
+  return number_of(env, TerminateJobObject(job->handle, kRunCancelledExitCode) ? 0 : GetLastError());
 }
 
 static napi_value js_active_count(napi_env env, napi_callback_info info) {

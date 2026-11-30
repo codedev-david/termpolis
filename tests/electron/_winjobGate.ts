@@ -4,5 +4,5 @@
 // the runner always sets to 'true'; CI is not used, because a workflow step can set CI to anything (or unset it)
 // and that must not turn the native tests into a skip.
 export function winjobNativeTestsRequired(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
-  return platform === 'win32' && env.CI === 'true'
+  return platform === 'win32' && env.GITHUB_ACTIONS === 'true'
 }
