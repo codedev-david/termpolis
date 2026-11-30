@@ -453,15 +453,18 @@ describe('parseWindowsProcesses', () => {
 
   it('maps every field, and reads anything malformed as a safe default', () => {
     const out = JSON.stringify([
-      { i: 1234, p: 5, n: 'GIT.EXE', c: 'git status', t: -5, u: 25_000_000, m: 1_048_576, x: 1, s: true },
-      { i: 8 },
-      { i: 9, p: '5', s: 1 },
+      { i: 1234, p: 5, n: 'GIT.EXE', c: 'git status', a: String.raw`C:\Program Files\Git\cmd\git.exe`, t: -5, u: 25_000_000, m: 1_048_576, x: 1, s: true },
+      { i: 8, a: '' },
+      { i: 9, p: '5', s: 1, a: 7 },
     ])
-    expect(parseWindowsProcesses(out)).toEqual([
-      { pid: 1234, ppid: 5, name: 'git', cmd: 'git status', created: 0, cpuSec: 2.5, memBytes: 1_048_576, suspended: true, scope: 1 },
+    const procs = parseWindowsProcesses(out)
+    expect(procs).toEqual([
+      { pid: 1234, ppid: 5, name: 'git', cmd: 'git status', exe: String.raw`C:\Program Files\Git\cmd\git.exe`, created: 0, cpuSec: 2.5, memBytes: 1_048_576, suspended: true, scope: 1 },
       { pid: 8, ppid: 0, name: '', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
       { pid: 9, ppid: 0, name: '', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
     ])
+    // An executable WMI would not give (empty, or not a string) is left out, never kept as a path.
+    expect(procs.map((p) => 'exe' in p)).toEqual([true, false, false])
   })
 
   it('skips entries without a usable pid', () => {
@@ -1830,14 +1833,23 @@ describe('Git Bash programs (Windows)', () => {
 })
 
 describe('orphaned runtimes (Windows)', () => {
+  /** The Node.js installer's node.exe, as WMI resolves it. */
+  const NODE_EXE = String.raw`C:\Program Files\nodejs\node.exe`
+  /** Another app's own node.exe, which it ships in its own folder. */
+  const VENDOR_NODE = String.raw`C:\Program Files\VendorApp\resources\node.exe`
   /** A node (or other runtime) left running after the Git Bash that started it exited, with a worker of its own. */
   const orphan = (over: Partial<ProcRecord> = {}): ProcRecord[] => [
-    proc(940, { name: 'node', ppid: 2999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.claude\statusline.js`, created: NOW - 61 * MIN, ...over }),
+    proc(940, { name: 'node', ppid: 2999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.claude\statusline.js`, exe: NODE_EXE, created: NOW - 61 * MIN, ...over }),
     proc(941, { name: 'node', ppid: 940, cmd: 'node worker.js', created: (over.created ?? NOW - 61 * MIN) + 100 }),
   ]
 
-  it.each(['node', 'python', 'npx', 'uvx'])('lists an orphaned %s over an hour old as a stuck leftover, with its tree', (name) => {
-    const cls = classify([...base(), ...orphan({ name })])
+  it.each([
+    ['node', NODE_EXE],
+    ['python', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python312\python.exe`],
+    ['uv', String.raw`C:\Users\Dev\.local\bin\uv.exe`],
+    ['uvx', String.raw`C:\Users\Dev\.local\bin\uvx.exe`],
+  ])('lists an orphaned %s over an hour old as a stuck leftover, with its tree', (name, exe) => {
+    const cls = classify([...base(), ...orphan({ name, exe })])
     expect(pids(cls)).toEqual([940])
     expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [940, 941], ageMs: 61 * MIN })
     expect(row(cls, 940).mcp).toBeUndefined()
@@ -1892,6 +1904,80 @@ describe('orphaned runtimes (Windows)', () => {
     ])
     expect(pids(cls)).toEqual([940])
     expect(row(cls, 940)).toMatchObject({ category: 'git', owner: 'orphaned', stuck: true, detail: 'git fetch', tree: [940, 941, 943] })
+  })
+
+  // A bare runtime is marked stuck only when it is a general-purpose install: another app's own node.exe or
+  // python.exe, its launcher gone, may still be doing that app's work, and the session check does not tell them apart.
+  it.each([
+    ['node', NODE_EXE],
+    ['node', String.raw`C:\Program Files (x86)\nodejs\node.exe`],
+    ['node', String.raw`D:\Program Files\nodejs\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Roaming\nvm\v20.11.1\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Roaming\fnm\node-versions\v22.3.0\installation\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Local\Volta\tools\image\node\20.11.1\node.exe`],
+    ['node', String.raw`C:\Users\Dev\scoop\apps\nodejs-lts\22.11.0\node.exe`],
+    ['node', String.raw`C:\Users\Dev\scoop\apps\nodejs\current\node.exe`],
+    ['python', String.raw`C:\Users\Dev\scoop\apps\python\3.12.4\python.exe`],
+    ['python', String.raw`C:\Program Files\Python312\python.exe`],
+    ['pythonw', String.raw`C:\Program Files (x86)\Python311-32\pythonw.exe`],
+    ['python', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python312\python.exe`],
+    ['pythonw', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python311-32\pythonw.exe`],
+    ['python3.12', String.raw`C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2032.0_x64__qbz5n2kfra8p0\python3.12.exe`],
+    ['python', String.raw`C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2032.0_x64__qbz5n2kfra8p0\python.exe`],
+    ['python', String.raw`C:\Users\Dev\AppData\Roaming\uv\python\cpython-3.12.7-windows-x86_64-none\python.exe`],
+    ['uv', String.raw`C:\Users\Dev\.local\bin\uv.exe`],
+    ['uvx', String.raw`C:\Users\Dev\.local\bin\uvx.exe`],
+    ['node', String.raw`c:\program files\nodejs\node.exe`],
+    ['node', String.raw`C:\PROGRAM FILES\NODEJS\NODE.EXE`],
+  ])('marks an orphaned %s from a general-purpose install stuck at an hour: %s', (name, exe) => {
+    expect(row(classify([...base(), ...orphan({ name, exe, created: NOW - 60 * MIN })]), 940)).toMatchObject({ category: 'leftover', stuck: true })
+  })
+
+  it.each([
+    String.raw`C:\Program Files\VendorApp\resources\node.exe`,
+    String.raw`C:\hostedtoolcache\windows\node\22.11.0\x64\node.exe`,
+    String.raw`C:\Program Files\nodejs\tools\node.exe`,
+    String.raw`C:\Apps\Program Files\nodejs\node.exe`,
+    String.raw`C:\Program Files\VendorApp\python\python.exe`,
+    String.raw`C:\Users\Dev\AppData\Local\Programs\VendorApp\python\python.exe`,
+    String.raw`C:\Users\Dev\AppData\Local\VendorApp\.local\bin\node.exe`,
+  ])('lists an orphaned runtime from any other path as a leftover, but never marks it stuck: %s', (exe) => {
+    const cls = classify([...base(), ...orphan({ exe, created: NOW - 600 * MIN })])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false, tree: [940, 941] })
+  })
+
+  it.each([
+    ['no executable', {}],
+    ['an empty one', { exe: '' }],
+  ])('lists an orphaned runtime with %s as a leftover, but never marks it stuck', (_label, exe) => {
+    const [root, worker] = orphan({ created: NOW - 600 * MIN })
+    const { exe: _dropped, ...bare } = root
+    const cls = classify([...base(), { ...bare, ...exe }, worker])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', stuck: false })
+  })
+
+  it("never marks another app's own node stuck because its tree holds git", () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ exe: VENDOR_NODE, created: NOW - 600 * MIN }),
+      proc(943, { name: 'git', ppid: 941, cmd: 'git fetch', created: NOW - 35 * MIN }),
+    ])
+    expect(row(cls, 940)).toMatchObject({ category: 'git', owner: 'orphaned', stuck: false, tree: [940, 941, 943] })
+  })
+
+  it("never marks another app's own node stuck because its tree holds a headless agent", () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ exe: VENDOR_NODE, created: NOW - 600 * MIN }),
+      proc(944, { name: 'claude', ppid: 941, cmd: 'claude -p hi', created: NOW - 300 * MIN }),
+    ])
+    expect(row(cls, 940)).toMatchObject({ category: 'agent', owner: 'orphaned', stuck: false })
+  })
+
+  it('still marks an orphaned MCP server stuck as soon as it is listed, wherever its node lives', () => {
+    const cls = classify([...base(), proc(951, { name: 'node', ppid: 2999, cmd: 'node mcp-server.js', exe: VENDOR_NODE, created: NOW - 10 * MIN })])
+    expect(row(cls, 951)).toMatchObject({ category: 'leftover', owner: 'orphaned', mcp: true, stuck: true })
   })
 
   it('still marks an orphaned MCP server stuck as soon as it is listed', () => {
@@ -2519,9 +2605,9 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
     "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
     "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-    '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; ' +
+    '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; ' +
     "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
-    "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; " +
+    "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; " +
     "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
     "'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })"
   /** The script's two branches: the cmdlets-only pass for Constrained Language Mode, and the FullLanguage one. */
@@ -2638,7 +2724,7 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(clm.split(ascii)).toHaveLength(2)
     expect(clm).not.toContain("-replace '[^")
     expect(clm).toContain(`}) ${ascii} }; `)
-    expect(clm).toContain("n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; ")
+    expect(clm).toContain("n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; ")
     // The start time as one invariant ASCII string (ISO 8601 round trip, the same on every culture), never an object.
     expect(clm).toContain("$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; ")
     // The count of rows written and of WMI errors seen, printed last.
@@ -3032,7 +3118,7 @@ describe('an incomplete process list (1.63.3 R4)', () => {
     const clm = script.slice(0, at)
     const full = script.slice(at)
     const each =
-      '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,' +
+      '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,' +
       'KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; '
     expect(clm.split(each)).toHaveLength(2)
     expect(full.split(each)).toHaveLength(2)
@@ -3045,6 +3131,9 @@ describe('an incomplete process list (1.63.3 R4)', () => {
       '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; if ($r.Count -gt 0) {',
     )
     expect(full).toContain('x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }')
+    // Each row carries the executable WMI resolved (ExecutablePath), which the orphaned-runtime check reads.
+    expect(full).toContain('n = [string]$w.Name; c = $c; a = [string]$w.ExecutablePath; t = $t; ')
+    expect(full).toContain('n = $w.n; c = $w.c; a = $w.a; t = $w.t; ')
     expect(full).toContain(
       "ConvertTo-Json -InputObject @($o) -Compress; if ($fin) { 'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } else { ",
     )
