@@ -24,11 +24,18 @@ const hang = vi.hoisted(() => ({
   fail: null as string | null,
   gone: null as string | null,
   holdAccess: null as { hit: () => void; release: Promise<void> } | null,
+  holdReal: null as { hit: () => void; release: Promise<void> } | null,
 }))
 vi.mock('fs/promises', async (importOriginal) => {
   const m = await importOriginal<typeof import('fs/promises')>()
   const hung = (p: unknown): boolean => hang.on !== null && String(p).startsWith(hang.on)
-  const realpath = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {}) : (m.realpath as any)(p, ...r))) as typeof m.realpath
+  // `hang.holdReal` holds every real path (a confinement under way) until it is released.
+  const realpath = (async (p: string, ...r: unknown[]) => {
+    if (hung(p)) return new Promise(() => {})
+    const hold = hang.holdReal
+    if (hold !== null) { hold.hit(); await hold.release }
+    return (m.realpath as any)(p, ...r)
+  }) as typeof m.realpath
   // Under `hang.fail`, a folder that is there but whose stat is denied: a spelling not known to be the same folder.
   // Under `hang.gone`, a folder that is not there (on Windows and macOS a case spelling of a folder always is).
   const under = (at: string | null, p: unknown): boolean => at !== null && String(p).startsWith(at)
@@ -80,6 +87,7 @@ afterEach(() => {
   hang.fail = null
   hang.gone = null
   hang.holdAccess = null
+  hang.holdReal = null
   vi.useRealTimers()
   Object.defineProperty(process, 'platform', { value: platform })
   fs.rmSync(base, { recursive: true, force: true })
@@ -562,6 +570,137 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
     g.open()
     expect(await build).toEqual({ files: 0, symbols: 0, edges: 0, caseVariantOf: 'Proj' })
     expect(names(key)).toEqual([])
+  })
+})
+
+describe('W5 edges: what a save, a load, a pane and a build leave behind', () => {
+  it('a save with no graph writes nothing: the saved file stays as it was', async () => {
+    const root = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const key = graphKeyForRoot(root)
+    const later = JSON.stringify({ version: CODE_GRAPH_VERSION + 1, symbols: [], imports: [] }) // a later format: not loaded
+    fs.writeFileSync(savedPath(key), later)
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    await persistCodeGraph(key)
+    expect({ saved: fs.readFileSync(savedPath(key), 'utf8'), files: codeGraphStats(key).files }).toEqual({ saved: later, files: 0 })
+  })
+
+  it("a full build over a graph whose folder is known: Explore goes on reading its source, never 'indexing'", async () => {
+    const root = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const a = path.join(root, 'a.ts')
+    const key = graphKeyForRoot(root)
+    initCodeGraph(gdir)
+    await buildCodeGraph({ root, listFiles: async () => [a], readFile: read }, key)
+    const g = gate()
+    const build = buildCodeGraph({ root, listFiles: async () => { g.hit(); await g.release; return [a] }, readFile: read }, key)
+    await g.reached
+    const hit = await codeExplore('alpha', undefined, key)
+    expect({ source: hit?.source, indexing: hit?.indexing }).toEqual({ source: fn('alpha').trimEnd(), indexing: undefined })
+    g.open()
+    await build
+  })
+
+  it('a legacy graph with nothing left is as if none were saved: no answer pending, and a build of the folder is served', async () => {
+    const root = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const key = graphKeyForRoot(root)
+    const gone = path.join(root, 'gone.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ symbols: [rec(gone, 'gone')], imports: [[gone, []]] }))
+    const rebuild = vi.fn(async (_root: string) => {})
+    initCodeGraph(gdir, { rebuild })
+    await codeGraphReady()
+    expect({ waiting: graphWaiting(key), rebuilt: rebuild.mock.calls.length, files: codeGraphStats(key).files })
+      .toEqual({ waiting: null, rebuilt: 0, files: 0 })
+    expect(await buildCodeGraph({ root, listFiles: async () => [path.join(root, 'a.ts')], readFile: read }, key))
+      .toEqual({ files: 1, symbols: 1, edges: 0 })
+  })
+
+  it('a saved graph whose root is a folder of another project is not loaded, and claims nothing', async () => {
+    const root = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const elsewhere = folder('elsewhere', { 'b.ts': fn('foreign') }, false)
+    const key = graphKeyForRoot(root)
+    const b = path.join(elsewhere, 'b.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: elsewhere, symbols: [rec(b, 'foreign')], imports: [[b, []]] }))
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    expect(names(key)).toEqual([])
+    expect(await buildCodeGraph({ root, listFiles: async () => [path.join(root, 'a.ts')], readFile: read }, key))
+      .toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect(names(key)).toEqual(['alpha'])
+  })
+
+  it('the pane opening another folder while a saved graph is confined: that graph is never installed', async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    if (process.platform === 'linux') foldCase()
+    const key = graphKeyForRoot(lower)
+    const a = path.join(lower, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: lower, symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    const g = gate()
+    hang.holdReal = { hit: g.hit, release: g.release }
+    initCodeGraph(gdir)
+    const confined = codeGraphReady() // the confinement itself, though the pane forgets it
+    await g.reached // proj's graph is being confined
+    hang.holdReal = null
+    hang.fail = other // PROJ is another folder (where the disk folds case, its stat is denied)
+    await openedInPane(other)
+    g.open()
+    await confined
+    expect(names(key)).toEqual([])
+  })
+
+  it("the pane opening a folder while a legacy graph is confined: the rebuild is of the pane's folder", async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ') // on Linux the pane's spelling is not on disk
+    if (process.platform === 'linux') foldCase()
+    const key = graphKeyForRoot(lower)
+    const a = path.join(lower, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    const g = gate()
+    hang.holdReal = { hit: g.hit, release: g.release }
+    const rebuild = vi.fn(async (_root: string) => {})
+    initCodeGraph(gdir, { rebuild })
+    await g.reached
+    hang.holdReal = null
+    await openedInPane(other) // no folder had claimed the key: the pane's takes it
+    g.open()
+    await codeGraphReady()
+    await vi.waitFor(() => expect(rebuild).toHaveBeenCalled())
+    expect(rebuild.mock.calls).toEqual([[other]])
+  })
+
+  it('a build that names no folder, under way when the pane opens another: installs nothing', async () => {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    if (process.platform === 'linux') foldCase()
+    const key = graphKeyForRoot(lower)
+    initCodeGraph(gdir)
+    await openedInPane(lower)
+    const g = gate()
+    const build = buildCodeGraph({ listFiles: async () => { g.hit(); await g.release; return [path.join(lower, 'a.ts')] }, readFile: read }, key)
+    await g.reached
+    hang.fail = other
+    await openedInPane(other)
+    g.open()
+    await build
+    expect(names(key)).toEqual([])
+  })
+})
+
+describe.runIf(process.platform === 'linux')('W5-5 on Linux: folders of one key under parents spelled apart', () => {
+  it('a legacy graph naming base/Sub/repo and base/sub/repo is set aside, though neither has a sibling beside it', async () => {
+    const one = folder('Sub/repo', { 'a.ts': fn('oneFn') }, false)
+    const two = folder('sub/repo', { 'a.ts': fn('twoFn') }, false)
+    foldCase()
+    const key = graphKeyForRoot(one)
+    expect(graphKeyForRoot(two)).toBe(key)
+    const oa = path.join(one, 'a.ts')
+    const ta = path.join(two, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ symbols: [rec(oa, 'oneFn'), rec(ta, 'twoFn')], imports: [[oa, []], [ta, []]] }))
+    const rebuild = vi.fn(async (_root: string) => {})
+    initCodeGraph(gdir, { rebuild })
+    await codeGraphReady()
+    expect({ waiting: graphWaiting(key), names: names(key), rebuilt: rebuild.mock.calls.length })
+      .toEqual({ waiting: 'not-indexed', names: [], rebuilt: 0 })
   })
 })
 

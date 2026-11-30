@@ -1429,7 +1429,13 @@ describe('brain:import', () => {
     expect(mneme.initCompetence).toHaveBeenCalledWith(USER_DATA)
     expect(mneme.initIdentity).toHaveBeenCalledWith(USER_DATA)
     expect(ledger.initMetrics).toHaveBeenCalledWith(USER_DATA)
-    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA)
+    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA, { rebuild: expect.any(Function) })
+    // The reload is handed the background indexer (WP6 W5-2): a graph it cannot serve as it is is built again from its
+    // folder, so Explore says it is being indexed rather than coming back empty after an import.
+    const { rebuild } = (cg.initCodeGraph.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { rebuild: (root: string) => Promise<void> }
+    cg.buildCodeGraph.mockClear()
+    await rebuild('/imported/proj')
+    expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/proj' }), 'key:/imported/proj')
   })
 
   it('reads nothing when the user cancels', async () => {
