@@ -2620,7 +2620,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * version and the view it began on are checked, and a pose changed since starts it over from its first step, measuring
    * the world again, so the bounds, the probe points and the rays' matrices of the look it lands on all come from one
    * pose; a view changed since (a resize that held, a panel's change) starts it over the same way, the measure kept, so
-   * its fits, the free area its probes fall in and the best look so far are all of the view it lands in.
+   * its fits and the free area its probes fall in are all of the view it lands in.
    */
   function* onePose(start: () => LineSearch): LineSearch {
     for (;;) {
@@ -2677,17 +2677,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // check's own task, its time counted from the check's start: a kept look that holds lands as it stands, re-aimed,
     // with nothing searched. A new framing or layout (the rig needs its shot at once) searches in its own task for up to
     // LOOK_SHOT_MS (Round 12, LR-4), and the rest of its search goes on the same way, a slice a frame.
-    // Begun over (onePose), a check checks the kept look re-aimed to the view then, and a search forgets its best look.
-    // A check is one from the start (`state`), its first step still to come: the settle drops it as any other (Round 14).
-    const held = kept ?? null
+    // A check is one from the start (`state`), its first step still to come: a resize's settle drops it, and checks the
+    // look re-aimed to the size that held, as it does one under way (Round 14). (So no check ever goes on at a view other
+    // than its own: a view changes only by a resize, whose settle drops it, or a panel's change, which asks for the shot
+    // again and drops it there.)
+    const held = kept && shot ? { kept, shot } : null
     const best: { shot: Shot | null } = { shot: null }
     const state = { held: held !== null }
     const run = onePose(() => {
       state.held = held !== null
-      best.shot = null
-      if (!held) return lineSearch(e, from, best)
-      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)
-      return lineLook(held, e, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }, from, state)
+      return held ? lineLook(held.kept, e, held.shot, from, state) : lineSearch(e, from, best)
     })
     const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, out)

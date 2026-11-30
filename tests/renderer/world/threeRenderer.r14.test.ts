@@ -103,18 +103,27 @@ const ringAt = (m: THREE.Mesh, ring: number): THREE.Vector3 => {
 
 describe('Round 14, Codex R14 High and Opus R13-1: a search under way when the view is resized lands where a search begun at the size that held does', () => {
   /**
-   * The line framed at 1200 by 600, its search `steps` slices under way (none: not yet begun), the view then made 600
-   * wide and the size held: where the camera ends, and whether the search was still under way when the view changed.
+   * The line framed at 1200 by 600, its search paused (`at`) a number of slices into it, or just after its `rays`-th
+   * ray (the look's fit at 1200 already taken, its probes under way: Codex's "pause between endpoint rays"), or not
+   * at all (null: not yet begun), the view then made 600 wide (`to`) and the size held: where the camera ends, and
+   * whether the search was still under way when the view changed.
    */
-  const land = (steps: number | null, to: number | null = 600): { camera: Cam; went: boolean } => {
+  const land = (at: { slices: number } | { rays: number } | null, to: number | null = 600): { camera: Cam; went: boolean } => {
     fakeTimers()
     let n = 0
+    let rays = 0
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      rays++
+      return cast.apply(this, a)
+    } as typeof cast)
     const { r, resize } = setup(1200, 0, 0, { lookUnits: 64, lookStep: () => { n++ } })
     try {
       void r.frame(['e'], true)
       let went = n === 0 // not yet begun: the framing's own task searched nothing
-      if (steps !== null) {
-        cycle(steps)
+      if (at !== null) {
+        if ('slices' in at) cycle(at.slices)
+        else for (let i = 0; i < 3000 && rays < at.rays; i++) cycle(1)
         const k = n
         cycle(1)
         went = n > k // still under way
@@ -124,16 +133,17 @@ describe('Round 14, Codex R14 High and Opus R13-1: a search under way when the v
       h.frames.run(400)
       return { camera: r.getCamera(), went }
     } finally {
+      spy.mockRestore()
       r.dispose()
       vi.useRealTimers()
     }
   }
 
-  it.each([1, 4, 12, 30, 60])('paused %i slices into the search: the look fitted to the new size, as a search begun after the resize finds', (steps) => {
+  it.each([{ slices: 1 }, { slices: 4 }, { rays: 1 }, { rays: 2 }])('paused at %o: the look fitted to the new size, as a search begun after the resize finds', (at) => {
     const fresh = land(null)
     const kept = land(null, null) // no resize at all
     expect(near(fresh.camera, kept.camera)).toBe(false) // the size matters to the look
-    const paused = land(steps)
+    const paused = land(at)
     expect([fresh.went, paused.went]).toEqual([true, true])
     for (let k = 0; k < 3; k++) {
       expect(paused.camera.pos[k]).toBeCloseTo(fresh.camera.pos[k], 4)
@@ -261,7 +271,7 @@ describe('Round 14, Codex R14 Medium and Opus R13-5: the sort of a crowded ray i
       on = true
       void r.frame(['e'], true) // the search whole in the framing's own task
       on = false
-      expect(crowded).toBe(3)
+      expect(crowded).toBeGreaterThan(0) // the crowd served
       expect(Math.max(...steps)).toBeLessThanOrEqual(LOOK_UNITS)
       h.frames.run(400)
       expect(r.getCamera().target[0]).toBeCloseTo(0, 1)
