@@ -1406,7 +1406,7 @@ describe('ProcessesSettings', () => {
       expect(screen.queryByTestId('processes-error')).toBeNull()
     })
 
-    it('Cancel still lets go of the scan when main refuses the cancel', async () => {
+    it('pin: Cancel still lets go of the scan when main refuses the cancel', async () => {
       const first = deferred<unknown>()
       const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
       openTab()

@@ -292,7 +292,7 @@ describe('stuckProcessIpc', () => {
 
     // The finished run lets go of its windows after it stopped being the run in flight. If one of them goes while it
     // does, and another window has started a scan by then, that scan stays the one in flight.
-    it('a window that goes while a finished scan lets go of it never drops the scan started since', async () => {
+    it('pin: a window that goes while a finished scan lets go of it never drops the scan started since', async () => {
       const { scan, release, signals } = pausedScan()
       const f = fakeIpc()
       registerStuckProcessIpc(f.ipc, { scan })

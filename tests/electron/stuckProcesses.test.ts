@@ -2803,7 +2803,7 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
   })
 
   // A start time Windows would not give is 0: the age is unknown, so nothing is called frozen, and the P1 rule holds.
-  it('lists a process whose start time is unknown with no age and never as frozen, and a kill of it is refused', async () => {
+  it('pin: lists a process whose start time is unknown with no age and never as frozen, and a kill of it is refused', async () => {
     const procs = [
       proc(SELF, { name: 'Termpolis', created: NOW - 500 * MIN }),
       proc(201, { name: 'claude', created: 0 }),
