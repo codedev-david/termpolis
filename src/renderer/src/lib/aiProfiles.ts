@@ -13,6 +13,7 @@ import { autoLaunchArgs, carriesModelOrEffort, rememberUnavailable, skippedNotic
 import { providerForCommand } from './modelCatalog'
 import { setRouteHome } from './messageRoute'
 import { markAgentLaunch } from './agentLaunch'
+import { untilBaseline } from './launchStall'
 import { hostPlatform } from './platform'
 import { isShellSafeInstruction, type CodexLaunchContext } from '../../../shared/agentIntegration'
 import {
@@ -388,13 +389,17 @@ async function launchAgentProfileSteps(
   // is no prompt: a PowerShell still starting took the flush Enter and the line ahead of its first prompt, as typeahead (the Windows
   // soak of 46357186073), so no reading was taken at a prompt before the line went, and every announce of the agent was refused. On
   // Windows each of the two writes waits on main's reading too (terminalBaselineReady): the Enter goes at the shell's first prompt,
-  // the line at the prompt that Enter drew. Main caps each wait; whatever it answers, the launch goes on.
-  const baseline = (): Promise<unknown> => (hostPlatform() === 'win32'
-    ? Promise.resolve().then(() => window.termpolis.terminalBaselineReady?.(id)).catch(() => null)
-    : Promise.resolve())
+  // the line at the prompt that Enter drew. Main caps each wait; its cap is no reading, so nothing is typed then: the pane shows a
+  // card whose Try again asks again (launchStall.ts), and a launch the card ends, or whose terminal goes, is marked failed above.
+  const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'
+    ? untilBaseline(id, profile.name, (t) => window.termpolis.terminalBaselineReady?.(t), () => setLaunchingAgent(null))
+    : Promise.resolve(true))
   await shellReady
   await claudeTrusted
-  await baseline()
+  if (!(await baseline())) {
+    setLaunchingAgent(null)
+    return
+  }
   writeIfAlive('\r')
   await waitForShellReady({
     terminalId: id,
@@ -402,7 +407,10 @@ async function launchAgentProfileSteps(
     quietMs: testDelay(SHELL_QUIET_MS),
     ceilingMs: testDelay(PROMPT_ECHO_CEILING_MS),
   })
-  await baseline()
+  if (!(await baseline())) {
+    setLaunchingAgent(null)
+    return
+  }
   writeIfAlive(built.line + '\r')
   launch.typed = true
   markAgentLaunch(id, 'typed')

@@ -388,7 +388,7 @@ describe('terminalManager', () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     try {
       spawnTerminal('bl-unix', '/bin/zsh', '/tmp', vi.fn())
-      expect(await terminalBaselineReady('bl-unix', 5000)).toBe(true)
+      expect(await terminalBaselineReady('bl-unix', 5000)).toBe('ready')
       killTerminal('bl-unix')
     } finally {
       Object.defineProperty(process, 'platform', was)
@@ -921,12 +921,12 @@ describe('terminalManager', () => {
       }
       const tick = () => new Promise<void>((r) => setTimeout(r, 0))
 
-      it('resolves true once the prompt\'s own reading shows the shell alone, and asks the OS nothing itself', async () => {
+      it('resolves ready once the prompt\'s own reading shows the shell alone, and asks the OS nothing itself', async () => {
         let answer!: (h: unknown) => void
         vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
         const { out, nonce } = pwsh('bl-1')
         vi.mocked(inputHolder).mockClear()
-        let done: boolean | null = null
+        let done: string | null = null
         void terminalBaselineReady('bl-1', 5000).then((v) => { done = v })
         await new Promise((r) => setTimeout(r, 120))
         expect(done).toBeNull()
@@ -938,22 +938,22 @@ describe('terminalManager', () => {
         expect(done).toBeNull()
         answer(ALONE)
         await new Promise((r) => setTimeout(r, 120))
-        expect(done).toBe(true)
+        expect(done).toBe('ready')
         expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
         killTerminal('bl-1')
       })
 
-      it('false after its cap where the reading shows more than the shell, or a line was already accepted at the prompt', async () => {
+      it('timeout after its cap where the reading shows more than the shell, or a line was already accepted at the prompt', async () => {
         vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
         const { out, nonce } = pwsh('bl-2')
         out(markOf(nonce, ';H'))
-        expect(await terminalBaselineReady('bl-2', 150)).toBe(false)
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('timeout')
         vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
         out(markOf(nonce, ';H'))
         await tick()
-        expect(await terminalBaselineReady('bl-2', 150)).toBe(true)
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('ready')
         out(markOf(nonce, ';C'))
-        expect(await terminalBaselineReady('bl-2', 150)).toBe(false)
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('timeout')
         killTerminal('bl-2')
       })
 
@@ -963,12 +963,12 @@ describe('terminalManager', () => {
         const { out, nonce } = pwsh('bl-4')
         out(markOf(nonce, ';H'))
         await tick()
-        expect(await terminalBaselineReady('bl-4', 150)).toBe(true)
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('ready')
         writeToTerminal('bl-4', '\r')
-        expect(await terminalBaselineReady('bl-4', 150)).toBe(false)
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('timeout')
         out(markOf(nonce, ';H'))
         await tick()
-        expect(await terminalBaselineReady('bl-4', 150)).toBe(true)
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('ready')
         killTerminal('bl-4')
       })
 
@@ -980,26 +980,45 @@ describe('terminalManager', () => {
         const { out, nonce } = pwsh('bl-5')
         out(markOf(nonce, ';H'))
         await tick()
-        expect(await terminalBaselineReady('bl-5', 150)).toBe(true)
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
         const writes = mockPty.write.mock.calls.length
         noteTerminalWritten('bl-5')
         expect(mockPty.write.mock.calls.length).toBe(writes)
-        expect(await terminalBaselineReady('bl-5', 150)).toBe(false)
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('timeout')
         out(markOf(nonce, ';H'))
         await tick()
-        expect(await terminalBaselineReady('bl-5', 150)).toBe(true)
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
         noteTerminalWritten('no-such-terminal')
         killTerminal('bl-5')
       })
 
-      it('false for no such terminal and for one that ends while it waits; true at once for a shell given no nonce (cmd)', async () => {
-        expect(await terminalBaselineReady('bl-none')).toBe(false)
+      it('a Try again after the user typed at the card waits for a prompt printed after the user\'s last key, and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-6')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
+        // The user types a half line, by the direct typing line and by main's: no prompt since, so no reading for it.
+        noteTerminalWritten('bl-6')
+        writeToTerminal('bl-6', 'dir')
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
+        // They run it: the shell answers and prints its prompt, read with the shell alone.
+        writeToTerminal('bl-6', '\r')
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
+        out(`output\r\nPS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
+        killTerminal('bl-6')
+      })
+
+      it('gone for no such terminal and for one that ends while it waits; ready at once for a shell given no nonce (cmd)', async () => {
+        expect(await terminalBaselineReady('bl-none')).toBe('gone')
         pwsh('bl-3')
         const waiting = terminalBaselineReady('bl-3', 5000)
         killTerminal('bl-3')
-        expect(await waiting).toBe(false)
+        expect(await waiting).toBe('gone')
         spawnTerminal('bl-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
-        expect(await terminalBaselineReady('bl-cmd', 5000)).toBe(true)
+        expect(await terminalBaselineReady('bl-cmd', 5000)).toBe('ready')
         killTerminal('bl-cmd')
         expect(BASELINE_WAIT_MS).toBe(10_000)
       })

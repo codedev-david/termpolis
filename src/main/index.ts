@@ -1190,9 +1190,10 @@ ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) 
 
 // HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
 // prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.
+// A failed wait is no reading: 'timeout', on which the launch types nothing.
 ipcMain.handle('terminal:baseline-ready', async (_, { id }: { id?: unknown } = {}) => {
   if (typeof id !== 'string' || !id) return err('Invalid terminal id')
-  return ok(await terminalBaselineReady(id).catch(() => false))
+  return ok(await terminalBaselineReady(id).catch(() => 'timeout' as const))
 })
 
 ipcMain.handle('terminal:kill', async (_, { id }) => {
