@@ -1,6 +1,7 @@
 // FLAKES R10 (brief item 6, lead notes 3 and 4): the orderings of worldGet's replies, enumerated on the mounted pane. Every
 // request is sent first, in a fixed order, so each has its number on the pane's one counter; then the replies, and the
-// failure of the run that draws the first map, come in every order. After each step the pane is checked against the
+// failure of the run that draws the first map, come in every order. That failure is two steps, its push (F) and its fetch's
+// answer (G), so a reply can land between the two (lead ruling on the R10 red report: Codex R9 HIGH2 came from there). After each step the pane is checked against the
 // invariants stated in replyGate.ts, read from what the viewer was given and what the pane says:
 //   I1 the watermark only rises: no reply older than one applied is loaded, but the opening's full world over a first map
 //      whose run goes on, with no failure said (F9-3);
@@ -112,10 +113,35 @@ afterEach(() => {
 const FAILED = 'Its compile failed'
 const STOPPED = 'The world process stopped'
 /** The requests, by the number each takes as it is sent: the opening (1), run 2's first map (2), a watcher's world (3),
- *  run 3's first map (4); run 2's failure (5) is heard, and its fetch sent and answered, at its step. A doc is known by its
- *  generatedAt: 40 plus that number. */
+ *  run 3's first map (4); run 2's failure (5) is heard, and its fetch sent, at F, and that fetch answers (no map) at G. A
+ *  doc is known by its generatedAt: 40 plus that number. */
 const SENT: Record<number, number> = { 41: 1, 42: 2, 43: 3, 44: 4 }
-type Event = 'O' | 'P' | 'W' | 'Q' | 'F'
+type Event = 'O' | 'P' | 'W' | 'Q' | 'F' | 'G'
+/** The orders a fetch allows: F's answer (G) comes after its push (F). 360 of the 720. */
+const ORDERS = permutations<Event>(['O', 'P', 'W', 'Q', 'F', 'G']).filter((o) => o.indexOf('F') < o.indexOf('G'))
+/** Every order with the opening's answer between F and G (120) is mounted; of the other 240, a seeded sample, so the five
+ *  variants stay inside the ~60 s budget (lead note 4). The seed is fixed and printed, so a failing order replays. */
+const SEED = 0x5eed10
+const SAMPLE = 40
+const between = (o: Event[]): boolean => o.indexOf('F') < o.indexOf('O') && o.indexOf('O') < o.indexOf('G')
+function sampled<T>(xs: readonly T[], n: number, seed: number): T[] {
+  // mulberry32: a small seeded generator, the same on every OS.
+  let a = seed >>> 0
+  const rand = (): number => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const pool = [...xs]
+  for (let i = 0; i < n && i < pool.length; i++) {
+    const j = i + Math.floor(rand() * (pool.length - i))
+    ;[pool[i], pool[j]] = [pool[j], pool[i]]
+  }
+  return pool.slice(0, n)
+}
+const MOUNTED = [...ORDERS.filter(between), ...sampled(ORDERS.filter((o) => !between(o)), SAMPLE, SEED)]
 const OPENINGS = {
   world: (): Res<WorldDoc | null> => ok(world(41)),
   'run 2 map': (): Res<WorldDoc | null> => ok(firstMap(2, 41)),
@@ -126,11 +152,11 @@ const OPENINGS = {
 
 describe('WorldView: every order of the replies (FLAKES R10)', () => {
   for (const [variant, answer] of Object.entries(OPENINGS)) {
-    it(`the opening answering ${variant}: in all 120 orders of the opening, run 2's first map, a watcher's world, run 3's first map and run 2's failure, the pane keeps I1-I5 (FLAKES R10)`, async () => {
+    it(`the opening answering ${variant}: in every order of the opening, run 2's first map, a watcher's world, run 3's first map and run 2's failure (its push, then its fetch's answer) with the opening between those two, and a seeded ${SAMPLE} of the rest, the pane keeps I1-I5 (FLAKES R10)`, async () => {
       const started = Date.now()
       /** Each order that breaks an invariant, with every invariant it breaks (the first time, at its step). */
       const broken = new Map<string, Map<string, string>>()
-      for (const order of permutations<Event>(['O', 'P', 'W', 'Q', 'F'])) {
+      for (const order of MOUNTED) {
         const label = order.join('')
         const found = new Map<string, string>()
         const check = (holds: boolean, inv: string, what: string): void => { if (!holds && !found.has(inv)) found.set(inv, what) }
@@ -139,11 +165,13 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
           h.viewers.length = 0
           const opening = deferred<Res<WorldDoc | null>>()
           const replies = { P: deferred<Res<WorldDoc | null>>(), W: deferred<Res<WorldDoc | null>>(), Q: deferred<Res<WorldDoc | null>>() }
+          const failing = deferred<Res<WorldDoc | null>>()
           const worldGet = vi.fn()
             .mockImplementationOnce(() => opening.promise)
             .mockImplementationOnce(() => replies.P.promise)
             .mockImplementationOnce(() => replies.W.promise)
             .mockImplementationOnce(() => replies.Q.promise)
+            .mockImplementationOnce(() => failing.promise)
             .mockResolvedValue(ok(null))
           const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(2)) })
           render(<WorldView root="/repo" onClose={() => undefined} />)
@@ -168,6 +196,9 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
               else await act(async () => { opening.resolve(answer()) })
             } else if (e === 'F') {
               await b.updated({ ...event, run: 2, error: FAILED })
+              check(worldGet.mock.calls.length === 5, 'setup', `${at}: ${worldGet.mock.calls.length} fetches sent, not 5`)
+            } else if (e === 'G') {
+              await act(async () => { failing.resolve(ok(null)) })
             } else {
               const doc = e === 'P' ? firstMap(2, 42) : e === 'W' ? world(43) : firstMap(3, 44)
               await act(async () => { replies[e].resolve(ok(doc)) })
@@ -215,27 +246,34 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
       const tally = ['I1', 'I2', 'I3', 'I4', 'I5', 'setup', 'other'].map((inv) => `${inv} ${count(inv)}`).join(', ')
       const firsts = [...broken.entries()].slice(0, 8).map(([o, f]) => `${o}: ${[...f.entries()].map(([k, v]) => `${k} ${v}`).join('; ')}`)
       // The count of each, read off the run's log at red: the line is printed whether or not any order breaks.
-      console.log(`[ordering] ${variant}: ${broken.size} of 120 orders break an invariant (${tally}) in ${Date.now() - started} ms`)
-      expect(broken.size, `${variant}: ${broken.size} of 120 orders break an invariant (${tally})\n${firsts.join('\n')}`).toBe(0)
+      const n = MOUNTED.length
+      const near = ORDERS.filter(between).length
+      console.log(`[ordering] ${variant}: ${broken.size} of ${n} orders break an invariant (${tally}) in ${Date.now() - started} ms; ${near} with the opening between F and G, ${n - near} of ${ORDERS.length - near} others (seed ${SEED})`)
+      expect(broken.size, `${variant}: ${broken.size} of ${n} orders break an invariant (${tally})\n${firsts.join('\n')}`).toBe(0)
     }, 300_000)
   }
 
   // Lead note 4: a reply held while an answer plays carries its visit. A watcher's world (41) is fetched while the answer
-  // plays; run 7's failure is said over the world shown (40) and Try again opens it anew (42). In every order of the
-  // watcher's answer, that failure with Try again, and the answer ending, the held world loads only when it came and was
-  // let go before the world was opened anew.
-  it('a held reply in every order of its answer, Try again opening the world anew, and the answer ending: the visit before never loads over the new one (FLAKES R10, lead note 4)', async () => {
-    for (const order of permutations(['answer', 'retry', 'idle'] as const)) {
+  // plays; run 7's failure is heard (its push, then its fetch's answer: the held one can be let go between the two) and
+  // said over the world shown (40), and Try again opens it anew (42). In all 20 orders of the watcher's answer, the
+  // answer ending, that failure's push and answer, and Try again, the held world loads only when it came and was let go
+  // before the failure's fetch answered, and never over the new visit.
+  it('a held reply in every order of its answer, the answer ending, a failure (push, then answer) and Try again opening the world anew: the visit before never loads over the new one (FLAKES R10, lead note 4)', async () => {
+    const steps = permutations(['answer', 'idle', 'failure', 'failed', 'retry'] as const)
+      .filter((o) => o.indexOf('failure') < o.indexOf('failed') && o.indexOf('failed') < o.indexOf('retry'))
+    expect(steps).toHaveLength(20)
+    for (const order of steps) {
       const label = order.join(' ')
       cleanup()
       h.viewers.length = 0
       let link: WorldAskLink | undefined
       const askSlot = (_v: unknown, _d: unknown, _k: unknown, l: WorldAskLink) => { link = l; return null }
       const watcher = deferred<Res<WorldDoc | null>>()
+      const failing = deferred<Res<WorldDoc | null>>()
       const worldGet = vi.fn()
         .mockResolvedValueOnce(ok(world(40)))
         .mockImplementationOnce(() => watcher.promise)
-        .mockResolvedValueOnce(ok(null))
+        .mockImplementationOnce(() => failing.promise)
         .mockResolvedValue(ok(world(42)))
       const b = bridge({ worldGet, worldAttach: vi.fn().mockResolvedValueOnce(ok(7)).mockResolvedValue(ok(null)) })
       render(<WorldView root="/repo" onClose={() => undefined} askSlot={askSlot as never} />)
@@ -248,9 +286,9 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
         const at = `${label}, step ${step + 1} (${e})`
         if (e === 'answer') await act(async () => { watcher.resolve(ok(world(41))) })
         else if (e === 'idle') act(() => { link!.setBusy(false) })
+        else if (e === 'failure') await b.updated({ ...event, run: 7, error: FAILED })
+        else if (e === 'failed') await act(async () => { failing.resolve(ok(null)) })
         else {
-          await b.updated({ ...event, run: 7, error: FAILED })
-          await settle()
           expect(screen.getByTestId('world-retry'), at).toHaveTextContent('Try again')
           fireEvent.click(screen.getByTestId('world-retry'))
         }
@@ -258,7 +296,8 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
         try { neverBlank() } catch (err) { throw new Error(`${at}: ${(err as Error).message}`) }
       }
       const shown = loads().map((d) => d.generatedAt)
-      const before = order.indexOf('retry') > Math.max(order.indexOf('answer'), order.indexOf('idle'))
+      // Let go before the failure's fetch answered: newer than all applied then. After it, older than the failure said.
+      const before = order.indexOf('failed') > Math.max(order.indexOf('answer'), order.indexOf('idle'))
       if (before) expect(shown, label).toContain(41)
       else expect(shown, label).not.toContain(41)
       expect(shown.at(-1), label).toBe(42)
