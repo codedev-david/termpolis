@@ -273,6 +273,20 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     // The world-actions block opened the card of the building the agent named.
     await expect(card()).toBeVisible({ timeout: 15_000 })
     await expect(card().locator('h3').first()).not.toHaveText('')
+    // ASKFLAKE (look spec 3.7): the card blurs the map behind it only at High on a GPU; drawn in software, or at Low or
+    // Flat, it is the opaque gradient with no backdrop filter. Read off the drawn map and the card's computed style.
+    await expect.poll(() => page.evaluate(() => {
+      const d = (window as unknown as { __termpolis_world?: { drawn(): { software: boolean; perf: { tier: string } } } }).__termpolis_world?.drawn()
+      const el = document.querySelector('[data-testid="world-card"]') as HTMLElement | null
+      if (!d || !el) return 'no map or no card'
+      const c = getComputedStyle(el)
+      const glass = !d.software && d.perf.tier === 'high'
+      const want = glass ? 'blur(10px)' : 'none'
+      if (c.backdropFilter !== want) return `software ${d.software}, tier ${d.perf.tier}: backdrop ${c.backdropFilter}, want ${want}`
+      if (!/^linear-gradient\(/.test(c.backgroundImage)) return `background ${c.backgroundImage}`
+      if (!glass && /rgba/.test(c.backgroundImage)) return `an opaque card shows the map through: ${c.backgroundImage}`
+      return 'ok'
+    }), { timeout: 5000 }).toBe('ok')
     // No world-actions fence is left in the answer, and no evidence chip (the world has no claims).
     await expect(chip()).toHaveCount(0)
     await expect(answer()).not.toContainText('world-actions')

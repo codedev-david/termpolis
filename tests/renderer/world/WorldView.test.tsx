@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import type { WorldDoc, WorldEntry, WorldProgressEvent, WorldUpdatedEvent } from '../../../src/shared/world/types'
 import type { WorldSelection, WorldViewerOptions } from '../../../src/renderer/src/world/engine'
-import { buildingCard, edgeCard } from '../../../src/renderer/src/world/engine'
+import { buildingCard, edgeCard, PALETTES } from '../../../src/renderer/src/world/engine'
 import { minimal, rich } from './helpers'
 
 // The engine is real except the two things jsdom cannot do: a WebGL probe and a WebGL viewer.
@@ -3393,14 +3393,59 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     const v = viewer()
     act(() => v.opts.renderCard('<h3>Store</h3>'))
     expect(screen.getByTestId('world-card')).toHaveAttribute('data-solid', '')
-    expect(screen.getByTestId('world-legend').style.backdropFilter).toBe('none')
+    expect(screen.getByTestId('world-legend')).toHaveAttribute('data-solid', '')
     // The context comes back on a GPU: glass again.
     act(() => { v.opts.onGraphics('lost') })
     h.software = false
     act(() => { v.opts.onGraphics('restored') })
     act(() => v.opts.renderCard('<h3>Store</h3>'))
     expect(screen.getByTestId('world-card')).not.toHaveAttribute('data-solid')
-    expect(screen.getByTestId('world-legend').style.backdropFilter).toBe('blur(10px)')
+    expect(screen.getByTestId('world-legend')).not.toHaveAttribute('data-solid')
+  })
+
+  it('the card and legend are opaque in software and at Low and Flat; blurred only at High on hardware (look spec 3.7)', async () => {
+    bridge()
+    await mount()
+    const v = viewer()
+    act(() => v.opts.renderCard('<h3>Store</h3>'))
+    const card = (): HTMLElement => screen.getByTestId('world-card')
+    const legend = (): HTMLElement => screen.getByTestId('world-legend')
+    expect(card()).not.toHaveAttribute('data-solid')
+    expect(legend()).not.toHaveAttribute('data-solid')
+    for (const t of ['low', 'flat'] as const) {
+      act(() => v.opts.onTier(t))
+      expect(card()).toHaveAttribute('data-solid', '')
+      expect(legend()).toHaveAttribute('data-solid', '')
+    }
+    act(() => v.opts.onTier('high'))
+    expect(card()).not.toHaveAttribute('data-solid')
+    expect(legend()).not.toHaveAttribute('data-solid')
+    // A GPU user who picks the 2D map keeps the glass, whatever tier the 3D map last drew at.
+    act(() => v.opts.onTier('low'))
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    fireEvent.click(screen.getByTestId('world-fallback').querySelector('[data-id="b1"]') as Element)
+    expect(card()).not.toHaveAttribute('data-solid')
+  })
+
+  it('the focus ring is visible on every toolbar control: the pane draws it, in its theme, and no control turns it off', async () => {
+    bridge()
+    await mount()
+    const pane = screen.getByTestId('world-view')
+    expect(pane).toHaveAttribute('data-world-pane', '')
+    const sheets = screen.getAllByTestId('world-chrome-style')
+    expect(sheets).toHaveLength(1)
+    expect(sheets[0].parentElement).toBe(pane)
+    const ringOf = (theme: keyof typeof PALETTES): string => `[data-world-pane] :focus-visible:not([tabindex="-1"]){outline:2px solid ${PALETTES[theme].attention};outline-offset:1px;box-shadow:0 0 0 4px ${PALETTES[theme].background}}`
+    expect(sheets[0].textContent).toContain(ringOf('holotable'))
+    const controls = Array.from(screen.getByRole('toolbar', { name: 'Lumopolis controls' }).querySelectorAll<HTMLElement>('button, select, input, a[href], [tabindex]'))
+    expect(controls.length).toBeGreaterThan(5)
+    for (const c of controls) {
+      expect(pane.contains(c)).toBe(true)
+      expect(c.getAttribute('tabindex')).not.toBe('-1')
+      expect(c.className).not.toMatch(/outline-none|focus-visible:outline|focus:outline/)
+    }
+    fireEvent.change(screen.getByTestId('world-theme'), { target: { value: 'blueprint' } })
+    expect(screen.getByTestId('world-chrome-style').textContent).toContain(ringOf('blueprint'))
   })
 
   it('a 3D map that never draws a frame says so and shows the 2D map for good; the canvas host is the theme background (look spec 5.3)', async () => {
