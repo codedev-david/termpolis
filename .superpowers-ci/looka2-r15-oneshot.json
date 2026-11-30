@@ -1,0 +1,805 @@
+[
+ {
+  "id": "full-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const full = (n: number): boolean => units > 0 && units + n > unitCap",
+  "replace": "const full = (n: number): boolean => false && units + n > unitCap",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "full-cap-double",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const full = (n: number): boolean => units > 0 && units + n > unitCap",
+  "replace": "const full = (n: number): boolean => units > 0 && units + n > 2 * unitCap",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "slice-no-reset",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      units = 0\n      const r = run.next()\n      opts.lookStep",
+  "replace": "      const r = run.next()\n      opts.lookStep",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "drain-no-restore",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      units = was",
+  "replace": "      units = 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "measure-matrix-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      units += chain.length * MATRIX_UNITS",
+  "replace": "      units += 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "cast-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      for (const h of ray.intersectObjects(batch, false)) hits.push(h)\n      units += cost",
+  "replace": "      for (const h of ray.intersectObjects(batch, false)) hits.push(h)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "probe-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        units += PROBE_UNITS",
+  "replace": "        units += 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "measure-never-kept",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!worldMeasure || worldMeasure.key !== key) {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "measure-kept-forever",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!worldMeasure || worldMeasure.key !== key) {",
+  "replace": "if (!worldMeasure) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "measure-key-no-tier",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const key = `${poseVersion}:${appliedTier}`",
+  "replace": "const key = `${poseVersion}`",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "measure-unfinished",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (m.run) yield* m.run\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "movepose-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (write() !== false) poseVersion++",
+  "replace": "    write()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "movepose-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (write() !== false) poseVersion++",
+  "replace": "    write(); poseVersion++",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "easefloors-no-pose",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    movePose(() => easeFloors(dt))",
+  "replace": "    easeFloors(dt)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "floorseasing-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "> EASED) floorsEasing = true",
+  "replace": "> EASED) floorsEasing = false",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "owner-no-check",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    ownerCheck()\n    if (looking !== l) return",
+  "replace": "    if (looking !== l) return",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "owner-taken-noop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    setPose = null\n    rig.taken()",
+  "replace": "    setPose = null",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "owner-no-poseset-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (controls.update(dt) && !turning) moving = true\n    poseSet()",
+  "replace": "    if (controls.update(dt) && !turning) moving = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "owner-inexact",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (p[0] === camera.position.x && p[1] === camera.position.y",
+  "replace": "if (Math.abs(p[0] - camera.position.x) < 0.5 && Math.abs(p[1] - camera.position.y) < 0.5",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "rig-cardclosed-no-stop",
+  "file": "src/renderer/src/world/engine/cameraRig.ts",
+  "find": "      stop()\n      setMode('free', null)",
+  "replace": "      setMode('free', null)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "rig-reissue-never",
+  "file": "src/renderer/src/world/engine/cameraRig.ts",
+  "find": "      if (mode !== 'framing' || framing === null) return",
+  "replace": "      return",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "rig-reissue-gone-kept",
+  "file": "src/renderer/src/world/engine/cameraRig.ts",
+  "find": "      if (to === null) { takeOver(); return }",
+  "replace": "      if (to === null) return",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "framingopen-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return rig.mode() === 'framing' && (looking !== null || rig.flying())",
+  "replace": "    return rig.mode() === 'framing'",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "framingopen-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return rig.mode() === 'framing' && (looking !== null || rig.flying())",
+  "replace": "    return false",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "framingopen-no-flying",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return rig.mode() === 'framing' && (looking !== null || rig.flying())",
+  "replace": "    return rig.mode() === 'framing' && looking !== null",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "draw-no-reissue",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "\n    if (open) rig.reissue()\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "explode-no-reissue",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (open) rig.reissue()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "resize-no-pause",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    pauseLook() // a search under way waits",
+  "replace": "    // a search under way waits",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "resize-not-sizing",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    sizing = true\n    try {",
+  "replace": "    sizing = false\n    try {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "resize-no-resume",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    else if (timers.settle === null) resumeLook()",
+  "replace": "    else if (false) resumeLook()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "lineshot-resize-searches",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (sizing) return heading()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "lineshot-resume-while-sizing",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (!sizing && l.paused) resumeLook()",
+  "replace": "        if (l.paused) resumeLook()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "slice-settle-no-pause",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (timers.settle !== null) {\n      l.paused = true\n      return\n    }\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pause-no-stop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    looking.paused = true\n    stopSlices()",
+  "replace": "    looking.paused = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "resume-no-next",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    looking.paused = false\n    nextSlice()",
+  "replace": "    looking.paused = false",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "hidden-no-arm",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      armSettle()\n      return",
+  "replace": "      return",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "stopslices-no-cancel",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    cancelAnimationFrame(sliceFrame)\n    sliceFrame = 0\n    disarm('slice')",
+  "replace": "    sliceFrame = 0\n    disarm('slice')",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "stopslices-no-disarm",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    cancelAnimationFrame(sliceFrame)\n    sliceFrame = 0\n    disarm('slice')",
+  "replace": "    cancelAnimationFrame(sliceFrame)\n    sliceFrame = 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "dispose-no-disarm-settle",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      disarm('settle') // a buffer waiting to be fitted never is",
+  "replace": "      // a buffer waiting to be fitted never is",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "dispose-no-droplook",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      dropLook() // nor is a search under way applied",
+  "replace": "      // nor is a search under way applied",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "held-always-drop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (!sizing) dropLook()",
+  "replace": "        dropLook()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "held-never-drop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (!sizing) dropLook()",
+  "replace": "        void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "onepose-no-view",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (poseVersion !== at || viewKey() !== view) break",
+  "replace": "if (poseVersion !== at) break",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "viewkey-size-only",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "return `${width}:${height}:${a.left}:${a.top}:${a.right}:${a.bottom}`",
+  "replace": "return `${width}:${height}`",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "viewkey-area-only",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "return `${width}:${height}:${a.left}:${a.top}:${a.right}:${a.bottom}`",
+  "replace": "return `${a.left}:${a.top}:${a.right}:${a.bottom}`",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "check-state-late",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    const state = { held: held !== null }",
+  "replace": "    const state = { held: false }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "check-restart-state-false",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      state.held = held !== null\n",
+  "replace": "      state.held = false\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "check-restart-state-kept",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      state.held = held !== null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "again-no-ray",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      aim()\n      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+  "replace": "      aim()\n    }\n    return yield* pickOf",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "again-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      aim()\n      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+  "replace": "      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-skipped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "return yield* pickOf(yield* sortSteps(hits, again), again)",
+  "replace": "return yield* pickOf(hits, again)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-tie-right",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "from[i].distance <= from[j].distance",
+  "replace": "from[i].distance < from[j].distance",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-one-run",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (i === hits.length || hits[i].distance < hits[i - 1].distance) bounds.push(i)",
+  "replace": "      if (i === hits.length) bounds.push(i)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-run-ties-split",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (i === hits.length || hits[i].distance < hits[i - 1].distance) bounds.push(i)",
+  "replace": "      if (i === hits.length || hits[i].distance <= hits[i - 1].distance) bounds.push(i)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-odd-run-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const end = k + 2 < bounds.length ? bounds[k + 2] : mid",
+  "replace": "const end = k + 2 < bounds.length ? bounds[k + 2] : bounds[k + 1] - 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-scan-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      units++\n      if (i === hits.length",
+  "replace": "      if (i === hits.length",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-merge-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "          units++\n          to.push(",
+  "replace": "          to.push(",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-scan-no-yield",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    for (let i = 1; i <= hits.length; i++) {\n      if (full(1)) {",
+  "replace": "    for (let i = 1; i <= hits.length; i++) {\n      if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-merge-no-yield",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        while (i < mid || j < end) {\n          if (full(1)) {",
+  "replace": "        while (i < mid || j < end) {\n          if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-scan-no-again",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (full(1)) {\n        yield\n        again()\n      }\n      units++\n      if (i",
+  "replace": "      if (full(1)) {\n        yield\n      }\n      units++\n      if (i",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "sort-merge-no-again",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "          if (full(1)) {\n            yield\n            again()\n          }",
+  "replace": "          if (full(1)) {\n            yield\n          }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-node-scan-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n      units++\n",
+  "replace": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-node-scan-no-yield",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {",
+  "replace": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-node-scan-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "replace": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-node-scan-no-break",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        node = h\n        break\n",
+  "replace": "        node = h\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-edge-scan-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n      units++\n",
+  "replace": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-edge-scan-no-yield",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {",
+  "replace": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "pick-edge-scan-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "replace": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "restart-old-shot",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)\n      return lineLook(held, e, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }, from, state)",
+  "replace": "      return lineLook(held, e, shot as Shot, from, state)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "restart-reaim-aspect",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)",
+  "replace": "      const { pos, target } = reaim(held, 1, fitFov(), fit)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "restart-reaim-fov",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)",
+  "replace": "      const { pos, target } = reaim(held, fitAspect(), fitFov() * 0.8, fit)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "restart-reaim-fit",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)",
+  "replace": "      const { pos, target } = reaim(held, fitAspect(), fitFov(), { ...fit, margin: fit.margin * 2 })",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ },
+ {
+  "id": "restart-failed-stays-search",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      state.held = held !== null\n      if (!held) return lineSearch(e, from, best)\n",
+  "replace": "      if (!held || !state.held) return lineSearch(e, from, best)\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot"
+  ]
+ }
+]
