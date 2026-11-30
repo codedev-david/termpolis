@@ -1,0 +1,373 @@
+[
+  {
+    "id": "dsn-r12-fold-case",
+    "file": "src/main/world/annotations.ts",
+    "find": "return join(await realpath(at), ...rest)",
+    "replace": "return join((await realpath(at)).toLowerCase(), ...rest).toLowerCase()",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-replaces-check",
+    "file": "src/main/world/worldStore.ts",
+    "find": "if (replaces !== undefined && !replaces(view ? upgradeSavedWords(view.doc) : null)) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-replaces-null",
+    "file": "src/main/world/annotations.ts",
+    "find": "onDisk === null || covered(key, snapshotNotes(onDisk))",
+    "replace": "onDisk === null || true",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-covered-true",
+    "file": "src/main/world/annotations.ts",
+    "find": "Object.keys(notes).length === 0 || (moved.get(key)?.has(notesText(notes)) ?? false)",
+    "replace": "true",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-covered-unmoved",
+    "file": "src/main/world/annotations.ts",
+    "find": "Object.keys(notes).length === 0 || (moved.get(key)?.has(notesText(notes)) ?? false)",
+    "replace": "Object.keys(notes).length === 0",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-mark-moved",
+    "file": "src/main/world/annotations.ts",
+    "find": "      markMoved(key, legacy)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-moved-cap-1",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (set.size <= MAX_MOVED_SNAPSHOTS) break",
+    "replace": "if (set.size <= 1) break",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-retry",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (codeOf(err) !== SNAPSHOT_CHANGED || tries === MAX_SAVE_TRIES) throw err",
+    "replace": "throw err",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-retry-import",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (old) await importLegacy(key, old, opts?.tx, true)",
+    "replace": "void old",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-strict-code",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (strict) throw Object.assign(new Error(NOTES_NOT_MOVED_MESSAGE), { code: 'NOTES_NOT_MOVED' })",
+    "replace": "if (strict) throw err",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-strict-silent",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (strict) throw Object.assign(new Error(NOTES_NOT_MOVED_MESSAGE), { code: 'NOTES_NOT_MOVED' })",
+    "replace": "void strict",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-warn-once",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (!warned.has(key)) console.warn",
+    "replace": "if (false) console.warn",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR10Cov.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-warn-repeat",
+    "file": "src/main/world/annotations.ts",
+    "find": "      warned.add(key)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-warn-reset",
+    "file": "src/main/world/annotations.ts",
+    "find": "      warned.delete(key)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-project-readd",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (stored.migrated && design) return",
+    "replace": "if (stored.migrated) return",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-project-added",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (stored.migrated && !added) return",
+    "replace": "if (stored.migrated) return",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-unmarked-nothing-added",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (stored.migrated && !added) return",
+    "replace": "if (!added) return",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts",
+      "tests/electron/worldAnnotations.test.ts",
+      "tests/electron/worldAnnotationsTx.test.ts",
+      "tests/electron/worldAnnotationsR10.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-trim",
+    "file": "src/main/world/annotations.ts",
+    "find": "isCompiledClaim({ ...clean, text: clean.text.trim() })",
+    "replace": "isCompiledClaim(clean)",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-blank",
+    "file": "src/main/world/annotations.ts",
+    "find": "clean === null || clean.text.trim() === '' || isCompiledClaim",
+    "replace": "clean === null || isCompiledClaim",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-refusal-words",
+    "file": "src/main/world/annotations.ts",
+    "find": "clean === null || clean.text.trim() === '' ? 'annotation needs text, a state and evidence' : COMPILED_NOTE_MESSAGE",
+    "replace": "COMPILED_NOTE_MESSAGE",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-import-refusal",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (refused !== undefined) throw new Error(noteRefusal(refused))",
+    "replace": "void refused",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-addinto-clean",
+    "file": "src/main/world/annotations.ts",
+    "find": "for (const claim of list.map(cleanNote))",
+    "replace": "for (const claim of list.map(cleanClaim))",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-snapshot-filter",
+    "file": "src/main/world/annotations.ts",
+    "find": "!isCompiledClaim(c) && cleanNote(c) !== null && !isPerson(c)",
+    "replace": "!isCompiledClaim(c) && !isPerson(c)",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-gateway-clean",
+    "file": "src/main/world/worldGatewayTransport.ts",
+    "find": "if (cleanNote(claim) === null) fail(noteRefusal(claim))",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts",
+      "tests/electron/worldGatewayTransport.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-ipc-clean",
+    "file": "src/main/world/ipc.ts",
+    "find": "cleanNote({ text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })",
+    "replace": "({ text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }) as Claim",
+    "tests": [
+      "tests/electron/worldIpc.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-tracked-open",
+    "file": "src/main/world/annotations.ts",
+    "find": "return unsettledOps.has(op) ? 'open' : 'refused'",
+    "replace": "return 'open'",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR9.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-settle-open-read",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (trackedStatus(op) === 'open' && !pendingOps.has(op)) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR9.test.ts",
+      "tests/electron/worldAnnotationsR9Cov.test.ts",
+      "tests/electron/worldAnnotationsR10Cov.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-pending-cap",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (pendingOps.size <= MAX_PENDING_OPS) break",
+    "replace": "if (true) break",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-pending-evict-open",
+    "file": "src/main/world/annotations.ts",
+    "find": "    pendingOps.delete(old)\n    unsettledOps.delete(old)\n",
+    "replace": "    pendingOps.delete(old)\n",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-doubt-evict-open",
+    "file": "src/main/world/annotations.ts",
+    "find": "    doubtOps.delete(old)\n    unsettledOps.delete(old)\n",
+    "replace": "    doubtOps.delete(old)\n",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR11.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-hold-pending",
+    "file": "src/main/world/annotations.ts",
+    "find": "if (c.notes.pending.some((p) => p.op === c.asked)) holdPending(c.asked)",
+    "replace": "void c",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts",
+      "tests/electron/worldAnnotationsR10.test.ts",
+      "tests/electron/worldAnnotationsSettle.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-drop-onchain",
+    "file": "src/main/world/annotations.ts",
+    "find": "queued(read) : onChain(owner, read))",
+    "replace": "queued(read) : queued(read))",
+    "tests": [
+      "tests/electron/worldAnnotationsR9Static.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-dedupe-unused",
+    "file": "src/main/world/annotations.ts",
+    "find": "have.holds(claim) || held.has(claimKey(claim))",
+    "replace": "void have.holds(claim) || held.has(claimKey(claim))",
+    "tests": [
+      "tests/electron/worldAnnotationsR9Static.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-host-notice",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if ((e as { code?: unknown } | null)?.code === 'NOTES_NOT_MOVED' && e instanceof Error) post(",
+    "replace": "if (false) post(",
+    "tests": [
+      "tests/electron/worldAnnotationsR12.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-client-forward",
+    "file": "src/main/world/worldClient.ts",
+    "find": "...(typeof m.notice === 'string' ? { notice: m.notice } : {})",
+    "replace": "...(m.notice !== undefined ? { notice: m.notice } : {})",
+    "tests": [
+      "tests/electron/worldClient.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-client-drop",
+    "file": "src/main/world/worldClient.ts",
+    "find": "...(typeof m.notice === 'string' ? { notice: m.notice } : {})",
+    "replace": "...{}",
+    "tests": [
+      "tests/electron/worldClient.test.ts"
+    ]
+  },
+  {
+    "id": "dsn-r12-view-notice",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (typeof e.notice === 'string') {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "dsn-r12-view-keeps-world",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "        setNotice(e.notice)\n        return\n",
+    "replace": "        setNotice(e.notice)\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  }
+]
