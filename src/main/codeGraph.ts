@@ -722,6 +722,12 @@ export function graphStale(projectKey: string): boolean {
   return loading.has(projectKey) || graphs.get(projectKey)?.stale === true
 }
 
+/** A build refused because another folder of the key owns the project (W5-3): the owner's counts, and its name (never
+ *  its path) for the panel to say why nothing was built. */
+function refusedBy(projectKey: string): CodeGraphStats {
+  return { ...statsOf(readState(projectKey)), caseVariantOf: path.basename(roots.get(projectKey) as string) }
+}
+
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
   activeKey = projectKey
   // The new graph is filled beside the one the code tools read, and swapped in only once complete (WP6 R3-2): until then
@@ -737,9 +743,7 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
     // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
     if (deps.root !== undefined) {
       const claim = claimRoot(projectKey, deps.root)
-      if (claim !== true && !(await claim)) {
-        return { ...statsOf(readState(projectKey)), caseVariantOf: path.basename(roots.get(projectKey) as string) }
-      }
+      if (claim !== true && !(await claim)) return refusedBy(projectKey)
     }
     // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
     // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
@@ -762,6 +766,12 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
   }
   // The pane opened another folder of the key meanwhile (W5-3): what this build read is not the project's.
   if (asides.get(projectKey) !== epoch) return statsOf(readState(projectKey))
+  // A reload meanwhile (Import Memory) forgot the claim (R4 NIT): the folder built claims the key again, so its graph is
+  // saved with its root and Explore reads its source. A folder the reload gave the key to keeps it: this build is refused.
+  if (deps.root !== undefined) {
+    const again = claimRoot(projectKey, deps.root)
+    if (again !== true && !(await again)) return refusedBy(projectKey)
+  }
   graphs.set(projectKey, next) // next.stale is false: every file listed was read again, so the graph is this format's
   edgesOf(next)
   await persistCodeGraph(projectKey)
