@@ -60,7 +60,8 @@ export interface Opened {
   releaseWasm(): Promise<void>
 }
 
-const NO_WEBGL = `(() => {
+/** An init script that leaves the page no WebGL context, as a browser with WebGL off or blocked would. */
+export const NO_WEBGL = `(() => {
   const get = HTMLCanvasElement.prototype.getContext
   HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
     return /webgl/i.test(String(type)) ? null : get.call(this, type, ...rest)
