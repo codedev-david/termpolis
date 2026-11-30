@@ -63,8 +63,8 @@ describe('CodeGraphPanel', () => {
 
   // WP6 W5-5: a project with no graph yet is answered with why, never with nothing as if the symbol were not there.
   it.each([
-    ['indexing', 'still being indexed'],
-    ['not-indexed', 'not indexed yet'],
+    ['indexing', 'Still being indexed.'],
+    ['not-indexed', 'Not indexed yet. Open it in a terminal, then click Rebuild.'],
   ])('says why Explore has no answer when the project is %s', async (waiting, says) => {
     setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: true, data: { waiting } }) })
     render(<CodeGraphPanel cwd="/repo/sub" />)
@@ -72,7 +72,7 @@ describe('CodeGraphPanel', () => {
     fireEvent.click(screen.getByTestId('code-graph-search-btn'))
     await waitFor(() => screen.getByTestId('cg-sym-foo'))
     fireEvent.click(screen.getByTestId('cg-sym-foo'))
-    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toContain(says))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toBe(says))
     expect(screen.queryByTestId('code-graph-detail')).toBeNull()
   })
 

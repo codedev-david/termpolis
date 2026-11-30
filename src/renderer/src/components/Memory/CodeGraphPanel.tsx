@@ -59,9 +59,8 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
       if (data !== null && 'waiting' in data) {
         // No graph to answer from yet (WP6 W5-5): say why, rather than show nothing as if the symbol were not there.
         setSelected(null)
-        setStatus(data.waiting === 'indexing'
-          ? 'This project is still being indexed. Try again once that is done.'
-          : 'This project is not indexed yet. Open it in a terminal, or click Rebuild.')
+        // Rebuild indexes the repo of the active terminal's folder, so the project is opened in a terminal first.
+        setStatus(data.waiting === 'indexing' ? 'Still being indexed.' : 'Not indexed yet. Open it in a terminal, then click Rebuild.')
       } else {
         setSelected(data)
       }
