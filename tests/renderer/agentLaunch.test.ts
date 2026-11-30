@@ -286,16 +286,24 @@ describe('agentLaunch', () => {
       useTerminalStore.setState({ terminals: [] })
     })
 
-    it('flushes on the timer, then types the agent only once the baseline wait answers, pending meanwhile', async () => {
-      let answer!: (v: unknown) => void
-      const baselineReady = vi.fn(() => new Promise((r) => { answer = r }))
+    it('typing ahead of the prompt: the flush waits for the baseline at the shell\'s first prompt, and the agent for the one at the prompt the flush drew, pending meanwhile (the Windows soak of 46357186073)', async () => {
+      const answers: Array<(v: unknown) => void> = []
+      const baselineReady = vi.fn(() => new Promise((r) => { answers.push(r) }))
       const write = vi.fn()
       launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + 5000)
-      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(write.mock.calls).toEqual([])
       expect(baselineReady).toHaveBeenCalledExactlyOnceWith('w1')
       expect(pendingOf('w1')).toBe(true)
-      answer({ success: true, data: true })
+      answers[0]({ success: true, data: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      await vi.advanceTimersByTimeAsync(COMMAND_DELAY_MS + 5000)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(baselineReady).toHaveBeenCalledTimes(2)
+      expect(baselineReady).toHaveBeenLastCalledWith('w1')
+      expect(pendingOf('w1')).toBe(true)
+      answers[1]({ success: true, data: true })
       await vi.advanceTimersByTimeAsync(0)
       expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'claude\r']])
       expect(pendingOf('w1')).toBe(false)
@@ -319,7 +327,7 @@ describe('agentLaunch', () => {
       const write = vi.fn()
       launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
-      expect(terminalBaselineReady).toHaveBeenCalledExactlyOnceWith('w1')
+      expect(terminalBaselineReady.mock.calls).toEqual([['w1'], ['w1']])
       expect(write).toHaveBeenLastCalledWith('w1', 'claude\r')
       // A preload without it (an older main): typed all the same.
       ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn() }
