@@ -378,6 +378,15 @@ export interface MotionState {
   exploded: string | null; explodeGap: number
   flight: FlightState
   lineLabels: number
+  /**
+   * The framing is at rest: no flight, re-aim or search under way (a slice or a settle's check still to come), the names
+   * placed, no change (rise, pulse, fade) running, and a frame presented since that found it so, with nothing asking for
+   * a frame after it (a glide, a resize, a new world, a hover). It is that frame's number (frames), kept for as long as
+   * the rest lasts, so a rest ended and begun again between two looks reads as another; null while it is not at rest.
+   * The looping motions (rings, packets, fog, the opening turn) never count: they are drawn on, at rest. Read from the
+   * renderer's own state, never from a timer (Round 15).
+   */
+  framedAt: number | null
 }
 /**
  * dim: the focus dimming (1 or 0.2); lit: its part is hovered or selected, so the label shows at any
@@ -993,6 +1002,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * firstFrameMs is timed at the same point, so it is the time to a frame drawn, not shown.
    */
   let presented = 0
+  /**
+   * The frame that found the framing at rest (framingQuiet), the rest lasting since: every frame after it found the same,
+   * and nothing outside a frame woke the loop (null otherwise).
+   */
+  let restAt: number | null = null
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -1955,19 +1969,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Whether `n` more units would take the step under way past the cap (a step that has spent none never is). */
   const full = (n: number): boolean => units > 0 && units + n > unitCap
   /**
-   * Runs `run` to its end at once, for a caller that needs the answer now (a click's pick): its steps are not counted
-   * against the search's (the units of a step under way are kept for it).
+   * Runs `run` to its end at once, for a caller that needs the answer now (a click's pick), each of its steps counted
+   * from 0. The search's units need no saving round it: pick() is never reached inside a generator step, as a step
+   * calls no host code but the test hooks (lookMeasure, lookSearch; pinned by the static test in threeRenderer.r13),
+   * and every step, the search's (sliceOf) or a drain's, sets units to 0 before it runs.
    */
   function drain<T>(run: Generator<void, T, void>): T {
-    const was = units
-    try {
-      for (;;) {
-        units = 0
-        const r = run.next()
-        if (r.done) return r.value
-      }
-    } finally {
-      units = was
+    for (;;) {
+      units = 0
+      const r = run.next()
+      if (r.done) return r.value
     }
   }
 
@@ -2081,7 +2092,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /**
    * The world as a line's search measures it (Round 13, LR13-1 and LR13-2), once per pose of the world and tier
-   * (`key`: poseVersion, appliedTier) and shared by every search and check on that pose: the pick objects (`objs`, the
+   * (`key`: poseVersion alone, which a tier changed always moves too: appliedTier is written only inside movePose, in
+   * tierWorld and clearWorld, and movePose bumps poseVersion; the static test "every write to pick geometry is a
+   * movePose call" in threeRenderer.r13.test.ts pins it) and shared by every search and check on that pose: the pick objects (`objs`, the
    * pick list as it stood), their matrices worked out, their shapes' balls in the world (`balls`: pick object i's from
    * `from[i]` up to `from[i + 1]`), the objects of each building, orb and line gathered in a ball round all of theirs
    * (`groups`: a sight line that passes wide of a tower is not tested against each of its floors), and a ball round
@@ -2090,7 +2103,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * search takes the world again.
    */
   interface Measure {
-    key: string
+    key: number
     objs: THREE.Object3D[]
     run: Generator<void, void, void> | null
     balls: Float64Array
@@ -2101,7 +2114,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let worldMeasure: Measure | null = null
   /** The world's measure for its pose and tier now (Measure): the one kept, finished first if it is still being taken, or a new one. */
   function* measured(): Generator<void, Measure, void> {
-    const key = `${poseVersion}:${appliedTier}`
+    const key = poseVersion
     if (!worldMeasure || worldMeasure.key !== key) {
       const m: Measure = { key, objs: pickables.slice(), run: null, balls: new Float64Array(0), from: new Int32Array(1), groups: [], spheres: new Map() }
       m.run = measureWorld(m)
@@ -2610,17 +2623,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lineShots.clear()
     worldMeasure = null
   }
-  /** The view a search fits its looks to: its size and the free area beside the card (fitAspect, fitFov, endsHidden's area). */
-  const viewKey = (): string => {
-    const a = areaFor(true)
-    return `${width}:${height}:${a.left}:${a.top}:${a.right}:${a.bottom}`
-  }
+  /**
+   * The view a search fits its looks to: its size. The free area beside the card (fitAspect, fitFov, endsHidden's area)
+   * is the size's and the reserves': a reserve or the card's box is written only in setRightReserve, setBottomReserve and
+   * setCardReserve, each of which then calls reframe, whose first act drops the search under way (dropLook), so no run
+   * is stepped again once the area has changed but the size has not.
+   */
+  const viewKey = (): string => `${width}:${height}`
   /**
    * `start`'s steps, all on one pose of the world (Round 12, LR-1) and one view (Round 14): before each step the pose
    * version and the view it began on are checked, and a pose changed since starts it over from its first step, measuring
    * the world again, so the bounds, the probe points and the rays' matrices of the look it lands on all come from one
-   * pose; a view changed since (a resize that held, a panel's change) starts it over the same way, the measure kept, so
-   * its fits and the free area its probes fall in are all of the view it lands in.
+   * pose; a view resized since (a size that held) starts it over the same way, the measure kept, and a panel's change
+   * ends it (reframe), so its fits and the free area its probes fall in are all of the view it lands in.
    */
   function* onePose(start: () => LineSearch): LineSearch {
     for (;;) {
@@ -3891,7 +3906,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function wake(): void {
     idleLeft = SETTLE_FRAMES
-    if (!drawing) changed = true
+    if (!drawing) {
+      changed = true
+      restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so
+    }
     if (raf !== 0 || !started || disposed || paused || lost) return
     // The loop slept: the next gap is the sleep, not a frame. (A wake from inside a frame only asks for the next one.)
     if (!drawing) breakChain()
@@ -4159,7 +4177,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
+    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    // SABOTAGE (not shipped, Round 15): about 1 s after each rest begins, the camera is re-aimed late, with nothing of
+    // the renderer's state saying one was to come. settled() must fail.
+    if (restAt === frameNo) setTimeout(() => {
+      if (disposed) return
+      rig.to({ pos: [camera.position.x + 9, camera.position.y + 5, camera.position.z + 3], target: [controls.target.x, controls.target.y, controls.target.z] }, false)
+      wake()
+    }, 1000)
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
+  }
+  /**
+   * Nothing of the framing is under way (motionState's `framedAt`): no flight (a framing's, a glide to a search's look, a
+   * re-aim's), no search or check (`looking`, paused or not: a slice is queued only for it, and dropLook cancels it), no
+   * settle's check to come, and no change running. The names are placed when the frame that finds this moved none of
+   * them (showNames: that frame is `moving` otherwise), and whatever marks them stale (a panel's box, a resize) wakes the
+   * loop, which ends the rest until a frame drawn after it.
+   */
+  function framingQuiet(): boolean {
+    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0
   }
   /**
    * Drawn in software, the first frame compiles every shader, which takes seconds there (3.5 s on a macOS runner). It
@@ -4339,6 +4375,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         exploded: explodedId,
         explodeGap: top ? top.position.y - (top.userData.baseY as number) : 0,
         flight: rig.flight(),
+        framedAt: framingQuiet() ? restAt : null,
         lineLabels,
       }
     },

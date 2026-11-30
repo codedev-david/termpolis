@@ -83,7 +83,7 @@ let shimDir: string
 let shims: Record<string, string>
 let current: Viewport | null = null
 
-interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number } }
+interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null } } }
 
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -350,7 +350,21 @@ async function settled(compileMs = 120_000): Promise<void> {
     test.info().annotations.push({ type: 'world changes', description: summary })
     console.log(`[world changes] ${test.info().title}: ${summary}`) // the soak's list reporter prints a test's output, not its annotations
   }
+  // Round 15: the framing at rest, as the renderer reads it (motionState's framedAt): no flight, re-aim or search under
+  // way, the names placed, no change running, and a frame presented since that found it so. A change's end above is not
+  // enough: the framing it began (a newer world re-aims the camera) can still be under way. Then the pane still, and the
+  // rest the same one throughout (nothing moved the camera or a name after it began: a late re-aim is a rest of its own).
+  const rest = async (): Promise<{ at: number | null; frames: number } | null> => page.evaluate(() => {
+    const d = (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn()
+    return d ? { at: d.visual.framedAt, frames: d.frames } : null
+  })
+  const f0 = Date.now()
+  let at = null as { at: number | null; frames: number } | null
+  await expect.poll(async () => (at = await rest())?.at ?? null, { timeout: compileMs, message: 'the framing comes to rest' }).not.toBeNull()
+  console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
   await still('the world')
+  const after = await rest()
+  expect(after?.at, `the framing stayed at rest from frame ${at?.at} (now frame ${after?.frames}): nothing moved the camera or a name after it came to rest`).toBe(at?.at)
 }
 
 /** Whether the stored world of `root` is still the first map drawn from the file listing (or no world yet): a
