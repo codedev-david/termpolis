@@ -4,7 +4,7 @@
 // the kill switch, the cached first load, and that no call into it can throw at a caller. process.dlopen is spied on, so
 // no native code runs here, on any OS. The real addon and real processes are in winJob.process.test.ts (Windows CI).
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
-import { join, resolve } from 'path'
+import { join, resolve, win32 } from 'path'
 import { tmpdir } from 'os'
 import { execFileSync } from 'child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
@@ -60,6 +60,19 @@ function deps(over: WinJobDeps = {}): WinJobDeps & { loaded: string[] } {
 
 const realPlatform = process.platform
 const realResources = (process as { resourcesPath?: string }).resourcesPath
+const ON_GITHUB_ACTIONS = process.env.GITHUB_ACTIONS === 'true'
+
+/** The first component of a Windows `path` that is an 8.3 short name, as "SHORT~1 -> long name", or null. */
+function shortNameComponent(path: string, real: (p: string) => string = realpathSync.native): string | null {
+  const long = real(path)
+  return long === path ? null : `${path} -> ${long}`
+}
+
+/** A test whose precondition this machine lacks: it logs why and skips. */
+function missingPrecondition(test: string, why: string, onGithubActions: boolean, skip: () => void): void {
+  console.log(`[winjob] skipped the ${test} on ${realPlatform}: ${why}`)
+  skip()
+}
 
 /** Fresh resource folders, canonical from the start (macOS's tmpdir is a symlink, a Windows runner's a short name). */
 const bases: string[] = []
@@ -348,13 +361,16 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   })
 
   // A GitHub Windows runner's temp folder is an 8.3 short name (C:\Users\RUNNER~1\...), so a root under it as
-  // handed over is not its own real path. Where TEMP has no short form (short names off, or a path that is already
-  // its own real name) there is no such root to hand over, so the test skips and logs why (P4-5).
+  // handed over is not its own real path. The runners always have that short name, so under GitHub Actions the test
+  // fails without one. Elsewhere it skips, and logs why, only when no component of TEMP really expands from its
+  // short spelling: a case difference or a junction in TEMP is no 8.3 name (P4-5, F4a-3).
   it.runIf(realPlatform === 'win32')('on Windows an 8.3 short-name root loads, by the real path', (ctx) => {
     const shortTemp = tmpdir()
-    if (realpathSync.native(shortTemp) === shortTemp) {
-      console.log(`[winjob] skipped the 8.3 root test: TEMP (${shortTemp}) is its own real path, so it has no short form here`)
-      ctx.skip()
+    const short = shortNameComponent(shortTemp)
+    if (short === null) {
+      missingPrecondition('8.3 root test', `no component of TEMP (${shortTemp}) is an 8.3 short name that expands in its own folder`,
+        ON_GITHUB_ACTIONS, () => ctx.skip())
+      return
     }
     const shortBase = mkdtempSync(join(shortTemp, 'tp-winjob-short-'))
     const realBase = realpathSync.native(shortBase)
@@ -365,6 +381,7 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     expect(loadWinJob(packagedAt(shortBase))).not.toBeNull()
     expect(dl).toHaveBeenCalledTimes(1)
     expect(dl.mock.calls[0][1]).toBe(join(realBase, 'native', WINJOB_ADDON_NAME))
+    console.log(`[winjob] the 8.3 root test ran on ${realPlatform}: ${short}`)
   })
 
   // The \\?\ form of a canonical root is another name for it.
@@ -406,7 +423,8 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   // A case-variant link BELOW the root (P4-5): native/ is a link to the NATIVE/ folder beside it. The compare is
   // exact, so the real path (NATIVE) is refused where a case-folding compare would load it. A Linux volume holds both
   // names by default. A Windows folder holds both only once it is made case-sensitive (fsutil file
-  // setCaseSensitiveInfo); where that is not available the Windows run skips and logs why, and Linux carries the proof.
+  // setCaseSensitiveInfo). Under GitHub Actions the test fails when either runner cannot give such a root; elsewhere
+  // it skips and logs why (F4a-3).
   /** A fresh root that holds a NATIVE/ folder and no native/ yet, or why this machine cannot give one. */
   function caseSensitiveRoot(): { base: string } | { why: string } {
     const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
@@ -427,8 +445,7 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   it.runIf(realPlatform === 'win32' || realPlatform === 'linux')('a native/ link to a NATIVE/ folder beside it, below the root, is refused', (ctx) => {
     const root = caseSensitiveRoot()
     if ('why' in root) {
-      console.log(`[winjob] skipped the case-variant link test on ${realPlatform}: ${root.why}`)
-      ctx.skip()
+      missingPrecondition('case-variant link test', root.why, ON_GITHUB_ACTIONS, () => ctx.skip())
       return
     }
     const { base } = root
@@ -442,6 +459,42 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
       `winjob: run containment is off this launch, the Job Object addon was not loaded: its real path ${join(base, 'NATIVE', WINJOB_ADDON_NAME)} is not ${join(base, 'native', WINJOB_ADDON_NAME)}`,
     ])
     console.log(`[winjob] the case-variant link test ran on ${realPlatform}`)
+  })
+})
+
+// F4a-3: the two Windows tests above skip only for a real reason, and never under GitHub Actions. Any OS: the
+// real-path look-up is a fake, a table of the paths it is asked for (any other path is its own real path).
+describe('the Windows path tests skip only for a real reason, and never under GitHub Actions (F4a-3, self-check)', () => {
+  const fake = (table: Record<string, string>) => (p: string): string => table[p] ?? p
+  it('finds the 8.3 component of a runner\'s TEMP, which expands to its long name in its own folder', () => {
+    const runner = fake({
+      'C:\\Users\\RUNNER~1': 'C:\\Users\\runneradmin',
+      'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp': 'C:\\Users\\runneradmin\\AppData\\Local\\Temp',
+    })
+    expect(shortNameComponent('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp', runner)).toBe('RUNNER~1 -> runneradmin')
+  })
+  it.each([
+    ['a path that is its own real path', 'C:\\Users\\me\\AppData\\Local\\Temp', {}],
+    ['a case difference', 'C:\\USERS\\ME\\TEMP', {
+      'C:\\USERS': 'C:\\Users', 'C:\\Users\\ME': 'C:\\Users\\me', 'C:\\Users\\me\\TEMP': 'C:\\Users\\me\\Temp',
+      'C:\\USERS\\ME\\TEMP': 'C:\\Users\\me\\Temp',
+    }],
+    ['a case difference in a long name that holds ~1', 'C:\\Users\\RUNNER~1\\Temp', {
+      'C:\\Users\\RUNNER~1': 'C:\\Users\\runner~1', 'C:\\Users\\RUNNER~1\\Temp': 'C:\\Users\\runner~1\\Temp',
+    }],
+    ['a junction named like a short name, into another folder', 'C:\\Users\\me\\LINK~1\\Temp', {
+      'C:\\Users\\me\\LINK~1': 'D:\\scratch', 'C:\\Users\\me\\LINK~1\\Temp': 'D:\\scratch\\Temp',
+    }],
+    ['a junction in a long TEMP', 'C:\\long\\Temp', { 'C:\\long': 'D:\\elsewhere', 'C:\\long\\Temp': 'D:\\elsewhere\\Temp' }],
+  ] as Array<[string, string, Record<string, string>]>)('%s has no 8.3 component', (_what, path, table) => {
+    expect(shortNameComponent(path, fake(table))).toBeNull()
+  })
+  it('under GitHub Actions a missing precondition fails the test, and elsewhere it skips', () => {
+    const skip = vi.fn()
+    expect(() => missingPrecondition('self-check', 'no short name', true, skip)).toThrow(/self-check cannot run under GitHub Actions: no short name/)
+    expect(skip).not.toHaveBeenCalled()
+    missingPrecondition('self-check', 'no short name', false, skip)
+    expect(skip).toHaveBeenCalledTimes(1)
   })
 })
 

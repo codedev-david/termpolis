@@ -677,6 +677,13 @@ describe('the allow-list catches each way round it (self-check)', () => {
     ['a second job query', IN_CLOSE, `QueryInformationJobObject(job->handle, JobObjectBasicAccountingInformation, NULL, 0, NULL); ${IN_CLOSE}`],
     ['a second process open', IN_CLOSE, `OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, 4); ${IN_CLOSE}`],
     ['a comment that never ends', IN_CLOSE, `/* ${IN_CLOSE}`],
+    // Round 4a: a declarator in brackets (F4a-1), and a method named outside its definition and its slot (F4a-4).
+    ['a shadow declared in brackets after a comma (Codex R4a)', '  DWORD pid;', '  DWORD pid, (JobObjectExtendedLimitInformation) = 9;',
+      /shadow\): JobObjectExtendedLimitInformation/],
+    ['a pointer shadow declared in brackets (Opus R4a)', '  DWORD pid;', '  DWORD pid;\n  DWORD *(JobObjectExtendedLimitInformation) = (DWORD*)9;',
+      /shadow\): JobObjectExtendedLimitInformation/],
+    ['a direct call to a method (Codex R4a)', IN_CLOSE, `js_assign(env, info); ${IN_CLOSE}`, /js_assign named 3 times/],
+    ['a second declaration of a method', TAG, `static napi_value js_close(napi_env env, napi_callback_info info);\n${TAG}`, /js_close named 3 times/],
   ]
 
   it.each(cases)('%s', (_what, find, replace, says) => {
@@ -730,6 +737,22 @@ describe('the allow-list catches each way round it (self-check)', () => {
   it.each(slotCases)('%s', (_what, edits, says) => {
     const added = auditC(mutateAll(edits)).filter((p) => !base.has(p))
     expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
+  })
+
+  // Round 4a (F4a-1): the declaration look-back steps over "(" as well as "*", so a declarator in brackets counts. A
+  // "(" that opens a call, an if, a sizeof or a cast still declares nothing: the name before it is not a type (and a
+  // cast's first name is its type). Each pin puts a name the file may not declare straight after such a "(" and
+  // must add no problem at all.
+  const notDeclarations: Array<[string, string]> = [
+    ['a call', 'number_of(ERROR_INVALID_PARAMETER, 0);'],
+    ['a bracketed argument after a comma in a call', 'number_of(env, (ERROR_INVALID_PARAMETER));'],
+    ['an if', 'if (ERROR_INVALID_PARAMETER) return NULL;'],
+    ['a sizeof', 'number_of(env, (double)sizeof(ERROR_INVALID_PARAMETER));'],
+    ['a cast', 'number_of(env, (DWORD)ERROR_INVALID_PARAMETER);'],
+    ['a pointer cast', 'number_of(env, (DWORD*)ERROR_INVALID_PARAMETER);'],
+  ]
+  it.each(notDeclarations)('a "(" that opens %s declares nothing', (_what, statement) => {
+    expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
   })
 })
 

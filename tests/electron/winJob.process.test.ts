@@ -387,6 +387,12 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     expect(addon.activeCount(job)).toBe(-1)
     expect(addon.terminate(job)).toBe(6)
     expect(addon.assign(job, 1234)).toBe(6)
+    // The range check comes before the handle check, so 0 and -0, which are not pids, answer 87 on a closed job and
+    // not 6. Without the range check both convert to pid 0, pass the round trip (0.0 == -0.0) and reach the handle
+    // check (P4-2, C mutant 8).
+    for (const pid of [0, -0]) {
+      expect(addon.assign(job, pid), `assign(closed job, ${Object.is(pid, -0) ? '-0' : '0'})`).toBe(87)
+    }
     addon.close(job)
   })
 
