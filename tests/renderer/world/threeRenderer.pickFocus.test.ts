@@ -9,7 +9,7 @@ import { LOOK_CHECK_MEASURE, LOOK_SLICE_MS } from '../../../src/renderer/src/wor
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction'
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
-import { LOOK_CODE } from '../../../src/renderer/src/world/engine/holoShaders'
+import { LOOK_CODE } from '../../../src/renderer/src/world/engine/themes'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import {
   atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, floorsOf, gpu, installFrames, labelsOf, makeHost, orb, measureHook, resizeHost, sceneOf, searchesBegun, smallCity, smallText,

@@ -1,13 +1,14 @@
 // holoShaders: the Holotable stage's GLSL and the uniforms each one is made with (look spec §3.2-3.4, §7).
 import { describe, expect, it } from 'vitest'
 import {
-  BEAM_FRAG, BEAM_K, BEAM_VERT, beamParts, beamUniforms, DISC_FRAG, DISC_GAIN, DISC_VERT, DISC_Y, discUniforms, glf, GRADE_FRAG, GRADE_VERT,
-  gradeUniforms, HOLO_SLAB, linearRgb, MOTION_HZ, PLATE_FOOT, SHAFT_FRAG, SHAFT_VERT, shaftParts, shaftUniforms, STAGE_MAX, TRACK_Y,
-  easePlate, HEX_SIDES, LOOK_CODE, PLATE_EASE_RATE, PLATE_FOCUS, PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, plateFocusTarget, plateTierGain, plateUniforms,
-  SLAB_DIM, SLAB_FILL, SLAB_FRAG, SLAB_GAIN, SLAB_STATE, SLAB_VERT, slabGain, slabState, slabTierGain, slabUniforms, stackFill, STACK_FALL,
-} from '../../../src/renderer/src/world/engine/holoShaders'
-import * as holoShaders from '../../../src/renderer/src/world/engine/holoShaders'
-import { gradeOf, type StageMark } from '../../../src/renderer/src/world/engine/holoMarks'
+  BEAM_FRAG, BEAM_K, BEAM_VERT, beamParts, beamUniforms, DISC_FRAG, DISC_GAIN, DISC_VERT, DISC_Y, discUniforms, glf,
+  GRADE_FRAG, GRADE_VERT, gradeUniforms, HOLO_SLAB, linearRgb, MOTION_HZ, PLATE_FOOT, SHAFT_FRAG, SHAFT_VERT,
+  shaftParts, shaftUniforms, STAGE_MAX, TRACK_Y, easePlate, HEX_SIDES, LOOK_CODE, PLATE_EASE_RATE, PLATE_FOCUS,
+  PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, plateFocusTarget, plateTierGain, plateUniforms, SLAB_DIM,
+  SLAB_FILL, SLAB_FRAG, SLAB_GAIN, SLAB_STATE, SLAB_VERT, slabGain, slabState, slabTierGain, slabUniforms, stackFill,
+  STACK_FALL, gradeOf, type StageMark,
+} from '../../../src/renderer/src/world/engine/themes'
+import * as holoShaders from '../../../src/renderer/src/world/engine/themes'
 
 const SHADERS = { DISC_VERT, DISC_FRAG, SHAFT_VERT, SHAFT_FRAG, BEAM_VERT, BEAM_FRAG, GRADE_VERT, GRADE_FRAG, SLAB_VERT, SLAB_FRAG, PLATE_VERT, PLATE_FRAG }
 /** The fragments that light the world: each tone mapped, in the output's colour space, and clamped below white. */

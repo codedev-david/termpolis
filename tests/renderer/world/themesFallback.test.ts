@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { DEFAULT_THEME, normalizeTheme, THEMES } from '../../../src/renderer/src/world/engine/themes'
-import { PALETTES } from '../../../src/renderer/src/world/engine/holoPalette'
+import { DEFAULT_THEME, normalizeTheme, THEMES, PALETTES } from '../../../src/renderer/src/world/engine/themes'
 import { renderFallback } from '../../../src/renderer/src/world/engine/fallback2d'
 import { building, edge, rich } from './helpers'
 

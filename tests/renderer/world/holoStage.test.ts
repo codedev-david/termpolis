@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { createHoloStage } from '../../../src/renderer/src/world/engine/holoStage'
-import { stageMarks, type StageMark } from '../../../src/renderer/src/world/engine/holoMarks'
-import { PALETTES } from '../../../src/renderer/src/world/engine/holoPalette'
+import { createHoloStage, stageMarks, type StageMark, PALETTES } from '../../../src/renderer/src/world/engine/themes'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 
 // The stage alone, with three's own objects (it draws nothing itself): what the renderer's tests reach only through

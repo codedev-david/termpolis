@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
-  addSlabAttributes, createPlates, createSlabLook, pulseOf, SLAB_ATTRS, slabsWritten, writeSlab,
-} from '../../../src/renderer/src/world/engine/holoSlab'
-import {
-  easePlate, PLATE_FOCUS, PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, PLATE_WAVE_S, SLAB_FRAG, SLAB_GAIN, SLAB_VERT,
-} from '../../../src/renderer/src/world/engine/holoShaders'
+  addSlabAttributes, createPlates, createSlabLook, pulseOf, SLAB_ATTRS, slabsWritten, writeSlab, easePlate,
+  PLATE_FOCUS, PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, PLATE_WAVE_S, SLAB_FRAG, SLAB_GAIN, SLAB_VERT,
+} from '../../../src/renderer/src/world/engine/themes'
 import { PLATFORM_ORDER } from '../../../src/renderer/src/world/engine/batching'
 
 const COLORS = { heat: '#ff8a3d', ghost: '#88a0b8', fogTint: '#203040' }

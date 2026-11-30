@@ -6,13 +6,13 @@
 // button's role, and Enter and Space press it; none holds another (Y1).
 // The plan shows as on the 3D map (sceneModel's buildSceneModel): planned parts with the planned layer, and the parts
 // of the chosen design (or of a drafted proposal) that are not built yet, dashed; the parts a proposal takes away fade.
-// The picture takes the theme's palette (holoPalette.ts; look spec §7): plates and parts in its holo colour, a gap
+// The picture takes the theme's palette (themes.ts, its palette section; look spec §7): plates and parts in its holo colour, a gap
 // (built, no tests) in its amber, connections in its muted colour and the outside in its orb colour.
 import type { Building, WorldDoc } from '../../../../shared/world/types'
 import { escapeHtml as esc } from './html'
 import { edgeSummary } from '../../../../shared/world/edgeText'
 import { placeOnMap, type MapPoint as Pt } from '../../../../shared/world/mapPlacement'
-import { PALETTES, type HoloPalette } from './holoPalette'
+import { PALETTES, type HoloPalette } from './themes'
 
 const tag = (kind: 'district' | 'building' | 'edge', id: string): string => ` data-kind="${kind}" data-id="${esc(id)}"`
 const item = (kind: 'district' | 'building' | 'edge', id: string, body: string): string => `<button type="button"${tag(kind, id)}>${body}</button>`

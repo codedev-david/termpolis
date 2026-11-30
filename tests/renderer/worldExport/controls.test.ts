@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorldGraphics, WorldViewer } from '../../../src/renderer/src/world/engine'
 import { tourCard } from '../../../src/renderer/src/world/engine/cards'
-import { PALETTES } from '../../../src/renderer/src/world/engine/holoPalette'
+import { PALETTES } from '../../../src/renderer/src/world/engine/themes'
 import type { WorldDoc } from '../../../src/shared/world/types'
 import type { PageMeta } from '../../../src/shared/world/exportMeta'
 import { REMOVALS_ID } from '../../../src/shared/world/designPatch'
