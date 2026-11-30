@@ -7,8 +7,10 @@
 //   * a WMI answer that takes 130 s, longer than the old 120 s limit, must still give the full list;
 //   * a WMI query that never answers must give the basic list, well before the 300 s backstop;
 //
-//   * a real node.exe whose parent exited is listed once it is 5 minutes old, marked stuck at an hour, and Kill ends it.
-//     Its age is made by moving the scan's clock forward (the `now` seam), not by waiting an hour.
+//   * a real node.exe from the Node.js install whose parent exited is listed once it is 5 minutes old, marked stuck at
+//     an hour, and Kill ends it; a real node.exe from anywhere else (the runner's tool cache, as another app's own
+//     node would be) is listed but never marked stuck, and "Kill all stuck" leaves it running.
+//     Their age is made by moving the scan's clock forward (the `now` seam), not by waiting an hour.
 //
 // Constrained Language Mode, where the scan runs its cmdlets-only pass, is proved in stuckProcessesLockdownProof,
 // which locks the runner down and so runs in a vitest process of its own.
@@ -19,6 +21,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { INCOMPLETE_WARNING, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
 
@@ -60,47 +63,77 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
     expect(ms).toBeLessThan(300_000)
   }, 400_000)
 
-  it.concurrent('a real node.exe whose parent exited is listed, marked stuck after an hour, and Kill ends it', async () => {
-    // A node that starts a second node, detached, prints its pid and exits: the second one has lost its parent, the way
-    // a node left behind by a closed Git Bash has.
+  it.concurrent('a real orphaned node.exe from the Node.js install goes stuck and Kill ends it; one from elsewhere never does', async () => {
+    // The Node.js install that the Windows runner image carries; setup-node's own node (process.execPath) lives in the
+    // runner's tool cache, which is not a general-purpose install, so it stands in for another app's bundled node.
+    const installed = String.raw`C:\Program Files\nodejs\node.exe`
+    expect(existsSync(installed), `the runner image has no ${installed}`).toBe(true)
+    expect(process.execPath.toLowerCase()).not.toBe(installed.toLowerCase())
+    // A node that starts a second node from the same node.exe, detached, prints its pid and exits: the second one has
+    // lost its parent, the way a node left behind by a closed Git Bash has.
     const starter = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e9)'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(c.pid)"
-    const { stdout } = await promisify(execFile)(process.execPath, ['-e', starter], { windowsHide: true })
-    const pid = Number(stdout.trim())
-    expect(pid).toBeGreaterThan(0)
+    const orphanFrom = async (exe: string): Promise<number> => Number((await promisify(execFile)(exe, ['-e', starter], { windowsHide: true })).stdout.trim())
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
     try {
+      const pid = await orphanFrom(installed)
+      pids.push(pid)
+      const vendor = await orphanFrom(process.execPath)
+      pids.push(vendor)
+      expect(pid).toBeGreaterThan(0)
+      expect(vendor).toBeGreaterThan(0)
       const at = (minutes: number) => () => Date.now() + minutes * 60_000
-      const rowAt = async (minutes: number) => (await scanStuckProcesses({ now: at(minutes) })).processes.find((r) => r.pid === pid)
-      // Its real age is seconds: too young to call orphaned.
-      expect(await rowAt(0)).toBeUndefined()
-      const young = await rowAt(10)
-      expect(young).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
-      const old = await rowAt(61)
+      const rowsAt = async (minutes: number) => {
+        const { processes } = await scanStuckProcesses({ now: at(minutes) })
+        return [processes.find((r) => r.pid === pid), processes.find((r) => r.pid === vendor)]
+      }
+      // Their real age is seconds: too young to call orphaned.
+      expect(await rowsAt(0)).toEqual([undefined, undefined])
+      const young = await rowsAt(10)
+      expect(young[0]).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+      expect(young[1]).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+      const [old, oldVendor] = await rowsAt(61)
       expect(old).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true })
+      expect(oldVendor).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+      // "Kill all stuck" with both on the list: the installed node ends, the other is skipped and keeps running.
       const result = await killStuckProcesses(
-        [{ pid, created: old?.created }],
+        [
+          { pid, created: old?.created },
+          { pid: vendor, created: oldVendor?.created },
+        ],
         { classify: async () => (await classifyStuckProcesses({ now: at(61) })).cls },
         { stuckOnly: true },
       )
-      expect(result).toEqual({ killed: [pid], failed: [], skipped: [] })
+      expect(result).toEqual({ killed: [pid], failed: [], skipped: [{ pid: vendor, reason: 'no longer stuck' }] })
       // TerminateProcess returns before the process is gone; give Windows a moment to let go of it.
       const gone = async (): Promise<boolean> => {
         for (let i = 0; i < 50; i++) {
-          try {
-            process.kill(pid, 0)
-          } catch {
-            return true
-          }
+          if (!alive(pid)) return true
           await new Promise((r) => setTimeout(r, 100))
         }
         return false
       }
       expect(await gone()).toBe(true)
-      console.log(`[windows-proof] orphaned node.exe ${pid}: not listed at its real age, listed at 10 min (not stuck), stuck at 61 min, ended by Kill`)
+      expect(alive(vendor)).toBe(true)
+      console.log(
+        `[windows-proof] orphaned node.exe ${pid} (${installed}): not listed at its real age, listed at 10 min (not stuck), stuck at 61 min, ended by Kill; ` +
+          `orphaned node.exe ${vendor} (${process.execPath}): listed at 10 and 61 min, never stuck, left running by Kill all stuck`,
+      )
     } finally {
-      try {
-        process.kill(pid)
-      } catch {
-        // Already ended by the test.
+      // Whatever failed above, neither node outlives the test.
+      for (const p of pids) {
+        try {
+          if (p > 0) process.kill(p)
+        } catch {
+          // Already ended by the test.
+        }
       }
     }
   }, 120_000)
