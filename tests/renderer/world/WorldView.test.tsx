@@ -4068,7 +4068,7 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     ['answers', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.resolve({ success: false, error: 'Snapshot failed' })],
     ['throws', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.reject(new Error('Snapshot failed'))],
   ] as const) {
-    it(`takenMapWorld: when the pane's own compile ${how} a failure while another run's first map shows, the map stays, and that run's world, fetched as the compile ended, replaces it (FR6-1)`, async () => {
+    it(`takenMapWorld: when the pane's own compile ${how} a failure while another run's first map shows, the map stays, and that run's world, fetched as the compile ended, replaces it under the failure, which stays with its Try again (FR6-1, I4)`, async () => {
       const compile = deferred<Res<WorldDoc>>()
       const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn((_root: string, _ask: number) => compile.promise) })
       await mount()
@@ -4095,12 +4095,14 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       const shown = viewer().load.mock.calls
       expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 44 })
       expect(screen.queryByText(/Still reading the files/)).toBeNull()
-      expect(screen.queryByTestId('world-failure')).toBeNull()
+      // The fetch was sent before the failure the pane recorded, so it never clears it (I4, lead ruling on bf9e4d92).
+      expect(screen.getByTestId('world-failure')).toBeInTheDocument()
+      expect(screen.getByTestId('world-retry')).toBeInTheDocument()
       neverBlank()
     })
   }
 
-  it("earlyTakenMap: a first map another run pushed before the pane asked for its compile is that run's: its world replaces it while the pane maps, and its failure takes it off (FR6-1, Opus N1)", async () => {
+  it("earlyTakenMap: a first map another run pushed before main's null answer to the opening is that run's, and the older null is dropped, so the pane asks no compile: that run's world replaces the map, or its failure takes it off with Try again (FR6-1, Opus N1, must-fix 1)", async () => {
     const event = { root: '/repo', projectKey: 'k' }
     for (const ending of ['world', 'failure'] as const) {
       const answer = deferred<Res<WorldDoc | null>>()
@@ -4115,7 +4117,8 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       neverBlank()
       await act(async () => { answer.resolve(ok(null)) })
       await settle()
-      expect(worldCompile, ending).toHaveBeenCalledTimes(1)
+      // The null was sent before the map the pane applied: older, it is dropped like a failure would be (must-fix 1).
+      expect(worldCompile, ending).not.toHaveBeenCalled()
       neverBlank()
       if (ending === 'world') {
         worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 45 }))
@@ -4128,8 +4131,9 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
         worldGet.mockResolvedValue(ok(null))
         await b.updated({ ...event, run: 2, error: 'Its compile failed' })
         await settle()
-        // The pane maps on with its own run: no error, as for any taken map whose run failed.
-        expect(screen.queryByText('Its compile failed')).toBeNull()
+        // The pane maps nothing of its own: the failure of the run whose map it shows is said, with Try again.
+        expect(screen.getByText('Its compile failed')).toBeInTheDocument()
+        expect(screen.getByTestId('world-retry')).toBeInTheDocument()
         neverBlank()
       }
       expect(screen.queryByText(/Still reading the files/), ending).toBeNull()
@@ -4821,9 +4825,8 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       .mockResolvedValueOnce(ok(firstMap(2)))
       .mockImplementationOnce(() => complete.promise)
       .mockResolvedValueOnce(ok(null))
-      // The new visit's map is another run's, drawn later: its own generatedAt, so the viewer loads it (one with run 2's
-      // would be kept as run 2's load, the run neverBlank then reads).
-      .mockResolvedValue(ok(firstMap(3, { generatedAt: 43 })))
+      // Run 2's map, handed to run 3 as it failed (dropFirst, worldHost.ts:759): the same doc, so run 2's generatedAt.
+      .mockResolvedValue(ok(firstMap(3)))
     const worldAttach = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValue(ok(3))
     const b = bridge({ worldGet, worldAttach })
     await mount({ askSlot: askSlot as never })
@@ -4843,6 +4846,29 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(loaded).not.toContain(50)
     expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
     await expect(answered).resolves.toBe(false)
+    neverBlank()
+  })
+
+  // FLAKES R10 (lead on 32f1a4ed): main hands the first map of a run that ended to a run of the project still compiling
+  // (dropFirst, worldHost.ts:759) as the same doc, so two runs' maps share a generatedAt and only mapRun tells them apart.
+  // The viewer kept such a map as the load it held, so the pane showed run 3's map with run 2's load under it.
+  it("handedMap: run 2's first map, handed to run 3 as run 2 failed, keeps its generatedAt; the pane that opens anew on it loads it as run 3's (FLAKES R10)", async () => {
+    const worldGet = vi.fn()
+      .mockResolvedValueOnce(ok(firstMap(2)))
+      .mockResolvedValueOnce(ok(null))
+      .mockResolvedValue(ok(firstMap(3)))
+    const worldAttach = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValue(ok(3))
+    const b = bridge({ worldGet, worldAttach })
+    await mount()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ mapRun: 2 })
+    neverBlank()
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2, error: 'Its compile failed' })
+    await settle()
+    fireEvent.click(screen.getByTestId('world-retry'))
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    const loads = h.viewers.flatMap((v) => v.load.mock.calls.map((c: unknown[]) => c[0] as WorldDoc & { mapRun?: number }))
+    expect(loads.at(-1)).toMatchObject({ mapRun: 3, generatedAt: minimal().generatedAt })
     neverBlank()
   })
 

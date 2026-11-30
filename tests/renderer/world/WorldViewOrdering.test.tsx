@@ -196,11 +196,16 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
               else await act(async () => { opening.resolve(answer()) })
             } else if (e === 'F') {
               const sentBefore = worldGet.mock.calls.length
+              // The pane's state at F decides whether run 2's failure is heard, whatever the variant or order that led there:
+              // one that waits on its own compile (asked, never answered here), follows no run (main would answer an attach
+              // with run 2) and shows no first map of run 2's drops it unfetched (FR4-1), and G then answers nothing. Any
+              // other pane fetches it.
+              const ownCompile = (b.api.worldCompile as ReturnType<typeof vi.fn>).mock.calls.length > 0
+              const followsRun = (b.api.worldAttach as ReturnType<typeof vi.fn>).mock.calls.length > 0
+              const runTwoMap = shownBefore?.provisional === true && shownBefore.mapRun === 2
+              const want = ownCompile && !followsRun && !runTwoMap ? 4 : 5
               await b.updated({ ...event, run: 2, error: FAILED })
-              // Once the opening answered null the pane waits on its own compile, and run 2's failure, of no run it waits on
-              // nor of a map it took, is dropped unheard (FR4-1): no fetch, and G then answers nothing.
-              const unheard = variant === 'null' && order.indexOf('O') < step && worldGet.mock.calls.length === sentBefore
-              check(sentBefore === 4 && (worldGet.mock.calls.length === 5 || unheard), 'setup', `${at}: ${worldGet.mock.calls.length} fetches sent, not 5`)
+              check(sentBefore === 4 && worldGet.mock.calls.length === want, 'setup', `${at}: ${worldGet.mock.calls.length} fetches sent, not ${want} (own compile ${ownCompile}, follows a run ${followsRun}, run 2's map ${runTwoMap})`)
             } else if (e === 'G') {
               await act(async () => { failing.resolve(ok(null)) })
             } else {
