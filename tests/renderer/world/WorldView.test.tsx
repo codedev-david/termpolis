@@ -3749,6 +3749,10 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
     await act(async () => { compile.resolve({ success: false, error: 'Mapping failed' }) })
     await settle()
+    // The pane's own failure leaves run 2's map (FR6-1); run 2's failure, main showing no map then, takes it off.
+    b.api.worldGet.mockResolvedValueOnce(ok(null))
+    await b.updated({ ...event, run: 2, error: 'Mapping failed' })
+    await settle()
     b.api.worldAttach.mockResolvedValue(ok(2))
     fireEvent.click(screen.getByTestId('world-retry')) // loads again: run 2's first map, and the pane attaches to run 2
     await settle()
