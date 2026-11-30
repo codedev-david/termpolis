@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { createThreeRenderer, EXTRAS } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { createThreeRenderer, EXTRAS, OUTLINE_SCALE } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { batchCapacity, LINE_ORDER, PLATFORM_ORDER, slabsFor } from '../../../src/renderer/src/world/engine/batching'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
@@ -523,8 +523,13 @@ describe('threeRenderer hologram slabs and plates', () => {
     const pools = boxBatches(sceneOf())
     expect(pools).toHaveLength(LOOKS.length)
     for (const im of pools) expect(slabMat(im).uniforms.uGain.value).toBe(SLAB_GAIN.bloomed * 0.25)
+    // drawn() reports the gain the slabs draw with (what e2e reads to know a dimmed capture is dimmed), and the boxes drawn.
+    expect(r.drawnCounts().slabGain).toEqual([SLAB_GAIN.bloomed * 0.25])
+    expect(r.drawnCounts().boxes).toBe(pools.reduce((n, im) => n + im.count, 0))
+    expect(r.drawnCounts().boxes).toBeGreaterThan(0)
     r.setTier('flat')
     for (const im of pools) expect(slabMat(im).uniforms.uGain.value).toBe(SLAB_GAIN.flat * 0.25)
+    expect(r.drawnCounts().slabGain).toEqual([SLAB_GAIN.flat * 0.25])
     r.dispose()
   })
 
@@ -772,13 +777,13 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     const cam = cameraOf()
     cam.updateMatrixWorld()
     const v = new THREE.Vector3()
-    // The eight corners of the plate's quad (PLATE_REACH of the radius) up to the outline's top (1.08 of the slab's height).
+    // The eight corners of the plate's quad (PLATE_REACH of the radius) up to the outline's top (OUTLINE_SCALE of the slab's height).
     const expected = slabsFor(districts, buildings).map((sl, i) => {
       const reach = districts[i].radius * PLATE_REACH
       const xs: number[] = []
       const ys: number[] = []
       for (let k = 0; k < 8; k++) {
-        v.set(sl.x + (k & 1 ? reach : -reach), sl.y + (k & 2 ? sl.height * 1.08 : 0), sl.z + (k & 4 ? reach : -reach)).project(cam)
+        v.set(sl.x + (k & 1 ? reach : -reach), sl.y + (k & 2 ? sl.height * OUTLINE_SCALE : 0), sl.z + (k & 4 ? reach : -reach)).project(cam)
         xs.push(((v.x + 1) / 2) * 800)
         ys.push(((1 - v.y) / 2) * 600)
       }

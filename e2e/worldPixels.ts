@@ -65,6 +65,18 @@ export function pngMetrics(buf: Buffer): PngMetrics {
   return { mean: sum / n, lit: lit / n, white: white / n, bgY }
 }
 
+/** The share of a PNG shot's pixels brighter than luminance `y`: how much of it is drawn over a background a margin under `y`. */
+export function brighterThan(buf: Buffer, y: number): number {
+  const png = PNG.sync.read(buf)
+  const n = png.width * png.height
+  let over = 0
+  for (let p = 0; p < n; p++) {
+    const i = p * 4
+    if (0.2126 * png.data[i] + 0.7152 * png.data[i + 1] + 0.0722 * png.data[i + 2] > y) over++
+  }
+  return over / n
+}
+
 /**
  * The colour of each `size` x `size` corner patch of a PNG shot, top left, top right, bottom left, bottom right: each
  * channel's median over the patch, so a star that lands in a corner does not move it.

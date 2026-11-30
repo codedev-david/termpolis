@@ -181,10 +181,11 @@ export interface ThreeRenderer {
    * now: the changes run on the wall clock, so a count read between frames is not a frame old). `frames`: how many
    * frames have been drawn since the renderer was built (nothing is drawn while nothing changes). `software`: the
    * context is drawn in software (softwareRenderer), as read when it was made or last came back. `slabBlend`: how the
-   * slab materials blend now (slabBlendOf), each way once. `districtBoxes`: at the districts tier, each district's box
-   * on screen (districtBoxes), in client pixels.
+   * slab materials blend now (slabBlendOf), each way once, and `slabGain` the gain they draw with (the e2e Flat check
+   * reads it to know a dimmed capture is dimmed). `boxes`: the floors and blocks drawn now as hologram boxes.
+   * `districtBoxes`: at the districts tier, each district's box on screen (districtBoxes), in client pixels.
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -264,7 +265,7 @@ const FLOOR_W = 5
  */
 export const BUFFER_SETTLE_MS = 150
 /** A changed part's outline shell is this much larger than the building. */
-const OUTLINE_SCALE = 1.08
+export const OUTLINE_SCALE = 1.08
 /** No table yet: the stage marks of a renderer with no world drawn (the dust and the tier's share; no disc is built). */
 const NO_TABLE: Pick<SceneModel, 'districts' | 'orbs'> = { districts: [], orbs: [] }
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
@@ -3534,6 +3535,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),
         slabLooks: tier === 'districts' ? slabLooks.map((sg) => ({ ...sg })) : [],
         slabBlend: hologram.blend(),
+        slabGain: hologram.gain(),
+        boxes: boxBatches.reduce((n, b) => n + b.parts.length, 0),
         districtBoxes: tier === 'districts' ? districtBoxes() : [],
       }
     },
