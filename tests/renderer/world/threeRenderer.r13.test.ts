@@ -4,7 +4,7 @@
 // where neither the rig nor the search put it is the hand's; a card closed stops the glide. LR13-4: a framing is a
 // request, asked again against a new world. LR13-5: a resize never starts a search, it pauses one. LR13-6: every timer
 // in an owned slot, none left after dispose.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
@@ -275,6 +275,70 @@ describe('Round 13, LR13-2: the pose version is derived', () => {
       }
     }
     expect(seen).toBeGreaterThan(15)
+  })
+
+  it("static: no step of a search calls host code but the test hooks, so a click's pick (drain) is never reached inside one (Round 15)", () => {
+    const raw = readFileSync(join(__dirname, '../../../src/renderer/src/world/engine/threeRenderer.ts'), 'utf8')
+    const src = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length))
+    const close = (from: number, open: string, shut: string): number => {
+      let depth = 0
+      for (let i = from; i < src.length; i++) {
+        if (src[i] === open) depth++
+        else if (src[i] === shut && --depth === 0) return i
+      }
+      throw new Error(`unclosed ${open} at ${from}`)
+    }
+    const hooks: string[] = []
+    let bodies = 0
+    for (const m of src.matchAll(/function\*\s*(\w+)\s*(<[^>(]*>)?\(/g)) {
+      const params = close(m.index + m[0].length - 1, '(', ')')
+      const open = src.indexOf(' {\n', params) + 1
+      const body = src.slice(open, close(open, '{', '}') + 1)
+      const line = raw.slice(0, m.index).split('\n').length
+      bodies++
+      for (const o of body.matchAll(/\bopts\.(\w+)/g)) hooks.push(o[1])
+      // Nothing a host can answer with a pick: no event dispatched, no focus moved, no rig call (its callbacks are the
+      // host's), no pick, ray hit or drain of its own.
+      expect(body.match(/\b(dispatchEvent|focus|blur|click|pick|rayHit|drain)\(|\b(document|window|host|rig)\./g), `${m[1]} at ${line}`).toBeNull()
+    }
+    expect(bodies).toBeGreaterThan(15)
+    expect([...new Set(hooks)].sort()).toEqual(['lookMeasure', 'lookSearch'])
+  })
+
+  it("static: no product code reads the rest signal (motionState's framedAt and restHeld): it is the tests' window on the renderer, written only where motionState gives it (Round 15, the lead's ruling)", () => {
+    const root = join(__dirname, '../../../src')
+    const files: string[] = []
+    const walk = (dir: string): void => {
+      for (const d of readdirSync(dir, { withFileTypes: true })) {
+        if (d.isDirectory()) walk(join(dir, d.name))
+        else if (/\.(ts|tsx|js|jsx|mts|cts)$/.test(d.name)) files.push(join(dir, d.name))
+      }
+    }
+    walk(root)
+    // The only places either name may stand, comments aside: the type's fields, motionState's own two lines and the
+    // function it calls, and the 2D viewer's still view (noVisual).
+    const allowed: Record<string, string[]> = {
+      'renderer/src/world/engine/threeRenderer.ts': ['framedAt: number | null', 'restHeld: RestHeld | null', 'framedAt: framingQuiet() ? restAt : null,', 'restHeld: restHeld(),', 'function restHeld(): RestHeld | null {'],
+      'renderer/src/world/engine/createWorldViewer.ts': ['lineLabels: 0, framedAt: 0, restHeld: null,'],
+    }
+    const found: Record<string, string[]> = {}
+    for (const f of files) {
+      const raw = readFileSync(f, 'utf8')
+      const src = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length))
+      const rel = f.slice(root.length + 1).split('\\').join('/')
+      src.split('\n').forEach((line, i) => {
+        if (!/\b(framedAt|restHeld)\b/.test(line)) return
+        // (noVisual's one long line: the two names there, each once, and nowhere else on it)
+        const once = (line.match(/\b(framedAt|restHeld)\b/g) ?? []).length === 2
+        const ok = (allowed[rel] ?? []).some((a) => (rel.endsWith('createWorldViewer.ts') ? line.includes(a) && once : line.trim() === a))
+        expect(ok, `${rel}:${i + 1} reads the rest signal: ${line.trim()}`).toBe(true)
+        ;(found[rel] ??= []).push(line.trim())
+      })
+    }
+    expect(found['renderer/src/world/engine/threeRenderer.ts']).toHaveLength(5)
+    expect(found['renderer/src/world/engine/createWorldViewer.ts']).toHaveLength(1)
+    expect(Object.keys(found).sort()).toEqual(Object.keys(allowed).sort())
+    expect(files.length).toBeGreaterThan(100)
   })
 
   it('Codex R13 Medium (a21r13.test.ts:120): floors easing below EASED still change the pose, so the next slice measures the world again', () => {

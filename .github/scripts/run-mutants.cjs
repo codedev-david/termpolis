@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+// Runs one shard of a mutation batch for the "Unit run" workflow (unit-run.yml).
+//
+// Usage: node run-mutants.cjs <mutants.json> <shard> <shards> <out.json>
+//
+// mutants.json is an array of:
+//   { "id": "resize-no-pause",            // unique name, used in the results
+//     "file": "src/renderer/.../x.ts",     // file to mutate, relative to the repo root
+//     "find": "exact text",                // must occur exactly once, unless "occurrence" is given
+//     "replace": "mutated text",
+//     "occurrence": 2,                     // optional: which match (1-based) to replace
+//     "tests": ["tests/a.test.ts", "-t", "name"] }  // vitest args that should kill it
+//
+// Mutant i belongs to shard i % shards. The shard first runs each distinct test set unmutated: a red
+// baseline marks its mutants "invalid", never "killed". A mutant is "killed" when its tests fail,
+// "survived" when they pass, and "invalid" when its find text does not match as stated or its tests
+// cannot start. The file is restored after every mutant, whatever happens.
+'use strict'
+const fs = require('fs')
+const path = require('path')
+const { spawnSync } = require('child_process')
+
+const [listPath, shardArg, shardsArg, outPath] = process.argv.slice(2)
+if (!listPath || !outPath) {
+  console.error('usage: run-mutants.cjs <mutants.json> <shard> <shards> <out.json>')
+  process.exit(2)
+}
+const shard = Number(shardArg) || 0
+const shards = Math.max(1, Number(shardsArg) || 1)
+const os = process.env.RUNNER_OS || process.platform
+const all = JSON.parse(fs.readFileSync(listPath, 'utf8'))
+if (!Array.isArray(all)) throw new Error('mutants file must hold an array')
+const mine = all.filter((_, i) => i % shards === shard)
+const TIMEOUT_MS = 20 * 60 * 1000
+
+function vitest(args) {
+  const r = spawnSync('npx', ['vitest', 'run', ...args, '--retry=0', '--reporter=dot'], {
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+    timeout: TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const tail = `${r.stdout || ''}${r.stderr || ''}`.split('\n').filter(Boolean).slice(-6).join(' ')
+  return { code: r.status, timedOut: r.error && r.error.code === 'ETIMEDOUT', tail }
+}
+
+function nthIndex(text, find, n) {
+  let at = -1
+  for (let k = 0; k < n; k++) {
+    at = text.indexOf(find, at + 1)
+    if (at < 0) return -1
+  }
+  return at
+}
+
+function count(text, find) {
+  let c = 0
+  for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) c++
+  return c
+}
+
+const results = []
+const baseline = new Map()
+for (const m of mine) {
+  const key = JSON.stringify(m.tests || [])
+  if (!baseline.has(key)) {
+    const b = vitest(m.tests || [])
+    baseline.set(key, b)
+    console.log(`baseline ${key}: exit ${b.code}`)
+  }
+}
+
+for (const m of mine) {
+  const row = { id: m.id, os, file: m.file, status: 'invalid', note: '' }
+  results.push(row)
+  const base = baseline.get(JSON.stringify(m.tests || []))
+  if (base.code !== 0) {
+    row.note = `baseline red: ${base.tail}`
+    continue
+  }
+  const file = path.resolve(m.file)
+  let original
+  try {
+    original = fs.readFileSync(file, 'utf8')
+  } catch (e) {
+    row.note = `cannot read ${m.file}: ${e.message}`
+    continue
+  }
+  const hits = count(original, m.find)
+  const n = m.occurrence || 1
+  if (m.occurrence ? hits < n : hits !== 1) {
+    row.note = `find text matches ${hits} time(s)`
+    continue
+  }
+  const at = nthIndex(original, m.find, n)
+  const mutated = original.slice(0, at) + m.replace + original.slice(at + m.find.length)
+  if (mutated === original) {
+    row.note = 'replace equals find'
+    continue
+  }
+  try {
+    fs.writeFileSync(file, mutated)
+    const r = vitest(m.tests || [])
+    if (r.timedOut) {
+      row.status = 'killed'
+      row.note = 'tests timed out'
+    } else if (r.code === null) {
+      row.note = `tests did not run: ${r.tail}`
+    } else {
+      row.status = r.code === 0 ? 'survived' : 'killed'
+      row.note = r.tail
+    }
+  } finally {
+    fs.writeFileSync(file, original)
+  }
+  console.log(`${row.id}: ${row.status}`)
+}
+
+fs.writeFileSync(outPath, JSON.stringify(results, null, 2))
+const k = results.filter((r) => r.status === 'killed').length
+const s = results.filter((r) => r.status === 'survived').length
+console.log(`shard ${shard}/${shards} on ${os}: killed ${k}, survived ${s}, invalid ${results.length - k - s}`)
