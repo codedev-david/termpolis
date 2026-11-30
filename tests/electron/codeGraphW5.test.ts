@@ -574,7 +574,7 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
 })
 
 describe('W5 edges: what a save, a load, a pane and a build leave behind', () => {
-  it('a save with no graph writes nothing: the saved file stays as it was', async () => {
+  it('pin: W51-persist-makes: a save with no graph writes nothing: the saved file stays as it was', async () => {
     const root = folder('proj', { 'a.ts': fn('alpha') }, false)
     const key = graphKeyForRoot(root)
     const later = JSON.stringify({ version: CODE_GRAPH_VERSION + 1, symbols: [], imports: [] }) // a later format: not loaded
@@ -585,7 +585,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
     expect({ saved: fs.readFileSync(savedPath(key), 'utf8'), files: codeGraphStats(key).files }).toEqual({ saved: later, files: 0 })
   })
 
-  it("a full build over a graph whose folder is known: Explore goes on reading its source, never 'indexing'", async () => {
+  it("pin: W52-indexing-roots: a full build over a graph whose folder is known: Explore goes on reading its source, never 'indexing'", async () => {
     const root = folder('proj', { 'a.ts': fn('alpha') }, false)
     const a = path.join(root, 'a.ts')
     const key = graphKeyForRoot(root)
@@ -600,7 +600,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
     await build
   })
 
-  it('a legacy graph with nothing left is as if none were saved: no answer pending, and a build of the folder is served', async () => {
+  it('pin: EMPTY-legacy-goes-on: a legacy graph with nothing left is as if none were saved: no answer pending, and a build of the folder is served', async () => {
     const root = folder('proj', { 'a.ts': fn('alpha') }, false)
     const key = graphKeyForRoot(root)
     const gone = path.join(root, 'gone.ts')
@@ -614,7 +614,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
       .toEqual({ files: 1, symbols: 1, edges: 0 })
   })
 
-  it('a saved graph whose root is a folder of another project is not loaded, and claims nothing', async () => {
+  it('pin: C285-root-any-key: a saved graph whose root is a folder of another project is not loaded, and claims nothing', async () => {
     const root = folder('proj', { 'a.ts': fn('alpha') }, false)
     const elsewhere = folder('elsewhere', { 'b.ts': fn('foreign') }, false)
     const key = graphKeyForRoot(root)
@@ -628,7 +628,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
     expect(names(key)).toEqual(['alpha'])
   })
 
-  it('the pane opening another folder while a saved graph is confined: that graph is never installed', async () => {
+  it('pin: W53-no-aside: the pane opening another folder while a saved graph is confined: that graph is never installed', async () => {
     const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
     const other = path.join(base, 'PROJ')
     if (process.platform === 'linux') foldCase()
@@ -648,7 +648,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
     expect(names(key)).toEqual([])
   })
 
-  it("the pane opening a folder while a legacy graph is confined: the rebuild is of the pane's folder", async () => {
+  it("pin: W53-rebuild-root: the pane opening a folder while a legacy graph is confined: the rebuild is of the pane's folder", async () => {
     const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
     const other = path.join(base, 'PROJ') // on Linux the pane's spelling is not on disk
     if (process.platform === 'linux') foldCase()
@@ -668,7 +668,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
     expect(rebuild.mock.calls).toEqual([[other]])
   })
 
-  it('a build that names no folder, under way when the pane opens another: installs nothing', async () => {
+  it('pin: W53-build-epoch: a build that names no folder, under way when the pane opens another: installs nothing', async () => {
     const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
     const other = path.join(base, 'PROJ')
     if (process.platform === 'linux') foldCase()
@@ -687,7 +687,7 @@ describe('W5 edges: what a save, a load, a pane and a build leave behind', () =>
 })
 
 describe.runIf(process.platform === 'linux')('W5-5 on Linux: folders of one key under parents spelled apart', () => {
-  it('a legacy graph naming base/Sub/repo and base/sub/repo is set aside, though neither has a sibling beside it', async () => {
+  it('pin: W55-no-length: a legacy graph naming base/Sub/repo and base/sub/repo is set aside, though neither has a sibling beside it', async () => {
     const one = folder('Sub/repo', { 'a.ts': fn('oneFn') }, false)
     const two = folder('sub/repo', { 'a.ts': fn('twoFn') }, false)
     foldCase()
