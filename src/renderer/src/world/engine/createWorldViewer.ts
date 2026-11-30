@@ -257,6 +257,11 @@ export interface WorldViewerOptions {
   readOnly?: boolean
   /** What became of the 3D map's graphics (a lost WebGL context): the host shows a notice. */
   onGraphics?: (state: WorldGraphics) => void
+  /**
+   * The quality tier the 3D map draws at, once it is made and each time it changes (the governor, a restored context, a
+   * pick in the Quality menu): the host blurs the map behind its panels only at High (look spec §3.7).
+   */
+  onTier?: (tier: TierName) => void
   /** Each stop a tour shows, then null once a tour that showed one ends: the host says it to a screen reader (T5). */
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
@@ -380,6 +385,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * down on a restored context or a watchdog step in either mode. Made with the renderer, from the tier it started at.
    */
   let gov: Governor | null = null
+  /** The tier last told to the host (onTier). */
+  let tierSaid: TierName | null = null
   if (hasWebGL()) {
     const before = new Set(Array.from(container.children))
     try {
@@ -391,7 +398,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         onFrameWindow: (stats, span) => {
           if (!r3) return
           const t = (gov as Governor).onWindow(stats, span)
-          if (t) r3.setTier(t)
+          if (t) setTier(t)
         },
         // A loss forgets the context found before (hasWebGL), so the next open probes again: after repeated losses Chromium
         // blocks WebGL for the page, and a cached yes would show the 3D legend over the 2D map (RESP review I-2).
@@ -401,7 +408,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         onContextRestored: () => {
           lossPending = false
           if (!r3) return
-          r3.setTier((gov as Governor).onContextRestored())
+          setTier((gov as Governor).onContextRestored())
           graphics('restored')
         },
         // Twice the GPU could not hold even the smallest buffer: one tier down (onTierRequest).
@@ -423,6 +430,19 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       for (const el of Array.from(container.children)) if (!before.has(el)) el.remove()
     }
   }
+  /** Tells the host the tier the 3D map draws at, when it is not the one it was told last. */
+  function sayTier(): void {
+    const t = (r3 as ThreeRenderer).perf().tier
+    if (t === tierSaid) return
+    tierSaid = t
+    opts.onTier?.(t)
+  }
+  /** Draws at tier `t` from this frame on, and tells the host (onTier). */
+  function setTier(t: TierName): void {
+    ;(r3 as ThreeRenderer).setTier(t)
+    sayTier()
+  }
+  if (r3) sayTier()
 
   // ---------------- doc lookups ----------------
   const planBuildings = (d: WorldDoc) => d.layers.plan.flatMap((p) => p.buildings)
@@ -575,11 +595,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   // ---------------- drawing ----------------
   function sceneText(d: WorldDoc): SceneText {
-    const text: SceneText = { labels: {}, floors: {}, districts: {}, edges: {}, processes: d.processes, cargoShapes: {}, importance: {} }
+    const text: SceneText = { labels: {}, floors: {}, floorFiles: {}, districts: {}, edges: {}, processes: d.processes, cargoShapes: {}, importance: {} }
     for (const b of [...d.buildings, ...planBuildings(d)]) {
       if (text.labels[b.id] !== undefined) continue
       text.labels[b.id] = layers.labels === 'tech' ? b.techLabel : b.name
       text.floors[b.id] = b.floors.map((f) => f.name)
+      text.floorFiles[b.id] = b.floors.map((f) => f.members.length)
     }
     for (const x of d.externals) text.labels[x.id] = x.name
     for (const x of d.districts) text.districts[x.id] = districtSubtitle(d, x)
@@ -851,7 +872,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     watched = 0
     lostTicks = 0
     shrinkFails = 0
-    r3.setTier(t)
+    setTier(t)
     return true
   }
   /** The frame times of the 2D map: no frames, at the flat tier. */
@@ -1175,7 +1196,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     setQuality(q) {
       if (disposed || q === quality) return
       quality = q
-      if (r3) r3.setTier((gov as Governor).choose(q))
+      if (r3) setTier((gov as Governor).choose(q))
     },
     setWorking(on) {
       r3?.setWorking(on) // none after dispose: r3 is gone

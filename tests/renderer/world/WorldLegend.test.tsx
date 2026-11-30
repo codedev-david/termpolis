@@ -54,14 +54,21 @@ describe('the legend state', () => {
     render(<WorldLegend doc={minimal()} processes={false} open onToggle={() => {}} bottom={300} />)
     expect(screen.getByTestId('world-legend').style.maxHeight).toBe('calc(100% - 312px)')
   })
-  it('is glass over a map a GPU draws, and solid with no backdrop blur over one drawn in software', () => {
+  it('is a panel of the pane: glass or solid by the pane stylesheet (worldChrome), its heads mono overlines', () => {
     const { rerender } = render(<WorldLegend doc={minimal()} processes={false} open onToggle={() => {}} />)
     const panel = screen.getByTestId('world-legend')
-    expect(panel.style.backdropFilter).toBe('blur(10px)')
+    expect(panel).toHaveClass('world-panel')
+    // no fill, blur or edge inline: the stylesheet's .world-panel draws them
+    expect(panel.style.background).toBe('')
+    expect(panel.style.backdropFilter).toBe('')
+    expect(panel.style.border).toBe('')
+    expect(panel).not.toHaveAttribute('data-solid')
+    expect(Array.from(panel.querySelectorAll('b.world-overline')).map((b) => b.textContent)).toEqual(expect.arrayContaining(['Lines', 'Buildings']))
+    expect(panel.querySelectorAll('b:not(.world-overline)')).toHaveLength(0)
     rerender(<WorldLegend doc={minimal()} processes={false} open onToggle={() => {}} solid />)
-    expect(panel.style.backdropFilter).toBe('none')
-    expect(panel.style.background).toBe('rgba(8, 12, 22, 0.94)') // SOLID_PANEL, as the style reads it back
-    expect(SOLID_PANEL).toBe('rgba(8,12,22,.94)')
+    expect(panel).toHaveAttribute('data-solid', '')
+    // the panel's own gradient, opaque (look spec 3.7)
+    expect(SOLID_PANEL).toBe('linear-gradient(180deg,rgb(6,26,42),rgb(2,10,18))')
   })
   it('a collapsed legend is a chip as wide as its reserve says', () => {
     render(<Legend doc={minimal()} processes={false} start={false} />)
