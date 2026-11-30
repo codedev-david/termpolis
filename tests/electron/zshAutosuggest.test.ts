@@ -266,8 +266,9 @@ describe.skipIf(!zsh || !havePlugin)('zsh-autosuggestions on a real PTY: the buf
     await quiet(t)
     expect(t.screen(), debug(t)).toContain('echo seeded-history-line')
     expect(promptRule(io(), ID, 0, 'echo seeded', at), debug(t)).toBeNull()
-    // Without a mark printed since the key (typedAt past it), the same screen is refused, as before.
-    expect(promptRule(io(), ID, 0, 'echo seeded', t.total + 1), debug(t)).toBe('after-cursor')
+    // Without a mark printed since the key (typedAt past it), the same screen is refused, as before; the harness names the shell as main
+    // does (HOLD-C R8 ruling 1), so the refusal is zsh's own (option (b)'s card).
+    expect(promptRule(io(), ID, 0, 'echo seeded', t.total + 1), debug(t)).toBe('after-cursor-zsh')
     expect(promptRule(io(), ID, 0, 'echo seede', at), debug(t)).toBe('screen-mismatch')
     // Real text after the cursor: typed, then the cursor moved back over five of its characters (Ctrl+B, backward-char).
     t.write('\x05\x15')

@@ -566,7 +566,8 @@ describe('zsh start-up files', () => {
     const emptyBody = empty[0].slice(empty[0].indexOf('{') + 1, empty[0].lastIndexOf('}'))
     expect(emptyBody).not.toMatch(/\$\(|`|\$\[|<\(|>\(|\|/)
     expect(emptyBody.replace(/'[^']*'|"[^"]*"/g, '').split(';').filter((c) => c.trim() !== '')).toHaveLength(1)
-    expect(emptyBody.trim()).toBe(String.raw`builtin printf '\033]7378;%s;B;0;0\007' "${'$'}{__termpolis_pn-}"`)
+    // zsh ends a one-line function's last command with `;` before its `}`.
+    expect(emptyBody.trim()).toBe(String.raw`builtin printf '\033]7378;%s;B;0;0\007' "${'$'}{__termpolis_pn-}";`)
     // Registered once, with the widget, never on its own line (where add-zle-hook-widget is missing it is not added).
     expect(ZSH_ZSHRC.split('\n').filter((l) => l.includes('precmd __termpolis_line_empty'))).toEqual([buffer[1]])
     expect(ZSH_ZSHRC).not.toContain('zle-line-pre-redraw')

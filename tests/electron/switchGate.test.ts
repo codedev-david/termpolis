@@ -806,7 +806,8 @@ describe('the gate', () => {
     const suggest = (line: string, rest: string): string => `${line}${DIM}${rest}${OFF}${E}[${rest.length}D`
     /** A right prompt, drawn near the row's end, the cursor put back after the prompt (column 23, or 34 after p10k's segment). */
     const rprompt = (back: number): string => `${E}[41G[12:00]${E}[${back}G`
-    const rule = (raw: string, draft: string | null, typedAt: number | null, shell: ShellKind | undefined = 'zsh'): string | null =>
+    // `null`: no shell said (an `undefined` here would take the default, zsh).
+    const rule = (raw: string, draft: string | null, typedAt: number | null, shell: ShellKind | null = 'zsh'): string | null =>
       promptRule(probe(raw, { cols, rows: 10, ...(shell ? { shell } : {}) }).io, 'probe', 0, draft, typedAt)
 
     it('(1) a reset-prompt after the draft (and on an empty line): allowed on the buffer mark printed since the key; bash as before', () => {
@@ -817,7 +818,7 @@ describe('the gate', () => {
       expect(rule(raw, 'echo', typed)).toBeNull()
       // The same output from bash (or no shell said): the mark is before the latest prompt mark, so it is an older line's, as before.
       expect(rule(raw, 'echo', typed, 'bash')).toBe('after-cursor')
-      expect(rule(raw, 'echo', typed, undefined)).toBe('after-cursor')
+      expect(rule(raw, 'echo', typed, null)).toBe('after-cursor')
       // Two resets in a row: the same mark still the latest.
       expect(rule(raw + reset(suggest('echo', ' seeded')), 'echo', typed)).toBeNull()
       // An empty line (the gate's line clear the last key): the reset leaves it empty; a right prompt passes on the `;B;0;0` since the key.
