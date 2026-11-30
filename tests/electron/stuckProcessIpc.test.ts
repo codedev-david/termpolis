@@ -4,6 +4,7 @@
  * errors come back as { success: false } instead of rejecting, and overlapping scans share
  * one PowerShell run.
  */
+import { EventEmitter } from 'node:events'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { StuckScan, StuckKillResult } from '../../src/main/stuckProcesses'
 
@@ -17,8 +18,11 @@ import { registerStuckProcessIpc, type StuckProcessIpcLike } from '../../src/mai
 
 type Handler = (event: unknown, input?: unknown) => unknown
 
-/** `sender` is the window asking (Electron's event.sender.id); left out, the event carries none. */
-function fakeIpc(): { ipc: StuckProcessIpcLike; channels: () => string[]; call: (channel: string, input?: unknown, sender?: number) => any } {
+/**
+ * `sender` is the window asking: its id (Electron's event.sender.id), or a whole fake WebContents that can emit
+ * 'destroyed'; left out, the event carries none.
+ */
+function fakeIpc(): { ipc: StuckProcessIpcLike; channels: () => string[]; call: (channel: string, input?: unknown, sender?: number | object) => any } {
   const handlers = new Map<string, Handler>()
   return {
     ipc: { handle: (channel, listener) => void handlers.set(channel, listener) },
@@ -26,7 +30,7 @@ function fakeIpc(): { ipc: StuckProcessIpcLike; channels: () => string[]; call: 
     call: (channel, input, sender) => {
       const h = handlers.get(channel)
       if (!h) throw new Error(`no handler registered for ${channel}`)
-      return h(sender === undefined ? {} : { sender: { id: sender } }, input)
+      return h(sender === undefined ? {} : { sender: typeof sender === 'number' ? { id: sender } : sender }, input)
     },
   }
 }
@@ -228,6 +232,62 @@ describe('stuckProcessIpc', () => {
       expect(signals[1].aborted).toBe(false)
       release(1, { ...SCAN, totalProcesses: 5 })
       expect(await b).toEqual({ success: true, data: { ...SCAN, totalProcesses: 5 } })
+    })
+
+    /** A window as Electron hands it to a handler: an id, and 'destroyed' once it closes. */
+    const windowWith = (id: number): EventEmitter & { id: number } => Object.assign(new EventEmitter(), { id })
+
+    it('a window that closes mid-scan lets go, so the other window's Cancel stops PowerShell at once', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = windowWith(1)
+      const b = windowWith(2)
+      const fromA = f.call('processes:scan-stuck', undefined, a)
+      f.call('processes:scan-stuck', undefined, b)
+      f.call('processes:scan-stuck', undefined, b)
+      expect(scan).toHaveBeenCalledTimes(1)
+      // One listener per window, however often it asked.
+      expect(a.listenerCount('destroyed')).toBe(1)
+      expect(b.listenerCount('destroyed')).toBe(1)
+      b.emit('destroyed')
+      expect(signals[0].aborted).toBe(false)
+      expect(b.listenerCount('destroyed')).toBe(0)
+      expect(await f.call('processes:cancel-scan', undefined, a)).toEqual({ success: true, data: true })
+      expect(signals[0].aborted).toBe(true)
+      expect(a.listenerCount('destroyed')).toBe(0)
+      release(0, SCAN)
+      await fromA
+    })
+
+    it('a scan nobody waits on any more stops when its last window closes, and the next Scan starts afresh', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = windowWith(1)
+      const fromA = f.call('processes:scan-stuck', undefined, a)
+      a.emit('destroyed')
+      expect(signals[0].aborted).toBe(true)
+      f.call('processes:scan-stuck', undefined, windowWith(3))
+      expect(scan).toHaveBeenCalledTimes(2)
+      expect(signals[1].aborted).toBe(false)
+      release(0, SCAN)
+      await fromA
+    })
+
+    it('stops listening for a window closing once the scan has finished', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = windowWith(1)
+      const fromA = f.call('processes:scan-stuck', undefined, a)
+      release(0, SCAN)
+      expect(await fromA).toEqual({ success: true, data: SCAN })
+      expect(a.listenerCount('destroyed')).toBe(0)
+      // A later scan from another window is not stopped by the first one closing.
+      f.call('processes:scan-stuck', undefined, 2)
+      a.emit('destroyed')
+      expect(signals[1].aborted).toBe(false)
     })
 
     it('says false when there is no scan to cancel', async () => {

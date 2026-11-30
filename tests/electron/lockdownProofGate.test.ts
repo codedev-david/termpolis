@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LOCKDOWN_OPT_IN, lockdownProofGate } from './lockdownProofGate'
+import { HAND_RUN_WORKFLOW, LOCKDOWN_OPT_IN, lockdownProofGate } from './lockdownProofGate'
 
 const hosted = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }
 
@@ -13,6 +13,16 @@ describe('lockdownProofGate: the Constrained Language Mode proof locks down only
     expect(lockdownProofGate(hosted, 'win32')).toBe('refuse')
     expect(lockdownProofGate({ ...hosted, TERMPOLIS_LOCKDOWN_PROOF: 'true' }, 'win32')).toBe('refuse')
     expect(lockdownProofGate({ ...hosted, TERMPOLIS_LOCKDOWN_PROOF: '' }, 'win32')).toBe('refuse')
+    // Tests, and the release gate that calls it (a called workflow reports its caller's name).
+    expect(lockdownProofGate({ ...hosted, GITHUB_WORKFLOW: 'Tests' }, 'win32')).toBe('refuse')
+    expect(lockdownProofGate({ ...hosted, GITHUB_WORKFLOW: 'Release' }, 'win32')).toBe('refuse')
+    expect(lockdownProofGate({ ...hosted, GITHUB_WORKFLOW: 'unit run' }, 'win32')).toBe('refuse')
+  })
+
+  it('skips in a plain hand-dispatched Unit run, which carries the whole suite and no opt-in, and runs there when opted in', () => {
+    expect(HAND_RUN_WORKFLOW).toBe('Unit run')
+    expect(lockdownProofGate({ ...hosted, GITHUB_WORKFLOW: 'Unit run' }, 'win32')).toBe('skip')
+    expect(lockdownProofGate({ ...hosted, GITHUB_WORKFLOW: 'Unit run', TERMPOLIS_LOCKDOWN_PROOF: '1' }, 'win32')).toBe('run')
   })
 
   it('never touches a developer machine, even one that sets the opt-in', () => {
