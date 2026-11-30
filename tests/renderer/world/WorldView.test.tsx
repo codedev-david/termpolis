@@ -3796,6 +3796,76 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(screen.getByText('Its compile failed')).toBeInTheDocument()
   })
 
+  it("takenMapGone: a taken first map main no longer shows goes with any run's failure, which the pane then says (FR6-1)", async () => {
+    const b = bridge({
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn(async (): Promise<Res<WorldDoc>> => new Promise((res) => { later = res })),
+    })
+    let later!: (r: Res<WorldDoc>) => void
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 2 })
+    await settle()
+    await act(async () => { later({ success: false, error: 'Snapshot failed' }) })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    b.api.worldGet.mockResolvedValue(ok(null))
+    await b.updated({ ...event, run: 3, error: 'Their compile failed' })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByText('Their compile failed')).toBeInTheDocument()
+  })
+
+  it("ownAnswer: the pane's own world, answered while the taken run's world is fetched, stays; its own first map is no other run's, and its answered failure takes it off; a failure answered over another run's world is said (FR6-1)", async () => {
+    const event = { root: '/repo', projectKey: 'k' }
+    // Its own world answered while the world of the run whose first map it shows is fetched: its own answer stays.
+    const compile = deferred<Res<WorldDoc>>()
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn((_root: string, _ask: number) => compile.promise) })
+    await mount()
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 2 })
+    await settle()
+    const fetched = deferred<Res<WorldDoc | null>>()
+    b.api.worldGet.mockReturnValueOnce(fetched.promise)
+    await b.updated({ ...event, run: 2 })
+    await act(async () => { compile.resolve(ok({ ...minimal(), generatedAt: 47 })) })
+    await settle()
+    await act(async () => { fetched.resolve(ok({ ...minimal(), generatedAt: 44 })) })
+    await settle()
+    let shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 47 })
+    cleanup()
+
+    // Its own run's first map, pushed with its run, is its own: the failure it answers takes it off and is said.
+    const mine = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => mine.promise)
+    const c = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile })
+    await mount()
+    c.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await c.updated({ ...event, run: 1, ask: worldCompile.mock.calls[0][1] })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await act(async () => { mine.resolve({ success: false, error: 'This compile failed' }) })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByText('This compile failed')).toBeInTheDocument()
+    cleanup()
+
+    // Another run's world, which it showed while it mapped, is no first map it took: its own failure is said, as before.
+    const third = deferred<Res<WorldDoc>>()
+    const d = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn((_root: string, _ask: number) => third.promise) })
+    await mount()
+    d.api.worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 48 }))
+    await d.updated({ ...event, run: 2 })
+    await settle()
+    shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 48 })
+    await act(async () => { third.resolve({ success: false, error: 'This compile failed' }) })
+    await settle()
+    expect(screen.getByText('This compile failed')).toBeInTheDocument()
+  })
+
   for (const [how, end] of [
     ['answers', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.resolve({ success: false, error: 'Snapshot failed' })],
     ['throws', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.reject(new Error('Snapshot failed'))],

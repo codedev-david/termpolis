@@ -738,7 +738,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           // The run whose first map the pane now shows, when another run drew it, even one that came before the pane's
           // own compile was asked for (Opus N1): that run's world replaces it and only that run's failure takes it off.
           // Its own run's map, or a world, is no other run's to take.
-          mapRunRef.current = !own && from !== null && got.provisional === true ? from : null
+          mapRunRef.current = !own && got.provisional === true ? from : null
           setError(null)
           setDoc(got)
         },
