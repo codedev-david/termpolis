@@ -1082,4 +1082,118 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
     expect(freed).toEqual({ geometry: 1, material: 1 })
   })
+  it('a hidden district (test only) leaves picking alone where two same-look slabs meet a ray at the same distance', () => {
+    // b and c are the same empty district in the same place: every ray meets their slabs at the same distance, and the
+    // pick is the one first in instance order (b). a stands apart in the same look.
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12), district('c', [70, 0, 10], 12)]
+    const picks = (hideDistricts?: string[]): unknown[] => {
+      const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, ...(hideDistricts ? { hideDistricts } : {}) })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw({ districts, buildings: [], conduits: [], orbs: [] }, emptyText(), false)
+      frames.step()
+      atRatio(r, frames, 3)
+      frames.run(3)
+      expect(r.drawnCounts().tier).toBe('districts')
+      expect(r.drawnCounts().slabLooks.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+      const out = Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40))
+      r.dispose()
+      return out
+    }
+    const all = picks()
+    // The tie is there: b is picked over the view and c never is.
+    expect(all).toContainEqual({ kind: 'district', id: 'b' })
+    expect(all).not.toContainEqual({ kind: 'district', id: 'c' })
+    expect(all).toContainEqual({ kind: 'district', id: 'a' })
+    expect(picks(['b'])).toEqual(all)
+    expect(picks(['c'])).toEqual(all)
+    expect(picks(['a', 'b'])).toEqual(all)
+  })
+
+  it('a draw that throws partway leaves no district box, neither the last world\'s height nor a NaN one', () => {
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    r.draw({ districts, buildings: [bldg('x', [0, 0, 0], { floors: 6, height: 18 })], conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(r.drawnCounts().districtBoxes.map((d) => d.id)).toEqual(['a', 'b'])
+    // The next world's names throw once its plates are made and before its slabs are (buildBuilding reads them).
+    const text = emptyText()
+    Object.defineProperty(text, 'labels', { get: () => { throw new Error('no names') } })
+    const next = [district('a', [0, 0, 0], 20), district('n', [-70, 0, 10], 12)]
+    expect(() => r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, text, false)).toThrow('no names')
+    expect(r.drawnCounts().districtBoxes).toEqual([])
+    // A whole draw after it gives every district its box again.
+    r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    const boxes = r.drawnCounts().districtBoxes
+    expect(boxes.map((d) => d.id)).toEqual(['a', 'n'])
+    for (const d of boxes) for (const v of d.box ?? [NaN]) expect(Number.isFinite(v)).toBe(true)
+    r.dispose()
+  })
+
+  it('the stars are the same sky on every load, whatever Math.random gives, and keep their spread', () => {
+    const starsOf = (): Float32Array => {
+      const r = createThreeRenderer(host, DEFAULT_OPTS)
+      const pts = sceneOf().children.filter((c) => (c as THREE.Points).isPoints === true && (c as THREE.Points).geometry.attributes.position.count === 3500)
+      expect(pts).toHaveLength(1)
+      const out = Float32Array.from((pts[0] as THREE.Points).geometry.attributes.position.array as Float32Array)
+      r.dispose()
+      return out
+    }
+    const first = starsOf()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    expect(starsOf()).toEqual(first)
+    vi.restoreAllMocks()
+    expect(starsOf()).toEqual(first)
+    // As Math.random spread them: a shell 500 to 1400 out with a uniform radius, a uniform angle round the up axis and a
+    // uniform height on the sphere (folded up, 0.8 tall, 20 over the ground).
+    const n = first.length / 3
+    let sumR = 0, sumX = 0, sumZ = 0, sumUp = 0
+    const seen = new Set<string>()
+    for (let i = 0; i < n; i++) {
+      const [x, y, z] = [first[i * 3], first[i * 3 + 1], first[i * 3 + 2]]
+      const up = (y - 20) / 0.8
+      const r = Math.hypot(x, up, z)
+      expect(up).toBeGreaterThanOrEqual(0)
+      expect(r).toBeGreaterThanOrEqual(500 - 1e-3)
+      expect(r).toBeLessThanOrEqual(1400 + 1e-3)
+      sumR += r; sumX += x; sumZ += z; sumUp += up / r
+      seen.add(`${x},${y},${z}`)
+    }
+    expect(seen.size).toBe(n)
+    expect(Math.abs(sumR / n - 950)).toBeLessThan(20)
+    expect(Math.abs(sumX / n)).toBeLessThan(40)
+    expect(Math.abs(sumZ / n)).toBeLessThan(40)
+    expect(Math.abs(sumUp / n - 0.5)).toBeLessThan(0.02)
+  })
+
+  it('records the camera each frame is presented with, with the frame\'s number, and keeps it until the next one is', () => {
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    frames.step()
+    atRatio(r, frames, 2)
+    const now = (): unknown => {
+      const cam = cameraOf()
+      return { presented: r.drawnCounts().presented, ...r.getCamera(), view: Array.from(cam.matrixWorldInverse.elements), projection: Array.from(cam.projectionMatrix.elements) }
+    }
+    const shown = r.drawnCounts().shown
+    expect(r.drawnCounts().presented).toBeGreaterThan(0)
+    expect(shown).toEqual(now())
+    // The camera moves with no frame drawn: the record is still the presented frame's, not the live camera's.
+    const { pos, target } = r.getCamera()
+    cameraOf().position.x += 30
+    expect(r.getCamera().pos).not.toEqual(pos)
+    expect(r.drawnCounts().shown).toEqual(shown)
+    cameraOf().position.x -= 30
+    void r.flyTo({ pos: [pos[0] + 30, pos[1] + 5, pos[2] - 12], target }, true)
+    frames.step()
+    expect(r.drawnCounts().presented).toBeGreaterThan((shown as { presented: number }).presented)
+    expect(r.drawnCounts().shown).toEqual(now())
+    expect(r.drawnCounts().shown).not.toEqual(shown)
+    r.dispose()
+  })
 })
