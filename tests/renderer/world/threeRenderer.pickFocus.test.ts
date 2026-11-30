@@ -2369,7 +2369,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   // Windows runner, so one test of all five ran out its 120 s (coverage at 3830ba50, A2.1 R15). Each test runs at most two
   // of them, the ones it adds; a search another test already ran is kept (they are deterministic: the harness's clock).
   const shotRuns = new Map<string, ReturnType<typeof oneShot>>()
-  const shot = (rayMs: number, measureMs: number, lookShotMs?: number): ReturnType<typeof oneShot> => {
+  const run = (rayMs: number, measureMs: number, lookShotMs?: number): ReturnType<typeof oneShot> => {
     const key = `${rayMs} ${measureMs} ${lookShotMs}`
     let r = shotRuns.get(key)
     if (!r) {
@@ -2379,50 +2379,51 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
     return r
   }
-  const once = (): ReturnType<typeof oneShot> => shot(0, 0) // the clock never moves: the whole search in the framing's own task
-  const sliced = (): ReturnType<typeof oneShot> => shot(0.25, 1)
-  // The near pass's first open look: the framing's own task stopped just after it (the world measured in 7 ms, then the
-  // look's first ray), and the one the task above went on from, as the best so far.
-  const early = (): ReturnType<typeof oneShot> => shot(0.25, 1, 7.1)
   it('review one-shot: a new framing in a 1002-building world whose rays all miss searches no more than LOOK_SHOT_MS in its own task, flies at once to the best look so far, no task over 50 ms', async () => {
-    const one = await once()
-    expect(one.own.length).toBe(1)
-    const s = await sliced()
-    expect(s.rays).toBe(one.rays)
-    expect(s.rays * 0.25).toBeGreaterThan(200) // in one go, this search would hold the thread for more than 200 ms
-    expect(s.own.length).toBeGreaterThan(10)
-    expect(s.own[0]).toBeGreaterThanOrEqual(16) // LOOK_SHOT_MS of the framing's own task, searching
-    expect(Math.max(...s.own)).toBeLessThan(50)
-    expect(s.flown).not.toEqual(s.start) // the flight set off at once (instant: put there) to a look found
+    const once = await run(0, 0) // the clock never moves: the whole search in the framing's own task
+    expect(once.own.length).toBe(1)
+    const sliced = await run(0.25, 1)
+    expect(sliced.rays).toBe(once.rays)
+    expect(sliced.rays * 0.25).toBeGreaterThan(200) // in one go, this search would hold the thread for more than 200 ms
+    expect(sliced.own.length).toBeGreaterThan(10)
+    expect(sliced.own[0]).toBeGreaterThanOrEqual(16) // LOOK_SHOT_MS of the framing's own task, searching
+    expect(Math.max(...sliced.own)).toBeLessThan(50)
+    expect(sliced.flown).not.toEqual(sliced.start) // the flight set off at once (instant: put there) to a look found
   }, 120000)
   it("review one-shot: a framing whose own task stops at the near pass's first open look flies there, as the sliced search does, and lands where the search in one go does", async () => {
-    const e = await early()
-    expect(e.flown).not.toEqual(e.start)
-    const s = await sliced()
-    expect(s.flown).toEqual(e.flown)
-    expect(s.camera).toEqual((await once()).camera)
+    const once = await run(0, 0)
+    const sliced = await run(0.25, 1)
+    // The near pass's first open look: the framing's own task stopped just after it (the world measured in 7 ms, then
+    // the look's first ray), and the one the task above went on from, as the best so far.
+    const early = await run(0.25, 1, 7.1)
+    expect(early.flown).not.toEqual(early.start)
+    expect(sliced.flown).toEqual(early.flown)
+    expect(sliced.camera).toEqual(once.camera)
   }, 120000)
   it("review one-shot: a framing whose own task stops late flies to the wide pass's best so far, and lands where the search in one go does", async () => {
+    const once = await run(0, 0)
+    const sliced = await run(0.25, 1)
     // The best look so far, at whatever point the framing's own task stops: the first open look of the near pass (where
     // the task above stopped), then the wide pass's best (here its first clear look, as every look hides both ends).
-    const s = await sliced()
-    const late = await shot(0.25, 1, Math.floor(s.rays * 0.25 * 0.9))
+    const late = await run(0.25, 1, Math.floor(sliced.rays * 0.25 * 0.9))
     expect(late.own.length).toBeGreaterThan(1)
-    expect(late.flown).not.toEqual(s.flown)
-    expect(late.camera).toEqual((await once()).camera)
+    expect(late.flown).not.toEqual(sliced.flown)
+    expect(late.camera).toEqual(once.camera)
   }, 120000)
   it('review one-shot: a framing whose own task finds no look sets off in the slice that finds one, headed for it until the search lands, no task over 50 ms', async () => {
+    const once = await run(0, 0)
+    const early = await run(0.25, 1, 7.1)
     // A framing whose own task finds no look (here it searches not at all): its flight sets off in the slice that finds
     // one, while the search goes on, and is re-aimed where it lands.
-    const first = await shot(0.25, 1, 0)
+    const first = await run(0.25, 1, 0)
     expect(first.flown).toEqual(first.start)
     expect(first.moved).toBeGreaterThan(0)
     expect(first.moved).toBeLessThan(first.own.length - 2)
     expect(Math.max(...first.own)).toBeLessThan(50)
-    expect(first.camera).toEqual((await once()).camera)
+    expect(first.camera).toEqual(once.camera)
     // Headed for that first open look until the search lands (the glide there long over), not for each better one the
     // wide pass finds on the way.
-    expect(first.rest).toEqual((await early()).flown)
+    expect(first.rest).toEqual(early.flown)
   }, 120000)
 
   it('the real cast on the probe path: a 30-building world whose rays all miss searches the same rays, sliced the same way, and lands on the same look with three\'s cast run as with it skipped', async () => {
