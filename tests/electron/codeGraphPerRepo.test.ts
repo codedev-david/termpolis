@@ -378,6 +378,48 @@ describe('per-repo code graph (C1)', () => {
     expect(codeSymbols('', 50, p.key).map((s) => s.name)).toEqual(['sea'])
   })
 
+  // R3-2 with a saved graph being confined when the build starts: the build is under way from its call, through its wait
+  // for the confinement, until it ends; what is read meanwhile is the confined graph; and a reset during the wait
+  // forgets the build as it does one listing.
+  it('R3-2/W4-1: a build that waits for a saved graph being confined is under way from its call, and a reset in the wait forgets it', async () => {
+    const p = linkedProject()
+    const graphFile = path.join(dir, `code-graph-${p.key}.json`)
+    const legacy = JSON.stringify({ symbols: [rec(p.inFile, 'inside', ['hidden']), rec(p.outFile, 'hidden')], imports: [[p.inFile, []], [p.outFile, []]] })
+    fs.writeFileSync(graphFile, legacy)
+    initCodeGraph(dir)
+    expect(graphStale(p.key)).toBe(true) // control: the confinement is in flight
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })
+    let atList: string[] | null = null
+    const build = buildCodeGraph({
+      listFiles: async () => {
+        atList = codeSymbols('', 50, p.key).map((s) => s.name)
+        await held
+        return [p.inFile]
+      },
+      readFile: (f) => fs.promises.readFile(f, 'utf8'),
+      root: p.proj,
+    }, p.key)
+    expect(graphSweeping(p.key)).toBe(true) // waiting for the confinement, the build is already under way
+    await codeGraphReady()
+    await expect.poll(() => atList).toEqual(['inside']) // it lists once the confined graph is in
+    expect({ sweeping: graphSweeping(p.key), names: codeSymbols('', 50, p.key).map((s) => s.name) }).toEqual({ sweeping: true, names: ['inside'] })
+    release()
+    await build
+    expect({ sweeping: graphSweeping(p.key), stale: graphStale(p.key), names: codeSymbols('', 50, p.key).map((s) => s.name) })
+      .toEqual({ sweeping: false, stale: false, names: ['inside'] })
+    // A reset while the build waits for the confinement forgets it, and its end leaves it forgotten.
+    fs.writeFileSync(graphFile, legacy)
+    initCodeGraph(dir)
+    let listed = false
+    const forgotten = buildCodeGraph({ listFiles: async () => { listed = true; return [] }, readFile: async () => '' }, p.key)
+    expect(graphSweeping(p.key)).toBe(true)
+    _resetCodeGraphForTests()
+    expect(graphSweeping(p.key)).toBe(false)
+    await forgotten
+    expect({ listed, sweeping: graphSweeping(p.key) }).toEqual({ listed: true, sweeping: false })
+  })
+
   // WP6 fix round 4, W4-3: Explore reads inside the folder the project was built from, never one worked out from a
   // graph path. On a volume that tells case apart, `repo` and `Repo` are two folders, and where names fold case (as
   // macOS's do) they share a key: a path under `Repo` in `repo`'s graph is not read as `repo`'s.
