@@ -92,8 +92,10 @@ interface ScreenBuffer {
 }
 
 /** A row of cells. `wrapped`, as xterm's isWrapped: the row was reached by an autowrap from the one above, and no line feed has come
- *  into it since. It travels with the row as the screen scrolls. */
-type Row = string[] & { wrapped?: boolean }
+ *  into it since, nor an erase from its first cell. `reached`, the gate's join (HOLD-C R8 ruling 3): reached by an autowrap and no line
+ *  feed into it since; an erase leaves it, as zsh's margin redraw (a space that wraps, a carriage return, an erase from the first cell)
+ *  keeps the line one. Both travel with the row as the screen scrolls. */
+type Row = string[] & { wrapped?: boolean; reached?: boolean }
 
 /** Where the shell's verified prompt mark was drawn (HOLD-C R6): the row counted from the start of the main screen's output (rows
  *  scrolled off it included), and the column, `cols` where a wrap was pending (what follows starts the next row). */
@@ -258,9 +260,11 @@ export class TerminalScreen {
 
   /** Whether row `r` continues the one above: reached by a real autowrap, with no line feed into it since (HOLD-C R7 H7-1 (d), Opus R6
    *  L3). A row above that is merely full does not join them: a hard line break after a full row is a new line (readline 5's line feed
-   *  where a row fills breaks the line here, and the switch refuses). */
+   *  where a row fills breaks the line here, and the switch refuses). An erase in the row does not part it from the one above (HOLD-C R8
+   *  ruling 3): zsh redraws a row it filled to the last column with a space that wraps, a carriage return and an erase from the first
+   *  cell, which clears xterm's isWrapped (wrappedRows) but enters no line. */
   private wraps(r: number): boolean {
-    return this.main.grid[r].wrapped === true
+    return this.main.grid[r].reached === true
   }
 
   private get buf(): ScreenBuffer {
@@ -300,8 +304,9 @@ export class TerminalScreen {
       case 0x0b:
       case 0x0c:
         this.lineFeed()
-        // As xterm: a line feed into a row clears its wrap flag (a scroll's new row has none).
+        // As xterm: a line feed into a row clears its wrap flag (a scroll's new row has none), and the gate's join with it.
         this.grid()[this.y].wrapped = false
+        this.grid()[this.y].reached = false
         break
       case 0x08:
         this.x = Math.max(0, this.x - 1)
@@ -338,12 +343,15 @@ export class TerminalScreen {
       case '8':
         this.moveTo(this.buf.saved.x, this.buf.saved.y)
         break
+      // An index or next line is a line feed into the row: the gate no longer joins it to the one above (xterm's flag is its own).
       case 'D':
         this.lineFeed()
+        this.grid()[this.y].reached = false
         break
       case 'E':
         this.x = 0
         this.lineFeed()
+        this.grid()[this.y].reached = false
         break
       case 'M':
         this.wrapPending = false
@@ -384,6 +392,7 @@ export class TerminalScreen {
         this.x = 0
         this.lineFeed()
         grid[this.y].wrapped = true
+        grid[this.y].reached = true
       }
       this.wrapPending = false
     }
