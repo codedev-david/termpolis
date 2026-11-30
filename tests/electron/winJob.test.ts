@@ -1,9 +1,11 @@
-// winJob.ts with a fake addon (PRC2 round 1): where the Job Object addon is loaded from, when loadWinJob answers
-// null, the kill switch, and that no call into it can throw at a caller. The real addon and real processes are
-// in winJob.process.test.ts (Windows CI only).
+// winJob.ts with a fake addon (PRC2 rounds 1 and 1b): where the Job Object addon is loaded from, that only that
+// exact file is ever loaded (never what a module search would find next to it), when loadWinJob answers null, the
+// kill switch, the cached first load, and that no call into it can throw at a caller. process.dlopen is spied on, so
+// no native code runs here, on any OS. The real addon and real processes are in winJob.process.test.ts (Windows CI).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { join, resolve } from 'path'
 import { tmpdir } from 'os'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 
 const H = vi.hoisted(() => ({ app: { isPackaged: false } as { isPackaged: boolean } | undefined }))
 vi.mock('electron', () => ({
@@ -12,7 +14,8 @@ vi.mock('electron', () => ({
 
 import {
   loadWinJob, winJobAddonPath, runJobDisabled, _resetWinJobForTests,
-  WINJOB_ADDON_NAME, NO_RUN_JOB_ENV, ERROR_INVALID_PARAMETER, type WinJobAddon, type WinJobDeps,
+  WINJOB_ADDON_NAME, NO_RUN_JOB_ENV, ERROR_INVALID_PARAMETER, ERROR_WINJOB_ADDON_FAILED, RUN_CANCELLED_EXIT_CODE,
+  type WinJobAddon, type WinJobDeps,
 } from '../../src/main/winJob'
 
 const REPO = resolve(__dirname, '..', '..')
@@ -43,14 +46,39 @@ function deps(over: WinJobDeps = {}): WinJobDeps & { loaded: string[] } {
 const realPlatform = process.platform
 const realResources = (process as { resourcesPath?: string }).resourcesPath
 
+/** Fresh resource folders, canonical from the start (macOS's tmpdir is a symlink, a Windows runner's a short name). */
+const bases: string[] = []
+function resourcesDir(): { base: string; native: string } {
+  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-res-')))
+  bases.push(base)
+  const native = join(base, 'native')
+  mkdirSync(native)
+  return { base, native }
+}
+
+/** What a planted module would do if it ever ran: set this global. It must stay unset. */
+const SENTINEL = '__tpWinjobPlantedRan'
+const PLANTED = `globalThis.${SENTINEL} = true; module.exports = { createJob() {}, assign() {}, terminate() {}, activeCount() {}, close() {} }`
+const planted = (): unknown => (globalThis as Record<string, unknown>)[SENTINEL]
+
+/** process.dlopen, spied: by default it "loads" a fake addon, so no native code runs. */
+function spyDlopen(impl?: (module: object, file: string) => void) {
+  return vi.spyOn(process, 'dlopen').mockImplementation(impl ?? ((module: object) => { (module as { exports: unknown }).exports = fakeAddon() }))
+}
+
+const packagedAt = (base: string): WinJobDeps => ({ platform: 'win32', env: {}, isPackaged: true, resourcesPath: base })
+
 beforeEach(() => {
   _resetWinJobForTests()
   H.app = { isPackaged: false }
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   Object.defineProperty(process, 'platform', { value: realPlatform })
   ;(process as { resourcesPath?: string }).resourcesPath = realResources
   delete process.env[NO_RUN_JOB_ENV]
+  delete (globalThis as Record<string, unknown>)[SENTINEL]
+  for (const b of bases.splice(0)) rmSync(b, { recursive: true, force: true })
 })
 
 describe('winJobAddonPath (absolute, and only from the install or the source tree)', () => {
@@ -126,8 +154,11 @@ describe('loadWinJob: null cases', () => {
     expect(runJobDisabled()).toBe(false)
   })
 
-  it('answers null when the addon is missing (the real require of a file that is not there)', () => {
-    expect(loadWinJob({ platform: 'win32', env: {}, isPackaged: true, resourcesPath: join(tmpdir(), 'tp-winjob-none', String(process.pid)) })).toBeNull()
+  it('answers null when the addon is missing, and loads nothing', () => {
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(join(tmpdir(), 'tp-winjob-none', String(process.pid))))).toBeNull()
+    expect(loadWinJob(packagedAt(resourcesDir().base))).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
   })
 
   it('answers null when the load throws, and with a relative path loads nothing', () => {
@@ -165,9 +196,21 @@ describe('loadWinJob: the load', () => {
     expect(pd.loaded).toEqual([PACKAGED_ADDON])
   })
 
-  it('without deps: loaded once and kept, while the kill switch is still read on every call', () => {
+  /** The no-deps (production) path, aimed at a packaged install under `base`, on any OS. */
+  function asPackagedWindows(base: string): void {
     Object.defineProperty(process, 'platform', { value: 'win32' })
+    H.app = { isPackaged: true }
+    ;(process as { resourcesPath?: string }).resourcesPath = base
+  }
+
+  it('without deps: the first load is a working addon, loaded once and kept, while the kill switch and the platform are read on every call', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    asPackagedWindows(base)
+    const dl = spyDlopen()
     const first = loadWinJob()
+    expect(first).not.toBeNull()
+    expect(first!.createJob()).not.toBeNull()
     expect(loadWinJob()).toBe(first)
     process.env[NO_RUN_JOB_ENV] = '1'
     expect(loadWinJob()).toBeNull()
@@ -175,11 +218,89 @@ describe('loadWinJob: the load', () => {
     expect(loadWinJob()).toBe(first)
     Object.defineProperty(process, 'platform', { value: 'linux' })
     expect(loadWinJob()).toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+  })
+
+  it('without deps: a failed load is kept too, so it is tried once per launch and never again on the main thread', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    asPackagedWindows(base)
+    const dl = spyDlopen(() => { throw new Error('bad image') })
+    for (let i = 0; i < 3; i++) expect(loadWinJob()).toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+  })
+
+  it('without deps: a missing addon is kept as missing (an addon that appears later is not loaded this launch)', () => {
+    const { base, native } = resourcesDir()
+    asPackagedWindows(base)
+    const dl = spyDlopen()
+    expect(loadWinJob()).toBeNull()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    expect(loadWinJob()).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
   })
 
   it('without deps off Windows: null', () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     expect(loadWinJob()).toBeNull()
+  })
+})
+
+describe('loadWinJob: the exact file and nothing else (P1)', () => {
+  it('loads a regular file at the exact path with process.dlopen, into a bare { exports } module', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(base))).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+    const [module, file] = dl.mock.calls[0]
+    expect(file).toBe(join(native, WINJOB_ADDON_NAME))
+    expect(Object.keys(module)).toEqual(['exports'])
+  })
+
+  it('a planted termpolis_winjob.node.js next to a missing addon never runs', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, `${WINJOB_ADDON_NAME}.js`), PLANTED)
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(base))).toBeNull()
+    expect(planted()).toBeUndefined()
+    expect(dl).not.toHaveBeenCalled()
+  })
+
+  it('a planted termpolis_winjob.node/ folder (index.js, package.json) never runs', () => {
+    const { base, native } = resourcesDir()
+    const folder = join(native, WINJOB_ADDON_NAME)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'index.js'), PLANTED)
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ main: 'index.js' }))
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(base))).toBeNull()
+    expect(planted()).toBeUndefined()
+    expect(dl).not.toHaveBeenCalled()
+  })
+
+  it('a symlink in the addon\'s place is refused, even to a real file', () => {
+    const { base, native } = resourcesDir()
+    const elsewhere = join(resourcesDir().base, 'elsewhere.node')
+    writeFileSync(elsewhere, 'MZ')
+    symlinkSync(elsewhere, join(native, WINJOB_ADDON_NAME), 'file')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(base))).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+  })
+
+  it('a regular file reached through a linked folder (a junction or a symlinked native/) is refused', () => {
+    const real = resourcesDir()
+    writeFileSync(join(real.native, WINJOB_ADDON_NAME), 'MZ')
+    const linkBase = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-link-')))
+    bases.push(linkBase)
+    symlinkSync(real.native, join(linkBase, 'native'), 'junction')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(linkBase))).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+    // The same file by its own path loads: only the link was refused.
+    expect(loadWinJob(packagedAt(real.base))).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -218,11 +339,19 @@ describe('the wrapped job (never throws)', () => {
     expect(addon.calls).toEqual(['createJob', 'assign 1'])
   })
 
-  it('assign: a throw or a non-number from the addon reads as ERROR_INVALID_PARAMETER', () => {
+  it('assign: a throw or a non-number from the addon reads as its own code, never as 87 (no such pid)', () => {
+    expect(ERROR_WINJOB_ADDON_FAILED).not.toBe(ERROR_INVALID_PARAMETER)
+    // Bit 29 marks an application-defined code, so it can never be a Win32 error the addon passed on.
+    expect(ERROR_WINJOB_ADDON_FAILED & 0x20000000).toBe(0x20000000)
     const throwing = loadWinJob(deps({ load: () => fakeAddon({ assign: () => { throw new TypeError('expected a job') } }) }))!.createJob()!
-    expect(throwing.assign(10)).toBe(ERROR_INVALID_PARAMETER)
+    expect(throwing.assign(10)).toBe(ERROR_WINJOB_ADDON_FAILED)
     const odd = loadWinJob(deps({ load: () => fakeAddon({ assign: () => 'ok' as unknown as number }) }))!.createJob()!
-    expect(odd.assign(10)).toBe(ERROR_INVALID_PARAMETER)
+    expect(odd.assign(10)).toBe(ERROR_WINJOB_ADDON_FAILED)
+  })
+
+  it('a job ended by Termpolis exits with RUN_CANCELLED_EXIT_CODE, an application-defined code (winjob.c holds the same value)', () => {
+    expect(RUN_CANCELLED_EXIT_CODE & 0x20000000).toBe(0x20000000)
+    expect([0, 1, ERROR_INVALID_PARAMETER, ERROR_WINJOB_ADDON_FAILED]).not.toContain(RUN_CANCELLED_EXIT_CODE)
   })
 
   it('terminate: true only for 0; an error code or a throw is false', () => {

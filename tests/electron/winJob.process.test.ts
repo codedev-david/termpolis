@@ -1,8 +1,8 @@
 // @vitest-environment node
-// The real-process proof for the Job Object addon (PRC2 round 1, job-object-design.md Tests item 1). Windows CI
-// only: on Windows CI a missing addon FAILS (test.yml and the Unit run build native/winjob first); anywhere else,
-// the laptop included, the whole file skips. It starts real processes and ends them, which is exactly what this
-// package must never do on a monitored laptop.
+// The real-process proof for the Job Object addon (PRC2 rounds 1 and 1b, job-object-design.md Tests item 1).
+// Windows CI only: under GitHub Actions on Windows a missing addon FAILS, whatever CI is set to (_winjobGate.ts;
+// test.yml and the Unit run build native/winjob first); anywhere else, the laptop included, the whole file skips.
+// It starts real processes and ends them, which is exactly what this package must never do on a monitored laptop.
 //
 // The stand-in "agent" is a node script (root), never an agent CLI. Once told to go it starts four descendants
 // that each try a different way out of a process tree:
@@ -11,14 +11,22 @@
 //   (c) an orphan: started detached by an intermediate that exits at once, still holding the run's output pipes;
 //   (d) a daemon, Windows' nearest thing to setsid with stdio 'ignore': started detached with no stdio by an
 //       intermediate that exits at once (no parent left, no console, no pipes).
-// With the job, terminate() must leave none of them alive within 5 s, and activeCount() must reach 0.
-// The root and the intermediates are detached (no console), so the job's member count is exact (TREE_MEMBERS).
+// With the job, terminate() must leave none of them alive, close the run's pipes and bring activeCount() to 0, all
+// by one deadline 5 s after the terminate() call; the root exits with RUN_CANCELLED_EXIT_CODE. The member test does
+// not pin a count (a runner image can add a console host or another helper): it shows that each process the test
+// started is in the job (ending it lowers the count) and that the count is 0 after terminate.
 // The negative control is today's path: with TERMPOLIS_NO_RUN_JOB=1 loadWinJob answers null and the tree is ended by
 // taskkill /T (endProcessTree), which walks parent pids down from the live root, so (c) and (d), whose parents are
 // gone, survive it.
 //
-// Every pid comes from the stand-ins themselves (they write a file); nothing is listed or enumerated. The stand-ins
-// sleep 120 s, longer than any test here, so a pid the cleanup kills is still theirs.
+// Every pid comes from the stand-ins themselves (they write a file); nothing is listed or enumerated.
+// Pid reuse, the assumption and the guard. The cleanup (afterEach) kills only the pids in `unverified`, and a pid
+// leaves that set the moment the test sees it dead (msUntilDead), so the cleanup never kills a pid it has seen end.
+// A pid still in the set belongs to a stand-in that is still running: they sleep 120 s, longer than any test here.
+// The root's pid cannot be reused while the test runs, because libuv holds its process handle. For the descendants
+// the test assumes Windows does not hand a just-freed pid to a new process within the few seconds between a death
+// and the check (the pid allocator does not reuse at once, and CI is a throwaway VM with nothing else starting).
+// If it ever did, isAlive would see the newcomer and the test would FAIL (a death not seen), never falsely pass.
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { createRequire } from 'module'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
@@ -28,20 +36,19 @@ import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest
 
 vi.mock('electron', () => ({ app: { isPackaged: false } }))
 
-import { loadWinJob, NO_RUN_JOB_ENV, type WinJob, type WinJobModule } from '../../src/main/winJob'
+import { loadWinJob, NO_RUN_JOB_ENV, RUN_CANCELLED_EXIT_CODE, type WinJob, type WinJobModule } from '../../src/main/winJob'
 import { endProcessTree } from '../../src/main/processTree'
+import { winjobNativeTestsRequired } from './_winjobGate'
 
 const ADDON = resolve(__dirname, '..', '..', 'native', 'winjob', 'build', 'Release', 'termpolis_winjob.node')
-const onWindowsCi = process.platform === 'win32' && process.env.CI === 'true'
+const nativeRequired = winjobNativeTestsRequired()
 const DEAD_WITHIN_MS = 5_000
 
 interface TreePids { root: number; a: number; b: number; cMid: number; c: number; dMid: number; d: number }
 const DESCENDANTS = ['a', 'b', 'c', 'd'] as const
-/** The job's members once the tree is up: root, (a), the console host Windows gives (a), (b), (c), (d). Only (a) is
- *  a console process: the root and the intermediates are detached, and (b), (c), (d) are detached. (a)'s parent has
- *  no console, so Windows makes (a) one, and (a) is in the job before that host starts, so the host joins it. The
- *  intermediates have exited by then (the root waited for them). The member test below shows the host is (a)'s. */
-const TREE_MEMBERS = 6
+const TREE = ['root', ...DESCENDANTS] as const
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 
 let dir = ''
 let rootScript = ''
@@ -50,7 +57,7 @@ const unverified = new Set<number>()
 const children: ChildProcessWithoutNullStreams[] = []
 
 beforeAll(() => {
-  if (!onWindowsCi) return
+  if (!nativeRequired) return
   dir = mkdtempSync(join(tmpdir(), 'tp-winjob-'))
   rootScript = join(dir, 'root.cjs')
   const midScript = join(dir, 'mid.cjs')
@@ -100,21 +107,30 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** ms until `pid` was seen dead, or null when it was still alive after `withinMs`. */
-async function msUntilDead(pid: number, since: number, withinMs = DEAD_WITHIN_MS): Promise<number | null> {
-  const until = since + withinMs
+/** ms from `since` until `pid` was seen dead, or null when it was not seen dead by `deadline` (a time, not a span). */
+async function msUntilDead(pid: number, since: number, deadline = since + DEAD_WITHIN_MS): Promise<number | null> {
   for (;;) {
-    if (!isAlive(pid)) {
-      unverified.delete(pid)
-      return Date.now() - since
-    }
-    if (Date.now() > until) return null
-    await new Promise((r) => setTimeout(r, 25))
+    const now = Date.now()
+    const alive = isAlive(pid)
+    if (!alive) unverified.delete(pid)
+    if (now > deadline) return null
+    if (!alive) return now - since
+    await pause(25)
   }
 }
 
+interface Tree {
+  child: ChildProcessWithoutNullStreams
+  pids: TreePids
+  assigned: number | null
+  /** When the run's pipes closed (Date.now()). */
+  closed: Promise<number>
+  /** The root's exit code. */
+  exitCode: Promise<number | null>
+}
+
 /** Starts the stand-in tree; `job` (when given) takes the root in the same synchronous turn as the spawn. */
-async function startTree(job: WinJob | null): Promise<{ child: ChildProcessWithoutNullStreams; pids: TreePids; assigned: number | null; closed: Promise<void> }> {
+async function startTree(job: WinJob | null): Promise<Tree> {
   const pidsFile = join(dir, `pids-${++seq}.json`)
   // Detached: the root has no console at all. A root with a console of its own (pipes and windowsHide give it
   // CREATE_NO_WINDOW) launches its console host during its own start-up, which races the assign below, so whether
@@ -123,7 +139,8 @@ async function startTree(job: WinJob | null): Promise<{ child: ChildProcessWitho
   const assigned = job ? job.assign(child.pid!) : null
   children.push(child)
   if (child.pid) unverified.add(child.pid)
-  const closed = new Promise<void>((r) => child.on('close', () => r()))
+  const closed = new Promise<number>((r) => child.on('close', () => r(Date.now())))
+  const exitCode = new Promise<number | null>((r) => child.on('exit', (code) => r(code)))
   child.stdout.resume()
   child.stderr.resume()
   let exited = false
@@ -143,7 +160,7 @@ async function startTree(job: WinJob | null): Promise<{ child: ChildProcessWitho
       await new Promise((r) => setTimeout(r, 25))
     }
   }
-  return { child, pids, assigned, closed }
+  return { child, pids, assigned, closed, exitCode }
 }
 
 function need(mod: WinJobModule | null): WinJobModule {
@@ -163,57 +180,91 @@ afterAll(() => {
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 })
 
-describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)', () => {
+describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI)', () => {
   it('the addon is built and loads from the development path', () => {
     expect(existsSync(ADDON), `${ADDON} is missing: the Windows unit job must run node-gyp rebuild -C native/winjob first`).toBe(true)
     expect(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).not.toBeNull()
   })
 
-  it('terminate ends (a) to (d) within 5 s, the run\'s pipes close, and activeCount reaches 0', async () => {
+  it('terminate ends the root and (a) to (d), closes the run\'s pipes and empties the job, all by one 5 s deadline', async () => {
     const job = need(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).createJob()
     expect(job).not.toBeNull()
-    const { pids, assigned, closed } = await startTree(job)
+    const { pids, assigned, closed, exitCode } = await startTree(job)
     expect(assigned).toBe(0)
-    for (const k of ['root', ...DESCENDANTS] as const) expect(isAlive(pids[k]), `${k} should be running`).toBe(true)
-    expect(job!.activeCount()).toBe(TREE_MEMBERS)
+    for (const k of TREE) expect(isAlive(pids[k]), `${k} should be running`).toBe(true)
+    expect(job!.activeCount()).toBeGreaterThanOrEqual(TREE.length)
 
+    // One deadline, from the terminate() call, for every observation. They run side by side, so none of them
+    // gets a window of its own after another finished.
     const t0 = Date.now()
+    const deadline = t0 + DEAD_WITHIN_MS
     expect(job!.terminate()).toBe(true)
-    const deadMs: Record<string, number | null> = {}
-    for (const k of ['root', ...DESCENDANTS] as const) deadMs[k] = await msUntilDead(pids[k], t0)
-    const pipesClosedMs = await Promise.race([closed.then(() => Date.now() - t0), new Promise<null>((r) => setTimeout(() => r(null), DEAD_WITHIN_MS))])
-    let emptyMs: number | null = null
-    while (Date.now() - t0 <= DEAD_WITHIN_MS) {
-      if (job!.activeCount() === 0) { emptyMs = Date.now() - t0; break }
-      await new Promise((r) => setTimeout(r, 25))
+    const emptyBy = async (): Promise<number | null> => {
+      for (;;) {
+        const now = Date.now()
+        const empty = job!.activeCount() === 0
+        if (now > deadline) return null
+        if (empty) return now - t0
+        await pause(25)
+      }
     }
+    const [dead, closedAt, emptyMs] = await Promise.all([
+      Promise.all(TREE.map((k) => msUntilDead(pids[k], t0, deadline))),
+      Promise.race([closed, pause(deadline - Date.now()).then(() => null)]),
+      emptyBy(),
+    ])
+    const deadMs = Object.fromEntries(TREE.map((k, i) => [k, dead[i]]))
+    const pipesClosedMs = closedAt === null ? null : closedAt - t0
     console.log(`[winjob timing] terminate -> dead ms ${JSON.stringify(deadMs)}; pipes closed ${pipesClosedMs} ms; activeCount 0 at ${emptyMs} ms`)
-    for (const k of ['root', ...DESCENDANTS] as const) expect(deadMs[k], `${k} still alive ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
-    expect(pipesClosedMs).not.toBeNull()
-    expect(emptyMs).not.toBeNull()
+    for (const k of TREE) expect(deadMs[k], `${k} still alive ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
+    expect(pipesClosedMs, `the run's pipes still open ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
+    expect(pipesClosedMs!).toBeLessThanOrEqual(DEAD_WITHIN_MS)
+    expect(emptyMs, `the job still had members ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
+    // Every member ends with the "cancelled by Termpolis" code, so a run's exit reads as a cancel, not a failure.
+    expect(await exitCode).toBe(RUN_CANCELLED_EXIT_CODE)
     job!.close()
   }, 60_000)
 
-  it('the members are exactly the tree: ending (a) takes it and its console host out, the rest stay until terminate', async () => {
+  it('each process the test started is in the job (ending it lowers the count), and the job is empty after terminate', async () => {
     const job = need(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).createJob()!
     const { pids, assigned } = await startTree(job)
     expect(assigned).toBe(0)
-    expect(job.activeCount()).toBe(TREE_MEMBERS)
-    const waitCount = async (n: number): Promise<number> => {
+    // The count once nothing has joined or left for 250 ms (a console host can start or end a moment after its
+    // process). No exact number: a runner image may add a helper, and that must not break the test.
+    const settled = async (): Promise<number> => {
       const until = Date.now() + DEAD_WITHIN_MS
-      while (job.activeCount() !== n && Date.now() <= until) await new Promise((r) => setTimeout(r, 25))
-      return job.activeCount()
+      let last = job.activeCount()
+      let since = Date.now()
+      while (Date.now() <= until) {
+        await pause(25)
+        const n = job.activeCount()
+        if (n !== last) {
+          last = n
+          since = Date.now()
+        } else if (Date.now() - since >= 250) {
+          break
+        }
+      }
+      return last
     }
-    process.kill(pids.a)
-    expect(await msUntilDead(pids.a, Date.now())).not.toBeNull()
-    // (a) and the console host it alone used: root, (b), (c), (d) are left.
-    expect(await waitCount(4)).toBe(4)
-    process.kill(pids.b)
-    expect(await msUntilDead(pids.b, Date.now())).not.toBeNull()
-    expect(await waitCount(3)).toBe(3)
+    let count = await settled()
+    expect(count, 'the root and (a) to (d) are all in the job').toBeGreaterThanOrEqual(TREE.length)
+    for (const k of DESCENDANTS) {
+      process.kill(pids[k])
+      expect(await msUntilDead(pids[k], Date.now()), `(${k}) should end when killed`).not.toBeNull()
+      const until = Date.now() + DEAD_WITHIN_MS
+      while (job.activeCount() >= count && Date.now() <= until) await pause(25)
+      const after = await settled()
+      expect(after, `(${k}) was in the job, so its end lowers the count (was ${count})`).toBeLessThan(count)
+      count = after
+    }
+    expect(isAlive(pids.root), 'the root is still running').toBe(true)
+    expect(count, 'the root is still in the job').toBeGreaterThanOrEqual(1)
+    const t0 = Date.now()
     expect(job.terminate()).toBe(true)
-    expect(await waitCount(0)).toBe(0)
-    for (const k of ['root', 'c', 'd'] as const) expect(await msUntilDead(pids[k], Date.now()), k).not.toBeNull()
+    expect(await msUntilDead(pids.root, t0), 'the root should end').not.toBeNull()
+    while (job.activeCount() !== 0 && Date.now() <= t0 + DEAD_WITHIN_MS) await pause(25)
+    expect(job.activeCount(), 'nothing is left in the job after terminate').toBe(0)
     job.close()
   }, 60_000)
 
@@ -222,10 +273,10 @@ describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)',
     const { child, pids } = await startTree(null)
     const t0 = Date.now()
     expect(await endProcessTree(child.pid, { platform: 'win32' })).toBe(true)
-    expect(await msUntilDead(pids.root, t0, 15_000), 'the root itself should end').not.toBeNull()
-    await new Promise((r) => setTimeout(r, 2_000))
+    expect(await msUntilDead(pids.root, t0, t0 + 15_000), 'the root itself should end').not.toBeNull()
+    await pause(2_000)
     // (a) and (b) are reached through the live root; seen dead here, the cleanup leaves their pids alone.
-    for (const k of ['a', 'b'] as const) await msUntilDead(pids[k], Date.now(), 1_000)
+    for (const k of ['a', 'b'] as const) await msUntilDead(pids[k], Date.now(), Date.now() + 1_000)
     const alive = Object.fromEntries(DESCENDANTS.map((k) => [k, isAlive(pids[k])]))
     console.log(`[winjob control] alive ${Date.now() - t0} ms after taskkill /T: ${JSON.stringify(alive)}`)
     expect(alive.c, '(c) the orphan should survive taskkill /T').toBe(true)
@@ -239,9 +290,9 @@ describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)',
     const t0 = Date.now()
     job.close()
     const deadMs: Record<string, number | null> = {}
-    for (const k of ['root', ...DESCENDANTS] as const) deadMs[k] = await msUntilDead(pids[k], t0)
+    for (const k of TREE) deadMs[k] = await msUntilDead(pids[k], t0)
     console.log(`[winjob timing] close -> dead ms ${JSON.stringify(deadMs)}`)
-    for (const k of ['root', ...DESCENDANTS] as const) expect(deadMs[k], `${k} still alive ${DEAD_WITHIN_MS} ms after close`).not.toBeNull()
+    for (const k of TREE) expect(deadMs[k], `${k} still alive ${DEAD_WITHIN_MS} ms after close`).not.toBeNull()
     expect(job.activeCount()).toBe(-1)
     expect(job.terminate()).toBe(false)
     expect(job.assign(child.pid!)).toBe(6) // ERROR_INVALID_HANDLE, before any process is opened
@@ -259,9 +310,15 @@ describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)',
       expect(() => addon.activeCount(bad)).toThrow(/expected a job/)
       expect(() => addon.close(bad)).toThrow(/expected a job/)
     }
-    for (const pid of [0, -1, 1.5, 2 ** 32, '7', undefined]) {
+    // A number that is not a pid answers ERROR_INVALID_PARAMETER (87), checked before any conversion to a DWORD
+    // (C leaves that undefined for NaN, an infinity or a value out of range); a value that is not a number throws.
+    for (const pid of [NaN, -1, 0, 1.5, 2 ** 32, Infinity, -Infinity]) {
+      expect(addon.assign(job, pid), `assign(job, ${pid})`).toBe(87)
+    }
+    for (const pid of ['7', undefined, null, {}]) {
       expect(() => addon.assign(job, pid)).toThrow(/expected a pid/)
     }
+    expect(addon.activeCount(job), 'nothing was assigned').toBe(0)
     addon.close(job)
     expect(addon.activeCount(job)).toBe(-1)
     expect(addon.terminate(job)).toBe(6)
