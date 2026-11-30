@@ -205,13 +205,50 @@ async function emulate(v: Viewport): Promise<void> {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: v.width, height: v.height, deviceScaleFactor: v.dpr, mobile: false })
   // The page answers once its frame is drawn: a 5K frame drawn in software, at the size left or the size asked for,
   // can take longer than 10 s on its own.
-  await expect.poll(() => sizeNow(v), { timeout: 10_000 * Math.max(frameCost(current), frameCost(v)) }).toBe('ok')
+  const limit = 10_000 * Math.max(frameCost(current), frameCost(v))
+  await expect.poll(() => sizeNow(v), { timeout: limit }).toBe('ok')
+  // The window's size follows the override at once; the map's renderer hears of it only from its ResizeObserver, at the
+  // page's next rendering step, which a 5K frame drawn in software holds off for ~400 ms. Until then a rest read is the
+  // old size's (CI-1 46483029173: a rest read before the resize, ended by the resize's re-aim during the still check).
+  await expect.poll(viewTaken, { message: `the map's renderer takes the ${v.name} size`, timeout: limit }).toBe('ok')
+  // A new pixel ratio at the same CSS size reaches the renderer by its media query's change (onRatio, which wakes the
+  // loop), and nothing on the page reads back the ratio it applied (the buffer is cut to the tier's pixel budget): a
+  // rendering step reports media query changes before its animation frame callbacks, so two frames' callbacks mean it
+  // has been heard.
+  if (current && current.dpr !== v.dpr) await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 }
+
+/**
+ * 'ok' when the map's renderer has applied its host's size (resizeNow sets the canvas's CSS size to it, the observer
+ * having woken the loop first, so a rest read after it is found by a frame drawn at this size), or when no map is up;
+ * otherwise both sizes.
+ */
+const viewTaken = (): Promise<string> =>
+  page.evaluate(() => {
+    const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
+    const c = host?.querySelector('canvas')
+    if (!host || !c) return 'ok'
+    const w = Math.max(1, host.clientWidth)
+    const h = Math.max(1, host.clientHeight)
+    return c.style.width === `${w}px` && c.style.height === `${h}px` ? 'ok' : `canvas ${c.style.width} by ${c.style.height}, host ${w}x${h}`
+  })
+
+/** The mark setViewport leaves on the map's probe: the frames drawn before a size change, and the size. */
+type ResizeMark = { frames: number; name: string }
 
 async function setViewport(v: Viewport): Promise<void> {
   if (current === v) return
+  const frames = await page.evaluate(() => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn().frames ?? null)
   await emulate(v)
   current = v
+  // settled() reads it back: its rest must be found by a frame drawn after the change. The mark rides on the probe, so a
+  // map opened again since (a new renderer, its frames counted from 0) carries none.
+  if (frames !== null) {
+    await page.evaluate((m) => {
+      const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
+      if (p) p.e2eResized = m
+    }, { frames, name: v.name })
+  }
 }
 
 async function shoot(name: string): Promise<void> {
@@ -370,6 +407,18 @@ async function settled(compileMs = 120_000): Promise<void> {
   if (!rested) at = await rest()
   expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
   console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
+  // After a size change (setViewport's mark, taken off here) the rest is one a frame drawn at the new size found, never
+  // the rest from before it: a resize wakes the loop, which ends that rest (CI-1 46483029173 read one, at 5120x2880).
+  const mark = await page.evaluate(() => {
+    const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
+    const m = p?.e2eResized ?? null
+    if (p) delete p.e2eResized
+    return m
+  })
+  const restFrame = at?.at ?? null
+  if (mark && restFrame !== null) {
+    expect(restFrame, `the rest read at ${mark.name} is from frame ${restFrame}, drawn before the size change (frame ${mark.frames} had been drawn by then): a stale rest, the renderer had not yet taken the new size`).toBeGreaterThan(mark.frames)
+  }
   // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
   let broke = null as Rest | null
   const holds = async (): Promise<void> => {
