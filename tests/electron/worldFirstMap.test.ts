@@ -280,6 +280,26 @@ describe('the first map of a big project (WP4a)', () => {
       expect(await h.pane()).not.toHaveProperty('mapRun')
     })
 
+    // FLAKES R10 (lead, mapRun has no sentinel): a compile with no run id never takes a first map over, so no map the pane
+    // is shown lacks its run. Run 41's map, with only a run-less compile going, goes with run 41, and the pane is told so.
+    it("mapRun: a first map is never handed to a compile with no run id: it goes with its run, and the pane is told (FLAKES R10)", async () => {
+      const h = setup()
+      await h.init()
+      const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: 41 })
+      await until(() => h.updated() === 1)
+      expect(await h.pane()).toMatchObject({ provisional: true, mapRun: 41 })
+      const held = gate()
+      let holding = true
+      h.state.loadHook = () => (holding ? ((holding = false), held.wait) : undefined)
+      const compiling = h.call<WorldDoc>('compile', 'k1', snap, HEAD, {})
+      await until(() => !holding)
+      await h.end(41)
+      expect(await h.pane()).toBeNull()
+      expect(h.failures()).toEqual([UNFINISHED])
+      held.open()
+      await compiling
+    })
+
     /** Run `run`'s progress as the pane saw it rises and never falls. */
     const rising = (h: ReturnType<typeof setup>, run: number): number[] => {
       const pcts = h.progress().filter((p) => p.run === run).map((p) => p.pct)
