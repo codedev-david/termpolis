@@ -1,0 +1,138 @@
+[
+ {
+  "id": "r2-default-on",
+  "file": "src/main/swarmMemory.ts",
+  "find": "const ids = opts.namedIds ? namedMemoryIds(opts.query) : []",
+  "replace": "const ids = namedMemoryIds(opts.query)",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-default-never",
+  "file": "src/main/swarmMemory.ts",
+  "find": "const ids = opts.namedIds ? namedMemoryIds(opts.query) : []",
+  "replace": "const ids: string[] = []",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-no-cap",
+  "file": "src/main/swarmMemory.ts",
+  "find": "    if (ids.length === MAX_NAMED_IDS) break\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-cap-11",
+  "file": "src/main/swarmMemory.ts",
+  "find": "const MAX_NAMED_IDS = 10",
+  "replace": "const MAX_NAMED_IDS = 11",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-cap-9",
+  "file": "src/main/swarmMemory.ts",
+  "find": "const MAX_NAMED_IDS = 10",
+  "replace": "const MAX_NAMED_IDS = 9",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-no-scope",
+  "file": "src/main/swarmMemory.ts",
+  "find": "if (!e || !namedInScope(e, opts)) continue",
+  "replace": "if (!e) continue",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-loose-never",
+  "file": "src/main/swarmMemory.ts",
+  "find": "e.project || opts.strictProject ?",
+  "replace": "true ?",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-loose-always",
+  "file": "src/main/swarmMemory.ts",
+  "find": "e.project || opts.strictProject ?",
+  "replace": "false ?",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-cross-kept",
+  "file": "src/main/swarmMemory.ts",
+  "find": "{ ...opts, crossProject: false }",
+  "replace": "opts",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-loose-scoped",
+  "file": "src/main/swarmMemory.ts",
+  "find": "{ ...opts, project: undefined }",
+  "replace": "opts",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-score",
+  "file": "src/main/swarmMemory.ts",
+  "find": "out.push({ ...e, score: 1 })",
+  "replace": "out.push({ ...e, score: 0.95 })",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ },
+ {
+  "id": "r2-ipc-off",
+  "file": "src/main/index.ts",
+  "find": "      namedIds: true, // 1.63.3: a person typed",
+  "replace": "      namedIds: false, // 1.63.3: a person typed",
+  "tests": [
+   "tests/electron/mainIpcMemory.test.ts"
+  ]
+ },
+ {
+  "id": "r2-mcp-off",
+  "file": "src/main/index.ts",
+  "find": "          namedIds: true, // 1.63.3: an agent typed",
+  "replace": "          namedIds: false, // 1.63.3: an agent typed",
+  "tests": [
+   "tests/electron/mainIpcMemory.test.ts"
+  ]
+ },
+ {
+  "id": "r2-prompt-line",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": " If that id is not found, say so before doing anything else.",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "r2-strict-loose",
+  "file": "src/main/swarmMemory.ts",
+  "find": "e.project || opts.strictProject ?",
+  "replace": "e.project ?",
+  "tests": [
+   "tests/electron/swarmMemoryNamedId.test.ts"
+  ]
+ }
+]
