@@ -400,6 +400,7 @@ const api: TermpolisAPI = {
 
   // Settings ▸ Processes. Main re-scans before a kill and refuses any target that changed.
   processesScanStuck: () => ipcRenderer.invoke('processes:scan-stuck'),
+  processesCancelScan: () => ipcRenderer.invoke('processes:cancel-scan'),
   processesKillStuck: (targets, opts) =>
     ipcRenderer.invoke('processes:kill-stuck', { targets, stuckOnly: opts?.stuckOnly === true }),
 }

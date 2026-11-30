@@ -158,7 +158,17 @@ function ensureTransport(): ProcTransport | null {
   }
 }
 
-async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'id'>, timeout: number): Promise<ProcOutcome> {
+/** What a call stopped by its abort signal settles with: an outcome like any failed command, never a throw. */
+function cancelled(): ProcOutcome {
+  return { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+}
+
+async function send(
+  req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'id'>,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<ProcOutcome> {
+  if (signal?.aborted) return cancelled()
   const t = ensureTransport()
   if (!t) {
     // No host: do it here. This is the fallback, taken only while the host is down or after it has used up
@@ -167,21 +177,39 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
     // taskkill and a few user-started actions are others): tests/electron/main-thread-allowlist.json lists every
     // one and why it may stay, and tests/electron/mainThreadScan.test.ts fails on a new one.
     const r = req.kind === 'exec'
-      ? await runExec(req.bin, req.args, req.opts)
+      ? await (signal ? runExec(req.bin, req.args, req.opts, signal) : runExec(req.bin, req.args, req.opts))
       : await runShell(req.cmd, req.opts)
     // Same shape either way, so a caller can never tell (or accidentally depend on) which path ran.
     return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}) }
   }
   const id = nextId++
   return new Promise((resolve, reject) => {
+    // An abort settles the call at once and asks the host to stop the command; whatever the host answers later
+    // finds no pending call and is dropped. Every way the call settles first removes this listener.
+    const onAbort = (): void => {
+      pending.delete(id)
+      clearTimeout(timer)
+      try {
+        t.postMessage({ kind: 'cancel', id })
+      } catch { /* the host is gone, and the command with it */ }
+      resolve(cancelled())
+    }
+    const done = (): void => signal?.removeEventListener('abort', onAbort)
     const timer = setTimeout(() => {
+      done()
       pending.delete(id)
       reject(new Error(`proc host call timed out after ${timeout + CLIENT_TIMEOUT_SLACK_MS}ms`))
     }, timeout + CLIENT_TIMEOUT_SLACK_MS)
-    pending.set(id, { resolve, reject, timer })
+    pending.set(id, {
+      resolve: (v) => { done(); resolve(v) },
+      reject: (e) => { done(); reject(e) },
+      timer,
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
       t.postMessage({ ...req, id } as ProcRequest)
     } catch (e) {
+      done()
       pending.delete(id)
       clearTimeout(timer)
       reject(e)
@@ -211,9 +239,10 @@ export async function execShellOffThread(cmd: string, opts: ProcOptions = {}): P
 }
 
 /** Non-throwing variants, for the caller that reports a failed command's own output as its result
- *  rather than treating failure as an exception. */
-export function execCaptureOffThread(bin: string, args: string[], opts: ProcOptions = {}): Promise<ProcOutcome> {
-  return send({ kind: 'exec', bin, args, opts }, opts.timeout ?? DEFAULT_TIMEOUT)
+ *  rather than treating failure as an exception. An abort `signal` stops the command and settles the call
+ *  with an ABORT_ERR outcome. */
+export function execCaptureOffThread(bin: string, args: string[], opts: ProcOptions = {}, signal?: AbortSignal): Promise<ProcOutcome> {
+  return send({ kind: 'exec', bin, args, opts }, opts.timeout ?? DEFAULT_TIMEOUT, signal)
 }
 
 export function execShellCaptureOffThread(cmd: string, opts: ProcOptions = {}): Promise<ProcOutcome> {

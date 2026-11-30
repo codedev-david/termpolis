@@ -806,6 +806,8 @@ export interface TermpolisAPI {
 
   // Settings ▸ Processes — headless agents, frozen git and orphaned leftovers.
   processesScanStuck: () => Promise<IpcResponse<StuckScanView>>
+  /** Stop the scan in flight (1.63.3); true when there was one. Optional: an older main has no such channel. */
+  processesCancelScan?: () => Promise<IpcResponse<boolean>>
   /** `stuckOnly` ("Kill all stuck") also skips any target that is no longer stuck. */
   processesKillStuck: (targets: StuckKillTarget[], opts?: { stuckOnly?: boolean }) => Promise<IpcResponse<StuckKillResultView>>
 
@@ -918,6 +920,21 @@ export interface StuckScanView {
   platform: string
   totalProcesses: number
   warnings: string[]
+  /** Only when Windows' process details service (WMI) did not answer: what Get-Process alone found. Nothing in it is
+   *  stuck, and nothing can be ended from it. `processes` is then empty. */
+  basic?: BasicProcessView[]
+}
+
+export interface BasicProcessView {
+  pid: number
+  created: number
+  name: string
+  kind: 'agent' | 'git' | 'other'
+  agent?: 'claude' | 'codex' | 'gemini'
+  frozen: boolean
+  ageMs: number
+  cpuSec: number
+  memBytes: number
 }
 
 export interface StuckKillTarget {

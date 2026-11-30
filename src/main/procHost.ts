@@ -48,7 +48,13 @@ export interface ProcOptions {
   env?: Record<string, string | undefined>
 }
 
-export type ProcRequest = ProcExecMsg | ProcShellMsg
+/** Stop the exec running under `id` (Settings ▸ Processes' Cancel). Answers nothing itself: the exec answers, aborted. */
+export interface ProcCancelMsg {
+  kind: 'cancel'
+  id: number
+}
+
+export type ProcRequest = ProcExecMsg | ProcShellMsg | ProcCancelMsg
 
 export interface SerializedProcError {
   message: string
@@ -110,10 +116,11 @@ export interface RunOutcome {
   error?: unknown
 }
 
-/** argv form: no shell, so a file name full of metacharacters is one literal argument. */
-export function runExec(bin: string, args: string[], opts: ProcOptions): Promise<RunOutcome> {
+/** argv form: no shell, so a file name full of metacharacters is one literal argument. An abort `signal` ends the
+ *  command early (execFile kills it and reports ABORT_ERR). */
+export function runExec(bin: string, args: string[], opts: ProcOptions, signal?: AbortSignal): Promise<RunOutcome> {
   return new Promise((resolve) => {
-    execFile(bin, args, { ...baseOptions(opts), shell: false }, (err, stdout, stderr) => {
+    execFile(bin, args, { ...baseOptions(opts), shell: false, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
       resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(err ? { error: err } : {}) })
     })
   })
@@ -129,10 +136,27 @@ export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
   })
 }
 
+/** The execs still running, by request id, so a cancel can reach them. */
+const running = new Map<number, AbortController>()
+
+async function runExecMsg(msg: ProcExecMsg): Promise<RunOutcome> {
+  const ctl = new AbortController()
+  running.set(msg.id, ctl)
+  try {
+    return await runExec(msg.bin, msg.args, msg.opts, ctl.signal)
+  } finally {
+    running.delete(msg.id)
+  }
+}
+
 export async function handleProcMessage(msg: ProcRequest): Promise<ProcResult | null> {
+  if (msg?.kind === 'cancel') {
+    running.get(msg.id)?.abort()
+    return null
+  }
   if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell')) return null
   const { stdout, stderr, error } = msg.kind === 'exec'
-    ? await runExec(msg.bin, msg.args, msg.opts)
+    ? await runExecMsg(msg)
     : await runShell(msg.cmd, msg.opts)
   return error
     ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error) }
