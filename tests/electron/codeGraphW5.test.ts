@@ -515,7 +515,9 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
   it('a saved graph whose folder is gone (renamed in case) gives way: the folder there now claims the key, and is served', async () => {
     const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
     const other = path.join(base, 'PROJ') // never made: on Linux it was renamed to proj
-    if (process.platform === 'linux') foldCase()
+    // Read before foldCase, which makes the platform read as darwin from here on.
+    const linux = process.platform === 'linux'
+    if (linux) foldCase()
     const key = graphKeyForRoot(lower)
     const a = path.join(other, 'a.ts')
     fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: other, symbols: [rec(a, 'upper')], imports: [[a, []]] }))
@@ -536,7 +538,7 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
     // its build are refused, naming proj...
     hang.gone = null
     hang.fail = other
-    if (process.platform === 'linux') {
+    if (linux) {
       fs.mkdirSync(other)
       fs.writeFileSync(path.join(other, 'a.ts'), fn('upper'))
     }
@@ -549,7 +551,7 @@ describe('W5-3 on every OS: a refused build says which folder owns the project, 
     await openedInPane(other)
     hang.fail = null
     expect(await buildOther()).toEqual({ files: 1, symbols: 1, edges: 0 })
-    expect({ names: names(key), root: saved(key).root }).toEqual({ names: [process.platform === 'linux' ? 'upper' : 'alpha'], root: other })
+    expect({ names: names(key), root: saved(key).root }).toEqual({ names: [linux ? 'upper' : 'alpha'], root: other })
   })
 
   it("a gone folder's claim passes to a build only if no other folder took it meanwhile", async () => {
