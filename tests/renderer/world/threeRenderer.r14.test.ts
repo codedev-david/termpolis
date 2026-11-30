@@ -481,3 +481,359 @@ describe("Round 15, Codex R15 Medium and Opus R14-2 (as designed, the lead's rul
     }
   })
 })
+
+/** `a` and `b` the same camera, to 4 places. */
+function expectNear(a: Cam, b: Cam): void {
+  for (let k = 0; k < 3; k++) {
+    expect(a.pos[k]).toBeCloseTo(b.pos[k], 4)
+    expect(a.target[k]).toBeCloseTo(b.target[k], 4)
+  }
+}
+
+describe("Round 15, the lead's survivors: a kept look's check when the view is resized re-aims the camera to the size, whatever part of the check it is in", () => {
+  type Ctl = { steps: () => number; searched: () => number; block: (on: boolean) => void; resize: (w: number) => void; open: () => void }
+  /**
+   * The line framed and kept at 800 by 600 (a step a slice), `before` run (a card opened, its check taken so far), then
+   * the view made 1000 wide and frames drawn, no task run (its size has yet to hold: the settle never comes): where the
+   * camera ends, and where it was just before the resize. While `block` is on, every probe ray meets a building that is
+   * no end first, until a search begins.
+   */
+  const atResize = (before: (c: Ctl) => void): { camera: Cam; was: Cam } => {
+    fakeTimers()
+    let steps = 0
+    let searched = 0
+    let blocking = false
+    const block = new THREE.Object3D()
+    block.userData.nodeId = 'nowhere'
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      return blocking ? [{ distance: 1e-6, point: new THREE.Vector3(), object: block } as THREE.Intersection, ...real] : real
+    } as typeof cast)
+    const { r, resize } = setup(800, Infinity, 0, { lookUnits: 1, lookStep: () => { steps++ }, lookSearch: () => { searched++; blocking = false } })
+    try {
+      void r.frame(['e'], true)
+      settleAll()
+      before({ steps: () => steps, searched: () => searched, block: (on) => { blocking = on }, resize, open: () => r.setCardReserve(380, 100) })
+      const was = r.getCamera()
+      resize(1000)
+      h.frames.run(400)
+      return { camera: r.getCamera(), was }
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+  /** The card's check done (it holds), then the resize: the kept look re-aimed to 1000 beside the card. */
+  const reference = (): { camera: Cam; was: Cam } => atResize((c) => {
+    c.open()
+    settleAll()
+  })
+
+  it('a check queued, not one step of it taken: the camera goes to the kept look re-aimed to the new size (check-state-late)', () => {
+    const ref = reference()
+    expect(near(ref.camera, ref.was)).toBe(false) // the size moves the kept look
+    const queued = atResize((c) => {
+      const n = c.steps()
+      c.open()
+      h.frames.step() // the check's slice queued
+      expect(c.steps()).toBe(n)
+    })
+    expect(near(queued.was, ref.camera)).toBe(false) // left where it was, the camera would show the difference
+    expectNear(queued.camera, ref.camera)
+  })
+
+  it('a check under way: the camera goes to the kept look re-aimed to the new size (check-restart-state-false)', () => {
+    const ref = reference()
+    const during = atResize((c) => {
+      c.open()
+      h.frames.step()
+      vi.advanceTimersByTime(1)
+      cycle(2)
+      const k = c.steps()
+      cycle(1)
+      expect(c.steps()).toBeGreaterThan(k) // under way
+    })
+    expect(near(during.was, ref.camera)).toBe(false)
+    expectNear(during.camera, ref.camera)
+  })
+
+  it('a check that failed, went on searching, and was begun over as a check at a size that held: the camera goes to the kept look re-aimed to the new size (check-restart-state-kept)', () => {
+    const ref = reference()
+    const again = atResize((c) => {
+      const n = c.searched()
+      c.block(true)
+      c.open()
+      for (let i = 0; i < 3000 && c.searched() === n; i++) cycle(1)
+      expect(c.searched()).toBe(n + 1) // the check failed and its search began
+      cycle(2)
+      c.resize(1200) // the search under way
+      const k = c.steps()
+      for (let i = 0; i < 3000 && c.steps() === k; i++) cycle(1) // the size held: the search goes on, begun over as a check
+      expect(c.steps()).toBeGreaterThan(k)
+      cycle(2)
+      expect(c.searched()).toBe(n + 1) // still the check, not a search again
+    })
+    expect(near(again.was, ref.camera)).toBe(false)
+    expectNear(again.camera, ref.camera)
+  })
+})
+
+describe("Round 15, the lead's survivors: a settle's check ends the check it replaces (held-never-drop)", () => {
+  it('a check paused by a resize, the next size held and its check done in its first slice: nothing of the framing is left to come, so opening a building moves no camera', () => {
+    fakeTimers()
+    let slow = false
+    let rays = 0
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    // While slow, each ray takes 10 ms: a slice (5 ms) ends after its first ray.
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      if (slow) {
+        rays++
+        h.frames.advance(10)
+      }
+      return cast.apply(this, a)
+    } as typeof cast)
+    const { r, resize } = setup(800, Infinity, 5)
+    try {
+      void r.frame(['e'], true)
+      settleAll()
+      r.setCardReserve(380, 100)
+      settleAll() // the card's check holds
+      slow = true
+      resize(1200)
+      for (let i = 0; i < 3000 && rays === 0; i++) cycle(1) // the size held: its check begun, a ray a slice
+      expect(rays).toBeGreaterThan(0)
+      slow = false
+      resize(1000) // that check paused; once this size holds its check runs whole in its first slice
+      settleAll()
+      h.frames.run(400)
+      const held = r.getCamera()
+      r.setExploded('q')
+      settleAll()
+      h.frames.run(400)
+      expectNear(r.getCamera(), held)
+      // A framing of the line asked for again there lands elsewhere: a camera that stayed is one nothing asked to move.
+      void r.frame(['e'], true)
+      settleAll()
+      h.frames.run(400)
+      expect(near(r.getCamera(), held)).toBe(false)
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("Round 15, the lead's survivors: a probe's hits are judged on its own ray after every yield, whatever a click picked meanwhile (pick-node-scan-no-aim, pick-edge-scan-no-aim, sort-merge-no-again)", () => {
+  type Serve = (real: THREE.Intersection[], e: THREE.Mesh, at: THREE.Vector3) => THREE.Intersection[]
+  /**
+   * The line framed at 800, a step a slice (a cap of 3000 units), every probe ray served `serve` of its real hits but
+   * the lines' (line e is put in by `serve`), and line e touched only by a ray that is not the probe's own (`touch`
+   * 'other'), or by every ray (`touch` 'all': each end hidden behind it). With `picks`, a pointer pick between every two
+   * steps. Where the camera lands, and how many lines were tested on the probe's ray.
+   */
+  const landing = (serve: Serve, picks: boolean, touch: 'other' | 'all' = 'other'): { camera: Cam; judged: number } => {
+    fakeTimers()
+    const { r } = setup(800, 0, 0, { lookUnits: 3000 })
+    const e = tubeOf('e')
+    const at = ringAt(e, 12)
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const seg = THREE.Ray.prototype.distanceSqToSegment
+    let picking = false
+    let shared: THREE.Ray | null = null
+    let last: number[] = []
+    let judged = 0
+    const spies = [
+      vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+        const real = cast.apply(this, a)
+        if (picking) return real
+        shared = this.ray
+        last = [...this.ray.origin.toArray(), ...this.ray.direction.toArray()]
+        return serve(real.filter((h) => typeof h.object.userData.edgeId !== 'string'), e, at)
+      } as typeof cast),
+      vi.spyOn(THREE.Ray.prototype, 'distanceSqToSegment').mockImplementation(function (this: THREE.Ray, ...a: Parameters<typeof seg>) {
+        if (picking || this !== shared) return seg.apply(this, a)
+        judged++
+        const own = [...this.origin.toArray(), ...this.direction.toArray()].every((v, k) => v === last[k])
+        return touch === 'all' || !own ? 0 : 1e12
+      } as typeof seg),
+    ]
+    try {
+      void r.frame(['e'], true)
+      let idle = 0
+      let i = 0
+      for (; i < 20000 && idle < 2; i++) {
+        h.frames.step()
+        if (picks) {
+          picking = true
+          r.pick(10, 10) // the pointer over the canvas's corner: the shared ray aimed there
+          picking = false
+        }
+        idle = vi.getTimerCount() === 0 ? idle + 1 : 0
+        vi.advanceTimersByTime(1)
+      }
+      expect(i).toBeLessThan(20000) // the search ended
+      h.frames.run(400)
+      return { camera: r.getCamera(), judged }
+    } finally {
+      for (const s of spies) s.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+  const thing = new THREE.Object3D()
+  const nowhere = new THREE.Vector3()
+  const junk = (n: number, from: number, by: number): THREE.Intersection[] =>
+    Array.from({ length: n }, (_, i) => ({ distance: from + by * i, point: nowhere, object: thing }) as THREE.Intersection)
+  const lineHit = (e: THREE.Mesh, at: THREE.Vector3): THREE.Intersection => ({ distance: 1e-4, point: at.clone(), object: e }) as THREE.Intersection
+
+  // Line e first, then more hits than a step holds before the buildings: the nearest-building scan yields last.
+  const nodeScan = (n: number): Serve => (real, e, at) => [lineHit(e, at), ...junk(n, 2e-4, 1e-9), ...real]
+  // More hits than a step holds before line e: the line scan yields last.
+  const edgeScan = (n: number): Serve => (real, e, at) => [...junk(n, 1e-9, 1e-9), lineHit(e, at), ...real]
+  // Line e and the buildings, then two runs behind them interleaved: the merge yields last.
+  const merge = (n: number): Serve => (real, e, at) => [lineHit(e, at), ...real, ...junk(n, 1e6, 2), ...junk(n, 1e6 + 1, 2)]
+
+  it('the line tested on the ray it was cast on decides the look: hidden behind it everywhere, the camera lands elsewhere', () => {
+    const plain = landing(nodeScan(3100), false)
+    const hidden = landing(nodeScan(3100), false, 'all')
+    expect(plain.judged).toBeGreaterThan(0)
+    expect(near(plain.camera, hidden.camera)).toBe(false)
+  })
+
+  it.each([
+    ['the nearest-building scan', nodeScan, 3100], ['the nearest-building scan', nodeScan, 3700], ['the nearest-building scan', nodeScan, 4300],
+    ['the line scan', edgeScan, 3100], ['the line scan', edgeScan, 3700], ['the line scan', edgeScan, 4300],
+    ['the merge', merge, 1600], ['the merge', merge, 1900], ['the merge', merge, 2200],
+  ] as const)('%s yielding before the line is tested (%i hits): a pick between every two steps changes no landing', (_, serve, n) => {
+    const still = landing(serve(n), false)
+    const picked = landing(serve(n), true)
+    expect(picked.judged).toBeGreaterThan(0)
+    expectNear(picked.camera, still.camera)
+  }, 120_000)
+})
+
+describe("Round 15, the lead's survivors: the sort of a probe's hits", () => {
+  it('three runs, the last one odd: no hit is lost in the merge, so the building at its end still shows (sort-odd-run-dropped)', () => {
+    const solidOf = (real: THREE.Intersection[]): THREE.Intersection[] =>
+      real.filter((h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds)).slice(0, 1)
+    const land = (serve: (real: THREE.Intersection[]) => THREE.Intersection[]): Cam => {
+      fakeTimers()
+      const { r } = setup(800, Infinity, Infinity)
+      const cast = THREE.Raycaster.prototype.intersectObjects
+      const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+        return serve(cast.apply(this, a))
+      } as typeof cast)
+      try {
+        void r.frame(['e'], true) // the search whole in the framing's own task
+        h.frames.run(400)
+        return r.getCamera()
+      } finally {
+        spy.mockRestore()
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const thing = (d: number): THREE.Intersection => ({ distance: d, point: new THREE.Vector3(), object: new THREE.Object3D() }) as THREE.Intersection
+    const alone = land((real) => solidOf(real)) // each ray: the building it meets first
+    const none = land(() => []) // each ray: nothing (no end shows)
+    expect(near(alone, none)).toBe(false) // the building a ray meets decides the look
+    // Runs [3], [2], [1, building]: merged two by two, the odd third run carried over and merged next.
+    const runs = land((real) => [thing(3e-3), thing(2e-3), thing(1e-3), ...solidOf(real)])
+    expectNear(runs, alone)
+  })
+
+  /** The line framed, the first three probe rays crowded with `crowd()` behind their real hits, a step a slice: the frames until the search ends, and where the camera lands. */
+  const crowded = (crowd: () => THREE.Intersection[]): { frames: number; camera: Cam } => {
+    fakeTimers()
+    const { r } = setup(800, 0, 0)
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    let served = 0
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      if (served >= 3) return real
+      served++
+      return [...real, ...crowd()]
+    } as typeof cast)
+    try {
+      void r.frame(['e'], true)
+      let frames = 0
+      let idle = 0
+      for (; frames < 20000 && idle < 2; frames++) {
+        h.frames.step()
+        idle = vi.getTimerCount() === 0 ? idle + 1 : 0
+        vi.advanceTimersByTime(1)
+      }
+      expect(served).toBe(3)
+      expect(frames).toBeLessThan(20000) // the search ended
+      h.frames.run(400)
+      return { frames, camera: r.getCamera() }
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+
+  it('20000 hits at one distance, as three gives them sorted: one run, sorted no slower than 20000 at different distances (sort-run-ties-split)', () => {
+    const thing = new THREE.Object3D()
+    const tied = crowded(() => Array.from({ length: 20000 }, () => ({ distance: 1e6, point: new THREE.Vector3(), object: thing }) as THREE.Intersection))
+    const apart = crowded(() => Array.from({ length: 20000 }, (_, i) => ({ distance: 1e6 + i, point: new THREE.Vector3(), object: thing }) as THREE.Intersection))
+    expect(tied.frames).toBe(apart.frames) // the camera lands on the same frame
+    expectNear(tied.camera, apart.camera)
+  }, 120_000)
+
+  it('20000 hits in falling order (20000 runs): no step of the sort reads more hits than the units it spent, and the search lands where it does without them (sort-scan-free, sort-merge-free)', () => {
+    const plain = (): Cam => {
+      fakeTimers()
+      const { r } = setup(800, Infinity, Infinity)
+      try {
+        void r.frame(['e'], true)
+        h.frames.run(400)
+        return r.getCamera()
+      } finally {
+        r.dispose()
+        vi.useRealTimers()
+      }
+    }
+    const still = plain()
+    const steps: { units: number; reads: number }[] = []
+    let reads = 0
+    fakeTimers()
+    const { r } = setup(800, Infinity, Infinity, { lookStep: (u) => { steps.push({ units: u, reads }); reads = 0 } })
+    const thing = new THREE.Object3D()
+    const crowd = Array.from({ length: 20000 }, (_, i) => {
+      const out = { point: new THREE.Vector3(), object: thing } as THREE.Intersection
+      Object.defineProperty(out, 'distance', { get: () => { reads++; return 1e6 + 20000 - i } })
+      return out
+    })
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    let served = 0
+    let on = false
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      if (!on || served >= 3) return real
+      served++
+      return [...real, ...crowd]
+    } as typeof cast)
+    try {
+      steps.length = 0
+      on = true
+      void r.frame(['e'], true) // the search whole in the framing's own task
+      on = false
+      expect(served).toBeGreaterThan(0)
+      // Each unit of the sort, finding the runs or merging them, reads at most the two hits it compares.
+      expect(steps.filter((s) => s.reads > 2 * s.units)).toEqual([])
+      expect(steps.filter((s) => s.reads > 0).length).toBeGreaterThan(15) // the merge's passes spread over steps
+      expect(Math.max(...steps.map((s) => s.units))).toBeLessThanOrEqual(LOOK_UNITS)
+      h.frames.run(400)
+      expectNear(r.getCamera(), still) // the crowd, behind every building, changed no pick
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }, 120_000)
+})
