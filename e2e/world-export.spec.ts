@@ -212,7 +212,7 @@ test.describe.serial('Lumopolis export in the real app', () => {
     }
   })
 
-  test('2a. the exported world draws the Holotable look, at the tier the engine picks, with the panels the app shows at that tier (look spec 5)', async () => {
+  test('2a. an exported world draws the Holotable look, at the tier the engine picks, with the panels the app shows at that tier (look spec 5)', async () => {
     const file = path.join(outDir, 'notes world.html')
     expect(fs.existsSync(file), 'test 2 exported the world').toBe(true)
     const opened = await openOffline(file)
@@ -251,7 +251,7 @@ test.describe.serial('Lumopolis export in the real app', () => {
     }
   })
 
-  test('2b. without WebGL the exported world shows the 2D map, in the same palette, with opaque panels (look spec 5.3)', async () => {
+  test('2b. an exported world without WebGL shows the 2D map in the same palette, with opaque panels (look spec 5.3)', async () => {
     const file = path.join(outDir, 'notes world.html')
     const opened = await openOffline(file, { noWebGL: true })
     try {
