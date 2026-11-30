@@ -78,3 +78,6 @@ mobile/store/shots/
 
 # Router evaluation output (prompts from local transcripts)
 .router-eval/
+
+# world-chunk-asar.spec.ts packs the built out/ here, under the repo, and removes it after
+.asar-proof-*/

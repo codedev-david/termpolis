@@ -118,21 +118,35 @@ test.describe('the real build, packed into app.asar', () => {
   let project: string
   let userDataDir: string | undefined
 
+  const STAGING_PREFIX = '.asar-proof-'
+  /** Removes a staging folder; on Windows the app's handle on app.asar can outlive its quit by a moment. */
+  const removeStaging = (dir: string): void => {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }) } catch { /* still held: the next run removes it */ }
+  }
+
   test.beforeAll(async () => {
     test.setTimeout(240_000)
     ensureE2eBuild()
-    staging = fs.mkdtempSync(path.resolve('.asar-proof-'))
+    // A run killed before its afterAll leaves its folder: remove any.
+    for (const f of fs.readdirSync('.')) if (f.startsWith(STAGING_PREFIX)) removeStaging(path.resolve(f))
+    staging = fs.mkdtempSync(path.resolve(STAGING_PREFIX))
     const src = path.join(staging, 'src')
     fs.mkdirSync(src)
     fs.copyFileSync(path.resolve('package.json'), path.join(src, 'package.json'))
     fs.cpSync(path.resolve('out'), path.join(src, 'out'), { recursive: true })
     await createPackage(src, path.join(staging, 'app.asar'))
+    // The built World chunk and its entry, kept with the run's results for the audit of its top-level code.
+    const keep = path.resolve('test-results', 'world-chunk')
+    fs.mkdirSync(keep, { recursive: true })
+    const assets = path.resolve('out', 'renderer', 'assets')
+    for (const f of fs.readdirSync(assets)) if (f.endsWith('.js') && (f === 'lumopolis-world.js' || f.startsWith('index-'))) fs.copyFileSync(path.join(assets, f), path.join(keep, f))
     project = makeRepo('asar', PROJECT_FILES)
   })
 
+  // Runs whether the test passed or failed (and after a failed beforeAll).
   test.afterAll(() => {
     removeDirs([project, ...(userDataDir ? [userDataDir] : [])])
-    try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* still held */ }
+    if (staging) removeStaging(staging)
   })
 
   test('the retry address loads the built World chunk afresh, and the hang switch is ignored', async () => {
