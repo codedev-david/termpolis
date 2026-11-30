@@ -15,7 +15,7 @@
 // can't be driven safely, it says why and types nothing more: the user's terminal is never handed a
 // command to type. Every key goes out through the switch's one gate (switchGate.ts, HOLD-C R4), which
 // also records the resumed agy's start as its line's Enter goes out.
-import { EXIT_COMMAND, carryForSwitch, refusalWords, relaunchCommand } from '../shared/accountSwitch'
+import { EXIT_COMMAND, NO_HOOK_WHY, carryForSwitch, refusalWords, relaunchCommand } from '../shared/accountSwitch'
 import type { AgyStepOutcome, AgyStepRequest } from '../shared/accountSwitch'
 import { familyOf } from '../shared/agentAccounts'
 import {
@@ -23,7 +23,7 @@ import {
   look, relaunchLockReason, releaseLease, typeAtPrompt, typeIntoBox, watchOutcome,
 } from './accountSwitch'
 import type { AgentStartRecord, Lease, OsMemo, SwitchIO } from './accountSwitch'
-import { switchGate } from './switchGate'
+import { shellUnhooked, switchGate } from './switchGate'
 import type { SwitchGate } from './switchGate'
 
 /** Variables that make agy sign in without its own Google sign-in: /logout signs nothing out then
@@ -127,6 +127,9 @@ export async function runAgyStep(req: AgyStepRequest, ctx: AgyContext): Promise<
   const id = req.terminalId
   const family = familyOf(req.shellType)
   if (!family) return { kind: 'refused', why: 'Termpolis can\'t type into this terminal\'s shell' }
+  // A shell that never says when it takes a line (bash before 4.4, macOS's own /bin/bash): its gate would refuse every key, so either
+  // step says why now, with nothing typed (HOLD-C R8 HC-8).
+  if (shellUnhooked(io, id)) return { kind: 'refused', why: NO_HOOK_WHY }
 
   if (req.step === 'exit') {
     const env = agyEnvAuth(ctx.env)

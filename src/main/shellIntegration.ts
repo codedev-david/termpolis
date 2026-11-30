@@ -59,6 +59,7 @@ import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
  * paints, so the switch reads the prompt's line off the screen against it, H7-1). `;C` is an accepted mark, printed as the shell takes a
  * line; `;2` a continuation mark, printed at the end of the shell's continuation prompt (bash's PS2, zsh's PROMPT2, fish's open line,
  * H7-2). Whether a line was entered is read from these marks or from the drawn screen, never from line feeds: readline wraps long lines.
+ * bash before 4.4 (macOS's own /bin/bash) prints only a plain prompt mark, ahead of its prompt (R8 HC-8): the switch types nothing into it.
  *
  * cmd has none (H7-3): it gets no shell keys, ever, and its integration keeps the folder report and the git dot alone. Its PROMPT is in
  * the environment of every program it runs, so a nonce in it would be no secret.
@@ -738,7 +739,8 @@ export function integrationEnv(
       // The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
       // person's own command, which may set PS1 (a prompt theme). What follows the nonce is in __termpolis_ht, worked out at each prompt.
       // bash 4.4 and later print PS0 as they take a line to run it: the accepted mark (HOLD-C R6 H6-3), put back at the end of PS0 at
-      // every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash 3.2 has no PS0.
+      // every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash before 4.4 has no
+      // PS0, and gets none of these marks (see the mark below).
       // The continuation mark (R7 H7-2) ends PS2 the same way: bash prints PS2 for a line that is not done (an open loop, quote or
       // heredoc). Under ConPTY (Git Bash, MSYS2, Cygwin) the prompt mark also carries the prompt's last line as drawn (R7 H7-1):
       // ConPTY passes the mark ahead of the text it paints, so the switch reads the line off the screen against it. That is PS1's last
@@ -749,13 +751,17 @@ export function integrationEnv(
         `while [[ $__termpolis_t == *$'\\001'*$'\\002'* ]]; do __termpolis_r="\${__termpolis_t#*$'\\001'}"; ` +
         `__termpolis_t="\${__termpolis_t%%$'\\001'*}\${__termpolis_r#*$'\\002'}"; done; ` +
         `if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( \${#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi`
-      const mark = `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\${__termpolis_ht}\\a\\]'; __termpolis_p2='\\[\\e]7378;\${__termpolis_pn};2\\a\\]'; ` +
-        `__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; ` +
+      // bash before 4.4 (macOS's own /bin/bash is 3.2) gets none of these marks in its prompts (HOLD-C R8 HC-8): its readline miscounts
+      // a prompt's invisible characters past the first row of a wrapped prompt and draws the cursor too far right. It prints a plain
+      // prompt mark from PROMPT_COMMAND instead, before the prompt is drawn, which says no ";H": the switch types nothing into it.
+      const mark = `__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; ` +
+        `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\${__termpolis_ht}\\a\\]'; __termpolis_p2='\\[\\e]7378;\${__termpolis_pn};2\\a\\]'; ` +
         `__termpolis_p0='\\e]7378;\${__termpolis_pn};C\\a'; ` +
-        `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; fi; ` +
+        `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; ` +
         `case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac; ` +
         `case "\${PS2-}" in *"$__termpolis_p2") ;; *) PS2="\${PS2-}$__termpolis_p2";; esac; ` +
-        `if [[ $__termpolis_ht == ';H' ]]; then case "\${OSTYPE-}" in msys*|cygwin*) ${tail};; esac; fi`
+        `case "\${OSTYPE-}" in msys*|cygwin*) ${tail};; esac; ` +
+        `else builtin printf '\\033]7378;%s\\007' "\${__termpolis_pn-}"; fi`
       const prior = existing.PROMPT_COMMAND
       // Ours first: if the user's own command errors or exits non-zero, the report has
       // already been written.

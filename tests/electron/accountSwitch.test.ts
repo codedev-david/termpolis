@@ -22,7 +22,7 @@ import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitc
 import type { AgentAccount } from '../../src/shared/agentAccounts'
 import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExitOutput'
 import { FakeTerminal, ID, ID2, keys, typeAt, arm } from './_switchTerminal'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { HOOKED_MARK } from '../../src/main/shellIntegration'
 import type { TermScript } from './_switchTerminal'
 import { MARK_WAIT_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
@@ -366,7 +366,7 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   // "only the shell is left" outweighs a box at the foot, and the user's word goes on: once the agent was seen running (H4-5, F4), and
   // with the shell's verified mark the latest thing there (HOLD-C R5 H5-1W/U; ConPTY passes the mark on before it paints the prompt).
   it('goes on at the user\'s word where the OS says only the shell is left, though the agent\'s last frame is still at the foot', async () => {
-    const back = (t: FakeTerminal): void => { t.mode = 'shell'; t.goneAt = 0; t.out += PROMPT_MARK }
+    const back = (t: FakeTerminal): void => { t.mode = 'shell'; t.goneAt = 0; t.out += HOOKED_MARK }
     const r = await run(claude(), {}, { assumeExited: true }, back)
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome.kind).not.toBe('exit-unconfirmed')
