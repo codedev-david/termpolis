@@ -228,3 +228,36 @@ describe("the Welcome screen and the palette, when the agent's preferred account
     expect(created[0].slice(5)).toEqual(['acc_a', 'claude'])
   })
 })
+
+// HOLD-C R8 HC-9: the Welcome screen and the launch shortcuts start their agent in the shell the sidebar's built-in profiles do: zsh
+// on macOS (never /bin/bash 3.2, which every switch refuses), bash on Linux, PowerShell on Windows as before.
+describe('the shell an agent launched from the Welcome screen or the palette starts in (HOLD-C R8 HC-9)', () => {
+  const original = navigator.platform
+  const on = (platform: string): void => { Object.defineProperty(navigator, 'platform', { value: platform, configurable: true }) }
+  afterEach(() => on(original))
+  const shells = (list: Array<[string, string]>): void => {
+    api.getAvailableShells = vi.fn(async () => ({ success: true, data: list.map(([type, executable]) => ({ type, label: type, executable })) }))
+  }
+
+  it.each([
+    ['macOS', 'MacIntel', [['zsh', '/bin/zsh'], ['bash', '/bin/bash']], 'zsh'],
+    ['Linux', 'Linux x86_64', [['bash', '/bin/bash'], ['zsh', '/usr/bin/zsh']], 'bash'],
+    ['Windows', 'Win32', [['powershell', 'powershell.exe'], ['gitbash', 'bash.exe']], 'powershell'],
+  ] as const)('on %s, from the Welcome screen and from the palette', async (_name, platform, list, want) => {
+    on(platform)
+    shells(list as unknown as Array<[string, string]>)
+    accountsBridge(() => null)
+    render(<App />)
+    await settle()
+    fireEvent.click(await screen.findByTestId('welcome-claude'))
+    await settle()
+    await act(async () => { (window as any).__openCommandPalette(true) })
+    fireEvent.click(await screen.findByTestId('palette-claude'))
+    await settle()
+    expect(created.map((c) => c[1])).toEqual([want, want])
+    const { launchAgents } = await import('../../src/renderer/src/lib/agentLaunch')
+    const calls = (launchAgents as unknown as ReturnType<typeof vi.fn>).mock.calls.slice(-2)
+    expect(calls.map((c) => (c[0] as Array<Record<string, unknown>>)[0].shellType)).toEqual([want, want])
+    expect(useTerminalStore.getState().terminals.map((t) => t.shellType)).toEqual([want, want])
+  })
+})

@@ -28,15 +28,19 @@ export const AGENT_ICON_IMAGES: Readonly<Record<'codex' | 'gemini', string>> = {
   gemini: antigravityIcon,
 }
 
+/** The shell of a built-in profile: the agent's default shell for this system (agentShellType), not one named shell (HOLD-C R8 HC-9).
+ *  A profile the user saves names its own shell, and keeps it. */
+export const AGENT_SHELL = 'agent-default'
+
 /**
  * The three built-in AI agents. Always rendered first in the sidebar and always
  * mapped to launch shortcuts 1..3, so this order is load-bearing. Gemini launches the
  * Antigravity CLI (`agy`), Gemini's current command-line entry point, hence its name.
  */
 export const DEFAULT_AI_PROFILES: AIProfile[] = [
-  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: 'bash', color: '#D97706' },
-  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: 'bash', color: '#10B981' },
-  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: 'bash', color: '#4285F4' },
+  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: AGENT_SHELL, color: '#D97706' },
+  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: AGENT_SHELL, color: '#10B981' },
+  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: AGENT_SHELL, color: '#4285F4' },
 ]
 
 /** What the Welcome screen and the launch shortcuts start for a built-in agent id: the sidebar
@@ -47,7 +51,25 @@ export function agentLaunchConfig(id: string): { name: string; command: string; 
   return p ? { name: p.name, command: p.command, color: p.color } : null
 }
 
+/**
+ * The shell an agent of a built-in profile starts in (HOLD-C R8 HC-9). On macOS, zsh: macOS's login shell since Catalina, and its
+ * "bash" is /bin/bash 3.2, which never says when it takes a line, so the account switch would refuse every switch of an agent in it.
+ * zsh is on every macOS Termpolis runs on, so it is zsh too before the shell list has landed; bash only where zsh is missing.
+ * Elsewhere bash, as before: Git Bash on Windows where it is installed.
+ */
+export function agentShellType(availableShells: ShellInfo[]): ShellType {
+  if (navigator.platform.startsWith('Mac') && (availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))) return 'zsh'
+  return resolveShellType('bash', availableShells)
+}
+
+/** The shell the Welcome screen's agent buttons and the launch shortcuts start their agent in: PowerShell on Windows, as before, and
+ *  the built-in profiles' shell everywhere else (agentShellType), so macOS gets zsh there too (HOLD-C R8 HC-9). */
+export function welcomeShellType(availableShells: ShellInfo[]): ShellType {
+  return navigator.platform.startsWith('Win') ? 'powershell' : agentShellType(availableShells)
+}
+
 export function resolveShellType(profileShell: string, availableShells: ShellInfo[]): ShellType {
+  if (profileShell === AGENT_SHELL) return agentShellType(availableShells)
   const available = availableShells.map(s => s.type)
   if (profileShell === 'bash') {
     // On Windows, prefer gitbash if available
