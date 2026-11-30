@@ -55,21 +55,30 @@ describe('src/main/index.ts footprint', () => {
     expect(named).toEqual(['installLoopGovernor', 'whenNotShed'])
     // 1.54.5: whenNotShed is awaited only by background passes, never on the typing path: memory:reflect-session (wire
     // step), and the code index of memory:ingest-code (before the sweep, and as its pause) and code-graph:build (HP-3).
-    // 2.0: code-graph:build's index lives in buildGraphFor, which Lumopolis also starts (not awaited) for a
-    // never-indexed project's first world, so that one call serves both.
-    const channelOf = (n: ts.Node): string | null => {
+    // 2.0 (WP6 R3): every code-graph sweep in index.ts is built by buildGraphFor, the one place that hands the sweep its
+    // pause. memory:ingest-code, code-graph:build and Lumopolis's first-world index (indexInBackground, not awaited)
+    // each call it, so each of them pauses its sweep through it.
+    // ownerOf names the IPC channel whose handler holds a call, or else the named function that holds it.
+    const ownerOf = (n: ts.Node): string | null => {
       for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
         if (ts.isCallExpression(p) && p.expression.getText() === 'ipcMain.handle' && ts.isStringLiteral(p.arguments[0])) return p.arguments[0].text
-        if (ts.isFunctionDeclaration(p) && p.name?.text === 'buildGraphFor') return 'code-graph:build'
+        if (ts.isFunctionDeclaration(p) && p.name) return p.name.text
       }
       return null
     }
     // A code-graph sweep's own pause is sweepPause (./sweepPause), which waits for the governor and for typing quiet:
-    // so whenNotShed is called directly only before memory:ingest-code's sweep and by memory:reflect-session, and each
-    // sweep (memory:ingest-code's, and buildGraphFor's for code-graph:build) is handed sweepPause.
-    expect(callsTo(text, 'whenNotShed').map(channelOf).sort()).toEqual(['memory:ingest-code', 'memory:reflect-session'])
+    // so whenNotShed is called directly only before memory:ingest-code's sweep and by memory:reflect-session.
+    expect(callsTo(text, 'whenNotShed').map(ownerOf).sort()).toEqual(['memory:ingest-code', 'memory:reflect-session'])
     expect(importsFrom(text, './sweepPause')).toHaveLength(1)
-    expect(callsTo(text, 'sweepPause').map(channelOf).sort()).toEqual(['code-graph:build', 'memory:ingest-code'])
+    // The sweep is built in buildGraphFor alone, and is handed sweepPause there: no sweep in index.ts runs unpaused.
+    const builds = callsTo(text, 'buildCodeGraph')
+    expect(builds.map(ownerOf)).toEqual(['buildGraphFor'])
+    const pauseArg = (builds[0].arguments[0] as ts.ObjectLiteralExpression).properties
+      .find((p) => p.name?.getText() === 'pause')
+    expect(pauseArg?.getText()).toBe('pause: () => sweepPause()')
+    expect(callsTo(text, 'sweepPause').map(ownerOf)).toEqual(['buildGraphFor'])
+    // ...and the ingest handler reaches that pause by building its graph through buildGraphFor, as code-graph:build does.
+    expect(callsTo(text, 'buildGraphFor').map(ownerOf).sort()).toEqual(['code-graph:build', 'indexInBackground', 'memory:ingest-code'])
   })
 
   it('registers the other lanes’ pausables once, right after the governor is installed (shedRegistrations.ts)', () => {
