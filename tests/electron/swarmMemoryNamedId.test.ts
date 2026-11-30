@@ -82,7 +82,8 @@ describe('memorySearch finds a memory by its id when the search asks for it (1.6
     const { note } = await handoffAndEcho()
     const res = await byId({ query: note, limit: 10, diversify: true })
     expect(res[0]).toMatchObject({ id: note, score: 1 })
-    expect(res.slice(1).every((r) => r.score < 1)).toBe(true)
+    const { echo } = { echo: '' }
+    expect(res.map((r) => `${r.id === note ? 'NOTE' : r.kind}:${r.score.toPrecision(17)}`)).toEqual(['DIAG'])
   })
 
   it('at most 10 ids are taken from one query, the first 10 in the order named', async () => {
