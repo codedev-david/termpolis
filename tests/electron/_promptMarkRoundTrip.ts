@@ -36,7 +36,8 @@ export interface MarkCommands {
 export interface MarkOptions {
   /** The pty's size, which the screen is replayed at. */
   size: { cols: number; rows: number }
-  /** Whether the shell's integration prints accepted marks (PowerShell with PSReadLine, bash 4.4+, zsh, fish); cmd does not. */
+  /** Whether the shell's integration prints accepted marks (PowerShell with PSReadLine, bash 4.4+, zsh, fish); bash before 4.4 does not,
+   *  and the gate refuses its every key (HOLD-C R8 HC-8). */
   hooked: boolean
   /** How long each wait may take. */
   ms?: number
@@ -125,6 +126,30 @@ export async function promptMarksEndToEnd(sh: MarkedShell, nonce: string, cmd: M
 
   await until(() => state().marks > 0, 'verified prompt mark')
   expect(state().hooked, 'the prompt mark says whether the shell prints accepted marks (;H)').toBe(opts.hooked)
+  if (!opts.hooked) {
+    // A shell that never says when it takes a line (bash before 4.4, HOLD-C R8 HC-8): its marks are plain, printed ahead of its prompt,
+    // so the gate lets out no key, the reason said, whatever the screen shows. The test types a line itself: its output and the next
+    // prompt's mark arrive, still plain, with no accepted mark, and the gate still refuses.
+    await pause(400)
+    expect(rule(''), 'the rule at a plain mark').toBe('no-hook')
+    await refused(cmd.say, 'no-hook')
+    await refused('\x05\x15', 'no-hook')
+    const at = state().marks
+    sh.write(`${cmd.say}\r`)
+    await until(() => state().marks > at && shown.includes(cmd.said), `"${cmd.said}" and the next prompt's mark`)
+    await pause(400)
+    expect(state()).toMatchObject({ hooked: false, entered: false })
+    expect(accepted(), 'no accepted mark from a shell without the hook').toBe(0)
+    // The mark is no part of the prompt: the prompt is drawn after it.
+    expect(shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD) + PROMPT_MARK_HEAD.length + 1).trim(), 'the prompt, after its mark').not.toBe('')
+    expect(rule(cmd.say)).toBe('no-hook')
+    await refused('\r', 'no-hook')
+    expect(log).toEqual([])
+    state()
+    expect(shown).not.toContain(nonce)
+    expect(sh.out()).toContain(nonce)
+    return
+  }
   await settledAtPrompt('at the first prompt')
 
   // Typed by the gate, not entered: the rule holds with the line as the draft. Entered by the gate: the shell takes it (an accepted mark

@@ -21,7 +21,6 @@ import {
   LUMOPOLIS_USAGE,
   PROMPT_NONCE_CHARS,
   PROMPT_NONCE_ENV,
-  ACCEPT_MARK,
   PROMPT_MARK_HEAD,
   BASH_LOGIN_ENV,
   createPromptMarkFilter,
@@ -430,10 +429,40 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
     try { await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: bashHooked(bashPath!) }) } finally { sh.kill() }
   }, 60_000)
 
+  // HOLD-C R8 HC-8: macOS's own /bin/bash is 3.2, whatever bash is first on PATH. Its prompt and its PS2 carry no mark (bash 3.2's
+  // readline miscounts a wrapped prompt's invisible bytes), the plain mark is printed ahead of the prompt, and the gate types nothing.
+  const macBash = process.platform === 'darwin' && existsSync('/bin/bash') ? '/bin/bash' : null
+  it.skipIf(!!bashSkip || !macBash)('macOS /bin/bash 3.2: plain marks, no mark in its prompts, and the gate refuses every key', async () => {
+    expect(bashHooked(macBash!), '/bin/bash on macOS is older than 4.4').toBe(false)
+    const root = mkdtempSync(join(tmpdir(), 'tp-mark-bash32-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    mkdirSync(home)
+    writeFileSync(join(home, '.bash_profile'), "PS1='$ '\nPS2='> '\n")
+    const env0 = baseEnv(home, null, spacedFolder(root))
+    const nonce = promptNonce()
+    const { args, env } = asTerminalManager('bash', root, env0, nonce)
+    const sh = start(macBash!, args, env, root)
+    try {
+      await promptMarksEndToEnd(sh, nonce, POSIX_MARKS, { size: SIZE, hooked: false })
+      // The prompts themselves, printed: no 7378 in either.
+      const at = sh.out().length
+      sh.write(`printf '<%s|%s>\\n' "$PS1" "$PS2"\r`)
+      for (const t0 = Date.now(); !/<[^\n]*\|[^\n]*>\r?\n/.test(sh.out().slice(at));) {
+        if (Date.now() - t0 > 20_000) throw new Error(`no prompts printed: ${JSON.stringify(sh.out().slice(at))}`)
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      const printed = /<([^\n]*)\|([^\n]*)>\r?\n/.exec(sh.out().slice(at))!
+      expect(printed[1]).toBe('$ ')
+      expect(printed[2]).toBe('> ')
+    } finally { sh.kill() }
+  }, 60_000)
+
   // The R5 regression on macOS: a prompt longer than the pane, and a line typed at it that wraps again. Where the terminal's own wrap
   // joins the rows, the screen from the mark to the cursor is one logical line and the rule holds; where readline breaks the row with a
   // line feed (bash 3.2 does), the rows are not joined by a real wrap and the rule refuses (Opus R6 L3): nothing is typed on a guess.
-  // With the line entered and running the rule refuses either way. Read with the accepted marks taken out, it is the rule bash 3.2 gets.
+  // With the line entered and running the rule refuses either way. bash before 4.4 prints no accepted mark, so the gate types nothing into
+  // it at all (HOLD-C R8 HC-8): its every key is refused, 'no-hook', at the first prompt.
   // The keys go through the gate and its write log is asserted (H7-7); the running line waits on `read`, which the test answers, never a
   // fixed sleep.
   it.skipIf(!!bashSkip)('bash: a long prompt and a long line, wrapped on a narrow pane (the screen rule)', async () => {
@@ -457,10 +486,7 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
         return filter.state()
       }
       const full = viewOf(() => (state(), shown), size, state)
-      // bash 3.2's view: no accepted marks, so only the screen tells.
-      const bare = (): string => (state(), shown.split(ACCEPT_MARK).join(''))
-      const old = viewOf(bare, size, () => ({ ...state(), entered: false, hooked: false }))
-      const both = (draft: string): Array<string | null> => [promptRule(full, 't', 0, draft), promptRule(old, 't', 0, draft)]
+      const both = (draft: string): Array<string | null> => [promptRule(full, 't', 0, draft)]
       const until = async (ok: () => boolean, what: string): Promise<void> => {
         // Each look reads what has arrived first, so `shown` is current (as _promptMarkRoundTrip.ts's until).
         for (const t0 = Date.now(); (state(), !ok());) {
@@ -477,13 +503,12 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       const { gate, log } = gateOn(sh, full)
       await until(() => state().marks > 0, 'the first prompt')
       await quiet(500)
-      // How readline drew the prompt itself on the narrow pane: bash 3.2's readline breaks the long prompt's rows with a line feed of its
-      // own (and moves the cursor on by the mark's bytes), so the screen is never one logical line ending at the cursor and the rule
-      // refuses at the prompt: the gate types nothing at all there (Opus R6 L3, a residual: a prompt wider than the pane on bash 3.2).
-      if (shown.slice(shown.lastIndexOf('\x1b]7;'), shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')) {
-        expect(both('')).toEqual(['screen-mismatch', 'screen-mismatch'])
+      if (!bashHooked(bashPath!)) {
+        // bash before 4.4 (HOLD-C R8 HC-8): a plain mark ahead of the long prompt, which readline draws as it will; the gate refuses.
+        expect(state().hooked).toBe(false)
+        expect(both('')).toEqual(['no-hook'])
         expect(await gate.write('shell', 'echo R7')).toBe(false)
-        expect(gate.lastRefusal).toBe('screen-mismatch')
+        expect(gate.lastRefusal).toBe('no-hook')
         expect(log).toEqual([])
         return
       }
@@ -496,10 +521,10 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       // How readline joined the rows of the typed line: by the terminal's own wrap, or by a line feed of its own.
       const lineFed = shown.slice(shown.lastIndexOf(PROMPT_MARK_HEAD)).includes('\n')
       expect(both(line), `the rule on the typed line (rows joined by ${lineFed ? 'line feeds' : 'the terminal\'s wrap'})`)
-        .toEqual(lineFed ? ['screen-mismatch', 'screen-mismatch'] : [null, null])
+        .toEqual(lineFed ? ['screen-mismatch'] : [null])
       expect(lineEntered(full, 't')).toBe(lineFed)
       // A line that is not what was typed: refused.
-      expect(both(line + 'z')).toEqual(['screen-mismatch', 'screen-mismatch'])
+      expect(both(line + 'z')).toEqual(['screen-mismatch'])
       const at = state().marks
       if (lineFed) {
         expect(await gate.write('shell', '\r')).toBe(false)
@@ -513,16 +538,12 @@ describe('the prompt mark, from a real shell to main\'s filter (Opus R5 6c, HOLD
       await until(() => shown.includes(`${'x'.repeat(30)} R6-wr`), 'the line running')
       await quiet(300)
       expect(state().marks).toBe(at)
-      expect(promptRule(old, 't', 0, '')).toBe('screen-mismatch')
-      expect(lineEntered(old, 't')).toBe(true)
-      if (bashHooked(bashPath!)) {
-        expect(promptRule(full, 't', 0, '')).toBe('accepted-after-prompt')
-        expect(lineEntered(full, 't')).toBe(true)
-      }
+      expect(promptRule(full, 't', 0, '')).toBe('accepted-after-prompt')
+      expect(lineEntered(full, 't')).toBe(true)
       // `read` waits for a line: the gate sends it nothing.
       const sent = [...log]
       expect(await gate.write('shell', 'R7\r')).toBe(false)
-      expect(gate.lastRefusal).toBe(bashHooked(bashPath!) ? 'accepted-after-prompt' : 'screen-mismatch')
+      expect(gate.lastRefusal).toBe('accepted-after-prompt')
       expect(log).toEqual(sent)
       sh.write('R6ans\r')
       await until(() => state().marks > at && shown.includes('R6-done R6ans'), 'the next prompt')

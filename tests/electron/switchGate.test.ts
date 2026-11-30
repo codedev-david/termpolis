@@ -17,8 +17,8 @@ import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
 import { ACCEPT_MARK, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastPromptMark } from '../../src/main/shellIntegration'
-import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, switchGate } from '../../src/main/switchGate'
-import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR } from '../../src/shared/accountSwitch'
+import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, shellUnhooked, switchGate } from '../../src/main/switchGate'
+import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR, NO_HOOK_WHY, REFUSAL_SAYS } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
 import type { SwitchWiring } from '../../src/main/accountSwitch'
@@ -43,10 +43,11 @@ const FRAME = 'Claude Code\r\n' + RULE + '\r\n❯ \r\n' + RULE
 const LIVE = 'claude\r\n' + FRAME + '\r\n' + FOOTER
 /** Claude Code's rate-limit menu, laid out as the real capture (agentScreensInput.json rateLimitMenu): under a rule, its box gone. */
 const LIMIT_MENU = ['❯ hi', "  ⎿ \u00a0You've hit your session limit · resets 3pm (America/New_York)", '', '❯ /rate-limit-options', '', RULE, '  What do you want to do?', '', '  ❯ 1. Stop and wait for limit to reset', '    2. Add funds to continue with usage credits', '', '  Enter to confirm · Esc to cancel']
-/** The report with this terminal's shell's verified mark after it, as main's buffer holds it. */
-const MARKED = REPORT + PROMPT_MARK
+/** The report with this terminal's shell's verified mark after it, as main's buffer holds it: a shell that prints accepted marks (zsh,
+ *  fish, bash 4.4 and later). bash before 4.4's plain mark is refused at once, 'no-hook' (HOLD-C R8 HC-8). */
+const MARKED = REPORT + HOOKED_MARK
 /** A prompt as this terminal's shell prints it since HOLD-C R5: its report, the prompt, and its verified mark ending it. */
-const prompted = (text: string): string => REPORT + text + PROMPT_MARK
+const prompted = (text: string): string => REPORT + text + HOOKED_MARK
 /** A hooked prompt mark (PSReadLine's, Git Bash's) carrying the last line of its prompt, as ConPTY's prompt rule reads it (H7-1). */
 const hooked = (tail: string): string => PROMPT_MARK_HEAD + ';H;' + tail + ''
 const NEW_ID = '00000000-0000-4000-8000-000000000000'
@@ -347,13 +348,13 @@ describe('the gate', () => {
   it('an agent key: never on a prompt reported or a mark printed since the step began, nor with the shell\'s mark the latest thing', async () => {
     const reported = probe(UP + '\r\n' + REPORT + 'user@host:~$ ', { alone: () => false })
     expect(await gateOf(reported.io).write('agent', ESC, { since: UP.length })).toBe(false)
-    const marked = probe(UP + '\r\n' + PROMPT_MARK + FRAME, { alone: () => false })
+    const marked = probe(UP + '\r\n' + HOOKED_MARK + FRAME, { alone: () => false })
     expect(await gateOf(marked.io).write('agent', ESC, { since: UP.length })).toBe(false)
     // The shell's mark the latest thing, from before the step: its prompt is waiting, the agent's gone.
     const back = probe(UP + '\r\n' + WAITING, { alone: () => false })
     expect(await gateOf(back.io).write('agent', ESC)).toBe(false)
     // The same screen, though main's filter still counts a line entered after a mark: the screen's veto stands on its own.
-    const backEntered = probe(UP + '\r\n' + WAITING, { alone: () => false, marks: { marks: 2, entered: true, hooked: false, continuation: false } })
+    const backEntered = probe(UP + '\r\n' + WAITING, { alone: () => false, marks: { marks: 2, entered: true, hooked: true, continuation: false } })
     expect(await gateOf(backEntered.io).write('agent', ESC)).toBe(false)
     expect(backEntered.keys).toEqual([])
     expect([...reported.keys, ...marked.keys, ...back.keys]).toEqual([])
@@ -621,27 +622,31 @@ describe('the gate', () => {
     const long = 'p'.repeat(57) + ' $ '
     // bash 3.2's readline: a prompt longer than the pane, a line feed where a row fills, then the line typed, wrapped again.
     const typed = 'echo ' + 'x'.repeat(50)
-    const drawn = REPORT + long.slice(0, 40) + '\r\n' + long.slice(40) + PROMPT_MARK + typed.slice(0, 20) + '\r\n' + typed.slice(20)
+    const drawn = REPORT + long.slice(0, 40) + '\r\n' + long.slice(40) + HOOKED_MARK + typed.slice(0, 20) + '\r\n' + typed.slice(20)
     // Typed by no one the gate knows of: not the draft (H7-1 (c)). And a line feed after a full row is no wrap (H7-1 (d), Opus R6 L3).
     expect(rule(drawn)).toBe('screen-mismatch')
     expect(rule(drawn, typed)).toBe('screen-mismatch')
     // The prompt and the line autowrapped by the terminal itself: one logical line, exactly the draft.
-    expect(rule(REPORT + long + PROMPT_MARK + typed, typed)).toBeNull()
-    expect(rule(REPORT + long + PROMPT_MARK + typed, typed.slice(0, -1))).toBe('screen-mismatch')
+    expect(rule(REPORT + long + HOOKED_MARK + typed, typed)).toBeNull()
+    expect(rule(REPORT + long + HOOKED_MARK + typed, typed.slice(0, -1))).toBe('screen-mismatch')
     // A row break that is no wrap (the row above not full): a line entered.
-    expect(rule(REPORT + PROMPT_MARK + '$ ls\r\nfile')).toBe('screen-mismatch')
+    expect(rule(REPORT + HOOKED_MARK + '$ ls\r\nfile')).toBe('screen-mismatch')
     // The draft must end the line.
-    expect(rule(REPORT + '$ ' + PROMPT_MARK + 'claude', 'claude')).toBeNull()
-    expect(rule(REPORT + '$ ' + PROMPT_MARK + 'claud', 'claude')).toBe('screen-mismatch')
+    expect(rule(REPORT + '$ ' + HOOKED_MARK + 'claude', 'claude')).toBeNull()
+    expect(rule(REPORT + '$ ' + HOOKED_MARK + 'claud', 'claude')).toBe('screen-mismatch')
+    // bash before 4.4 (macOS's own /bin/bash, HOLD-C R8 HC-8): its plain mark never says when it takes a line, so nothing is typed at it,
+    // whatever the screen shows.
+    expect(rule(REPORT + '$ ' + PROMPT_MARK + 'claude', 'claude')).toBe('no-hook')
+    expect(rule(REPORT + '$ ' + PROMPT_MARK)).toBe('no-hook')
     // The mark ends the prompt: what follows it is the line, so a mark ahead of the prompt's text reads that text as typed.
-    expect(rule(REPORT + PROMPT_MARK + '$ claude', 'claude')).toBe('screen-mismatch')
+    expect(rule(REPORT + HOOKED_MARK + '$ claude', 'claude')).toBe('screen-mismatch')
     // An accepted mark after the latest prompt mark refuses, whatever the screen shows.
     expect(rule(REPORT + HOOKED_MARK + '$ ' + ACCEPT_MARK)).toBe('accepted-after-prompt')
     expect(rule(REPORT + '$ ' + HOOKED_MARK + ACCEPT_MARK + '\r\n$ ' + HOOKED_MARK)).toBeNull()
     // lineEntered: an accepted mark the filter and the output both show; or no longer one logical line; or the mark gone.
     expect(lineEntered(probe(REPORT + HOOKED_MARK + '$ claude\r\n' + ACCEPT_MARK).io, 'probe')).toBe(true)
-    expect(lineEntered(probe(REPORT + PROMPT_MARK + '$ claude\r\n' + FRAME).io, 'probe')).toBe(true)
-    expect(lineEntered(probe(REPORT + PROMPT_MARK + '$ claude').io, 'probe')).toBe(false)
+    expect(lineEntered(probe(REPORT + HOOKED_MARK + '$ claude\r\n' + FRAME).io, 'probe')).toBe(true)
+    expect(lineEntered(probe(REPORT + HOOKED_MARK + '$ claude').io, 'probe')).toBe(false)
     expect(lineEntered(probe('', { marks: { marks: 1, entered: true, hooked: true, continuation: false } }).io, 'probe')).toBe(true)
     expect(lineEntered({ ...probe('', { marks: { marks: 1, entered: true, hooked: true, continuation: false } }).io, output: () => null }, 'probe')).toBe(true)
     expect(lineEntered(probe(REPORT + PROMPT_MARK, { marks: { marks: 0, entered: false, hooked: false, continuation: false } }).io, 'probe')).toBeNull()
@@ -662,6 +667,53 @@ describe('the gate', () => {
     expect(await g2.write('shell', 'd')).toBe(false)
     expect(g2.lastRefusal).toBe('screen-mismatch')
     expect(q.keys).toEqual(['abc'])
+  })
+
+  it('bash before 4.4 (HOLD-C R8 HC-8): its plain mark lets no key go (no-hook, said), and a switch or an agy step refuses up front', async () => {
+    // macOS's own /bin/bash 3.2 at its prompt, and the agent up over it: its marks plain, printed from PROMPT_COMMAND.
+    const OLD = REPORT + '$ ' + PROMPT_MARK
+    expect(shellUnhooked(probe(OLD).io, 'probe')).toBe(true)
+    expect(shellUnhooked(probe(OLD + LIVE).io, 'probe')).toBe(true)
+    // A hooked shell, a shell with no verified mark, an IO with no mark state: not this.
+    expect(shellUnhooked(probe(MARKED).io, 'probe')).toBe(false)
+    expect(shellUnhooked(probe(REPORT + '$ ').io, 'probe')).toBe(false)
+    expect(shellUnhooked(probe(OLD, { marks: null }).io, 'probe')).toBe(false)
+    expect(shellUnhooked(probe(OLD, { marks: { marks: 0, entered: false, hooked: false, continuation: false } }).io, 'probe')).toBe(false)
+    const { promptState: _none, ...noState } = probe(OLD).io
+    expect(shellUnhooked(noState as SwitchIO, 'probe')).toBe(false)
+    // The latest mark is what counts: a hooked one after a plain one (bash upgraded and started again over it) is no refusal.
+    expect(shellUnhooked(probe(OLD + '\r\n' + MARKED).io, 'probe')).toBe(false)
+    expect(markLatest(probe(OLD).io, 'probe', 0)).toBe(false)
+    // Every key refused with the reason said, the OS's word either way, nothing written.
+    for (const [kind, raw, alone] of [['shell', OLD, true], ['agent', OLD + LIVE, false]] as const) {
+      const lines: string[] = []
+      const p = probe(raw, { alone: () => alone })
+      const gate = gateOf({ ...p.io, log: (l) => lines.push(l) })
+      expect(await gate.write(kind, kind === 'shell' ? LINE_CLEAR.posix : ESC)).toBe(false)
+      expect(gate.lastRefusal).toBe('no-hook')
+      expect(lines).toEqual([`[switch gate] probe: ${kind} key refused: no-hook`])
+      expect(p.keys).toEqual([])
+    }
+    // The switch and both agy steps: refused before anything, the reason the card gives, nothing typed.
+    for (const assumeExited of [false, true]) {
+      const p = probe(OLD + LIVE, { alone: () => false })
+      expect(await switchOf(p.io, 'claude', { at: 0, commands: ['claude'] }, assumeExited)).toEqual({ kind: 'refused', why: NO_HOOK_WHY })
+      expect(p.keys).toEqual([])
+    }
+    for (const step of ['exit', 'resume'] as const) {
+      const p = probe(OLD + LIVE, { alone: () => false })
+      expect(await runAgyStep({ terminalId: 'probe', targetId: 'g2', shellType: 'gitbash', step }, { io: p.io, start: { at: 0, commands: ['agy'] }, env: {}, record: () => {} }))
+        .toEqual({ kind: 'refused', why: NO_HOOK_WHY })
+      expect(p.keys).toEqual([])
+    }
+    // The words: what the shell is, and what to do (zsh or bash 4.4 and later).
+    for (const words of [NO_HOOK_WHY, REFUSAL_SAYS['no-hook']!]) {
+      expect(words).toContain('bash older than 4.4')
+      expect(words).toContain('/bin/bash')
+      expect(words).toContain('zsh, bash 4.4 or later')
+    }
+    expect(NO_HOOK_WHY.endsWith('.')).toBe(false)
+    expect(REFUSAL_SAYS['no-hook']!.endsWith('PSReadLine.')).toBe(true)
   })
 
   it('a mark followed by the agent\'s drawing, or a wipe, is not latest', () => {
@@ -690,7 +742,7 @@ describe('the gate', () => {
   })
 
   it('a shell key waits a moment for the shell\'s mark (its report and its mark can reach main in two reads), and no longer', async () => {
-    const p = probe(REPORT + 'user@host:~$ ', { alone: () => true, onSleep: (raw, now) => (now === 100 ? raw + PROMPT_MARK : raw) })
+    const p = probe(REPORT + 'user@host:~$ ', { alone: () => true, onSleep: (raw, now) => (now === 100 ? raw + HOOKED_MARK : raw) })
     expect(await gateOf(p.io).write('shell', LINE_CLEAR.posix)).toBe(true)
     // The mark came at 100; the quiet spell runs from the output's last change (H7-1 (e)).
     expect(p.io.now()).toBe(100 + QUIET_MS)
@@ -721,7 +773,7 @@ describe('the gate', () => {
     expect(records).toHaveLength(1)
     // The new agent's shell prompting after the launch: its mark counts.
     let exited = false
-    const q = probe(WAITING, { alone: () => true, onWrite: echo, onSleep: (raw) => (exited && !raw.endsWith(PROMPT_MARK) ? raw + '\r\nbye\r\n' + prompted('$ ') : raw) })
+    const q = probe(WAITING, { alone: () => true, onWrite: echo, onSleep: (raw) => (exited && !raw.endsWith(HOOKED_MARK) ? raw + '\r\nbye\r\n' + prompted('$ ') : raw) })
     const g2 = gateOf(q.io, { record: () => {} })
     expect(await g2.write('shell', 'claude')).toBe(true)
     expect(await g2.write('shell', '\r', { launch: {} })).toBe(true)

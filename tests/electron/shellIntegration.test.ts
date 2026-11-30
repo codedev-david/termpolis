@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { spawnSync } from 'child_process'
+import { existsSync } from 'fs'
+import { delimiter, join } from 'path'
 import {
   detectShellKind,
   integrationArgs,
@@ -129,17 +132,20 @@ describe('integrationEnv', () => {
       // HOLD-C R8 H8-5: the nonce is taken by the rcfile; at each prompt it is only out of the environment again and kept unexported.
       String.raw`builtin unset TERMPOLIS_PROMPT_NONCE; builtin export -n __termpolis_pn 2>/dev/null; `,
       String.raw`builtin printf '\033]7;file://%s%s\007' "${'$'}{HOSTNAME:-}" "$PWD"; `,
-      // The prompt mark and (HOLD-C R7 H7-2) the continuation mark, each naming the nonce's variable, never its value (H7-4).
-      String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a\]'; __termpolis_p2='\[\e]7378;${'$'}{__termpolis_pn};2\a\]'; `,
+      // HOLD-C R8 HC-8: bash 4.4 and later only get the marks in their prompts. The prompt mark and (HOLD-C R7 H7-2) the continuation
+      // mark, each naming the nonce's variable, never its value (H7-4).
       String.raw`__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; `,
+      String.raw`__termpolis_ps='\[\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a\]'; __termpolis_p2='\[\e]7378;${'$'}{__termpolis_pn};2\a\]'; `,
       String.raw`__termpolis_p0='\e]7378;${'$'}{__termpolis_pn};C\a'; `,
-      String.raw`case "${'$'}{PS0-}" in *"$__termpolis_p0") ;; *) PS0="${'$'}{PS0-}$__termpolis_p0";; esac; fi; `,
+      String.raw`case "${'$'}{PS0-}" in *"$__termpolis_p0") ;; *) PS0="${'$'}{PS0-}$__termpolis_p0";; esac; `,
       String.raw`case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac; `,
       String.raw`case "${'$'}{PS2-}" in *"$__termpolis_p2") ;; *) PS2="${'$'}{PS2-}$__termpolis_p2";; esac; `,
       // Under ConPTY only (msys, cygwin), the prompt's last line as drawn rides in the mark (R7 H7-1).
-      String.raw`if [[ $__termpolis_ht == ';H' ]]; then case "${'$'}{OSTYPE-}" in msys*|cygwin*) __termpolis_t="${'$'}{PS1%"$__termpolis_ps"}"; `,
+      String.raw`case "${'$'}{OSTYPE-}" in msys*|cygwin*) __termpolis_t="${'$'}{PS1%"$__termpolis_ps"}"; `,
       String.raw`eval '__termpolis_t="${'$'}{__termpolis_t@P}"'; `,
-      String.raw`if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( ${'$'}{#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi;; esac; fi`,
+      String.raw`if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( ${'$'}{#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi;; esac; `,
+      // Older bash: a plain prompt mark from PROMPT_COMMAND, printed before the prompt is drawn, and nothing in PS1, PS2 or PS0.
+      String.raw`else builtin printf '\033]7378;%s\007' "${'$'}{__termpolis_pn-}"; fi`,
     ]
     let at = -1
     for (const part of parts) {
@@ -215,6 +221,59 @@ describe('integrationEnv', () => {
   it('defaults to an empty environment when none is supplied', () => {
     expect(integrationEnv('bash').PROMPT_COMMAND).toBeTruthy()
   })
+})
+
+/** A bash to run PROMPT_COMMAND in: Git's on Windows (System32's bash.exe is WSL's), else the first on PATH. No process is started to find it. */
+function anyBash(): string | null {
+  if (process.platform === 'win32') {
+    for (const p of ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe']) if (existsSync(p)) return p
+    return null
+  }
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) if (dir && existsSync(join(dir, 'bash'))) return join(dir, 'bash')
+  return null
+}
+
+// HOLD-C R8 HC-8 (signoff-decisions.md): bash before 4.4 (macOS's own /bin/bash is 3.2) gets no marks in PS1, PS2 or PS0, since its
+// readline miscounts a wrapped prompt's invisible characters and draws the cursor too far right (world-view test 5 on macOS). It prints a
+// plain prompt mark from PROMPT_COMMAND instead, which says no ";H", so the switch gate refuses there ('no-hook'). BASH_VERSINFO is
+// read-only, so PROMPT_COMMAND is run (twice: two prompts) with its name swapped for a variable the test sets: only the version differs.
+describe('bash\'s prompt marks by version (HOLD-C R8 HC-8)', () => {
+  const bash = anyBash()
+  const NONCE = '0123456789abcdef0123456789abcdef'
+  const ESC_MARK = '\x1b]7378;'
+  it('a bash is here to run it (CI fails rather than skips)', () => {
+    if (process.env.CI) expect(bash, 'bash on this runner').toBeTruthy()
+  })
+  const run = (major: number, minor: number): { out: string; ps1: string; ps2: string; ps0: string; ht: string } => {
+    const pc = integrationEnv('bash').PROMPT_COMMAND!.split('BASH_VERSINFO').join('__tp_vi')
+    const script = `__tp_vi=(${major} ${minor} 0); __termpolis_pn=${NONCE}; PS1='$ '; PS2='> '; unset PS0; OSTYPE=linux-gnu\n${pc}\n${pc}\n` +
+      `builtin printf '\\n<PS1=%s|END\\n<PS2=%s|END\\n<PS0=%s|END\\n<HT=%s|END\\n' "$PS1" "$PS2" "\${PS0-unset}" "$__termpolis_ht"\n`
+    const r = spawnSync(bash!, ['--norc', '--noprofile', '-s'], { input: script, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' } })
+    const out = r.stdout ?? ''
+    const field = (k: string): string => out.match(new RegExp(`<${k}=([\\s\\S]*?)\\|END`))?.[1] ?? `(no ${k}: ${JSON.stringify(out)} ${r.stderr})`
+    return { out: out.slice(0, out.indexOf('\n<PS1=')), ps1: field('PS1'), ps2: field('PS2'), ps0: field('PS0'), ht: field('HT') }
+  }
+  for (const [major, minor] of [[3, 2], [4, 3]] as const) {
+    it.skipIf(!bash)(`bash ${major}.${minor}: nothing in PS1, PS2 or PS0, and a plain prompt mark printed before each prompt`, () => {
+      const r = run(major, minor)
+      expect(r.ps1).toBe('$ ')
+      expect(r.ps2).toBe('> ')
+      expect(r.ps0).toBe('unset')
+      expect(r.ht).toBe('')
+      expect(r.out.split(ESC_MARK).length - 1, JSON.stringify(r.out)).toBe(2)
+      expect(r.out.endsWith(`${ESC_MARK}${NONCE}\x07`), JSON.stringify(r.out)).toBe(true)
+    })
+  }
+  for (const [major, minor] of [[4, 4], [5, 0], [5, 2]] as const) {
+    it.skipIf(!bash)(`bash ${major}.${minor}: the prompt mark ends PS1, the continuation mark PS2, the accepted mark PS0, each once over two prompts; none printed`, () => {
+      const r = run(major, minor)
+      expect(r.ps1).toBe(String.raw`$ \[\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a\]`)
+      expect(r.ps2).toBe(String.raw`> \[\e]7378;${'$'}{__termpolis_pn};2\a\]`)
+      expect(r.ps0).toBe(String.raw`\e]7378;${'$'}{__termpolis_pn};C\a`)
+      expect(r.ht).toBe(';H')
+      expect(r.out.includes(ESC_MARK), JSON.stringify(r.out)).toBe(false)
+    })
+  }
 })
 
 describe('integrationDisabled', () => {
