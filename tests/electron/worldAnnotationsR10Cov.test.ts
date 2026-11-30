@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, isCompiledClaim, PENDING_KEY, withAnnotations
+  answerAnnotationIntent, APPLIED_KEY, createAnnotationStore, isCompiledClaim, PENDING_KEY, trackedAnnotationOps, withAnnotations
 } from '../../src/main/world/annotations'
 import { copyAside, moveAside } from '../../src/main/world/storeFiles'
 import { createWorldStore, worldFileName } from '../../src/main/world/worldStore'
@@ -135,6 +135,73 @@ describe('DSN R10: the changed lines, each by what it must do', () => {
     await writeFile(file, shown)
     const store = createAnnotationStore(dir, { readFile: async (f, enc) => (f === file ? shown : readFile(f, enc)) })
     expect(await store.settleOp('p1', 'o1')).toBe('refused')
+  }))
+
+  it('D10-4: a design add taken back whose shown-again note the record still lists as copied away leaves it listed once', () => sandbox(async (dir) => {
+    await mkdir(join(dir, 'world', 'annotations'), { recursive: true })
+    const file = notesFile(dir, 'design:x')
+    const away = JSON.stringify(person('away'))
+    // The design records no op (it has no file), so the start of the next transaction takes oA back.
+    await writeFile(file, JSON.stringify({ b1: [person('away'), { ...person('added'), op: 'oA' }], [PENDING_KEY]: [{ op: 'oA', key: 'design:x', itemId: 'b1', evicted: [], moved: away }] }))
+    await writeFile(`${file}.moved`, JSON.stringify({ b1: [away] }))
+    const a = createAnnotationStore(dir)
+    await a.transact('design:x', async () => undefined)
+    expect(JSON.parse(await readFile(`${file}.moved`, 'utf8'))).toEqual({ b1: [away] })
+    expect(((await a.listStrict('design:x')).byItem.b1 ?? []).map((c) => c.text)).toEqual([])
+  }))
+
+  it('D10-4: a settling write that fails with its read-back failing too puts no op in doubt when it was asked for none', () => sandbox(async (dir) => {
+    await mkdir(join(dir, 'world', 'annotations'), { recursive: true })
+    const file = notesFile(dir, 'design:x')
+    await writeFile(file, JSON.stringify({ b1: [{ ...person('added'), op: 'oA' }], [PENDING_KEY]: [{ op: 'oA', key: 'design:x', itemId: 'b1', evicted: [] }] }))
+    let blind = false
+    const a = createAnnotationStore(dir, {
+      readFile: async (f, enc) => {
+        if (blind && f === file) throw Object.assign(Error('i/o error'), { code: 'EIO' })
+        return readFile(f, enc)
+      },
+      writeFileAtomic: async () => {
+        blind = true
+        throw Object.assign(Error('disk full'), { code: 'ENOSPC' })
+      }
+    })
+    const before = trackedAnnotationOps()
+    await expect(a.transact('design:x', async () => undefined)).rejects.toThrow()
+    expect(trackedAnnotationOps()).toBe(before)
+  }))
+
+  it("D10-4: a call on an outer transaction's handle from work a nested one left, after it ended, runs on the outer's chain: it is not refused as waiting on itself", () => sandbox(async (dir) => {
+    const a = createAnnotationStore(dir)
+    let late: Promise<string | undefined> | undefined
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    await a.transact('k', async (tx) => {
+      await a.transact('k', async () => {
+        late = (async () => {
+          await gate
+          return tx.run?.(async () => 'ran')
+        })()
+      }, tx)
+      // The nested transaction has ended; the work it left now calls the outer's handle, whose chain runs nothing else.
+      release()
+      expect(await late).toBe('ran')
+    })
+  }))
+
+  it("D10-4: another session's op whose file cannot be read is not marked refused: the answer fails and its status stays the sequence's", () => sandbox(async (dir) => {
+    await mkdir(join(dir, 'world', 'annotations'), { recursive: true })
+    const file = notesFile(dir, 'p1')
+    await writeFile(file, JSON.stringify({ b1: [person('X')] }))
+    const a = createAnnotationStore(dir, {
+      readFile: async (f, enc) => {
+        if (f === file) throw Object.assign(Error('i/o error'), { code: 'EIO' })
+        return readFile(f, enc)
+      }
+    })
+    const other = '00000000-0000-4000-8000-000000000000:0'
+    const before = trackedAnnotationOps()
+    await expect(a.settleOp('p1', other)).rejects.toBeDefined()
+    expect(trackedAnnotationOps()).toBe(before)
   }))
 
   it('D10-3: a backup whose guard refuses makes no file call: the copy and the move leave no backup and the file in place', () => sandbox(async (dir) => {
