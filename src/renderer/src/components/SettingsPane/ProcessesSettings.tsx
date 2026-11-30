@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { StuckProcessView, StuckScanView, TermpolisAPI } from '../../types'
+import type { BasicProcessView, StuckProcessView, StuckScanView, TermpolisAPI } from '../../types'
 import { InfoTip } from './InfoTip'
+import { hostPlatform } from '../../lib/platform'
 import {
   AGENT_LABEL,
   describeKillResult,
@@ -18,7 +19,10 @@ import {
  *
  * Three groups, classified in main (src/main/stuckProcesses.ts): headless AI agents, git that
  * is frozen, orphaned or long-running, and the shells and tools such runs leave behind.
- * Scanning happens when the tab opens and on Refresh, never on a timer.
+ * Scanning happens only when someone presses Scan or Refresh, never on a timer or when the tab
+ * opens. A scan in flight shows how long it has waited and can be cancelled. When Windows'
+ * process details service (WMI) does not answer, main sends a basic list instead: shown with a
+ * note, nothing marked stuck, and nothing in it can be ended.
  *
  * Every kill goes through an inline confirmation, and main re-checks each target against a
  * fresh scan by pid and start time. A list that sat on screen while a pid was reused cannot
@@ -63,6 +67,36 @@ function createdTolerance(platform: string): number {
 
 function message(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)) || 'Unknown error'
+}
+
+/** What a scan in flight says, counted in whole seconds. On Windows the wait is on WMI, which a managed PC can take
+ *  minutes to answer the first time. */
+function waitingText(seconds: number): string {
+  return hostPlatform() === 'win32'
+    ? `Waiting on Windows… ${seconds} s. Managed PCs can take a few minutes for the first scan.`
+    : `Scanning… ${seconds} s.`
+}
+
+const BASIC_NOTE =
+  "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Git and AI agent " +
+  'programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command ' +
+  'lines and parent processes nothing can be checked, so nothing is marked stuck and nothing can be ended here. ' +
+  'Press Refresh to try again.'
+
+/** One basic-list line: the agent or Git label when it has one, then name, pid, frozen, age, CPU and memory. */
+function basicLine(p: BasicProcessView): string {
+  const label = p.kind === 'agent' && p.agent ? AGENT_LABEL[p.agent] : p.kind === 'git' ? 'Git' : null
+  return [
+    label,
+    p.name,
+    `pid ${p.pid}`,
+    p.frozen ? 'frozen' : null,
+    `up ${formatAge(p.ageMs)}`,
+    `CPU ${formatCpu(p.cpuSec)}`,
+    formatBytes(p.memBytes),
+  ]
+    .filter((x): x is string => x !== null)
+    .join(' · ')
 }
 
 function ProcessRow({
@@ -160,6 +194,11 @@ export function ProcessesSettings(): JSX.Element {
   // Set when the user closes the confirmation, so focus goes back where they were; not when a
   // rescan empties it out from under them.
   const restoreFocus = useRef(false)
+  // Each scan's number. Cancel moves it on, so whatever the cancelled scan answers later is dropped.
+  const scanSeq = useRef(0)
+  // When the scan in flight started, and the clock that counts its wait (ticks once a second while one runs).
+  const [scanStart, setScanStart] = useState<number | null>(null)
+  const [now, setNow] = useState(0)
   const questionId = useId()
   const warningId = useId()
 
@@ -168,9 +207,14 @@ export function ProcessesSettings(): JSX.Element {
 
   const load = useCallback(async (): Promise<void> => {
     if (!api?.processesScanStuck) return
+    const mine = ++scanSeq.current
+    const started = Date.now()
     setBusy(true)
+    setScanStart(started)
+    setNow(started)
     try {
       const res = await api.processesScanStuck()
+      if (scanSeq.current !== mine) return
       if (res.success) {
         setScan(res.data)
         setError(null)
@@ -192,16 +236,46 @@ export function ProcessesSettings(): JSX.Element {
         setError(res.error || 'Scan failed.')
       }
     } catch (e) {
-      setError(message(e))
+      if (scanSeq.current === mine) setError(message(e))
     } finally {
-      setBusy(false)
+      if (scanSeq.current === mine) {
+        setBusy(false)
+        setScanStart(null)
+      }
     }
   }, [api])
+
+  useEffect(() => {
+    if (scanStart === null) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [scanStart])
+
+  // Lets go of the scan here at once, and asks main to end it. The last list, if any, stays.
+  const cancelScan = (): void => {
+    scanSeq.current++
+    setBusy(false)
+    setScanStart(null)
+    try {
+      void api?.processesCancelScan?.()?.catch(() => {})
+    } catch {
+      // Main could not be asked; the scan is let go of here either way.
+    }
+  }
+
+  const scanning = scanStart !== null
+  const waited = scanning ? Math.max(0, Math.floor((now - scanStart) / 1000)) : 0
+  const cancelButton = (
+    <button type="button" data-testid="processes-cancel" onClick={cancelScan} className={BUTTON}>
+      Cancel
+    </button>
+  )
 
   // No scan when the tab opens: a scan lists every process with its command line and the TCP port
   // table, the discovery an endpoint-security product logs and may alert on. It runs only when
   // someone presses Scan or Refresh (tests/electron/endpointActivityGuard.test.ts).
 
+  const basic = scan?.basic
   const rows = scan?.processes ?? []
   const selectedRows = rows.filter((p) => selected.has(processKey(p)))
   const stuckRows = rows.filter((p) => p.stuck)
@@ -286,9 +360,12 @@ export function ProcessesSettings(): JSX.Element {
       <div className="settings-section" data-testid="processes-settings">
         <h2 className="text-sm font-semibold text-[#e0e0e0] mb-2">Processes</h2>
         {busy ? (
-          <p className="text-xs text-[#9ca3af]" data-testid="processes-loading">
-            Scanning… On some Windows computers this takes up to a minute.
-          </p>
+          <div className="flex items-center gap-2">
+            <p className="text-xs text-[#9ca3af]" data-testid="processes-loading">
+              {waitingText(waited)}
+            </p>
+            {scanning && cancelButton}
+          </div>
         ) : (
           <>
             <p className="text-xs text-[#9ca3af] mb-3" data-testid="processes-intro">
@@ -360,6 +437,14 @@ export function ProcessesSettings(): JSX.Element {
           {busy ? 'Scanning…' : 'Refresh'}
         </button>
       </div>
+      {scanning && (
+        <div className="flex items-center gap-2 mb-2">
+          <p className="text-xs text-[#9ca3af]" data-testid="processes-waiting">
+            {waitingText(waited)}
+          </p>
+          {cancelButton}
+        </div>
+      )}
       <p className="text-xs text-[#9ca3af] mb-4">
         Headless AI agents, frozen or runaway git, and the shells and tools they leave behind. They pile up when
         a scheduled job, hook or crashed session never cleans up after itself, and each one holds memory and file
@@ -385,7 +470,38 @@ export function ProcessesSettings(): JSX.Element {
         )}
       </div>
 
-      {scan && (
+      {scan && basic && (
+        <>
+          <p className="text-xs text-[#e5c07b] mb-3" data-testid="processes-basic-note">
+            {BASIC_NOTE}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <span className="text-xs text-[#9ca3af]" data-testid="processes-summary">
+              {scan.totalProcesses} processes scanned at {new Date(scan.scannedAt).toLocaleTimeString()}
+            </span>
+          </div>
+          {basic.length === 0 ? (
+            <p className="text-xs text-[#9ca3af]" data-testid="processes-basic-empty">
+              None found: no Git or AI agent program is running in your Windows session, and no shell or tool in it is
+              frozen.
+            </p>
+          ) : (
+            <ul>
+              {basic.map((p) => (
+                <li
+                  key={p.pid}
+                  className="py-1 border-t border-[#2d2d2d] text-xs text-[#d4d4d4]"
+                  data-testid={`processes-basic-row-${p.pid}`}
+                >
+                  {basicLine(p)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {scan && !basic && (
         <>
           <div className="flex flex-wrap items-center gap-2 mb-4">
             <button
