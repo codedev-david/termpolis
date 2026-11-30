@@ -620,6 +620,140 @@ describe('Round 13, LR13-5: a resize never starts a search', () => {
   })
 })
 
+describe('Round 13, LR13-5: a search waits for the size to hold, and goes on once it has', () => {
+  it('a new framing asked for during a drag searches nothing until the size holds, then lands on the line', () => {
+    fakeTimers()
+    let steps = 0
+    const { r, resize } = setup(0, 0, { lookStep: () => { steps++ } })
+    try {
+      resize(700) // a divider dragged: the settle pending
+      void r.frame(['e'], true)
+      const n = steps
+      cycle(5)
+      expect(steps).toBe(n) // its slices wait for the settle
+      settleAll()
+      expect(steps).toBeGreaterThan(n)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(r.getCamera().target[0]).toBeCloseTo(0, 1)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a search paused by a drag queues nothing of its own while the size has yet to hold: only the settle', () => {
+    fakeTimers()
+    const { r, resize } = setup()
+    try {
+      void r.frame(['e'], true)
+      h.frames.step() // the slice's task queued
+      for (const w of [760, 720, 680]) {
+        resize(w)
+        h.frames.step()
+        expect(vi.getTimerCount()).toBe(1) // the settle, nothing else
+      }
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a pane hidden and shown again in one task while a slice is queued: the search goes on only after a frame at the new size', () => {
+    fakeTimers()
+    let steps = 0
+    const { r, resize } = setup(0, 0, { lookStep: () => { steps++ } })
+    try {
+      void r.frame(['e'], true)
+      h.frames.step() // the slice's task queued
+      const n = steps
+      resize(1) // hidden
+      resize(800) // shown again: the buffer fitted at once, the look checked
+      vi.advanceTimersByTime(1)
+      expect(steps).toBe(n) // the slice queued before the size changed never runs
+      cycle(1)
+      expect(steps).toBeGreaterThan(n) // after the frame at the new size
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a resize before the view has drawn a frame, while a search is under way: the search goes on at once, and lands where it does with no resize', () => {
+    fakeTimers()
+    let observed: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { observed = cb }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const land = (resized: boolean): { steps: number; target: [number, number, number] } => {
+      let steps = 0
+      resizeHost(h.host, 800, 600)
+      const r = createThreeRenderer(h.host, { ...DEFAULT_OPTS, lookShotMs: 0, lookSliceMs: 0, lookStep: () => { steps++ } })
+      try {
+        boxCanvas(r.canvas, 800, 600)
+        r.draw(model(), smallText(), false)
+        r.setSelected('e')
+        void r.frame(['e'], true)
+        expect(r.drawnCounts().presented).toBe(0)
+        const n = steps
+        if (resized) {
+          resizeHost(h.host, 800, 500)
+          boxCanvas(r.canvas, 800, 500)
+          observed?.() // no frame presented: the buffer fitted at once, no settle to wait for
+          resizeHost(h.host, 800, 600)
+          boxCanvas(r.canvas, 800, 600)
+          observed?.()
+        }
+        settleAll()
+        expect(steps).toBeGreaterThan(n) // gone on, never left paused
+        expect(vi.getTimerCount()).toBe(0)
+        return { steps, target: r.getCamera().target }
+      } finally {
+        r.dispose()
+      }
+    }
+    try {
+      const plain = land(false)
+      const resized = land(true)
+      for (let k = 0; k < 3; k++) expect(resized.target[k]).toBeCloseTo(plain.target[k], 3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("Round 13, LR13-4 and LR13-5: a kept look's check paused by a drag is the framing still open", () => {
+  it('a world drawn during the drag asks for the framing again at once: the camera sets off for the line where it now stands before the size holds', () => {
+    resizeHost(h.host, 800, 600)
+    fakeTimers()
+    let steps = 0
+    const { r, resize } = setup(Infinity, 0, { lookUnits: 1, lookStep: () => { steps++ } })
+    try {
+      void r.frame(['e'], true)
+      settleAll()
+      r.setCardReserve(380, 100) // the kept look checked, a step a frame
+      cycle(2)
+      const n = steps
+      cycle(1)
+      expect(steps).toBeGreaterThan(n) // still under way
+      resize(700) // paused: the settle pending
+      const at = r.getCamera()
+      r.draw(model(300), smallText(), false)
+      h.frames.run(5) // the settle still pending (no timer run)
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      expect(r.getCamera().target[0]).toBeGreaterThan(at.target[0] + 1) // on its way to the line's new place
+      settleAll()
+      h.frames.run(400)
+      expect(r.getCamera().target[0]).toBeCloseTo(300, 0)
+    } finally {
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('Round 13, LR13-6: timers in owned slots, none after dispose', () => {
   it('Codex R13 Medium (a21r13.test.ts:63): dispose removes the search\'s queued frame and its slice\'s timer', () => {
     fakeTimers()
