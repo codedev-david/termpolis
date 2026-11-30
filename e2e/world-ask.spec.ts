@@ -375,6 +375,27 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await closeMore(page)
     await expect(canvas()).toBeVisible()
   })
+
+  test('6d. an answer that walks a flow runs one pulse head along its line, then settles (look spec 3.2)', async () => {
+    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null }
+    const motion = (): Promise<Motion | null> => page.evaluate(
+      () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
+    )
+    // The head travels only with motion on: reduced motion lights the lines at once and runs none.
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    if (await card().count() > 0) await card().getByRole('button', { name: 'Close details' }).click()
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    // A question naming a flow: the mock answers with a flow step along the first line the prompt carries.
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    const seen: { head: Motion['pulseHead'] } = { head: null }
+    await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+    const m = (await motion())!
+    // The head runs on a line one of the two ribbons draws; no mesh of its own stands for it.
+    expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(seen.head?.edge)
+    await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+    await page.emulateMedia({ reducedMotion: null })
+  })
 })
 
 // The [E1] chip needs a labelled world: labelling runs `claude -p` through execFile without a
