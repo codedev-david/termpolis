@@ -518,14 +518,16 @@ describe('ProcessesSettings', () => {
       expect(explained).toContain(
         'Stuck means it serves no TCP port, nothing interactive is open in it (see below), and it is either ' +
           'frozen (Windows only: every thread suspended, in a process over a minute old) or orphaned: the program ' +
-          'that started it has exited — a headless agent once it has been running for an hour, git once it has ' +
+          'that started it has exited — a headless agent, or on Windows a node, Python or other runtime, once it ' +
+          'has been running for an hour, git once it has ' +
           "run for 30 minutes (never git's own gc or maintenance), anything else as soon as it is listed. It is " +
           'judged from process state alone, so a download or script you detached on purpose looks the same: ' +
           'check the command before you kill.',
       )
       expect(explained).toContain(
         'Also listed, but only marked stuck if frozen (Windows): anything whose parent is still running (its ' +
-          'row does not say “parent exited”), an orphaned headless agent under an hour old, and orphaned git ' +
+          'row does not say “parent exited”), an orphaned headless agent, or on Windows an orphaned runtime, ' +
+          'under an hour old, and orphaned git ' +
           'under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked ' +
           'stuck — it may be a server you started on purpose. An orphan is listed once it is 5 minutes old (a ' +
           'headless agent at any age; on Windows, a frozen process after a minute).',
@@ -572,7 +574,8 @@ describe('ProcessesSettings', () => {
         'Git that is frozen (Windows), lost the program that started it, or has run for more than 30 minutes.',
       )
       expect(screen.getByTestId('processes-group-leftover').textContent).toContain(
-        'Shells, wrappers, MCP servers and tools whose parent is gone, or that are frozen (Windows).',
+        'Shells, wrappers, MCP servers and tools whose parent is gone (on Windows also node, Python and other ' +
+          'runtimes), or that are frozen (Windows).',
       )
     })
   })
@@ -1407,16 +1410,23 @@ describe('ProcessesSettings', () => {
     })
 
     it('pin: Cancel still lets go of the scan when main refuses the cancel, and the refusal is never left unhandled', async () => {
-      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself.
+      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself. The
+      // refusal comes from a plain function, since a vi.fn handles every promise it returns (to record how
+      // it settled), so a refusal from one is never left unhandled whatever the component does.
       const unhandled: unknown[] = []
       const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
       process.on('unhandledRejection', onUnhandled)
       try {
         const first = deferred<unknown>()
-        const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
+        let cancels = 0
+        const processesCancelScan = (): Promise<never> => {
+          cancels += 1
+          return Promise.reject(new Error('main gone'))
+        }
+        mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan })
         openTab()
         fireEvent.click(screen.getByTestId('processes-cancel'))
-        expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+        expect(cancels).toBe(1)
         expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
         expect(screen.queryByTestId('processes-loading')).toBeNull()
         await act(async () => {
