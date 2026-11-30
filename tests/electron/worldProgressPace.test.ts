@@ -287,7 +287,7 @@ describe('paceProgress', () => {
 
     // FLAKES R9 (F9-4, Opus R8): done is the run's, not a page's. Once any page opened on a run its end is sent, and every
     // page of the project hears it, so a page whose attach answer is still on its way can hear any number of ends first.
-    it('every run of a project any page opened on says it is over, one after another, whichever page opened on it (F9-4)', () => {
+    it('every run of a project any page opened on says it is over, one after another, whichever page opened on it (regression pin: passed on R9 as written; F9-4, FLAKES R10 N-6)', () => {
       const send = vi.fn()
       const p = paceProgress(send)
       const owner = { root: 'C:/repo', key: 'k' }

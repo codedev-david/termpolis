@@ -110,6 +110,15 @@ export interface WorldDoc {
    *  version compiles is kept in memory only. Never stored. Absent otherwise. */
   savedByNewer?: boolean
 }
+
+/**
+ * A first map as the pane's get answers it (FLAKES R10): it names main's run that drew it (`mapRun`, main's id; 0 for a
+ * call with no id), so a pane drops a map whose run it heard end. Required, so no first map leaves the host without it.
+ */
+export type WorldFirstMap = WorldDoc & { provisional: true; mapRun: number }
+/** What the pane's get answers: a first map, which names its run, or a saved world, which is no run's. */
+export type WorldReply = WorldFirstMap | (WorldDoc & { provisional?: false; mapRun?: undefined })
+
 export type WorldAction =
   | { type: 'focus'; ids: string[] } | { type: 'highlight'; ids: string[] }
   | { type: 'flow'; edgeIds: string[] } | { type: 'openCard'; id: string }

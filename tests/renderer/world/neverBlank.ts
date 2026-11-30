@@ -1,0 +1,96 @@
+import { expect } from 'vitest'
+import { screen } from '@testing-library/react'
+import type { WorldDoc, WorldProgressEvent, WorldUpdatedEvent } from '../../../src/shared/world/types'
+
+/**
+ * FLAKES R10 (brief item 9): what main has going, as the pane's bridge saw it, so neverBlank decides from the calls and
+ * pushes themselves, never from what a test says. A compile or re-layout counts while its call is unanswered; a run counts
+ * from main's attach answer, its progress, or a world or first map it pushed, until its done or its failure.
+ */
+export interface Going { compiles: number; live: Set<number>; ended: Set<number> }
+const fresh = (): Going => ({ compiles: 0, live: new Set(), ended: new Set() })
+let current = fresh()
+/** What the newest bridge saw going (a test may clear it, to show neverBlank refuses what is over). */
+export const going = (): Going => current
+/** Each test starts with nothing going, render-only ones included. */
+export const resetGoing = (): void => { current = fresh() }
+
+const heardProgress = (g: Going, e: WorldProgressEvent): void => {
+  if (e.run === undefined) return
+  if (e.done === true) { g.live.delete(e.run); g.ended.add(e.run) } else if (!g.ended.has(e.run)) g.live.add(e.run)
+}
+const heardUpdated = (g: Going, e: WorldUpdatedEvent): void => {
+  if (e.run === undefined) return
+  if (typeof e.error === 'string') { g.live.delete(e.run); g.ended.add(e.run) } else if (!g.ended.has(e.run)) g.live.add(e.run)
+}
+
+/** window.termpolis as the pane sees it: the test's vi.fns, unchanged, with what main has going tracked on the way. */
+export function watched<T extends object>(api: T): T {
+  const g = fresh()
+  current = g
+  return new Proxy(api, {
+    get(target, key, receiver) {
+      const v = Reflect.get(target, key, receiver) as unknown
+      if (typeof v !== 'function') return v
+      const fn = v as (...a: unknown[]) => unknown
+      if (key === 'worldCompile' || key === 'worldRelayout') {
+        return (...a: unknown[]) => {
+          const p = fn(...a)
+          if (p instanceof Promise) { g.compiles++; const done = (): void => { g.compiles-- }; p.then(done, done) }
+          return p
+        }
+      }
+      if (key === 'worldAttach') {
+        return (...a: unknown[]) => {
+          const p = fn(...a)
+          if (p instanceof Promise) {
+            p.then((r: unknown) => {
+              const res = r as { success?: boolean; data?: unknown } | undefined
+              if (res?.success === true && typeof res.data === 'number' && !g.ended.has(res.data)) g.live.add(res.data)
+            }, () => undefined)
+          }
+          return p
+        }
+      }
+      if (key === 'onWorldProgress') return (cb: (e: WorldProgressEvent) => void) => fn((e: WorldProgressEvent) => { heardProgress(g, e); cb(e) })
+      if (key === 'onWorldUpdated') return (cb: (e: WorldUpdatedEvent) => void) => fn((e: WorldUpdatedEvent) => { heardUpdated(g, e); cb(e) })
+      return v
+    },
+  })
+}
+
+/**
+ * FLAKES R9 (Codex R8 LOW, Opus R8 N3), made real in R10 (brief item 9): the pane is never blank, nor left on what is over.
+ * Once its opening fetch is answered, one of these holds: a world shown with no error page over it; the mapping bar while
+ * a compile the pane asked for is unanswered or a run main has going is live (`going`, from the bridge); or a failure said
+ * with its Try again (for a folder with nothing to map, its way out). A first map shown is fine only while the run it
+ * names is live, or a compile is out; the bar with neither is a stale mapping flag: both fail, as does "Opening
+ * Lumopolis…" (F8-1). `lastLoad` is the world the viewer was last given.
+ */
+export function neverBlankFor(lastLoad: () => unknown): void {
+  const g = current
+  const goes = g.compiles > 0 || g.live.size > 0
+  expect(screen.queryByTestId('world-loading')).toBeNull()
+  // The error page is for a pane with nothing to show: a world under it (its Export, or a first map's notice) is covered.
+  if (screen.queryByTestId('world-empty') !== null) {
+    expect(screen.queryByTestId('world-export') ?? screen.queryByText(/Still reading the files/), 'a world under the error page').toBeNull()
+  }
+  if (screen.queryByTestId('world-failure') !== null) {
+    const retry = screen.queryByTestId('world-retry')
+    if (retry !== null) expect(retry.textContent, 'a Try again that says something else').toBe('Try again')
+    else expect(screen.queryByTestId('world-choose-folder'), 'a failure with no way out').not.toBeNull()
+    return
+  }
+  if (screen.queryByTestId('world-empty') !== null) {
+    expect(screen.queryByTestId('world-mapping'), 'an empty pane with no bar').not.toBeNull()
+    expect(goes, 'the bar shows with no run going').toBe(true)
+    return
+  }
+  const shown = lastLoad() as (WorldDoc & { mapRun?: number }) | undefined
+  expect(shown, 'no world shown').toBeDefined()
+  // A first map says so; the viewer keeps one and its complete world as one load when they share generatedAt.
+  if (screen.queryByText(/Still reading the files/) !== null || shown?.provisional === true) {
+    const run = shown?.mapRun
+    expect(g.compiles > 0 || (typeof run === 'number' && g.live.has(run)), 'a first map shows with no run going and no failure said').toBe(true)
+  }
+}

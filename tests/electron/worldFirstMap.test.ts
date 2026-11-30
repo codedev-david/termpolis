@@ -257,6 +257,29 @@ describe('the first map of a big project (WP4a)', () => {
       expect(h.updated()).toBe(2)
     })
 
+    // FLAKES R10 (lead note 1): the pane drops a first map whose run it heard end, so every first map the pane's get answers
+    // names the run that holds it now, a map handed to another run's compile included.
+    it("mapRun: every first map the pane's get answers names the run that holds it, and a map handed to another run's compile names that run (FLAKES R10)", async () => {
+      const h = setup()
+      await h.init()
+      const snap = await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: 41 })
+      await until(() => h.updated() === 1)
+      expect(await h.pane()).toMatchObject({ provisional: true, mapRun: 41 })
+      const held = gate()
+      let holding = true
+      h.state.loadHook = () => (holding ? ((holding = false), held.wait) : undefined)
+      const compiling = h.call<WorldDoc>('compile', 'k1', snap, HEAD, { run: 42 })
+      await until(() => !holding)
+      expect(await h.pane()).toMatchObject({ provisional: true, mapRun: 41 })
+      await h.end(41) // run 41 hands its map to run 42's compile
+      expect(await h.pane()).toMatchObject({ provisional: true, mapRun: 42 })
+      expect(h.failures()).toEqual([])
+      held.open()
+      const doc = await compiling
+      expect(doc).not.toHaveProperty('mapRun')
+      expect(await h.pane()).not.toHaveProperty('mapRun')
+    })
+
     /** Run `run`'s progress as the pane saw it rises and never falls. */
     const rising = (h: ReturnType<typeof setup>, run: number): number[] => {
       const pcts = h.progress().filter((p) => p.run === run).map((p) => p.pct)
