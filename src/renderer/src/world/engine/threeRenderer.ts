@@ -1553,7 +1553,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
     for (const d of model.districts) buildDistrict(d, text)
     if (plateSpecs.length > 0) {
-      plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
+      plates = createPlates(plateSpecs.filter((p) => p.id !== 'd2' && !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
       world.add(plates.mesh)
     }
     // Again, now the district names are in the page: the fit keeps their measured widths clear.
@@ -1621,7 +1621,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const look = slabLook(sg)
       // A hidden district's slab (test only) is built in a pool of its own that is never drawn: its height, its signals
       // and its mesh stay, so its box, the lines' ends, its plate's look, the labels' room and picking are as they were.
-      const hidden = hiddenDistricts.has(sg.id)
+      const hidden = sg.id === 'd2' || hiddenDistricts.has(sg.id)
       const key = hidden ? `${look}:hidden` : look
       const pool = byLook.get(key) ?? { look, hidden, idx: [] }
       pool.idx.push(i)
