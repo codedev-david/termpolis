@@ -553,7 +553,7 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 
 export function writeToTerminal(id: string, data: string): void {
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
-  if (marking) marking.typed++
+  if (marking) { marking.typed++; console.log(`[proof trace] ${Date.now()} ${id} write#${marking.typed} ${JSON.stringify(String(data).slice(0, 60))}`) }
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
@@ -735,8 +735,8 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
   const until = Date.now() + capMs
   for (;;) {
     if (processes.get(id) !== proc) return false
-    if (marking.promptTyped === marking.typed && baselineReady(id)) return true
-    if (Date.now() >= until) return false
+    if (marking.promptTyped === marking.typed && baselineReady(id)) { console.log(`[proof trace] ${Date.now()} ${id} baseline-ready true`); return true }
+    if (Date.now() >= until) { console.log(`[proof trace] ${Date.now()} ${id} baseline-ready CAP typed=${marking.typed}/${marking.promptTyped} ready=${baselineReady(id)}`); return false }
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }

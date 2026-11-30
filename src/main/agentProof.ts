@@ -70,8 +70,10 @@ export function proofToken(id: string): ProofToken {
 }
 
 /** The shell printed a verified prompt mark: every claim ends, and the console's baseline with them (H8-3 (d), H8-7 (d)). */
+const T = (m: string): void => { try { console.log(`[proof trace] ${Date.now()} ${m}`) } catch { /* wip */ } }
 export function promptSeen(id: string): void {
   const s = states.get(id)
+  T(`${id} prompt epoch=${s?.epoch}`)
   if (!s) return
   s.epoch++
   s.claims = []
@@ -82,6 +84,7 @@ export function promptSeen(id: string): void {
 /** The shell printed a verified accepted mark: a line was entered at the current prompt, and its baseline now stands (H8-7 (a)). */
 export function acceptedSeen(id: string): void {
   const s = states.get(id)
+  T(`${id} accepted epoch=${s?.epoch}`)
   if (s) s.accepted = true
 }
 
@@ -105,7 +108,8 @@ export function observeHolder(id: string, token: ProofToken, h: InputHolder | nu
   const s = states.get(id)
   if (!s) return
   if (h.rows || h.pids) s.claims = s.claims.filter((c) => alive(c, h))
-  if (!h.rows && token.epoch === s.epoch && !token.accepted && aloneOnConsole(h, shellPid)) s.shellSet = [...h.pids]
+  T(`${id} observe tok=${token.epoch}/${token.accepted} s=${s.epoch}/${s.accepted} shell=${h.shell} pids=${JSON.stringify(h.pids)} own=${h.own} shellPid=${shellPid}`)
+  if (!h.rows && token.epoch === s.epoch && !token.accepted && aloneOnConsole(h, shellPid)) { s.shellSet = [...h.pids]; T(`${id} baseline set ${JSON.stringify(s.shellSet)}`) }
 }
 
 /** Windows (HOLD-C R8 H8-7 (e)): whether `id`'s current prompt has its reading with the shell alone and no line was accepted there yet,
@@ -143,6 +147,7 @@ function ancestors(rows: readonly PsRow[], pid: number): number[] {
  *  tty, with a start time; Windows: on the console, absent from the baseline). True where it was kept. */
 export function announceClaim(id: string, token: ProofToken, h: InputHolder | null, shellPid: number, pid: number): boolean {
   const s = states.get(id)
+  T(`${id} announce pid=${pid} shellPid=${shellPid} tok=${token.epoch} s=${s?.epoch}/${s?.accepted} base=${JSON.stringify(s?.shellSet)} h=${JSON.stringify(h)}`)
   if (!s || !h || !validPid(pid) || pid === shellPid || token.epoch !== s.epoch) return false
   if (h.rows) {
     const row = h.rows.find((r) => r.pid === pid)

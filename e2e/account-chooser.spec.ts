@@ -67,6 +67,10 @@ test.afterEach(async ({}, testInfo) => {
   if (testInfo.status === testInfo.expectedStatus) return
   for (const w of openWorlds) {
     const lines = gateRefusals(w)
+    let trace: string[] = []
+    try { trace = fs.readFileSync(path.join(w.userData, 'app.log'), 'utf-8').split('\n').filter((l) => l.includes('[proof trace]')) } catch { /* none */ }
+    console.log(`[account-chooser] PROOF TRACE:\n${trace.slice(-200).join('\n')}`)
+    console.log(`[account-chooser] MOCK EVENTS:\n${readMockLog(w.home).filter((e) => e.event === 'start' || e.event === 'announce').map((e) => JSON.stringify(e)).join('\n')}`)
     console.log(`[account-chooser] ${testInfo.title}: the switch gate's refusals (${w.userData}):\n${lines.length ? lines.join('\n') : '(none)'}`)
   }
 })

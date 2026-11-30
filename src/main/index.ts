@@ -1451,6 +1451,7 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   } catch { /* watching must never break the terminal */ }
 
   // ALWAYS. Unmodified. Never withheld. This is the "don't touch" half of the contract.
+  if (written) console.log(`[proof trace] ${Date.now()} ${id} host-write ${JSON.stringify(String(data).slice(0, 60))}`)
   if (!written) writeToTerminal(id, data)
   // Which account the terminal's agents run on, as typed: Termpolis's own launch line, or a line
   // typed by hand that changes it (accountsIpc.ts).
