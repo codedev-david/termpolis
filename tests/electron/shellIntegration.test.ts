@@ -129,6 +129,18 @@ describe('integrationLaunch (HOLD-C R8: both terminalManager and the real-shell 
     expect(integrationLaunch('bash', ['--noprofile', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['--noprofile', '-i', '--rcfile', '/u/termpolis-bash.rc'], login: false })
   })
 
+  // bash reads its long options only ahead of its first short one: `bash --noprofile -i --rcfile f` stops at once with
+  // "--: invalid option", so the harness's bash never started (HOLD-C R8 green 46349155288, every real-PTY bash test on all three OSes).
+  it('bash is given every long option ahead of its first short one, as bash requires', () => {
+    for (const own of [['--noprofile', '-i'], ['--login', '-i'], ['-i'], ['--login'], []]) {
+      const { args } = integrationLaunch('bash', own, '/u/termpolis-bash.rc')
+      const firstShort = args.findIndex((a) => /^-[^-]/.test(a))
+      const lastLong = args.reduce((n, a, i) => (a.startsWith('--') ? i : n), -1)
+      expect(args).toContain('--rcfile')
+      if (firstShort >= 0) expect(lastLong, args.join(' ')).toBeLessThan(firstShort)
+    }
+  })
+
   it('bash with no integration file keeps --login and gets nothing added', () => {
     expect(integrationLaunch('bash', ['--login'], null)).toEqual({ args: ['--login'], login: false })
   })
