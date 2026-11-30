@@ -1,6 +1,7 @@
-// winJob.ts with a fake addon (PRC2 rounds 1 and 1b): where the Job Object addon is loaded from, that only that
-// exact file is ever loaded (never what a module search would find next to it), when loadWinJob answers null, the
-// kill switch, the cached first load, and that no call into it can throw at a caller. process.dlopen is spied on, so
+// winJob.ts with a fake addon (PRC2 rounds 1 to 3): where the Job Object addon is loaded from, that only that
+// exact file is ever loaded (never what a module search would find next to it, never through a link below its
+// root, while any name for the root itself loads), when loadWinJob answers null and the one log line that says why,
+// the kill switch, the cached first load, and that no call into it can throw at a caller. process.dlopen is spied on, so
 // no native code runs here, on any OS. The real addon and real processes are in winJob.process.test.ts (Windows CI).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { join, resolve } from 'path'
@@ -17,6 +18,13 @@ import {
   WINJOB_ADDON_NAME, NO_RUN_JOB_ENV, ERROR_INVALID_PARAMETER, ERROR_WINJOB_ADDON_FAILED, RUN_CANCELLED_EXIT_CODE,
   type WinJobAddon, type WinJobDeps,
 } from '../../src/main/winJob'
+import { clearAppLog, readAppLog } from '../../src/main/appLog'
+
+/** The lines the default load wrote to the main log. */
+const winjobLog = (): string[] => readAppLog().filter((e) => e.msg.startsWith('winjob:')).map((e) => e.msg)
+
+/** A link to a folder: a junction on Windows (no privilege needed), a directory symlink elsewhere. */
+const linkFolder = (target: string, at: string): void => symlinkSync(target, at, realPlatform === 'win32' ? 'junction' : 'dir')
 
 const REPO = resolve(__dirname, '..', '..')
 const DEV_ADDON = join(REPO, 'native', 'winjob', 'build', 'Release', WINJOB_ADDON_NAME)
@@ -70,6 +78,7 @@ const packagedAt = (base: string): WinJobDeps => ({ platform: 'win32', env: {}, 
 
 beforeEach(() => {
   _resetWinJobForTests()
+  clearAppLog()
   H.app = { isPackaged: false }
 })
 afterEach(() => {
@@ -303,15 +312,75 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     expect(dl).toHaveBeenCalledTimes(1)
   })
 
-  // Windows names files without case, so a path that differs from the real one only in case is the same file
-  // (a resourcesPath the shell handed over in other case must not switch the job off).
-  it.runIf(realPlatform === 'win32')('on Windows a path that differs from the real path only in case is the same file, and loads', () => {
+  // The root is canonicalised like the file, so a root handed over in other case is the same root, and loads
+  // (a resourcesPath the shell handed over in other case must not switch the job off). The file is loaded by its
+  // real path.
+  it.runIf(realPlatform === 'win32')('on Windows a root that differs from its real path only in case loads, by the real path', () => {
     const { base, native } = resourcesDir()
     writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
     const dl = spyDlopen()
     expect(base.toUpperCase()).not.toBe(base)
     expect(loadWinJob(packagedAt(base.toUpperCase()))).not.toBeNull()
     expect(dl).toHaveBeenCalledTimes(1)
+    expect(dl.mock.calls[0][1]).toBe(join(native, WINJOB_ADDON_NAME))
+  })
+
+  it('a root reached through a link to the whole root (an alias of the resources folder) loads, by the real path', () => {
+    const real = resourcesDir()
+    writeFileSync(join(real.native, WINJOB_ADDON_NAME), 'MZ')
+    const holder = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-alias-')))
+    bases.push(holder)
+    const alias = join(holder, 'resources')
+    linkFolder(real.base, alias)
+    const dl = spyDlopen()
+    const log: string[] = []
+    expect(loadWinJob({ ...packagedAt(alias), log: (line) => log.push(line) })).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+    expect(dl.mock.calls[0][1]).toBe(join(real.native, WINJOB_ADDON_NAME))
+    expect(log).toEqual([])
+  })
+
+  // A GitHub Windows runner's temp folder is an 8.3 short name (C:\Users\RUNNER~1\...), so a root under it as
+  // handed over is not its own real path; the \\?\ form of a canonical root is another name for it.
+  it.runIf(realPlatform === 'win32')('on Windows an 8.3 short-name root and a \\\\?\\ root load, by the real path', () => {
+    const shortTemp = tmpdir()
+    expect(realpathSync.native(shortTemp)).not.toBe(shortTemp)
+    const shortBase = mkdtempSync(join(shortTemp, 'tp-winjob-short-'))
+    const realBase = realpathSync.native(shortBase)
+    bases.push(realBase)
+    mkdirSync(join(shortBase, 'native'))
+    writeFileSync(join(shortBase, 'native', WINJOB_ADDON_NAME), 'MZ')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(shortBase))).not.toBeNull()
+    expect(loadWinJob(packagedAt(`\\\\?\\${realBase}`))).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(2)
+    for (const call of dl.mock.calls) expect(call[1]).toBe(join(realBase, 'native', WINJOB_ADDON_NAME))
+  })
+
+  // The compare is exact on every OS: a folder whose real name differs from native/ only in case is not the fixed
+  // place, so it is refused even where the file system finds it by the other case. A case-insensitive volume cannot
+  // hold native and NATIVE side by side, so the case-only difference is the folder's own name, reached directly and
+  // through a junction to the root.
+  it.runIf(realPlatform === 'win32')('on Windows a native/ folder whose real name differs only in case is refused, directly and through a junction', () => {
+    const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
+    bases.push(base)
+    mkdirSync(join(base, 'NATIVE'))
+    writeFileSync(join(base, 'NATIVE', WINJOB_ADDON_NAME), 'MZ')
+    const holder = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-alias-')))
+    bases.push(holder)
+    const alias = join(holder, 'resources')
+    linkFolder(base, alias)
+    const dl = spyDlopen()
+    const log: string[] = []
+    expect(loadWinJob({ ...packagedAt(base), log: (line) => log.push(line) })).toBeNull()
+    expect(loadWinJob({ ...packagedAt(alias), log: (line) => log.push(line) })).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+    const real = join(base, 'NATIVE', WINJOB_ADDON_NAME)
+    const expected = join(base, 'native', WINJOB_ADDON_NAME)
+    expect(log).toEqual([
+      `winjob: run containment is off this launch, the Job Object addon was not loaded: its real path ${real} is not ${expected}`,
+      `winjob: run containment is off this launch, the Job Object addon was not loaded: its real path ${real} is not ${expected}`,
+    ])
   })
 
   // Linux names files with case, so a folder link whose target differs only in case is still a link elsewhere.
@@ -324,6 +393,73 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     const dl = spyDlopen()
     expect(loadWinJob(packagedAt(linkBase))).toBeNull()
     expect(dl).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadWinJob: a refused or failed load is logged once, with its reason (P3-1, P3-6)', () => {
+  /** The no-deps (production) path, aimed at a packaged install under `base`, on any OS. */
+  function asPackagedWindows(base: string): void {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    H.app = { isPackaged: true }
+    ;(process as { resourcesPath?: string }).resourcesPath = base
+  }
+  const OFF = 'winjob: run containment is off this launch, the Job Object addon was not loaded: '
+
+  it('without deps: a refused load writes one line to the main log across three calls, naming only the two paths', () => {
+    const real = resourcesDir()
+    writeFileSync(join(real.native, WINJOB_ADDON_NAME), 'MZ')
+    const linkBase = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-logged-')))
+    bases.push(linkBase)
+    linkFolder(real.native, join(linkBase, 'native'))
+    asPackagedWindows(linkBase)
+    const dl = spyDlopen()
+    for (let i = 0; i < 3; i++) expect(loadWinJob()).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+    expect(winjobLog()).toEqual([
+      `${OFF}its real path ${join(real.native, WINJOB_ADDON_NAME)} is not ${join(linkBase, 'native', WINJOB_ADDON_NAME)}`,
+    ])
+    expect(readAppLog().filter((e) => e.msg.startsWith('winjob:'))[0].level).toBe('warn')
+  })
+
+  it('without deps: an addon whose assign getter throws is loaded once across three calls, null each time, and logged once', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    asPackagedWindows(base)
+    let reads = 0
+    const hostile = {
+      ...fakeAddon(),
+      get assign(): never { reads++; throw new Error(`a getter that names ${base}`) },
+    }
+    const dl = spyDlopen((module) => { (module as { exports: unknown }).exports = hostile })
+    for (let i = 0; i < 3; i++) expect(loadWinJob()).toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+    expect(reads).toBe(1)
+    expect(winjobLog()).toEqual([`${OFF}an error without a code`])
+  })
+
+  it('each failure names its reason and nothing of the error beyond its code', () => {
+    const { base, native } = resourcesDir()
+    const reasons = (d: WinJobDeps): string[] => {
+      const log: string[] = []
+      expect(loadWinJob({ ...d, log: (line) => log.push(line) })).toBeNull()
+      return log.map((line) => line.slice(OFF.length))
+    }
+    spyDlopen()
+    expect(reasons(packagedAt(base))).toEqual(['ENOENT'])
+    mkdirSync(join(native, WINJOB_ADDON_NAME))
+    expect(reasons(packagedAt(base))).toEqual([`${join(native, WINJOB_ADDON_NAME)} is not a regular file`])
+    expect(reasons(deps({ isPackaged: true, resourcesPath: 'relative' }))).toEqual(['its folder is not an absolute path'])
+    expect(reasons(deps({ load: () => ({}) }))).toEqual(['it does not export the expected functions'])
+    expect(reasons(deps({ load: () => { throw new Error('bad image at C:\\private\\x.node') } }))).toEqual(['an error without a code'])
+    expect(reasons(deps({ load: () => { throw Object.assign(new Error('denied C:\\private'), { code: 'EACCES' }) } }))).toEqual(['EACCES'])
+    expect(reasons(deps({ load: () => { throw 'a string' } }))).toEqual(['an error without a code'])
+    expect(reasons(deps({ load: () => { throw Object.assign(new Error('x'), { code: 42 }) } }))).toEqual(['an error without a code'])
+  })
+
+  it('a load that works logs nothing', () => {
+    const log: string[] = []
+    expect(loadWinJob(deps({ log: (line) => log.push(line) }))).not.toBeNull()
+    expect(log).toEqual([])
   })
 })
 

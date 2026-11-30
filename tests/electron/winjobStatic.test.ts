@@ -116,6 +116,8 @@ const NAPI_NAMES = [
   'napi_number', 'napi_ok', 'napi_property_descriptor', 'napi_type_tag', 'napi_value', 'napi_valuetype',
 ]
 const C_WORDS = ['bool', 'char', 'const', 'double', 'else', 'false', 'if', 'return', 'size_t', 'sizeof', 'static', 'struct', 'typedef', 'uint32_t', 'void']
+// The C standard library calls it may make (from the standard headers in DIRECTIVES).
+const C_CALLS = ['trunc']
 // The file's own functions, and its own types, constants, variables and parameters.
 const LOCAL_FUNCTIONS = ['close_job', 'finalize_job', 'throw_win32', 'unwrap_job', 'number_of', 'js_create_job', 'js_assign', 'js_terminate', 'js_active_count', 'js_close']
 const LOCAL_NAMES = [
@@ -123,11 +125,15 @@ const LOCAL_NAMES = [
   'env', 'error', 'exports', 'external', 'handle', 'hint', 'info', 'job', 'js_code', 'js_message', 'limits', 'message',
   'number', 'pid', 'pid_value', 'process', 'props', 'result', 'tagged', 'type', 'undefined', 'value', 'win_error',
 ]
-const VOCABULARY = new Set([...WIN32_CALLS, ...WIN32_NAMES, ...NAPI_CALLS, ...NAPI_NAMES, ...C_WORDS, ...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
-const CALLABLE = new Set([...WIN32_CALLS, ...NAPI_CALLS, ...LOCAL_FUNCTIONS, 'NAPI_MODULE_INIT', 'if', 'return', 'sizeof'])
+const VOCABULARY = new Set([...WIN32_CALLS, ...WIN32_NAMES, ...NAPI_CALLS, ...NAPI_NAMES, ...C_WORDS, ...C_CALLS, ...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
+const CALLABLE = new Set([...WIN32_CALLS, ...NAPI_CALLS, ...C_CALLS, ...LOCAL_FUNCTIONS, 'NAPI_MODULE_INIT', 'if', 'return', 'sizeof'])
 
-// The preprocessor lines, exactly and in this order (string literals blanked to ""). No macro can build or rename a call.
-const DIRECTIVES = ['#ifndef NAPI_VERSION', '#define NAPI_VERSION 8', '#endif', '#include <windows.h>', '#include <node_api.h>', '#define WINJOB_ARG_ERROR ""']
+// The preprocessor lines, exactly and in this order (string literals blanked to ""). No macro can build or rename a
+// call, and the only headers are windows.h, node_api.h and the one C standard header the file uses (math.h, trunc).
+const DIRECTIVES = [
+  '#ifndef NAPI_VERSION', '#define NAPI_VERSION 8', '#endif', '#include <windows.h>', '#include <node_api.h>', '#include <math.h>',
+  '#define WINJOB_ARG_ERROR ""',
+]
 
 // The one information class each job call may pass: a named constant, never a number or a cast.
 const INFO_CLASS: Record<string, string> = {
@@ -272,6 +278,47 @@ function auditC(raw: string): string[] {
   return problems
 }
 
+/** The code of a C source with comments, strings and all white space gone, for exact order checks. */
+const flat = (text: string): string => lex(text.replace(/\r\n/g, '\n')).code.replace(/\s+/g, '')
+
+// binding.gyp, exactly as reviewed. node-gyp adds node's own header folders; this file may add nothing a compiler
+// reads: no include folder that could put another windows.h or node_api.h first, no define past the fixed four
+// (a define can rename any name), no forced include, flag, library or second source.
+const GYP = {
+  targets: [
+    {
+      target_name: 'termpolis_winjob',
+      defines: ['NAPI_VERSION=8', 'WIN32_LEAN_AND_MEAN', 'UNICODE', '_UNICODE'],
+      conditions: [["OS=='win'", { sources: ['winjob.c'] }, { type: 'none' }]],
+    },
+  ],
+}
+const GYP_KEYS = new Set(['targets', 'target_name', 'defines', 'conditions', 'sources', 'type'])
+
+/** Everything that makes binding.gyp other than the reviewed one; [] when nothing does. */
+function auditGyp(raw: string): string[] {
+  let gyp: unknown
+  try {
+    gyp = JSON.parse(raw.replace(/\r\n/g, '\n').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'))
+  } catch (err) {
+    return [`binding.gyp is not plain JSON: ${String(err)}`]
+  }
+  const problems: string[] = []
+  const visit = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      v.forEach(visit)
+    } else if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (!GYP_KEYS.has(k)) problems.push(`binding.gyp sets ${k}`)
+        visit(x)
+      }
+    }
+  }
+  visit(gyp)
+  if (JSON.stringify(gyp) !== JSON.stringify(GYP)) problems.push(`binding.gyp is not the reviewed one: ${JSON.stringify(gyp)}`)
+  return problems
+}
+
 describe('the addon source (an allow-list)', () => {
   it('is exactly binding.gyp and winjob.c (every file under native/winjob but the build output)', () => {
     expect(walk(NATIVE).map((f) => rel(NATIVE, f))).toEqual(['binding.gyp', 'winjob.c'])
@@ -301,16 +348,9 @@ describe('the addon source (an allow-list)', () => {
 
   it('binding.gyp builds winjob.c alone, with the fixed defines and nothing else (no flags, libraries or includes)', () => {
     const gypText = readText(join(NATIVE, 'binding.gyp'))
+    expect(auditGyp(gypText)).toEqual([])
     const gyp = JSON.parse(gypText.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'))
-    expect(gyp).toStrictEqual({
-      targets: [
-        {
-          target_name: 'termpolis_winjob',
-          defines: ['NAPI_VERSION=8', 'WIN32_LEAN_AND_MEAN', 'UNICODE', '_UNICODE'],
-          conditions: [["OS=='win'", { sources: ['winjob.c'] }, { type: 'none' }]],
-        },
-      ],
-    })
+    expect(gyp).toStrictEqual(GYP)
     const scanned = walk(NATIVE).filter((f) => C_SOURCE.test(f))
     for (const source of gyp.targets[0].conditions[0][1].sources as string[]) {
       const file = resolve(NATIVE, source)
@@ -343,9 +383,9 @@ describe('the addon source (an allow-list)', () => {
     expect(matches('EnumProcessesX', 'EnumProcesses')).toEqual([])
   })
 
-  it('includes windows.h and node_api.h and nothing else', () => {
+  it('includes windows.h, node_api.h and math.h (trunc) and nothing else', () => {
     const c = readFileSync(join(NATIVE, 'winjob.c'), 'utf8')
-    expect([...c.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((m) => m[1].toLowerCase())).toEqual(['windows.h', 'node_api.h'])
+    expect([...c.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((m) => m[1].toLowerCase())).toEqual(['windows.h', 'node_api.h', 'math.h'])
   })
 
   it('opens a process with exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE, and only once', () => {
@@ -381,7 +421,25 @@ describe('the allow-list catches each way round it (self-check)', () => {
   const IN_CLOSE = 'napi_get_undefined(env, &undefined);'
   const SET_CLASS = 'JobObjectExtendedLimitInformation, &limits'
   const QUERY_CLASS = 'JobObjectBasicAccountingInformation, &accounting'
-  const cases: Array<[string, string, string]> = [
+  const ACCOUNTING = 'JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;'
+  const COUNT_PARAMS = 'js_active_count(napi_env env, napi_callback_info info)'
+  // Each case: what it is, the text it replaces, its replacement, and (optionally) what a problem it adds must say.
+  const cases: Array<[string, string, string, RegExp?]> = [
+    // Round 3: what the line scan let through.
+    ['a block-scope typedef that shadows a local function, and its name used as a pointer type (Opus R2)', IN_CLOSE,
+      `{ typedef void* number_of(HANDLE, const char*); number_of* close_job = *(number_of**)data; close_job(NULL, ""); } ${IN_CLOSE}`],
+    ['a block-local declaration that shadows the information-class constant', ACCOUNTING, `${ACCOUNTING}\n  DWORD JobObjectBasicAccountingInformation = 3;`,
+      /JobObjectBasicAccountingInformation/],
+    ['a parameter that shadows the information-class constant', COUNT_PARAMS, 'js_active_count(napi_env env, napi_callback_info JobObjectBasicAccountingInformation)',
+      /JobObjectBasicAccountingInformation/],
+    ['a name split across two strings on two lines', '{ "createJob", NULL', '{ "Create"\n      "Toolhelp32Snapshot", NULL', /CreateToolhelp32Snapshot/],
+    ['a name split across two strings around a comment', '{ "createJob", NULL', '{ "Create" /* a note */ "Toolhelp32Snapshot", NULL', /CreateToolhelp32Snapshot/],
+    ['a call through a parenthesised expression across a multi-line comment', IN_CLOSE, `(job->handle)/*\n*/(job); ${IN_CLOSE}`],
+    ['a function-pointer declarator across a multi-line comment', IN_CLOSE, `DWORD (/*\n*/*data) = NULL; ${IN_CLOSE}`],
+    ['an N-API call kept in a variable', IN_CLOSE, `data = napi_typeof; ${IN_CLOSE}`],
+    ['a local function kept in a variable', IN_CLOSE, `data = close_job; ${IN_CLOSE}`],
+    ['a second value use of a method', '{ "close", NULL, js_close,', '{ "close", NULL, js_assign,'],
+    // Rounds 1 and 2.
     ['the limit class by number', SET_CLASS, '9, &limits'],
     ['class 3 (the member list) by number', QUERY_CLASS, '3, &accounting'],
     ['class 3 by a cast', QUERY_CLASS, '(JOBOBJECTINFOCLASS)3, &accounting'],
@@ -412,9 +470,45 @@ describe('the allow-list catches each way round it (self-check)', () => {
     ['a comment that never ends', IN_CLOSE, `/* ${IN_CLOSE}`],
   ]
 
-  it.each(cases)('%s', (_what, find, replace) => {
+  it.each(cases)('%s', (_what, find, replace, says) => {
     const added = auditC(mutate(find, replace)).filter((p) => !base.has(p))
     expect(added.length).toBeGreaterThan(0)
+    if (says) expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
+  })
+})
+
+// binding.gyp may add nothing a compiler reads: no include folders, defines past the fixed four, forced includes,
+// flags or other settings, at any depth.
+describe('binding.gyp adds no include folders, defines or forced includes (self-check)', () => {
+  const real = readText(join(NATIVE, 'binding.gyp'))
+  it('the real binding.gyp passes', () => {
+    expect(auditGyp(real)).toEqual([])
+  })
+  const SOURCES = '{ "sources": ["winjob.c"] }'
+  const DEFINES = '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE"]'
+  const gypCases: Array<[string, string, string]> = [
+    ['an include_dirs entry', SOURCES, '{ "sources": ["winjob.c"], "include_dirs": ["."] }'],
+    ['an include_dirs entry on the target', DEFINES, `${DEFINES},\n      "include_dirs": ["shadow"]`],
+    ['a fifth define', DEFINES, '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "JobObjectBasicAccountingInformation=3"]'],
+    ['a forced include through msvs_settings', SOURCES, '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }'],
+    ['a forced include through cflags', SOURCES, '{ "sources": ["winjob.c"], "cflags": ["/FIx.h"] }'],
+    ['a second source', SOURCES, '{ "sources": ["winjob.c", "other.c"] }'],
+  ]
+  it.each(gypCases)('%s', (_what, find, replace) => {
+    expect(real.indexOf(find), `"${find}" must be in binding.gyp`).toBeGreaterThanOrEqual(0)
+    expect(real.indexOf(find, real.indexOf(find) + 1)).toBe(-1)
+    expect(auditGyp(real.replace(find, replace)).length).toBeGreaterThan(0)
+  })
+})
+
+describe('js_assign rejects a fraction on the double, before any conversion to DWORD (P3-5)', () => {
+  it('the trunc check comes before the one conversion of pid_value', () => {
+    const code = flat(readText(join(NATIVE, 'winjob.c')))
+    const check = code.indexOf('if(pid_value!=trunc(pid_value))returnnumber_of(env,ERROR_INVALID_PARAMETER);')
+    const casts = [...code.matchAll(/\(DWORD\)pid_value/g)].map((m) => m.index ?? -1)
+    expect(check, 'js_assign checks pid_value against trunc(pid_value)').toBeGreaterThanOrEqual(0)
+    expect(casts, 'pid_value is converted to DWORD exactly once').toHaveLength(1)
+    expect(check).toBeLessThan(casts[0])
   })
 })
 
@@ -440,8 +534,8 @@ describe('the native-test gate (P3)', () => {
 
 interface Imports { dlls: Record<string, string[]>; delayed: Record<string, string[]> }
 
-function readImports(file: string): Imports {
-  const b = readFileSync(file)
+/** The import and delay-import tables of a PE32+ image, by DLL name. */
+function readImports(b: Buffer): Imports {
   const pe = b.readUInt32LE(0x3c)
   if (b.readUInt32LE(pe) !== 0x4550) throw new Error('not a PE file')
   const coff = pe + 4
@@ -491,6 +585,84 @@ function readImports(file: string): Imports {
   return res
 }
 
+/** A minimal PE32+ image (one section) whose import table lists `imports` and whose delay-import table lists
+ *  `delayed`, in that order, each DLL with one function (ImportOf<i>, DelayedOf<i>). Only ever read, never loaded. */
+function fakePe(imports: string[], delayed: string[]): Buffer {
+  const b = Buffer.alloc(0x1000)
+  const VA = 0x1000
+  const RAW = 0x200
+  const at = (rva: number): number => rva - VA + RAW
+  b.write('MZ', 0, 'latin1')
+  b.writeUInt32LE(0x40, 0x3c)
+  b.writeUInt32LE(0x4550, 0x40)
+  const coff = 0x44
+  b.writeUInt16LE(0x8664, coff)
+  b.writeUInt16LE(1, coff + 2)
+  b.writeUInt16LE(240, coff + 16)
+  const opt = coff + 20
+  b.writeUInt16LE(0x20b, opt)
+  const section = opt + 240
+  b.writeUInt32LE(0xd00, section + 8)
+  b.writeUInt32LE(VA, section + 12)
+  b.writeUInt32LE(0xd00, section + 16)
+  b.writeUInt32LE(RAW, section + 20)
+  let free = VA + 0x400
+  const alloc = (n: number): number => {
+    const rva = free
+    free += Math.ceil(n / 8) * 8
+    return rva
+  }
+  const str = (s: string): number => {
+    const rva = alloc(s.length + 1)
+    b.write(s, at(rva), 'latin1')
+    return rva
+  }
+  const oneImport = (fn: string): number => {
+    const hintName = alloc(2 + fn.length + 1)
+    b.write(fn, at(hintName) + 2, 'latin1')
+    const thunks = alloc(16)
+    b.writeBigUInt64LE(BigInt(hintName), at(thunks))
+    return thunks
+  }
+  const IMPORTS = VA
+  const DELAYED = VA + 0x200
+  imports.forEach((dll, i) => {
+    const d = at(IMPORTS) + i * 20
+    b.writeUInt32LE(oneImport(`ImportOf${i}`), d)
+    b.writeUInt32LE(str(dll), d + 12)
+  })
+  delayed.forEach((dll, i) => {
+    const d = at(DELAYED) + i * 32
+    b.writeUInt32LE(str(dll), d + 4)
+    b.writeUInt32LE(oneImport(`DelayedOf${i}`), d + 16)
+  })
+  b.writeUInt32LE(IMPORTS, opt + 112 + 1 * 8)
+  b.writeUInt32LE((imports.length + 1) * 20, opt + 116 + 1 * 8)
+  b.writeUInt32LE(DELAYED, opt + 112 + 13 * 8)
+  b.writeUInt32LE((delayed.length + 1) * 32, opt + 116 + 13 * 8)
+  return b
+}
+
+// A second descriptor for a DLL already read would overwrite the first and hide its imports from the pin (P3-3).
+// Windows matches DLL names without case, so kernel32.dll after KERNEL32.dll is the same DLL twice.
+describe('the import reader is exact (a hand-built PE, any OS) (P3-3)', () => {
+  it('reads every descriptor of each table', () => {
+    expect(readImports(fakePe(['KERNEL32.dll', 'USER32.dll'], ['node.exe', 'other.dll']))).toEqual({
+      dlls: { 'KERNEL32.dll': ['ImportOf0'], 'USER32.dll': ['ImportOf1'] },
+      delayed: { 'node.exe': ['DelayedOf0'], 'other.dll': ['DelayedOf1'] },
+    })
+  })
+
+  it.each([
+    ['a second import descriptor for the same DLL', ['KERNEL32.dll', 'KERNEL32.dll'], ['node.exe'], /import descriptor for KERNEL32\.dll/],
+    ['a second import descriptor for the same DLL in other case', ['KERNEL32.dll', 'kernel32.dll'], ['node.exe'], /import descriptor for kernel32\.dll/],
+    ['a second delay-import descriptor for the same DLL', ['KERNEL32.dll'], ['node.exe', 'node.exe'], /delay-import descriptor for node\.exe/],
+    ['a second delay-import descriptor for the same DLL in other case', ['KERNEL32.dll'], ['node.exe', 'NODE.EXE'], /delay-import descriptor for NODE\.EXE/],
+  ])('throws on %s', (_what, imports, delayed, says) => {
+    expect(() => readImports(fakePe(imports, delayed))).toThrow(says)
+  })
+})
+
 // The import table of the reviewed build (windows-latest, MSVC, node-gyp, static C runtime), sorted. Past the
 // job calls in winjob.c, kernel32 here is what the static C runtime's start-up and exception handling and the
 // delay-load helper (which resolves the N-API calls from the host) need. That is why GetProcAddress,
@@ -536,7 +708,7 @@ describe.skipIf(!winjobNativeTestsRequired())('the built addon (import table, Wi
   })
 
   it('imports exactly the reviewed kernel32 list and N-API from the host, and nothing on the deny list', () => {
-    const { dlls, delayed } = readImports(ADDON)
+    const { dlls, delayed } = readImports(readFileSync(ADDON))
     console.log(`[winjob imports] ${JSON.stringify({ dlls, delayed })}`)
     expect(Object.keys(dlls)).toEqual(['KERNEL32.dll'])
     expect(Object.keys(delayed)).toEqual(['node.exe'])

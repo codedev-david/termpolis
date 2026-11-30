@@ -12,9 +12,12 @@
 //   (d) a daemon, Windows' nearest thing to setsid with stdio 'ignore': started detached with no stdio by an
 //       intermediate that exits at once (no parent left, no console, no pipes).
 // With the job, terminate() must leave none of them alive, close the run's pipes and bring activeCount() to 0, all
-// by one deadline 5 s after the terminate() call; the root exits with RUN_CANCELLED_EXIT_CODE. The member test does
-// not pin a count (a runner image can add a console host or another helper): it shows that each process the test
-// started is in the job (ending it lowers the count) and that the count is 0 after terminate.
+// by one deadline 5 s after the terminate() call; the root exits with RUN_CANCELLED_EXIT_CODE. Every observation is
+// timed after it returns, so a death or an empty job first seen after the deadline fails, and a count of -1 (the job
+// could not be read) fails as itself. The member test checks the pids the test started, never a count going down:
+// each is running before, each is ended by the job's terminate, and a process the test started outside the job is
+// not, so only membership can have ended them; the count (not pinned, as a runner image can add a helper) reads 0
+// after. Asking Windows directly whether a pid is in the job would need IsProcessInJob, which the addon does not call.
 // The negative control is today's path: with TERMPOLIS_NO_RUN_JOB=1 loadWinJob answers null and the tree is ended by
 // taskkill /T (endProcessTree), which walks parent pids down from the live root, so (c) and (d), whose parents are
 // gone, survive it.
@@ -27,7 +30,7 @@
 // the test assumes Windows does not hand a just-freed pid to a new process within the few seconds between a death
 // and the check (the pid allocator does not reuse at once, and CI is a throwaway VM with nothing else starting).
 // If it ever did, isAlive would see the newcomer and the test would FAIL (a death not seen), never falsely pass.
-import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'child_process'
 import { createRequire } from 'module'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -54,7 +57,7 @@ let dir = ''
 let rootScript = ''
 let seq = 0
 const unverified = new Set<number>()
-const children: ChildProcessWithoutNullStreams[] = []
+const children: ChildProcess[] = []
 
 beforeAll(() => {
   if (!nativeRequired) return
@@ -107,16 +110,41 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** ms from `since` until `pid` was seen dead, or null when it was not seen dead by `deadline` (a time, not a span). */
+/** ms from `since` until `pid` was seen dead, or null when it was not seen dead by `deadline` (a time, not a span).
+ *  Each probe is timed after it returns, so a death first seen after the deadline is null. */
 async function msUntilDead(pid: number, since: number, deadline = since + DEAD_WITHIN_MS): Promise<number | null> {
   for (;;) {
-    const now = Date.now()
     const alive = isAlive(pid)
-    if (!alive) unverified.delete(pid)
+    const now = Date.now()
+    if (!alive) {
+      unverified.delete(pid)
+      return now > deadline ? null : now - since
+    }
     if (now > deadline) return null
-    if (!alive) return now - since
     await pause(25)
   }
+}
+
+/** ms from `since` until the job's count was first read as 0, or null when it was not 0 by `deadline`; each read
+ *  is timed after it returns. A read of -1 (the count could not be read) ends the wait as `unreadable`. */
+async function msUntilEmpty(job: WinJob, since: number, deadline: number): Promise<{ ms: number | null; unreadable: boolean }> {
+  for (;;) {
+    const n = job.activeCount()
+    const now = Date.now()
+    if (n === -1) return { ms: null, unreadable: true }
+    if (n === 0) return { ms: now > deadline ? null : now - since, unreadable: false }
+    if (now > deadline) return { ms: null, unreadable: false }
+    await pause(25)
+  }
+}
+
+/** A sleeper the test starts outside any job: the control that a job's terminate ends only its members. */
+function startOutside(): number {
+  const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, windowsHide: true, stdio: 'ignore' })
+  if (!c.pid) throw new Error('the control process did not start')
+  children.push(c)
+  unverified.add(c.pid)
+  return c.pid
 }
 
 interface Tree {
@@ -199,72 +227,47 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     const t0 = Date.now()
     const deadline = t0 + DEAD_WITHIN_MS
     expect(job!.terminate()).toBe(true)
-    const emptyBy = async (): Promise<number | null> => {
-      for (;;) {
-        const now = Date.now()
-        const empty = job!.activeCount() === 0
-        if (now > deadline) return null
-        if (empty) return now - t0
-        await pause(25)
-      }
-    }
-    const [dead, closedAt, emptyMs] = await Promise.all([
+    const [dead, closedAt, empty] = await Promise.all([
       Promise.all(TREE.map((k) => msUntilDead(pids[k], t0, deadline))),
       Promise.race([closed, pause(deadline - Date.now()).then(() => null)]),
-      emptyBy(),
+      msUntilEmpty(job!, t0, deadline),
     ])
     const deadMs = Object.fromEntries(TREE.map((k, i) => [k, dead[i]]))
     const pipesClosedMs = closedAt === null ? null : closedAt - t0
-    console.log(`[winjob timing] terminate -> dead ms ${JSON.stringify(deadMs)}; pipes closed ${pipesClosedMs} ms; activeCount 0 at ${emptyMs} ms`)
+    console.log(`[winjob timing] terminate -> dead ms ${JSON.stringify(deadMs)}; pipes closed ${pipesClosedMs} ms; activeCount 0 at ${empty.ms} ms`)
     for (const k of TREE) expect(deadMs[k], `${k} still alive ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
     expect(pipesClosedMs, `the run's pipes still open ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
     expect(pipesClosedMs!).toBeLessThanOrEqual(DEAD_WITHIN_MS)
-    expect(emptyMs, `the job still had members ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
+    expect(empty.unreadable, 'activeCount answered -1 (the job could not be read)').toBe(false)
+    expect(empty.ms, `the job still had members ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
     // Every member ends with the "cancelled by Termpolis" code, so a run's exit reads as a cancel, not a failure.
     expect(await exitCode).toBe(RUN_CANCELLED_EXIT_CODE)
     job!.close()
   }, 60_000)
 
-  it('each process the test started is in the job (ending it lowers the count), and the job is empty after terminate', async () => {
+  it('each pid the test started is in the job: running before, ended by its terminate while a process outside the job is not, and the job reads 0 after', async () => {
     const job = need(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).createJob()!
     const { pids, assigned } = await startTree(job)
     expect(assigned).toBe(0)
-    // The count once nothing has joined or left for 250 ms (a console host can start or end a moment after its
-    // process). No exact number: a runner image may add a helper, and that must not break the test.
-    const settled = async (): Promise<number> => {
-      const until = Date.now() + DEAD_WITHIN_MS
-      let last = job.activeCount()
-      let since = Date.now()
-      while (Date.now() <= until) {
-        await pause(25)
-        const n = job.activeCount()
-        if (n !== last) {
-          last = n
-          since = Date.now()
-        } else if (Date.now() - since >= 250) {
-          break
-        }
-      }
-      return last
-    }
-    let count = await settled()
-    expect(count, 'the root and (a) to (d) are all in the job').toBeGreaterThanOrEqual(TREE.length)
-    for (const k of DESCENDANTS) {
-      process.kill(pids[k])
-      expect(await msUntilDead(pids[k], Date.now()), `(${k}) should end when killed`).not.toBeNull()
-      const until = Date.now() + DEAD_WITHIN_MS
-      while (job.activeCount() >= count && Date.now() <= until) await pause(25)
-      const after = await settled()
-      expect(after, `(${k}) was in the job, so its end lowers the count (was ${count})`).toBeLessThan(count)
-      count = after
-    }
-    expect(isAlive(pids.root), 'the root is still running').toBe(true)
-    expect(count, 'the root is still in the job').toBeGreaterThanOrEqual(1)
+    const outside = startOutside()
+    for (const k of TREE) expect(isAlive(pids[k]), `${k} should be running before terminate`).toBe(true)
+    expect(isAlive(outside), 'the control outside the job should be running').toBe(true)
+    const before = job.activeCount()
+    expect(before, 'activeCount answered -1 (the job could not be read)').not.toBe(-1)
+    expect(before, 'the root and (a) to (d) are all in the job').toBeGreaterThanOrEqual(TREE.length)
+
     const t0 = Date.now()
+    const deadline = t0 + DEAD_WITHIN_MS
     expect(job.terminate()).toBe(true)
-    expect(await msUntilDead(pids.root, t0), 'the root should end').not.toBeNull()
-    while (job.activeCount() !== 0 && Date.now() <= t0 + DEAD_WITHIN_MS) await pause(25)
-    expect(job.activeCount(), 'nothing is left in the job after terminate').toBe(0)
+    const [dead, empty] = await Promise.all([
+      Promise.all(TREE.map((k) => msUntilDead(pids[k], t0, deadline))),
+      msUntilEmpty(job, t0, deadline),
+    ])
+    TREE.forEach((k, i) => expect(dead[i], `${k} was in the job, so its terminate ends it within ${DEAD_WITHIN_MS} ms`).not.toBeNull())
+    // Everything the job held is gone by now, so had the control been in the job it would be gone too.
+    expect(isAlive(outside), 'a process outside the job is not ended by its terminate').toBe(true)
+    expect(empty.unreadable, 'activeCount answered -1 (the job could not be read)').toBe(false)
+    expect(empty.ms, `the job still had members ${DEAD_WITHIN_MS} ms after terminate`).not.toBeNull()
     job.close()
   }, 60_000)
 
