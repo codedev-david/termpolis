@@ -18,6 +18,7 @@ import {
   LEGACY_COMMAND_AT_MS, SHELL_QUIET_MS, SHELL_READY_CEILING_MS, PROMPT_ECHO_CEILING_MS, PRIMER_WAIT_MS,
 } from '../../src/renderer/src/lib/launchSequence'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
+import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
 import type { ShellInfo } from '../../src/renderer/src/types'
 
 const shells: ShellInfo[] = [{ type: 'bash', label: 'Bash', executable: '/bin/bash' }]
@@ -330,5 +331,72 @@ describe('launchAgentProfile — the launch can outlive the window it started in
     await vi.advanceTimersByTimeAsync(SHELL_READY_CEILING_MS + PROMPT_ECHO_CEILING_MS + 20_000)
     await expect(p).resolves.toBeUndefined()
     expect(writeToTerminal).not.toHaveBeenCalled() // both writes were dropped, not thrown
+  })
+})
+
+// HOLD-C R8 H8-7 (e): Windows proves the agent against the console read at a verified prompt with the shell alone there
+// (terminalBaselineReady). The Windows soak of 46357186073 typed the flush Enter and the line after quiet spells alone, all four writes
+// before PowerShell's first prompt: no reading was taken at a prompt before the line, and every announce of agy and of Claude got 409.
+describe('launchAgentProfile — on Windows the flush and the line each wait on main\'s console reading at a prompt (HOLD-C R8 H8-7)', () => {
+  afterEach(() => __setPlatformForTests(null))
+
+  it.each([['Claude Code', claude, 'claude'], ['agy', gemini, 'agy']] as const)(
+    '%s: typing ahead of the prompt: the flush waits for the reading at the shell\'s first prompt, the line for the one at the prompt the flush drew',
+    async (_, profile, command) => {
+      __setPlatformForTests('win32')
+      const answers: Array<(v: boolean) => void> = []
+      api().terminalBaselineReady = vi.fn(() => new Promise<boolean>((r) => { answers.push(r) }))
+      const { done: p } = await startLaunch(profile)
+      const id = createdId()
+      emit(id, 'PS C:\\project> ')
+      await vi.advanceTimersByTimeAsync(SHELL_QUIET_MS * 4)
+      // Quiet, and not yet read: nothing is typed, not even the flush.
+      expect(api().terminalBaselineReady).toHaveBeenCalledTimes(1)
+      expect(api().terminalBaselineReady).toHaveBeenLastCalledWith(id)
+      expect(typed()).toEqual([])
+      answers[0](true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(typed()).toEqual(['\r'])
+      emit(id, '\r\nPS C:\\project> ')
+      await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS)
+      // The flush's prompt is quiet; its reading has not come back: the line waits.
+      expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
+      expect(commandTyped()).toBe(false)
+      answers[1](true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(typed()).toHaveLength(2)
+      expect(typed()[1].startsWith(command)).toBe(true)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await p
+    },
+  )
+
+  it('main\'s word that the reading never came (its cap) lets the launch go on, as does a bridge without the call or one that throws', async () => {
+    __setPlatformForTests('win32')
+    api().terminalBaselineReady = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('gone'))
+    const { done: p } = await startLaunch()
+    await shellSpeaksAndEchoes()
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
+    expect(typed()).toEqual(['\r', 'claude\r'])
+    await vi.advanceTimersByTimeAsync(20_000)
+    await p
+    vi.clearAllMocks()
+    delete api().terminalBaselineReady
+    const again = await startLaunch(codex)
+    await shellSpeaksAndEchoes()
+    expect(typed()).toEqual(['\r', 'codex\r'])
+    await vi.advanceTimersByTimeAsync(20_000)
+    await again.done
+  })
+
+  it.each(['darwin', 'linux'])('%s: no reading is asked for; the flush and the line go on the shell\'s quiet spells', async (os) => {
+    __setPlatformForTests(os)
+    api().terminalBaselineReady = vi.fn(() => new Promise(() => { /* never answers */ }))
+    const { done: p } = await startLaunch()
+    await shellSpeaksAndEchoes()
+    expect(api().terminalBaselineReady).not.toHaveBeenCalled()
+    expect(typed()).toEqual(['\r', 'claude\r'])
+    await vi.advanceTimersByTimeAsync(20_000)
+    await p
   })
 })
