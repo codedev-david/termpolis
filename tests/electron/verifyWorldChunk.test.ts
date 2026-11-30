@@ -50,6 +50,28 @@ describe('verifyWorldChunk', () => {
     expect(check.staticImports('import x from "./a.js"\nexport * from \'./b.js\'')).toEqual(['./a.js', './b.js'])
   })
 
+  it('reads only the import block, so a string or comment that says import or export is not an import', () => {
+    // The built World chunk has the export dialog's label "Proposal to export" followed by more strings: the
+    // check once read that as an import of the text up to the next quote, and failed a sound build.
+    const built = [
+      'import { a as b } from "./index-Ab12.js";',
+      'import "./vendor-Zz9.js";',
+      'const el = jsx("select", {',
+      '  "aria-label": "Proposal to export",',
+      '  value: pick,',
+      '  disabled: scope !== "proposal"',
+      '});',
+      '// import "./not-an-import.js"',
+      'const t = `export * from "./nor-this.js"`;',
+      'export {',
+      '  WorldView',
+      '};',
+    ].join('\n')
+    expect(check.staticImports(built)).toEqual(['./index-Ab12.js', './vendor-Zz9.js'])
+    const banner = ['/* banner */', 'import x from "./a.js";', 'export { y } from "./b.js";', 'foo("import \'./c.js\'")'].join('\n')
+    expect(check.staticImports(banner)).toEqual(['./a.js', './b.js'])
+  })
+
   it('finds the entry chunk from the page', () => {
     goodBuild()
     expect(check.entryChunk(dir)).toBe('index-Ab12.js')
