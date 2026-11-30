@@ -6,7 +6,10 @@
 //     where "</script>" no longer ends the script;
 //   - contains "import(" or "import.meta": a classic inline script has no module loader and no import.meta,
 //     and the page's CSP allows no request a dynamic import could make;
-//   - is bigger than MAX_BYTES: the keyword-only page has a size budget, and a jump means something new got bundled.
+//   - is bigger than MAX_BYTES: the keyword-only page has a size budget, and a jump means something new got bundled;
+//   - lacks MARKER (HOLO_SLAB, the slab shader's define): the Holotable shaders are not in the page's engine;
+//   - names a font or an asset by an http(s) URL (assetProblems): the page can fetch nothing (its CSP), so it would
+//     draw without it. Namespace, documentation and link URLs (the W3C's, Three.js's, termpolis.com) are fine.
 // It also fails when dist-world holds a .wasm file at any depth (Vite emits assets under assets/): the page carries
 // the ORT wasm as a data block, so a wasm the build emitted means ORT is still looking for it by URL.
 'use strict'
@@ -15,6 +18,21 @@ const path = require('node:path')
 
 /** The size bound in bytes: 723,740 measured on 2026-11-21 (Three.js, the engine, ORT glue, the runtime), plus about 10%. */
 const MAX_BYTES = 800_000
+
+/** What the Holotable shaders leave in a bundle: the slab shader's define (themes.ts, HOLO_SLAB). */
+const MARKER = 'HOLO_SLAB'
+
+/** Font and asset URLs, which an offline page cannot load. */
+const ASSET_RULES = [
+  { re: /fonts\.(?:googleapis|gstatic)\.com/i, why: 'loads a web font' },
+  { re: /url\(\s*['"]?https?:/i, why: 'has a CSS url() to an http(s) address' },
+  { re: /https?:\/\/[^\s"'`)]+\.(?:woff2?|ttf|otf|eot|png|jpe?g|gif|webp|svg|css|wasm|glb|gltf|ktx2|hdr)(?=[?#\s"'`)]|$)/i, why: 'names a font or asset by an http(s) URL' },
+]
+
+/** The problems a bundle's `text` has with fonts and assets, each starting with its `name`. */
+function assetProblems(name, text) {
+  return ASSET_RULES.filter((r) => r.re.test(text)).map((r) => `${name} ${r.why}, which the page cannot fetch`)
+}
 
 const RULES = [
   { re: /<\/script/i, why: 'contains "</script", which would end the inline <script> early' },
@@ -35,6 +53,8 @@ function checkBundle(dir, maxBytes = MAX_BYTES) {
   if (!fs.existsSync(file)) return [`${file} is missing: run the export pass (vite build -c vite.world.config.ts --mode export)`]
   const text = fs.readFileSync(file, 'utf8')
   const problems = RULES.filter((r) => r.re.test(text)).map((r) => `world-export.js ${r.why}`)
+  if (!text.includes(MARKER)) problems.push(`world-export.js lacks the ${MARKER} marker: the Holotable shaders are not in it`)
+  problems.push(...assetProblems('world-export.js', text))
   const size = Buffer.byteLength(text, 'utf8')
   if (size > maxBytes) problems.push(`world-export.js is ${size} bytes, over the ${maxBytes}-byte bound`)
   for (const name of filesUnder(dir)) {
@@ -52,4 +72,4 @@ function main(dir = path.join(__dirname, '..', 'dist-world')) {
 
 if (require.main === module) process.exit(main())
 
-module.exports = { checkBundle, main, MAX_BYTES }
+module.exports = { assetProblems, checkBundle, main, MARKER, MAX_BYTES }
