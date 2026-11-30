@@ -1,0 +1,291 @@
+[
+  {
+    "id": "orph-runtime-not-eligible",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "      core(i) ||\n      bareRuntime ||\n",
+    "replace": "      core(i) ||\n",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-on-posix",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const bareRuntime = win && i.runtime && !core(i)",
+    "replace": "const bareRuntime = i.runtime && !core(i)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-core-gated",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const bareRuntime = win && i.runtime && !core(i)",
+    "replace": "const bareRuntime = win && i.runtime",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-no-hour",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "? !bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS",
+    "replace": "? true",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-hour-strict",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "? !bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS",
+    "replace": "? !bareRuntime || age(root) > AGENT_ORPHAN_STUCK_MS",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-gate-all-leftovers",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "? !bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS",
+    "replace": "? age(root) >= AGENT_ORPHAN_STUCK_MS",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-flag-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (eligible) addRow(p, tree, bareRuntime)",
+    "replace": "if (eligible) addRow(p, tree)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-min-age-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (!open(p) || age(p) < ORPHAN_MIN_AGE_MS || !isOrphan(p)) continue",
+    "replace": "if (!open(p) || !isOrphan(p)) continue",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-scope-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "!covered.has(p.pid) && !protectedPids.has(p.pid) && (self.scope === undefined || p.scope === self.scope)",
+    "replace": "!covered.has(p.pid) && !protectedPids.has(p.pid)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-live-parent",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (win) return !par && (msysParents.get(p.pid) === 0 || msysBinDir(p.cmd) === null)",
+    "replace": "if (win) return msysParents.get(p.pid) === 0 || msysBinDir(p.cmd) === null",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-port-ignored",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "      serving.length === 0 &&\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-attended-ignored",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "    const tree = treeOf(p.pid)\n    if (tree.some(attended)) continue\n    const members = tree.map(info)",
+    "replace": "    const tree = treeOf(p.pid)\n    const members = tree.map(info)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-runtime-gate-git",
+    "file": "src/main/stuckProcesses.ts",
+    "find": ": !mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS",
+    "replace": ": (!bareRuntime || age(root) >= AGENT_ORPHAN_STUCK_MS) && !mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "ui-cancel-catch-removed",
+    "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+    "find": "void api?.processesCancelScan?.()?.catch(() => {})",
+    "replace": "void api?.processesCancelScan?.()",
+    "tests": [
+      "tests/renderer/processesSettings.test.tsx",
+      "-t",
+      "pin:"
+    ]
+  },
+  {
+    "id": "orph-path-check-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "(!bareRuntime || runtimeInstall(root.exe)) &&",
+    "replace": "(!bareRuntime || true) &&",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-path-case-ignored",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const p = exe.toLowerCase().replace(",
+    "replace": "const p = exe.replace(",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-path-slash-kept",
+    "file": "src/main/stuckProcesses.ts",
+    "find": ".toLowerCase().replace(/\\\\/g, '/')",
+    "replace": ".toLowerCase()",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-path-unanchored",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "/^[a-z]:\\/program files(?: \\(x86\\))?\\/nodejs",
+    "replace": "/[a-z]:\\/program files(?: \\(x86\\))?\\/nodejs",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-path-guard-leftover-only",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "(!bareRuntime || runtimeInstall(root.exe)) &&",
+    "replace": "(category !== 'leftover' || !bareRuntime || runtimeInstall(root.exe)) &&",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-allowlist-suffix-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "\\/python\\d*(?:-32|-arm64)?\\/pythonw?\\.exe$/, // python.org, for all users",
+    "replace": "\\/python\\d*\\/pythonw?\\.exe$/, // python.org, for all users",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-allowlist-uv-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "  /\\/\\.local\\/bin\\/uvx?\\.exe$/, // uv and uvx\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "orphaned runtimes"
+    ]
+  },
+  {
+    "id": "orph-exe-not-read",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "    ...(typeof e.a === 'string' && e.a ? { exe: e.a } : {}),\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "maps every field"
+    ]
+  },
+  {
+    "id": "orph-exe-empty-kept",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "typeof e.a === 'string' && e.a ? { exe: e.a }",
+    "replace": "typeof e.a === 'string' ? { exe: e.a }",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts",
+      "-t",
+      "maps every field"
+    ]
+  },
+  {
+    "id": "orph-exe-not-queried",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "Name,CommandLine,ExecutablePath,CreationDate",
+    "replace": "Name,CommandLine,CreationDate",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "orph-exe-clm-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "a = '' + $w.ExecutablePath; ",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "orph-exe-full-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "a = [string]$w.ExecutablePath; ",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "orph-exe-passthrough-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "a = $w.a; ",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  }
+]
