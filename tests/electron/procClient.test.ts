@@ -443,3 +443,57 @@ describe('shutting the host down for a quit', () => {
     expect(procHostActive()).toBe(false)
   })
 })
+
+describe('cancel (1.63.3): an abort signal settles the call at once and stops the command', () => {
+  const CANCELLED = { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+
+  it('posts a cancel for the call and settles it as cancelled, without waiting on the host', async () => {
+    const { transports } = install()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('powershell.exe', ['-Command', 'x'], { timeout: 300_000 }, ctl.signal)
+    const t = transports[0]
+    const id = t.sent[0].id
+    ctl.abort()
+    await expect(call).resolves.toEqual(CANCELLED)
+    expect(t.sent.at(-1)).toEqual({ kind: 'cancel', id })
+    // The host's own answer arriving afterwards is ignored.
+    expect(() => t.reply({ id, stdout: 'late' })).not.toThrow()
+  })
+
+  it('an abort after the call settled posts nothing', async () => {
+    const { transports } = install()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('git', [], {}, ctl.signal)
+    transports[0].answer({ stdout: 'done' })
+    await expect(call).resolves.toEqual({ stdout: 'done', stderr: '' })
+    ctl.abort()
+    expect(transports[0].sent).toHaveLength(1)
+  })
+
+  it('an already aborted signal never starts the command', async () => {
+    const { transports, spawn } = install()
+    const ctl = new AbortController()
+    ctl.abort()
+    await expect(execCaptureOffThread('git', [], {}, ctl.signal)).resolves.toEqual(CANCELLED)
+    expect(spawn).not.toHaveBeenCalled()
+    expect(transports).toHaveLength(0)
+    expect(H.runExec).not.toHaveBeenCalled()
+  })
+
+  it('the in-process fallback hands the signal to runExec, and only when there is one', async () => {
+    const ctl = new AbortController()
+    await execCaptureOffThread('git', ['a'], {}, ctl.signal)
+    expect(H.runExec).toHaveBeenLastCalledWith('git', ['a'], {}, ctl.signal)
+    await execCaptureOffThread('git', ['b'], {})
+    expect(H.runExec.mock.calls.at(-1)).toEqual(['git', ['b'], {}])
+  })
+
+  it('a cancel the host can no longer take still settles the call', async () => {
+    const { transports } = install()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('git', [], {}, ctl.signal)
+    transports[0].postMessage = () => { throw new Error('channel closed') }
+    ctl.abort()
+    await expect(call).resolves.toEqual(CANCELLED)
+  })
+})

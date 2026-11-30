@@ -196,3 +196,42 @@ describe('handleProcMessage — the request/response contract', () => {
     expect(H.exec).not.toHaveBeenCalled()
   })
 })
+
+describe('cancel (1.63.3): Settings ▸ Processes can stop a scan it no longer wants', () => {
+  it('hands runExec a caller abort signal to execFile, and nothing extra without one', () => {
+    void runExec('powershell.exe', [], {})
+    expect(lastExecFileOpts()).not.toHaveProperty('signal')
+    const ctl = new AbortController()
+    void runExec('powershell.exe', [], {}, ctl.signal)
+    expect((lastExecFileOpts() as ExecOpts & { signal?: AbortSignal }).signal).toBe(ctl.signal)
+  })
+
+  it('a cancel message aborts the running exec it names, and answers nothing itself', async () => {
+    let cb: ExecFileCb | null = null
+    let signal: AbortSignal | undefined
+    H.execFile.mockImplementation((_b: string, _a: string[], o: { signal?: AbortSignal }, c: ExecFileCb) => {
+      signal = o.signal
+      cb = c
+    })
+    const running = handleProcMessage({ kind: 'exec', id: 7, bin: 'powershell.exe', args: [], opts: {} })
+    expect(signal?.aborted).toBe(false)
+    // A cancel for some other id touches nothing.
+    await expect(handleProcMessage({ kind: 'cancel', id: 8 } as ProcRequest)).resolves.toBeNull()
+    expect(signal?.aborted).toBe(false)
+    await expect(handleProcMessage({ kind: 'cancel', id: 7 } as ProcRequest)).resolves.toBeNull()
+    expect(signal?.aborted).toBe(true)
+    ;(cb as unknown as ExecFileCb)(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' }), '', '')
+    await expect(running).resolves.toMatchObject({ kind: 'result', id: 7, ok: false, error: { code: 'ABORT_ERR' } })
+  })
+
+  it('forgets a finished exec, so a late cancel for its id aborts nothing', async () => {
+    const signals: AbortSignal[] = []
+    H.execFile.mockImplementation((_b: string, _a: string[], o: { signal: AbortSignal }, c: ExecFileCb) => {
+      signals.push(o.signal)
+      c(null, 'ok', '')
+    })
+    await handleProcMessage({ kind: 'exec', id: 9, bin: 'git', args: [], opts: {} })
+    await handleProcMessage({ kind: 'cancel', id: 9 } as ProcRequest)
+    expect(signals[0].aborted).toBe(false)
+  })
+})
