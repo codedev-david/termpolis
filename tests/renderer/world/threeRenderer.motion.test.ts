@@ -9,7 +9,7 @@ import {
   bldg, boxCanvas, cameraOf, DEFAULT_OPTS, district, emptyText, floorsOf, makeHost, orb, packetBatches, rendererOf, sceneOf,
   smallCity, smallText, stagePart, withHarness, withData, worldOf,
 } from './threeHarness'
-import { linearRgb, MOTION_HZ, PALETTES } from '../../../src/renderer/src/world/engine/themes'
+import { linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -340,6 +340,59 @@ describe('threeRenderer motion', () => {
     expect(r.motionState().pulseHead).toBeNull()
     expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
     r.dispose()
+  })
+
+  it('the selection pulse is 0.5 Hz and freezes under reduced motion', () => {
+    expect(MOTION_HZ.selectPulse).toBe(0.5)
+    expect(SELECT_PULSE_SCALE).toBe(0.04)
+    // 4% at 0.5 Hz: at rest at 0 and 2 s, widest at 0.5 s, narrowest at 1.5 s
+    expect(selectPulse(0)).toBe(1)
+    expect(selectPulse(0.5)).toBeCloseTo(1.04, 10)
+    expect(selectPulse(1.5)).toBeCloseTo(0.96, 10)
+    expect(selectPulse(2)).toBeCloseTo(1, 10)
+    for (const reducedMotion of [false, true]) {
+      const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      r.setSelected('a')
+      const ring = selRingOf(worldOf(sceneOf()))
+      const seen: number[] = []
+      for (let i = 0; i < 80; i++) {
+        h.frames.step(50) // four seconds of frames, 50 ms apart
+        expect(ring.scale.y).toBe(ring.scale.x)
+        expect(ring.scale.z).toBe(ring.scale.x)
+        seen.push(ring.scale.x)
+      }
+      if (reducedMotion) {
+        expect(new Set(seen)).toEqual(new Set([1]))
+        expect(ring.rotation.z).toBe(0)
+      } else {
+        // 0.5 Hz: the same scale two seconds on, and its mirror about 1 one second on (half a period), from any frame
+        for (let i = 0; i < 40; i++) {
+          expect(seen[i + 40]).toBeCloseTo(seen[i], 6)
+          expect(seen[i + 20]).toBeCloseTo(2 - seen[i], 6)
+        }
+        expect(Math.max(...seen)).toBeGreaterThan(1.03) // the whole 4% swing, and no more
+        expect(Math.min(...seen)).toBeLessThan(0.97)
+        expect(seen.every((s) => Math.abs(s - 1) <= SELECT_PULSE_SCALE + 1e-12)).toBe(true)
+      }
+      r.dispose()
+    }
+    // The orbs' grid scrolls where the scan lines move (High and Low), and holds still at Flat.
+    for (const quality of ['high', 'flat'] as const) {
+      const r = createThreeRenderer(h.host, { quality, reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      r.setSelected('a') // keeps the frames coming
+      h.frames.run(10, 50)
+      // Flat has no render pass: its scene is the one the renderer drew last (sceneOf would find the High one's pass).
+      const gl = rendererOf()
+      const scene = quality === 'high' ? sceneOf() : (gl.renders[gl.renders.length - 1].scene as THREE.Scene)
+      const orbs = worldOf(scene).children.find((c) => c.userData.orbs !== undefined) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+      if (quality === 'high') expect(orbs.material.uniforms.uTime.value).toBeGreaterThan(0)
+      else expect(orbs.material.uniforms.uTime.value).toBe(0)
+      r.dispose()
+    }
   })
 
   it('motionState reports what is drawn: the selection ring turns, line labels count, no world reads zero', () => {
