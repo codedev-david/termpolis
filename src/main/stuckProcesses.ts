@@ -78,6 +78,8 @@ export interface ProcSnapshot {
   /** Windows only: WMI did not answer, so `procs` come from Get-Process alone: no parent (ppid 0) and no command
    *  line. Nothing can be classified from that. */
   basic?: true
+  /** Windows basic only: how many processes Get-Process saw. `procs` holds only the few the basic list can name. */
+  seen?: number
 }
 
 export interface StuckProcess {
@@ -812,8 +814,30 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
 
 /** What the script prints in front of the basic list, so the two outputs can never be confused. */
 export const BASIC_LIST_MARKER = 'TERMPOLIS-BASIC-LIST '
+/** The marker, then how many processes Get-Process saw. */
+const BASIC_COUNT_RE = /^TERMPOLIS-BASIC-LIST (\d+) /
 export const SCAN_CANCELLED = 'Scan cancelled.'
 export const BASIC_KILL_REFUSED = "Windows' process details service did not answer, so it could not be checked"
+
+/**
+ * v1.63.2's whole scan: Get-Process for the suspended flags, then WMI for everything else, in one pass with no limit
+ * but the 300 s backstop. It is what runs where PowerShell is not in FullLanguage (see windowsScanScript).
+ */
+const V1_63_2_SCAN =
+  '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
+  "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
+  'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
+  "$e = [datetime]'1970-01-01'; " +
+  '$r = foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
+  `$c = [string]$w.CommandLine; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}) }; ` +
+  '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
+  '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
+  'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; ' +
+  's = [bool]$s.ContainsKey([string]$w.ProcessId) } }; ' +
+  'ConvertTo-Json -InputObject @($r) -Compress'
+
+/** The agents' own program names, as agentByName knows them. */
+const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
 
 /**
  * One pass over every process. Single line, no double quotes: it is handed to powershell.exe as one argv element,
@@ -824,23 +848,38 @@ export const BASIC_KILL_REFUSED = "Windows' process details service did not answ
  * out after 35000ms", 1.61.1) while someone sat waiting on Scan. Same reasoning and same rule as the console-list
  * helper: the process raises only itself, back to normal, never above it, and never anyone else.
  *
- * Then it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, and meanwhile
- * reads `Get-Process`, which supplies the suspended flag (thread states are in its snapshot and need no handle) and,
- * should WMI never answer, the basic list. WMI gets CIM_WAIT_MS, timed by a stopwatch started once PowerShell is
- * running, so a slow PowerShell start does not eat into it. An answer gives the full list; no answer, or an empty
- * one, gives BASIC_LIST_MARKER and the Get-Process list, and the process exits at once rather than wait on the
- * WMI call that is still out.
+ * Constrained Language Mode first (a WDAC or AppLocker PC). It refuses the runspace, the stopwatch and the direct
+ * console write, so anything but FullLanguage runs v1.63.2's single pass exactly: no fallback there, only the 300 s
+ * backstop.
+ *
+ * In FullLanguage it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, and
+ * meanwhile reads `Get-Process` for the suspended flag. That reads only what v1.63.2 read, the ids and the thread
+ * states in Get-Process's snapshot, so no process is opened. WMI gets CIM_WAIT_MS, timed by a stopwatch started once
+ * PowerShell is running, so a slow PowerShell start does not eat into it. An answer gives the full list. No answer,
+ * or an empty one, gives the basic list: BASIC_LIST_MARKER, how many processes Get-Process saw, and the few it can
+ * name. Only then, and only for processes in PowerShell's own Windows session whose name is Termpolis's (`selfPid`),
+ * Git's, an agent's, or a frozen shell's or tool's, does it read start time and CPU, which open the process. Reading
+ * those for every process opens every process on the machine, lsass included, which is what endpoint security
+ * reports as credential dumping. Then the process exits at once rather than wait on the WMI call still out.
  *
  * `cimDelaySec` is the test seam: a sleep in front of the WMI query. It is always a whole number from 0 to a day.
+ * `selfPid` is Termpolis's own pid, which the basic list is told apart by; anything but a positive whole number is -1.
  */
-export function windowsScanScript(cimDelaySec = 0): string {
+export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
   const delay = typeof cimDelaySec === 'number' && !Number.isNaN(cimDelaySec)
     ? Math.min(MAX_CIM_DELAY_SEC, Math.max(0, Math.floor(cimDelaySec)))
     : 0
+  const self = Number.isSafeInteger(selfPid) && selfPid > 0 ? selfPid : -1
+  const list = (names: Iterable<string>): string => `@(${[...names].map((n) => `'${n}'`).join(',')})`
   return (
+    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { " +
     "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
     'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
-    "$w0 = [Diagnostics.Stopwatch]::StartNew(); $e = [datetime]'1970-01-01'; " +
+    V1_63_2_SCAN +
+    ' } else { ' +
+    "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
+    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
+    '$w0 = [Diagnostics.Stopwatch]::StartNew(); ' +
     "$q = [powershell]::Create().AddScript({ param($d) $ErrorActionPreference='SilentlyContinue'; if ($d -gt 0) { Start-Sleep -Seconds $d }; " +
     "$e = [datetime]'1970-01-01'; " +
     'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
@@ -849,21 +888,27 @@ export function windowsScanScript(cimDelaySec = 0): string {
     '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
     'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId } } ' +
     `}).AddArgument(${delay}); $h = $q.BeginInvoke(); ` +
-    '$s = @{}; $b = [Collections.ArrayList]::new(); foreach ($p in Get-Process) { $k = 0; $f = $true; foreach ($th in $p.Threads) { $k++; ' +
-    "if ([string]$th.ThreadState -ne 'Wait' -or [string]$th.WaitReason -ne 'Suspended') { $f = $false; break } }; " +
-    '$f = $k -gt 0 -and $f; if ($f) { $s[[string]$p.Id] = 1 }; ' +
-    '$t = 0; try { $t = [long](($p.StartTime.ToUniversalTime() - $e).TotalMilliseconds) } catch {}; ' +
-    '$u = 0; try { $u = [long]$p.TotalProcessorTime.Ticks } catch {}; ' +
-    '$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = [string]$p.ProcessName; t = $t; u = $u; ' +
-    'm = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ' +
+    '$a = @(Get-Process); $s = @{}; foreach ($p in $a) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
+    "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
+    'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
     `$r = @(); if ($h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, ${CIM_WAIT_MS} - $w0.ElapsedMilliseconds))) { try { $r = @($q.EndInvoke($h)) } catch {} }; ` +
     'if ($r.Count -gt 0) { $o = foreach ($w in $r) { [pscustomobject]@{ i = $w.i; p = $w.p; n = $w.n; c = $w.c; t = $w.t; ' +
     'u = $w.u; m = $w.m; x = $w.x; s = [bool]$s.ContainsKey([string]$w.i) } }; ConvertTo-Json -InputObject @($o) -Compress } ' +
-    `else { [Console]::Out.Write('${BASIC_LIST_MARKER}' + (ConvertTo-Json -InputObject $b -Compress)); [Console]::Out.Flush(); [Environment]::Exit(0) }`
+    "else { $e = [datetime]'1970-01-01'; " +
+    '$me = -1; foreach ($p in $a) { if ($p.Id -eq $PID) { $me = $p.SessionId } }; ' +
+    `$g = ${list(AGENT_NAMES)}; $z = ${list([...SHELLS, ...TOOLS, ...RUNTIMES, ...WRAPPER_NAMES])}; ` +
+    '$b = [Collections.ArrayList]::new(); ' +
+    'foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ' +
+    '$n = [string]$p.ProcessName; $f = $s.ContainsKey([string]$p.Id); ' +
+    `if (-not ($p.Id -eq ${self} -or $n -eq 'git' -or $n -like 'git-*' -or $g -contains $n -or $n -match '${CODEX_NATIVE_RE.source}' ` +
+    `-or ($f -and ($z -contains $n -or $n -match '${PYTHON_RE.source}')))) { continue }; ` +
+    '$t = 0; try { $t = [long](($p.StartTime.ToUniversalTime() - $e).TotalMilliseconds) } catch {}; ' +
+    '$u = 0; try { $u = [long]$p.TotalProcessorTime.Ticks } catch {}; ' +
+    '$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = $n; t = $t; u = $u; m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ' +
+    `[Console]::Out.Write('${BASIC_LIST_MARKER}' + $a.Count + ' ' + (ConvertTo-Json -InputObject $b -Compress)); [Console]::Out.Flush(); [Environment]::Exit(0) }` +
+    ' }'
   )
 }
-
-const WINDOWS_SCAN_SCRIPT = windowsScanScript()
 
 const PORTS_UNKNOWN = 'Could not read which processes are listening on ports, so nothing was marked stuck.'
 
@@ -1091,7 +1136,7 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
     const env = deps.env ?? process.env
     const root = env.SystemRoot || env.windir || 'C:\\Windows'
     const ps = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    const script = deps.cimDelaySec === undefined ? WINDOWS_SCAN_SCRIPT : windowsScanScript(deps.cimDelaySec)
+    const script = windowsScanScript(deps.cimDelaySec ?? 0, deps.selfPid ?? process.pid)
     const [list, net] = await Promise.all([
       run(runner, ps, ['-NoProfile', '-NonInteractive', '-Command', script], signal).then((r) => ({ r, at: now() })),
       run(runner, path.win32.join(root, 'System32', 'NETSTAT.EXE'), ['-ano'], signal),
@@ -1110,7 +1155,11 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
     else listening = parseNetstat(net.stdout)
     const procs = parseWindowsProcesses(list.r.stdout)
     // WMI did not answer: no command lines, so no Git Bash install is asked about its processes either.
-    if (list.r.stdout.trimStart().startsWith(BASIC_LIST_MARKER)) return { procs, listening, takenAt: list.at, platform, warnings, basic: true }
+    const head = list.r.stdout.trimStart()
+    if (head.startsWith(BASIC_LIST_MARKER)) {
+      const seen = BASIC_COUNT_RE.exec(head)
+      return { procs, listening, takenAt: list.at, platform, warnings, basic: true, ...(seen ? { seen: Number(seen[1]) } : {}) }
+    }
     const msysParents = await findMsysParents(procs, runner, env, deps.selfPid ?? process.pid, warnings, signal)
     stopIfCancelled()
     return { procs, listening, takenAt: list.at, platform, warnings, msysParents }
@@ -1387,7 +1436,7 @@ export async function scanStuckProcesses(deps: StuckScanDeps = {}): Promise<Stuc
     processes: cls.rows.map(({ tree: _tree, ...view }) => view),
     scannedAt: snap.takenAt,
     platform: snap.platform,
-    totalProcesses: snap.procs.length,
+    totalProcesses: snap.seen ?? snap.procs.length,
     warnings: cls.warnings,
     ...(snap.basic ? { basic: basicList(snap, cls.selfPid) } : {}),
   }
