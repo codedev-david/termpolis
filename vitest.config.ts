@@ -108,6 +108,9 @@ export default defineConfig({
         // Lumopolis engine (pure modules). Listed explicitly for the same reason as src/shared:
         // without it the 100% engine threshold below matched no files and passed vacuously.
         'src/renderer/src/world/**/*.ts',
+        // The Lumopolis chunk loader (OF-3): .ts files under components/, which the .tsx line above misses.
+        'src/renderer/src/components/World/worldChunk.ts',
+        'src/renderer/src/components/World/worldChunkName.ts',
         // The exported page's runtime (dist-world/world-export.js): plain TypeScript, no React.
         'src/world-export/**/*.ts',
       ],
