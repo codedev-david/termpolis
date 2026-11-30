@@ -19,6 +19,7 @@ import {
 } from '../../src/renderer/src/lib/launchSequence'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
+import { dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
 import type { ShellInfo } from '../../src/renderer/src/types'
 
 const shells: ShellInfo[] = [{ type: 'bash', label: 'Bash', executable: '/bin/bash' }]
@@ -338,14 +339,21 @@ describe('launchAgentProfile — the launch can outlive the window it started in
 // (terminalBaselineReady). The Windows soak of 46357186073 typed the flush Enter and the line after quiet spells alone, all four writes
 // before PowerShell's first prompt: no reading was taken at a prompt before the line, and every announce of agy and of Claude got 409.
 describe('launchAgentProfile — on Windows the flush and the line each wait on main\'s console reading at a prompt (HOLD-C R8 H8-7)', () => {
-  afterEach(() => __setPlatformForTests(null))
+  const READY = { success: true, data: 'ready' }
+  const TIMEOUT = { success: true, data: 'timeout' }
+  const stallOf = (id: string) => useLaunchStalls.getState().stalls[id]
+  afterEach(() => {
+    __setPlatformForTests(null)
+    for (const id of Object.keys(useLaunchStalls.getState().stalls)) dismissLaunch(id)
+    useLaunchStalls.setState({ stalls: {} })
+  })
 
-  it.each([['Claude Code', claude, 'claude'], ['agy', gemini, 'agy']] as const)(
+  it.each([['Claude Code', claude, 'claude'], ['Codex', codex, 'codex'], ['agy', gemini, 'agy']] as const)(
     '%s: typing ahead of the prompt: the flush waits for the reading at the shell\'s first prompt, the line for the one at the prompt the flush drew',
     async (_, profile, command) => {
       __setPlatformForTests('win32')
-      const answers: Array<(v: boolean) => void> = []
-      api().terminalBaselineReady = vi.fn(() => new Promise<boolean>((r) => { answers.push(r) }))
+      const answers: Array<(v: unknown) => void> = []
+      api().terminalBaselineReady = vi.fn(() => new Promise((r) => { answers.push(r) }))
       const { done: p } = await startLaunch(profile)
       const id = createdId()
       emit(id, 'PS C:\\project> ')
@@ -354,7 +362,7 @@ describe('launchAgentProfile — on Windows the flush and the line each wait on 
       expect(api().terminalBaselineReady).toHaveBeenCalledTimes(1)
       expect(api().terminalBaselineReady).toHaveBeenLastCalledWith(id)
       expect(typed()).toEqual([])
-      answers[0](true)
+      answers[0](READY)
       await vi.advanceTimersByTimeAsync(0)
       expect(typed()).toEqual(['\r'])
       emit(id, '\r\nPS C:\\project> ')
@@ -362,7 +370,7 @@ describe('launchAgentProfile — on Windows the flush and the line each wait on 
       // The flush's prompt is quiet; its reading has not come back: the line waits.
       expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
       expect(commandTyped()).toBe(false)
-      answers[1](true)
+      answers[1](READY)
       await vi.advanceTimersByTimeAsync(0)
       expect(typed()).toHaveLength(2)
       expect(typed()[1].startsWith(command)).toBe(true)
@@ -371,22 +379,87 @@ describe('launchAgentProfile — on Windows the flush and the line each wait on 
     },
   )
 
-  it('main\'s word that the reading never came (its cap) lets the launch go on, as does a bridge without the call or one that throws', async () => {
+  // The lead's ruling of 2026-11-30: main's cap is no reading. Typing then is the typing-ahead bug on a slow machine, so nothing is
+  // typed: the pane shows "{Agent} didn't start", and Try again asks main again, typing only on its 'ready'.
+  it('the cap expires: nothing is written, the card shows, a second timeout on Try again shows it again without typing, and Try again types once main answers ready', async () => {
     __setPlatformForTests('win32')
-    api().terminalBaselineReady = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('gone'))
+    api().terminalBaselineReady = vi.fn().mockResolvedValueOnce(TIMEOUT).mockResolvedValueOnce(TIMEOUT)
+      .mockResolvedValueOnce(READY).mockResolvedValueOnce(READY)
     const { done: p } = await startLaunch()
+    const id = createdId()
     await shellSpeaksAndEchoes()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(typed()).toEqual([])
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(1)
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: false })
+    expect(setLaunchingAgent).toHaveBeenLastCalledWith(null)
+    // Try again, and main's cap again: the card again, nothing typed, no second ask by itself.
+    retryLaunch(id)
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: true })
+    retryLaunch(id) // pressed again while it waits: one ask, not two
+    await vi.advanceTimersByTimeAsync(0)
     expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
+    expect(stallOf(id)).toEqual({ agent: 'Claude Code', waiting: false })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(2)
+    expect(typed()).toEqual([])
+    // Try again, and main says ready: the flush goes, then the line at the flush's own prompt.
+    retryLaunch(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stallOf(id)).toBeUndefined()
+    expect(typed()).toEqual(['\r'])
+    emit(id, '\r\nPS C:\\project> ')
+    await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS)
     expect(typed()).toEqual(['\r', 'claude\r'])
+    expect(api().terminalBaselineReady).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(20_000)
     await p
-    vi.clearAllMocks()
-    delete api().terminalBaselineReady
-    const again = await startLaunch(codex)
+  })
+
+  it.each([
+    ['a timeout at the line\'s own wait', () => vi.fn().mockResolvedValueOnce(READY).mockResolvedValue(TIMEOUT), ['\r']],
+    ['a wait that rejects', () => vi.fn().mockRejectedValue(new Error('ipc gone')), []],
+    ['an answer that is not one of main\'s', () => vi.fn().mockResolvedValue({ success: true, data: true }), []],
+    ['a failed answer', () => vi.fn().mockResolvedValue({ success: false, error: 'x' }), []],
+  ] as const)('%s types nothing more and holds the launch at the card; Dismiss ends it a plain shell, marked failed', async (_why, ask, before) => {
+    __setPlatformForTests('win32')
+    api().terminalBaselineReady = ask()
+    const { done: p } = await startLaunch(codex)
+    const id = createdId()
     await shellSpeaksAndEchoes()
-    expect(typed()).toEqual(['\r', 'codex\r'])
-    await vi.advanceTimersByTimeAsync(20_000)
+    await vi.advanceTimersByTimeAsync(PROMPT_ECHO_CEILING_MS + 30_000)
+    expect(typed()).toEqual(before)
+    expect(stallOf(id)).toEqual({ agent: 'OpenAI Codex', waiting: false })
+    let finished = false
+    void p.then(() => { finished = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(finished).toBe(false)
+    useTerminalStore.setState({ terminals: [{ id, name: 'c', color: '', shellType: 'powershell', cwd: 'C:/', fontSize: 1, theme: '', fontFamily: '', agentCommand: 'codex', agentLaunchPending: true }] })
+    dismissLaunch(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(finished).toBe(true)
+    expect(stallOf(id)).toBeUndefined()
+    expect(typed()).toEqual(before)
+    expect(useTerminalStore.getState().terminals[0]).toMatchObject({ agentLaunchPending: false, agentLaunchFailed: true })
+    useTerminalStore.setState({ terminals: [] })
+  })
+
+  it('a bridge without the call types nothing either, and main\'s word that the terminal is gone ends the launch with no card', async () => {
+    __setPlatformForTests('win32')
+    delete api().terminalBaselineReady
+    const { done: p } = await startLaunch(codex)
+    await shellSpeaksAndEchoes()
+    expect(typed()).toEqual([])
+    expect(stallOf(createdId())).toEqual({ agent: 'OpenAI Codex', waiting: false })
+    dismissLaunch(createdId())
+    await p
+    vi.clearAllMocks()
+    api().terminalBaselineReady = vi.fn().mockResolvedValue({ success: true, data: 'gone' })
+    const again = await startLaunch()
+    await shellSpeaksAndEchoes()
     await again.done
+    expect(typed()).toEqual([])
+    expect(useLaunchStalls.getState().stalls).toEqual({})
   })
 
   it.each(['darwin', 'linux'])('%s: no reading is asked for; the flush and the line go on the shell\'s quiet spells', async (os) => {

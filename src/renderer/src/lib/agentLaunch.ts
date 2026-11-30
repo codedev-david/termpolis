@@ -6,6 +6,7 @@ import { useTerminalStore } from '../store/terminalStore'
 import { providerForCommand, type ModelCatalog } from './modelCatalog'
 import { hostPlatform } from './platform'
 import { promptReported, terminalOutput } from './promptReport'
+import { agentLabel, untilBaseline } from './launchStall'
 
 /**
  * Launching an agent in a terminal is a timed sequence, not a single write: the
@@ -188,7 +189,8 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   const notify = options.notify ?? ((message: string) => useTerminalStore.getState().setMemoryNotice(message))
   // Windows proves an agent against the console read at its prompt, with the shell alone there (HOLD-C R8 H8-7): typed before
   // that one reading came back, or ahead of the prompt as typeahead, the reading shows the agent, and its announce is refused (the
-  // Windows soak of 46323573837). The wait has a cap in main; whatever it answers, the agent is typed then.
+  // Windows soak of 46323573837). The wait has a cap in main, which is no reading: nothing is typed then, and the terminal's pane
+  // shows a card whose Try again asks again (launchStall.ts). Only 'ready' types.
   const baselineReady = options.baselineReady !== undefined ? options.baselineReady
     : hostPlatform() === 'win32' ? (id: string) => Promise.resolve(window.termpolis?.terminalBaselineReady?.(id)) : null
 
@@ -240,7 +242,10 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
     if (ready.length === 0) return
     const atBaseline = (t: AgentLaunchTarget, then: () => void): void => {
       if (!baselineReady) then()
-      else void Promise.resolve().then(() => baselineReady(t.id)).catch(() => null).then(then)
+      else void untilBaseline(t.id, agentLabel(t.agentCommand), baselineReady).then((ready) => {
+        if (ready) then()
+        else markAgentLaunch(t.id, 'failed')
+      })
     }
     for (const t of ready) {
       atBaseline(t, () => {

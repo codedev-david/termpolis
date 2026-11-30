@@ -723,25 +723,27 @@ function askBaseline(id: string): void {
   })
 }
 
-/** How long a launch waits for terminal's baseline before it types anyway (the agent is then refused, as it would have been). */
+/** How long one wait for a terminal's baseline lasts. Its end is no reading: the launch then types nothing and its pane says so
+ *  (launchStall.ts), so the cap is a backstop and never leads to typing. */
 export const BASELINE_WAIT_MS = 10_000
 const BASELINE_POLL_MS = 50
 
-/** Windows (HOLD-C R8 H8-7 (e), Windows soak 46323573837): true once terminal `id` sits at a verified prompt printed after main's
- *  last write to it, whose console reading (askBaseline) showed the shell alone, with no line accepted there yet. A launch types its
- *  agent only then, so the agent's announce has the baseline it is weighed against; typed earlier, as typeahead or before that one
- *  reading came back, the reading shows the agent and every announce is refused. Asks the OS nothing itself. True at once off Windows
- *  and for a shell given no nonce; false for no such terminal, for one ended or replaced meanwhile, and after `capMs`. */
-export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS): Promise<boolean> {
+/** Windows (HOLD-C R8 H8-7 (e), Windows soak 46323573837): 'ready' once terminal `id` sits at a verified prompt printed after
+ *  main's last write to it (the user's own keys included), whose console reading (askBaseline) showed the shell alone, with no line
+ *  accepted there yet. A launch types into it only then, so the agent's announce has the baseline it is weighed against; typed
+ *  earlier, as typeahead or before that one reading came back, the reading shows the agent and every announce is refused. Asks the
+ *  OS nothing itself. 'ready' at once off Windows and for a shell given no nonce; 'gone' for no such terminal and for one ended or
+ *  replaced meanwhile; 'timeout' after `capMs`, on which the launch types nothing. */
+export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS): Promise<'ready' | 'timeout' | 'gone'> {
   const proc = processes.get(id)
   const marking = proc ? promptFilters.get(id) : undefined
-  if (!marking) return false
-  if (process.platform !== 'win32' || !marking.marked) return true
+  if (!marking) return 'gone'
+  if (process.platform !== 'win32' || !marking.marked) return 'ready'
   const until = Date.now() + capMs
   for (;;) {
-    if (processes.get(id) !== proc) return false
-    if (marking.promptTyped === marking.typed && baselineReady(id)) return true
-    if (Date.now() >= until) return false
+    if (processes.get(id) !== proc) return 'gone'
+    if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'
+    if (Date.now() >= until) return 'timeout'
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }
