@@ -65,8 +65,7 @@ beforeAll(() => {
     "writeFileSync(out + '.tmp', String(child.pid))",
     "renameSync(out + '.tmp', out)",
     'process.exit(0)',
-  ].join('
-'))
+  ].join('\n'))
   writeFileSync(rootScript, [
     "const { spawn } = require('child_process')",
     "const { readFileSync, renameSync, writeFileSync } = require('fs')",
@@ -89,8 +88,7 @@ beforeAll(() => {
     "  renameSync(out + '.tmp', out)",
     "})",
     'setTimeout(() => {}, 120000)',
-  ].join('
-'))
+  ].join('\n'))
 })
 
 function isAlive(pid: number): boolean {
