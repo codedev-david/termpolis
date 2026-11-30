@@ -1,0 +1,964 @@
+[
+ {
+  "id": "launch-4",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'",
+  "replace": "if (baselineReady(id)) return 'ready'",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-5",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'",
+  "replace": "if (marking.promptTyped === marking.typed) return 'ready'",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-6",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (process.platform !== 'win32' || !marking.marked) return 'ready'",
+  "replace": "if (process.platform !== 'win32') return 'ready'",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-7",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (process.platform !== 'win32' || !marking.marked) return 'ready'",
+  "replace": "if (!marking.marked) return 'ready'",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-8",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (processes.get(id) !== proc) return 'gone'\n    if (marking",
+  "replace": "    if (marking",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-9",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (Date.now() >= until) return 'timeout'\n",
+  "replace": "    if (Date.now() >= until) return 'gone'\n",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-10",
+  "file": "src/main/terminalManager.ts",
+  "find": "  if (!marking) return 'gone'\n  if (process.platform",
+  "replace": "  if (!marking) return 'ready'\n  if (process.platform",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-12",
+  "file": "src/main/index.ts",
+  "find": "  return ok(await terminalBaselineReady(id).catch(() => 'timeout' as const))",
+  "replace": "  return ok(await terminalBaselineReady(id))",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-14",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "      if (!baselineReady) then()\n      else void",
+  "replace": "      if (true) then()\n      else void",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-15",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "        if (ready) then()\n        else markAgentLaunch(t.id, 'failed')",
+  "replace": "        then()",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-16",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "        if (ready) then()\n        else markAgentLaunch(t.id, 'failed')",
+  "replace": "        if (ready) then()\n        else void 0",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "spawn-2",
+  "file": "src/main/shellIntegration.ts",
+  "find": "const own = login ? shellArgs.filter((a) => a !== '--login') : shellArgs",
+  "replace": "const own = shellArgs",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/realPtyHarness.test.ts",
+   "tests/electron/shellIntegrationSpawn.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-3",
+  "file": "src/main/shellIntegration.ts",
+  "find": "const added = integrationArgs(kind, scriptPath)",
+  "replace": "const added: string[] = []",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/realPtyHarness.test.ts",
+   "tests/electron/shellIntegrationSpawn.test.ts"
+  ]
+ },
+ {
+  "id": "launch-22",
+  "file": "src/renderer/src/lib/agentLaunch.ts",
+  "find": "      else void untilBaseline(t.id, agentLabel(t.agentCommand), baselineReady)",
+  "replace": "      else void untilBaseline(t.id, 'The agent', baselineReady)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-0",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'",
+  "replace": "  const baseline = (): Promise<boolean> => (false",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-1",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'",
+  "replace": "  const baseline = (): Promise<boolean> => (true",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-2",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "(t) => window.termpolis.terminalBaselineReady?.(t), () => setLaunchingAgent(null))",
+  "replace": "(t) => window.termpolis.terminalBaselineReady?.(t))",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-3",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (!(await baseline())) {\n    setLaunchingAgent(null)\n    return\n  }\n  writeIfAlive('\\r')",
+  "replace": "  await baseline()\n  writeIfAlive('\\r')",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-4",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (!(await baseline())) {\n    setLaunchingAgent(null)\n    return\n  }\n  writeIfAlive(built.line",
+  "replace": "  await baseline()\n  writeIfAlive(built.line",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-5",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "    : Promise.resolve(true))",
+  "replace": "    : Promise.resolve(false))",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "launch-8t",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (processes.get(id) !== proc) return 'gone'",
+  "replace": "    if (processes.get(id) !== proc) return 'timeout'",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-9r",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (Date.now() >= until) return 'timeout'\n",
+  "replace": "    if (Date.now() >= until) return 'ready'\n",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-10t",
+  "file": "src/main/terminalManager.ts",
+  "find": "  if (!marking) return 'gone'\n  if (process.platform",
+  "replace": "  if (!marking) return 'timeout'\n  if (process.platform",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "launch-12r",
+  "file": "src/main/index.ts",
+  "find": "  return ok(await terminalBaselineReady(id).catch(() => 'timeout' as const))",
+  "replace": "  return ok(await terminalBaselineReady(id).catch(() => 'ready' as const))",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts"
+  ]
+ },
+ {
+  "id": "prof-6",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "untilBaseline(id, profile.name,",
+  "replace": "untilBaseline(id, 'x',",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-7",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (!(await baseline())) {\n    setLaunchingAgent(null)\n    return\n  }\n  writeIfAlive('\\r')",
+  "replace": "  if (!(await baseline())) {\n    return\n  }\n  writeIfAlive('\\r')",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "prof-8",
+  "file": "src/renderer/src/lib/aiProfiles.ts",
+  "find": "  if (!(await baseline())) {\n    setLaunchingAgent(null)\n    return\n  }\n  writeIfAlive(built.line",
+  "replace": "  if (!(await baseline())) {\n    return\n  }\n  writeIfAlive(built.line",
+  "tests": [
+   "tests/renderer/aiProfilesLaunchTiming.test.ts",
+   "tests/renderer/aiProfiles.lib.test.ts",
+   "tests/renderer/aiProfilesAccounts.test.ts",
+   "tests/renderer/aiProfilesCodexRoute.test.ts",
+   "tests/renderer/aiProfilesModel.test.ts",
+   "tests/renderer/agentShellDefault.test.ts",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-0",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "return data === 'ready' || data === 'gone' ? data : 'timeout'",
+  "replace": "return data === 'ready' ? data : 'timeout'",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-1",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "return data === 'ready' || data === 'gone' ? data : 'timeout'",
+  "replace": "return typeof data === 'string' ? (data as BaselineAnswer) : 'timeout'",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-2",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "r && typeof r === 'object' && r.success === true ? r.data : undefined",
+  "replace": "r && typeof r === 'object' ? r.data : undefined",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-3",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "if (word === 'claude') return 'Claude Code'",
+  "replace": "if (word === 'claude') return 'Claude'",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-4",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "return word || 'The agent'",
+  "replace": "return 'The agent'",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-5",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "if (word === 'agy' || word === 'gemini')",
+  "replace": "if (word === 'agy')",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-6",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      if (settled) return\n      settled = true",
+  "replace": "      settled = true",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-7",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      unwatch?.()\n      if (held.get(id) === mine)",
+  "replace": "      if (held.get(id) === mine)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-8",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      if (held.get(id) === mine) {",
+  "replace": "      if (true) {",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-9",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "        if (seen && !now) finish(false)",
+  "replace": "        if (!now) finish(false)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-10",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "        seen = seen || now",
+  "replace": "        seen = now",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-11",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      if (unwatch) return\n      const here",
+  "replace": "      const here",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-12",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      onStall?.()\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-13",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": ".then(baselineAnswer, () => 'timeout' as const)",
+  "replace": ".then(baselineAnswer, () => 'gone' as const)",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-14",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "          if (settled) return\n          if (answer === 'ready')",
+  "replace": "          if (answer === 'ready')",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-15",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "          else if (answer === 'gone') finish(false)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-16",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      if (settled || useLaunchStalls.getState().stalls[id]?.waiting) return",
+  "replace": "      if (settled) return",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-17",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      if (settled || useLaunchStalls.getState().stalls[id]?.waiting) return",
+  "replace": "      if (useLaunchStalls.getState().stalls[id]?.waiting) return",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-18",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      show(id, { agent, waiting: true })\n      attempt()",
+  "replace": "      attempt()",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-19",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "    mine.dismiss = () => finish(false)",
+  "replace": "    mine.dismiss = () => {}",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-20",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "  held.get(id)?.retry()",
+  "replace": "  void id",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-21",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "  held.get(id)?.dismiss()",
+  "replace": "  void id",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-22",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "    if (stall) stalls[id] = stall\n    else delete stalls[id]",
+  "replace": "    if (stall) stalls[id] = stall",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-23",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      held.set(id, mine)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-24",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      show(id, { agent, waiting: false })",
+  "replace": "      show(id, { agent, waiting: true })",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-25",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "export const BASELINE_CAP_SECONDS = 10",
+  "replace": "export const BASELINE_CAP_SECONDS = 11",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "st-26",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      .then(() => ask(id))",
+  "replace": "      .then(() => ask(''))",
+  "tests": [
+   "tests/renderer/agentLaunch.test.ts",
+   "tests/components/AppLaunchAccount.test.tsx",
+   "tests/components/useAutoPrimer.test.tsx",
+   "tests/components/WorkspaceList.test.tsx",
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx"
+  ]
+ },
+ {
+  "id": "card-0",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "  if (!stall) return null\n  return <Card",
+  "replace": "  if (!stall) return <div />\n  return <Card",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-1",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "if (!at || at === document.body || el?.contains(at)) focusTerminal(terminalId)",
+  "replace": "focusTerminal(terminalId)",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-2",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "if (!at || at === document.body || el?.contains(at)) focusTerminal(terminalId)",
+  "replace": "if (!at || el?.contains(at)) focusTerminal(terminalId)",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-3",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "if (!at || at === document.body || el?.contains(at)) focusTerminal(terminalId)",
+  "replace": "if (!at || at === document.body) focusTerminal(terminalId)",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-4",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "role=\"status\"",
+  "replace": "role=\"alert\"",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-5",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "disabled={waiting}",
+  "replace": "disabled={false}",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-6",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "{waiting && (",
+  "replace": "{true && (",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-7",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "onClick={() => retryLaunch(terminalId)}",
+  "replace": "onClick={() => dismissLaunch(terminalId)}",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-8",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "onClick={() => dismissLaunch(terminalId)}",
+  "replace": "onClick={() => retryLaunch(terminalId)}",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-9",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "{agent} didn&apos;t start",
+  "replace": "The agent didn&apos;t start",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-10",
+  "file": "src/renderer/src/components/TerminalPane/LaunchStallCard.tsx",
+  "find": "after {BASELINE_CAP_SECONDS} seconds",
+  "replace": "after 10 seconds",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "card-11",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      <LaunchStallCard terminalId={terminalId} />\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/launchStall.test.ts",
+   "tests/renderer/LaunchStallCard.test.tsx",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "zsh-0",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "    return this.main.grid[r].reached === true",
+  "replace": "    return this.main.grid[r].wrapped === true",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "zsh-1",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "        grid[this.y].reached = true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "zsh-2",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "        this.grid()[this.y].wrapped = false\n        this.grid()[this.y].reached = false",
+  "replace": "        this.grid()[this.y].wrapped = false",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "zsh-3",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "      case 'D':\n        this.lineFeed()\n        this.grid()[this.y].reached = false",
+  "replace": "      case 'D':\n        this.lineFeed()",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "zsh-4",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "        this.lineFeed()\n        this.grid()[this.y].reached = false\n        break\n      case 'M'",
+  "replace": "        this.lineFeed()\n        break\n      case 'M'",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "zsh-5",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "    return this.main.grid[r].reached === true",
+  "replace": "    return this.main.grid[r].reached !== false",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-16",
+  "file": "src/main/shellIntegration.ts",
+  "find": "kind === 'bash' ? [...added, ...own] : [...own, ...added]",
+  "replace": "[...own, ...added]",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/realPtyHarness.test.ts",
+   "tests/electron/shellIntegrationSpawn.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-17",
+  "file": "src/main/shellIntegration.ts",
+  "find": "kind === 'bash' ? [...added, ...own] : [...own, ...added]",
+  "replace": "[...added, ...own]",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/realPtyHarness.test.ts",
+   "tests/electron/shellIntegrationSpawn.test.ts"
+  ]
+ }
+]
