@@ -41,6 +41,9 @@ const PS = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 
 const POLICY_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
 const MODE = 'TERMPOLIS-MODE '
 const MODE_LINE = /TERMPOLIS-MODE (\w+)\r?\n/
+const SAY_MODE = `'${MODE}' + $ExecutionContext.SessionState.LanguageMode; `
+/** The scan's own switch of FullLanguage output to UTF-8 (windowsScanScript). */
+const UTF8_LINE = 'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; '
 /** cmd.exe's longest command line: the CP932 run passes the whole script through it. */
 const CMD_MAX = 8191
 
@@ -80,13 +83,19 @@ function everyLineReads(stdout: string): void {
 type Scanned = { mode: string; head: string; stdout: string; ms: number }
 
 /**
- * Run `script` the way the scan does, with its language mode printed first, and say how long it took. With `lock`,
- * Windows' own lockdown policy is on while that PowerShell starts and is taken away once it has said its mode. With
- * `codePage`, PowerShell starts from a cmd.exe that switched the console to that code page first (and printed it,
- * in `head`), as a PC set up for that language would.
+ * Run `script` the way the scan does, with its language mode printed (in FullLanguage, after the scan's UTF-8 line),
+ * and say how long it took. With `lock`, Windows' own lockdown policy is on while that PowerShell starts and is taken
+ * away once it has said its mode. With `codePage`, PowerShell starts from a cmd.exe that switched the console to that
+ * code page first (and printed it, in `head`), as a PC set up for that language would.
  */
 async function scanScript(script: string, lock: boolean, codePage?: number): Promise<Scanned> {
-  const command = `'${MODE}' + $ExecutionContext.SessionState.LanguageMode; ` + script
+  // Locked down, the mode is printed first. In FullLanguage it is printed only after the scan's own UTF-8 line:
+  // Windows PowerShell 5.1 keeps a redirected stdout in the encoding of its first write, so a mode printed before that
+  // line left every name in the console's code page (a hosted runner wrote é as 0x82 and 表 as ?), which the scan
+  // itself never does, since it writes nothing before that line (stuckProcesses.test.ts pins that).
+  expect(script.split(UTF8_LINE).length).toBe(2)
+  const command = `if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { ${SAY_MODE}}; ` +
+    script.replace(UTF8_LINE, UTF8_LINE + SAY_MODE)
   let bin = PS
   let args = ['-NoProfile', '-NonInteractive', '-Command', command]
   let verbatim = false
