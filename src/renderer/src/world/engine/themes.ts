@@ -85,6 +85,31 @@ export const hexNumber = (hex: string): number => parseInt(hex.slice(1), 16)
 /** A label's text halo (look spec §3.6): a 1px black edge, then 2px of the background, so text keeps 4.5:1 on a lit slab. */
 export const labelHalo = (p: HoloPalette): string => `0 0 1px #000, 0 0 2px ${p.background}`
 
+/**
+ * The look's two type stacks (look spec §3.6), system fonts only: no web font is loaded, and nothing is fetched. Display
+ * names districts, buildings and line labels; mono sets floor tags, orbs, subtitles and the chrome's overlines.
+ */
+export const DISPLAY_FONT = 'Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", system-ui, sans-serif'
+export const MONO_FONT = '"Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace'
+
+/** A floor tag's number (look spec §3.6): the floor's place from the bottom, from 01, two digits at least. */
+export const floorNumber = (k: number): string => String(k + 1).padStart(2, '0')
+
+/**
+ * The focus ring's declarations (look spec §7): `attention` amber, 2px, with 1px of the theme background inside it and
+ * outside it. Amber on the brightest lit slab is about 1.03:1, so the ring alone would vanish over the map; drawn over
+ * the canvas, the 2D map or the card, its outer colour is the background (3:1 or more on every slab) and amber is read
+ * against the background on both sides. The outline (1-3px out) paints over the box shadow, which fills 0-4px.
+ */
+export const focusRing = (p: HoloPalette): string =>
+  `outline:2px solid ${p.attention};outline-offset:1px;box-shadow:0 0 0 4px ${p.background}`
+/**
+ * The same ring drawn inside an element's edge, for one whose outside is clipped (the map's host fills the stage): as
+ * box shadows on a layer over the element's content, background 0-1px and 3-4px in, amber 1-3px.
+ */
+export const focusRingInset = (p: HoloPalette): string =>
+  `box-shadow:inset 0 0 0 1px ${p.background},inset 0 0 0 3px ${p.attention},inset 0 0 0 4px ${p.background}`
+
 // ======== 2. Themes =====================================================================================================
 // Lumopolis themes: plain colour data. The renderer turns these strings into materials. Holotable (look
 // spec §3.1) replaced Neon (D2); Blueprint and Glass keep the prototype's palettes. Background, glow and text come

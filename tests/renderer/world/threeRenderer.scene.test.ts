@@ -43,7 +43,7 @@ const meshesWith = (root: THREE.Object3D, key: string): THREE.Object3D[] => {
 
 const labelTexts = (root: THREE.Object3D, kind: string): string[] => {
   const out: string[] = []
-  root.traverse((o) => { if (o instanceof CSS2DObject && o.element.className === 'lw-' + kind) out.push(o.element.textContent ?? '') })
+  root.traverse((o) => { if (o instanceof CSS2DObject && o.element.classList.contains('lw-' + kind)) out.push(o.element.textContent ?? '') })
   return out
 }
 
@@ -126,7 +126,7 @@ describe('threeRenderer scene build', () => {
     expect(new Set(edgeIds)).toEqual(new Set(['e1', 'e2']))
     // labels: buildings, floors, districts, lines
     expect(labelTexts(world, 'bldg').sort()).toEqual(['Alpha', 'Beta', 'External', 'Gamma'])
-    expect(labelTexts(world, 'floor')).toEqual(['a0', 'a1', 'a2', 'b0', 'b1'])
+    expect(labelTexts(world, 'floor')).toEqual(['01 a0 4', '02 a1 12', '03 a2 1', '01 b0 2', '02 b1 3'])
     expect(labelTexts(world, 'district')).toEqual(['D1first', 'D2second'])
     expect(labelTexts(world, 'edge')).toEqual(['calls', 'reads'])
     r.dispose()

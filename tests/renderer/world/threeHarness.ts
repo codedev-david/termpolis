@@ -373,7 +373,7 @@ export const DEFAULT_OPTS: RendererOptions = {
 }
 
 export function emptyText(over: Partial<SceneText> = {}): SceneText {
-  return { labels: {}, floors: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
+  return { labels: {}, floors: {}, floorFiles: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
 }
 
 export const district = (id: string, pos: Vec3, radius = 20, over: Partial<SceneDistrict> = {}): SceneDistrict =>
@@ -413,6 +413,7 @@ export function smallText(over: Partial<SceneText> = {}): SceneText {
   return emptyText({
     labels: { a: 'Alpha', b: 'Beta', c: 'Gamma', x: 'External' },
     floors: { a: ['a0', 'a1', 'a2'], b: ['b0', 'b1'] },
+    floorFiles: { a: [4, 12, 1], b: [2, 3] },
     districts: { d1: 'first', d2: 'second' },
     edges: { e1: 'calls', e2: 'reads' },
     importance: { a: 1, b: 2, c: 0, x: 1 },
