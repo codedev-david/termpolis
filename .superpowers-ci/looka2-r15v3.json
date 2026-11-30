@@ -1,0 +1,347 @@
+[
+ {
+  "id": "held-never-drop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        if (!sizing) dropLook()",
+  "replace": "        void 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "check-state-late",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    const state = { held: held !== null }",
+  "replace": "    const state = { held: false }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "check-restart-state-false",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      state.held = held !== null\n",
+  "replace": "      state.held = false\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "check-restart-state-kept",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      state.held = held !== null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sort-run-ties-split",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (i === hits.length || hits[i].distance < hits[i - 1].distance) bounds.push(i)",
+  "replace": "      if (i === hits.length || hits[i].distance <= hits[i - 1].distance) bounds.push(i)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sort-odd-run-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const end = k + 2 < bounds.length ? bounds[k + 2] : mid",
+  "replace": "const end = k + 2 < bounds.length ? bounds[k + 2] : bounds[k + 1] - 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sort-scan-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      units++\n      if (i === hits.length",
+  "replace": "      if (i === hits.length",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sort-merge-free",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "          units++\n          to.push(",
+  "replace": "          to.push(",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sort-merge-no-again",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "          if (full(1)) {\n            yield\n            again()\n          }",
+  "replace": "          if (full(1)) {\n            yield\n          }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "pick-node-scan-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "replace": "    let node: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "pick-edge-scan-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n        aim()\n      }\n",
+  "replace": "    let edge: THREE.Intersection | undefined\n    for (const h of hits) {\n      if (full(1)) {\n        yield\n      }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "again-no-aim",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      aim()\n      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+  "replace": "      mouse.set(x, y)\n      ray.setFromCamera(mouse, cam)\n    }\n    return yield* pickOf",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sabotage-tier-outside-movepose",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (tier === appliedTier) return\n",
+  "replace": "    if (tier === appliedTier) return\n    appliedTier = tier\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r13.test.ts",
+   "-t",
+   "every.write.to.pick.geometry"
+  ]
+ },
+ {
+  "id": "sabotage-step-calls-host",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "  function* nodeNear(p: THREE.Vector3): Generator<void, NodeRec | null, void> {\n",
+  "replace": "  function* nodeNear(p: THREE.Vector3): Generator<void, NodeRec | null, void> {\n    void rig.heading\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r13.test.ts",
+   "-t",
+   "no.step.of.a.search.calls.host"
+  ]
+ },
+ {
+  "id": "reframe-no-droplook",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    dropLook() // the search under way was for the panels before",
+  "replace": "    // the search under way was for the panels before",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "tests/renderer/world/threeRenderer.r13.test.ts",
+   "tests/renderer/world/cameraRig.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "tests/renderer/world/threeRenderer.lookSlices.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "framed-no-restat",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        framedAt: framingQuiet() ? restAt : null,\n",
+  "replace": "        framedAt: framingQuiet() ? frameNo : null,\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "framed-no-recheck",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "        framedAt: framingQuiet() ? restAt : null,\n",
+  "replace": "        framedAt: restAt,\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "rest-no-moving",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null\n",
+  "replace": "    restAt = framingQuiet() ? restAt ?? frameNo : null\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "rest-no-quiet",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null\n",
+  "replace": "    restAt = !moving ? restAt ?? frameNo : null\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "rest-renewed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null\n",
+  "replace": "    restAt = !moving && framingQuiet() ? frameNo : null\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "quiet-no-flying",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+  "replace": "    return looking === null && timers.settle === null && changes.active() === 0\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "quiet-no-looking",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+  "replace": "    return !rig.flying() && timers.settle === null && changes.active() === 0\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "quiet-no-settle",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+  "replace": "    return !rig.flying() && looking === null && changes.active() === 0\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "quiet-no-changes",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0\n",
+  "replace": "    return !rig.flying() && looking === null && timers.settle === null\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "wake-no-reset",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "held-names-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    return namesMoved ? 'names' : 'frame'\n",
+  "replace": "    return 'names'\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "held-no-rest-check",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (restAt !== null) return null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "held-names-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    namesMoved = showNames()\n",
+  "replace": "    namesMoved = showNames() && false\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ },
+ {
+  "id": "sabotage-product-reads-framedat",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "  let namesMoved = false\n",
+  "replace": "  let namesMoved = false\n  const readsRest = (m: MotionState): number | null => m.framedAt\n  void readsRest\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r13.test.ts",
+   "-t",
+   "no.product.code.reads.the.rest.signal"
+  ]
+ },
+ {
+  "id": "sabotage-viewer-reads-restheld",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "lineLabels: 0, framedAt: 0, restHeld: null,",
+  "replace": "lineLabels: 0, framedAt: 0, restHeld: null, held: (null as unknown as MotionStateRead)?.restHeld ?? null,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r13.test.ts",
+   "-t",
+   "no.product.code.reads.the.rest.signal"
+  ]
+ },
+ {
+  "id": "held-flight-first",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (looking !== null) return 'looking'\n    if (rig.flying()) return 'flight'\n",
+  "replace": "    if (rig.flying()) return 'flight'\n    if (looking !== null) return 'looking'\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.r14.test.ts",
+   "--bail",
+   "1"
+  ]
+ }
+]
