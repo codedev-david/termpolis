@@ -11,6 +11,7 @@
  */
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
+import { recordRenderer } from './rendererLog'
 import { execFileSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
@@ -146,6 +147,8 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
     env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', ...opts.env },
     ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: { width: 1280, height: 800 } } } : {}),
   })
+  // From launch, so a load that never finishes still leaves the renderer's log behind (OF-3).
+  recordRenderer(app)
   try {
     const page = await app.firstWindow()
     opts.onPage?.(page)

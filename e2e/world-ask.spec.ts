@@ -36,6 +36,9 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
+import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 let app: ElectronApplication
 let page: Page
@@ -165,6 +168,7 @@ async function launchApp(): Promise<void> {
       MOCK_CLAUDE_HANG_MATCH: 'stalls',
     },
   })
+  recordRenderer(app)
   page = await app.firstWindow()
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
   page.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`))

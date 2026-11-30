@@ -31,6 +31,9 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { launchWorldApp, removeDirs, expectPaneOpens } from './helpers/world'
 import { toolbarControl, closeMore } from './helpers/worldToolbar'
 import { makeScenario, UNTRACKED_VENDORED, type ScenarioName, type ScenarioOptions } from '../tests/e2e/fixtures/worldScenarios'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 let app: ElectronApplication
 let page: Page
