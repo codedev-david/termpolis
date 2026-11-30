@@ -6,11 +6,11 @@ import { describe, it, expect } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync } from 'fs'
 import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { bashesHere, cleanEnv, loadPty, RealTerminal, shellsHere } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
-import { BASH_LOGIN_ENV, BASH_RCFILE, PROMPT_NONCE_ENV, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, BASH_RCFILE, PROMPT_NONCE_ENV, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 
 const RC = integrationFile('bash')!.name
 
@@ -57,14 +57,29 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
   // starts it: its four start-up files in one folder that ZDOTDIR names, --login, and the nonce in the environment for .zshenv to take.
   it('zsh: integrationLaunch\'s arguments, every start-up file on disk in the folder ZDOTDIR names, and the nonce in the environment', () => {
     const file = integrationFile('zsh')!
-    const s = started({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
-    const path = join(s.dir, file.name)
+    const spawned: { args: string[]; env: Record<string, string> }[] = []
+    const on: { exit?: (e: { exitCode: number }) => void } = {}
+    const fake: PtyModule = {
+      spawn: (_file, args, opts) => {
+        spawned.push({ args: args as string[], env: opts.env as Record<string, string> })
+        return { pid: 0, onData: () => {}, onExit: (cb) => { on.exit = cb }, write: () => {}, kill: () => {} }
+      },
+    }
+    const t = new RealTerminal(fake, { shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] }, { cwd: process.cwd(), env: { PATH: '/nowhere' } })
+    const path = join((t as unknown as { dir: string }).dir, file.name)
+    const set = integrationFileSet(file, path)
+    // Read while the terminal lives: its kill removes its folder.
+    const onDisk = set.map((f) => ({ dir: dirname(f.path), content: existsSync(f.path) ? readFileSync(f.path, 'utf8') : null }))
+    on.exit?.({ exitCode: 0 })
+    t.kill()
+    expect(spawned).toHaveLength(1)
+    const s = spawned[0]
     expect(s.args).toEqual(integrationLaunch('zsh', ['--login'], path).args)
     expect(s.args).not.toContain('--rcfile')
-    const set = integrationFileSet(file, path)
     expect(set.length).toBeGreaterThan(1)
-    for (const f of set) expect(readFileSync(f.path, 'utf8')).toBe(f.content)
-    expect(s.env.ZDOTDIR?.replace(/\\/g, '/')).toBe(join(s.dir, file.name, '..').replace(/\\/g, '/'))
+    expect(onDisk).toEqual(set.map((f) => ({ dir: dirname(path), content: f.content })))
+    expect(s.env.ZDOTDIR).toBeTruthy()
+    expect(s.env.ZDOTDIR).toBe(integrationEnv('zsh', {}, path).ZDOTDIR)
     expect(s.env[PROMPT_NONCE_ENV]).toMatch(/^[0-9a-f]{32}$/)
   })
 
