@@ -4420,6 +4420,29 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     })
   }
 
+  // FLAKES R9 (F9-2, pin): the opening fetch's failure, answered after a push showed run 2's first map, is not over a full
+  // world, so it is said: the banner over that map, with its Try again, the map staying while run 2 lists the files.
+  it("openingFailOverMap: the opening fetch's failure answered after a push showed another run's first map is said over that map, which stays (F9-2)", async () => {
+    const opening = deferred<Res<WorldDoc | null>>()
+    const worldGet = vi.fn().mockImplementationOnce(() => opening.promise).mockResolvedValue(ok({ ...minimal(), provisional: true, generatedAt: 61 }))
+    const worldCompile = vi.fn(async (_root: string, _ask: number): Promise<Res<WorldDoc>> => fail('Snapshot failed'))
+    const b = bridge({ worldGet, worldCompile })
+    await mount()
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2 }) // run 2's first map, fetched after the opening
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    neverBlank(true)
+    await act(async () => { opening.resolve(fail('The world process stopped')) })
+    await settle()
+    expect(worldCompile).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('world-empty')).toBeNull()
+    expect(screen.getByTestId('world-error')).toHaveTextContent('The world process stopped')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    const shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 61 })
+    neverBlank(true)
+  })
+
   // FLAKES R9 (F9-2): the pane's own compile fails after a watcher's full world showed while it mapped. The failure is the
   // banner over the world, with its Try again, never the error page over it.
   it("ownFailOverWorld: the pane's own compile failing after a watcher's full world showed says the failure over that world, which stays (F9-2)", async () => {
