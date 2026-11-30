@@ -4359,7 +4359,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     flyTo(pose, instant) {
       endTurn() // a flight ends the idle turn
       const flight = rig.to(pose, instant)
-      wake()
       return flight
     },
     pulse,
