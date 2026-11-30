@@ -2277,6 +2277,40 @@ function searchCacheKey(o: SearchOptions, limit: number): string {
   return `${searchGen}|${o.query}|${limit}|${o.agentId ?? ''}|${o.kind ?? ''}|${o.taskId ?? ''}|${o.project ?? ''}|${o.projectKey ?? ''}|${o.projectKeys ? o.projectKeys.join(',') : ''}|${o.strictProject ? 's' : ''}|${o.diversify ? 'd' : ''}|${(o.rerank ?? rerankEnabled()) ? 'r' : ''}|${o.fuseGraph ? 'g' : ''}|${o.crossProject ? 'x' : ''}|${o.includeEntities ? 'e' : ''}`
 }
 
+// 1.63.3: a memory is found by its own id. The relay ("Fresh session") starts the new session with "call memory_search for
+// that id first", and neither index reads ids (the embedding and BM25 see content only): the search answered with transcript
+// lines that QUOTE the id, never the note. A well-formed id named in the query now comes first, in the order named, ahead of
+// the ranked rows, whatever project, kind, agent or task the search is scoped to: naming it is the scope. Every row a normal
+// read leaves out stays out (a deleted or locked row is not in `entries`; an entity stub, a downvoted or superseded memory and
+// a held-back lesson are skipped here), and an imported Claude note never crosses into another project's search this way.
+// A retraction is the read path's (applyCorrections in index.ts): it drops the row; the score of 1 keeps a named note on top
+// of that path's re-sort by score.
+const MEMORY_ID_TOKEN = /^mem-\d{10,}-\d+-[0-9a-f]{6}$/
+
+function namedMemoryIds(query: string): string[] {
+  const ids: string[] = []
+  for (const token of query.split(/[^A-Za-z0-9-]+/)) {
+    if (MEMORY_ID_TOKEN.test(token) && !ids.includes(token)) ids.push(token)
+  }
+  return ids
+}
+
+function namedMemories(ids: string[], opts: SearchOptions): MemorySearchResult[] {
+  const wanted = new Set(ids)
+  const found = new Map<string, MemoryEntry>()
+  for (const e of entries) if (wanted.has(e.id)) found.set(e.id, e)
+  const out: MemorySearchResult[] = []
+  for (const id of ids) {
+    const e = found.get(id)
+    if (!e) continue
+    if (!opts.includeEntities && e.memoryType === 'entity') continue
+    if ((usageMap.get(id) ?? 0) <= SUPPRESS_THRESHOLD || isSuperseded(id) || isCandidate(e)) continue
+    if (isClaudeNote(e) && !matchesProject(e, opts)) continue
+    out.push({ ...e, score: 1 })
+  }
+  return out
+}
+
 export async function memorySearch(opts: SearchOptions): Promise<MemorySearchResult[]> {
   if (!opts || typeof opts.query !== 'string' || !opts.query.trim()) return []
   throwIfAborted(opts.signal)
@@ -2285,9 +2319,6 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   const asked = opts.project
   if (hasShortPart(opts.project)) opts = { ...opts, project: await expandShortPath(opts.project as string) }
   const limit = Math.min(Math.max(opts.limit ?? 10, 1), 100)
-  // BB2: when diversifying, over-fetch a wider candidate pool so MMR has room to swap
-  // near-duplicates for distinct hits; otherwise fetch exactly the requested count.
-  const fetchN = opts.diversify ? Math.min(Math.max(limit * 4, limit), 100) : limit
   // Accept either a raw cwd/path or an already-normalized slug for `project`.
   const projectSlug = opts.project ? normalizeProjectSlug(opts.project) : ''
   if (opts.project && !projectSlug) return []
@@ -2295,7 +2326,18 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   // WP5 fix I1: on Linux the lowercased key from before WP5 counts only while no other folder has that spelling.
   const projectKeys = opts.project ? await liveProjectKeyAliases(opts.project, process.platform, asked) : []
   if (projectSlug) opts = { ...opts, project: projectSlug, projectKey, ...(projectKeys.length > 1 ? { projectKeys } : {}) }
+  const ranked = await rankedSearch(opts, limit)
+  const ids = namedMemoryIds(opts.query)
+  if (ids.length === 0) return ranked
+  const named = namedMemories(ids, opts)
+  const have = new Set(named.map((r) => r.id))
+  return [...named, ...ranked.filter((r) => !have.has(r.id))].slice(0, limit)
+}
 
+async function rankedSearch(opts: SearchOptions, limit: number): Promise<MemorySearchResult[]> {
+  // BB2: when diversifying, over-fetch a wider candidate pool so MMR has room to swap
+  // near-duplicates for distinct hits; otherwise fetch exactly the requested count.
+  const fetchN = opts.diversify ? Math.min(Math.max(limit * 4, limit), 100) : limit
   const cacheKey = searchCacheKey(opts, limit)
   const cached = searchCache.get(cacheKey)
   if (cached) return cached
