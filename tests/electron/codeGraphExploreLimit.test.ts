@@ -22,7 +22,7 @@ describe('code_explore reads a source file only when it decodes as one string (W
       fs.writeFileSync(big, 'export function bigOne() { return 12345 }\n') // past 16 bytes
       fs.writeFileSync(small, 'function s(){}\n') // 15 bytes
       const key = graphKeyForRoot(proj)
-      await buildCodeGraph({ listFiles: async () => [big, small], readFile: async (f) => fs.readFileSync(f, 'utf8') }, key)
+      await buildCodeGraph({ listFiles: async () => [big, small], readFile: async (f) => fs.readFileSync(f, 'utf8'), root: proj }, key)
       const res = await codeExplore('bigOne', undefined, key)
       expect(res?.symbol.name).toBe('bigOne')
       expect(res?.source).toBe('')
