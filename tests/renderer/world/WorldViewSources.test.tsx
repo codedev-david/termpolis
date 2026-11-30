@@ -100,6 +100,9 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve() })
 }
 const viewer = () => h.viewers[h.viewers.length - 1]
+/** FLAKES R8 (F8-1): once its opening fetch is answered, the pane is never left on no world, no error and no progress at
+ *  once, which it shows as "Opening Lumopolis…" with no Try again. */
+const neverBlank = (): void => { expect(screen.queryByTestId('world-loading')).toBeNull() }
 const switchTo = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Worlds' }), { target: { value } })
 
 interface Mounted { slot: ReturnType<typeof vi.fn>; launch: ReturnType<typeof vi.fn>; rerender: (root: string) => Promise<void>; unmount: () => void }
@@ -1107,6 +1110,7 @@ describe('WorldView sign in needed', () => {
     await settle()
     expect(viewer().load.mock.calls.length).toBe(loads)
     expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    neverBlank()
   })
 
   // FLAKES R7 (FR6-3, Opus N2): the run the bar showed for project A is not one of project B's. Kept, it would keep the end
@@ -1133,6 +1137,43 @@ describe('WorldView sign in needed', () => {
     await act(async () => { relayout.resolve(ok({ ...minimal(), projectKey: 'kb' })) })
     await settle()
     expect(await runSaid()).toBeNull()
+  })
+
+  // FLAKES R8 (F8-2, the lead's ruling): the pane's own failure over another run's first map is said at once, and the pane
+  // follows that run on: its world replaces the map and the failure, its bar shows, and its end clears the bar.
+  it("followTaken: after its own compile failed over run 2's first map, the pane follows run 2: its world, its bar and its end all reach the pane (F8-2)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const p = progressHub()
+    const u = updatedHub()
+    const api = bridge({
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn(() => compile.promise),
+      worldAttach: vi.fn(async () => ok<number | null>(2)),
+      onWorldProgress: p.on,
+      onWorldUpdated: u.on,
+      ...exportBits(),
+    })
+    await mount('/repo')
+    const event = { root: '/repo', projectKey: 'k' }
+    api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await u.emit({ ...event, run: 2 })
+    await settle()
+    await act(async () => { compile.resolve(fail('Snapshot failed')) })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    neverBlank()
+    api.worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 46 }))
+    await u.emit({ ...event, run: 2 })
+    await settle()
+    const shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 46 })
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    p.emit({ ...event, stage: 'labelling', pct: 65, run: 2 })
+    expect(await runSaid()).toBe('describing')
+    p.emit({ ...event, stage: '', pct: 100, run: 2, done: true })
+    expect(await runSaid()).toBeNull()
+    neverBlank()
   })
 
   it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {

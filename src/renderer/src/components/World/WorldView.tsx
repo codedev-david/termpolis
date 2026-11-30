@@ -24,6 +24,12 @@
 // top left, notices, the ask box) are placed with inline styles. While the home or a loading screen
 // covers the map, the viewer is paused so a hidden scene draws no frames.
 //
+// Runs (FLAKES): the pane follows only the runs it waits on (waitsRef), and a first map another run drew is that run's
+// (mapRunRef). Accepted limits, by design: Try again while main still shows another run's first map opens on that map and
+// follows that run (the reopen rule, FR4-1, FR5-1), so a run that never ends keeps such a pane on its map; a first map main
+// handed to another run of the project (it draws one per project) goes only with that run's own messages, or with Try
+// again; and worldAttach follows the project's newest run, which may not be the one that drew the map.
+//
 // E2E only (TERMPOLIS_TEST_WORLD_PROBE): window.__termpolis_world, a read-only probe of the map
 // (a part's place on screen, what is drawn), so a spec can click a building and see a layer change
 // without guessing at the 3D scene. Off in every normal run.
@@ -420,6 +426,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const shownRef = useRef<string | null>(null)
   /** The run whose first map the pane shows while it maps with a run of its own, which main then draws none for (FR5-1). */
   const mapRunRef = useRef<string | null>(null)
+  /**
+   * Runs of the pane's project whose end main said (newest last, a few kept): an attach main answers with one of them,
+   * its end heard first, is no run to wait on, as nothing would ever settle it (FLAKES R8, F8-5).
+   */
+  const endedRef = useRef<string[]>([])
   const askFor = (): number => {
     const ask = nextAsk()
     waitsRef.current.push(`a${ask}`)
@@ -454,6 +465,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     },
     setDoc: (d) => {
       if (!mountedRef.current) return
+      // The world the answer brought (a full one: answers change saved worlds) is no other run's first map (FLAKES R8, N2).
+      mapRunRef.current = null
       setError(null)
       setDoc(d)
     },
@@ -471,6 +484,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (got === null || got.provisional === true || docRef.current?.provisional !== true) return true
       const shown = new Promise<void>((resolve) => { completeWaitersRef.current.push(resolve) })
       heldDocRef.current = null
+      mapRunRef.current = null
       setError(null)
       setDoc(got)
       await shown
@@ -562,7 +576,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       api.worldAttach(at).then(
         (r) => {
           if (!live || !r.success || r.data === null) return
-          waitsRef.current.push(`r${r.data}`)
+          const run = `r${r.data}`
+          if (endedRef.current.includes(run)) return
+          waitsRef.current.push(run)
         },
         () => undefined,
       )
@@ -571,7 +587,14 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       .then((res) => {
         if (!live) return
         if (!res.success) { setError(res.error); return }
-        if (res.data) { setDoc(res.data); attach(); return }
+        if (res.data) {
+          // A full world a push showed meanwhile was fetched after this: the answer, a first map or a world, is no newer and
+          // never replaces it (FLAKES R8, F8-4).
+          const shown = docRef.current
+          if (shown === null || shown.provisional === true) setDoc(res.data)
+          attach()
+          return
+        }
         setMapping(true)
         const mine = askFor()
         ask = mine
@@ -584,10 +607,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           // shows another run the pane still waits on).
           if (shown) setProgress(null)
           // A first map drawn while it ran goes with it: the error and its Try again show, never that map for good. A first
-          // map the pane took from another run is that run's: it goes only with that run's failure, and the pane, waiting
-          // on no run now, takes that run's world as any (FLAKES R7, FR6-1).
+          // map the pane took from another run is that run's: it goes only with that run's failure (FLAKES R7, FR6-1). The
+          // pane's own failure is said over it at once, with its Try again, and the pane follows the project's run on, so
+          // that run's progress, world or failure still reach it (FLAKES R8, F8-2).
           if (!c.success) {
-            if (mapRunRef.current !== null) return
+            if (mapRunRef.current !== null) { setError(c.error); attach(); return }
             setDoc((d) => (d && d.provisional === true ? null : d))
             setError(c.error)
             return
@@ -603,7 +627,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         if (ask !== null) settleAsk(ask)
         if (!live) return
         setMapping(false)
-        if (mapRunRef.current !== null) return
+        if (mapRunRef.current !== null) { setError(messageOf(e)); attach(); return }
         setDoc((d) => (d && d.provisional === true ? null : d))
         setError(messageOf(e))
       })
@@ -654,6 +678,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (e.done === true) {
         // A run the pane opened on is over (FR4-1): its bar goes with it, unless the bar shows a newer run.
         const wait = `r${e.run}`
+        endedRef.current = [...endedRef.current.filter((w) => w !== wait), wait].slice(-16)
         if (waitsRef.current.includes(wait) && settleWait(wait)) setProgress(null)
         return
       }
@@ -693,57 +718,60 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       // Waiting on nothing, a saved world ends what the bar showed (a watcher's recompile); one that goes on reports again.
       if (!waiting) setProgress(null)
       const gen = runGenRef.current
-      window.termpolis.worldGet(at).then(
-        (res) => {
-          if (rootRef.current !== at || runGenRef.current !== gen) return
-          // The pane's own run ended while this was fetched: its answer is what the pane shows, unless it failed while the
-          // pane showed this run's first map, which it keeps (FR6-1).
-          if (adopt && waitsRef.current.length === 0 && mapRunRef.current !== from) return
-          const got = res.success ? res.data : null
-          if (failed !== null) {
-            // Only a pane still on a first map (or on none) hears of it: one showing a saved world keeps it as it is.
-            const shown = docRef.current
-            if (shown !== null && shown.provisional !== true) return
-            if (got === null || got.provisional === true) {
-              // A first map the pane took from another run goes only with that run (FLAKES R7, FR6-1): the pane's own
-              // run's failure, or any other run's, leaves it while main still shows a first map.
-              const taken = mapRunRef.current
-              if (taken !== null && taken !== from && got !== null) return
-              // Another run's map went with it: the pane's own run goes on, with what main shows now (FR5-1).
-              if (adopt) {
-                mapRunRef.current = null
+      // What main shows now; a fetch that failed is taken as no map, so a failure is still heard (FLAKES R8, F8-1, F8-3).
+      const onGot = (got: WorldDoc | null): void => {
+        if (rootRef.current !== at || runGenRef.current !== gen) return
+        // The pane's own run ended while this was fetched: its answer is what the pane shows, unless it failed while the
+        // pane showed this run's first map, which it keeps (FR6-1).
+        if (adopt && waitsRef.current.length === 0 && mapRunRef.current !== from) return
+        if (failed !== null) {
+          // Only a pane still on a first map (or on none) hears of it: one showing a saved world keeps it as it is.
+          const shown = docRef.current
+          if (shown !== null && shown.provisional !== true) return
+          if (got === null || got.provisional === true) {
+            // A first map the pane took from another run goes only with that run (FLAKES R7, FR6-1): any other run's
+            // failure leaves it, whatever main shows now or the fetch answered (FLAKES R8, F8-3).
+            const taken = mapRunRef.current
+            if (taken !== null && taken !== from) return
+            // Another run's map went with it. While the pane still waits on a run besides that one, that run goes on,
+            // with what main shows now (FR5-1); waiting on none, the pane says the failure with its Try again (F8-1).
+            if (adopt) {
+              mapRunRef.current = null
+              if (waitsRef.current.some((w) => w !== from)) {
                 setDoc(got)
                 return
               }
-              setDoc(null)
-              setMapping(false)
-              setError(failed)
-              return
             }
+            setDoc(null)
+            setMapping(false)
+            setError(failed)
+            return
           }
-          if (got === null) return
-          // Loading a world stops the answer's tour, so it waits until the answer is over. A first map gives way at once:
-          // the answer is computed from the complete world and its tour waits for it (whenComplete), never the reverse.
-          // A status-only world stops nothing, so it loads at once, unless a world held back is waiting: it is newer than
-          // that one, so it waits in its place and loads as an ordinary world then (fix round 1, M6). The flag is the
-          // host's word for the world it saved; the one fetched may be newer still (a watcher recompile landed between),
-          // so it skips the wait only when its parts are the ones shown (fix round 2, N1).
-          const shown = docRef.current
-          // A full world shown is newer than any first map: a first map fetched late (a push of another run, answered
-          // after the pane's compile) never replaces it (FLAKES R7, FR6-2).
-          if (got.provisional === true && shown !== null && shown.provisional !== true) return
-          const statusOnly = e.statusOnly === true && shown !== null && sameParts(shown, got)
-          if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || heldDocRef.current !== null)) { heldDocRef.current = got; return }
-          if (statusOnly) statusOnlyRef.current = got
-          // The run whose first map the pane now shows, when another run drew it, even one that came before the pane's
-          // own compile was asked for (Opus N1): that run's world replaces it and only that run's failure takes it off.
-          // Its own run's map, or a world, is no other run's to take.
-          mapRunRef.current = !own && got.provisional === true ? from : null
-          setError(null)
-          setDoc(got)
-        },
-        () => undefined,
-      )
+        }
+        if (got === null) return
+        // Loading a world stops the answer's tour, so it waits until the answer is over. A first map gives way at once:
+        // the answer is computed from the complete world and its tour waits for it (whenComplete), never the reverse.
+        // A status-only world stops nothing, so it loads at once, unless a world held back is waiting: it is newer than
+        // that one, so it waits in its place and loads as an ordinary world then (fix round 1, M6). The flag is the
+        // host's word for the world it saved; the one fetched may be newer still (a watcher recompile landed between),
+        // so it skips the wait only when its parts are the ones shown (fix round 2, N1).
+        const shown = docRef.current
+        // A full world shown is newer than any first map: a first map fetched late (a push of another run, answered
+        // after the pane's compile) never replaces it (FLAKES R7, FR6-2).
+        if (got.provisional === true && shown !== null && shown.provisional !== true) return
+        const statusOnly = e.statusOnly === true && shown !== null && sameParts(shown, got)
+        if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || heldDocRef.current !== null)) { heldDocRef.current = got; return }
+        if (statusOnly) statusOnlyRef.current = got
+        // The run whose first map the pane now shows, when another run drew it, even one that came before the pane's
+        // own compile was asked for (Opus N1): that run's world replaces it and only that run's failure takes it off.
+        // Its own run's map, or a world, is no other run's to take, but the taken run, followed after the pane's own
+        // failure, drawing its map again keeps it its own (FLAKES R8, F8-2).
+        mapRunRef.current = got.provisional === true && (!own || from === mapRunRef.current) ? from : null
+        // A first map over a first map leaves the failure said over it; a world, or a map over no world, clears it.
+        if (!(got.provisional === true && shown?.provisional === true)) setError(null)
+        setDoc(got)
+      }
+      window.termpolis.worldGet(at).then((res) => onGot(res.success ? res.data : null), () => onGot(null))
     })
     return () => { offProgress(); offUpdated() }
   }, [])
@@ -1285,8 +1313,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     goHome()
   }
   const recompileShown = recompileError !== null && recompileError.at === worldRoot ? recompileError : null
+  // The pane's own failure over a first map another run drew: said in the notice column, the map staying (FLAKES R8, F8-2).
+  const ownFailShown = !home && error !== null && doc?.provisional === true ? error : null
   if (home) empty = null
-  else if (error !== null) empty = 'error'
+  else if (error !== null && ownFailShown === null) empty = 'error'
   else if (!doc) empty = mapping ? 'mapping' : 'loading'
 
   /** The documentation's city picture, taken when its dialog was asked for; and the frame that will take it. */
@@ -1487,7 +1517,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         )}
         {legendShown && doc && <WorldLegend doc={doc} processes={layers.processes} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
         {confirmRelayout && <RelayoutConfirm zoom={zoom} onCancel={() => setConfirmRelayout(false)} onConfirm={relayout} />}
-        {(repoUpdate || busy || notice || saved || recompileShown) && (
+        {(repoUpdate || busy || notice || saved || recompileShown || ownFailShown !== null) && (
           <div style={{ position: 'absolute', ...noticeAt, transform: 'translateX(-50%)', zIndex: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, ...zoom }}>
             {repoUpdate && (
               <SignInNeededNotice
@@ -1507,6 +1537,24 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
                 onStop={stopRepoUpdate}
                 onTryAgain={tryAgain}
               />
+            )}
+            {ownFailShown !== null && (
+              <div
+                role="alert"
+                data-testid="world-failure"
+                className="text-xs px-2 py-1 rounded border border-[#3c3c3c] flex items-center gap-2 text-[#cccccc]"
+                style={{ background: '#252526' }}
+              >
+                <span>Lumopolis could not map this project.{ownFailShown !== UI_FAILED && (
+                  <> <span className="text-[#f48771] break-words" data-testid="world-error">{ownFailShown}</span></>
+                )}</span>
+                <button
+                  type="button"
+                  data-testid="world-retry"
+                  className="px-2 py-0.5 rounded bg-[#0078d4] hover:bg-[#106ebe] text-white"
+                  onClick={() => setAttempt((n) => n + 1)}
+                >Try again</button>
+              </div>
             )}
             {recompileShown && (
               <div
