@@ -285,6 +285,22 @@ describe('paceProgress', () => {
       ])
     })
 
+    // FLAKES R9 (F9-4, Opus R8): done is the run's, not a page's. Once any page opened on a run its end is sent, and every
+    // page of the project hears it, so a page whose attach answer is still on its way can hear any number of ends first.
+    it('every run of a project any page opened on says it is over, one after another, whichever page opened on it (F9-4)', () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const owner = { root: 'C:/repo', key: 'k' }
+      const runs: number[] = []
+      for (let i = 0; i < 20; i++) {
+        runs.push(p.begin(owner))
+        expect(p.openRun(i % 2 === 0 ? owner : { root: '', key: 'k' })).toBe(runs[i]) // two pages, by folder and by key
+      }
+      for (const run of runs) p.end(run)
+      expect(send.mock.calls.map(([e]) => e.run)).toEqual(runs)
+      expect(send.mock.calls.every(([e]) => e.done === true && e.projectKey === 'k' && e.root === 'C:/repo')).toBe(true)
+    })
+
     it("askOf gives an open run's ask: none for a run begun without one, an ended run or one never begun", () => {
       const p = paceProgress(vi.fn())
       const asked = p.begin({ root: 'C:/repo', key: 'k', ask: 9 })

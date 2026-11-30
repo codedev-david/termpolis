@@ -100,9 +100,26 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve() })
 }
 const viewer = () => h.viewers[h.viewers.length - 1]
-/** FLAKES R8 (F8-1): once its opening fetch is answered, the pane is never left on no world, no error and no progress at
- *  once, which it shows as "Opening Lumopolis…" with no Try again. */
-const neverBlank = (): void => { expect(screen.queryByTestId('world-loading')).toBeNull() }
+/** FLAKES R9 (Codex R8 LOW, Opus R8 N3): the pane is never blank, nor left on what is over. Once its opening fetch is
+ *  answered, one of these holds: a world shown with no error page over it; the mapping bar while a run is going
+ *  (`running`: the test says one is); or a failure said with its Try again (for a folder with nothing to map, its way
+ *  out). A first map shown with no run going and no failure said is a dead run's, and the bar with no run going is a
+ *  stale mapping flag: both fail, as does "Opening Lumopolis…" (F8-1). */
+const neverBlank = (running = false): void => {
+  expect(screen.queryByTestId('world-loading')).toBeNull()
+  if (screen.queryByTestId('world-failure') !== null) {
+    expect(screen.queryByTestId('world-retry') ?? screen.queryByTestId('world-choose-folder'), 'a failure with no way out').not.toBeNull()
+    return
+  }
+  if (screen.queryByTestId('world-empty') !== null) {
+    expect(screen.queryByTestId('world-mapping'), 'an empty pane with no bar').not.toBeNull()
+    expect(running, 'the bar shows with no run going').toBe(true)
+    return
+  }
+  const shown = viewer()?.load.mock.calls.at(-1)?.[0] as WorldDoc | undefined
+  expect(shown, 'no world shown').toBeDefined()
+  if (shown?.provisional === true) expect(running, 'a first map shows with no run going and no failure said').toBe(true)
+}
 const switchTo = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Worlds' }), { target: { value } })
 
 interface Mounted { slot: ReturnType<typeof vi.fn>; launch: ReturnType<typeof vi.fn>; rerender: (root: string) => Promise<void>; unmount: () => void }
@@ -1068,15 +1085,19 @@ describe('WorldView sign in needed', () => {
       })
       const m = await mount('/a')
       await start()
+      neverBlank(true)
       expect((firstMap ? api.worldCompile : api.worldRelayout)).toHaveBeenCalledWith('/a', expect.any(Number))
       await m.rerender('/b')
       expect(api.worldGet).toHaveBeenLastCalledWith('/b')
+      neverBlank(true)
       p.emit({ root: '/b', projectKey: 'kb', stage: 'layout', pct: 50 })
       expect(await runSaid()).toBe('updating')
+      neverBlank(true)
       // A's answer, however late, neither clears B's bar nor shows anything on B.
       await act(async () => { compile.resolve(ok({ ...minimal(), projectKey: 'ka' })); relayout.resolve(ok({ ...minimal(), projectKey: 'ka' })) })
       await settle()
       expect(await runSaid()).toBe('updating')
+      neverBlank()
     })
   }
 
@@ -1097,15 +1118,19 @@ describe('WorldView sign in needed', () => {
     const answer = hangNext(api)
     await openGit()
     expect(api.worldCompile).toHaveBeenCalledTimes(1)
+    neverBlank(true)
     api.worldGet.mockImplementationOnce(() => fetched.promise)
     await u.emit({ root: 'C:/data/r', projectKey: 'k', run: 9 }) // another run's first map: fetched, main answering late
+    neverBlank(true)
     await answer(ok({ changed: true })) // the repository update: the pane's second compile
     await settle()
     expect(api.worldCompile).toHaveBeenCalledTimes(2)
+    neverBlank(true)
     await act(async () => { first.resolve(ok({ ...minimal(), generatedAt: 46 })) })
     await settle()
     const loads = viewer().load.mock.calls.length
     expect(viewer().load.mock.calls[loads - 1][0]).toMatchObject({ generatedAt: 46 })
+    neverBlank(true)
     await act(async () => { fetched.resolve(ok({ ...minimal(), provisional: true })) })
     await settle()
     expect(viewer().load.mock.calls.length).toBe(loads)
@@ -1126,17 +1151,23 @@ describe('WorldView sign in needed', () => {
       ...exportBits(),
     })
     const m = await mount('/a')
+    neverBlank()
     p.emit({ root: '/a', projectKey: 'ka', stage: 'layout', pct: 30, run: 7 }) // the run A opened on: on the bar
     expect(await runSaid()).toBe('updating')
+    neverBlank()
     await m.rerender('/b')
+    neverBlank()
     p.emit({ root: '/b', projectKey: 'kb', stage: 'layout', pct: 50 }) // B waits on no run: a watcher's progress shows
     expect(await runSaid()).toBe('updating')
+    neverBlank()
     fireEvent.click(screen.getByTestId('world-relayout'))
     fireEvent.click(screen.getByTestId('world-relayout-go'))
     await settle()
+    neverBlank()
     await act(async () => { relayout.resolve(ok({ ...minimal(), projectKey: 'kb' })) })
     await settle()
     expect(await runSaid()).toBeNull()
+    neverBlank()
   })
 
   // FLAKES R8 (F8-2, the lead's ruling): the pane's own failure over another run's first map is said at once, and the pane
@@ -1155,9 +1186,11 @@ describe('WorldView sign in needed', () => {
     })
     await mount('/repo')
     const event = { root: '/repo', projectKey: 'k' }
+    neverBlank(true)
     api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
     await u.emit({ ...event, run: 2 })
     await settle()
+    neverBlank(true)
     await act(async () => { compile.resolve(fail('Snapshot failed')) })
     await settle()
     expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
@@ -1169,8 +1202,10 @@ describe('WorldView sign in needed', () => {
     const shown = viewer().load.mock.calls
     expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 46 })
     expect(screen.queryByTestId('world-failure')).toBeNull()
+    neverBlank(true)
     p.emit({ ...event, stage: 'labelling', pct: 65, run: 2 })
     expect(await runSaid()).toBe('describing')
+    neverBlank(true)
     p.emit({ ...event, stage: '', pct: 100, run: 2, done: true })
     expect(await runSaid()).toBeNull()
     neverBlank()
@@ -1190,10 +1225,12 @@ describe('WorldView sign in needed', () => {
       })
       const m = await mount('/repo')
       const event = { root: '/repo', projectKey: 'k' }
+      neverBlank(true)
       api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
       await u.emit({ ...event, run: 2 }) // run 2's first map: taken
       await settle()
       expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+      neverBlank(true)
       const link = lastSlot(m)[3] as WorldAskLink
       const world = { ...minimal(), generatedAt: 47 }
       if (how === 'whenComplete') {
@@ -1203,6 +1240,7 @@ describe('WorldView sign in needed', () => {
       await settle()
       const shown = viewer().load.mock.calls
       expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 47 })
+      neverBlank(true)
       await act(async () => { compile.resolve(fail('Snapshot failed')) })
       await settle()
       expect(screen.getByText('Snapshot failed')).toBeInTheDocument()
