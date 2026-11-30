@@ -37,6 +37,39 @@ function walk(node: ts.Node, visit: (n: ts.Node) => void): void {
   node.forEachChild((c) => walk(c, visit))
 }
 
+/** DSN R12 (D12-5): the branch `node` runs in: of the nearest conditional or if around it, or "always". */
+function branchOf(node: ts.Node): string {
+  for (let at: ts.Node = node; at.parent; at = at.parent) {
+    const p = at.parent
+    if (ts.isConditionalExpression(p) && at !== p.condition) return `when ${p.condition.getText()} ${at === p.whenTrue ? 'holds' : 'fails'}`
+    if (ts.isIfStatement(p) && at !== p.expression) return `when ${p.expression.getText()} ${at === p.thenStatement ? 'holds' : 'fails'}`
+  }
+  return 'always'
+}
+
+/** DSN R12 (Codex R11 LOW): what a lookup's answer is used for, through any `!`, `||`, `&&` or parentheses around it: the
+ *  condition of an if (and what its branch is), the test of a filter (and what it fills), or an argument of a call. */
+function useOf(call: ts.Node): string {
+  let at: ts.Node = call
+  let negated = false
+  const passes = (p: ts.Node): boolean =>
+    (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) || ts.isParenthesizedExpression(p) ||
+    (ts.isBinaryExpression(p) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(p.operatorToken.kind))
+  while (at.parent && passes(at.parent)) {
+    if (ts.isPrefixUnaryExpression(at.parent)) negated = !negated
+    at = at.parent
+  }
+  const p = at.parent
+  const not = negated ? 'not ' : ''
+  if (ts.isIfStatement(p) && p.expression === at) return `if ${not}found: ${ts.SyntaxKind[p.thenStatement.kind]}`
+  if (ts.isArrowFunction(p) && p.body === at && ts.isCallExpression(p.parent) && p.parent.expression.getText().endsWith('.filter')) {
+    const into = p.parent.parent
+    return `kept when ${not}found: ${p.parent.expression.getText()} into ${ts.isVariableDeclaration(into) ? into.name.getText() : ts.SyntaxKind[into.kind]}`
+  }
+  if (ts.isCallExpression(p)) return `handed to ${p.expression.getText()}`
+  return ts.SyntaxKind[p.kind]
+}
+
 /** Every call of a file-writing function in `path`, as "the functions it is in > the call", with whether a guard holds it. */
 function writesIn(path: string, writers: readonly string[], guards: readonly string[]): Array<{ at: string, guarded: boolean }> {
   const out: Array<{ at: string, guarded: boolean }> = []
@@ -179,11 +212,39 @@ describe('DSN R9 (D9-3): every write takes a guard path', () => {
     const src = readFileSync('src/main/world/annotations.ts', 'utf8')
     const transactBody = src.slice(src.indexOf('const transact = '), src.indexOf('\n  }\n', src.indexOf('const transact = ')))
     expect(transactBody).toContain('onChain(')
-    const store = src.slice(src.indexOf('const store: AnnotationStore = {'))
-    for (const name of ['listStrict', 'reading']) {
-      const body = store.slice(store.indexOf(`    ${name}: `), store.indexOf('\n    },', store.indexOf(`    ${name}: `)))
-      expect(body, name).toMatch(/onChain\(|transact\(|run\(/)
+    // DSN R12 (D12-5, Opus R12-1): read from the syntax tree, so an entry not found, or one whose body is empty, fails, and
+    // what is asked is where each queues: in the folder's queue without a handle, on the handle's chain with one.
+    const entries = new Map<string, ts.PropertyAssignment>()
+    walk(parse('src/main/world/annotations.ts'), (n) => {
+      if (ts.isVariableDeclaration(n) && n.name.getText() === 'store' && n.initializer && ts.isObjectLiteralExpression(n.initializer)) {
+        for (const p of n.initializer.properties) if (ts.isPropertyAssignment(p)) entries.set(p.name.getText(), p)
+      }
+    })
+    const queuing = (name: string): string[] => {
+      const call = entries.get(name)?.initializer
+      expect(call !== undefined && ts.isCallExpression(call), `${name} is found, a call`).toBe(true)
+      const known = call as ts.CallExpression
+      // It runs inside known(handle, ...): a handle is told apart once the folder's name is known (DSN R11, N3).
+      expect(`${known.expression.getText()}(${known.arguments[0]?.getText()}, ...) of ${known.arguments.length}`, name).toBe('known(handle, ...) of 2')
+      const work = known.arguments[1]
+      expect(ts.isArrowFunction(work) && ts.isBlock(work.body), `${name}'s work is a block`).toBe(true)
+      const body = (work as ts.ArrowFunction).body as ts.Block
+      expect(body.statements.length, `${name}'s body`).toBeGreaterThan(0)
+      expect(body.statements[0].getText(), name).toBe('const owner = scopeIn(handle)')
+      const calls: string[] = []
+      walk(body, (n) => {
+        if (!ts.isCallExpression(n) || !['onChain', 'queued'].includes(n.expression.getText())) return
+        const args = n.arguments.map((a) => (ts.isIdentifier(a) ? a.text : ts.SyntaxKind[a.kind])).join(', ')
+        calls.push(`${n.expression.getText()}(${args}) ${branchOf(n)}`)
+      })
+      return calls.sort()
     }
+    expect(queuing('listStrict')).toEqual(['onChain(owner, read) when owner === undefined fails', 'queued(read) when owner === undefined holds'])
+    // reading returns from the queue without a handle first, so its chain call comes after that return.
+    expect(queuing('reading')).toEqual(['onChain(owner, ArrowFunction) always', 'queued(ArrowFunction) when owner === undefined holds'])
+    const reading = entries.get('reading')?.getText() ?? ''
+    expect(reading).toContain('if (owner === undefined) return queued(')
+    expect(reading).toContain('return onChain(owner, () => within(owner.tx, work, owner, true))')
   })
 })
 
@@ -268,6 +329,20 @@ describe('DSN R9 (D9-5), R10 (D10-8): only visible notes decide, and a raw claim
     expect(body('function copyInto')).not.toContain('have.map(')
     expect(body('  const addInto = ', '\n  }\n')).not.toContain('have.map(')
     expect(body('          const merged: StoredClaims', '\n          await commit')).not.toContain('JSON.stringify(c)')
+    // DSN R12 (Codex R11 LOW): each lookup's answer decides, read from the syntax tree: every holds() is the test of a filter
+    // or of the if that skips a claim, the one missingFrom() is what is appended, and the add's own dedupe is its if.
+    const uses = (name: string): string[] => {
+      const found: string[] = []
+      walk(parse('src/main/world/annotations.ts'), (n) => {
+        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.getText().endsWith(name)) found.push(useOf(n))
+      })
+      return found.sort()
+    }
+    expect(uses('.holds')).toEqual(['if found: ContinueStatement', 'kept when not found: list.filter into ArrowFunction', 'kept when not found: list.filter into fresh'])
+    expect(uses('.missingFrom')).toEqual(['handed to have.appended'])
+    expect(uses('before.visible().some')).toEqual(['if found: Block'])
+    expect(body('function copyInto')).toContain('const add = fresh.filter((c) => take.has(c))')
+    expect(body('function copyInto')).toContain('out[to] = have.appended(add.map(')
   })
 
   it('capShown caps by what shows: built on visibleClaims, and shownClaims shows the view\'s visible claims', () => {

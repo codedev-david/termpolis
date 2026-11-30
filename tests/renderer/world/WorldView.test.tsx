@@ -255,6 +255,20 @@ describe('WorldView', () => {
     expect(b.api.worldGet).toHaveBeenCalledTimes(3)
   })
 
+  // DSN R12 (Opus R12 nit 1): a compiled save refused because a world's notes from an earlier version could not be moved
+  // says so in the pane's status, and the world shown stays as it is (nothing new was saved, so nothing is fetched).
+  it('an update carrying a notice shows it, and the world shown stays', async () => {
+    const b = bridge()
+    await mount()
+    const loads = viewer().load.mock.calls.length
+    const gets = b.api.worldGet.mock.calls.length
+    await b.updated({ root: '/repo', projectKey: 'k', notice: 'notes kept' } as WorldUpdatedEvent)
+    await settle()
+    expect(screen.getByTestId('world-notice')).toHaveTextContent('notes kept')
+    expect(viewer().load).toHaveBeenCalledTimes(loads)
+    expect(b.api.worldGet).toHaveBeenCalledTimes(gets)
+  })
+
   it('an update whose fetch fails, comes back empty or arrives for an old root changes nothing', async () => {
     const later = deferred<Res<WorldDoc | null>>()
     const b = bridge()
