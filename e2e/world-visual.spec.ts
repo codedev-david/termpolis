@@ -42,6 +42,9 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles } from './helpers/world'
+import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 // The thresholds (LIT_MARGIN and the rest), their measurements and the pixel math live in worldPixels.ts.
 /** District labels that must be readable at overview (fewer if the world has fewer districts). */
@@ -128,6 +131,7 @@ test.beforeAll(async () => {
     ],
     env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1' },
   })
+  recordRenderer(app)
   page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
   await page.setViewportSize({ width: 1280, height: 800 })

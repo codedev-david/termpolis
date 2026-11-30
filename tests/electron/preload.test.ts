@@ -355,7 +355,40 @@ describe('preload: termpolisTestFlags', () => {
   it('ferries the E2E switches across, since the renderer has no process of its own', () => {
     expect(exposed.termpolisTestFlags).toBeDefined()
     // Plain booleans, both off in a normal (non-E2E) run.
-    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false, worldProbe: false })
+    expect(exposed.termpolisTestFlags).toEqual({ agents: false, timing: false, promptTrace: false, worldProbe: false, worldHang: false })
+  })
+
+  describe('the Lumopolis hang switch', () => {
+    const reload = async (env: { NODE_ENV?: string; TERMPOLIS_TEST_WORLD_HANG?: string }): Promise<unknown> => {
+      const first = { ...exposed }
+      const saved = { NODE_ENV: process.env.NODE_ENV, TERMPOLIS_TEST_WORLD_HANG: process.env.TERMPOLIS_TEST_WORLD_HANG }
+      try {
+        for (const [k, v] of Object.entries(env)) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+        vi.resetModules()
+        await import('../../src/preload/index')
+        return exposed.termpolisTestFlags.worldHang
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+        Object.assign(exposed, first)
+      }
+    }
+
+    it('is on only in a test run that asks for it', async () => {
+      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(true)
+      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: undefined })).toBe(false)
+      expect(await reload({ NODE_ENV: 'test', TERMPOLIS_TEST_WORLD_HANG: 'true' })).toBe(false)
+    })
+
+    it('is off outside a test run, even when asked for', async () => {
+      expect(await reload({ NODE_ENV: 'production', TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(false)
+      expect(await reload({ NODE_ENV: undefined, TERMPOLIS_TEST_WORLD_HANG: '1' })).toBe(false)
+    })
   })
 })
 

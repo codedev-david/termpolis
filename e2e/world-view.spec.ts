@@ -30,6 +30,9 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 let app: ElectronApplication
 let page: Page

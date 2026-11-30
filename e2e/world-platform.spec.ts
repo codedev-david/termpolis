@@ -38,6 +38,9 @@ import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
 /** The 2D run: no WebGL, as on a machine without it. */

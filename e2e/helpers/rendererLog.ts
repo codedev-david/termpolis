@@ -1,0 +1,64 @@
+/**
+ * The renderer's console and page errors, kept from the app's launch and attached to any world test
+ * that fails (OF-3: a pane that stayed on "Opening Lumopolis…" left nothing behind to read).
+ *
+ * `recordRenderer(app)` listens to every window the app has and every one it opens later; launchWorldApp
+ * calls it, so a spec that launches through it records from the start. `attachRendererLogOnFailure()` is
+ * called once at the top of a spec file: a failed test gets everything recorded since the file began,
+ * with a marker where the test started, as `renderer-log.txt`.
+ */
+import { test, type ElectronApplication, type Page } from '@playwright/test'
+
+const lines: string[] = []
+/** Where the current spec file's launch began in `lines` (one worker runs one file at a time). */
+let fileStart = 0
+const watched = new WeakSet<Page>()
+const started = Date.now()
+
+function stamp(): string {
+  return `+${((Date.now() - started) / 1000).toFixed(3)}s`
+}
+
+/** Records one window's console messages (every type, with where they came from) and page errors. */
+export function recordPage(page: Page): void {
+  if (watched.has(page)) return
+  watched.add(page)
+  page.on('console', (m) => {
+    const at = m.location()
+    const where = at?.url ? ` (${at.url.split('/').pop()}:${at.lineNumber})` : ''
+    lines.push(`${stamp()} console.${m.type()}: ${m.text()}${where}`)
+  })
+  page.on('pageerror', (e) => lines.push(`${stamp()} pageerror: ${e.stack ?? e.message}`))
+  page.on('crash', () => lines.push(`${stamp()} renderer crashed`))
+}
+
+/** Records every window of `app`, the ones open now and the ones it opens later. */
+export function recordRenderer(app: ElectronApplication): void {
+  for (const page of app.windows()) recordPage(page)
+  app.on('window', recordPage)
+}
+
+/** The lines recorded so far (a copy). */
+export function rendererLog(): string[] {
+  return [...lines]
+}
+
+/** Registers, in the calling spec file, the hooks that attach the renderer's log to a failed test. */
+export function attachRendererLogOnFailure(): void {
+  let testStart = 0
+  test.beforeAll(() => {
+    fileStart = lines.length
+  })
+  test.beforeEach(() => {
+    testStart = lines.length
+  })
+  test.afterEach(async ({}, testInfo) => {
+    if (testInfo.status === testInfo.expectedStatus) return
+    const body = [
+      ...lines.slice(fileStart, testStart),
+      `----- ${testInfo.title} started -----`,
+      ...lines.slice(testStart),
+    ]
+    await testInfo.attach('renderer-log.txt', { body: body.join('\n'), contentType: 'text/plain' })
+  })
+}
