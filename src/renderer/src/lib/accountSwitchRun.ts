@@ -186,7 +186,8 @@ export function cardFor(o: SwitchOutcome, run: Pick<SwitchRun, 'agent' | 'to' | 
     case 'no-outcome':
       return { what: 'Nothing showed in the terminal within 30 seconds.', now: 'Look at the terminal.', actions: [{ kind: 'retry', label: 'Try again' }, ...newTerminal, CLOSE] }
     default:
-      return { what: `Termpolis didn't switch: ${o.why}.`, now: 'Nothing was typed.', actions: [{ kind: 'retry', label: 'Try again' }, ...newTerminal, CLOSE] }
+      // A reason that says itself that nothing was typed (NO_HOOK_WHY) is not followed by it again (HC-9 copy).
+      return { what: `Termpolis didn't switch: ${o.why}.`, now: /nothing was typed/i.test(o.why) ? '' : 'Nothing was typed.', actions: [{ kind: 'retry', label: 'Try again' }, ...newTerminal, CLOSE] }
   }
 }
 

@@ -650,8 +650,12 @@ test.describe.serial('Gemini CLI at its usage limit', () => {
 
 // ── macOS's own /bin/bash (HOLD-C R8 HC-8) ─────────────────────────────────────────────────
 
-/** What the card says where the shell says nothing when it takes a line (src/shared/accountSwitch.ts NO_HOOK_WHY). */
-const NO_HOOK_WORDS = "Termpolis didn't switch: this terminal's shell doesn't tell Termpolis when it takes a line (bash older than 4.4, like macOS's own /bin/bash"
+/** What the card says where the shell says nothing when it takes a line (src/shared/accountSwitch.ts NO_HOOK_WHY), word for word: the
+ *  lead's copy (signoff-decisions.md, HC-9 copy). */
+const NO_HOOK_WORDS = "Termpolis didn't switch: this shell doesn't tell Termpolis when it takes a line (bash before 4.4, such as macOS's /bin/bash, "
+  + 'or PowerShell without PSReadLine), so nothing was typed. To switch now, quit the agent and start it again on the other account. '
+  + 'To let Termpolis switch it for you, run the agent in zsh, bash 4.4 or later, or PowerShell with PSReadLine. On macOS the built-in '
+  + 'agents already use zsh; for a profile you saved with Bash, remove it and add it again with Zsh.'
 
 test.describe.serial("Claude Code in macOS's own /bin/bash 3.2, from a profile saved with bash", () => {
   test.skip(process.platform !== 'darwin', "macOS only: /bin/bash 3.2 is macOS's own")
@@ -675,8 +679,8 @@ test.describe.serial("Claude Code in macOS's own /bin/bash 3.2, from a profile s
     const card = paneOf(w, term).locator('[data-testid="switch-error"]')
     await expect(card).toBeVisible({ timeout: 60_000 })
     await expect(card).toContainText(NO_HOOK_WORDS)
-    await expect(card).toContainText('zsh, bash 4.4 or later')
-    await expect(card).toContainText('Nothing was typed.')
+    // Said once: the card adds no "Nothing was typed." of its own.
+    expect(((await card.textContent()) ?? '').match(/nothing was typed/gi)).toHaveLength(1)
     // The agent was never asked to exit, nothing was typed at it, and it still runs on main.
     await w.page.waitForTimeout(3000)
     expect(eventsOf(w, 'claude', 'line')).toHaveLength(linesBefore)
