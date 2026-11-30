@@ -144,7 +144,7 @@ import {
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
 import { proofView } from './agentProof'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -1186,6 +1186,13 @@ const STAGE_CAP = 64 * 1024 // 64 KB per terminal — safety bound on staging
 ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) => {
   if (typeof id !== 'string' || !id) return err('Invalid terminal id')
   return ok(await terminalShellAlone(id).catch(() => null))
+})
+
+// HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
+// prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.
+ipcMain.handle('terminal:baseline-ready', async (_, { id }: { id?: unknown } = {}) => {
+  if (typeof id !== 'string' || !id) return err('Invalid terminal id')
+  return ok(await terminalBaselineReady(id).catch(() => false))
 })
 
 ipcMain.handle('terminal:kill', async (_, { id }) => {

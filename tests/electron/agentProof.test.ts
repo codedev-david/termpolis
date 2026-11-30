@@ -14,7 +14,7 @@ import type { InputHolder, PsRow } from '../../src/main/shellAlone'
 vi.mock('electron', () => ({ app: { getPath: () => '/fake' } }))
 
 const {
-  AGENT_CLAIMS_MAX, TERMINAL_SPAWN_ENV, acceptedSeen, announceClaim, clearAgentProof, launchClaim, observeHolder, promptSeen, proofToken,
+  AGENT_CLAIMS_MAX, TERMINAL_SPAWN_ENV, acceptedSeen, announceClaim, baselineReady, clearAgentProof, launchClaim, observeHolder, promptSeen, proofToken,
   proofView, provenHolder, registerSpawn, spawnMatches,
 } = await import('../../src/main/agentProof')
 const { getMcpAuthToken, resetRateLimits, startMcpServer, awaitMcpPortBound, _resetPortStateForTest, checkRateLimit } = await import('../../src/main/mcpServer')
@@ -254,6 +254,24 @@ describe('agentProof: Windows claims against the console baseline (H8-7)', () =>
     // The shell's own helper beside it counts as alone where the shell's own count says so.
     atPrompt(con([SHELL, 101], 2))
     expect(proofView('w').baseline).toEqual([SHELL, 101])
+  })
+
+  // Windows soak 46323573837 (b87d5baa): a launch typed its agent before the prompt's one console read came back, so the read showed the
+  // agent there and no baseline was ever kept: every announce got 409. A launch now waits for this before it types (H8-7 (e)).
+  it('baselineReady: true only once the current prompt has its baseline and no line was accepted there yet', () => {
+    expect(baselineReady('w')).toBe(false)
+    promptSeen('w')
+    expect(baselineReady('w')).toBe(false)
+    observeHolder('w', proofToken('w'), con([SHELL, 777]), SHELL)
+    expect(baselineReady('w')).toBe(false)
+    observeHolder('w', proofToken('w'), con([SHELL]), SHELL)
+    expect(baselineReady('w')).toBe(true)
+    // A line taken there: what it starts is on the console, and the next line needs the next prompt's reading.
+    acceptedSeen('w')
+    expect(baselineReady('w')).toBe(false)
+    promptSeen('w')
+    expect(baselineReady('w')).toBe(false)
+    expect(baselineReady('no-such-terminal')).toBe(false)
   })
 
   it('pid joined after announce: a process on the console since the announce, still there, refuses', () => {
