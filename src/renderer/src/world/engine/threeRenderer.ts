@@ -2108,6 +2108,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       worldMeasure = m
     }
     const m = worldMeasure
+    // The run is shared (a search dropped part way through it leaves it suspended, and the next search finishes it),
+    // which holds only because no search is ever ended by its generator's return() or throw(): a search is dropped by
+    // being forgotten (dropLook). A return() would end the run too, half done, `m.run` still set, and every later
+    // search would take its half-filled bounds (Opus R13-4): end a search only by forgetting it.
     if (m.run) yield* m.run
     return m
   }
@@ -2301,8 +2305,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * A click's ray from `cam` through the view point (x, y) at `objs`, as rayHit picks it, cast a batch of the objects
    * at a time, each batch's units (RAY_UNITS an object, TRIANGLE_UNITS a triangle of its pick shape) within a step's:
-   * the hits of the batches, sorted by distance (a stable sort, as three's own), are the hits of one ray at them all,
-   * in the same order. `aim` aims `cam` again after a yield.
+   * the hits of the batches, sorted by distance (a stable sort, as three's own: sortSteps), are the hits of one ray at
+   * them all, in the same order. `aim` aims `cam` again after a yield, and the ray with it (a click picked meanwhile
+   * aims the shared ray elsewhere: Round 14).
    */
   function* castSteps(cam: THREE.Camera, x: number, y: number, objs: THREE.Object3D[], aim: () => void): Generator<void, RenderPick | null, void> {
     const hits: THREE.Intersection[] = []
@@ -2327,16 +2332,54 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cost += c
     }
     cast() // the last batch (none, for no objects: a ray at nothing)
-    if (full(hits.length)) {
-      yield
+    const again = (): void => {
       aim()
-    }
-    units += hits.length
-    hits.sort((p, q) => p.distance - q.distance)
-    return yield* pickOf(hits, () => {
       mouse.set(x, y)
       ray.setFromCamera(mouse, cam)
-    })
+    }
+    return yield* pickOf(yield* sortSteps(hits, again), again)
+  }
+  /**
+   * `hits` sorted by distance, stably (the order of Array.prototype.sort, as three's own), a unit for each hit looked at
+   * or moved, so a crowded ray's sort is spread over steps like any other work (Round 14): a natural merge sort, the
+   * ascending runs found first (one, for a single batch's hits, which three gives sorted: its cost then is the hits'
+   * count, as a sort in one piece was charged), then merged two by two, the left run's hit first on a tie. `again` aims
+   * the camera and the ray again after a yield.
+   */
+  function* sortSteps(hits: THREE.Intersection[], again: () => void): Generator<void, THREE.Intersection[], void> {
+    // The runs: run k is from bounds[k] to bounds[k + 1].
+    let bounds = [0]
+    for (let i = 1; i <= hits.length; i++) {
+      if (full(1)) {
+        yield
+        again()
+      }
+      units++
+      if (i === hits.length || hits[i].distance < hits[i - 1].distance) bounds.push(i)
+    }
+    let from = hits
+    while (bounds.length > 2) {
+      const to: THREE.Intersection[] = []
+      const next = [0]
+      for (let k = 0; k + 1 < bounds.length; k += 2) {
+        const mid = bounds[k + 1]
+        const end = k + 2 < bounds.length ? bounds[k + 2] : mid // an odd run out goes on as it is
+        let i = bounds[k]
+        let j = mid
+        while (i < mid || j < end) {
+          if (full(1)) {
+            yield
+            again()
+          }
+          units++
+          to.push(j >= end || (i < mid && from[i].distance <= from[j].distance) ? from[i++] : from[j++])
+        }
+        next.push(end)
+      }
+      from = to
+      bounds = next
+    }
+    return from
   }
 
   /**
@@ -2567,17 +2610,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lineShots.clear()
     worldMeasure = null
   }
+  /** The view a search fits its looks to: its size and the free area beside the card (fitAspect, fitFov, endsHidden's area). */
+  const viewKey = (): string => {
+    const a = areaFor(true)
+    return `${width}:${height}:${a.left}:${a.top}:${a.right}:${a.bottom}`
+  }
   /**
-   * `start`'s steps, all on one pose of the world (Round 12, LR-1): before each step the pose version it began on is
-   * checked, and a pose changed since starts it over from its first step, measuring the world again, so the bounds, the
-   * probe points and the rays' matrices of the look it lands on all come from one pose.
+   * `start`'s steps, all on one pose of the world (Round 12, LR-1) and one view (Round 14): before each step the pose
+   * version and the view it began on are checked, and a pose changed since starts it over from its first step, measuring
+   * the world again, so the bounds, the probe points and the rays' matrices of the look it lands on all come from one
+   * pose; a view changed since (a resize that held, a panel's change) starts it over the same way, the measure kept, so
+   * its fits, the free area its probes fall in and the best look so far are all of the view it lands in.
    */
   function* onePose(start: () => LineSearch): LineSearch {
     for (;;) {
       const at = poseVersion
+      const view = viewKey()
       const run = start()
       for (;;) {
-        if (poseVersion !== at) break
+        if (poseVersion !== at || viewKey() !== view) break
         const r = run.next()
         if (r.done) return r.value
         yield
@@ -2626,12 +2677,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // check's own task, its time counted from the check's start: a kept look that holds lands as it stands, re-aimed,
     // with nothing searched. A new framing or layout (the rig needs its shot at once) searches in its own task for up to
     // LOOK_SHOT_MS (Round 12, LR-4), and the rest of its search goes on the same way, a slice a frame.
-    const held = kept && shot ? { kept, shot } : null
+    // Begun over (onePose), a check checks the kept look re-aimed to the view then, and a search forgets its best look.
+    // A check is one from the start (`state`), its first step still to come: the settle drops it as any other (Round 14).
+    const held = kept ?? null
     const best: { shot: Shot | null } = { shot: null }
-    const state = { held: false }
+    const state = { held: held !== null }
     const run = onePose(() => {
       state.held = held !== null
-      return held ? lineLook(held.kept, e, held.shot, from, state) : lineSearch(e, from, best)
+      best.shot = null
+      if (!held) return lineSearch(e, from, best)
+      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)
+      return lineLook(held, e, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }, from, state)
     })
     const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, out)

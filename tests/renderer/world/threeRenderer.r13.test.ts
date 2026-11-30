@@ -590,8 +590,8 @@ describe('Round 13, LR13-5: a resize never starts a search', () => {
     }
   })
 
-  it("a search paused by a resize goes on at the settle: from a fresh measure, begun again, when the world's pose changed meanwhile", () => {
-    const run = (moved: boolean): { begun: number; measured: number } => {
+  it("a search paused by a resize goes on at the settle: as it was at a size back where it began, begun again at another size (Round 14), from a fresh measure when the world's pose changed meanwhile", () => {
+    const run = (how: 'back' | 'resized' | 'moved'): { begun: number; measured: number } => {
       fakeTimers()
       const { r, resize } = setup()
       try {
@@ -604,7 +604,8 @@ describe('Round 13, LR13-5: a resize never starts a search', () => {
         cycle(5) // paused while the size has yet to hold
         expect(searchesBegun()).toBe(0)
         expect(measured).toBe(0)
-        if (moved) r.stopChanges() // a new pose (nothing moved: the version counts it all the same)
+        if (how === 'back') resize(800) // the size it began at, before the settle
+        if (how === 'moved') r.stopChanges() // a new pose (nothing moved: the version counts it all the same)
         vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
         vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
         settleAll()
@@ -615,8 +616,9 @@ describe('Round 13, LR13-5: a resize never starts a search', () => {
         vi.useRealTimers()
       }
     }
-    expect(run(false)).toEqual({ begun: 0, measured: 0 })
-    expect(run(true)).toEqual({ begun: 1, measured: 1 })
+    expect(run('back')).toEqual({ begun: 0, measured: 0 })
+    expect(run('resized')).toEqual({ begun: 1, measured: 0 })
+    expect(run('moved')).toEqual({ begun: 1, measured: 1 })
   })
 })
 
@@ -725,12 +727,14 @@ describe('Round 13, LR13-5: a search waits for the size to hold, and goes on onc
 })
 
 describe("Round 13, LR13-4 and LR13-5: a kept look's check paused by a drag is the framing still open", () => {
-  it('a world drawn during the drag asks for the framing again at once: the camera sets off for the line where it now stands before the size holds', () => {
+  // Under reduced motion too (Opus R13-3): there the flight is instant, so no glide of the rig keeps the framing open.
+  it.each([false, true])('a world drawn during the drag asks for the framing again at once: the camera sets off for the line where it now stands before the size holds (reduced motion %s)', (reduced) => {
     resizeHost(h.host, 800, 600)
     fakeTimers()
     let steps = 0
     const { r, resize } = setup(Infinity, 0, { lookUnits: 1, lookStep: () => { steps++ } })
     try {
+      r.setReducedMotion(reduced)
       void r.frame(['e'], true)
       settleAll()
       r.setCardReserve(380, 100) // the kept look checked, a step a frame

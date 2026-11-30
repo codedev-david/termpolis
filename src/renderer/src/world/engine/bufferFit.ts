@@ -45,6 +45,9 @@ export const LOOK_SHOT_MS = 16
  * spend more yields first, so the slice's deadline (LOOK_SLICE_MS, LOOK_SHOT_MS) is checked between pieces of work no
  * bigger than this, however big the world. On the 1002-building all-miss fixture a unit costs 0.05 to 0.16 us warm on
  * the dev laptop (the biggest single piece is 1440 units), so a full step is about 1 to 2.6 ms here and stays under 8 ms
- * on a runner three times slower; the unit-cap test logs each OS's step times (its "step wall ms" line).
+ * on a runner three times slower; the unit-cap test logs each OS's step times (its "step wall ms" line). A step goes
+ * past the cap only by the one piece it begins with, which cannot be split: a ray at one object (a line's pick tube,
+ * 728 units), an end's probe points (432 at the 12 floors a building has at most), a chain of matrices. The sort of a
+ * ray's hits is no such piece: it is charged a unit a hit and spread over steps (Round 14).
  */
 export const LOOK_UNITS = 16000

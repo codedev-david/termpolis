@@ -1529,7 +1529,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('a resize while a search is under way pauses it: the settle goes on with it once the size holds (the pose unchanged, the same search), and it lands', async () => {
+  it('a resize while a search is under way pauses it: the settle goes on with it once the size holds (the pose unchanged, begun again at the size that held: Round 14), and it lands', async () => {
     const { r, resized } = await dragged(800, 600, false, SLICED)
     try {
       const s = slices()
@@ -1542,7 +1542,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       expect(s.count()).toBe(ran) // paused: no slice while the size has yet to hold
       vi.advanceTimersByTime(HELD_MS)
       expect(drain(s)).toBeGreaterThan(5)
-      expect(n.count()).toBe(0) // the settle went on with the search (Round 13, LR13-5): none begun again
+      expect(n.count()).toBe(1) // the settle went on with the search (Round 13, LR13-5), begun again for the new size (Round 14)
       settle()
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 790x600`).not.toBeNull()
     } finally {
