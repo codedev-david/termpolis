@@ -32,6 +32,8 @@ const sandbox = async (run: (dir: string) => Promise<void>): Promise<void> => {
   }
 }
 const world = (): WorldDoc => JSON.parse(JSON.stringify(minimal())) as WorldDoc
+/** The pane's words for a save refused to keep a world's notes from before, as the lead approved them (DSN R12 sign-off). */
+const APPROVED_NOTICE = "Your notes from an earlier version couldn't be moved yet, so the new map wasn't saved, to keep them safe. Lumopolis will try again the next time this world changes."
 const texts = (list: Claim[] | undefined): string[] | undefined => list?.map((c) => c.text)
 const diskFull = (): Error => Object.assign(Error('disk full'), { code: 'ENOSPC' })
 const unreadable = (): Error => Object.assign(Error('i/o error'), { code: 'EIO' })
@@ -197,7 +199,8 @@ describe("DSN R12 (Opus R12 nit 1): a move of a snapshot's notes that keeps fail
       const store = withAnnotations(createWorldStore(dir), flaky)
       await store.load(doc.projectKey)
       const loaded = (await store.load(doc.projectKey)) as WorldDoc
-      await expect(store.save(loaded)).rejects.toMatchObject({ code: 'NOTES_NOT_MOVED' })
+      // The words the lead approved for the pane (DSN R12 sign-off), carried by the refusal the host shows.
+      await expect(store.save(loaded)).rejects.toMatchObject({ code: 'NOTES_NOT_MOVED', message: APPROVED_NOTICE })
       expect(logged()).toBe(1)
       fail = false
       await store.load(doc.projectKey)
