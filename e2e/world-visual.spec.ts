@@ -838,6 +838,26 @@ test.describe.serial('Lumopolis can be seen', () => {
     await checkWorld('termpolis', path.resolve('.'), ['holotable'])
   })
 
+  test('3b. the busiest Termpolis building, selected, keeps the close-up under the white limit in every palette (review focus 3)', async () => {
+    test.setTimeout(300_000)
+    // Test 3 left this repository's world open. Its busiest building has the most lines meeting at it: selected, the
+    // selection mark, its column and its lit lines all crowd one close-up, the case where the light could pile to white.
+    const { connected, names } = await world(path.resolve('.'))
+    expect(connected.length, 'the Termpolis world has no connected building').toBeGreaterThan(0)
+    const id = connected[0]
+    for (const theme of THEMES) {
+      await (await toolbarControl(page, 'world-theme')).selectOption(theme)
+      await closeMore(page)
+      await page.evaluate((part) => (window as unknown as { __termpolis_world: { apply(a: { type: 'openCard'; id: string }): Promise<void> } }).__termpolis_world.apply({ type: 'openCard', id: part }), id)
+      await expect(card()).toBeVisible()
+      await expect(card().locator('h3').first()).toHaveText(names[id])
+      await page.waitForTimeout(1500) // the flight lands and the bloom settles
+      const m = await measure(`termpolis-${theme}-busiest-selected.png`)
+      console.log(`[world-visual] termpolis ${theme} busiest selected (${id}): white ${(m.white * 100).toFixed(3)}%, lit ${(m.lit * 100).toFixed(2)}%`)
+      expect(m.white, `termpolis/${theme}: ${(m.white * 100).toFixed(2)}% of the close-up on ${id} is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
+    }
+  })
+
   /** The world compiler's building cap (src/main/world/group.ts), read from its source: group.ts imports main-process modules. */
   function compilerBuildingCap(): number {
     const m = /export const DEFAULT_MAX_BUILDINGS = (\d+)/.exec(fs.readFileSync(path.resolve('src/main/world/group.ts'), 'utf8'))
