@@ -8,9 +8,9 @@ import { execFileSync } from 'child_process'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
-import { cleanEnv, loadPty, RealTerminal, shellsHere } from './_realPty'
+import { bashesHere, cleanEnv, loadPty, RealTerminal, shellsHere } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
-import { BASH_LOGIN_ENV, BASH_RCFILE, PROMPT_NONCE_ENV, integrationFile, integrationLaunch } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, BASH_RCFILE, PROMPT_NONCE_ENV, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 
 const RC = integrationFile('bash')!.name
 
@@ -53,6 +53,27 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
     expect(s.env.PROMPT_COMMAND).not.toContain('their_own')
   })
 
+  // HOLD-C R8 HC-8/HC-9: macOS's terminals are zsh, and its 3.2 bash gets no switch, so the harness runs zsh there, as terminalManager.ts
+  // starts it: its four start-up files in one folder that ZDOTDIR names, --login, and the nonce in the environment for .zshenv to take.
+  it('zsh: integrationLaunch\'s arguments, every start-up file on disk in the folder ZDOTDIR names, and the nonce in the environment', () => {
+    const file = integrationFile('zsh')!
+    const s = started({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
+    const path = join(s.dir, file.name)
+    expect(s.args).toEqual(integrationLaunch('zsh', ['--login'], path).args)
+    expect(s.args).not.toContain('--rcfile')
+    const set = integrationFileSet(file, path)
+    expect(set.length).toBeGreaterThan(1)
+    for (const f of set) expect(readFileSync(f.path, 'utf8')).toBe(f.content)
+    expect(s.env.ZDOTDIR?.replace(/\\/g, '/')).toBe(join(s.dir, file.name, '..').replace(/\\/g, '/'))
+    expect(s.env[PROMPT_NONCE_ENV]).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  it.runIf(process.platform === 'darwin')('macOS: the harness runs zsh, and a bash only when it says when it takes a line', () => {
+    const posix = shellsHere().filter((s) => s.family === 'posix')
+    expect(posix[0]).toMatchObject({ shellType: 'zsh', file: '/bin/zsh', args: ['--login'] })
+    for (const spec of posix.slice(1)) expect(spec.shellType).toBe('bash')
+  })
+
   it('no bash this machine\'s harness runs is given --norc, which would keep it from reading the rcfile', () => {
     for (const spec of shellsHere().filter((s) => s.family === 'posix')) expect(spec.args).not.toContain('--norc')
   })
@@ -79,7 +100,9 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
 // job on every OS (real-pty-shells.yml); on CI a missing node-pty or bash fails it, never skips it.
 describe('the harness\'s exact argv starts a real bash (HOLD-C R8)', () => {
   const pty = loadPty()
-  const posix = shellsHere().filter((s) => s.family === 'posix')
+  // The harness's posix shells (zsh on macOS) and this machine's bash, whether or not the switch cases run it (macOS's 3.2).
+  const posix = [...shellsHere().filter((s) => s.family === 'posix'), ...(process.platform === 'win32' ? [] : bashesHere())]
+    .filter((s, i, all) => all.findIndex((o) => o.file === s.file) === i)
   const ci = !!process.env.CI
 
   it('CI has node-pty and a posix shell to start', () => {
@@ -99,10 +122,16 @@ describe('the harness\'s exact argv starts a real bash (HOLD-C R8)', () => {
         await t.until(() => (state()?.marks ?? 0) > 0 || t.exitCode !== null, 30_000, `${spec.file} ${argv[0]?.join(' ')}: a verified prompt mark`)
         const said = `${spec.file} ${argv[0].join(' ')}\n${t.screen()}`
         expect(argv).toHaveLength(1)
-        expect(argv[0]).toContain('--rcfile')
         expect(t.exitCode, said).toBeNull()
         expect(t.raw, said).not.toMatch(/invalid option/)
         expect(state()!.marks, said).toBeGreaterThan(0)
+        if (spec.shellType === 'zsh') {
+          // zsh's integration comes by ZDOTDIR, not argv; it says when it takes a line (preexec) in every version.
+          expect(argv[0]).not.toContain('--rcfile')
+          expect(state()!.hooked, said).toBe(true)
+          continue
+        }
+        expect(argv[0]).toContain('--rcfile')
         const [major, minor] = execFileSync(spec.file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
         if (major > 4 || (major === 4 && minor >= 4)) expect(state()!.hooked, said).toBe(true)
       } finally {
