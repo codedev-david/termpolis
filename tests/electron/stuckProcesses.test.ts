@@ -1409,8 +1409,11 @@ describe('classifyProcesses — Windows', () => {
       proc(920, { ...at, name: 'bash', cmd: '"C:\\Program Files\\Git\\bin\\bash.exe" --login -i' }),
       proc(921, { ...at, name: 'bash', cmd: 'bash' }),
       proc(922, { ...at, name: 'bash', cmd: 'bash -l' }),
+      proc(923, { ...at, name: 'node', cmd: 'node server.js' }),
     ])
-    expect(cls.rows).toEqual([])
+    // The shells stay unlisted; the orphaned runtime beside them is listed (Windows), but not stuck under an hour.
+    expect(pids(cls)).toEqual([923])
+    expect(row(cls, 923)).toMatchObject({ category: 'leftover', owner: 'orphaned', stuck: false, tree: [923] })
   })
 
   it('roots a row at the orphaned cmd /c that started a git, naming the git as the detail', () => {
@@ -1830,7 +1833,7 @@ describe('orphaned runtimes (Windows)', () => {
   /** A node (or other runtime) left running after the Git Bash that started it exited, with a worker of its own. */
   const orphan = (over: Partial<ProcRecord> = {}): ProcRecord[] => [
     proc(940, { name: 'node', ppid: 2999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.claude\statusline.js`, created: NOW - 61 * MIN, ...over }),
-    proc(941, { name: 'node', ppid: 940, cmd: 'node worker.js', created: NOW - 61 * MIN + 100 }),
+    proc(941, { name: 'node', ppid: 940, cmd: 'node worker.js', created: (over.created ?? NOW - 61 * MIN) + 100 }),
   ]
 
   it.each(['node', 'python', 'npx', 'uvx'])('lists an orphaned %s over an hour old as a stuck leftover, with its tree', (name) => {
@@ -1879,6 +1882,16 @@ describe('orphaned runtimes (Windows)', () => {
       proc(940, { name: 'node', ppid: 1, cmd: 'node /home/dev/server.js', created: NOW - 61 * MIN }),
     ]
     expect(classify(posix, { platform }).rows).toEqual([])
+  })
+
+  it('gives an orphaned runtime whose tree holds git the git category and its 30 minutes, not the hour', () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ created: NOW - 40 * MIN }),
+      proc(943, { name: 'git', ppid: 941, cmd: 'git fetch', created: NOW - 35 * MIN }),
+    ])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'git', owner: 'orphaned', stuck: true, detail: 'git fetch', tree: [940, 941, 943] })
   })
 
   it('still marks an orphaned MCP server stuck as soon as it is listed', () => {
