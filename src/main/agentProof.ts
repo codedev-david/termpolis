@@ -108,6 +108,13 @@ export function observeHolder(id: string, token: ProofToken, h: InputHolder | nu
   if (!h.rows && token.epoch === s.epoch && !token.accepted && aloneOnConsole(h, shellPid)) s.shellSet = [...h.pids]
 }
 
+/** Windows (HOLD-C R8 H8-7 (e)): whether `id`'s current prompt has its reading with the shell alone and no line was accepted there yet,
+ *  so a line typed now is weighed against that baseline once it is accepted. */
+export function baselineReady(id: string): boolean {
+  const s = states.get(id)
+  return !!s && !s.accepted && s.shellSet !== null
+}
+
 /** The claims and the baseline the gate weighs `id`'s answers against. */
 export function proofView(id: string): ProofView {
   const s = states.get(id)

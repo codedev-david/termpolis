@@ -421,6 +421,11 @@ describe('preload: terminal shell-alone API', () => {
     await exposed.termpolis.terminalShellAlone('t-7')
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:shell-alone', { id: 't-7' })
   })
+
+  it('terminalBaselineReady invokes terminal:baseline-ready with the terminal id', async () => {
+    await exposed.termpolis.terminalBaselineReady('t-8')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('terminal:baseline-ready', { id: 't-8' })
+  })
 })
 
 describe('preload: globalEvents API', () => {
