@@ -1,0 +1,292 @@
+[
+ {
+  "id": "t16-quality",
+  "file": "src/world-export/boot.ts",
+  "find": "readOnly: true, quality: 'auto',",
+  "replace": "readOnly: true,",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-ontier-tell",
+  "file": "src/world-export/boot.ts",
+  "find": "onTier: (t) => { tier = t; tell() },",
+  "replace": "onTier: (t) => { tier = t },",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-graphics-tell",
+  "file": "src/world-export/boot.ts",
+  "find": "      viewer.on('graphics', tell)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-tell-mount",
+  "file": "src/world-export/boot.ts",
+  "find": "      tell()\n      mounted = viewer\n",
+  "replace": "      mounted = viewer\n",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-tell-sw",
+  "file": "src/world-export/boot.ts",
+  "find": "page.setTier(tier, viewer.drawn().software)",
+  "replace": "page.setTier(tier, false)",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-mounted",
+  "file": "src/world-export/boot.ts",
+  "find": "      mounted = viewer\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-mounted-clear",
+  "file": "src/world-export/boot.ts",
+  "find": "    mounted = null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-view-tier",
+  "file": "src/world-export/boot.ts",
+  "find": "tier: d.perf.tier, auto: d.perf.auto",
+  "replace": "tier: 'high', auto: d.perf.auto",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-msg-ink",
+  "file": "src/world-export/boot.ts",
+  "find": "color:${PALETTES[DEFAULT_THEME].ink}",
+  "replace": "color:#e2e8f0",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-msg-solid",
+  "file": "src/world-export/boot.ts",
+  "find": "background:${PANEL_SOLID};color",
+  "replace": "background:#0f172a;color",
+  "tests": [
+   "tests/renderer/worldExport/boot.test.ts"
+  ]
+ },
+ {
+  "id": "t16-solid-null",
+  "file": "src/world-export/controls.ts",
+  "find": "viewer === null || software || (!flat",
+  "replace": "software || (!flat",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-solid-sw",
+  "file": "src/world-export/controls.ts",
+  "find": "viewer === null || software || (!flat",
+  "replace": "viewer === null || (!flat",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-solid-flat",
+  "file": "src/world-export/controls.ts",
+  "find": "(!flat && tier !== 'high')",
+  "replace": "tier !== 'high'",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-solid-tier",
+  "file": "src/world-export/controls.ts",
+  "find": "(!flat && tier !== 'high')",
+  "replace": "false",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-settier-paint",
+  "file": "src/world-export/controls.ts",
+  "find": "    software = sw\n    paintPanels()\n",
+  "replace": "    software = sw\n",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-setflat-paint",
+  "file": "src/world-export/controls.ts",
+  "find": "    showCard(null)\n    paintPanels()\n",
+  "replace": "    showCard(null)\n",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-panel-css",
+  "file": "src/world-export/controls.ts",
+  "find": ".wx-panel{background:${PANEL_FILL};border:1px solid ${PANEL_BORDER};",
+  "replace": ".wx-panel{background:rgba(8,12,22,.82);border:1px solid ${PANEL_BORDER};",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-panel-solid-css",
+  "file": "src/world-export/controls.ts",
+  "find": ".wx-page[data-solid] .wx-panel{background:${PANEL_SOLID};backdrop-filter:none",
+  "replace": ".wx-page[data-solid] .wx-panel{background:${PANEL_FILL};backdrop-filter:none",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-ring",
+  "file": "src/world-export/controls.ts",
+  "find": ".wx-page :focus-visible:not([tabindex=\"-1\"]){${focusRing(RING)}}",
+  "replace": ".wx-page button:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-ring-inset",
+  "file": "src/world-export/controls.ts",
+  "find": "pointer-events:none;${focusRingInset(RING)}}",
+  "replace": "pointer-events:none;${focusRing(RING)}}",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-ring-bg",
+  "file": "src/world-export/controls.ts",
+  "find": "background: 'var(--world-bg,#010409)' }",
+  "replace": "}",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-map-bg",
+  "file": "src/world-export/controls.ts",
+  "find": "solid var(--world-bg,#010409);background:var(--world-bg,#010409)}",
+  "replace": "solid var(--world-bg,#010409);background:#0b1220}",
+  "tests": [
+   "tests/renderer/worldExport/controls.test.ts",
+   "tests/renderer/worldExport/controlsEngine.test.ts"
+  ]
+ },
+ {
+  "id": "t16-marker",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "  if (!text.includes(MARKER)) problems.push(",
+  "replace": "  if (false) problems.push(",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-viewer-marker",
+  "file": "scripts/checkWorldStandalone.cjs",
+  "find": "name === 'world-viewer.js' && !text.includes(MARKER)",
+  "replace": "false",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-asset-bundle",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "  problems.push(...assetProblems('world-export.js', text))\n",
+  "replace": "",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-asset-standalone",
+  "file": "scripts/checkWorldStandalone.cjs",
+  "find": "    problems.push(...assetProblems(name, text))\n",
+  "replace": "",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-font-rule",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "fonts\\.(?:googleapis|gstatic)\\.com",
+  "replace": "fonts\\.(?:googleapis)\\.com",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-url-rule",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "url\\(\\s*['\"]?https?:",
+  "replace": "url\\(\\s*['\"]https?:",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-asset-ext",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "|png|jpe?g|gif|webp|svg|css|wasm|glb|",
+  "replace": "|jpe?g|gif|webp|svg|css|wasm|",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ },
+ {
+  "id": "t16-asset-end",
+  "file": "scripts/checkWorldExportBundle.cjs",
+  "find": "(?=[?#\\s\"'`)]|$)",
+  "replace": "(?=[#\\s\"')]|$)",
+  "tests": [
+   "tests/scripts/checkWorldExportBundle.test.ts",
+   "tests/scripts/checkWorldStandalone.test.ts"
+  ]
+ }
+]
