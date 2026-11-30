@@ -1,0 +1,24 @@
+[
+ {
+  "id": "movepose-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (write() !== false) poseVersion++",
+  "replace": "    write(); poseVersion++",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot|the.real.cast"
+  ]
+ },
+ {
+  "id": "owner-no-poseset-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true\n    poseSet()",
+  "replace": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+   "-t",
+   "review.one-shot|the.real.cast"
+  ]
+ }
+]
