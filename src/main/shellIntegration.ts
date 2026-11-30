@@ -708,7 +708,11 @@ export function integrationArgs(kind: ShellKind, scriptPath: string | null): str
  */
 export function integrationLaunch(kind: ShellKind, shellArgs: string[], scriptPath: string | null): { args: string[]; login: boolean } {
   const login = kind === 'bash' && scriptPath !== null && shellArgs.includes('--login')
-  return { args: [...(login ? shellArgs.filter((a) => a !== '--login') : shellArgs), ...integrationArgs(kind, scriptPath)], login }
+  const own = login ? shellArgs.filter((a) => a !== '--login') : shellArgs
+  const added = integrationArgs(kind, scriptPath)
+  // bash reads its long options only ahead of its first short one (`--noprofile -i --rcfile f` stops at "--: invalid option"), so its
+  // rcfile goes first. Every other shell's integration goes last: PowerShell's -Command and cmd's /k take the rest of the line.
+  return { args: kind === 'bash' ? [...added, ...own] : [...own, ...added], login }
 }
 
 /**
