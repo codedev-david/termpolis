@@ -322,6 +322,45 @@ describe('fish, started for real with the integration', () => {
       expect(existsSync(join(home, 'shadowed.log')) ? readFileSync(join(home, 'shadowed.log'), 'utf8') : '').toBe('')
     } finally { sh.kill() }
   }, 60_000)
+
+  // HOLD-C R8 option (b): fish prints no buffer mark, so the switch refuses its autosuggestion as 'after-cursor-fish', whose card says to
+  // turn them off with `set -g fish_autosuggestion_enabled 0` (the lead's copy). That this fish has the variable, and that it does so.
+  it.skipIf(!!fishSkip)('its autosuggestions go with `set -g fish_autosuggestion_enabled 0`, as the after-cursor-fish card says', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tp-fish-sugg-'))
+    roots.push(root)
+    const home = join(root, 'home')
+    const conf = join(home, '.config', 'fish')
+    const data = join(home, '.local', 'share', 'fish')
+    mkdirSync(conf, { recursive: true })
+    mkdirSync(data, { recursive: true })
+    writeFileSync(join(conf, 'config.fish'), 'set -g fish_greeting\n')
+    writeFileSync(join(data, 'fish_history'), '- cmd: echo seeded-fish-history-line\n  when: 1700000000\n')
+    const script = writeIntegration(root, 'fish', 'data')
+    const env0 = { ...baseEnv(home, belFolder(root), spacedFolder(root)), XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local', 'share') }
+    const env = { ...env0, ...integrationEnv('fish', env0, script) }
+    const sh = start(fishPath!, integrationArgs('fish', script), env, root)
+    const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+    try {
+      await waitFor(sh.out, /\x1b\]7;file:\/\//, 'the first prompt (its OSC 7)')
+      await pause(800)
+      // On: the rest of the history's line is drawn after what was typed.
+      let at = sh.out().length
+      sh.write('echo seeded')
+      await waitFor(() => sh.out().slice(at), /history-line/, 'the suggestion from the history (autosuggestions on)')
+      sh.write('\x03')
+      await pause(800)
+      at = sh.out().length
+      sh.write('set -g fish_autosuggestion_enabled 0\r')
+      await waitFor(() => sh.out().slice(at), /\x1b\]7;file:\/\//, 'the prompt after the set')
+      await pause(800)
+      // Off: the same keys draw no suggestion.
+      at = sh.out().length
+      sh.write('echo seeded')
+      await waitFor(() => sh.out().slice(at), /seeded/, 'the typed text')
+      await pause(2000)
+      expect(sh.out().slice(at), 'fish still drew the suggestion with fish_autosuggestion_enabled 0').not.toMatch(/history-line/)
+    } finally { sh.kill() }
+  }, 60_000)
 })
 
 const bashPath = process.platform === 'win32' ? null : onPath('bash')

@@ -12,7 +12,7 @@ import { delimiter, dirname, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { killProcessTree } from '../../src/main/processTree'
-import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, detectShellKind, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
 import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
@@ -232,6 +232,9 @@ export class RealTerminal {
       now: () => Date.now(),
       promptState: () => this.marks?.state() ?? null,
       conpty: process.platform === 'win32',
+      // The shell's kind as main gives it (index.ts: terminalManager.ts terminalShellKind, detectShellKind of the executable): Git Bash's
+      // bash.exe is bash, cmd.exe cmd (HOLD-C R8, the lead's ruling: a harness that said no kind let a cmd pane reach the mark wait).
+      shell: () => detectShellKind(this.shell.file),
       inputHolder: () => inputHolder(this.proc.pid, this.shell.file, this.proc.ptsName ?? null, process.platform),
     }
   }

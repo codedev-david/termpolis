@@ -27,7 +27,8 @@
 //
 // What is left (H5-3): bytes the terminal has printed and main has not read yet can't void an answer; a program can start in the moment
 // between the OS's snapshot and the write (milliseconds on macOS and Linux, under a second on Windows).
-import { PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark, hasPromptMark } from './shellIntegration'
+import { CONT_MARK_HEAD, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastBufferMark, lastPromptMark, hasPromptMark } from './shellIntegration'
+import type { ShellKind } from './shellIntegration'
 import { promptsIn } from './mcpServer'
 import { provenHolder } from './agentProof'
 import { TerminalScreen, screenSizeOf } from '../shared/terminalScreen'
@@ -183,8 +184,20 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  * the shell prints a new one. A mark with no `;H` is a shell that prints no accepted mark (PowerShell without PSReadLine, bash before 4.4,
  * which since HOLD-C R8 HC-8 prints it from PROMPT_COMMAND, ahead of its prompt): 'no-hook', on every OS. (e), the quiet spell, is the
  * caller's.
+ *
+ * Text after the cursor (HOLD-C R8, the lead's option (b): zsh-autosuggestions draws the rest of a line from the history there, dim, the
+ * cursor put back). It passes only on zsh's word that the line ends at the cursor: the latest verified buffer mark (shellIntegration.ts),
+ * at or after `typedAt` (where the output ended as the gate's last key went out) and after the latest prompt mark, or, where the shell
+ * is zsh (HOLD-C R8 P1, the lead's ruling), with no accepted or continuation mark after it wherever the prompt mark is (a theme draws
+ * the prompt again over the same line, powerlevel10k's reset-prompt, and no buffer mark follows; zsh's precmd prints `;B;0;0` before
+ * each new prompt, so a mark from an older line is always followed by a newer one, or by the mark that took it), saying CURSOR ==
+ * #BUFFER == the draft's length in characters; the text up to the cursor still exactly the prompt's head and the draft, its rows joined by
+ * the soft rule as before (`joined`; what is after the cursor is no part of the line). With no draft, or no such mark (a shell that
+ * prints none: bash, fish, PowerShell, zsh before 5.3, a zsh over ssh, a terminal whose integration did not load), text after the cursor
+ * refuses as before; where it is all that differs, as 'after-cursor', whose card says clearing the line won't bring the switch through. A
+ * buffer mark that says the cursor is short of the line's end (text of the line after it) refuses as 'screen-mismatch'.
  */
-export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null): Refusal | null {
+export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null, typedAt: number | null = null): Refusal | null {
   const out = io.output(id)
   const m = out ? lastPromptMark(out.raw) : null
   if (floor === null || !out || !m || out.end - (out.raw.length - m.at) < floor) return 'mark-stale'
@@ -196,9 +209,30 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   const head = io.conpty === true ? m.tail : ''
   if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'
   const line = screenAt(io, id, out.raw).promptLine(head)
-  const ok = line !== null && line.after === '' &&
-    (draft === null ? line.oneLine && line.text.startsWith(head) : line.text === head + draft && line.soft)
-  return ok ? null : 'screen-mismatch'
+  // zsh's word on the line, read only for a draft this gate typed: its latest buffer mark, printed since that key, and since that prompt
+  // (bash, fish, PowerShell) or, for zsh (HOLD-C R8 P1), with no accepted or continuation mark after it, wherever the prompt mark is.
+  const b = draft === null || typedAt === null ? null : lastBufferMark(out.raw)
+  const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!
+  const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null
+  const n = draft === null ? -1 : [...draft].length
+  const bufEnds = buf !== null && buf.cursor === n && buf.length === n
+  const ok = line !== null && (line.after === '' || bufEnds) &&
+    (draft === null ? line.oneLine && line.text.startsWith(head) : line.text === head + draft && (bufEnds ? line.joined : line.soft))
+  if (ok) return null
+  // All that differs is text after the cursor, and nothing says whether it is the line's: its own words (a suggestion comes back).
+  const afterOnly = line !== null && draft !== null && buf === null && line.text === head + draft && line.joined
+  return afterOnly ? afterCursorFor(io.shell?.(id)) : 'screen-mismatch'
+}
+
+/** Whether the line a buffer mark at `from` describes was taken after it: an accepted or a continuation mark since (HOLD-C R8 P1). */
+const takenAfter = (raw: string, from: number): boolean => acceptedAfter(raw, from) || raw.includes(CONT_MARK_HEAD, from)
+
+/** Which 'after-cursor' a shell's refusal is: its card's way out differs by the shell (HOLD-C R8 option (b), the lead's copy). */
+export function afterCursorFor(shell: ShellKind | null | undefined): Refusal {
+  if (shell === 'zsh') return 'after-cursor-zsh'
+  if (shell === 'fish') return 'after-cursor-fish'
+  if (shell === 'pwsh' || shell === 'powershell') return 'after-cursor-pwsh'
+  return 'after-cursor'
 }
 
 /** Whether this terminal's shell prints verified prompt marks that say no `;H` (its latest one, as main's filter read it): a shell that
@@ -267,7 +301,8 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
   let lastAt = began
   let lastRefusal: Refusal | null = null
   // What this gate's shell keys have left on the shell's line, and where the output ended as the last of them went out: a verified
-  // prompt mark printed at or after that is a new prompt, its line empty (what the gate typed was entered, or cleared).
+  // prompt mark printed at or after that is a new prompt, its line empty (what the gate typed was entered, or cleared); in zsh, only its
+  // buffer mark saying the line is empty is (typedNow).
   let draft = ''
   let draftAt: number | null = null
   // What its agent keys have left in the agent's box.
@@ -276,13 +311,22 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
   let launchedAt: number | null = null
 
   const floor = (): number | null => (launchedAt !== null ? launchedAt : markFloor(io, id, start))
+  // zsh (HOLD-C R8 P1): a prompt mark is no word on the line (a theme draws its prompt again over the same line, powerlevel10k's
+  // reset-prompt); the line is empty only on zsh's own buffer mark saying so, since the key and with no line taken after it (precmd's
+  // `;B;0;0` at a new prompt, or the redraw after a clear). With none, the draft stays and the rule refuses where the line differs.
   const typedNow = (): string => {
     if (draftAt === null || draft === '') return draft
     const out = io.output(id)
-    const m = out ? lastPromptMark(out.raw) : null
-    return out && m && out.end - (out.raw.length - m.at) >= draftAt ? '' : draft
+    if (!out) return draft
+    const since = (at: number): boolean => out.end - (out.raw.length - at) >= draftAt!
+    if (io.shell?.(id) === 'zsh') {
+      const b = lastBufferMark(out.raw)
+      return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft
+    }
+    const m = lastPromptMark(out.raw)
+    return m && since(m.at) ? '' : draft
   }
-  const rule = (): Refusal | null => promptRule(io, id, floor(), typedNow())
+  const rule = (): Refusal | null => promptRule(io, id, floor(), typedNow(), draftAt)
   const ran = (): void => {
     os.known = true
     os.runs = (os.runs ?? 0) + 1
@@ -399,12 +443,14 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
     write(kind, data, o = {}) {
       const put = (): true => {
         lastAt = io.end(id)
+        // The line before this key: read before it goes out, so its own echo is never taken as the shell's word on the line before it.
+        const was = kind === 'shell' ? typedNow() : ''
         writer!(id, data)
         wrote++
         lease.wrote++
         lastRefusal = null
         if (kind === 'shell') {
-          draft = nextDraft(typedNow(), data)
+          draft = nextDraft(was, data)
           draftAt = lastAt
           agentDraft = ''
         } else agentDraft = nextDraft(agentDraft, data)
