@@ -2628,3 +2628,27 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
     expect(flat.viewer.perf().auto).toBe(true)
   })
 })
+
+describe('the tier drawn, told to the host (look spec §3.7: the panels blur the map only at High)', () => {
+  it('tells the host the tier it draws at when made, then each change and only a change', () => {
+    const tiers: TierName[] = []
+    const { viewer, made, r } = mount3d({ reducedMotion: true, onTier: (t) => { tiers.push(t) } })
+    expect(tiers).toEqual(['high'])
+    viewer.setQuality('high') // the tier drawn already: nothing to tell
+    expect(r.setTier.mock.calls).toEqual([['high']])
+    expect(tiers).toEqual(['high'])
+    viewer.setQuality('low')
+    expect(tiers).toEqual(['high', 'low'])
+    made.onContextLost()
+    made.onContextRestored() // back one tier down
+    expect(tiers).toEqual(['high', 'low', 'flat'])
+    viewer.dispose()
+  })
+
+  it('with no onTier the tier still changes', () => {
+    const { viewer, r } = mount3d({ reducedMotion: true })
+    viewer.setQuality('low')
+    expect(r.setTier.mock.calls).toEqual([['low']])
+    viewer.dispose()
+  })
+})
