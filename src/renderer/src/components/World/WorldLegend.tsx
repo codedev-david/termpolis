@@ -80,6 +80,17 @@ const ROW: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, marg
 const SWATCH: CSSProperties = { width: 20, height: 10, borderRadius: 3, flex: 'none', boxSizing: 'border-box' }
 const MUTED: CSSProperties = { color: '#94a3b8', fontSize: 12, margin: '0 0 4px' }
 
+/** The selection mark drawn small (look spec §3.5): the base ring, the hex ring round it and the light column up from it. */
+function SelectionMark(): JSX.Element {
+  return (
+    <svg aria-hidden="true" width={20} height={14} viewBox="0 0 20 14" style={{ flex: 'none' }}>
+      <rect data-part="column" x={7} y={0} width={6} height={10} fill="#eafaff" opacity={0.3} />
+      <polygon data-part="hex" points="1,10 5,7.5 15,7.5 19,10 15,12.5 5,12.5" fill="none" stroke="#eafaff" strokeWidth={1} opacity={0.7} />
+      <ellipse data-part="ring" cx={10} cy={10} rx={6} ry={1.8} fill="none" stroke="#eafaff" strokeWidth={1.4} />
+    </svg>
+  )
+}
+
 function Item({ swatch, children }: { swatch: CSSProperties; children: string }): JSX.Element {
   return (
     <div style={ROW}>
@@ -158,6 +169,10 @@ export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid 
           <Item swatch={{ border: '2px solid #fbbf24' }}>Amber: no tests</Item>
           <Item swatch={{ border: '2px dashed #93c5fd' }}>Wireframe: planned only</Item>
           <Item swatch={{ background: 'radial-gradient(#cbd5e1aa, transparent 70%)' }}>Fog: partly unknown</Item>
+          <div style={ROW} data-testid="world-legend-selection">
+            <SelectionMark />
+            <span>Selected part</span>
+          </div>
           {processes && procs.length > 0 && (
             <>
               <b style={HEAD}>What runs where</b>

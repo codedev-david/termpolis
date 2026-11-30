@@ -10,6 +10,14 @@ const lookFor = (b: ReturnType<typeof building>) => {
 }
 
 describe('buildSceneModel', () => {
+  it('an outside orb carries its glyph (an agent, or any other outside thing as a service) and its live heat', () => {
+    const doc = rich()
+    doc.externals.push({ id: 'x2', name: 'GitHub', kind: 'service', fog: true }, { id: 'x3', name: 'Disk', kind: 'files', fog: false })
+    doc.layers.live = { x2: { latencyMs: 500 } }
+    const m = buildSceneModel(doc, DEFAULT_LAYERS)
+    expect(m.orbs.map((o) => [o.id, o.glyph, o.heat, o.fog])).toEqual([['x1', 'agent', 0, false], ['x2', 'service', 0.5, true], ['x3', 'service', 0, false]])
+  })
+
   it('maps status to look', () => {
     const m = buildSceneModel(rich(), DEFAULT_LAYERS)
     const by = (id: string) => m.buildings.find((b) => b.id === id)!
@@ -78,7 +86,7 @@ describe('buildSceneModel', () => {
     expect(e1.ctrl).toEqual([3, 6 * 0.22 + 4, 0])
     expect(e1).toMatchObject({ dashed: false, color: '#6aa9ff', cargo: 'memory', width: 0.06 })
     expect(m.buildings.find((b) => b.id === 'b1')).toMatchObject({ floors: 1, height: 3, processShell: 'main' })
-    expect(m.orbs).toEqual([{ id: 'x1', pos: [16, 0, 14], fog: false }])
+    expect(m.orbs).toEqual([{ id: 'x1', pos: [16, 0, 14], fog: false, glyph: 'agent', heat: 0 }])
     const d1 = m.districts.find((d) => d.id === 'd1')!
     expect(d1).toMatchObject({ hue: 210, label: 'Core' })
     expect(d1.members).toBe(4) // the buildings drawn in it: b1 to b4, b4 planned

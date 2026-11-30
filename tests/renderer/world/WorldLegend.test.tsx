@@ -92,6 +92,19 @@ describe('WorldLegend', () => {
     expect(screen.getByTestId('world-legend-body')).toBeInTheDocument()
   })
 
+  it('the legend explains the selection mark', () => {
+    render(<Legend doc={minimal()} processes={false} />)
+    const row = screen.getByTestId('world-legend-selection')
+    expect(row).toHaveTextContent('Selected part')
+    // its swatch is the mark drawn small: the ring, the hex ring round it and the column up from it, in D1's ice-white
+    const svg = row.querySelector('svg') as SVGElement
+    expect(svg).toHaveAttribute('aria-hidden', 'true')
+    expect(svg.querySelector('[data-part="ring"]')).not.toBeNull()
+    expect(svg.querySelector('[data-part="hex"]')).not.toBeNull()
+    expect(svg.querySelector('[data-part="column"]')).not.toBeNull()
+    expect(svg.querySelector('[data-part="ring"]')?.getAttribute('stroke')).toBe('#eafaff')
+  })
+
   it('reserves its width and both margins on the right of the map', () => {
     render(<Legend doc={minimal()} processes={false} />)
     const panel = screen.getByTestId('world-legend')

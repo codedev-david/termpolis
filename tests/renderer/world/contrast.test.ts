@@ -9,9 +9,10 @@
 // brightest plate colour over every district hue, folded, at full gain, or the holo edge colour, whichever is
 // brighter) and checks ink on that bare slab is under 4.5:1: without the halo the labels would not hold the ratio.
 import { describe, expect, it, vi } from 'vitest'
+import type * as THREE from 'three'
 import { labelHalo, PALETTES, plateColor, THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { DEFAULT_OPTS, withHarness } from './threeHarness'
+import { boxCanvas, DEFAULT_OPTS, sceneOf, smallCity, smallText, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -56,6 +57,28 @@ function rendererHalo(theme: ThemeName): { halo: string; css: string } {
   return { halo, css }
 }
 
+/**
+ * The selection mark as the renderer draws it in `theme`, building a selected: the colour of each part (`#rrggbb`),
+ * whether it is tone mapped, its tube, and its render order.
+ */
+function rendererMark(theme: ThemeName): Array<{ role: string; color: string; toneMapped: boolean; tube: number; order: number }> {
+  const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+  r.setTheme(theme, THEMES[theme])
+  boxCanvas(r.canvas, 800, 600)
+  r.draw(smallCity(), smallText(), false)
+  r.setSelected('a')
+  h.frames.step()
+  const parts: Array<{ role: string; color: string; toneMapped: boolean; tube: number; order: number }> = []
+  sceneOf().traverse((o) => {
+    const role = o.userData.select as string | undefined
+    if (role === undefined || role === 'column') return
+    const m = o as THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>
+    parts.push({ role, color: '#' + m.material.color.getHexString(), toneMapped: m.material.toneMapped, tube: m.geometry.parameters.tube, order: m.renderOrder })
+  })
+  r.dispose()
+  return parts
+}
+
 /** The backdrop colour a halo draws under the glyphs: its 2px shadow's colour. */
 const haloBackdrop = (halo: string): string => (/0 0 2px (#[0-9a-f]{6})/i.exec(halo) as RegExpExecArray)[1]
 
@@ -88,15 +111,32 @@ describe('palette contrast (look spec §7)', () => {
       expect(ratio(p.select, p.background)).toBeGreaterThanOrEqual(3)
     })
 
-    // KNOWN GAP, look spec §7: "the focus ring and the selection mark are 3:1 or better against both", that is against
-    // the background AND against the brightest lit slab. No colour token can meet the slab half alone (#eafaff on the
-    // brightest slab is about 1.7:1, attention amber about 1.03:1), so each mark needs a separator stroke. The coordinator
-    // moved that work to plan Tasks 14 (selection mark) and 15 (focus ring) as a required acceptance item. These stay
-    // `it.fails` until then, so the gap shows in every run. If one starts to pass, `it.fails` turns red: make it a plain
-    // `it` that reads the mark's real outer colour off the renderer instead of the palette token.
-    it.fails('the selection mark is 3:1 or more against the brightest lit slab (look spec §7; plan Task 14)', () => {
-      expect(ratio(p.select, brightestSlab(p.holo))).toBeGreaterThanOrEqual(3)
+    // Look spec §7: "the focus ring and the selection mark are 3:1 or better against both", that is against the
+    // background AND against the brightest lit slab. No colour token can meet the slab half alone (#eafaff on the
+    // brightest slab is about 1.7:1, attention amber about 1.03:1), so each mark carries a separator stroke in the
+    // theme's background. The selection mark's is read off the renderer here: its outer colour (the stroke round each
+    // ring, drawn over whatever slab is behind it) is 3:1 on that slab, and the ice-white core 3:1 on its stroke.
+    it('the selection mark is 3:1 or more against the brightest lit slab (look spec §7; plan Task 14)', () => {
+      const slab = brightestSlab(p.holo)
+      const mark = rendererMark(name)
+      const strokes = mark.filter((m) => m.role === 'separator')
+      const cores = mark.filter((m) => m.role === 'core')
+      expect(strokes).toHaveLength(2) // the base ring's and the hex ring's
+      expect(cores).toHaveLength(2)
+      expect(ratio(p.select, slab)).toBeLessThan(3) // the bare core on the slab: the stroke is load-bearing
+      for (const s of strokes) {
+        expect(s.color).toBe(p.background)
+        expect(s.toneMapped).toBe(false) // drawn as it is, so the stroke is the background on screen
+        expect(ratio(s.color, slab)).toBeGreaterThanOrEqual(3)
+      }
+      for (const c of cores) {
+        expect(c.color).toBe(p.select)
+        for (const s of strokes) expect(ratio(c.color, s.color)).toBeGreaterThanOrEqual(3)
+        expect(strokes.some((s) => s.tube > c.tube && s.order < c.order)).toBe(true) // a wider stroke under it, all round
+      }
     })
+    // KNOWN GAP until plan Task 15: the focus ring has no separator yet. It stays `it.fails` so the gap shows in every
+    // run; when it passes, `it.fails` turns red: make it a plain `it` that reads the ring's outer colour off the renderer.
     it.fails('the focus ring is 3:1 or more against the brightest lit slab (look spec §7; plan Task 15)', () => {
       expect(ratio(p.attention, brightestSlab(p.holo))).toBeGreaterThanOrEqual(3)
     })
