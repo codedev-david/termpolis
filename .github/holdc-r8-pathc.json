@@ -1,0 +1,47 @@
+[
+ {
+  "id": "pc-1",
+  "file": "src/main/accountSwitch.ts",
+  "find": "if (!(bare(echoDrawn(l, echo, typedAt)).includes(key) &&",
+  "replace": "if (!(bare(plain(echo)).includes(key) &&",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ },
+ {
+  "id": "pc-2",
+  "file": "src/main/accountSwitch.ts",
+  "find": "indexOf(l, typedAt)) + '\\x1b[2J' + echo",
+  "replace": "indexOf(l, typedAt)) + echo",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ },
+ {
+  "id": "pc-3",
+  "file": "src/main/accountSwitch.ts",
+  "find": "return drawn(l.raw.slice(0, indexOf(l, typedAt)) + '\\x1b[2J' + echo, size)",
+  "replace": "return drawn('\\x1b[2J' + echo, size)",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ },
+ {
+  "id": "pc-4",
+  "file": "src/main/accountSwitch.ts",
+  "find": "'\\x1b[2J' + echo, size).lines.join('')",
+  "replace": "'\\x1b[2J' + echo, null).lines.join('')",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ },
+ {
+  "id": "pc-5",
+  "file": "src/main/accountSwitch.ts",
+  "find": "if (!(bare(echoDrawn(l, echo, typedAt)).includes(key) &&",
+  "replace": "if (!(true &&",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ }
+]

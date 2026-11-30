@@ -34,7 +34,7 @@ import { endProcessTree, killProcessTree } from '../../src/main/processTree'
 import { shellAlone } from '../../src/main/shellAlone'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
-import { AGENT_CLAIM, arm, holderOf, proofViewOf } from './_switchTerminal'
+import { AGENT_CLAIM, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { PROMPT_MARK_HEAD } from '../../src/main/shellIntegration'
@@ -231,6 +231,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
           io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
         })
         expect(outcome, debug(t)).toMatchObject({ kind: 'unknown-exit', refusal: 'cmd-unsupported' })
+        // The harness names the shell as main does (the lead's HOLD-C R8 ruling): cmd, so the refusal is cmd's at once, never mark-stale.
+        expect(ioOf(t, h).shell?.(ID)).toBe('cmd')
         expect(writes, debug(t)).toEqual([])
         const log = eventsOf(h, 'claude')
         expect(log.filter((e) => e.event === 'line' || e.event === 'key')).toEqual([])
@@ -273,9 +275,26 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(promptRule(io, ID, 0, line.slice(0, -1)), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line + 'x'), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line.replace('abcdefghij', 'abcdefghiJ')), shown()).toBe('screen-mismatch')
-        // Entered: a line taken, never one to type at.
+        // Entered: a line taken, never one to type at. Read from the REAL output (the lead's HOLD-C R8 ruling, the margin wait): cut just
+        // before the first prompt mark printed after the Enter, the line taken and the next prompt not yet drawn, it is a line entered;
+        // the whole output, the new prompt drawn, reads false, as it should: its latest prompt's line is a new, empty one. (Waiting for
+        // lineEntered on the live output, as this did, raced the next prompt and lost on a quick shell: a test bug, not the gate's.)
+        const enterAt = t.total
         t.write('\r')
-        await t.until(() => lineEntered(t.io(), ID) === true, 30_000, 'the line entered')
+        const markAfter = (): number => t.raw.indexOf(PROMPT_MARK_HEAD, Math.max(0, t.raw.length - (t.total - enterAt)))
+        await t.until(() => markAfter() >= 0, 30_000, 'the next prompt mark')
+        last = -1
+        while (last !== t.total) {
+          last = t.total
+          await sleep(700)
+        }
+        const full = t.raw
+        const cut = full.slice(0, markAfter())
+        const over = (raw: string): SwitchIO => ({ ...t.io(), output: () => ({ raw, end: raw.length }), promptState: () => promptStateOf(raw) })
+        expect(cut.length, shown()).toBeGreaterThan(full.length - (t.total - enterAt))
+        expect(lineEntered(over(cut), ID), shown()).toBe(true)
+        expect(lineEntered(over(full), ID), shown()).toBe(false)
+        expect(lineEntered(t.io(), ID), shown()).toBe(false)
       }, 120_000)
 
       it.skipIf(cmd)('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
@@ -604,10 +623,14 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         await untilBox(t, 'the mock Codex composer')
         prompt(t, start, 'a first turn')
         await sleep(2500)
+        const from = t.total
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
           io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
-        expect(outcome.kind, debug(t)).toBe('fresh')
+        // HOLD-C R8 path c (the lead's ruling: prove the cause first): everything the shell drew since the switch began, whole, the marks
+        // taken out and every other byte kept, so how zsh echoed the resume line (a re-print at the right margin) is read in the log.
+        const since = (): string => JSON.stringify(t.raw.slice(Math.max(0, t.raw.length - (t.total - from))).replace(/\x1b\]7378;[^\x07]*\x07/g, ''))
+        expect(outcome.kind, `${debug(t)}\n---- since the switch, whole (cols ${t.cols}) ----\n${since()}`).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 

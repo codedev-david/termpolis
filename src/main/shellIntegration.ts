@@ -61,6 +61,13 @@ import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
  * H7-2). Whether a line was entered is read from these marks or from the drawn screen, never from line feeds: readline wraps long lines.
  * bash before 4.4 (macOS's own /bin/bash) prints only a plain prompt mark, ahead of its prompt (R8 HC-8): the switch types nothing into it.
  *
+ * HOLD-C R8 (zsh-autosuggestions, the lead's option (b)): `;B;<cursor>;<length>` is a buffer mark, which zsh's line-pre-redraw hook
+ * prints before each redraw of the line being edited: ZLE's own CURSOR and ${#BUFFER}, in characters. It is what tells the switch that
+ * text drawn after the cursor (a suggestion's POSTDISPLAY, a right prompt) is none of the line. Its nonce is exposed exactly as the
+ * accepted mark's is: printed to the terminal by a builtin printf from the unexported shell variable, read by main's filter alone, which
+ * rewrites it before any of it is kept or drawn (BUF_MARK_HEAD); never on the screen, in the history or in a child's environment (the
+ * hook's text names the variable, not its value). It changes no state and is heard by no onMark.
+ *
  * cmd has none (H7-3): it gets no shell keys, ever, and its integration keeps the folder report and the git dot alone. Its PROMPT is in
  * the environment of every program it runs, so a nonce in it would be no secret.
  */
@@ -89,6 +96,13 @@ export const HOOKED_MARK = PROMPT_MARK_HEAD + ';H\x07'
 export const CONT_MARK_HEAD = MARK_OSC + 'q'.repeat(PROMPT_NONCE_CHARS)
 /** A verified continuation mark, as main's buffer holds it. */
 export const CONT_MARK = CONT_MARK_HEAD + ';2\x07'
+/** A verified buffer mark's text up to its suffix (HOLD-C R8): zsh printed `<nonce>;B;<cursor>;<length>` before a redraw of its line.
+ *  Its letters are no nonce's. */
+export const BUF_MARK_HEAD = MARK_OSC + 'b'.repeat(PROMPT_NONCE_CHARS)
+/** A buffer mark's suffix: the cursor and the line's length, each up to six digits. */
+const BUF_SUFFIX = /^;B;\d{1,6};\d{1,6}$/
+/** The start of one, cut short. */
+const BUF_SUFFIX_OPEN = /^;B(;\d{0,6}(;\d{0,6})?)?$/
 /** The shells whose integration prints the mark at the end of each prompt (HOLD-C R5 H5-2): an unknown shell has no integration, and cmd
  *  none that counts (R7 H7-3). */
 export const nonceShell = (kind: ShellKind): boolean => kind !== 'unknown' && kind !== 'cmd'
@@ -132,6 +146,16 @@ export function lastPromptMark(raw: string): FoundMark | null {
   return { at, len, hooked, tail }
 }
 
+/** The latest verified buffer mark in `raw` (HOLD-C R8): where, and the cursor and the line's length it says; null for none. */
+export interface BufferMark { at: number; cursor: number; length: number }
+export function lastBufferMark(raw: string): BufferMark | null {
+  const at = raw.lastIndexOf(BUF_MARK_HEAD)
+  if (at < 0) return null
+  const from = at + BUF_MARK_HEAD.length
+  const m = /^;B;(\d{1,6});(\d{1,6})(?:\x07|\x1b\\)/.exec(raw.slice(from, from + 18))
+  return m ? { at, cursor: Number(m[1]), length: Number(m[2]) } : null
+}
+
 /** Whether `raw` holds a verified prompt mark. */
 export const hasPromptMark = (raw: string): boolean => raw.includes(PROMPT_MARK_HEAD)
 
@@ -158,10 +182,10 @@ export interface PromptMarkFilter {
 
 export interface PromptState { marks: number; entered: boolean; hooked: boolean; continuation: boolean }
 
-type MarkKind = { kind: 'prompt'; hooked: boolean } | { kind: 'accepted' } | { kind: 'continuation' }
+type MarkKind = { kind: 'prompt'; hooked: boolean } | { kind: 'accepted' } | { kind: 'continuation' } | { kind: 'buffer' }
 
-/** Which verified mark the shell printed, as createPromptMarkFilter's onMark hears it. */
-export type PromptMarkKind = MarkKind['kind']
+/** Which verified mark the shell printed, as createPromptMarkFilter's onMark hears it (never a buffer mark). */
+export type PromptMarkKind = Exclude<MarkKind['kind'], 'buffer'>
 
 /** What a mark's body (between `ESC ] 7378 ;` and its end) is under `nonce`: a prompt mark (plain, hooked, or hooked with its prompt's
  *  last line), an accepted mark, a continuation mark, or nothing (void). */
@@ -172,6 +196,7 @@ function markKind(body: string, nonce: string | null): MarkKind | null {
   if (s === ';H' || (s.startsWith(';H;') && !CONTROL.test(s.slice(3)))) return { kind: 'prompt', hooked: true }
   if (s === ';C') return { kind: 'accepted' }
   if (s === ';2') return { kind: 'continuation' }
+  if (BUF_SUFFIX.test(s)) return { kind: 'buffer' }
   return null
 }
 
@@ -180,8 +205,8 @@ function mayBeMark(body: string, nonce: string): boolean {
   if (body.length <= nonce.length) return nonce.startsWith(body)
   if (!body.startsWith(nonce)) return false
   const s = body.slice(nonce.length)
-  if (s.length <= 2) return ';H'.startsWith(s) || ';C'.startsWith(s) || ';2'.startsWith(s)
-  return s.startsWith(';H;') && !CONTROL.test(s.slice(3))
+  if (s.length <= 2) return ';H'.startsWith(s) || ';C'.startsWith(s) || ';2'.startsWith(s) || ';B'.startsWith(s)
+  return (s.startsWith(';H;') && !CONTROL.test(s.slice(3))) || BUF_SUFFIX_OPEN.test(s)
 }
 
 /** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). Each
@@ -223,6 +248,9 @@ export function createPromptMarkFilter(nonce: string | null, onMark?: (kind: Pro
           state.continuation = false
           onMark?.('accepted')
         }
+      } else if (mark.kind === 'buffer') {
+        // The line's cursor and length (HOLD-C R8): kept for the gate to read, no state changed, heard by no onMark.
+        out += BUF_MARK_HEAD + body.slice(PROMPT_NONCE_CHARS) + term
       } else if (mark.kind === 'continuation') {
         out += CONT_MARK_HEAD + ';2' + term
         if (state.marks > 0) {
@@ -509,6 +537,19 @@ export const ZSH_ZSHRC = ZSH_HEADER +
   'builtin autoload -Uz add-zsh-hook\n' +
   'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi\n' +
   'if ! add-zsh-hook preexec __termpolis_accepted 2>/dev/null; then preexec_functions+=(__termpolis_accepted); fi\n' +
+  // The buffer mark (HOLD-C R8, option (b)): before each redraw of the line, ZLE's cursor and the line's length, so text drawn after the
+  // cursor that is no part of the line (zsh-autosuggestions' POSTDISPLAY, a right prompt) is told from text that is. A builtin printf
+  // only: no fork, no command substitution. Added with add-zle-hook-widget (zsh 5.3 and later), so a line-pre-redraw widget of the
+  // person's or a plugin's still runs; its name starts zle- so zsh-autosuggestions wraps no widget around it. Where any of that is
+  // missing there is no buffer mark, and the switch refuses text after the cursor as before.
+  `function __termpolis_buffer { builtin printf '\\033]7378;%s;B;%d;%d\\007' "\${__termpolis_pn-}" "$CURSOR" "\${#BUFFER}"; }\n` +
+  // HOLD-C R8 P1 (the lead's ruling): precmd prints the same mark saying the line is empty, `;B;0;0`, before each new prompt, so the
+  // switch reads zsh's own word on the line even where a theme draws the prompt again after the last key (powerlevel10k's async
+  // reset-prompt) and no redraw mark follows. Added only where the buffer mark's widget was, so a zsh without it prints neither.
+  `function __termpolis_line_empty { builtin printf '\\033]7378;%s;B;0;0\\007' "\${__termpolis_pn-}"; }\n` +
+  'if [[ -n ${__termpolis_pn-} ]] && builtin autoload -Uz add-zle-hook-widget 2>/dev/null; then ' +
+  'builtin zle -N zle-termpolis-buffer __termpolis_buffer 2>/dev/null && add-zle-hook-widget line-pre-redraw zle-termpolis-buffer 2>/dev/null' +
+  ' && { add-zsh-hook precmd __termpolis_line_empty 2>/dev/null || precmd_functions+=(__termpolis_line_empty); }; fi\n' +
   `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi\n` +
   'builtin true\n'
 
