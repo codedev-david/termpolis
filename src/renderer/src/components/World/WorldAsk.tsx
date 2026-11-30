@@ -352,8 +352,8 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
           ))}
         </div>
       )}
-      {/* The field draws no ring of its own: the row's border lights up while the field has the focus (A11Y Y6). */}
-      <div className="flex items-center gap-1.5 rounded border border-[#3c3c3c] focus-within:border-[#4fc1ff] bg-[#252526] px-2 py-1.5 w-full" data-testid="world-ask-row">
+      {/* The field draws no ring of its own: the pane's ring goes round the row while the field or the mic has the focus (A11Y Y6, worldChrome). */}
+      <div className="flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#252526] px-2 py-1.5 w-full" data-world-ring="within" data-testid="world-ask-row">
         <input
           ref={inputRef}
           value={text}
