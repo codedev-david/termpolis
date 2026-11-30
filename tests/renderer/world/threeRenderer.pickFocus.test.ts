@@ -1794,11 +1794,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       return out
     } finally {
       spy.mockRestore()
-      // The harness's clock again, moved on to where this one got to. Not mockRestore: the spy is the harness's own
-      // (vi.spyOn hands back the mock already there), and a restore brings back the real clock, so the settle after
-      // would run on wall time (the macOS world suite, 46460317231: it stopped short of the look as the load went).
-      h.frames.advance(Math.max(0, t - h.frames.now))
-      now.mockImplementation(() => h.frames.now)
+      now.mockRestore()
     }
   }
 
