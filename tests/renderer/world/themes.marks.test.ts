@@ -29,7 +29,7 @@ const kinds = (marks: { kind: string }[]): string[] => marks.map((m) => m.kind)
 const stageOf = <K extends StageMark['kind']>(stage: StageMark[], kind: K): Extract<StageMark, { kind: K }> =>
   stage.find((m) => m.kind === kind) as Extract<StageMark, { kind: K }>
 
-describe('holoMarks', () => {
+describe('themes, section 3: Marks (holoMarks)', () => {
   it('the stage list is exactly STAGE_MARKS', () => {
     expect(STAGE_MARKS).toEqual(['disc', 'discSweep', 'track', 'beams', 'shafts', 'dust', 'vignetteGrain'])
     expect(kinds(holoMarks(city(), P).stage)).toEqual([...STAGE_MARKS])

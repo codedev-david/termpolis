@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { foldHue, hexNumber, hslHex, labelHalo, memberGain, PALETTES, plateColor, selectColor } from '../../../src/renderer/src/world/engine/themes'
 import { HEAT_COLOR } from '../../../src/renderer/src/world/engine/sceneModel'
 
-describe('holoPalette', () => {
+describe('themes, section 1: Palette', () => {
   it('holds the look spec §3.1 tokens for Holotable, with ice-white selection (D1)', () => {
     expect(PALETTES.holotable).toEqual({
       background: '#010409', holo: '#3fd0ff', ink: '#d6f3ff', muted: 'rgba(150,205,230,.55)', attention: '#ffae42',
