@@ -4702,8 +4702,10 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
 
   // FLAKES R9 (F9-4, lead ruling on r9-ended-reset): the runs the pane heard end are the world's it showed, and the next
   // world starts with none, so the set never outgrows one world's visit. Main never numbers two runs alike, so the only
-  // way a test sees the reset is an attach of the next world answered with a number the world before saw end.
-  it('endedPerWorld: a run heard ending in the world before is no ended run of the next world, whose attach to that number shows its progress (F9-4)', async () => {
+  // way a test sees the reset is an attach of the next world answered with a number the world before saw end. The witness
+  // is that run's failure, said over the next world as the banner (F9-2), which the pane says only for a run it waits on.
+  // (Its progress has no bar to show over a full world: the bar is the empty state's.)
+  it("endedPerWorld: a run heard ending in the world before is no ended run of the next world, which follows its attach to that number and says that run's failure over its world (F9-4)", async () => {
     const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), generatedAt: 40 })) })
     const { rerender, onClose } = await mount()
     b.progress({ root: '/repo', projectKey: 'k', run: 7, stage: '', pct: 100, done: true })
@@ -4712,9 +4714,14 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     b.api.worldAttach.mockResolvedValue(ok(7))
     rerender(<WorldView root="/next" onClose={onClose} />)
     await settle()
-    b.progress({ root: '/next', projectKey: 'n', run: 7, stage: 'layout', pct: 40 })
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
-    neverBlank(true)
+    expect(b.api.worldAttach).toHaveBeenLastCalledWith('/next')
+    expect(screen.queryByText('Its compile failed')).toBeNull()
+    neverBlank()
+    await b.updated({ root: '/next', projectKey: 'n', run: 7, error: 'Its compile failed' })
+    await settle()
+    expect(screen.getByText('Its compile failed')).toBeInTheDocument()
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    neverBlank()
   })
 
   it('does not show compile A progress as relayout B progress for the same project (Codex R4 probe worldProgressView)', async () => {
