@@ -3760,6 +3760,40 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
     })
 
+    // FLAKES R10 mutants nb-progress-ended and nb-attach-ended: a run heard ending stays ended for neverBlank, whatever about
+    // it arrives after: progress pushed before the end but heard after it, or the answer of an attach sent before the end.
+    it("a first map of a run heard ending, after a late progress of that run (killed by \"a first map shows with no run going\": an ended run stays ended, FLAKES R10)", () => {
+      let heard: ((e: WorldProgressEvent) => void) | undefined
+      const api = watched({ onWorldProgress: vi.fn((cb: (e: WorldProgressEvent) => void) => { heard = cb; return () => undefined }) })
+      api.onWorldProgress(() => undefined)
+      render(<p>Still reading the files</p>)
+      const shown = firstMap(2)
+      heard!({ root: '/repo', projectKey: 'k', stage: 'structure', pct: 10, run: 2 }) // run 2 goes: its map is fine
+      neverBlankFor(() => shown)
+      heard!({ root: '/repo', projectKey: 'k', stage: '', pct: 100, run: 2, done: true }) // its end is heard...
+      heard!({ root: '/repo', projectKey: 'k', stage: 'layout', pct: 60, run: 2 }) // ...then a progress of it, late
+      expect(going().live.has(2)).toBe(false)
+      expect(() => neverBlankFor(() => shown)).toThrow('a first map shows with no run going and no failure said')
+    })
+
+    it("a first map of a run heard ending, after the answer of an attach sent before its end (killed by \"a first map shows with no run going\": an ended run stays ended, FLAKES R10)", async () => {
+      const attached = deferred<Res<number | null>>()
+      let heard: ((e: WorldUpdatedEvent) => void) | undefined
+      const api = watched({
+        worldAttach: vi.fn((_root: string) => attached.promise),
+        onWorldUpdated: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { heard = cb; return () => undefined }),
+      })
+      api.onWorldUpdated(() => undefined)
+      render(<p>Still reading the files</p>)
+      const shown = firstMap(2)
+      const asked = api.worldAttach('/repo') // sent while run 2 goes
+      heard!({ root: '/repo', projectKey: 'k', run: 2, error: 'Its compile failed' }) // run 2's end is heard first...
+      attached.resolve(ok(2)) // ...then main's answer naming it
+      await asked
+      expect(going().live.has(2)).toBe(false)
+      expect(() => neverBlankFor(() => shown)).toThrow('a first map shows with no run going and no failure said')
+    })
+
     // Lead ruling on 7af8bd01: the allowance ends with main's answer. Once the fetch sent after the end is answered, a
     // dead run's first map still shown fails at the next check, whatever that answer was.
     for (const how of ['finds no map', 'answers a failure', 'throws'] as const) {

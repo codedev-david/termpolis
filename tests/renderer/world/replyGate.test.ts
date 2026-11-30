@@ -71,6 +71,10 @@ describe('replyGate: the owning run', () => {
     const v = kept(judge(state({ shown: M(2), applied: 1, ended: endedOf(2) }), reply({ source: 'failure', seq: 2, got: M(2), from: 2, error: 'Run 2 failed' })))
     expect(v.put).toBeNull()
     expect(v.error).toBe('Run 2 failed')
+    // ...and so it does while the pane's own first compile goes: the pane maps on with no map, never the dead run's.
+    const mapping = kept(judge(state({ mapping: true, waiting: true, ended: endedOf(2) }), reply({ source: 'failure', seq: 3, got: M(2), from: 2, error: 'Run 2 failed' })))
+    expect(mapping.put).toBeNull()
+    expect(mapping.error).toBeUndefined()
   })
 
   it("another run's first map a push brings is taken for that run, and the pane's own run's is no other run's (FR6-1, F8-2)", () => {
@@ -163,6 +167,16 @@ describe('replyGate: a failure said', () => {
     expect(v.stopMapping).toBeUndefined()
   })
 
+  it("a failure with no world is said at its fetch's own number, below one the pane's own failure recorded ahead of it (FLAKES R10)", () => {
+    // The pane's own compile failed with fetches 4 to 6 out (ownFailed records it at 6, the newest sent); run 2's failure
+    // fetch (4) then answers: that failure is the one said now, at 4, so the watcher's world fetched at 5 takes it off.
+    let s = state({ applied: 3, error: 'no source files found', failSeq: 6 })
+    s = step(s, reply({ source: 'failure', seq: 4, got: null, from: 2, error: 'Run 2 failed' }))
+    expect(s).toMatchObject({ error: 'Run 2 failed', failSeq: 4, applied: 4 })
+    s = step(s, reply({ seq: 5, got: W(45) }))
+    expect(s).toMatchObject({ shown: { generatedAt: 45 }, error: null })
+  })
+
   it("only the run whose first map the pane took takes it off (FR6-1)", () => {
     const s = state({ shown: M(5), taken: 5, applied: 1 })
     expect(judge(s, reply({ source: 'failure', seq: 2, got: null, from: 2, error: 'Run 2 failed' }))).toEqual({ drop: true })
@@ -179,6 +193,26 @@ describe('replyGate: held while an answer plays', () => {
     s = { ...next(s, v), busy: false }
     expect(s.applied).toBe(2)
     expect(kept(judge(s, { ...(s.held as Reply), source: 'held' })).put).toMatchObject({ generatedAt: 41 })
+  })
+
+  it("a status-only world loads at once while an answer plays, unless a world is held: then it waits behind it", () => {
+    const s = state({ busy: true, shown: W(40), applied: 1 })
+    expect(kept(judge(s, reply({ seq: 2, got: W(40), statusOnly: true })))).toMatchObject({ put: { generatedAt: 40 } })
+    const held = step(s, reply({ seq: 2, got: W(41) }))
+    expect(held.held).toMatchObject({ seq: 2 })
+    const v = kept(judge(held, reply({ seq: 3, got: W(41), statusOnly: true })))
+    expect(v.put).toBeUndefined()
+    expect(v.hold).toMatchObject({ seq: 3, statusOnly: true })
+  })
+
+  it("a world of another run fetched while the pane waited, held, still loads when let go after the pane's own run ended (FR5-1)", () => {
+    let s = state({ busy: true, waiting: true, shown: W(40), applied: 1 })
+    s = step(s, reply({ seq: 2, got: W(41), from: 3, adopted: true })) // held while the answer plays
+    expect(s.held).toMatchObject({ seq: 2, adopted: true })
+    s = { ...s, busy: false, waiting: false } // the pane's own run ended, then the answer did
+    expect(kept(judge(s, { ...(s.held as Reply), source: 'held' })).put).toMatchObject({ generatedAt: 41 })
+    // ...while the same reply, not held, is dropped once the pane waits on nothing (its own answer is what it shows).
+    expect(judge(s, reply({ seq: 3, got: W(41), from: 3, adopted: true }))).toEqual({ drop: true })
   })
 
   it('a held world older than a failure applied since stays held off; a failure that brought a newer world shows it, with its banner', () => {
@@ -246,6 +280,17 @@ describe('replyGate: EndedRuns (the bound)', () => {
     expect(e.has(7)).toBe(true)
     e.settle(1)
     expect(e.size).toBe(0)
+  })
+
+  it('an end heard with only the request it followed out is kept while that request is out, whatever else is answered', () => {
+    const e = new EndedRuns()
+    e.send(1)
+    e.end(7) // heard after request 1 was sent: its answer may name run 7
+    e.send(2)
+    e.settle(2)
+    expect(e.has(7)).toBe(true)
+    e.settle(1)
+    expect(e.has(7)).toBe(false)
   })
 
   it('an end is let go only once the oldest request sent before it is answered', () => {
