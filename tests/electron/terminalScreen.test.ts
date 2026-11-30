@@ -230,6 +230,22 @@ describe('the prompt mark\'s cell and logical lines (HOLD-C R6)', () => {
     expect(marked(`$ ${MARK}${'a'.repeat(18)} \rbc`).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bc', oneLine: true, after: '' })
   })
 
+  it('zsh\'s margin redraw keeps one logical line (HOLD-C R8 ruling 3): the row was reached by the autowrap, and no line feed came into it', async () => {
+    // 20 columns: "$ " and 18 letters fill the row; ZLE writes a space (the autowrap), "\r", an erase from the first cell, the next
+    // letter, "\r" and the letter again. xterm clears the new row's isWrapped on that erase (wrappedRows follows it), but the line is one.
+    const raw = `$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\rbcd`
+    expect(marked(raw).promptLine()).toEqual({ text: 'a'.repeat(18) + 'bcd', oneLine: true, after: '' })
+    expect(marked(raw).wrappedRows()).toEqual([false, false, false, false, false, false])
+    expect(await xtermRows(raw, 20, 6)).toEqual(['$ ' + 'a'.repeat(18), 'bcd', '', '', '', ''])
+    // Twice over, the row after it too.
+    const two = `$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\r${'b'.repeat(20)} \r${E}[Kc\rcd`
+    expect(marked(two).promptLine()).toEqual({ text: 'a'.repeat(18) + 'b'.repeat(20) + 'cd', oneLine: true, after: '' })
+    // A line feed into the row still breaks it, with or without the redraw; so does a row the autowrap never reached.
+    expect(marked(`$ ${MARK}${'a'.repeat(18)} \r${E}[Kb\rbcd${E}[1A\n`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`$ ${MARK}${'a'.repeat(18)}\r\n${E}[Kb\rbcd`).promptLine()!.oneLine).toBe(false)
+    expect(marked(`$ ${MARK}ab\r\n${E}[2;1H${E}[Kbcd`).promptLine()!.oneLine).toBe(false)
+  })
+
   it('a line feed after a row that is not full is a line entered: not one logical line', () => {
     expect(marked(`$ ${MARK}claude\r\nWelcome`).promptLine()).toEqual({ text: 'claude' + ' '.repeat(12) + 'Welcome', oneLine: false, after: '' })
     // bash 3.2's long prompt wrapped, a line entered at it: the break after the typed text is a line feed.
