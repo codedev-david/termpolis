@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, groundTurns, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, groundTurns, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, poseMoved, POSE_STILL, stillWatch, TURN_STILL, ZOOM_STILL } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -1024,5 +1024,84 @@ describe('pixelBudgetRatio', () => {
     const r = pixelBudgetRatio(2, 3840, 2160, SOFTWARE_MAX_PIXELS)
     expect(3840 * r * 2160 * r).toBeCloseTo(SOFTWARE_MAX_PIXELS, 0)
     expect(pixelBudgetRatio(1.5, 0, 0, SOFTWARE_MAX_PIXELS)).toBe(1.5) // no area: the ratio as wanted
+  })
+})
+
+describe('poseMoved (look plan A2.1 Round 15): the frame loop finds the camera moving from its pose, past POSE_STILL, TURN_STILL or ZOOM_STILL', () => {
+  type Pose = Parameters<typeof poseMoved>[0]
+  const pose = (over: Partial<Pose> = {}): Pose => ({ pos: { x: 26.8, y: 50.9, z: 107.2 }, target: { x: 0.3, y: 0, z: -1.2 }, turn: { x: 0, y: 0, z: 0, w: 1 }, zoom: 4, ...over })
+  const by = (p: { x: number; y: number; z: number }, axis: 'x' | 'y' | 'z', d: number): { x: number; y: number; z: number } => ({ ...p, [axis]: p[axis] + d })
+  /** A turn of `rad` about the vertical, as a unit quaternion. */
+  const turned = (rad: number): Pose['turn'] => ({ x: 0, y: Math.sin(rad / 2), z: 0, w: Math.cos(rad / 2) })
+
+  it('the same pose has not moved; a pose with none yet (NaN) has', () => {
+    expect(poseMoved(pose(), pose())).toBe(false)
+    const none = pose({ pos: { x: NaN, y: NaN, z: NaN }, target: { x: NaN, y: NaN, z: NaN }, turn: { x: NaN, y: NaN, z: NaN, w: NaN }, zoom: NaN })
+    expect(poseMoved(none, pose())).toBe(true)
+  })
+
+  it('a rounding error at the scene\'s scale (the target clamp\'s, about 1e-13) is no move', () => {
+    const p = pose()
+    expect(poseMoved(p, pose({ target: by(p.target, 'x', 1e-13), pos: by(p.pos, 'z', -1e-13) }))).toBe(false)
+  })
+
+  test.each([['pos'], ['target']] as Array<['pos' | 'target']>)('its %s by 0.9 POSE_STILL along any one axis: still; by 1.1: moved', (part) => {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const p = pose()
+      expect(poseMoved(p, pose({ [part]: by(p[part], axis, 0.9 * POSE_STILL) }))).toBe(false)
+      expect(poseMoved(p, pose({ [part]: by(p[part], axis, 1.1 * POSE_STILL) })), `${part}.${axis}`).toBe(true)
+      expect(poseMoved(p, pose({ [part]: by(p[part], axis, -1.1 * POSE_STILL) })), `${part}.${axis} back`).toBe(true)
+    }
+  })
+
+  it('a move under POSE_STILL on each axis that adds up past it (0.7 of it on all three): moved', () => {
+    const p = pose()
+    const d = 0.7 * POSE_STILL
+    expect(poseMoved(p, pose({ pos: { x: p.pos.x + d, y: p.pos.y + d, z: p.pos.z + d } }))).toBe(true)
+  })
+
+  it('turned by 0.9 TURN_STILL: still; by 1.1: moved; the same turn written as its negative quaternion: still', () => {
+    expect(poseMoved(pose(), pose({ turn: turned(0.9 * TURN_STILL) }))).toBe(false)
+    expect(poseMoved(pose(), pose({ turn: turned(1.1 * TURN_STILL) }))).toBe(true)
+    expect(poseMoved(pose({ turn: turned(-1.1 * TURN_STILL) }), pose())).toBe(true)
+    const q = turned(0.3)
+    expect(poseMoved(pose({ turn: q }), pose({ turn: { x: -q.x, y: -q.y, z: -q.z, w: -q.w } }))).toBe(false)
+  })
+
+  it('zoomed by 0.9 ZOOM_STILL of its zoom: still; by 1.1: moved (a share of the zoom, not a step of ZOOM_STILL)', () => {
+    expect(poseMoved(pose(), pose({ zoom: 4 * (1 + 0.9 * ZOOM_STILL) }))).toBe(false)
+    expect(poseMoved(pose(), pose({ zoom: 4 * (1 + 1.1 * ZOOM_STILL) }))).toBe(true)
+    expect(poseMoved(pose(), pose({ zoom: 4 * (1 - 1.1 * ZOOM_STILL) }))).toBe(true)
+  })
+
+  it("stillWatch: the first pose has moved; a drift of 0.6 POSE_STILL a frame counts on the frame it adds up past it, measured from there on", () => {
+    const watch = stillWatch()
+    const p = pose()
+    expect(watch(p)).toBe(true)
+    expect(watch(p)).toBe(false)
+    const step = (k: number): Pose => pose({ pos: by(p.pos, 'x', k * 0.6 * POSE_STILL) })
+    expect(watch(step(1))).toBe(false)
+    expect(watch(step(2))).toBe(true) // 1.2 POSE_STILL from where it was last found moving
+    expect(watch(step(3))).toBe(false) // 0.6 from there
+    expect(watch(step(4))).toBe(true)
+  })
+
+  it("stillWatch keeps a copy of the pose it found moving: the caller's vectors moving on are measured from it", () => {
+    const watch = stillWatch()
+    const live = pose()
+    expect(watch(live)).toBe(true)
+    live.pos.x += 2 * POSE_STILL
+    expect(watch(live), 'pos').toBe(true)
+    live.target.z += 2 * POSE_STILL
+    expect(watch(live), 'target').toBe(true)
+    Object.assign(live.turn, turned(2 * TURN_STILL))
+    expect(watch(live), 'turn').toBe(true)
+    live.zoom *= 1 + 2 * ZOOM_STILL
+    expect(watch(live), 'zoom').toBe(true)
+    expect(watch(live)).toBe(false)
+  })
+
+  it('the thresholds, in world units, radians and a share of the zoom', () => {
+    expect([POSE_STILL, TURN_STILL, ZOOM_STILL]).toEqual([1e-3, 1e-4, 1e-6])
   })
 })

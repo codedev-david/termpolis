@@ -9,7 +9,8 @@
 // out a divider's drag (Codex R15 Medium and Opus R14-2, as designed by the lead's ruling).
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { createThreeRenderer, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, resizeHost, sceneOf, smallText, withData, withHarness } from './threeHarness'
@@ -1157,13 +1158,65 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
       }
       const at = drawn(c.r)
       expect(at - from).toBeGreaterThan(20) // frames were drawn during the search (the edges' packets loop)
-      cameraOf().position.x += 1e-4 // under OrbitControls' change: the frame that finds it is not `moving`
+      cameraOf().position.x += 1e-4 // under POSE_STILL (OrbitControls' change too): the frame that finds it is not `moving`
       const hand = cameraOf().position.clone()
       for (let i = 0; i < 30 && !framed(c.r); i++) h.frames.step()
       expect(held(c.r)).toBeNull()
       // rest-no-quiet: a rest counted from a frame during the search (none of them `moving`) would date from before
       expect(c.r.motionState().framedAt).toBeGreaterThan(at)
       expect(cameraOf().position.distanceTo(hand)).toBeLessThan(1e-9) // the dropped search moved nothing
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  /** The overview landed at once (reduced motion), its tasks run. */
+  const atOverview = (): Ctx => {
+    const c = base()
+    void c.r.overview(false)
+    settleAll()
+    return c
+  }
+
+  it("real OrbitControls at the overview's pose: update() answers a change on every call while the pose stands still (its clamp of the target rounds)", () => {
+    const c = atOverview()
+    try {
+      const { pos, target } = c.r.getCamera()
+      const eye = new THREE.PerspectiveCamera(55, 800 / 600, 0.1, 5000)
+      eye.position.set(pos[0], pos[1], pos[2])
+      const controls = new OrbitControls(eye, document.createElement('div'))
+      try {
+        controls.enableDamping = true
+        controls.target.set(target[0], target[1], target[2])
+        controls.update() // the first, from no last pose
+        const p0 = eye.position.clone()
+        const t0 = controls.target.clone()
+        const q0 = eye.quaternion.clone()
+        const answers: boolean[] = []
+        for (let i = 0; i < 10; i++) answers.push(controls.update())
+        expect(answers).toEqual(new Array(10).fill(true))
+        expect(eye.position.distanceTo(p0)).toBeLessThan(1e-9)
+        expect(controls.target.distanceTo(t0)).toBeLessThan(1e-9)
+        expect(8 * (1 - Math.abs(eye.quaternion.dot(q0)))).toBeLessThan(1e-12)
+      } finally {
+        controls.dispose()
+      }
+    } finally {
+      c.r.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('the overview landed, the camera standing still there: framed, and the loop sleeps within SETTLE_FRAMES frames of the frame that found it at rest', () => {
+    const c = atOverview()
+    try {
+      for (let i = 0; i < 300 && !framed(c.r); i++) cycle(1)
+      expect(framed(c.r)).toBe(true)
+      const restFrame = c.r.motionState().framedAt as number
+      sleep(c.r)
+      expect(drawn(c.r) - restFrame).toBeLessThanOrEqual(SETTLE_FRAMES)
+      expect(held(c.r)).toBeNull()
     } finally {
       c.r.dispose()
       vi.useRealTimers()
