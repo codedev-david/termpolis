@@ -110,6 +110,19 @@ describe('replyGate: the opening', () => {
     expect(s.taken).toBeNull()
     expect(s.applied).toBe(1)
   })
+
+  // The pane never hands the gate such an opening (every ordering below pins that it comes first, with no failure said and
+  // no first map shown): this is the guard that keeps the gate to it, so a change that breaks it never misapplies one.
+  it("a current opening handed to the gate after a failure said or over a first map is dropped, never applied over them (FLAKES R10, lead pin)", () => {
+    const failed = state({ error: 'no source files found', failSeq: 4 })
+    for (const got of [W(44), M(3), null]) {
+      const v = judge(failed, reply({ source: 'opening', seq: 5, got }))
+      expect(v).toEqual({ drop: true })
+      expect(next(failed, v)).toBe(failed)
+    }
+    const mapped = state({ shown: M(3), taken: 3 })
+    for (const got of [W(44), M(4), null]) expect(judge(mapped, reply({ source: 'opening', seq: 1, got }))).toEqual({ drop: true })
+  })
 })
 
 describe('replyGate: a full world shown', () => {
@@ -250,6 +263,7 @@ const perms = <T,>(xs: T[]): T[][] => (xs.length <= 1 ? [xs] : xs.flatMap((x, i)
 const at = (d: WorldReply | null): number => d?.generatedAt ?? -1
 const isMap = (d: WorldReply | null): boolean => d?.provisional === true
 
+let currents = 0
 function play(open: Opening, order: Ev[]): void {
   const ended = new EndedRuns()
   let n = 0
@@ -275,6 +289,12 @@ function play(open: Opening, order: Ev[]): void {
     let r: Reply | null = null
     if (ev === 'opening' || ev === 'watcher' || ev === 'failure') {
       r = answers[ev]
+      // The opening comes first: answered current, it finds no failure said and no first map shown (FLAKES R10, lead pin:
+      // the opening's clears check went on it).
+      if (ev === 'opening' && r.gen === s.gen && r.seq >= s.applied) {
+        currents++
+        expect(s.failSeq === 0 && s.error === null && !isMap(s.shown), `${where}: a current opening after a failure or a first map`).toBe(true)
+      }
       const v = judge(s, r)
       s = next(s, v)
       // The opening answered with no compile to start follows the project's run: main answers the attach with run 3,
@@ -318,7 +338,10 @@ describe('replyGate: every ordering keeps the invariants', () => {
     it(`the opening ${open}: all ${perms(EVENTS).length} orderings`, () => {
       const all = perms(EVENTS)
       expect(all).toHaveLength(720)
+      currents = 0
       for (const order of all) play(open, order)
+      // The opening is answered current in every ordering that answers it before any other reply and before Try again.
+      expect(currents).toBeGreaterThan(0)
     })
   }
 })

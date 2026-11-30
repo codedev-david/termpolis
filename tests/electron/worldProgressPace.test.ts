@@ -301,6 +301,40 @@ describe('paceProgress', () => {
       expect(send.mock.calls.every(([e]) => e.done === true && e.projectKey === 'k' && e.root === 'C:/repo')).toBe(true)
     })
 
+    // FLAKES R10 (lead pin): the pane's done handler ends the run the event names, with no check that it names one, so every
+    // done this sends names its run: only a run's end says it is over, and progress pushed saying so is dropped, whichever
+    // way it would have gone (a lane's first event, a new stage, the end, within the interval, of no run).
+    it('every done sent names its run: only a run ends with done, and progress pushed saying done is dropped on every path (FLAKES R10, lead pin)', () => {
+      const send = vi.fn()
+      const p = paceProgress(send)
+      const owner = { root: 'C:/repo', key: 'k' }
+      const run = p.begin({ ...owner, ask: 2 })
+      expect(p.openRun(owner)).toBe(run)
+      p.push({ ...ev(5), run, done: true }) // its lane's first event
+      p.push({ ...ev(10), run })
+      p.push({ ...ev(20), run, done: true }) // within the interval
+      p.push({ ...ev(20, 'layout'), run, done: true }) // a new stage
+      p.push({ ...ev(100, 'layout'), run, done: true }) // the end
+      p.push({ ...ev(10, 'structure', 'o'), root: 'C:/other', done: true }) // of no run
+      p.push({ ...ev(30), run })
+      vi.advanceTimersByTime(PROGRESS_PACE_MS)
+      p.end(run)
+      const other = { root: 'C:/b', key: 'b' }
+      const second = p.begin(other)
+      expect(p.openRun(other)).toBe(second)
+      p.drop('b', 'C:/b')
+      p.end(second)
+      p.stop()
+      const sent = send.mock.calls.map(([e]) => e as WorldProgressEvent)
+      expect(sent.every((e) => e.done === undefined || typeof e.run === 'number')).toBe(true)
+      expect(sent).toEqual([
+        { ...ev(10), run, ask: 2 },
+        { ...ev(30), run, ask: 2 },
+        { root: 'C:/repo', projectKey: 'k', stage: '', pct: 100, run, ask: 2, done: true },
+        { root: 'C:/b', projectKey: 'b', stage: '', pct: 100, run: second, done: true }
+      ])
+    })
+
     it("askOf gives an open run's ask: none for a run begun without one, an ended run or one never begun", () => {
       const p = paceProgress(vi.fn())
       const asked = p.begin({ root: 'C:/repo', key: 'k', ask: 9 })

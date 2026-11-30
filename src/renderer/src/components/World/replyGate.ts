@@ -132,12 +132,17 @@ function opening(s: GateState, r: Reply, stale: boolean, advance: number): Verdi
     }
     return DROP
   }
+  // A current opening that brings a world, a first map or none is the first reply of its visit the pane applies (below):
+  // no failure of the visit is said yet (its failSeq is the visit's 0) and no first map is shown. One handed to the gate
+  // after either is dropped, never applied over what the pane says and shows (FLAKES R10, lead: the invariant the
+  // opening's clears check went on, pinned).
+  if (s.failSeq !== 0 || isMap(s.shown)) return DROP
   if (got === null) return { drop: false, advance, compile: true }
   if (isWorld(s.shown) && isMap(got)) return DROP
   // A current opening is the first reply of its visit the pane applies: any other was sent after it (the visit's numbers
   // come from one counter), and applied it would make this one stale. So no failure of the visit is said yet (its failSeq
-  // is the visit's 0) and no first map is shown (only a reply the gate applied puts one): what it brings clears (FLAKES
-  // R10, the clears check here was dead code, its other arm never reached).
+  // is the visit's 0) and no first map is shown (only a reply the gate applied puts one; the guard above holds the gate
+  // to it): what it brings clears (FLAKES R10, the clears check here was dead code, its other arm never reached).
   return { drop: false, advance, put: got, ...(isMap(got) ? {} : { taken: null }), error: null }
 }
 

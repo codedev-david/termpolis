@@ -85,6 +85,9 @@ export function paceProgress(send: (e: WorldProgressEvent) => void, ms = PROGRES
   }
   return {
     push: (pushed) => {
+      // Only a run's end says it is over, with its number (end, below): progress pushed saying so is no run's end, and is
+      // dropped, so every done the page hears names its run (FLAKES R10, lead: the pane's done handler goes on it).
+      if (pushed.done !== undefined) return
       const now = Date.now()
       // A run's progress is its own run's only, while that run is open; progress of no run is its project's.
       const run = pushed.run === undefined ? undefined : runs.find((r) => r.id === pushed.run)
