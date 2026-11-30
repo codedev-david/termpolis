@@ -1,0 +1,5 @@
+[
+  {"id": "t13-ribbondraws-visible", "file": "src/renderer/src/world/engine/threeRenderer.ts", "find": "ribbons.filter((rb) => rb.mesh.visible).length", "replace": "ribbons.length", "tests": ["tests/renderer/world/threeRenderer.scene.test.ts"]},
+  {"id": "t13-ribbondraws-zero", "file": "src/renderer/src/world/engine/threeRenderer.ts", "find": "ribbonDraws: ribbons.filter((rb) => rb.mesh.visible).length", "replace": "ribbonDraws: 0", "tests": ["tests/renderer/world/threeRenderer.scene.test.ts"]},
+  {"id": "t13-probe-region", "file": "src/renderer/src/components/World/WorldView.tsx", "find": "cameraRegion: () => viewer.cameraRegion() }", "replace": "cameraRegion: () => [] }", "tests": ["tests/renderer/world/WorldView.test.tsx"]}
+]
