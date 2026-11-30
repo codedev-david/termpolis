@@ -12,6 +12,7 @@
 //   (d) a daemon, Windows' nearest thing to setsid with stdio 'ignore': started detached with no stdio by an
 //       intermediate that exits at once (no parent left, no console, no pipes).
 // With the job, terminate() must leave none of them alive within 5 s, and activeCount() must reach 0.
+// The root and the intermediates are detached (no console), so the job's member count is exact (TREE_MEMBERS).
 // The negative control is today's path: with TERMPOLIS_NO_RUN_JOB=1 loadWinJob answers null and the tree is ended by
 // taskkill /T (endProcessTree), which walks parent pids down from the live root, so (c) and (d), whose parents are
 // gone, survive it.
@@ -36,6 +37,11 @@ const DEAD_WITHIN_MS = 5_000
 
 interface TreePids { root: number; a: number; b: number; cMid: number; c: number; dMid: number; d: number }
 const DESCENDANTS = ['a', 'b', 'c', 'd'] as const
+/** The job's members once the tree is up: root, (a), the console host Windows gives (a), (b), (c), (d). Only (a) is
+ *  a console process: the root and the intermediates are detached, and (b), (c), (d) are detached. (a)'s parent has
+ *  no console, so Windows makes (a) one, and (a) is in the job before that host starts, so the host joins it. The
+ *  intermediates have exited by then (the root waited for them). The member test below shows the host is (a)'s. */
+const TREE_MEMBERS = 6
 
 let dir = ''
 let rootScript = ''
@@ -48,38 +54,43 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'tp-winjob-'))
   rootScript = join(dir, 'root.cjs')
   const midScript = join(dir, 'mid.cjs')
-  const sleep = "setTimeout(() => {}, 120000)"
+  // A stand-in writes its ready file from its own JavaScript, so by then its start-up (console attach included)
+  // is over; then it sleeps.
+  const sleep = "require('fs').writeFileSync(process.argv[1], '1'); setTimeout(() => {}, 120000)"
   writeFileSync(midScript, [
     "const { spawn } = require('child_process')",
     "const { renameSync, writeFileSync } = require('fs')",
-    "const [kind, out] = process.argv.slice(2)",
-    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(sleep)}], { detached: true, windowsHide: true, stdio: kind === 'c' ? 'inherit' : 'ignore' })`,
+    "const [kind, out, ready] = process.argv.slice(2)",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(sleep)}, ready], { detached: true, windowsHide: true, stdio: kind === 'c' ? 'inherit' : 'ignore' })`,
     "writeFileSync(out + '.tmp', String(child.pid))",
     "renameSync(out + '.tmp', out)",
     'process.exit(0)',
-  ].join('\n'))
+  ].join('
+'))
   writeFileSync(rootScript, [
     "const { spawn } = require('child_process')",
     "const { readFileSync, renameSync, writeFileSync } = require('fs')",
     "const out = process.argv[2]",
-    `const sleeper = (opts) => spawn(process.execPath, ['-e', ${JSON.stringify(sleep)}], { windowsHide: true, stdio: 'inherit', ...opts })`,
+    `const sleeper = (name, opts) => spawn(process.execPath, ['-e', ${JSON.stringify(sleep)}, out + '.ready-' + name], { windowsHide: true, stdio: 'inherit', ...opts })`,
+    // The intermediates are detached (no console), so none leaves a console host behind when it exits.
     "const viaMid = (kind) => new Promise((done) => {",
-    `  const file = out + '.' + kind`,
-    `  const mid = spawn(process.execPath, [${JSON.stringify(midScript)}, kind, file], { windowsHide: true, stdio: 'inherit' })`,
+    "  const file = out + '.' + kind",
+    `  const mid = spawn(process.execPath, [${JSON.stringify(midScript)}, kind, file, out + '.ready-' + kind], { detached: true, windowsHide: true, stdio: 'inherit' })`,
     "  mid.on('exit', () => done({ mid: mid.pid, pid: Number(readFileSync(file, 'utf8')) }))",
     "})",
     // Nothing starts before the test says go, which it says only after assign() returned.
     "process.stdin.once('data', async () => {",
-    "  const a = sleeper({})",
-    "  const b = sleeper({ detached: true })",
+    "  const a = sleeper('a', {})",
+    "  const b = sleeper('b', { detached: true })",
     "  const c = await viaMid('c')",
     "  const d = await viaMid('d')",
     "  const pids = { root: process.pid, a: a.pid, b: b.pid, cMid: c.mid, c: c.pid, dMid: d.mid, d: d.pid }",
     "  writeFileSync(out + '.tmp', JSON.stringify(pids))",
     "  renameSync(out + '.tmp', out)",
     "})",
-    sleep,
-  ].join('\n'))
+    'setTimeout(() => {}, 120000)',
+  ].join('
+'))
 })
 
 function isAlive(pid: number): boolean {
@@ -107,7 +118,10 @@ async function msUntilDead(pid: number, since: number, withinMs = DEAD_WITHIN_MS
 /** Starts the stand-in tree; `job` (when given) takes the root in the same synchronous turn as the spawn. */
 async function startTree(job: WinJob | null): Promise<{ child: ChildProcessWithoutNullStreams; pids: TreePids; assigned: number | null; closed: Promise<void> }> {
   const pidsFile = join(dir, `pids-${++seq}.json`)
-  const child = spawn(process.execPath, [rootScript, pidsFile], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  // Detached: the root has no console at all. A root with a console of its own (pipes and windowsHide give it
+  // CREATE_NO_WINDOW) launches its console host during its own start-up, which races the assign below, so whether
+  // that host is in the job was luck (green 46332524288 counted it). With no console nothing can start before assign.
+  const child = spawn(process.execPath, [rootScript, pidsFile], { detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   const assigned = job ? job.assign(child.pid!) : null
   children.push(child)
   if (child.pid) unverified.add(child.pid)
@@ -125,6 +139,12 @@ async function startTree(job: WinJob | null): Promise<{ child: ChildProcessWitho
   }
   const pids = JSON.parse(readFileSync(pidsFile, 'utf8')) as TreePids
   for (const k of DESCENDANTS) unverified.add(pids[k])
+  for (const k of DESCENDANTS) {
+    while (!existsSync(`${pidsFile}.ready-${k}`)) {
+      if (Date.now() > until) throw new Error(`(${k}) never started`)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+  }
   return { child, pids, assigned, closed }
 }
 
@@ -157,8 +177,7 @@ describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)',
     const { pids, assigned, closed } = await startTree(job)
     expect(assigned).toBe(0)
     for (const k of ['root', ...DESCENDANTS] as const) expect(isAlive(pids[k]), `${k} should be running`).toBe(true)
-    // root, a, b, c, d (the two intermediates have exited).
-    expect(job!.activeCount()).toBe(5)
+    expect(job!.activeCount()).toBe(TREE_MEMBERS)
 
     const t0 = Date.now()
     expect(job!.terminate()).toBe(true)
@@ -175,6 +194,29 @@ describe.skipIf(!onWindowsCi)('Job Object addon on real processes (Windows CI)',
     expect(pipesClosedMs).not.toBeNull()
     expect(emptyMs).not.toBeNull()
     job!.close()
+  }, 60_000)
+
+  it('the members are exactly the tree: ending (a) takes it and its console host out, the rest stay until terminate', async () => {
+    const job = need(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).createJob()!
+    const { pids, assigned } = await startTree(job)
+    expect(assigned).toBe(0)
+    expect(job.activeCount()).toBe(TREE_MEMBERS)
+    const waitCount = async (n: number): Promise<number> => {
+      const until = Date.now() + DEAD_WITHIN_MS
+      while (job.activeCount() !== n && Date.now() <= until) await new Promise((r) => setTimeout(r, 25))
+      return job.activeCount()
+    }
+    process.kill(pids.a)
+    expect(await msUntilDead(pids.a, Date.now())).not.toBeNull()
+    // (a) and the console host it alone used: root, (b), (c), (d) are left.
+    expect(await waitCount(4)).toBe(4)
+    process.kill(pids.b)
+    expect(await msUntilDead(pids.b, Date.now())).not.toBeNull()
+    expect(await waitCount(3)).toBe(3)
+    expect(job.terminate()).toBe(true)
+    expect(await waitCount(0)).toBe(0)
+    for (const k of ['root', 'c', 'd'] as const) expect(await msUntilDead(pids[k], Date.now()), k).not.toBeNull()
+    job.close()
   }, 60_000)
 
   it('negative control: with TERMPOLIS_NO_RUN_JOB=1 there is no job, and taskkill /T leaves (c) and (d) running', async () => {
