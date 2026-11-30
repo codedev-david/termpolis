@@ -24,10 +24,13 @@
  * Endpoint security: this file talks to kernel32 only (plus the N-API calls into the host). The process is
  * opened with exactly the two rights AssignProcessToJobObject needs and the handle is closed straight away.
  * It never lists processes or a job's members, never reads or writes another process's memory and never
- * starts a thread in another process. tests/electron/winjobStatic.test.ts holds this file to that: every name
- * in it is on a closed list (the Win32 calls on a fixed list, each only ever called directly, never taken as a
- * pointer), the preprocessor lines are fixed (no macro can build or rename a call), the job information
- * classes are named constants, and the built module's import table is pinned.
+ * starts a thread in another process. tests/electron/winjobStatic.test.ts holds this file to that, over its
+ * tokens (comments gone, line splices joined, adjacent strings merged): every name in it is on a closed list;
+ * every function it names (Win32, N-API, C or its own) is only ever called directly by name, except the five
+ * methods and the finalizer it hands to N-API; its one typedef is RunJob; it declares only its own names, so
+ * nothing shadows a Win32 or N-API name; its preprocessor lines and binding.gyp are fixed (no macro, define,
+ * include folder or forced include can build or rename a call); the job information classes are named
+ * constants; and the built module's import table is pinned.
  */
 #ifndef NAPI_VERSION
 #define NAPI_VERSION 8
@@ -158,9 +161,10 @@ static napi_value js_assign(napi_env env, napi_callback_info info) {
     napi_throw_type_error(env, WINJOB_ARG_ERROR, "expected a pid (a number)");
     return NULL;
   }
-  /* A pid is a whole number from 1 to 4294967295, checked before the conversion to DWORD, which C leaves
-   * undefined for NaN, an infinity or a value out of range. Every comparison with NaN is false, so NaN
-   * fails the range test; the conversion back to double catches a fraction. */
+  /* A pid is a whole number from 1 to 4294967295, checked on the double before the conversion to DWORD,
+   * which C leaves undefined for NaN, an infinity or a value out of range. Every comparison with NaN is
+   * false, so NaN fails the range test. In range, the conversion is defined (it drops any fraction), so a
+   * fraction is caught by converting back and comparing: no library call, nothing new imported. */
   if (!(pid_value >= 1.0 && pid_value <= 4294967295.0)) return number_of(env, ERROR_INVALID_PARAMETER);
   pid = (DWORD)pid_value;
   if ((double)pid != pid_value) return number_of(env, ERROR_INVALID_PARAMETER);

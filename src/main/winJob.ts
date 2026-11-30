@@ -9,23 +9,37 @@
 //   - packaged: <resourcesPath>/native/termpolis_winjob.node (electron-builder extraResources);
 //   - development: <repo>/native/winjob/build/Release/termpolis_winjob.node (node-gyp's output).
 // Never from userData, the temp folder, the working directory or a module search path. Only that exact file is
-// loaded, with process.dlopen: it must be a regular file (not a link) whose real path is the path asked for (no
-// linked folder on the way), and no module search runs, so a planted termpolis_winjob.node.js, a
-// termpolis_winjob.node/ folder (index.js, package.json) or a link to a file elsewhere is never loaded or run.
-// What this does NOT cover: a file swapped in at that exact path. In a per-user install the resources folder is
-// itself writable by the user, so anything running as the user could replace the addon there just as it could
-// replace app.asar; that is for code signing and the install location (round 2), not for this loader.
+// loaded, with process.dlopen: it must be a regular file (not a link), and its real path must be EXACTLY the real
+// path of the root (the resources folder, or the repo) with the fixed path above joined on, compared as strings on
+// every OS. Both sides are canonicalised by the same call, so a root reached by another name (an 8.3 short name, a
+// subst or mapped drive, a \\?\ prefix, a junction to the whole root, a root in other case) still loads, while a
+// linked folder below the root, or a folder whose real name differs from the fixed one even only in case, is
+// refused. No module search runs, so a planted termpolis_winjob.node.js, a termpolis_winjob.node/ folder (index.js,
+// package.json) or a link to a file elsewhere is never loaded or run. A refused or failed load is logged once (the
+// main log; a refusal names only the two paths it compared).
+// What this does NOT cover:
+//   - A file swapped in at that exact path. In a per-user install the resources folder is itself writable by the
+//     user, so anything running as the user could replace the addon there just as it could replace app.asar; that
+//     is for code signing and the install location, not for this loader.
+//   - The moment between the checks and the load (an accepted limit). process.dlopen takes only a path, so the file
+//     or a folder on its path could be swapped after the checks and before the load. Doing that needs write access
+//     to the install folder, and with that app.asar can be replaced anyway.
 //
 // loadWinJob() answers null, and the caller keeps today's taskkill path, when:
 //   - this is not Windows;
 //   - TERMPOLIS_NO_RUN_JOB=1 (the kill switch: a machine where the job breaks an agent can turn it off);
-//   - the addon is not there, fails to load, or does not have the expected functions.
+//   - the addon is not there, is refused, fails to load, or does not have the expected functions.
 
 import { lstatSync, realpathSync } from 'fs'
 import path from 'path'
 import { app } from 'electron'
+import { logToApp } from './appLog'
 
 export const WINJOB_ADDON_NAME = 'termpolis_winjob.node'
+
+/** Where the addon sits under its root: packaged (under resourcesPath) and in development (under the repo). */
+const PACKAGED_PLACE = ['native', WINJOB_ADDON_NAME] as const
+const DEV_PLACE = ['native', 'winjob', 'build', 'Release', WINJOB_ADDON_NAME] as const
 
 /** The kill switch: TERMPOLIS_NO_RUN_JOB=1 turns run containment off and every run goes back to taskkill. */
 export const NO_RUN_JOB_ENV = 'TERMPOLIS_NO_RUN_JOB'
@@ -78,35 +92,57 @@ export interface WinJobDeps {
   /** The folder that holds native/winjob in development (the repo root). */
   devRoot?: string
   load?: (absolutePath: string) => unknown
+  /** Where a refused or failed load is reported. Production: the main log. */
+  log?: (line: string) => void
+}
+
+interface AddonPlace { root: string; inside: readonly string[]; file: string }
+
+/** The addon's root and its fixed place under it, or null when the root is not an absolute path. */
+function addonPlace(deps: WinJobDeps): AddonPlace | null {
+  const packaged = deps.isPackaged ?? app?.isPackaged === true
+  const root = packaged ? deps.resourcesPath ?? process.resourcesPath ?? '' : deps.devRoot ?? path.join(__dirname, '..', '..')
+  if (!path.isAbsolute(root)) return null
+  const inside = packaged ? PACKAGED_PLACE : DEV_PLACE
+  return { root, inside, file: path.join(root, ...inside) }
 }
 
 /** Where the addon must be, or null when that place is not an absolute path (nothing is loaded then). */
 export function winJobAddonPath(deps: WinJobDeps = {}): string | null {
-  const packaged = deps.isPackaged ?? app?.isPackaged === true
-  const file = packaged
-    ? path.join(deps.resourcesPath ?? process.resourcesPath ?? '', 'native', WINJOB_ADDON_NAME)
-    : path.join(deps.devRoot ?? path.join(__dirname, '..', '..'), 'native', 'winjob', 'build', 'Release', WINJOB_ADDON_NAME)
-  return path.isAbsolute(file) ? file : null
+  return addonPlace(deps)?.file ?? null
 }
 
 export function runJobDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env[NO_RUN_JOB_ENV] ?? '').trim() === '1'
 }
 
+/** A load refused by the checks in loadAddonFile. Its message names at most the two paths it compared. */
+class WinJobRefusal extends Error {}
+
 /**
- * Loads exactly `file` as a native module, or throws. It must be a regular file itself (lstat: a symlink is not
- * followed) and its real path must be `file` (no junction or linked folder on the way; Windows compares paths
- * without case). Then process.dlopen loads that file into a bare module: unlike require there is no module search,
- * so nothing next to it (a .node.js, a folder's index.js or package.json) is ever tried.
+ * Loads exactly `root`/`inside` as a native module, or throws. It must be a regular file itself (lstat: a symlink
+ * is not followed), and its real path must be exactly the real path of `root` with `inside` joined on: the same
+ * string, on every OS. So the root may be reached by any name, but nothing below it may be a link, and a folder
+ * whose real name differs from `inside` even only in case is refused. Then process.dlopen loads that real path into
+ * a bare module: unlike require there is no module search, so nothing next to it (a .node.js, a folder's index.js
+ * or package.json) is ever tried.
  */
-export function loadAddonFile(file: string): unknown {
-  if (!lstatSync(file).isFile()) throw new Error(`not a regular file: ${file}`)
+function loadAddonFile(root: string, inside: readonly string[]): unknown {
+  const file = path.join(root, ...inside)
+  if (!lstatSync(file).isFile()) throw new WinJobRefusal(`${file} is not a regular file`)
   const real = realpathSync.native(file)
-  const same = process.platform === 'win32' ? real.toLowerCase() === file.toLowerCase() : real === file
-  if (!same) throw new Error(`reached through a link: ${file} is ${real}`)
+  const expected = path.join(realpathSync.native(root), ...inside)
+  if (real !== expected) throw new WinJobRefusal(`its real path ${real} is not ${expected}`)
   const holder = { exports: {} as unknown }
-  process.dlopen(holder, file)
+  process.dlopen(holder, real)
   return holder.exports
+}
+
+/** Why a load failed, for the log: a refusal's own words, an error's code, and nothing else of the error. */
+function failureOf(err: unknown): string {
+  if (err instanceof WinJobRefusal) return err.message
+  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined
+  return typeof code === 'string' ? code : 'an error without a code'
 }
 
 function isAddon(value: unknown): value is WinJobAddon {
@@ -152,21 +188,27 @@ export function _resetWinJobForTests(): void {
   cached = undefined
 }
 
+/** One load, start to finish: the place, the file checks, the load and the check of what it exports. Any failure,
+ *  a throwing export included, is null and one log line, so the default load's cache keeps it too. */
 function tryLoad(deps: WinJobDeps): WinJobModule | null {
-  let addon: unknown
-  try {
-    const file = winJobAddonPath(deps)
-    if (file === null) return null
-    addon = (deps.load ?? loadAddonFile)(file)
-  } catch {
+  const log = deps.log ?? ((line: string): void => logToApp('warn', 'main', [line]))
+  const off = (why: string): null => {
+    log(`winjob: run containment is off this launch, the Job Object addon was not loaded: ${why}`)
     return null
   }
-  if (!isAddon(addon)) return null
-  const loaded = addon
-  return {
-    createJob() {
-      try { return wrapJob(loaded, loaded.createJob()) } catch { return null }
-    },
+  try {
+    const place = addonPlace(deps)
+    if (place === null) return off('its folder is not an absolute path')
+    const addon = deps.load ? deps.load(place.file) : loadAddonFile(place.root, place.inside)
+    if (!isAddon(addon)) return off('it does not export the expected functions')
+    const loaded: WinJobAddon = addon
+    return {
+      createJob() {
+        try { return wrapJob(loaded, loaded.createJob()) } catch { return null }
+      },
+    }
+  } catch (err) {
+    return off(failureOf(err))
   }
 }
 

@@ -110,13 +110,19 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** A probe's answer and the time it returned: the clock is read after the probe, never before (left to right). */
+function timed<T>(probe: () => T, clock: () => number): [T, number] {
+  return [probe(), clock()]
+}
+
 /** ms from `since` until `pid` was seen dead, or null when it was not seen dead by `deadline` (a time, not a span).
- *  Each probe is timed after it returns, so a death first seen after the deadline is null. */
-async function msUntilDead(pid: number, since: number, deadline = since + DEAD_WITHIN_MS): Promise<number | null> {
+ *  Each probe is timed after it returns, so a death first seen after the deadline is null. `alive` and `clock` are
+ *  for the self-check below. */
+async function msUntilDead(pid: number, since: number, deadline = since + DEAD_WITHIN_MS,
+  alive: (pid: number) => boolean = isAlive, clock: () => number = Date.now): Promise<number | null> {
   for (;;) {
-    const alive = isAlive(pid)
-    const now = Date.now()
-    if (!alive) {
+    const [up, now] = timed(() => alive(pid), clock)
+    if (!up) {
       unverified.delete(pid)
       return now > deadline ? null : now - since
     }
@@ -127,10 +133,10 @@ async function msUntilDead(pid: number, since: number, deadline = since + DEAD_W
 
 /** ms from `since` until the job's count was first read as 0, or null when it was not 0 by `deadline`; each read
  *  is timed after it returns. A read of -1 (the count could not be read) ends the wait as `unreadable`. */
-async function msUntilEmpty(job: WinJob, since: number, deadline: number): Promise<{ ms: number | null; unreadable: boolean }> {
+async function msUntilEmpty(job: Pick<WinJob, 'activeCount'>, since: number, deadline: number,
+  clock: () => number = Date.now): Promise<{ ms: number | null; unreadable: boolean }> {
   for (;;) {
-    const n = job.activeCount()
-    const now = Date.now()
+    const [n, now] = timed(() => job.activeCount(), clock)
     if (n === -1) return { ms: null, unreadable: true }
     if (n === 0) return { ms: now > deadline ? null : now - since, unreadable: false }
     if (now > deadline) return { ms: null, unreadable: false }
@@ -206,6 +212,35 @@ afterEach(() => {
 
 afterAll(() => {
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+})
+
+// The waits above, on a fake clock that each probe moves on, so a probe that returns past the deadline is seen there
+// (P3-4). Any OS: nothing here starts a process.
+describe('the deadline waits time each probe after it returns (self-check, any OS)', () => {
+  const fakeClock = (steps: number[]): { clock: () => number; step: () => void } => {
+    let t = 0
+    return { clock: () => t, step: () => { t += steps.shift() ?? 100 } }
+  }
+  const probe = <T>(c: { step: () => void }, answers: T[]): (() => T) => () => {
+    c.step()
+    return answers.length > 1 ? answers.shift()! : answers[0]
+  }
+
+  it('a death first seen after the deadline is null, and one seen by it is its time', async () => {
+    const late = fakeClock([100, 150])
+    expect(await msUntilDead(1, 0, 200, probe(late, [true, false]), late.clock)).toBeNull()
+    const early = fakeClock([100, 50])
+    expect(await msUntilDead(1, 0, 200, probe(early, [true, false]), early.clock)).toBe(150)
+  })
+
+  it('a count of 0 first read after the deadline is null, one read by it is its time, and -1 ends the wait as unreadable', async () => {
+    const late = fakeClock([100, 150])
+    expect(await msUntilEmpty({ activeCount: probe(late, [2, 0]) }, 0, 200, late.clock)).toEqual({ ms: null, unreadable: false })
+    const early = fakeClock([100, 50])
+    expect(await msUntilEmpty({ activeCount: probe(early, [2, 0]) }, 0, 200, early.clock)).toEqual({ ms: 150, unreadable: false })
+    const unread = fakeClock([10])
+    expect(await msUntilEmpty({ activeCount: probe(unread, [-1]) }, 0, 200, unread.clock)).toEqual({ ms: null, unreadable: true })
+  })
 })
 
 describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI)', () => {

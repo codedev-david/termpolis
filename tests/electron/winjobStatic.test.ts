@@ -3,12 +3,21 @@
 // list processes or a job's members, read or write another process's memory, or start a thread in one.
 //   1. an ALLOW-list over every C/H source under native/winjob (recursively, and every source binding.gyp lists),
 //      any OS, no build needed. A deny list of names can be dodged (a class by number, a name built by `##` or
-//      split across strings, a call through a pointer), so instead:
-//        - every identifier is on a closed list, and the Win32 calls on it are a fixed few, each only ever
-//          called directly by name (never taken as a value, so never aliased);
-//        - nothing is called through a pointer, a member, an index or a parenthesised expression;
-//        - the preprocessor lines are exactly the six the file needs (no macro can build or rename anything),
-//          with no `##`, no line splice, no digraph or trigraph, no escapes and no adjacent string literals;
+//      split across strings, a call through a pointer), so instead, over the source's TOKENS as the compiler
+//      reads them (line splices joined, every comment one space even across lines, adjacent strings merged):
+//        - every identifier is on a closed list;
+//        - every function on it (Win32, N-API, C and the file's own) appears only as a direct call, its name
+//          then "(", apart from the six value uses named in VALUE_USES (the five methods and the finalizer
+//          handed to N-API), counted exactly; never its address or a member;
+//        - nothing is called through a pointer: a call needs a function's name straight before "(", nothing
+//          may follow ")" or "]" with "(", there is no "(*" declarator, the one typedef is the RunJob struct
+//          token for token, and no type on the list is callable;
+//        - nothing declares a Win32, N-API or C name (so no local shadows the information-class constants);
+//        - the preprocessor lines are exactly the seven the file needs (no macro can build or rename anything),
+//          with no `##`, no line splice, no digraph or trigraph, no escapes, and no merged string that spells a
+//          name on the deny list;
+//        - binding.gyp is exactly the reviewed object: no include folders, defines past the fixed four, forced
+//          includes or flags (node-gyp's own node and Windows SDK header folders are the toolchain's);
 //        - each job information class is the one named constant its call needs, never a number or a cast;
 //        - OpenProcess asks for exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE;
 //      and the deny list below still runs over the raw text (comments included) and over winJob.ts.
@@ -116,8 +125,6 @@ const NAPI_NAMES = [
   'napi_number', 'napi_ok', 'napi_property_descriptor', 'napi_type_tag', 'napi_value', 'napi_valuetype',
 ]
 const C_WORDS = ['bool', 'char', 'const', 'double', 'else', 'false', 'if', 'return', 'size_t', 'sizeof', 'static', 'struct', 'typedef', 'uint32_t', 'void']
-// The C standard library calls it may make (from the standard headers in DIRECTIVES).
-const C_CALLS = ['trunc']
 // The file's own functions, and its own types, constants, variables and parameters.
 const LOCAL_FUNCTIONS = ['close_job', 'finalize_job', 'throw_win32', 'unwrap_job', 'number_of', 'js_create_job', 'js_assign', 'js_terminate', 'js_active_count', 'js_close']
 const LOCAL_NAMES = [
@@ -125,13 +132,31 @@ const LOCAL_NAMES = [
   'env', 'error', 'exports', 'external', 'handle', 'hint', 'info', 'job', 'js_code', 'js_message', 'limits', 'message',
   'number', 'pid', 'pid_value', 'process', 'props', 'result', 'tagged', 'type', 'undefined', 'value', 'win_error',
 ]
-const VOCABULARY = new Set([...WIN32_CALLS, ...WIN32_NAMES, ...NAPI_CALLS, ...NAPI_NAMES, ...C_WORDS, ...C_CALLS, ...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
-const CALLABLE = new Set([...WIN32_CALLS, ...NAPI_CALLS, ...C_CALLS, ...LOCAL_FUNCTIONS, 'NAPI_MODULE_INIT', 'if', 'return', 'sizeof'])
+const VOCABULARY = new Set([...WIN32_CALLS, ...WIN32_NAMES, ...NAPI_CALLS, ...NAPI_NAMES, ...C_WORDS, ...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
+// Every function the file may name. Each may appear only as a direct call (the name, then "("), apart from VALUE_USES.
+const FUNCTIONS = new Set([...WIN32_CALLS, ...NAPI_CALLS, ...LOCAL_FUNCTIONS])
+// The only functions used as values, and how often: the five methods in the property list and the finalizer handed
+// to napi_create_external. N-API calls them; nothing in the file can.
+const VALUE_USES: Record<string, number> = { finalize_job: 1, js_active_count: 1, js_assign: 1, js_close: 1, js_create_job: 1, js_terminate: 1 }
+// What may come straight before "(": a function, the module macro, or a keyword that takes parentheses.
+const CALLABLE = new Set([...FUNCTIONS, 'NAPI_MODULE_INIT', 'if', 'return', 'sizeof'])
+// The type names. A name right after one of these, or after static, const or struct (past any *), is being declared.
+const TYPES = new Set([
+  'DWORD', 'HANDLE', 'JOBOBJECT_BASIC_ACCOUNTING_INFORMATION', 'JOBOBJECT_EXTENDED_LIMIT_INFORMATION', 'RunJob', 'bool', 'char',
+  'double', 'napi_callback_info', 'napi_env', 'napi_property_descriptor', 'napi_type_tag', 'napi_value', 'napi_valuetype',
+  'size_t', 'uint32_t', 'void',
+])
+const DECLARES = new Set([...TYPES, 'static', 'const', 'struct'])
+// What the file may declare: its own functions, types, constants, variables and parameters, never a Win32, N-API or
+// C name (that would shadow it, as a local JobObjectBasicAccountingInformation = 3 would shadow the enum).
+const DECLARABLE = new Set([...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
+// The one typedef, token for token. No other type can be made, so no name can be given a function or pointer type.
+const TYPEDEF = 'typedef struct RunJob { HANDLE handle ; } RunJob ;'
 
 // The preprocessor lines, exactly and in this order (string literals blanked to ""). No macro can build or rename a
-// call, and the only headers are windows.h, node_api.h and the one C standard header the file uses (math.h, trunc).
+// call, and the only headers are windows.h and node_api.h (the file calls nothing from the C standard library).
 const DIRECTIVES = [
-  '#ifndef NAPI_VERSION', '#define NAPI_VERSION 8', '#endif', '#include <windows.h>', '#include <node_api.h>', '#include <math.h>',
+  '#ifndef NAPI_VERSION', '#define NAPI_VERSION 8', '#endif', '#include <windows.h>', '#include <node_api.h>',
   '#define WINJOB_ARG_ERROR ""',
 ]
 
@@ -141,124 +166,228 @@ const INFO_CLASS: Record<string, string> = {
   QueryInformationJobObject: 'JobObjectBasicAccountingInformation',
 }
 
-/** The text with comments blanked (newlines kept) and string literals blanked to "", plus what could not be read. */
-function lex(text: string): { code: string; problems: string[] } {
+interface Token { kind: 'name' | 'number' | 'string' | 'punct'; text: string }
+
+// C's punctuators of more than one character, longest first (maximal munch), digraphs included so they are seen.
+const PUNCT = ['...', '<<=', '>>=', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&', '||', '+=', '-=', '*=', '/=', '%=',
+  '&=', '|=', '^=', '##', '<:', ':>', '<%', '%>', '%:']
+const DIGRAPHS = new Set(['<:', ':>', '<%', '%>', '%:'])
+const SINGLE = new Set('{}[]()<>;:,.?!~+-*/%^&|=#')
+
+/**
+ * A C source as the compiler reads it: lines joined at a backslash-newline first (translation phase 2), then
+ * comments as one space each (even across lines), then tokens, with adjacent string literals merged into one (phase
+ * 6). Directive lines are kept apart as text (strings shown as ""), so no token comes from them. Anything that could
+ * make the source mean other than it reads is a problem: a backslash, a trigraph, a digraph, a character literal, a
+ * # or ## outside a directive, a character outside C's basic set, a string or comment that never ends.
+ */
+function lex(raw: string): { tokens: Token[]; directives: string[]; problems: string[] } {
   const problems: string[] = []
-  let code = ''
+  const unspliced = raw.replace(/\r\n/g, '\n')
+  if (unspliced.includes('\\')) problems.push('a backslash (an escape or a line splice)')
+  if (unspliced.includes('??')) problems.push('a trigraph (??)')
+  const text = unspliced.replace(/\\\n/g, '')
+  const read: Token[] = []
+  const directives: string[] = []
+  let directive: string | null = null
+  let lineStart = true
+  const emit = (t: Token, shown: string): void => {
+    if (directive !== null) directive += shown
+    else read.push(t)
+  }
+  const NAME = /[A-Za-z_]\w*/y
+  const NUMBER = /(?:[0-9]|\.[0-9])(?:[eEpP][+-]|[\w.])*/y
   let i = 0
   while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\n') {
+      if (directive !== null) directives.push(directive.trim().replace(/\s+/g, ' '))
+      directive = null
+      lineStart = true
+      i++
+      continue
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v' || ch === '\r') {
+      if (directive !== null) directive += ' '
+      i++
+      continue
+    }
     if (text.startsWith('/*', i)) {
       const end = text.indexOf('*/', i + 2)
       if (end < 0) {
         problems.push('a comment that never ends')
         break
       }
-      code += text.slice(i, end + 2).replace(/[^\n]/g, ' ')
+      if (directive !== null) directive += ' '
       i = end + 2
-    } else if (text.startsWith('//', i)) {
+      continue
+    }
+    if (text.startsWith('//', i)) {
       const nl = text.indexOf('\n', i)
-      const end = nl < 0 ? text.length : nl
-      code += ' '.repeat(end - i)
-      i = end
-    } else if (text[i] === '"') {
+      i = nl < 0 ? text.length : nl
+      continue
+    }
+    if (ch === '#' && lineStart && directive === null) {
+      directive = '#'
+      lineStart = false
+      i++
+      continue
+    }
+    lineStart = false
+    if (ch === '"') {
       let j = i + 1
       while (j < text.length && text[j] !== '"' && text[j] !== '\n') j++
       if (text[j] !== '"') {
         problems.push(`a string literal that runs past its line: ${text.slice(i, j)}`)
         break
       }
-      code += '""'
+      emit({ kind: 'string', text: text.slice(i + 1, j) }, '""')
       i = j + 1
-    } else if (text[i] === "'") {
+      continue
+    }
+    if (ch === "'") {
       problems.push(`a character literal: ${text.slice(i, i + 4)}`)
-      code += ' '
       i++
+      continue
+    }
+    NAME.lastIndex = i
+    const name = NAME.exec(text)
+    if (name) {
+      emit({ kind: 'name', text: name[0] }, name[0])
+      i += name[0].length
+      continue
+    }
+    NUMBER.lastIndex = i
+    const number = NUMBER.exec(text)
+    if (number) {
+      emit({ kind: 'number', text: number[0] }, number[0])
+      i += number[0].length
+      continue
+    }
+    const p = PUNCT.find((q) => text.startsWith(q, i)) ?? ch
+    if (p.length === 1 && !SINGLE.has(p)) problems.push(`a character outside C's basic source set: ${JSON.stringify(p)}`)
+    if (DIGRAPHS.has(p)) problems.push(`a digraph: ${p}`)
+    if (directive === null && (p === '#' || p === '##')) problems.push(`a ${p} outside the fixed preprocessor lines (## pasting or # stringizing)`)
+    emit({ kind: 'punct', text: p }, p)
+    i += p.length
+  }
+  if (directive !== null) directives.push(directive.trim().replace(/\s+/g, ' '))
+  const tokens: Token[] = []
+  for (const t of read) {
+    const last = tokens[tokens.length - 1]
+    if (t.kind === 'string' && last?.kind === 'string') {
+      problems.push(`adjacent string literals (a string split in two): "${last.text}" "${t.text}"`)
+      last.text += t.text
     } else {
-      code += text[i]
-      i++
+      tokens.push({ ...t })
     }
   }
-  return { code, problems }
+  return { tokens, directives, problems }
 }
 
-/** The top-level arguments of every call to `name` in `code`, whitespace collapsed. */
-function callsOf(code: string, name: string): string[][] {
+/** A token as the checks spell it: a string is "". */
+const spell = (t: Token): string => (t.kind === 'string' ? '""' : t.text)
+
+/** The top-level arguments of every call to `name`, each as its tokens joined by single spaces. */
+function callsOf(tokens: Token[], name: string): string[][] {
   const out: string[][] = []
-  for (const m of code.matchAll(new RegExp(`(?<![\\w])${name}\\s*\\(`, 'g'))) {
+  for (let k = 0; k < tokens.length; k++) {
+    if (tokens[k].kind !== 'name' || tokens[k].text !== name || tokens[k + 1]?.text !== '(') continue
     const args: string[] = []
+    let cur: string[] = []
     let depth = 0
-    let cur = ''
-    for (let i = (m.index ?? 0) + m[0].length; i < code.length; i++) {
-      const ch = code[i]
-      if (ch === ')' && depth === 0) {
-        args.push(cur)
+    for (let j = k + 2; j < tokens.length; j++) {
+      const t = spell(tokens[j])
+      if (t === ')' && depth === 0) {
+        args.push(cur.join(' '))
         break
       }
-      if (ch === ',' && depth === 0) {
-        args.push(cur)
-        cur = ''
+      if (t === ',' && depth === 0) {
+        args.push(cur.join(' '))
+        cur = []
         continue
       }
-      if (ch === '(') depth++
-      if (ch === ')') depth--
-      cur += ch
+      if (t === '(') depth++
+      if (t === ')') depth--
+      cur.push(t)
     }
-    out.push(args.map((a) => a.replace(/\s+/g, ' ').trim()))
+    out.push(args)
   }
   return out
 }
 
+/** Whether the comma at `k` separates declarators: the statement it is in, outside any brackets, starts with a type. */
+function commaDeclares(tokens: Token[], k: number): boolean {
+  let depth = 0
+  let j = k - 1
+  for (; j >= 0; j--) {
+    const t = spell(tokens[j])
+    if (t === ')' || t === ']') depth++
+    else if (t === '(' || t === '[') {
+      if (depth === 0) return false
+      depth--
+    } else if (depth === 0 && (t === ';' || t === '{' || t === '}')) break
+  }
+  let s = j + 1
+  while (s < k && (tokens[s].text === 'static' || tokens[s].text === 'const')) s++
+  return s < k && tokens[s].kind === 'name' && TYPES.has(tokens[s].text)
+}
+
 /** Everything that puts a C source outside the allow-list; [] when nothing does. */
 function auditC(raw: string): string[] {
-  const text = raw.replace(/\r\n/g, '\n')
-  const { code: lexed, problems } = lex(text)
-  // Characters that let a line mean something other than it reads: a backslash (an escape, or a line splice that
-  // would turn the next line into part of a comment or a directive), a trigraph and the digraphs.
-  if (text.includes('\\')) problems.push('a backslash (an escape or a line splice)')
-  if (text.includes('??')) problems.push('a trigraph (??)')
-  for (const line of lexed.split('\n')) if (/%:|<%|%>|<:|:>/.test(line)) problems.push(`a digraph: ${line.trim()}`)
+  const { tokens, directives, problems } = lex(raw)
+  if (JSON.stringify(directives) !== JSON.stringify(DIRECTIVES)) problems.push(`preprocessor lines other than the fixed seven: ${JSON.stringify(directives)}`)
 
-  const directives: string[] = []
-  const code = lexed
-    .split('\n')
-    .map((line) => {
-      if (!/^\s*#/.test(line)) return line
-      directives.push(line.trim().replace(/\s+/g, ' '))
-      return ''
-    })
-    .join('\n')
-  if (JSON.stringify(directives) !== JSON.stringify(DIRECTIVES)) problems.push(`preprocessor lines other than the fixed six: ${JSON.stringify(directives)}`)
+  // A string, once merged, may not spell a name on the deny list (a name looked up or built at run time).
+  for (const t of tokens) {
+    if (t.kind !== 'string') continue
+    for (const entry of [...FORBIDDEN, ...SOURCE_ONLY]) for (const m of matches(t.text, entry)) problems.push(`a name on the deny list in a string: ${m}`)
+  }
 
-  const lineRules: Array<[RegExp, string]> = [
-    [/#/, 'a # outside the fixed preprocessor lines (## pasting or # stringizing)'],
-    [/""\s*""/, 'adjacent string literals (a string split in two)'],
-    [/\)\s*\(/, 'a call through a parenthesised expression or a cast'],
-    [/\]\s*\(/, 'a call through an array element'],
-    [/\(\s*\*/, 'a function-pointer declarator'],
-  ]
-  for (const line of code.split('\n')) for (const [re, what] of lineRules) if (re.test(line)) problems.push(`${what}: ${line.trim()}`)
-
-  for (const m of code.matchAll(/(?<![\w])[A-Za-z_]\w*/g)) {
-    const name = m[0]
-    const at = m.index ?? 0
+  const valueUses: Record<string, number> = {}
+  let typedefs = 0
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k]
+    const prev = spell(tokens[k - 1] ?? { kind: 'punct', text: '' })
+    const next = spell(tokens[k + 1] ?? { kind: 'punct', text: '' })
+    if (t.kind === 'punct') {
+      if (t.text === '(' && (prev === ')' || prev === ']')) problems.push(`a call through ${prev === ')' ? 'a parenthesised expression or a cast' : 'an array element'} (token ${k})`)
+      if (t.text === '(' && next === '*') problems.push(`a function-pointer declarator (token ${k})`)
+      continue
+    }
+    if (t.kind !== 'name') continue
+    const name = t.text
     if (!VOCABULARY.has(name)) {
       problems.push(`a name off the allow-list: ${name}`)
       continue
     }
-    let b = at - 1
-    while (b >= 0 && /\s/.test(code[b])) b--
-    let a = at + name.length
-    while (a < code.length && /\s/.test(code[a])) a++
-    const before = b >= 0 ? code[b] : ''
-    const after = code[a] ?? ''
-    if (WIN32_CALLS.includes(name) && (after !== '(' || before === '.' || before === '>' || before === '&')) {
-      problems.push(`${name} used other than as a direct call (offset ${at})`)
+    if (name === 'typedef') typedefs++
+    const member = prev === '.' || prev === '->'
+    if (next === '(') {
+      if (!CALLABLE.has(name) || member) problems.push(`a call to something that is not an allowed function: ${name} (token ${k})`)
+    } else if (FUNCTIONS.has(name)) {
+      // A function as a value: never its address or a member, and only the uses on VALUE_USES, counted below.
+      if (member || prev === '&') problems.push(`${name} used other than as a direct call (token ${k})`)
+      valueUses[name] = (valueUses[name] ?? 0) + 1
     }
-    if (after === '(' && (!CALLABLE.has(name) || before === '.' || before === '>')) {
-      problems.push(`a call to something that is not an allowed function: ${name} (offset ${at})`)
+    // A declaration: the name follows a type, static, const or struct (past any *), or a comma between declarators.
+    let p = k - 1
+    while (p >= 0 && tokens[p].text === '*') p--
+    const declared = !TYPES.has(name) && !C_WORDS.includes(name) && p >= 0 &&
+      ((tokens[p].kind === 'name' && DECLARES.has(tokens[p].text)) || (tokens[p].text === ',' && commaDeclares(tokens, p)))
+    if (declared && !DECLARABLE.has(name)) problems.push(`a declaration of a name the file may not declare (a shadow): ${name} (token ${k})`)
+    if (TYPES.has(name) && p >= 0 && tokens[p].kind === 'name' && TYPES.has(tokens[p].text)) problems.push(`two type names in a row: ${tokens[p].text} ${name} (token ${k})`)
+  }
+  for (const name of new Set([...Object.keys(valueUses), ...Object.keys(VALUE_USES)])) {
+    if ((valueUses[name] ?? 0) !== (VALUE_USES[name] ?? 0)) {
+      problems.push(`${name} used as a value ${valueUses[name] ?? 0} times, where only ${VALUE_USES[name] ?? 0} is allowed`)
     }
   }
+  const at = tokens.findIndex((t) => t.text === 'typedef')
+  const typedef = tokens.slice(at, at + 10).map(spell).join(' ')
+  if (typedefs !== 1 || typedef !== TYPEDEF) problems.push(`a typedef other than the one RunJob struct (${typedefs} typedefs; the first reads ${typedef})`)
 
+  const code = tokens
   for (const [call, cls] of Object.entries(INFO_CLASS)) {
     const calls = callsOf(code, call)
     if (calls.length !== 1 || calls[0][1] !== cls) problems.push(`${call} must be called once, with ${cls} as its class: ${JSON.stringify(calls)}`)
@@ -278,8 +407,8 @@ function auditC(raw: string): string[] {
   return problems
 }
 
-/** The code of a C source with comments, strings and all white space gone, for exact order checks. */
-const flat = (text: string): string => lex(text.replace(/\r\n/g, '\n')).code.replace(/\s+/g, '')
+/** The code of a C source as its tokens run together (strings shown as ""), for exact order checks. */
+const flat = (text: string): string => lex(text).tokens.map(spell).join('')
 
 // binding.gyp, exactly as reviewed. node-gyp adds node's own header folders; this file may add nothing a compiler
 // reads: no include folder that could put another windows.h or node_api.h first, no define past the fixed four
@@ -383,9 +512,9 @@ describe('the addon source (an allow-list)', () => {
     expect(matches('EnumProcessesX', 'EnumProcesses')).toEqual([])
   })
 
-  it('includes windows.h, node_api.h and math.h (trunc) and nothing else', () => {
+  it('includes windows.h and node_api.h and nothing else', () => {
     const c = readFileSync(join(NATIVE, 'winjob.c'), 'utf8')
-    expect([...c.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((m) => m[1].toLowerCase())).toEqual(['windows.h', 'node_api.h', 'math.h'])
+    expect([...c.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((m) => m[1].toLowerCase())).toEqual(['windows.h', 'node_api.h'])
   })
 
   it('opens a process with exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE, and only once', () => {
@@ -434,17 +563,27 @@ describe('the allow-list catches each way round it (self-check)', () => {
       /JobObjectBasicAccountingInformation/],
     ['a name split across two strings on two lines', '{ "createJob", NULL', '{ "Create"\n      "Toolhelp32Snapshot", NULL', /CreateToolhelp32Snapshot/],
     ['a name split across two strings around a comment', '{ "createJob", NULL', '{ "Create" /* a note */ "Toolhelp32Snapshot", NULL', /CreateToolhelp32Snapshot/],
-    ['a call through a parenthesised expression across a multi-line comment', IN_CLOSE, `(job->handle)/*\n*/(job); ${IN_CLOSE}`],
-    ['a function-pointer declarator across a multi-line comment', IN_CLOSE, `DWORD (/*\n*/*data) = NULL; ${IN_CLOSE}`],
+    ['a call through a parenthesised expression across a multi-line comment', IN_CLOSE, `(job->handle)/*\n*/(job); ${IN_CLOSE}`,
+      /a call through a parenthesised expression/],
+    ['a function-pointer declarator across a multi-line comment', IN_CLOSE, `DWORD (/*\n*/*data) = NULL; ${IN_CLOSE}`, /a function-pointer declarator/],
+    ['a dollar sign in a name (MSVC takes it as part of the name)', IN_CLOSE, `data$x = NULL; ${IN_CLOSE}`, /outside C's basic source set/],
+    ['a letter outside ASCII in a name', IN_CLOSE, `däta = NULL; ${IN_CLOSE}`, /outside C's basic source set/],
     ['an N-API call kept in a variable', IN_CLOSE, `data = napi_typeof; ${IN_CLOSE}`],
-    ['a local function kept in a variable', IN_CLOSE, `data = close_job; ${IN_CLOSE}`],
-    ['a second value use of a method', '{ "close", NULL, js_close,', '{ "close", NULL, js_assign,'],
+    ['a local function kept in a variable', IN_CLOSE, `data = close_job; ${IN_CLOSE}`, /close_job used as a value 1 times, where only 0/],
+    ['a second value use of a method', '{ "close", NULL, js_close,', '{ "close", NULL, js_assign,', /js_assign used as a value 2 times, where only 1/],
+    ['a shadow declared after a comma', '  DWORD pid;', '  DWORD pid, JobObjectExtendedLimitInformation;', /shadow\): JobObjectExtendedLimitInformation/],
+    ['a local function that shadows a Win32 call', TAG, `static DWORD CloseHandle(HANDLE handle);\n${TAG}`, /shadow\): CloseHandle/],
+    ['a local that redeclares a type name', ACCOUNTING, `${ACCOUNTING}\n  DWORD HANDLE = 0;`, /two type names in a row: DWORD HANDLE/],
+    ['a second typedef, of allowed names only', TAG, `typedef DWORD number;\n${TAG}`, /a typedef other than the one RunJob struct/],
+    ['the one typedef with another member', 'typedef struct RunJob {', 'typedef struct RunJob {\n  DWORD pid;', /a typedef other than the one RunJob struct/],
+    ['the address of a method in place of the method', '{ "close", NULL, js_close,', '{ "close", NULL, &js_close,', /js_close used other than as a direct call/],
+    ['a call to a member named like a local function', IN_CLOSE, `job->close_job(job); ${IN_CLOSE}`, /not an allowed function: close_job/],
     // Rounds 1 and 2.
     ['the limit class by number', SET_CLASS, '9, &limits'],
     ['class 3 (the member list) by number', QUERY_CLASS, '3, &accounting'],
     ['class 3 by a cast', QUERY_CLASS, '(JOBOBJECTINFOCLASS)3, &accounting'],
     ['class 3 by arithmetic on the allowed constant', QUERY_CLASS, 'JobObjectBasicAccountingInformation - 2, &accounting'],
-    ['a name split across two strings', '{ "createJob", NULL', '{ "Create" "Toolhelp32Snapshot", NULL'],
+    ['a name split across two strings', '{ "createJob", NULL', '{ "Create" "Toolhelp32Snapshot", NULL', /adjacent string literals/],
     ['## token pasting in a macro', DEFINE, `${DEFINE}\n#define WJ_CAT(a, b) a##b`],
     ['## in code', IN_CLOSE, `job ## code; ${IN_CLOSE}`],
     ['a function-pointer alias of a Win32 call', TAG, `static void* const kQuery = (void*)QueryInformationJobObject;\n${TAG}`],
@@ -455,8 +594,8 @@ describe('the allow-list catches each way round it (self-check)', () => {
     ['a macro alias', DEFINE, `${DEFINE}\n#define QUERY QueryInformationJobObject`],
     ['a call to a function off the list', IN_CLOSE, `system(""); ${IN_CLOSE}`],
     ['a wide string with an escape', '{ "close", NULL', '{ L"clo\\x73e", NULL'],
-    ['a call through a parenthesised expression', IN_CLOSE, `(job->handle)(job); ${IN_CLOSE}`],
-    ['a call through an array element', IN_CLOSE, `args[0](job); ${IN_CLOSE}`],
+    ['a call through a parenthesised expression', IN_CLOSE, `(job->handle)(job); ${IN_CLOSE}`, /a call through a parenthesised expression/],
+    ['a call through an array element', IN_CLOSE, `args[0](job); ${IN_CLOSE}`, /a call through an array element/],
     ['a call through a member', IN_CLOSE, `job->handle(job); ${IN_CLOSE}`],
     ['a line splice', DEFINE, '#define WINJOB_ARG_ERROR \\\n  "ERR_WINJOB_ARG"'],
     ['a digraph directive', DEFINE, `${DEFINE}\n%:define QUERY QueryInformationJobObject`],
@@ -486,29 +625,36 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
   })
   const SOURCES = '{ "sources": ["winjob.c"] }'
   const DEFINES = '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE"]'
-  const gypCases: Array<[string, string, string]> = [
-    ['an include_dirs entry', SOURCES, '{ "sources": ["winjob.c"], "include_dirs": ["."] }'],
-    ['an include_dirs entry on the target', DEFINES, `${DEFINES},\n      "include_dirs": ["shadow"]`],
-    ['a fifth define', DEFINES, '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "JobObjectBasicAccountingInformation=3"]'],
-    ['a forced include through msvs_settings', SOURCES, '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }'],
-    ['a forced include through cflags', SOURCES, '{ "sources": ["winjob.c"], "cflags": ["/FIx.h"] }'],
-    ['a second source', SOURCES, '{ "sources": ["winjob.c", "other.c"] }'],
+  // Each case: what it is, the text it replaces, its replacement, and what its problems must say (each of them).
+  const OTHER = /binding\.gyp is not the reviewed one/
+  const gypCases: Array<[string, string, string, RegExp[]]> = [
+    ['an include_dirs entry', SOURCES, '{ "sources": ["winjob.c"], "include_dirs": ["."] }', [/binding\.gyp sets include_dirs/, OTHER]],
+    ['an include_dirs entry on the target', DEFINES, `${DEFINES},\n      "include_dirs": ["shadow"]`, [/binding\.gyp sets include_dirs/, OTHER]],
+    ['a fifth define', DEFINES, '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "JobObjectBasicAccountingInformation=3"]', [OTHER]],
+    ['a forced include through msvs_settings', SOURCES, '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }',
+      [/binding\.gyp sets msvs_settings/, /binding\.gyp sets ForcedIncludeFiles/, OTHER]],
+    ['a forced include through cflags', SOURCES, '{ "sources": ["winjob.c"], "cflags": ["/FIx.h"] }', [/binding\.gyp sets cflags/, OTHER]],
+    ['a second source', SOURCES, '{ "sources": ["winjob.c", "other.c"] }', [OTHER]],
   ]
-  it.each(gypCases)('%s', (_what, find, replace) => {
+  it.each(gypCases)('%s', (_what, find, replace, says) => {
     expect(real.indexOf(find), `"${find}" must be in binding.gyp`).toBeGreaterThanOrEqual(0)
     expect(real.indexOf(find, real.indexOf(find) + 1)).toBe(-1)
-    expect(auditGyp(real.replace(find, replace)).length).toBeGreaterThan(0)
+    const problems = auditGyp(real.replace(find, replace))
+    for (const re of says) expect(problems.some((p) => re.test(p)), `${re}: ${JSON.stringify(problems)}`).toBe(true)
   })
 })
 
 describe('js_assign rejects a fraction on the double, before any conversion to DWORD (P3-5)', () => {
-  it('the trunc check comes before the one conversion of pid_value', () => {
+  it('the range check, then the one conversion of pid_value, then the round trip back to the double, with nothing between', () => {
+    // In range the conversion is defined (it drops any fraction), so converting back and comparing catches a fraction.
     const code = flat(readText(join(NATIVE, 'winjob.c')))
-    const check = code.indexOf('if(pid_value!=trunc(pid_value))returnnumber_of(env,ERROR_INVALID_PARAMETER);')
-    const casts = [...code.matchAll(/\(DWORD\)pid_value/g)].map((m) => m.index ?? -1)
-    expect(check, 'js_assign checks pid_value against trunc(pid_value)').toBeGreaterThanOrEqual(0)
-    expect(casts, 'pid_value is converted to DWORD exactly once').toHaveLength(1)
-    expect(check).toBeLessThan(casts[0])
+    const steps =
+      'if(!(pid_value>=1.0&&pid_value<=4294967295.0))returnnumber_of(env,ERROR_INVALID_PARAMETER);' +
+      'pid=(DWORD)pid_value;' +
+      'if((double)pid!=pid_value)returnnumber_of(env,ERROR_INVALID_PARAMETER);'
+    expect(code.split(steps), 'js_assign runs the three steps once, in order').toHaveLength(2)
+    expect([...code.matchAll(/\(DWORD\)pid_value/g)], 'pid_value is converted to DWORD exactly once').toHaveLength(1)
+    expect([...code.matchAll(/\bpid=/g)], 'pid is set only by that conversion').toHaveLength(1)
   })
 })
 
@@ -565,13 +711,19 @@ function readImports(b: Buffer): Imports {
     return out
   }
   const res: Imports = { dlls: {}, delayed: {} }
+  // A DLL named twice (in any case: Windows matches DLL names case-insensitively) would let one descriptor's
+  // functions hide behind the other's in the record, so a second descriptor for a name is an error, never merged.
+  const add = (into: Record<string, string[]>, what: string, name: string, fns: string[]): void => {
+    if (Object.keys(into).some((k) => k.toLowerCase() === name.toLowerCase())) throw new Error(`a second ${what} descriptor for ${name}`)
+    into[name] = fns
+  }
   const imp = dir(1)
   if (imp.rva) {
     for (let o = off(imp.rva); ; o += 20) {
       const nameRva = b.readUInt32LE(o + 12)
       if (nameRva === 0) break
       const oft = b.readUInt32LE(o)
-      res.dlls[cstr(nameRva)] = names(oft || b.readUInt32LE(o + 16))
+      add(res.dlls, 'import', cstr(nameRva), names(oft || b.readUInt32LE(o + 16)))
     }
   }
   const delay = dir(13)
@@ -579,7 +731,7 @@ function readImports(b: Buffer): Imports {
     for (let o = off(delay.rva); ; o += 32) {
       const nameRva = b.readUInt32LE(o + 4)
       if (nameRva === 0) break
-      res.delayed[cstr(nameRva)] = names(b.readUInt32LE(o + 16))
+      add(res.delayed, 'delay-import', cstr(nameRva), names(b.readUInt32LE(o + 16)))
     }
   }
   return res
