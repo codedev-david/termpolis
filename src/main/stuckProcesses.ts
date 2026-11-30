@@ -221,10 +221,20 @@ const SCAN_TIMEOUT_MS = 300_000
 const MAX_CIM_DELAY_SEC = 86_400
 const SCAN_OPTS: ProcOptions = { timeout: SCAN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }
 
-const GIT_NAMES = new Set([
+/** Git and the helpers it starts: the processes Settings ▸ Processes lists as Git, on every path. */
+export const GIT_NAMES: ReadonlySet<string> = new Set([
   'git', 'git-remote-https', 'git-remote-http', 'git-lfs', 'git-credential-manager',
   'git-credential-manager-core', 'git-upload-pack', 'git-receive-pack',
 ])
+/**
+ * GIT_NAMES as the PowerShell regex the basic list matches a name with: exactly those names, anchored. The letter after
+ * `git-` sits in a one-letter class, so the script on PowerShell's command line never spells a helper's own name
+ * (git-credential-manager among them), which an endpoint's command-line rules would read as credential tooling.
+ */
+export function gitNamesPattern(names: Iterable<string> = GIT_NAMES): string {
+  const one = (n: string): string => (n.startsWith('git-') && n.length > 4 ? `git-[${n[4]}]${n.slice(5)}` : n)
+  return `^(${[...names].map(one).join('|')})$`
+}
 /** Long-lived by design: listing them as "long-running" would be noise. */
 const GIT_DAEMON_SUBCOMMANDS = new Set(['fsmonitor--daemon', 'credential-cache--daemon', 'daemon'])
 /** git's own upkeep, which detaches on purpose (gc.autoDetach, maintenance.autoDetach). */
@@ -683,27 +693,80 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/**
+ * A command line cut to MAX_CMDLINE_CHARS UTF-16 units, one fewer when the cut would split a surrogate pair, the same
+ * rule the FullLanguage script cuts by, so no path ever keeps half a character.
+ */
+export function cutCommandLine(c: string): string {
+  if (c.length <= MAX_CMDLINE_CHARS) return c
+  const high = c.charCodeAt(MAX_CMDLINE_CHARS - 1)
+  return c.slice(0, high >= 0xd800 && high <= 0xdbff ? MAX_CMDLINE_CHARS - 1 : MAX_CMDLINE_CHARS)
+}
+
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
 /**
- * A start time as Windows PowerShell's ConvertTo-Json writes a date, `/Date(<ms since 1970, UTC>)/`, or as an ISO
- * string (PowerShell 7). Anything else reads as 0, as a missing start time did in v1.63.2.
+ * A start time as Windows PowerShell's ConvertTo-Json writes a date, `/Date(<ms since 1970, UTC>)/` or, for a local
+ * time, `/Date(<ms>+hhmm)/` (the ms are UTC either way, so the offset is not added), or as an ISO string (PowerShell
+ * 7). A date PowerShell wrapped with notes of its own comes out as an object, `{"value":"/Date(<ms>)/",...}`: its
+ * `value` is read the same way. Anything else reads as 0, as a missing start time did in v1.63.2.
  */
 function wmiDate(v: unknown): number {
+  if (isRecord(v) && typeof v.value === 'string') return wmiDate(v.value)
   if (typeof v !== 'string') return 0
-  const ms = /^\/Date\((\d+)\)\/$/.exec(v)
+  const ms = /^\/Date\((\d+)(?:[+-]\d{4})?\)\/$/.exec(v)
   if (ms) return Number(ms[1])
   const iso = Date.parse(v)
   return Number.isFinite(iso) ? iso : 0
 }
 
+/** One row of the PowerShell scanner's JSON, or null when it has no usable pid. */
+function windowsRecord(e: unknown): ProcRecord | null {
+  if (!isRecord(e) || typeof e.i !== 'number' || !Number.isInteger(e.i) || e.i < 0) return null
+  return {
+    pid: e.i,
+    ppid: num(e.p),
+    name: (typeof e.n === 'string' ? e.n : '').toLowerCase().replace(/\.exe$/, ''),
+    cmd: typeof e.c === 'string' ? cutCommandLine(e.c) : '',
+    created: Math.max(0, e.t === undefined ? wmiDate(e.d) : num(e.t)),
+    cpuSec: (num(e.u) + num(e.k)) / 1e7,
+    memBytes: num(e.m),
+    suspended: e.s === true,
+    scope: num(e.x),
+  }
+}
+
 /**
- * Parse the PowerShell scanner's JSON. It is sliced from the first `[` to the last `]`
- * because a UTF-8 console can prefix a BOM and a host can print a stray line around it.
+ * Parse the PowerShell scanner's output. Constrained Language Mode prints ROW_LIST_MARKER and then one JSON row per
+ * line, so a row that cannot be read costs that row alone, and says how many it dropped. Otherwise the output is one
+ * JSON array, sliced from the first `[` to the last `]` because a UTF-8 console can prefix a BOM and a host can print
+ * a stray line around it.
  */
-export function parseWindowsProcesses(stdout: string): ProcRecord[] {
+export function parseWindowsList(stdout: string): { procs: ProcRecord[]; dropped: number } {
+  const lines = stdout.split(/\r?\n/)
+  const at = lines.findIndex((l) => l.replace(/^\uFEFF/, '').trim() === ROW_LIST_MARKER)
+  if (at >= 0) {
+    const procs: ProcRecord[] = []
+    let dropped = 0
+    for (const line of lines.slice(at + 1)) {
+      const text = line.trim()
+      if (!text) continue
+      let row: ProcRecord | null = null
+      try {
+        row = windowsRecord(JSON.parse(text))
+      } catch {
+        row = null
+      }
+      if (row) procs.push(row)
+      else dropped++
+    }
+    if (procs.length === 0) {
+      throw new Error(dropped ? 'Could not list processes: PowerShell returned a list that could not be read' : 'Could not list processes: PowerShell returned nothing')
+    }
+    return { procs, dropped }
+  }
   const start = stdout.indexOf('[')
   const end = stdout.lastIndexOf(']')
   if (start < 0 || end < start) throw new Error('Could not list processes: PowerShell returned nothing')
@@ -713,22 +776,22 @@ export function parseWindowsProcesses(stdout: string): ProcRecord[] {
   } catch {
     throw new Error('Could not list processes: PowerShell returned a list that could not be read')
   }
-  const out: ProcRecord[] = []
+  const procs: ProcRecord[] = []
   for (const e of rows) {
-    if (!isRecord(e) || typeof e.i !== 'number' || !Number.isInteger(e.i) || e.i < 0) continue
-    out.push({
-      pid: e.i,
-      ppid: num(e.p),
-      name: (typeof e.n === 'string' ? e.n : '').toLowerCase().replace(/\.exe$/, ''),
-      cmd: typeof e.c === 'string' ? e.c.slice(0, MAX_CMDLINE_CHARS) : '',
-      created: Math.max(0, e.t === undefined ? wmiDate(e.d) : num(e.t)),
-      cpuSec: (num(e.u) + num(e.k)) / 1e7,
-      memBytes: num(e.m),
-      suspended: e.s === true,
-      scope: num(e.x),
-    })
+    const row = windowsRecord(e)
+    if (row) procs.push(row)
   }
-  return out
+  return { procs, dropped: 0 }
+}
+
+/** parseWindowsList's processes. */
+export function parseWindowsProcesses(stdout: string): ProcRecord[] {
+  return parseWindowsList(stdout).procs
+}
+
+/** The warning for rows parseWindowsList could not read. */
+export function unreadRowsWarning(n: number): string {
+  return n === 1 ? 'One process could not be read and is not listed.' : `${n} processes could not be read and are not listed.`
 }
 
 function addPort(map: Map<number, number[]>, pid: number, port: number): void {
@@ -794,7 +857,7 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
   const argsByPid = new Map<number, string>()
   for (const line of argsOut.split(/\r?\n/)) {
     const m = PS_ARGS_RE.exec(line)
-    if (m) argsByPid.set(Number(m[1]), m[2].trim().slice(0, MAX_CMDLINE_CHARS))
+    if (m) argsByPid.set(Number(m[1]), cutCommandLine(m[2].trim()))
   }
   const out: ProcRecord[] = []
   for (const line of statOut.split(/\r?\n/)) {
@@ -826,6 +889,10 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
 
 /** What the script prints in front of the basic list, so the two outputs can never be confused. */
 export const BASIC_LIST_MARKER = 'TERMPOLIS-BASIC-LIST '
+/** The line Constrained Language Mode prints in front of its rows, one JSON row per line. */
+export const ROW_LIST_MARKER = 'TERMPOLIS-ROWS'
+/** PowerShell's -replace that keeps printable ASCII only, every other character a `?`. */
+const ASCII_ONLY = "-replace '[^\\x20-\\x7E]','?'"
 /** The marker, then how many processes Get-Process saw. */
 const BASIC_COUNT_RE = /^TERMPOLIS-BASIC-LIST (\d+) /
 export const SCAN_CANCELLED = 'Scan cancelled.'
@@ -837,16 +904,22 @@ export const BASIC_KILL_REFUSED = "Windows' process details service did not answ
  * of .NET, so this uses cmdlets, hashtables and operators only: no type names, no casts, no method calls. v1.63.2's
  * pass built each row with `[pscustomobject]`, which Constrained Language Mode refuses, so on such a PC 1.63.2 listed
  * nothing. The row is the raw WMI fields (the start time `d`, user `u` and kernel `k` CPU, the whole command line), and
- * parseWindowsProcesses does the arithmetic and the cut.
+ * parseWindowsList does the arithmetic and the cut.
+ *
+ * The console stays on its code page there, and the proc host reads stdout as UTF-8. On a double-byte code page
+ * (Japanese CP932 among them) a character's second byte can be 0x5C, a backslash, which broke the JSON, so one name
+ * listed nothing at all. So the name and the command line keep printable ASCII only, anything else a `?`, which every
+ * code page writes as the same bytes. And each row is a JSON line of its own after ROW_LIST_MARKER, so a row that
+ * still cannot be read costs that row alone, and the scan says how many.
  */
 const CLM_SCAN =
+  `'${ROW_LIST_MARKER}'; ` +
   '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
   "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
   "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-  '$r = foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-  '@{ i = $w.ProcessId; p = $w.ParentProcessId; n = $w.Name; c = $w.CommandLine; d = $w.CreationDate; ' +
-  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }; " +
-  'ConvertTo-Json -InputObject @($r) -Compress'
+  'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
+  `ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = ('' + $w.Name) ${ASCII_ONLY}; c = ('' + $w.CommandLine) ${ASCII_ONLY}; d = $w.CreationDate; ` +
+  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }"
 
 /** The agents' own program names, as agentByName knows them. */
 const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
@@ -894,7 +967,8 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
     "$q = [powershell]::Create().AddScript({ param($d) $ErrorActionPreference='SilentlyContinue'; if ($d -gt 0) { Start-Sleep -Seconds $d }; " +
     "$e = [datetime]'1970-01-01'; " +
     'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-    `$c = [string]$w.CommandLine; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}) }; ` +
+    `$c = [string]$w.CommandLine; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}); ` +
+    `if ([char]::IsHighSurrogate($c, ${MAX_CMDLINE_CHARS - 1})) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS - 1}) } }; ` +
     '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
     '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
     'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId } } ' +
@@ -911,7 +985,7 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
     '$b = [Collections.ArrayList]::new(); ' +
     'foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ' +
     '$n = [string]$p.ProcessName; $f = $s.ContainsKey([string]$p.Id); ' +
-    `if (-not ($p.Id -eq ${self} -or $n -eq 'git' -or $n -like 'git-*' -or $g -contains $n -or $n -match '${CODEX_NATIVE_RE.source}' ` +
+    `if (-not ($p.Id -eq ${self} -or $n -match '${gitNamesPattern()}' -or $g -contains $n -or $n -match '${CODEX_NATIVE_RE.source}' ` +
     `-or ($f -and ($z -contains $n -or $n -match '${PYTHON_RE.source}')))) { continue }; ` +
     '$t = 0; try { $t = [long](($p.StartTime.ToUniversalTime() - $e).TotalMilliseconds) } catch {}; ' +
     '$u = 0; try { $u = [long]$p.TotalProcessorTime.Ticks } catch {}; ' +
@@ -1153,7 +1227,7 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
       run(runner, path.win32.join(root, 'System32', 'NETSTAT.EXE'), ['-ano'], signal),
     ])
     stopIfCancelled()
-    if (list.r.error && !list.r.stdout.includes('[')) {
+    if (list.r.error && !list.r.stdout.includes('[') && !list.r.stdout.includes(ROW_LIST_MARKER)) {
       const e = list.r.error as { message: string; killed?: boolean; signal?: string }
       if (e.killed || e.signal || /timed out/i.test(e.message)) {
         throw new Error(`Could not list processes: Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to answer. Press Scan to try again.`)
@@ -1164,7 +1238,8 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
     // A netstat that timed out or was killed printed only part of the table.
     if (net.error && (!net.stdout.trim() || net.error.killed || net.error.signal)) warnings.push(PORTS_UNKNOWN)
     else listening = parseNetstat(net.stdout)
-    const procs = parseWindowsProcesses(list.r.stdout)
+    const { procs, dropped } = parseWindowsList(list.r.stdout)
+    if (dropped > 0) warnings.push(unreadRowsWarning(dropped))
     // WMI did not answer: no command lines, so no Git Bash install is asked about its processes either.
     const head = list.r.stdout.trimStart()
     if (head.startsWith(BASIC_LIST_MARKER)) {
