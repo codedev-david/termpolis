@@ -262,7 +262,8 @@ describe('DSN R9 (D9-5), R10 (D10-8): only visible notes decide, and a raw claim
     // Dedupe asks the view whether a key is held, never a list of its own.
     expect(body('function copyInto')).toContain('.holds(')
     expect(body('  const addInto = ', '\n  }\n')).toContain('.holds(')
-    expect(body('    add: async ', '\n    },\n')).toMatch(/claimsAt\(all, itemId, away\)/)
+    // DSN R11 (N3): the store's add now runs inside known(opts.tx, ...), so the anchor names that form.
+    expect(body('    add: (key, itemId, claim, opts = {}) => known(', '\n    }),\n')).toMatch(/claimsAt\(all, itemId, away\)/)
     expect(body('          const merged: StoredClaims', '\n          await commit')).toContain('.missingFrom(')
     expect(body('function copyInto')).not.toContain('have.map(')
     expect(body('  const addInto = ', '\n  }\n')).not.toContain('have.map(')
