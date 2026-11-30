@@ -78,6 +78,8 @@ function probe(initial: string, opts: {
   rows?: number
   /** The pids proven to be the agent's (H7-5): its MCP server's word. Absent: the agent's, AGENT_PID. */
   proofs?: AgentClaim[]
+  /** The shell's kind, as terminalManager names it; absent, none said. */
+  shell?: ShellKind
 } = {}): Probe {
   let raw = initial
   let now = 0
@@ -105,6 +107,7 @@ function probe(initial: string, opts: {
     ...(holder ? { inputHolder: (_id: string) => holder() } : {}),
     promptState: () => (opts.marks !== undefined ? opts.marks : promptStateOf(raw)),
     agentProof: () => proofViewOf(opts.proofs ?? [AGENT_CLAIM]),
+    ...(opts.shell ? { shell: () => opts.shell! } : {}),
   }
   return { io: arm(wiring), wiring, keys, raw: () => raw }
 }
@@ -533,7 +536,8 @@ describe('the gate', () => {
     // Text on the line the gate did not type, or text after the cursor (a prediction drawn ahead of it).
     expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'del *')).toBe('screen-mismatch')
     expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'del *', 'del *')).toBeNull()
-    expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'claude' + `${E}[90m --resume${E}[m${E}[9D`, 'claude')).toBe('screen-mismatch')
+    // A prediction after exactly the draft, and nothing to say it is no part of the line: after-cursor (option (b)), never a pass.
+    expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'claude' + `${E}[90m --resume${E}[m${E}[9D`, 'claude')).toBe('after-cursor')
     // A hooked mark with no prompt line in it (an older integration): nothing to read the row against.
     expect(rule(REPORT + HOOKED_MARK + CONPTY_PROMPT)).toBe('screen-mismatch')
     // A line taken: the accepted mark after the prompt's, wherever its text went.
@@ -782,6 +786,140 @@ describe('the gate', () => {
     expect(rule(at(probeText), probeText, null)).toBeNull()
   })
 
+  // HOLD-C R8 P1 (the lead's ruling, signoff-decisions.md 'HOLD-C R8: p10k async reset-prompt'). powerlevel10k's gitstatus answer calls
+  // `zle reset-prompt` after the switch's last key: the prompt, its mark with it, is drawn again over the same line, and zsh prints no
+  // buffer mark after that. zsh's precmd now prints a verified `;B;0;0` before each new prompt. For zsh only, the latest verified buffer
+  // mark counts where it is at or after the gate's last key and no accepted or continuation mark follows it, wherever the prompt mark
+  // is; bash, fish and PowerShell keep the rule above (after the latest prompt mark). A missing or stale mark refuses, never allows.
+  describe('zsh\'s prompt drawn again (HOLD-C R8 P1): the latest buffer mark since the key counts, whatever prompt mark follows', () => {
+    const cols = 50
+    const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
+    const PROMPT = 'runner@host project % '
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    /** A new prompt as zsh draws it since P1: precmd's report and its `;B;0;0`, then the prompt and its mark. `precmd` false: a theme took
+     *  Termpolis's precmd hook away. */
+    const fresh = (precmd = true): string => REPORT + (precmd ? bm(0, 0) : '') + PROMPT + HOOKED_MARK
+    /** p10k's reset-prompt: the prompt drawn again on its row (its git segment in now), its mark with it, then the line; no buffer mark. */
+    const reset = (line: string): string => `\r${E}[0m${E}[J[git:main] ${PROMPT}${HOOKED_MARK}${line}`
+    /** A line with a suggestion drawn dim after it, the cursor put back at the line's end. */
+    const suggest = (line: string, rest: string): string => `${line}${DIM}${rest}${OFF}${E}[${rest.length}D`
+    /** A right prompt, drawn near the row's end, the cursor put back after the prompt (column 23, or 34 after p10k's segment). */
+    const rprompt = (back: number): string => `${E}[41G[12:00]${E}[${back}G`
+    const rule = (raw: string, draft: string | null, typedAt: number | null, shell: ShellKind | undefined = 'zsh'): string | null =>
+      promptRule(probe(raw, { cols, rows: 10, ...(shell ? { shell } : {}) }).io, 'probe', 0, draft, typedAt)
+
+    it('(1) a reset-prompt after the draft (and on an empty line): allowed on the buffer mark printed since the key; bash as before', () => {
+      // The gate types 'echo' (its key goes out where `typed` is); zsh's line-pre-redraw mark, the echo and a suggestion; then the reset.
+      const before = fresh()
+      const typed = before.length
+      const raw = before + bm(4, 4) + suggest('echo', ' seeded') + reset(suggest('echo', ' seeded'))
+      expect(rule(raw, 'echo', typed)).toBeNull()
+      // The same output from bash (or no shell said): the mark is before the latest prompt mark, so it is an older line's, as before.
+      expect(rule(raw, 'echo', typed, 'bash')).toBe('after-cursor')
+      expect(rule(raw, 'echo', typed, undefined)).toBe('after-cursor')
+      // Two resets in a row: the same mark still the latest.
+      expect(rule(raw + reset(suggest('echo', ' seeded')), 'echo', typed)).toBeNull()
+      // An empty line (the gate's line clear the last key): the reset leaves it empty; a right prompt passes on the `;B;0;0` since the key.
+      const cleared = fresh() + 'echo' + bm(4, 4)
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(''), '', cleared.length)).toBeNull()
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(rprompt(34)), '', cleared.length)).toBeNull()
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(rprompt(34)), '', cleared.length, 'bash')).toBe('after-cursor')
+      // The screen check stays: the mark says 4;4, but the line drawn again is not the draft.
+      expect(rule(before + bm(4, 4) + 'echo' + reset(suggest('ech0', ' seeded')), 'echo', typed)).toBe('screen-mismatch')
+    })
+
+    it('(2) the person\'s own draft, there before the key with no mark since, then a reset-prompt: refused; a redraw is never a buffer mark', () => {
+      // 'ls -la', typed by the person before the switch: its mark is older than the gate's key.
+      const raw = fresh() + 'ls -la' + bm(6, 6)
+      const at = raw.length
+      expect(rule(raw + reset('ls -la'), '', at)).toBe('screen-mismatch')
+      expect(rule(raw + reset(suggest('ls -la', ' /tmp')), '', at)).toBe('screen-mismatch')
+      // Even where the draft were the gate's: the reset's prompt mark, after the key, is no buffer mark, so the text after the cursor
+      // refuses as with no mark at all.
+      expect(rule(raw + reset(suggest('ls -la', ' /tmp')), 'ls -la', at)).toBe('after-cursor-zsh')
+      expect(rule(fresh() + reset(suggest('ls -la', ' /tmp')), 'ls -la', fresh().length)).toBe('after-cursor-zsh')
+    })
+
+    it('(3) a draft, Ctrl+C, a new prompt with a right prompt: allowed only on precmd\'s `;B;0;0`, refused where a theme removed the hook', () => {
+      const raw = fresh() + 'echo hi' + bm(7, 7)
+      const at = raw.length
+      const after = (precmd: boolean): string => raw + '^C\r\n' + fresh(precmd) + rprompt(23)
+      expect(rule(after(true), '', at)).toBeNull()
+      expect(rule(after(false), '', at)).toBe('after-cursor-zsh')
+      // bash keeps its rule: a mark before the prompt's counts for nothing there.
+      expect(rule(after(true), '', at, 'bash')).toBe('after-cursor')
+      // An older prompt's `;B;0;0`, before the key, counts for nothing.
+      expect(rule(fresh() + rprompt(23), '', fresh().length)).toBe('after-cursor-zsh')
+    })
+
+    it('(4) typeahead while a command runs: refused until a buffer mark since the key says the line; an older line\'s mark never counts', () => {
+      // 'sleep 1' entered (its accepted mark); the gate's keys go out while it runs.
+      const running = fresh() + 'sleep 1' + bm(7, 7) + ACCEPT_MARK + '\r\n'
+      const at = running.length
+      expect(rule(running, 'echo hi', at)).toBe('accepted-after-prompt')
+      // The command done: precmd's `;B;0;0` and the new prompt, the typeahead not read yet: the line is not the draft.
+      expect(rule(running + fresh(), 'echo hi', at)).toBe('screen-mismatch')
+      // zle reads it: its mark, the line, a suggestion after it.
+      expect(rule(running + fresh() + bm(7, 7) + suggest('echo hi', ' there'), 'echo hi', at)).toBeNull()
+      // A mark at or after the key but with the line it describes taken after it (an accepted mark), and no precmd mark since: refused.
+      const taken = fresh() + 'echo hi' + bm(7, 7) + ACCEPT_MARK + '\r\nhi\r\n' + fresh(false) + suggest('echo hi', ' there')
+      expect(rule(taken, 'echo hi', 0)).toBe('after-cursor-zsh')
+      // The same with a continuation mark after it (the line went on at PS2, then Ctrl+C), no precmd mark since: refused.
+      const continued = fresh() + 'echo hi' + bm(7, 7) + '\r\n> ' + CONT_MARK + '^C\r\n' + fresh(false) + suggest('echo hi', ' there')
+      expect(rule(continued, 'echo hi', 0)).toBe('after-cursor-zsh')
+    })
+
+    it('(5) a `;B;0;0` under another nonce is void: the new prompt\'s right prompt refuses as with none', () => {
+      const nonce = '0123456789abcdef'.repeat(2)
+      const kept = (precmd: string): { raw: string; at: number } => {
+        const f = createPromptMarkFilter(nonce)
+        const head = f.push(REPORT + PROMPT + `${E}]7378;${nonce};H\x07` + 'echo hi' + `${E}]7378;${nonce};B;7;7\x07`)
+        return { raw: head + f.push('^C\r\n' + REPORT + precmd + PROMPT + `${E}]7378;${nonce};H\x07` + rprompt(23)) + f.flush(), at: head.length }
+      }
+      const genuine = kept(`${E}]7378;${nonce};B;0;0\x07`)
+      expect(rule(genuine.raw, '', genuine.at)).toBeNull()
+      for (const forged of [`${E}]7378;${'e'.repeat(32)};B;0;0\x07`, `${E}]7378;;B;0;0\x07`, `${E}]7378;B;0;0\x07`, `${E}]7378;${nonce.slice(0, 31)};B;0;0\x07`]) {
+        const k = kept(forged)
+        expect(k.raw, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD + ';B;0;0')
+        expect(rule(k.raw, '', k.at), JSON.stringify(forged)).toBe('after-cursor-zsh')
+      }
+    })
+
+    it('the gate\'s own draft survives a reset-prompt in zsh (typed stays the line), and a new prompt empties it only on zsh\'s `;B;0;0`', async () => {
+      const ZSH_ECHO = (key: string, raw: string): string => {
+        if (key === LINE_CLEAR.posix) return raw + bm(0, 0) + `\r${E}[22C${E}[K`
+        const line = (raw.match(/([a-z ]*)$/) ?? ['', ''])[1] + key
+        return raw + bm(line.length, line.length) + key
+      }
+      // zsh: 'echo' typed, the reset after it (once its echo is there), then ' hi': the gate's draft is still 'echo', so ' hi' goes and it is 'echo hi'.
+      let resets = 1
+      const p = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (resets > 0 && raw.endsWith('echo') && resets-- > 0 ? raw + reset('echo') : raw) })
+      const gate = gateOf(p.io)
+      expect(await gate.write('shell', 'echo')).toBe(true)
+      expect(await gate.write('shell', ' hi')).toBe(true)
+      expect(gate.typed).toBe('echo hi')
+      expect(p.keys).toEqual(['echo', ' hi'])
+      // bash, the same output: as before, a prompt mark since the key is a new prompt, its line taken as empty, so ' hi' is refused.
+      resets = 1
+      const q = probe(fresh(), { cols, rows: 10, shell: 'bash', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (resets > 0 && raw.endsWith('echo') && resets-- > 0 ? raw + reset('echo') : raw) })
+      const g2 = gateOf(q.io)
+      expect(await g2.write('shell', 'echo')).toBe(true)
+      expect(await g2.write('shell', ' hi')).toBe(false)
+      expect(g2.lastRefusal).toBe('screen-mismatch')
+      // zsh: the line the gate typed taken by something else (a program that read it), then a new prompt. With precmd's `;B;0;0` the
+      // gate's draft is empty and its next key goes; with the hook removed it is not, and the key is refused (the line is not the draft).
+      for (const precmd of [true, false]) {
+        let once = 1
+        const r = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (once > 0 && raw.endsWith('echo') && once-- > 0 ? raw + '\r\n' + fresh(precmd) : raw) })
+        const g3 = gateOf(r.io)
+        expect(await g3.write('shell', 'echo')).toBe(true)
+        expect(await g3.write('shell', 'ls'), String(precmd)).toBe(precmd)
+        expect(g3.typed, String(precmd)).toBe(precmd ? 'ls' : 'echo')
+      }
+    })
+  })
+
   it('a buffer mark forged in program output (another nonce, none, the kept head itself) is void, and the suggestion is refused (option (b))', () => {
     const nonce = '0123456789abcdef'.repeat(2)
     const DIM = `${E}[2m`
@@ -856,7 +994,8 @@ describe('the gate', () => {
       const io: SwitchIO = shell === undefined ? p.io : { ...p.io, shell: () => shell }
       const r = await typeAtPrompt(io, 'probe', 'posix', LINE, 0, Infinity, false, gateOf(io), {})
       expect(r, String(shell)).toEqual({ outcome: 'unauthorized', refusal: code, left: LINE.slice(0, ECHO_PROBE_CHARS) })
-      expect(p.keys, String(shell)).toEqual([LINE_CLEAR.posix, LINE.slice(0, ECHO_PROBE_CHARS)])
+      // The probe went; the line clear after it met the suggestion the probe drew, so nothing more was typed.
+      expect(p.keys, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS)])
       expect(p.keys.join('')).not.toContain('\x7f')
     }
   })
