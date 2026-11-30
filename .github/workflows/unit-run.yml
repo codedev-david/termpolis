@@ -1,0 +1,166 @@
+name: Unit run
+
+# Unit tests (vitest), or a mutation batch, for any ref on any OS, dispatched by hand. Packages being
+# readied for a release run their red/green checks, coverage and mutants here in parallel instead of
+# queueing for one laptop. Two modes:
+#   - files (empty = the whole suite) with any extra vitest_args, e.g. "--coverage" or "-t name".
+#   - mutants: a JSON file in the ref listing find/replace mutants and the tests that should kill each.
+#     Ubuntu by default, split over shards; every shard first runs its tests unmutated, and a red
+#     baseline makes the shard's mutants "invalid" rather than "killed". Format and results:
+#     .github/scripts/run-mutants.cjs. The summary job's artifact "mutants-summary" holds the totals.
+# label names the run (run-name) so the dispatcher can find its own run.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full SHA to test
+        required: true
+      os:
+        description: Runner(s)
+        required: false
+        default: ubuntu-latest
+        type: choice
+        options: [ubuntu-latest, windows-latest, macos-latest, all]
+      files:
+        description: Space-separated vitest file filters (empty = whole suite). Ignored with mutants.
+        required: false
+        default: ''
+      vitest_args:
+        description: Extra vitest args, e.g. --coverage or -t "name". Ignored with mutants.
+        required: false
+        default: '--retry=0'
+      mutants:
+        description: Path (in the ref) to a mutants JSON file; empty = a plain run
+        required: false
+        default: ''
+      shards:
+        description: Mutant shards per OS (1-20)
+        required: false
+        default: '6'
+      label:
+        description: A name for this run, e.g. "WP6 R3 red"
+        required: false
+        default: ''
+
+run-name: "Unit run ${{ inputs.label }} @ ${{ inputs.ref }}"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.m.outputs.os }}
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        env:
+          OS_IN: ${{ inputs.os }}
+          SHARDS_IN: ${{ inputs.shards }}
+        run: |
+          if [ "$OS_IN" = all ]; then echo 'os=["windows-latest","macos-latest","ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else echo "os=[\"$OS_IN\"]" >> "$GITHUB_OUTPUT"; fi
+          n=$(( ${SHARDS_IN:-6} )); [ "$n" -lt 1 ] && n=1; [ "$n" -gt 20 ] && n=20
+          echo "shards=$(seq -s, 0 $((n-1)) | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+        shard: ${{ fromJSON(inputs.mutants == '' && '[0]' || needs.plan.outputs.shards) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npm install && break
+            echo "npm install failed (attempt $i), cleaning cache and retrying..."
+            npm cache clean --force || true
+            sleep 10
+          done
+      - name: Copy tree-sitter grammars
+        run: node scripts/copy-grammars.cjs
+      - name: Fix spawn-helper permissions (macOS)
+        if: matrix.os == 'macos-latest'
+        run: find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
+      - name: Install zsh and fish (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh fish
+      - name: Install fish (macOS)
+        if: matrix.os == 'macos-latest'
+        run: brew install fish
+      - name: Unit tests
+        if: inputs.mutants == ''
+        shell: bash
+        env:
+          FILES: ${{ inputs.files }}
+          ARGS: ${{ inputs.vitest_args }}
+        run: |
+          # eval keeps quoted args such as -t "a name" together; only someone with write access can dispatch.
+          eval "npx vitest run $FILES $ARGS --reporter=verbose --reporter=json --outputFile.json=test-output.json"
+      - name: Mutants
+        if: inputs.mutants != ''
+        shell: bash
+        env:
+          MUTANTS: ${{ inputs.mutants }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.shards }}
+          OUT: mutants-result-${{ matrix.os }}-${{ matrix.shard }}.json
+        run: node .github/scripts/run-mutants.cjs "$MUTANTS" "$SHARD" "$SHARDS" "$OUT"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-run-${{ matrix.os }}-${{ matrix.shard }}
+          path: |
+            test-output.json
+            mutants-result-*.json
+            coverage/coverage-final.json
+            coverage/coverage-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  summary:
+    needs: run
+    if: always() && inputs.mutants != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unit-run-*
+          merge-multiple: true
+      - name: Total the mutants
+        run: |
+          node -e '
+            const fs = require("fs");
+            const rows = fs.readdirSync(".").filter(f => /^mutants-result-.*\.json$/.test(f))
+              .flatMap(f => JSON.parse(fs.readFileSync(f, "utf8")));
+            const by = s => rows.filter(r => r.status === s);
+            const sum = { total: rows.length, killed: by("killed").length, survived: by("survived").length,
+              invalid: by("invalid").length, rows };
+            fs.writeFileSync("mutants-summary.json", JSON.stringify(sum, null, 2));
+            const md = ["| mutant | os | status | note |", "|---|---|---|---|",
+              ...rows.map(r => `| ${r.id} | ${r.os} | ${r.status} | ${(r.note || "").replace(/\|/g, "/").slice(0, 120)} |`)];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `killed ${sum.killed} / survived ${sum.survived} / invalid ${sum.invalid} of ${sum.total}\n\n` + md.join("\n") + "\n");
+            console.log(JSON.stringify({ ...sum, rows: undefined }));
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-summary
+          path: mutants-summary.json
+          retention-days: 7
