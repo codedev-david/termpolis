@@ -3,7 +3,8 @@ name: Real-PTY shells
 # The shells Termpolis integrates, started for real on a node-pty exactly as terminalManager starts them, and the account switch's gate
 # typing into them (HOLD-C R7 H7-7): tests/electron/shellIntegrationSpawn.test.ts (bash, zsh and fish: the prompt, accepted and
 # continuation marks, the long prompt, the nonce in no child's environment) and shellIntegrationSpawn.win.test.ts (Windows PowerShell,
-# Git Bash and cmd). Each file skips the shells of the other OS. Every OS runs them five times over, with no retry, so a test that only
+# Git Bash and cmd), and realPtyHarness.test.ts (the real-shell tests' harness: each bash it runs, started with its exact argv, is alive
+# and prints verified prompt marks, HOLD-C R8). Each file skips the shells of the other OS. Every OS runs them five times over, with no retry, so a test that only
 # passes on a second try fails the run. zsh and fish are installed (macOS ships zsh), and a missing one fails the run, never skips it.
 #
 # Dispatch: gh workflow run real-pty-shells.yml --ref <branch> [-f runs=5]. It also runs on a push to a batch/ branch that touches the
@@ -22,6 +23,8 @@ on:
       - src/main/switchGate.ts
       - src/shared/terminalScreen.ts
       - tests/electron/shellIntegrationSpawn*.ts
+      - tests/electron/realPtyHarness.test.ts
+      - tests/electron/_realPty.ts
       - tests/electron/_promptMarkRoundTrip.ts
       - .github/workflows/real-pty-shells.yml
 
@@ -71,7 +74,7 @@ jobs:
           fails=0
           for i in $(seq 1 "$RUNS"); do
             echo "::group::run $i of $RUNS"
-            if npx vitest run tests/electron/shellIntegrationSpawn.test.ts tests/electron/shellIntegrationSpawn.win.test.ts \
+            if npx vitest run tests/electron/shellIntegrationSpawn.test.ts tests/electron/shellIntegrationSpawn.win.test.ts tests/electron/realPtyHarness.test.ts \
                 --retry=0 --reporter=verbose --reporter=json --outputFile.json="real-pty-$i.json"; then
               echo "run $i passed"
             else

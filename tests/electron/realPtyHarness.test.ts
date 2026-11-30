@@ -3,10 +3,12 @@
 // bash --norc and the nonce in its environment after terminalManager moved the nonce into bash's rcfile (H8-5), so its bash printed
 // marks no filter verified, and every real-PTY switch was refused (mark-stale, run 46338002429).
 import { describe, it, expect } from 'vitest'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync } from 'fs'
+import { execFileSync } from 'child_process'
+import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
-import { RealTerminal, shellsHere } from './_realPty'
+import { cleanEnv, loadPty, RealTerminal, shellsHere } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
 import { BASH_LOGIN_ENV, BASH_RCFILE, PROMPT_NONCE_ENV, integrationFile, integrationLaunch } from '../../src/main/shellIntegration'
 
@@ -67,4 +69,45 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
     expect(main).toMatch(/const args = launch\.args\n/)
     expect(harness).toMatch(/args = launch\.args\n/)
   })
+})
+
+// The tests above read what the harness hands node-pty and compare it with integrationLaunch's own output, so they cannot tell when
+// that output is a command line bash refuses: 7fd82571 gave bash `--noprofile -i --rcfile <file>`, bash stopped at "--: invalid option",
+// and every real-PTY bash test failed on all three OSes (green 46349155288) while these stayed green. This one starts each posix shell the
+// harness runs here, with the harness's exact argv on a real node-pty, and asks the shell to prove it started as a terminal of
+// Termpolis's does: alive, and printing prompt marks the nonce filter verifies (hooked ones from bash 4.4 on). It runs in the Real-PTY
+// job on every OS (real-pty-shells.yml); on CI a missing node-pty or bash fails it, never skips it.
+describe('the harness\'s exact argv starts a real bash (HOLD-C R8)', () => {
+  const pty = loadPty()
+  const posix = shellsHere().filter((s) => s.family === 'posix')
+  const ci = !!process.env.CI
+
+  it('CI has node-pty and a posix shell to start', () => {
+    if (!ci) return
+    expect(pty, 'node-pty did not load').not.toBeNull()
+    expect(posix.length, 'no bash found').toBeGreaterThan(0)
+  })
+
+  it.skipIf(!pty || posix.length === 0)('each posix shell, started with the harness\'s argv, is alive and prints verified prompt marks', async () => {
+    for (const spec of posix) {
+      const argv: string[][] = []
+      const recording: PtyModule = { spawn: (file, args, opts) => { argv.push(args as string[]); return pty!.spawn(file, args, opts) } }
+      const home = mkdtempSync(join(tmpdir(), 'termpolis-argv-'))
+      const t = new RealTerminal(recording, spec, { cwd: home, env: cleanEnv({ HOME: home, USERPROFILE: home }) })
+      try {
+        const state = (): { marks: number; hooked: boolean } | null => t.io().promptState?.() ?? null
+        await t.until(() => (state()?.marks ?? 0) > 0 || t.exitCode !== null, 30_000, `${spec.file} ${argv[0]?.join(' ')}: a verified prompt mark`)
+        const said = `${spec.file} ${argv[0].join(' ')}\n${t.screen()}`
+        expect(argv).toHaveLength(1)
+        expect(argv[0]).toContain('--rcfile')
+        expect(t.exitCode, said).toBeNull()
+        expect(t.raw, said).not.toMatch(/invalid option/)
+        expect(state()!.marks, said).toBeGreaterThan(0)
+        const [major, minor] = execFileSync(spec.file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
+        if (major > 4 || (major === 4 && minor >= 4)) expect(state()!.hooked, said).toBe(true)
+      } finally {
+        t.kill()
+      }
+    }
+  }, 120_000)
 })
