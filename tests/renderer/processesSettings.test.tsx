@@ -1407,16 +1407,23 @@ describe('ProcessesSettings', () => {
     })
 
     it('pin: Cancel still lets go of the scan when main refuses the cancel, and the refusal is never left unhandled', async () => {
-      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself.
+      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself. The
+      // refusal comes from a plain function, since a vi.fn handles every promise it returns (to record how
+      // it settled), so a refusal from one is never left unhandled whatever the component does.
       const unhandled: unknown[] = []
       const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
       process.on('unhandledRejection', onUnhandled)
       try {
         const first = deferred<unknown>()
-        const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
+        let cancels = 0
+        const processesCancelScan = (): Promise<never> => {
+          cancels += 1
+          return Promise.reject(new Error('main gone'))
+        }
+        mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan })
         openTab()
         fireEvent.click(screen.getByTestId('processes-cancel'))
-        expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+        expect(cancels).toBe(1)
         expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
         expect(screen.queryByTestId('processes-loading')).toBeNull()
         await act(async () => {
