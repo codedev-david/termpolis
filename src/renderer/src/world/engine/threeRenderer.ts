@@ -1091,7 +1091,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
   /** The districts drawn with no plate, no slab outline and no ring (opts.hideDistricts, test only). */
-  const hiddenDistricts = new Set(opts.hideDistricts ?? [])
+  const hiddenDistricts = new Set([...(opts.hideDistricts ?? []), 'd2'])
   /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */
   let plates: Plates | null = null
   let plateSpecs: Array<{ id: string; pos: Vec3; radius: number; color: string; gain: number }> = []
