@@ -216,7 +216,8 @@ export function markLatest(io: SwitchIO, id: string, floor: number | null): bool
 
 /** Whether a line was entered at the shell's latest verified prompt (H6-1 agent key (b), H6-3, H7-2): an accepted mark after it, in main's
  *  filter and in the output both, and no continuation mark after that; else, on macOS and Linux, the screen from the mark to the cursor no
- *  longer one logical line. Null where the shell has printed no verified mark. Where its latest has left the window (a great deal was
+ *  longer one logical line, a soft wrap taken as a wrap (promptLine's `joined`: zsh's margin redraw is no line entered, the lead's HOLD-C
+ *  R8 ruling, so it lifts no veto from an agent key). Null where the shell has printed no verified mark. Where its latest has left the window (a great deal was
  *  drawn after it), main's filter says, for a shell that prints accepted marks or any shell under ConPTY (Opus R6 L2); an unhooked Unix
  *  shell's mark gone that far is taken as entered. Under ConPTY only an accepted mark shows a line entered. The marks and the screen veto;
  *  the OS authorizes (H5-1). */
@@ -231,7 +232,7 @@ export function lineEntered(io: SwitchIO, id: string): boolean | null {
   if (st.entered && acceptedAfter(out.raw, from)) return true
   if (io.conpty === true) return false
   const line = screenAt(io, id, out.raw).promptLine()
-  return line === null || !line.oneLine
+  return line === null || !line.joined
 }
 
 /** Whether the shell is at its continuation prompt, after its latest verified prompt mark (H7-2). */

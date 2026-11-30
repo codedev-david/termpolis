@@ -122,6 +122,9 @@ export interface PromptLine {
    *  redraw (a space that wraps, a carriage return, an erase from the first cell) clears xterm's wrap flag and leaves a soft wrap; the
    *  gate takes it for its draft alone, the joined text exactly the draft (HOLD-C R8 ruling 3). */
   soft: boolean
+  /** One logical line with soft wraps taken as wraps: every break from the line's start to the cursor a wrap or a soft wrap (`soft`'s
+   *  first condition alone), whatever is after the cursor. What lineEntered reads: zsh's margin redraw is no line entered. */
+  joined: boolean
   /** The cells from the cursor to the end of its logical line (rows joined across wraps only), trailing blanks trimmed: text right of the
    *  cursor (HOLD-C R7 H7-1 (c)). */
   after: string
@@ -233,22 +236,23 @@ export class TerminalScreen {
     if (!mark) return null
     const top = mark.row - this.scrolled
     if (top < 0) return null
-    const none: PromptLine = { text: '', oneLine: false, soft: false, after: '' }
+    const none: PromptLine = { text: '', oneLine: false, soft: false, joined: false, after: '' }
     const endX = this.wrapPending ? this.cols : this.x
     if (this.y < top || (this.y === top && endX < mark.x)) return none
     const grid = this.main.grid
     const from = (row: number, x: number): PromptLine => {
       let text = ''
       let oneLine = true
-      let soft = true
+      let joined = true
       for (let r = row; r <= this.y; r++) {
         if (r > row && !this.wraps(r)) {
           oneLine = false
-          if (!this.softWraps(r)) soft = false
+          if (!this.softWraps(r)) joined = false
         }
         text += grid[r].slice(r === row ? x : 0, r === this.y ? endX : this.cols).join('')
       }
-      return { text, oneLine, soft: soft && this.afterCursor((r) => this.wraps(r) || this.softWraps(r)) === '', after: this.afterCursor((r) => this.wraps(r)) }
+      const soft = joined && this.afterCursor((r) => this.wraps(r) || this.softWraps(r)) === ''
+      return { text, oneLine, soft, joined, after: this.afterCursor((r) => this.wraps(r)) }
     }
     const atMark = from(top, mark.x)
     if (head === '' || atMark.text.startsWith(head)) return atMark
