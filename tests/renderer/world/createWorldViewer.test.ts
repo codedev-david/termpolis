@@ -619,7 +619,7 @@ const MOTION = {
 
 /** The stand-in renderer's frame times. */
 /** The camera the renderer's last presented frame was drawn with: the viewer passes it on as it is. */
-const SHOWN = { presented: 7, pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number], view: Array.from({ length: 16 }, (_, i) => i), projection: Array.from({ length: 16 }, (_, i) => -i) }
+const SHOWN = { presented: 7, since: 5, pos: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number], view: Array.from({ length: 16 }, (_, i) => i), projection: Array.from({ length: 16 }, (_, i) => -i) }
 const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34 }
 
 /** The stand-in, drawing at `start` (what the viewer asked for; 'auto' is High, as on a GPU) until setTier changes it. */

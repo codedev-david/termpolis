@@ -123,10 +123,13 @@ export interface RendererOptions {
 /**
  * The camera a presented frame was drawn with, recorded as it was drawn: its number (`presented` then), where the camera
  * stood and looked, its transform (matrixWorld) and its projection, each matrix's 16 elements in column order. What an
- * e2e shot compares, so the pose it checks is the shot frame's, not the camera's after it.
+ * e2e shot compares, so the pose it checks is the shot frame's, not the camera's after it. `since` is the first frame of
+ * the run this one ends that were all drawn with these same two matrices, so a shot taken while frames go on being
+ * presented can show the camera of every frame it may have caught.
  */
 export interface PresentedFrame {
   presented: number
+  since: number
   pos: [number, number, number]
   target: [number, number, number]
   view: number[]
@@ -3443,9 +3446,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     else renderer.render(scene, camera)
     presented++
     camera.updateMatrixWorld() // as render() left it: the record is this frame's camera
+    const view = Array.from(camera.matrixWorld.elements)
+    const projection = Array.from(camera.projectionMatrix.elements)
+    const was = shownFrame
+    const same = was !== null && view.every((v, i) => v === was.view[i]) && projection.every((v, i) => v === was.projection[i])
     shownFrame = {
-      presented, pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z],
-      view: Array.from(camera.matrixWorld.elements), projection: Array.from(camera.projectionMatrix.elements),
+      presented, since: same ? was.since : presented,
+      pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z], view, projection,
     }
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)

@@ -1180,7 +1180,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(Math.abs(sumUp / n - 0.5)).toBeLessThan(0.02)
   })
 
-  it('records the camera each frame is presented with, with the frame\'s number, and keeps it until the next one is', () => {
+  it('records the camera each frame is presented with, with the frame\'s number and the first frame drawn with the same matrices, and keeps it until the next one is', () => {
     const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
@@ -1190,9 +1190,19 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       const cam = cameraOf()
       return { presented: r.drawnCounts().presented, ...r.getCamera(), view: Array.from(cam.matrixWorld.elements), projection: Array.from(cam.projectionMatrix.elements) }
     }
+    const first = r.drawnCounts().presented
+    expect(first).toBeGreaterThan(0)
+    const since = (r.drawnCounts().shown as { since: number }).since
+    expect(since).toBeLessThanOrEqual(first)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since })
+    // More frames with the camera still: each is recorded, and the run still starts where it did.
+    r.requestFrame()
+    frames.step()
+    r.requestFrame()
+    frames.step()
+    expect(r.drawnCounts().presented).toBe(first + 2)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since })
     const shown = r.drawnCounts().shown
-    expect(r.drawnCounts().presented).toBeGreaterThan(0)
-    expect(shown).toEqual(now())
     // The camera moves with no frame drawn: the record is still the presented frame's, not the live camera's.
     const { pos, target } = r.getCamera()
     cameraOf().position.x += 30
@@ -1201,9 +1211,19 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     cameraOf().position.x -= 30
     void r.flyTo({ pos: [pos[0] + 30, pos[1] + 5, pos[2] - 12], target }, true)
     frames.step()
-    expect(r.drawnCounts().presented).toBeGreaterThan((shown as { presented: number }).presented)
-    expect(r.drawnCounts().shown).toEqual(now())
-    expect(r.drawnCounts().shown).not.toEqual(shown)
+    const moved = r.drawnCounts().presented
+    expect(moved).toBeGreaterThan((shown as { presented: number }).presented)
+    // A frame drawn from somewhere else starts a new run.
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since: moved })
+    // Only the projection changes (a wider lens): a new run too.
+    const lens = cameraOf()
+    lens.fov += 5
+    lens.updateProjectionMatrix()
+    r.requestFrame()
+    frames.step()
+    const wide = r.drawnCounts().presented
+    expect(wide).toBeGreaterThan(moved)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since: wide })
     r.dispose()
   })
 })

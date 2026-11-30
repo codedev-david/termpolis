@@ -582,8 +582,8 @@
  {
   "id": "shown-number-off",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "    shownFrame = {\n      presented, pos:",
-  "replace": "    shownFrame = {\n      presented: presented - 1, pos:",
+  "find": "    shownFrame = {\n      presented, since:",
+  "replace": "    shownFrame = {\n      presented: presented - 1, since:",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
@@ -593,8 +593,8 @@
  {
   "id": "shown-view-inverse",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "view: Array.from(camera.matrixWorld.elements)",
-  "replace": "view: Array.from(camera.matrixWorldInverse.elements)",
+  "find": "const view = Array.from(camera.matrixWorld.elements)",
+  "replace": "const view = Array.from(camera.matrixWorldInverse.elements)",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
@@ -604,8 +604,8 @@
  {
   "id": "shown-target-is-pos",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "target: [controls.target.x, controls.target.y, controls.target.z],\n      view:",
-  "replace": "target: [camera.position.x, camera.position.y, camera.position.z],\n      view:",
+  "find": "target: [controls.target.x, controls.target.y, controls.target.z], view, projection,",
+  "replace": "target: [camera.position.x, camera.position.y, camera.position.z], view, projection,",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
@@ -617,6 +617,50 @@
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
   "find": "shaderErrors, shown: shownFrame,",
   "replace": "shaderErrors, shown: null,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-always-new",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "since: same ? was.since : presented,",
+  "replace": "since: presented,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-never-new",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "since: same ? was.since : presented,",
+  "replace": "since: was === null ? presented : was.since,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-ignores-view",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const same = was !== null && view.every((v, i) => v === was.view[i]) && ",
+  "replace": "const same = was !== null && ",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "shown-since-ignores-projection",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": " && projection.every((v, i) => v === was.projection[i])",
+  "replace": "",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",

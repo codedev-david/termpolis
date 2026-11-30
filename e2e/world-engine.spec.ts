@@ -353,7 +353,7 @@ const FLOORS_VIEW = 'x0.35-lift0.3'
 
 type Cam = { pos: [number, number, number]; target: [number, number, number] }
 /** The camera a presented frame was drawn with (drawn().shown): its frame number, pose, transform and projection. */
-type Shown = Cam & { presented: number; view: number[]; projection: number[] }
+type Shown = Cam & { presented: number; since: number; view: number[]; projection: number[] }
 interface FlatHarness {
   load(doc: unknown): void
   setQuality(q: 'flat'): void
@@ -447,11 +447,16 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
     return { errors: w.__errors.length, shader: d.shaderErrors, tier: d.tier, blend: d.slabBlend, gain: d.slabGain, slabs: d.slabs, floorBoxes: d.boxes, boxes: d.districtBoxes, looks: d.slabLooks, cssW: c.width, presented: d.presented, shown: d.shown }
   })
   expect({ errors: after.errors, shader: after.shader }, `${file}: no error and no failed shader since`).toEqual(t0)
-  // The shot is of the frame the record is of: presented past the ask, the record carries its number, and the same
-  // frame is the last one presented before the shot and after it.
+  // The shot is of a frame presented from the record to the read after it (frames may go on being presented while it
+  // is taken), and every one of them was drawn with the recorded camera: the run of frames with the same matrices that
+  // the last one ends began at or before the recorded frame, and the last one's camera is the recorded one.
   expect(atShot.presented, `${file}: the frame asked for is presented`).toBeGreaterThan(before)
   expect(atShot.shown?.presented, `${file}: the recorded camera is the last presented frame's`).toBe(atShot.presented)
-  expect({ presented: after.presented, shown: after.shown }, `${file}: no frame presented between the record and the shot`).toEqual(atShot)
+  expect(after.presented, `${file}: the frames counted after the shot`).toBe(after.shown?.presented)
+  expect(after.shown?.since, `${file}: every frame since the record was drawn with its camera`).toBeLessThanOrEqual(atShot.presented)
+  const { presented: _p, since: _s, ...camAtShot } = atShot.shown as Shown
+  const { presented: _q, since: _t, ...camAfter } = after.shown as Shown
+  expect(camAfter, `${file}: the last frame's camera is the recorded one`).toEqual(camAtShot)
   const shown = after.shown as Shown
   if (cam) {
     // Where the camera stood for the frame the shot shows, to a micron (the controls' round trip may move the last bit
