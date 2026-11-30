@@ -47,6 +47,71 @@ describe('CodeGraphPanel', () => {
     expect(api.codeGraphImpact).toHaveBeenCalledWith('foo')
   })
 
+  // WP6 W5-2: a project still being indexed has no source to show yet, and the panel says so instead of showing none.
+  it('says the project is still being indexed when Explore has no source for that reason', async () => {
+    const sym = { id: 'a#foo@1', name: 'foo', kind: 'function', file: '/repo/a.ts', startLine: 1, endLine: 5, lang: 'ts' }
+    setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: true, data: { symbol: sym, source: '', callers: [], callees: [], indexing: true } }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => screen.getByTestId('code-graph-detail'))
+    expect(screen.getByTestId('code-graph-indexing').textContent).toContain('still being indexed')
+    expect(screen.queryByTestId('code-graph-source')).toBeNull()
+  })
+
+  // WP6 W5-5: a project with no graph yet is answered with why, never with nothing as if the symbol were not there.
+  it.each([
+    ['indexing', 'Still being indexed.'],
+    ['not-indexed', 'Not indexed yet. Open it in a terminal, then click Rebuild.'],
+  ])('says why Explore has no answer when the project is %s', async (waiting, says) => {
+    setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: true, data: { waiting } }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toBe(says))
+    expect(screen.queryByTestId('code-graph-detail')).toBeNull()
+  })
+
+  // WP6 W5-3: a Rebuild refused because a folder differing only in letter case owns the project says so, never a count.
+  it('a refused rebuild names the folder that owns the project, and shows no count', async () => {
+    const api = setApi({
+      codeGraphBuild: vi.fn().mockResolvedValue({ success: true, data: { files: 0, symbols: 0, edges: 0, caseVariantOf: 'repo' } }),
+    })
+    render(<CodeGraphPanel cwd="/Repo/sub" />)
+    await waitFor(() => expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols'))
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent)
+      .toBe("Not rebuilt: this folder's name differs only in letter case from repo, which is already indexed."))
+    expect(api.codeGraphBuild).toHaveBeenCalledWith('/repo')
+    expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols')
+    expect(screen.queryByTestId('code-graph-empty')).toBeNull()
+  })
+
+  it('an Explore that fails shows no symbol and no reason', async () => {
+    const api = setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: false, error: 'boom' }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => expect(api.codeGraphImpact).toHaveBeenCalledWith('foo'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect({ detail: screen.queryByTestId('code-graph-detail'), status: screen.queryByTestId('code-graph-status') }).toEqual({ detail: null, status: null })
+  })
+
+  it('a rebuild that fails says so, and keeps the count shown before', async () => {
+    setApi({ codeGraphBuild: vi.fn().mockResolvedValue({ success: false, error: 'boom' }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    await waitFor(() => expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols'))
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toBe('Build failed.'))
+    expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols')
+  })
+
   it('rebuild resolves the git root from the cwd and re-indexes', async () => {
     const api = setApi()
     render(<CodeGraphPanel cwd="/repo/sub" />)
