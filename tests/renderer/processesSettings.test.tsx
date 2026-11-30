@@ -1406,6 +1406,21 @@ describe('ProcessesSettings', () => {
       expect(screen.queryByTestId('processes-error')).toBeNull()
     })
 
+    it('Cancel still lets go of the scan when main refuses the cancel', async () => {
+      const first = deferred<unknown>()
+      const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
+      openTab()
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+      expect(screen.queryByTestId('processes-loading')).toBeNull()
+      await act(async () => {
+        first.resolve(ok(scan()))
+      })
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+      expect(screen.queryByTestId('processes-summary')).toBeNull()
+    })
+
     const BASIC_NOTE =
       "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Git and AI agent " +
       'programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command ' +
