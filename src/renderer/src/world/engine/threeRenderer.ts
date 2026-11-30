@@ -1460,7 +1460,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const districtHalfPx = (id: string): number => districtNameHalf(districtLabel(id)?.w ?? 0, DISTRICT_NAME_HALF_PX)
   const districtDropPx = (id: string): number => (districtLabel(id)?.h ?? 0) / 2
 
+  // PERFDIAG (not shipped): the draw and frame times on the wall clock, the same patch at main and at head (R15).
+  const pdHost = globalThis as unknown as { __perfDiag?: string[] }
+  if (!pdHost.__perfDiag) pdHost.__perfDiag = []
+  const pdLog = pdHost.__perfDiag
+  const pd = (m: string): void => { if (pdLog.length < 4000) pdLog.push(`${Date.now()} ${m}`) }
+  const pdFlag = globalThis as unknown as { __pdLT?: boolean }
+  if (!pdFlag.__pdLT) {
+    pdFlag.__pdLT = true
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) pd(`longtask at ${Math.round(performance.timeOrigin + e.startTime)} ${e.duration.toFixed(0)}ms`) }).observe({ type: 'longtask', buffered: true })
+    } catch { pd('longtask observer unavailable') }
+  }
+  let pdLast = 0
+  let pdDraws = 0
+  let pdDrawEnd = 0
   function draw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
+    const pdT = performance.now()
+    pdDraw(model, text, allEdgeLabels)
+    pd(`draw ${++pdDraws} ${(performance.now() - pdT).toFixed(0)}ms nodes=${nodes.size}`)
+    pdDrawEnd = performance.now()
+  }
+  function pdDraw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void {
     if (drawAskedAt === null) drawAskedAt = performance.now()
     newLayout() // a line close-up is searched again in the new city
     lastModel = model
@@ -3129,6 +3150,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // The loop slept: the next gap is the sleep, not a frame. (A wake from inside a frame only asks for the next one.)
     if (!drawing) breakChain()
     // The time spent idle is not a frame: nothing jumps on the first frame back. (The very first frame starts the clock.)
+    if (!drawing) pd(`wake from sleep, presented ${presented} < ${(new Error().stack ?? '').split('\n').slice(2, 6).map((l) => l.trim()).join(' < ')}`)
     if (clock.running) clock.getDelta()
     raf = requestAnimationFrame(animate)
   }
@@ -3145,11 +3167,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function animate(): void {
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
-    if (host.clientWidth === 0 || host.clientHeight === 0) return
+    if (host.clientWidth === 0 || host.clientHeight === 0) { pd(`sleep hidden, presented ${presented}`); return }
     // The context is lost from the moment the GPU takes it, but webglcontextlost comes as a task of its own, and a
     // frame can run in between. That frame draws nothing (three would read a lost context's null shader log and
     // throw): the event stops the loop, and the restore wakes it.
-    if (renderer.getContext().isContextLost()) return
+    if (renderer.getContext().isContextLost()) { pd(`sleep lost, presented ${presented}`); return }
     // Drawn in software: this frame is skipped while the GPU is still drawing the last (lastDrawn), and, with only
     // the looping motions moving and no change since, until loopGap after the last (the clock keeps the wall time,
     // so the motions keep their speed).
@@ -3157,6 +3179,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (software) {
       const busy = !lastDrawn(now)
       if (busy || (loopOnly && !changed && now - drawnAt < loopGap)) {
+        if (presented < 4) pd(`${busy ? 'busy' : 'paced'}, presented ${presented}`)
         // A wait for the GPU is part of the next frame's time; a frame held back to loopGap's pace is not a slow one.
         if (!busy) chained = false
         raf = requestAnimationFrame(animate)
@@ -3184,6 +3207,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       if (raf === 0 && !disposed && !paused && !lost && idleLeft > 0) raf = requestAnimationFrame(animate)
+      else if (raf === 0) pd(`sleep after frame ${frameNo}, presented ${presented}, idleLeft ${idleLeft}`)
     }
   }
   /**
@@ -3192,6 +3216,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function drawFrame(): FrameMotion {
     frameNo++
+    const pdT0 = performance.now()
+    const pdNow = Date.now()
+    if (pdLast && pdNow - pdLast > 400) pd(`gap ${pdNow - pdLast}ms before frame ${frameNo}`)
+    pdLast = pdNow
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
     // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
     const dt = frameStep(clock.getDelta(), software ? SOFTWARE_FRAME_DT : MAX_FRAME_DT)
@@ -3336,13 +3364,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (e.label.visible) nudgeLabel(e.label.element, shown.get('e:' + e.id) as Nudge)
       if (e.label.visible) e.label.element.style.opacity = String(Math.max(LABEL_MIN_OPACITY, Math.min(1, 1.8 - e.label.getWorldPosition(wp).distanceTo(camera.position) / 110)))
     }
+    const pdT1 = performance.now()
     batchFrame()
+    const pdT2 = performance.now()
     renderer.info.reset()
     if (composer) composer.render()
     else renderer.render(scene, camera)
     presented++
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
+    const pdAfter = pdDrawEnd ? done - pdDrawEnd : -1
+    if (pdDrawEnd) pd(`first frame after draw ${pdDraws}: ${pdAfter.toFixed(0)}ms`)
+    pdDrawEnd = 0
+    if (done - pdT0 > 250 || presented <= 3) pd(`frame ${frameNo} presented ${presented} total ${(done - pdT0).toFixed(0)} pre ${(pdT1 - pdT0).toFixed(0)} batch ${(pdT2 - pdT1).toFixed(0)} render ${(done - pdT2).toFixed(0)}ms firstFrameMs=${firstFrameMs === null ? 'null' : firstFrameMs.toFixed(0)}`)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
