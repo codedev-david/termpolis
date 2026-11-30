@@ -198,8 +198,12 @@ describe('per-repo code graph (C1)', () => {
       { version: CODE_GRAPH_VERSION, symbols: [good, bad('i', { id: 7 }), { ...bad('n', {}), name: 7, id: `${f}#7@2` }, bad('g', { lang: 7 })], imports: [] },
       // W4-4: a kind no build gives, a line before line 1 or past the end, a range that ends before it starts, an id
       // that is not the one a build makes from the record, and an id seen before (the lookup would answer the other).
-      { version: CODE_GRAPH_VERSION, symbols: [good, bad('k', { kind: 'widget' }), bad('h', { kind: 'hasOwnProperty' })], imports: [] },
-      { version: CODE_GRAPH_VERSION, symbols: [good, { ...rec(f, 'z', [], 0) }, bad('q', { startLine: 2.5 })], imports: [] },
+      // One bad record to a graph, as any one refuses the whole graph and would hide the others.
+      { version: CODE_GRAPH_VERSION, symbols: [good, bad('k', { kind: 'widget' })], imports: [] },
+      { version: CODE_GRAPH_VERSION, symbols: [good, bad('h', { kind: 'hasOwnProperty' })], imports: [] },
+      { version: CODE_GRAPH_VERSION, symbols: [good, rec(f, 'z', [], 0)], imports: [] },
+      // A line between lines, its id and range as a build would make them from it: only the line is wrong.
+      { version: CODE_GRAPH_VERSION, symbols: [good, bad('q', { startLine: 2.5, endLine: 3, id: `${f}#q@2.5` })], imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: [good, bad('b', { endLine: 1 })], imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: [good, bad('d', { id: `${f}#other@2` })], imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: [good, { ...good, endLine: 3 }], imports: [] },
@@ -211,8 +215,10 @@ describe('per-repo code graph (C1)', () => {
       { version: CODE_GRAPH_VERSION, symbols: [good] },
       { version: CODE_GRAPH_VERSION, imports: [[f, []]] },
     ]
-    // A line number JSON reads as Infinity (1e999) is not a line either.
-    const infinite = JSON.stringify({ version: CODE_GRAPH_VERSION, symbols: [good, { ...good, startLine: 0 }], imports: [] }).replace('"startLine":0', '"startLine":1e999')
+    // A line number JSON reads as Infinity (1e999) is not a line either. Its range and id are what a build would make
+    // of it (Infinity to Infinity, `@Infinity`), so the line alone is wrong.
+    const infinite = JSON.stringify({ version: CODE_GRAPH_VERSION, symbols: [good, { ...rec(f, 'v', [], 0), id: `${f}#v@Infinity` }], imports: [] })
+      .replace('"startLine":0', '"startLine":1e999').replace('"endLine":0', '"endLine":1e999')
     // The same records, legacy (no version): nothing either, so no record of a graph of the wrong shape is ever kept.
     const legacy = cases.slice(none.length).map((c) => { const { version: _v, ...rest } = c as Record<string, unknown>; return rest })
     for (const [i, text] of [...cases.map((c) => JSON.stringify(c)), infinite, ...legacy.map((c) => JSON.stringify(c))].entries()) {
@@ -355,8 +361,14 @@ describe('per-repo code graph (C1)', () => {
     await first
     expect(codeSymbols('', 50, ALL_REPOS)).toEqual([])
     initCodeGraph(dir)
-    // An edit waits for the confinement, then applies to what is left.
-    await reindexPaths([path.join(p.proj, 'b.ts')], async () => 'export function bee() { return 1 }', p.key)
+    // An edit waits for the confinement, then applies to what is left: by the time it reads the file, the confined
+    // graph is in (the confinement awaits the disk, so an edit that did not wait would read in the same turn, before it).
+    let atRead: string[] | null = null
+    await reindexPaths([path.join(p.proj, 'b.ts')], async () => {
+      atRead = codeSymbols('', 50, p.key).map((s) => s.name)
+      return 'export function bee() { return 1 }'
+    }, p.key)
+    expect(atRead).toEqual(['inside'])
     expect(codeSymbols('', 50, p.key).map((s) => s.name).sort()).toEqual(['bee', 'inside'])
     expect(graphStale(p.key)).toBe(true)
     // A graph indexed while one is being confined stands: the confined one is not put over it.
