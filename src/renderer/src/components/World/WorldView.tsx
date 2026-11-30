@@ -686,6 +686,16 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (docRef.current?.provisional === true) put(null)
       setError(message)
     }
+    // A throw while the pane handles its compile's answer (a fault of the pane's or its bridge's, not the compile failing)
+    // is logged once and said as the pane's own failure, with its Try again; never over a full world on screen (the one
+    // the answer put before the throw, or a watcher's), which stays with nothing said over it. It is no unhandled rejection
+    // nor a pane left with nothing said (FLAKES R10, lead). Apart from the compile's own rejection (N-4).
+    const ownThrew = (e: unknown): void => {
+      const message = messageOf(e)
+      const shown = docRef.current
+      if (shown !== null && shown.provisional !== true) return
+      ownFailed(message)
+    }
     // No world, nor a live run's first map: the pane maps the project with a compile of its own. Its answer is the pane's
     // own and does not pass the gate (N-4); its rejection is its own failure, never the opening's.
     const mapIt = (): void => {
@@ -704,11 +714,13 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       api.worldCompile(at, mine).then(
         (c) => {
           if (!over()) return
-          if (!c.success) { ownFailed(c.error); return }
-          put(c.data)
-          // The terminal's project was just mapped: it joins the recent worlds now, not only when it is
-          // mapped from the home. A folder main refuses (not a project) stays off the list, silently.
-          if (asProjectRef.current) api.worldMapProject(at).then((r) => { if (r.success) refresh() }, () => undefined)
+          try {
+            if (!c.success) { ownFailed(c.error); return }
+            put(c.data)
+            // The terminal's project was just mapped: it joins the recent worlds now, not only when it is
+            // mapped from the home. A folder main refuses (not a project) stays off the list, silently.
+            if (asProjectRef.current) api.worldMapProject(at).then((r) => { if (r.success) refresh() }, () => undefined)
+          } catch (e) { ownThrew(e) }
         },
         (e: unknown) => { if (over()) ownFailed(messageOf(e)) },
       )
@@ -778,7 +790,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (e.done === true) {
         // A run the pane opened on is over (FR4-1): its bar goes with it, unless the bar shows a newer run.
         const wait = `r${e.run}`
-        if (e.run !== undefined) endedRef.current.end(e.run)
+        // Main says a run is over only with its number (progressPace's end): no done comes without one.
+        endedRef.current.end(e.run as number)
         if (waitsRef.current.includes(wait) && settleWait(wait)) setProgress(null)
         return
       }

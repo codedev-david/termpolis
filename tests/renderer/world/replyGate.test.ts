@@ -101,6 +101,15 @@ describe('replyGate: the opening', () => {
   it('a current first map never replaces a full world', () => {
     expect(judge(state({ shown: W(40) }), reply({ source: 'opening', seq: 1, got: M(3) }))).toEqual({ drop: true })
   })
+
+  it("its first map of a run going is shown, no run taken for it: the pane follows that run with an attach (FLAKES R10)", () => {
+    const v = kept(judge(state(), reply({ source: 'opening', seq: 1, got: M(3) })))
+    expect(v.taken).toBeUndefined()
+    const s = next(state(), v)
+    expect(s.shown).toMatchObject({ provisional: true, mapRun: 3 })
+    expect(s.taken).toBeNull()
+    expect(s.applied).toBe(1)
+  })
 })
 
 describe('replyGate: a full world shown', () => {
@@ -171,6 +180,18 @@ describe('replyGate: whenComplete', () => {
     expect(judge(state({ shown: M(3), applied: 1 }), reply({ source: 'complete', seq: 2, got: M(3) }))).toEqual({ drop: true })
     expect(judge(state({ shown: M(3), applied: 3 }), reply({ source: 'complete', seq: 2, got: W(46) }))).toEqual({ drop: true })
     expect(judge(state({ gen: 2, shown: M(3), applied: 1 }), reply({ source: 'complete', gen: 1, seq: 2, got: W(46) }))).toEqual({ drop: true })
+  })
+
+  it("keeps a failure said at its own number: the pane's own compile failed while its fetch was out (FLAKES R10)", () => {
+    // The pane shows run 3's first map, taken, while its own compile goes; an answer's tour fetched at 4, and the compile
+    // failed before that fetch answered: WorldView's ownFailed records the failure at the newest number sent, 4.
+    const s = state({ shown: M(3), taken: 3, applied: 2, error: 'no source files found', failSeq: 4 })
+    const v = kept(judge(s, reply({ source: 'complete', seq: 4, got: W(46) })))
+    expect(v.put).toMatchObject({ generatedAt: 46 })
+    expect(v.error).toBeUndefined()
+    expect(next(s, v).error).toBe('no source files found')
+    // ...and one sent after the failure takes it off.
+    expect(kept(judge(s, reply({ source: 'complete', seq: 5, got: W(46) }))).error).toBeNull()
   })
 })
 

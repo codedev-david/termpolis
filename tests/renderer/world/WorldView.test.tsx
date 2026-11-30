@@ -1724,6 +1724,71 @@ describe('WorldView', () => {
     expect(b.api.worldMapProject).not.toHaveBeenCalled()
   })
 
+  // FLAKES R10 (lead): a throw while the pane handles its own compile's answer is no unhandled rejection: logged once, said as
+  // the pane's own failure with its Try again, and never over a full world on screen.
+  const failedCalls = (warn: { mock: { calls: unknown[][] } }): number =>
+    warn.mock.calls.filter((c) => c[0] === '[world] a world call failed in the window:').length
+
+  it("a call that throws after the compile's world is up is logged once, nothing said over that world (FLAKES R10)", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      // A bridge whose call throws as it is made (as one the preload lacks throws): the world the compile brought is up.
+      const b = bridge({
+        worldGet: vi.fn(async () => ok(null)),
+        worldMapProject: vi.fn(() => { throw new TypeError('window.termpolis.worldMapProject is not a function') }),
+      })
+      await mount()
+      expect(b.api.worldMapProject).toHaveBeenCalledWith('/repo')
+      expect(viewer().load).toHaveBeenCalled()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByTestId('world-empty')).toBeNull()
+      expect(failedCalls(warn)).toBe(1)
+      neverBlank()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("a compile answer the pane cannot read is its own failure, logged once, with a Try again that maps again (FLAKES R10)", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      // A bridge whose compile answers nothing (a preload fault): reading the answer throws, with no world on screen.
+      const b = bridge({
+        worldGet: vi.fn(async () => ok(null)),
+        worldCompile: vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(ok(minimal())),
+      })
+      await mount()
+      expect(screen.getByTestId('world-empty')).toHaveTextContent('Lumopolis could not map this project.')
+      expect(screen.queryByTestId('world-error')).toBeNull()
+      expect(b.api.worldMapProject).not.toHaveBeenCalled()
+      expect(failedCalls(warn)).toBe(1)
+      neverBlank()
+      fireEvent.click(screen.getByTestId('world-retry'))
+      await settle()
+      expect(b.api.worldCompile).toHaveBeenCalledTimes(2)
+      expect(screen.queryByTestId('world-empty')).toBeNull()
+      expect(viewer().load).toHaveBeenCalled()
+      expect(failedCalls(warn)).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("a compile that rejects after the pane closed says and logs nothing: its rejection is that visit's (FLAKES R10)", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const compile = deferred<Res<WorldDoc>>()
+      bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
+      const { unmount } = await mount()
+      unmount()
+      await act(async () => { compile.reject(new Error('gone')) })
+      await settle()
+      expect(failedCalls(warn)).toBe(0)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('without a project folder it shows the home and asks main for no world', async () => {
     const b = bridge()
     await mount({ root: '' })

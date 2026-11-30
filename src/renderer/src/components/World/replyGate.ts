@@ -103,7 +103,7 @@ export function judge(s: GateState, r: Reply): Verdict {
   const stale = r.seq < s.applied
   // A failure is taken off only by a reply sent after it.
   const clears = r.seq > s.failSeq
-  if (r.source === 'opening') return opening(s, r, stale, advance, clears)
+  if (r.source === 'opening') return opening(s, r, stale, advance)
   if (r.source === 'complete') {
     // The complete world an answer's tour waits for: only over a first map, and only a full world.
     if (stale || !isMap(s.shown) || !isWorld(r.got)) return DROP
@@ -117,7 +117,7 @@ export function judge(s: GateState, r: Reply): Verdict {
   return world(s, r, r.got, advance, clears)
 }
 
-function opening(s: GateState, r: Reply, stale: boolean, advance: number, clears: boolean): Verdict {
+function opening(s: GateState, r: Reply, stale: boolean, advance: number): Verdict {
   if (r.failed !== undefined) {
     // A stale failure is older than what the pane shows; a current one is said over a first map, as its banner (N-3).
     if (stale) return DROP
@@ -134,7 +134,11 @@ function opening(s: GateState, r: Reply, stale: boolean, advance: number, clears
   }
   if (got === null) return { drop: false, advance, compile: true }
   if (isWorld(s.shown) && isMap(got)) return DROP
-  return { drop: false, advance, put: got, ...(isMap(got) ? {} : { taken: null }), ...(clears && !(isMap(got) && isMap(s.shown)) ? { error: null } : {}) }
+  // A current opening is the first reply of its visit the pane applies: any other was sent after it (the visit's numbers
+  // come from one counter), and applied it would make this one stale. So no failure of the visit is said yet (its failSeq
+  // is the visit's 0) and no first map is shown (only a reply the gate applied puts one): what it brings clears (FLAKES
+  // R10, the clears check here was dead code, its other arm never reached).
+  return { drop: false, advance, put: got, ...(isMap(got) ? {} : { taken: null }), error: null }
 }
 
 function failure(s: GateState, r: Reply, advance: number, clears: boolean): Verdict {
