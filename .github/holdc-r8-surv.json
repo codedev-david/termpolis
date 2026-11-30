@@ -1,0 +1,533 @@
+[
+ {
+  "id": "proof-24",
+  "file": "src/main/agentProof.ts",
+  "find": "].filter((p) => group.some((r) => r.pid === p))",
+  "replace": "]",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "proof-13",
+  "file": "src/main/agentProof.ts",
+  "find": "!validPid(pid) || pid === shellPid || token.epoch !== s.epoch",
+  "replace": "!validPid(pid) || token.epoch !== s.epoch",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "proof-25",
+  "file": "src/main/agentProof.ts",
+  "find": "    if (live.length !== 1) return null\n    const pid = live[0]",
+  "replace": "    if (live.length < 1) return null\n    const pid = live[0]",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "proof-22",
+  "file": "src/main/agentProof.ts",
+  "find": "if (!h || h.shell || !view) return null",
+  "replace": "if (!h || !view) return null",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "box-7",
+  "file": "src/main/accountSwitch.ts",
+  "find": "return { outcome: 'unauthorized', ...(gate.left ? { left: gate.left } : {}) }",
+  "replace": "return { outcome: 'unauthorized' }",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-13",
+  "file": "src/main/terminalManager.ts",
+  "find": "  if (typeof pid !== 'number') return 'unproven'\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "proof-23",
+  "file": "src/main/agentProof.ts",
+  "find": "    if (h.fg === undefined) return null\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "gate-15",
+  "file": "src/main/switchGate.ts",
+  "find": "ch === '\\r' || ch === '\\n' || ch === '\\x15' || ch === '\\x1b' || ch === '\\x03'",
+  "replace": "ch === '\\r' || ch === '\\n'",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-5",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (!spawnMatches(id, spawnValue)) return\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "hc9-17",
+  "file": "src/renderer/src/lib/accountSwitchRun.ts",
+  "find": "now: /nothing was typed/i.test(o.why) ? '' : 'Nothing was typed.'",
+  "replace": "now: /nothing was typed/.test(o.why) ? '' : 'Nothing was typed.'",
+  "tests": [
+   "tests/lib/accountSwitchCopy.test.ts",
+   "tests/lib/accountSwitchRun.test.ts",
+   "tests/components/SwitchOverlay.test.tsx",
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "box-0",
+  "file": "src/main/accountSwitch.ts",
+  "find": "if (!rows || shown === '') return false",
+  "replace": "if (!rows) return false",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "box-1",
+  "file": "src/main/accountSwitch.ts",
+  "find": "const shown = text.trim()",
+  "replace": "const shown = text",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "box-2",
+  "file": "src/main/accountSwitch.ts",
+  "find": "return first === shown && rows.slice(1).every",
+  "replace": "return first.startsWith(shown) && rows.slice(1).every",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-8",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (!proc?.pty.pid || !spawnMatches(id, spawn)) return 'no-terminal'",
+  "replace": "if (!proc?.pty.pid) return 'no-terminal'",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "box-3",
+  "file": "src/main/accountSwitch.ts",
+  "find": "return first === shown && rows.slice(1).every",
+  "replace": "return first === shown && [].slice(1).every",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-9",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (processes.get(id) === proc) observeHolder(id, token, h, shellPid)",
+  "replace": "observeHolder(id, token, h, shellPid)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-0",
+  "file": "src/main/mcpServer.ts",
+  "find": " || typeof spawn !== 'string' || spawn === '' ||",
+  "replace": " ||",
+  "tests": [
+   "tests/electron/mcpServer.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/stdioAdapterContract.test.ts",
+   "tests/electron/mcpCoverage.test.ts"
+  ]
+ },
+ {
+  "id": "launch-8",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (processes.get(id) !== proc) return false\n    if (marking",
+  "replace": "    if (marking",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "proof-7",
+  "file": "src/main/agentProof.ts",
+  "find": "h.pids.includes(shellPid) && h.pids.length <= h.own",
+  "replace": "h.pids.includes(shellPid)",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "proof-31",
+  "file": "src/main/agentProof.ts",
+  "find": "  if (live.length !== 1) return null\n  const claim",
+  "replace": "  if (live.length < 1) return null\n  const claim",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "gate-8",
+  "file": "src/main/switchGate.ts",
+  "find": "const head = io.conpty === true ? m.tail : ''",
+  "replace": "const head = m.tail ?? ''",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-1",
+  "file": "src/main/mcpServer.ts",
+  "find": "if (said === 'unproven') return deny(409",
+  "replace": "if (false) return deny(409",
+  "tests": [
+   "tests/electron/mcpServer.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/stdioAdapterContract.test.ts",
+   "tests/electron/mcpCoverage.test.ts"
+  ]
+ },
+ {
+  "id": "gate-9",
+  "file": "src/main/switchGate.ts",
+  "find": "if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'",
+  "replace": "if (head === null) return 'screen-mismatch'",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "box-5",
+  "file": "src/main/accountSwitch.ts",
+  "find": "if (!boxHoldsExactly(look(io, id), gate.left)) return { outcome: 'unauthorized'",
+  "replace": "if (false) return { outcome: 'unauthorized'",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/switchAuthorizer.test.ts",
+   "tests/electron/switchLease.test.ts",
+   "tests/electron/accountsSwitchTripwire.test.ts",
+   "tests/electron/agySwitch.test.ts",
+   "tests/electron/accountSwitchShared.test.ts",
+   "tests/electron/accountSwitchLockMap.test.ts",
+   "tests/electron/accountSwitchHintFlags.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-11",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (h.epoch === undefined || !processes.has(id)) return",
+  "replace": "if (!processes.has(id)) return",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-2",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "if (announced || !terminal || !spawn || !TOKEN) return false",
+  "replace": "if (announced || !terminal || !TOKEN) return false",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/stdioAdapterContract.test.ts",
+   "tests/electron/stdioAdapterDegraded.test.ts"
+  ]
+ },
+ {
+  "id": "proof-9",
+  "file": "src/main/agentProof.ts",
+  "find": "token.epoch === s.epoch && !token.accepted && aloneOnConsole",
+  "replace": "!token.accepted && aloneOnConsole",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "proof-33",
+  "file": "src/main/agentProof.ts",
+  "find": "base.includes(p) || claim.snapshot!.includes(p)",
+  "replace": "claim.snapshot!.includes(p)",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "gate-10",
+  "file": "src/main/switchGate.ts",
+  "find": "(draft === null ? line.text.startsWith(head) : line.text === head + draft)",
+  "replace": "(draft === null ? true : line.text === head + draft)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-12",
+  "file": "src/main/terminalManager.ts",
+  "find": "    if (baselineAgain.delete(id) && processes.has(id)) askBaseline(id)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "mcp-3",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "res.statusCode === 409 && announceTries < ANNOUNCE_RETRIES",
+  "replace": "res.statusCode === 409",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/stdioAdapterContract.test.ts",
+   "tests/electron/stdioAdapterDegraded.test.ts"
+  ]
+ },
+ {
+  "id": "launch-11",
+  "file": "src/main/terminalManager.ts",
+  "find": "  const marking = processes.has(id) ? promptFilters.get(id) : undefined\n  if (marking) marking.typed++",
+  "replace": "  const marking = promptFilters.get(id)\n  if (marking) marking.typed++",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalSpawnPrep.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mainProcess.test.ts",
+   "tests/electron/mainNodeBranchesMargin.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ }
+]
