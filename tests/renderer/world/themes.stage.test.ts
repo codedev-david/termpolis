@@ -16,7 +16,7 @@ const marksWith = (tier: 'high' | 'low' | 'flat', change: Partial<Record<StageMa
   stageMarks(TABLE, P, tier).map((m) => ({ ...m, ...(change[m.kind] ?? {}) }) as StageMark)
 const dot = new THREE.Texture()
 
-describe('holoStage', () => {
+describe('themes, section 6: Stage', () => {
   it('a stage whose disc turns keeps frames coming with no dust; the sweep only while working; nothing without a disc', () => {
     const s = createHoloStage(dot, stageMarks(TABLE, P, 'high'))
     // No world built yet: a moving disc mark with no dust has nothing to turn.

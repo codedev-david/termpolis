@@ -118,21 +118,44 @@ export function drawnBackground(hex: string, exposure = 1): [number, number, num
 /** The most any channel of `a` lies from `b`'s. */
 export const levelsApart = (a: readonly number[], b: readonly number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
 
+/** A box on a shot, [left, top, right, bottom] in its pixels (right and bottom exclusive). */
+export type PixelBox = readonly [number, number, number, number]
+
+/** What changed between two shots of the same view, inside a box and outside it. */
+export interface BoxChange {
+  /** The share of the box's pixels that changed visibly (any channel more than CORNER_MAX_LEVELS). */
+  inside: number
+  /** The share of the pixels outside the box that changed visibly. */
+  outside: number
+  /** The mean luminance inside the box, in `a`, then in `b`. */
+  meanA: number
+  meanB: number
+}
+
 /**
- * The share of the pixels of two shots of the same view, the same size, that a person sees change: any channel moved
- * more than CORNER_MAX_LEVELS, which the corner check still calls the same colour. world-visual's Flat check holds a
- * fogged or a fading district to a share of at least MIN_LIT_FRACTION against the lit one: as much of the canvas as
- * the overview must light at all to be seen.
+ * How two shots of the same view, the same size, differ inside `box` (clamped to the shot) and outside it: the Flat
+ * check holds a district's looks to change its own box and to leave the rest of the canvas as it was.
  */
-export function changedFraction(a: Buffer, b: Buffer): number {
+export function boxChange(a: Buffer, b: Buffer, box: PixelBox): BoxChange {
   const pa = PNG.sync.read(a)
   const pb = PNG.sync.read(b)
   if (pa.width !== pb.width || pa.height !== pb.height) throw new Error(`shots differ in size: ${pa.width}x${pa.height} and ${pb.width}x${pb.height}`)
-  const n = pa.width * pa.height
-  let changed = 0
-  for (let p = 0; p < n; p++) {
-    const i = p * 4
-    if (Math.max(Math.abs(pa.data[i] - pb.data[i]), Math.abs(pa.data[i + 1] - pb.data[i + 1]), Math.abs(pa.data[i + 2] - pb.data[i + 2])) > CORNER_MAX_LEVELS) changed++
+  const [l, t, r, bt] = [Math.max(0, Math.floor(box[0])), Math.max(0, Math.floor(box[1])), Math.min(pa.width, Math.ceil(box[2])), Math.min(pa.height, Math.ceil(box[3]))]
+  if (r <= l || bt <= t) throw new Error(`the box ${box.join(',')} misses the ${pa.width}x${pa.height} shot`)
+  let inN = 0, inChanged = 0, outChanged = 0, sumA = 0, sumB = 0
+  const y = (d: Buffer, i: number): number => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+  for (let py = 0; py < pa.height; py++) {
+    for (let px = 0; px < pa.width; px++) {
+      const i = (py * pa.width + px) * 4
+      const changed = Math.max(Math.abs(pa.data[i] - pb.data[i]), Math.abs(pa.data[i + 1] - pb.data[i + 1]), Math.abs(pa.data[i + 2] - pb.data[i + 2])) > CORNER_MAX_LEVELS
+      if (px >= l && px < r && py >= t && py < bt) {
+        inN++
+        if (changed) inChanged++
+        sumA += y(pa.data, i)
+        sumB += y(pb.data, i)
+      } else if (changed) outChanged++
+    }
   }
-  return changed / n
+  const outN = pa.width * pa.height - inN
+  return { inside: inChanged / inN, outside: outN === 0 ? 0 : outChanged / outN, meanA: sumA / inN, meanB: sumB / inN }
 }
