@@ -881,6 +881,43 @@ describe('WorldView sign in needed', () => {
     expect(screen.getByTestId('world-recompile-error')).toHaveTextContent('The disk is full.')
   })
 
+  // FLAKES R11 (lead ruling ii): the pane's own failures do not stand. A repository-update recompile's failure push, fetched
+  // before a watcher's world and answered after it, is stale and says nothing; the recompile's own answer (recompileError)
+  // says it, over the newer world.
+  it("pin: recompileStale: the push of a recompile's failure, answered after a watcher's newer world, says nothing; the recompile's answer says it (F11-1, ruling ii)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    let ask = -1
+    const u = updatedHub()
+    const api = gitBridge(ok({ changed: true }), {
+      worldCompile: vi.fn((_root: string, a: number) => { ask = a; return compile.promise }),
+      onWorldUpdated: u.on,
+    })
+    await openGit()
+    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r', expect.any(Number))
+    expect(ask).toBeGreaterThan(0)
+    const failing = deferred<Res<WorldDoc | null>>()
+    const watched = deferred<Res<WorldDoc | null>>()
+    api.worldGet.mockImplementationOnce(() => failing.promise).mockImplementationOnce(() => watched.promise)
+    const event = { root: 'C:/data/r', projectKey: minimal().projectKey }
+    await u.emit({ ...event, ask, run: 5, error: 'The disk is full.' })
+    await u.emit(event) // a watcher's world, fetched after the failure's
+    await act(async () => { watched.resolve(ok({ ...minimal(), generatedAt: 1763251200045 })) })
+    await settle()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 1763251200045 })
+    await act(async () => { failing.resolve(ok(null)) })
+    await settle()
+    // The stale push copy: the gate says nothing.
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    expect(screen.queryByTestId('world-recompile-error')).toBeNull()
+    await act(async () => { compile.resolve(fail('The disk is full.')) })
+    await settle()
+    const failed = screen.getByTestId('world-recompile-error')
+    expect(failed).toHaveTextContent('Lumopolis could not map this project.')
+    expect(failed).toHaveTextContent('The disk is full.')
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 1763251200045 })
+  })
+
   it('a recompile that fails after another world opened says nothing over that world', async () => {
     const compile = deferred<Res<WorldDoc>>()
     gitBridge(ok({ changed: true }), {

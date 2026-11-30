@@ -314,3 +314,64 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
     }
   }, 120_000)
 })
+
+// FLAKES R11 (F11-1, I6 on the mounted pane): the pane follows run 7 (attached) over a world (40) or run 7's first map.
+// Run 7's failure is heard first (its fetch sent at 2, bringing W42 or no world), then a watcher's world (its fetch sent at
+// 3, W43). The two answers and an answer ending come in every order, with an answer playing from the start or not. Run 7's
+// failure is said from its answer on, never before, and at the end over the newest world, named as a run's failure.
+describe("WorldView: a followed run's failure fetched first, in every order of the answers (FLAKES R11, F11-1)", () => {
+  it("run 7's failure is said from its fetch's answer on and at the end, over the watcher's newer world, in every order, busy or idle, over a world or run 7's first map, its fetch bringing a world or none", async () => {
+    const orders = permutations(['failed', 'watched', 'idle'] as const)
+    expect(orders).toHaveLength(6)
+    let played = 0
+    for (const open of ['world', 'map'] as const) {
+      for (const failGot of [true, false]) {
+        for (const busy of [true, false]) {
+          for (const order of orders) {
+            const label = `${open}/${failGot ? 'W42' : 'no world'}/${busy ? 'busy' : 'idle'}: ${order.join(' > ')}`
+            cleanup()
+            resetGoing()
+            h.viewers.length = 0
+            let link: WorldAskLink | undefined
+            const askSlot = (_v: unknown, _d: unknown, _k: unknown, l: WorldAskLink) => { link = l; return null }
+            const failing = deferred<Res<WorldDoc | null>>()
+            const watcher = deferred<Res<WorldDoc | null>>()
+            const worldGet = vi.fn()
+              .mockResolvedValueOnce(ok(open === 'world' ? world(40) : firstMap(7, 40)))
+              .mockImplementationOnce(() => failing.promise)
+              .mockImplementationOnce(() => watcher.promise)
+            const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(7)) })
+            render(<WorldView root="/repo" onClose={() => undefined} askSlot={askSlot as never} />)
+            await settle()
+            if (busy) act(() => { link!.setBusy(true) })
+            const event = { root: '/repo', projectKey: 'k' }
+            await b.updated({ ...event, run: 7, error: FAILED })
+            await b.updated(event)
+            await settle()
+            let answered = false
+            for (const [step, e] of order.entries()) {
+              const at = `${label}, step ${step + 1} (${e})`
+              if (e === 'failed') {
+                await act(async () => { failing.resolve(ok(failGot ? world(42) : null)) })
+                answered = true
+              } else if (e === 'watched') await act(async () => { watcher.resolve(ok(world(43))) })
+              else act(() => { link!.setBusy(false) })
+              await settle()
+              try { neverBlank() } catch (err) { throw new Error(`${at}: ${(err as Error).message}`) }
+              // I6: heard, it is said once its fetch answered, whatever came first; never before.
+              expect((document.body.textContent ?? '').includes(FAILED), `${at}: said`).toBe(answered)
+              const banner = screen.queryByTestId('world-failure')
+              if (banner !== null) expect(banner, at).toHaveTextContent('A run mapping this project failed.')
+            }
+            expect(loads().at(-1)?.generatedAt, label).toBe(43)
+            expect(screen.getByTestId('world-failure'), label).toHaveTextContent('A run mapping this project failed.')
+            expect(screen.getByTestId('world-error'), label).toHaveTextContent(FAILED)
+            expect(screen.getByTestId('world-retry'), label).toBeInTheDocument()
+            played++
+          }
+        }
+      }
+    }
+    expect(played).toBe(48)
+  }, 120_000)
+})

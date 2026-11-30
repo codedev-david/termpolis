@@ -9,7 +9,7 @@ import { minimal } from './helpers'
 const W = (generatedAt: number): WorldReply => ({ ...minimal(), generatedAt }) as WorldReply
 const M = (mapRun: number, generatedAt = 30): WorldReply => ({ ...minimal(), provisional: true, mapRun, generatedAt })
 const state = (over: Partial<GateState> = {}): GateState => ({
-  gen: 1, root: '/repo', applied: 0, shown: null, taken: null, error: null, failSeq: 0, busy: false, held: null, waiting: false, mapping: false,
+  gen: 1, root: '/repo', applied: 0, shown: null, taken: null, error: null, failSeq: 0, stands: false, ownSeq: 0, busy: false, held: null, waiting: false, mapping: false,
   ended: () => false, ...over,
 })
 const reply = (over: Partial<Reply> = {}): Reply => ({
@@ -252,6 +252,140 @@ describe('replyGate: whenComplete', () => {
   })
 })
 
+// FLAKES R11 (Opus R10 I-1, F11-1): a failure of a run the pane follows is heard with its push (its words come with it), so
+// it is said however late its fetch answers. A reply sent after it supersedes it by what it carries, shown or not: one of
+// a run the pane waits on with a full world, or that run's own failure. A watcher's world, another run's, Ask's complete,
+// a fetch that found no world and a first map load under it, or are dropped, and take nothing off.
+describe("replyGate: a followed run's failure stands (F11-1)", () => {
+  const FAIL = 'Run 7 failed'
+  /** The pane follows run 7 over W40 (applied 1); run 7's failure is fetched at 2. */
+  const following = (over: Partial<GateState> = {}): GateState => state({ applied: 1, shown: W(40), waiting: true, ...over })
+  const failed7 = (over: Partial<Reply> = {}): Reply => reply({ source: 'failure', seq: 2, got: W(41), from: 7, own: true, banner: true, error: FAIL, ...over })
+  const own8 = (seq: number, got: WorldReply | null = W(47)): Reply => reply({ seq, got, from: 8, own: true })
+
+  it("I-1: answered after a watcher's world sent after it, it is still said over that world, its own world dropped", () => {
+    let s = step(following(), reply({ seq: 3, got: W(45) }))
+    expect(s).toMatchObject({ applied: 3, shown: { generatedAt: 45 }, error: null })
+    const v = kept(judge(s, failed7()))
+    expect(v.put).toBeUndefined()
+    s = next(s, v)
+    expect(s).toMatchObject({ applied: 3, shown: { generatedAt: 45 }, error: FAIL, stands: true, failSeq: 2 })
+  })
+
+  it("in send order the watcher's world loads under it and leaves it said: the same end as the other order", () => {
+    let s = step(following(), failed7())
+    expect(s).toMatchObject({ shown: { generatedAt: 41 }, error: FAIL, stands: true })
+    s = step(s, reply({ seq: 3, got: W(45) }))
+    expect(s).toMatchObject({ shown: { generatedAt: 45 }, error: FAIL, stands: true })
+  })
+
+  it('a full world of a run the pane waits on, sent after it, supersedes it in either order', () => {
+    const first = step(following(), own8(3))
+    expect(first).toMatchObject({ ownSeq: 3, shown: { generatedAt: 47 } })
+    expect(step(first, failed7())).toMatchObject({ shown: { generatedAt: 47 }, error: null })
+    expect(step(step(following(), failed7()), own8(3))).toMatchObject({ shown: { generatedAt: 47 }, error: null, stands: false })
+  })
+
+  it("the lead's order h, g, f: an own world sent after it, dropped as older than a watcher's shown, still supersedes it (send order's end)", () => {
+    // Sent: run 7's failure (f 2), the pane's own run's world (g 3), a watcher's world (h 4).
+    let hgf = step(following(), reply({ seq: 4, got: W(45) }))
+    const g = judge(hgf, own8(3))
+    expect(g).toEqual({ drop: false, advance: 4, ownSeq: 3 })
+    hgf = next(hgf, g)
+    hgf = step(hgf, failed7())
+    let fgh = step(following(), failed7())
+    fgh = step(fgh, own8(3))
+    fgh = step(fgh, reply({ seq: 4, got: W(45) }))
+    for (const end of [hgf, fgh]) expect(end).toMatchObject({ error: null, shown: { generatedAt: 45 }, applied: 4 })
+  })
+
+  it('a failure of a run the pane waits on, sent after it, supersedes it in either order (its own channel says its words)', () => {
+    const own = reply({ source: 'failure', seq: 3, got: null, from: 8, own: true, error: 'Run 8 failed' })
+    // Before it: the failure answered after it brings its world only, nothing said.
+    const first = step(following(), own)
+    expect(first).toMatchObject({ ownSeq: 3, error: null })
+    expect(step(first, failed7())).toMatchObject({ shown: { generatedAt: 41 }, error: null })
+    // After it: it takes the banner off.
+    expect(step(step(following(), failed7()), own)).toMatchObject({ error: null, stands: false })
+  })
+
+  it('an own fetch that found no world and an own first map supersede nothing, in any order (lead, F11-1)', () => {
+    for (const dropped of [own8(3, null), own8(3, M(8))]) {
+      expect(judge(following(), dropped)).toEqual({ drop: true })
+      // Answered first, under a watcher's newer world, or after it: the failure is said.
+      expect(step(step(following(), dropped), failed7())).toMatchObject({ error: FAIL, stands: true })
+      const watched = step(step(following(), reply({ seq: 4, got: W(45) })), dropped)
+      expect(watched.ownSeq).toBe(0)
+      expect(step(watched, failed7())).toMatchObject({ error: FAIL, stands: true, shown: { generatedAt: 45 } })
+      expect(step(step(following(), failed7()), dropped)).toMatchObject({ error: FAIL, stands: true })
+    }
+    // Over run 7's first map, the pane's own run's first map loads and the failure answered after it is still said.
+    const overMap = step(following({ shown: M(7) }), own8(3, M(8)))
+    expect(overMap).toMatchObject({ shown: { mapRun: 8 }, ownSeq: 0 })
+    expect(step(overMap, failed7({ got: null }))).toMatchObject({ error: FAIL, stands: true })
+  })
+
+  it('an own world held while an answer plays supersedes it when judged, before it is let go', () => {
+    let s = step(following({ busy: true }), own8(3))
+    expect(s).toMatchObject({ held: { seq: 3 }, ownSeq: 3, applied: 3, shown: { generatedAt: 40 } })
+    s = step(s, failed7())
+    expect(s).toMatchObject({ error: null, shown: { generatedAt: 40 } })
+    s = { ...s, busy: false }
+    s = step(s, { ...(s.held as Reply), source: 'held' })
+    expect(s).toMatchObject({ shown: { generatedAt: 47 }, error: null })
+    // In send order the banner goes as it is held.
+    const sent = step(step(following({ busy: true }), failed7()), own8(3))
+    expect(sent).toMatchObject({ error: null, held: { seq: 3 } })
+  })
+
+  it("the held path: a watcher's world held, raising the watermark, then the failure fetched before it: said at once, the world loading under it when let go", () => {
+    let s = step(following({ busy: true }), reply({ seq: 3, got: W(45) }))
+    expect(s).toMatchObject({ held: { seq: 3 }, applied: 3, shown: { generatedAt: 40 } })
+    s = step(s, failed7())
+    expect(s).toMatchObject({ error: FAIL, stands: true, shown: { generatedAt: 40 }, held: { seq: 3 } })
+    s = { ...s, busy: false }
+    s = step(s, { ...(s.held as Reply), source: 'held' })
+    expect(s).toMatchObject({ shown: { generatedAt: 45 }, error: FAIL, stands: true })
+  })
+
+  it("another run's map, Ask's complete world and a status-only restyle load under it", () => {
+    let s = step(following({ shown: M(7) }), failed7({ got: null }))
+    expect(s).toMatchObject({ shown: null, error: FAIL, stands: true })
+    s = step(s, reply({ seq: 3, got: M(9), from: 9, adopted: true }))
+    expect(s).toMatchObject({ shown: { mapRun: 9 }, taken: 9, error: FAIL })
+    s = step(s, reply({ source: 'complete', seq: 4, got: W(46) }))
+    expect(s).toMatchObject({ shown: { generatedAt: 46 }, error: FAIL, stands: true })
+    s = step(s, reply({ seq: 5, got: W(46), statusOnly: true }))
+    expect(s).toMatchObject({ error: FAIL, stands: true })
+  })
+
+  it('a failure of a run the pane does not wait on neither takes it off nor replaces its words', () => {
+    const s = step(following({ shown: null }), failed7({ got: null }))
+    expect(s).toMatchObject({ error: FAIL, stands: true })
+    const v = kept(judge(s, reply({ source: 'failure', seq: 3, got: null, from: 9, error: 'Run 9 failed' })))
+    expect(v.error).toBeUndefined()
+    expect(next(s, v)).toMatchObject({ error: FAIL, stands: true })
+    // Over a full world the other run's world may load; the words stay.
+    const w = step(following(), failed7())
+    expect(step(w, reply({ source: 'failure', seq: 3, got: W(48), from: 9, error: 'Run 9 failed' }))).toMatchObject({ shown: { generatedAt: 48 }, error: FAIL })
+  })
+
+  it('stale with no full world shown, it is said as the error page, as a current one is: its world dropped, the mapping stopped', () => {
+    const s = state({ applied: 3, shown: null, waiting: true })
+    expect(kept(judge(s, failed7()))).toEqual({ drop: false, advance: 3, put: null, taken: null, error: FAIL, failSeq: 2, stands: true, ownSeq: 2, stopMapping: true })
+  })
+
+  it("pin: a stale failure of the pane's own ask (no banner) is not said by the gate: ownFailed and recompileError say it (lead ruling ii)", () => {
+    const s = step(following(), reply({ seq: 3, got: W(45) }))
+    expect(step(s, failed7({ banner: false }))).toMatchObject({ error: null, shown: { generatedAt: 45 } })
+  })
+
+  it("pin: N-1: a quiet run's first map (an id below 0) is judged by equality like any run's: dropped once that run is heard to end", () => {
+    expect(judge(state({ ended: endedOf(-2) }), reply({ seq: 2, got: M(-2), from: -2 }))).toEqual({ drop: true })
+    expect(kept(judge(state(), reply({ seq: 2, got: M(-2), from: -2 }))).put).toMatchObject({ mapRun: -2 })
+  })
+})
+
 describe('replyGate: EndedRuns (the bound)', () => {
   it('fifty unrelated runs that end with nothing out are none of them kept', () => {
     const e = new EndedRuns()
@@ -398,5 +532,115 @@ describe('replyGate: every ordering keeps the invariants', () => {
       // The opening is answered current in every ordering that answers it before any other reply and before Try again.
       expect(currents).toBeGreaterThan(0)
     })
+  }
+})
+
+// FLAKES R11 (F11-1): every ordering of the replies a pane that follows run 7 gets, its failure's fetch sent FIRST. The
+// pane shows W40 or run 7's first map (applied 1). Sent before any is answered: run 7's failure (2; run 7 is over from
+// here on), then a reply of a run the pane waits on (run 8: a full world, a fetch that found no world, a first map, or its
+// failure) and a watcher's world, in either order. A fetch sent at n finds the world of n (W40 + n), newer by send order.
+// The events, in every order, with an answer playing from the start or not: the three answered, the answer ending, Ask's
+// whenComplete (sent and answered then: W46) and Try again.
+type Followed = 'world' | 'map'
+type Own = 'world' | 'none' | 'map' | 'fails'
+type FEv = 'failure' | 'own' | 'watcher' | 'release' | 'complete' | 'retry'
+const FEVENTS: FEv[] = ['failure', 'own', 'watcher', 'release', 'complete', 'retry']
+const FAILED7 = 'Run 7 failed'
+
+/** What a followed pane ends on, its words aside, per case: the same in every order (I6). */
+function playFollowed(open: Followed, ownKind: Own, ownFirst: boolean, busy: boolean, failGot: boolean, order: FEv[], ends: Map<string, string>): void {
+  const ended = new EndedRuns()
+  let n = 1
+  const send = (): number => { const q = ++n; ended.send(q); return q }
+  let s = state({ applied: 1, shown: open === 'world' ? W(40) : M(7), waiting: true, busy, ended: (run) => ended.has(run) })
+  ended.end(7)
+  const failing = send()
+  const one = send()
+  const two = send()
+  const seqs = ownFirst ? { own: one, watcher: two } : { own: two, watcher: one }
+  const answers: Record<'failure' | 'own' | 'watcher', Reply> = {
+    failure: reply({ source: 'failure', seq: failing, got: failGot ? W(40 + failing) : null, from: 7, own: true, banner: true, error: FAILED7 }),
+    own: ownKind === 'fails'
+      ? reply({ source: 'failure', seq: seqs.own, got: null, from: 8, own: true, error: 'Run 8 failed' })
+      : reply({ seq: seqs.own, got: ownKind === 'world' ? W(40 + seqs.own) : ownKind === 'map' ? M(8) : null, from: 8, own: true }),
+    watcher: reply({ seq: seqs.watcher, got: W(40 + seqs.watcher) }),
+  }
+  // The reply that supersedes run 7's failure (sent after it): run 8's full world or failure.
+  const supersedes = ownKind === 'world' || ownKind === 'fails'
+  let answered = false
+  let judgedOwn = false
+  const where = `${open}/${ownKind}/${ownFirst ? 'own first' : 'watcher first'}/${busy ? 'busy' : 'idle'}/${failGot ? 'W' : 'null'}: ${order.join(' > ')}`
+  let last = s
+  for (const ev of order) {
+    const before = s
+    last = s
+    let r: Reply | null = null
+    if (ev === 'failure' || ev === 'own' || ev === 'watcher') {
+      r = answers[ev]
+      s = next(s, judge(s, r))
+      ended.settle(r.seq)
+      if (ev === 'failure') answered = true
+      if (ev === 'own') judgedOwn = true
+    } else if (ev === 'release') {
+      const held = s.held
+      s = { ...s, busy: false, held: null }
+      if (held !== null) { r = { ...held, source: 'held' }; s = next(s, judge(s, r)) }
+    } else if (ev === 'complete') {
+      if (isMap(s.shown)) {
+        r = reply({ source: 'complete', gen: s.gen, seq: send(), got: W(46) })
+        s = next(s, judge(s, r))
+        ended.settle(r.seq)
+      }
+    } else {
+      s = { ...s, gen: s.gen + 1, shown: null, taken: null, error: null, stands: false, waiting: false, mapping: false }
+      send()
+    }
+    expect(s.applied, `${where}: the watermark fell at ${ev}`).toBeGreaterThanOrEqual(before.applied)
+    if (s.shown !== before.shown && isMap(s.shown)) expect((s.shown as { mapRun: number }).mapRun, `${where}: a dead run's map shown at ${ev}`).not.toBe(7)
+    if (s.gen !== before.gen) continue
+    if (before.shown !== null && !isMap(before.shown) && s.shown !== before.shown) {
+      expect(s.shown !== null && !isMap(s.shown) && at(s.shown) > at(before.shown), `${where}: a full world replaced by an older or no world at ${ev}`).toBe(true)
+    }
+    if (before.error !== null && s.error === null) expect(r?.seq ?? -1, `${where}: an older reply took the failure off at ${ev}`).toBeGreaterThan(before.failSeq)
+    // I6. Run 7's failure, once its fetch answered, is said, unless a reply sent after it that supersedes it was judged
+    // (in any order, shown or not); once that reply is judged, it is not said.
+    // Try again opened the world anew: nothing of the visit before is said in it.
+    if (s.gen !== 1) continue
+    const said = s.error === FAILED7
+    if (supersedes && judgedOwn) expect(said, `${where}: a superseded failure said at ${ev}`).toBe(false)
+    else if (answered) expect(said && s.stands, `${where}: a heard failure of a followed run not said at ${ev}`).toBe(true)
+    else expect(said, `${where}: a failure said before its fetch answered at ${ev}`).toBe(false)
+  }
+  // ...so the end state I6 governs is one answer for every order of the same case: whether run 7's failure is said
+  // (error === FAILED7) and whether the error said stands. The state before Try again is compared, as Try again ends it.
+  // Shown and applied are not compared: they legitimately differ by order (Ask's complete sends a request, and loads W46,
+  // only while a first map is shown; the watcher's world is stale under an own first map answered before it), and I1-I3
+  // check them after every step. Nor is another error's text: the pane's own failure is said by ownFailed (ruling ii).
+  if (order[order.length - 1] === 'retry') {
+    const key = where.slice(0, where.indexOf(':'))
+    const end = `said ${last.error === FAILED7}, stands ${last.stands}`
+    const was = ends.get(key)
+    if (was === undefined) ends.set(key, end)
+    else expect(end, `${where}: ends ${end}, another order ${was}`).toBe(was)
+  }
+}
+
+describe("replyGate: every ordering of a followed run's failure keeps I6, with no order-dependent exception (F11-1)", () => {
+  for (const open of ['world', 'map'] as const) {
+    for (const ownKind of ['world', 'none', 'map', 'fails'] as const) {
+      it(`over ${open === 'world' ? 'W40' : "run 7's first map"}, run 8's reply ${ownKind}: every order, sent either way, busy or idle`, () => {
+        const all = perms(FEVENTS)
+        expect(all).toHaveLength(720)
+        const ends = new Map<string, string>()
+        for (const ownFirst of [true, false]) {
+          for (const busy of [true, false]) {
+            for (const failGot of [true, false]) for (const order of all) playFollowed(open, ownKind, ownFirst, busy, failGot, order, ends)
+          }
+        }
+        // Every case ended the same (said, stands) in all its orders that answer everything before Try again.
+        expect(ends.size).toBe(8)
+        expect([...ends.values()].every((end) => end === (ownKind === 'none' || ownKind === 'map' ? 'said true, stands true' : 'said false, stands false')), `${open}/${ownKind}: ends ${JSON.stringify([...ends])}`).toBe(true)
+      })
+    }
   }
 })

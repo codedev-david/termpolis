@@ -112,8 +112,9 @@ export interface WorldDoc {
 }
 
 /**
- * A first map as the pane's get answers it (FLAKES R10): it names main's run that drew it (`mapRun`, main's id; 0 for a
- * call with no id), so a pane drops a map whose run it heard end. Required, so no first map leaves the host without it.
+ * A first map as the pane's get answers it (FLAKES R10): it names the run that holds it (`mapRun`: main's id, 1 and up, or
+ * a quiet run's below 0; never 0, and a run with no id holds none), so a pane drops a map whose run it heard end. Run ids
+ * are only compared for equality (FLAKES R11, N-1). Required, so no first map leaves the host without it.
  */
 export type WorldFirstMap = WorldDoc & { provisional: true; mapRun: number }
 /** What the pane's get answers: a first map, which names its run, or a saved world, which is no run's. */

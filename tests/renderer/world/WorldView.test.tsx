@@ -4605,6 +4605,7 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     await act(async () => { failing.resolve(ok({ ...minimal(), generatedAt: 41 })) })
     await settle()
     expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('A run mapping this project failed.')
     // The failure's fetch brought a newer world than the one shown: it is put, and the banner said over it (Opus R9 I-1).
     expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 41 })
     neverBlank()
@@ -4641,6 +4642,109 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 41 })
     expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
     expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    neverBlank()
+  })
+
+  // FLAKES R11 (Opus R10 I-1, F11-1): the failure of the run the pane follows, fetched BEFORE a watcher's world and answered
+  // after it, is stale for the display: its world is dropped, but the failure is said over the watcher's world, named as
+  // that run's failure, never as the world shown.
+  it("bannerStale: the failure of the run the pane follows, fetched before a watcher's world and answered after it, is said over that world as a run's failure (F11-1)", async () => {
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), generatedAt: 40 })), worldAttach: vi.fn(async () => ok<number | null>(7)) })
+    await mount() // a full world, and run 7 of the project going: the pane follows it
+    neverBlank()
+    const failing = deferred<Res<WorldDoc | null>>()
+    const watched = deferred<Res<WorldDoc | null>>()
+    b.api.worldGet.mockImplementationOnce(() => failing.promise).mockImplementationOnce(() => watched.promise)
+    const event = { root: '/repo', projectKey: 'k' }
+    await b.updated({ ...event, run: 7, error: 'Its compile failed' })
+    await b.updated(event) // a watcher's world, fetched after the failure's
+    await act(async () => { watched.resolve(ok({ ...minimal(), generatedAt: 42 })) })
+    await settle()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 42 })
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    neverBlank()
+    await act(async () => { failing.resolve(ok({ ...minimal(), generatedAt: 41 })) })
+    await settle()
+    const banner = screen.getByTestId('world-failure')
+    expect(banner).toHaveTextContent('A run mapping this project failed.')
+    expect(banner).not.toHaveTextContent('Lumopolis could not map this project.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    // Its fetch's world is older than the watcher's shown: dropped.
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 42 })
+    neverBlank()
+  })
+
+  // FLAKES R11 (F11-1, held): the same with an answer playing. The watcher's world is held (the pane's watermark rises), so
+  // the failure's answer is stale: it is said at once over the world shown, and the held world, let go, loads under it.
+  it("bannerStaleHeld: a watcher's world held while an answer plays, then the failure of the run the pane follows, fetched before it: said at once, the world loading under it when let go (F11-1)", async () => {
+    let link: WorldAskLink | undefined
+    const askSlot = vi.fn((_v: unknown, _d: unknown, _k: unknown, l: WorldAskLink) => { link = l; return null })
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), generatedAt: 40 })), worldAttach: vi.fn(async () => ok<number | null>(7)) })
+    await mount({ askSlot: askSlot as never })
+    neverBlank()
+    act(() => { link!.setBusy(true) })
+    const failing = deferred<Res<WorldDoc | null>>()
+    const watched = deferred<Res<WorldDoc | null>>()
+    b.api.worldGet.mockImplementationOnce(() => failing.promise).mockImplementationOnce(() => watched.promise)
+    const event = { root: '/repo', projectKey: 'k' }
+    await b.updated({ ...event, run: 7, error: 'Its compile failed' })
+    await b.updated(event)
+    await act(async () => { watched.resolve(ok({ ...minimal(), generatedAt: 42 })) })
+    await settle()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 40 }) // held
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    await act(async () => { failing.resolve(ok(null)) })
+    await settle()
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('A run mapping this project failed.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 40 })
+    neverBlank()
+    act(() => { link!.setBusy(false) })
+    await settle()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 42 })
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('A run mapping this project failed.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    neverBlank()
+  })
+
+  // FLAKES R11 (lead ruling ii): the pane's own failures do not stand. The push copy of its own compile's failure, fetched
+  // before a watcher's world and answered after it, is stale and says nothing; the compile's own answer (ownFailed) says
+  // it over that world, as the pane's own failure.
+  it("pin: ownFailedStale: the push of the pane's own compile's failure, answered after a watcher's newer world, says nothing; the compile's answer says it (F11-1, ruling ii)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    let ask = -1
+    const b = bridge({
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn((_root: string, a: number) => { ask = a; return compile.promise }),
+    })
+    await mount() // no world: the pane maps the project with a compile of its own
+    expect(ask).toBeGreaterThan(0)
+    const failing = deferred<Res<WorldDoc | null>>()
+    const watched = deferred<Res<WorldDoc | null>>()
+    b.api.worldGet.mockImplementationOnce(() => failing.promise).mockImplementationOnce(() => watched.promise)
+    const event = { root: '/repo', projectKey: 'k' }
+    await b.updated({ ...event, ask, run: 5, error: 'Snapshot failed' })
+    await b.updated(event) // a watcher's world, fetched after the failure's
+    await act(async () => { watched.resolve(ok({ ...minimal(), generatedAt: 45 })) })
+    await settle()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 45 })
+    neverBlank()
+    await act(async () => { failing.resolve(ok(null)) })
+    await settle()
+    // The stale push copy: the gate says nothing.
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 45 })
+    neverBlank()
+    await act(async () => { compile.resolve(fail('Snapshot failed')) })
+    await settle()
+    const banner = screen.getByTestId('world-failure')
+    expect(banner).toHaveTextContent('Lumopolis could not map this project.')
+    expect(banner).not.toHaveTextContent('A run mapping this project failed.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Snapshot failed')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    expect(viewer().load.mock.calls.at(-1)?.[0]).toMatchObject({ generatedAt: 45 })
     neverBlank()
   })
 

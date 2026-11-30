@@ -731,9 +731,11 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const runTag = (state?: RunState): { run?: number } => (state?.run !== undefined ? { run: state.run } : {})
   /**
    * The first map the pane is shown for a project: the one a run of it drew, if any is up. It names the run that holds it
-   * now (main's id), so a pane that heard that run end drops it (FLAKES R10). Only a run with main's id holds one: only such
-   * a run draws one (onListed), and one is handed only to such a run's compile (dropFirst), so there is no run-less map
-   * and no sentinel id. The client gives every call an id (its quiet runs below 0); a bare host call may have none.
+   * now, so a pane that heard that run end drops it (FLAKES R10). Only a run with an id holds one: only such a run draws one
+   * (onListed), and one is handed only to such a run's compile (dropFirst), so there is no run-less map and no sentinel
+   * id. The id is main's (1 and up) or, for a call no page asked for, the client's quiet one (below 0): the two never meet,
+   * and the pane compares ids only for equality, so a quiet run's map goes when its end is pushed like any other (FLAKES
+   * R11, N-1). A bare host call may have none.
    */
   const firstShown = (key: string): WorldFirstMap | undefined => {
     for (const s of runs.values()) if (s.key === key && s.provisional && s.run !== undefined) return { ...s.provisional, provisional: true, mapRun: s.run }
@@ -754,7 +756,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     if (!doc) return
     delete state.provisional
     // Another run of the project compiles from it: the map is left to that compile, which replaces it or drops it. Only a
-    // run with main's id takes it, so the map the pane is shown always names its run (FLAKES R10).
+    // run with an id (main's, or a quiet one) takes it, so the map the pane is shown always names its run (FLAKES R10, R11).
     for (const s of runs.values())
       if (s !== state && s.key === state.key && s.compiling && !s.provisional && s.run !== undefined) {
         s.provisional = doc

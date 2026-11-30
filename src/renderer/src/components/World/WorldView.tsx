@@ -273,9 +273,17 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [error, setErrorState] = useState<string | null>(null)
   /** The error said, at once: the reply gate decides on it before React commits (FLAKES R10). */
   const errorRef = useRef<string | null>(null)
-  const setError = (e: string | null): void => {
+  /**
+   * The error said is the failure of a run the pane follows (its banner), which stands: only a reply sent after it that
+   * supersedes it takes it off (FLAKES R11, F11-1, replyGate.ts). Its words name that run, never the world shown.
+   */
+  const standsRef = useRef(false)
+  const [stands, setStands] = useState(false)
+  const setError = (e: string | null, followed = false): void => {
     errorRef.current = e
+    standsRef.current = e !== null && followed
     setErrorState(e)
+    setStands(standsRef.current)
   }
   // A world that failed to load has no run going: its last progress must not say one is.
   useEffect(() => { if (error !== null) setProgress(null) }, [error])
@@ -462,6 +470,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const fetchSeqRef = useRef(0)
   const appliedSeqRef = useRef(0)
   const failSeqRef = useRef(0)
+  /** The newest reply that supersedes (its run's world or failure, shown or not): standing failures before it are over. */
+  const ownSeqRef = useRef(0)
   const take = (): number => ++fetchSeqRef.current
   /** The pane's own first compile of the world (`a<n>`), which mapping shows: it counts as a wait only while waitsRef holds it. */
   const mapAskRef = useRef('')
@@ -484,6 +494,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     taken: mapRunRef.current,
     error: errorRef.current,
     failSeq: failSeqRef.current,
+    stands: standsRef.current,
+    ownSeq: ownSeqRef.current,
     busy: askBusyRef.current,
     held: heldRef.current,
     waiting: waitsRef.current.length > 0,
@@ -496,7 +508,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     appliedSeqRef.current = Math.max(appliedSeqRef.current, v.advance)
     if (v.hold !== undefined) heldRef.current = v.hold
     if (v.failSeq !== undefined) failSeqRef.current = v.failSeq
-    if (v.error !== undefined) setError(v.error)
+    if (v.ownSeq !== undefined) ownSeqRef.current = Math.max(ownSeqRef.current, v.ownSeq)
+    if (v.error !== undefined) setError(v.error, v.stands === true)
     if (v.stopMapping === true) setMapping(false)
     if (v.put === undefined) return
     // A status-only world restyles the one shown in place (M6); one held and let go loads as an ordinary world.
@@ -548,7 +561,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setDoc: (d) => {
       if (!mountedRef.current) return
       // The world the answer brought (a full one: answers change saved worlds) is no other run's first map (FLAKES R8, N2):
-      // put says so.
+      // put says so. It is the person's own: every failure heard before it is over (FLAKES R11, F11-1).
+      ownSeqRef.current = fetchSeqRef.current
       setError(null)
       put(d)
     },
@@ -637,6 +651,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     put(null)
     endedRef.current = new EndedRuns()
     failSeqRef.current = 0
+    ownSeqRef.current = 0
     mapAskRef.current = ''
     setProposalPick(undefined)
     setError(null)
@@ -682,6 +697,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // failure said over it (F9-2); a first map drawn while the compile ran goes with it, never shown for good.
     const ownFailed = (message: string): void => {
       failSeqRef.current = fetchSeqRef.current
+      // The pane's own run's result, newer than every failure heard before it: none of those is said after it (F11-1).
+      ownSeqRef.current = fetchSeqRef.current
       if (mapRunRef.current !== null) { setError(message); attach(); return }
       if (docRef.current?.provisional === true) put(null)
       setError(message)
@@ -1631,7 +1648,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
                 className="text-xs px-2 py-1 rounded border border-[#3c3c3c] flex items-center gap-2 text-[#cccccc]"
                 style={{ background: '#252526' }}
               >
-                <span>Lumopolis could not map this project.{ownFailShown !== UI_FAILED && (
+                {/* A followed run's failure names that run, never the world shown: a newer world may load under it (F11-1). */}
+                <span>{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}{ownFailShown !== UI_FAILED && (
                   <> <span className="text-[#f48771] break-words" data-testid="world-error">{ownFailShown}</span></>
                 )}</span>
                 <button
