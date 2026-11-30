@@ -5,12 +5,13 @@ import * as THREE from 'three'
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { batchCapacity, LINE_ORDER, PLATFORM_ORDER } from '../../../src/renderer/src/world/engine/batching'
+import { batchCapacity, LINE_ORDER, PLATFORM_ORDER, SELECT_ORDER } from '../../../src/renderer/src/world/engine/batching'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import {
   DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS, memberGain, PALETTES, plateColor, DISC_GAIN,
   DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
-  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES,
+  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, ORB_DIM, ORB_GAIN, ORB_SELECTED, orbGeometry, SELECT_COLUMN_ALPHA, SELECT_COLUMN_FRAG,
+  SELECT_COLUMN_OVER, SELECT_RING,
 } from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
 
@@ -859,5 +860,113 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(meshesWith(worldOf(sceneOf()), 'plateIds')[0]).not.toBe(p)
     r.dispose()
     expect(freed).toEqual({ geometry: 1, material: 1 })
+  })
+
+  it('agent and service orbs draw different glyphs from one instanced pool each', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    const m = smallCity()
+    m.orbs = [orb('s1', [30, 0, 40]), orb('ag', [-30, 0, 40], false, 'agent', 0.5), orb('s2', [40, 0, -30], true, 'service', 1)]
+    r.draw(m, smallText(), false)
+    frames.step()
+    const world = worldOf(sceneOf())
+    const pools = world.children.filter((c) => c.userData.orbs !== undefined) as Array<THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>>
+    expect(pools.map((p) => [p.userData.orbs, p.userData.orbIds, p.count])).toEqual([['agent', ['ag'], 1], ['service', ['s1', 's2'], 2]])
+    const [agent, service] = pools
+    // the glyphs: a service is the gridded sphere, an agent a smaller core in a ring (more vertices, no grid)
+    expect(service.geometry.getAttribute('position').count).toBe(orbGeometry('service', 2.2).getAttribute('position').count)
+    expect(agent.geometry.getAttribute('position').count).toBe(orbGeometry('agent', 2.2).getAttribute('position').count)
+    expect(agent.geometry.getAttribute('position').count).not.toBe(service.geometry.getAttribute('position').count)
+    expect([agent.material.uniforms.uGrid.value, service.material.uniforms.uGrid.value]).toEqual([0, 1])
+    expect(agent.material.uniforms.uGain.value).toBe(ORB_GAIN.bloomed)
+    expect(agent.material.customProgramCacheKey()).not.toBe(service.material.customProgramCacheKey())
+    // heat and fog per instance; each orb's centre stands ORB_R over its place
+    expect(Array.from(service.geometry.getAttribute('aHeat').array)).toEqual([0, 1])
+    expect(Array.from(service.geometry.getAttribute('aFog').array)).toEqual([0, 1])
+    expect(Array.from(agent.geometry.getAttribute('aHeat').array)).toEqual([0.5])
+    const at = new THREE.Matrix4()
+    service.getMatrixAt(1, at)
+    expect(new THREE.Vector3().setFromMatrixPosition(at).toArray()).toEqual([40, 2.2, -30])
+    // the old per-orb sphere is only the pick proxy now: it draws nothing
+    const proxy = meshesWith(world, 'nodeId').find((o) => o.userData.nodeId === 's1') as THREE.Mesh
+    expect((proxy.material as THREE.Material).visible).toBe(false)
+    // one draw call per pool, however many orbs
+    const before = r.drawnCounts().drawCalls
+    for (const p of pools) p.visible = false
+    r.requestFrame()
+    frames.step()
+    expect(before - r.drawnCounts().drawCalls).toBe(2)
+    for (const p of pools) p.visible = true
+    // the light: lit at rest, dimmed outside a focus, brighter when selected
+    const state = (p: THREE.InstancedMesh): number[] => Array.from(p.geometry.getAttribute('aState').array as Float32Array)
+    expect([...state(agent), ...state(service)]).toEqual([1, 1, 1])
+    const v0 = service.geometry.getAttribute('aState').version
+    r.setSelected('s2')
+    expect(state(service)).toEqual([1, Math.fround(ORB_SELECTED)])
+    expect(service.geometry.getAttribute('aState').version).toBeGreaterThan(v0) // a change goes to the GPU
+    r.setFocus({ ids: new Set(['s1', 'b']), edgeIds: new Set() })
+    expect(state(agent)).toEqual([Math.fround(ORB_DIM)])
+    expect(state(service)).toEqual([1, Math.fround(ORB_DIM * ORB_SELECTED)])
+    const v = service.geometry.getAttribute('aState').version
+    r.setFocus({ ids: new Set(['s1', 'b']), edgeIds: new Set() }) // nothing changed: no upload
+    expect(service.geometry.getAttribute('aState').version).toBe(v)
+    // a tier change takes the gain without a redraw
+    r.setTier('flat')
+    expect(service.material.uniforms.uGain.value).toBe(ORB_GAIN.flat)
+    // a rising orb rises: its instance starts flat with its group and follows it up, the frame it lands included
+    const scaleY = (): number => { const mm = new THREE.Matrix4(); service.getMatrixAt(0, mm); return new THREE.Vector3().setFromMatrixScale(mm).y }
+    r.animateChanges({ rise: ['s1'], pulse: [] })
+    expect(scaleY()).toBeLessThan(0.01)
+    frames.run(5, 100)
+    expect(scaleY()).toBeGreaterThan(0.01)
+    expect(scaleY()).toBeLessThan(1)
+    frames.run(6, 100)
+    expect(scaleY()).toBe(1)
+    r.animateChanges({ rise: ['s1'], pulse: [] })
+    r.stopChanges() // stopped, it stands at once
+    expect(scaleY()).toBe(1)
+    // a redraw with no agents builds only the service pool, and one with no orbs none
+    r.draw({ ...m, orbs: [orb('s1', [30, 0, 40])] }, smallText(), false)
+    expect(worldOf(sceneOf()).children.filter((c) => c.userData.orbs !== undefined).map((c) => c.userData.orbs)).toEqual(['service'])
+    r.draw({ ...m, orbs: [] }, smallText(), false)
+    expect(worldOf(sceneOf()).children.filter((c) => c.userData.orbs !== undefined)).toEqual([])
+    r.dispose()
+  })
+
+  it('the selection column alpha never exceeds 0.35', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    r.setSelected('a')
+    frames.step()
+    const parts: THREE.Mesh[] = []
+    worldOf(sceneOf()).traverse((o) => { if (o.userData.select !== undefined) parts.push(o as THREE.Mesh) })
+    expect(parts.map((p) => p.userData.select)).toEqual(['core', 'separator', 'core', 'separator', 'column'])
+    const column = parts[4] as THREE.Mesh<THREE.CylinderGeometry, THREE.ShaderMaterial>
+    expect(SELECT_COLUMN_ALPHA).toBe(0.35)
+    expect(column.material.uniforms.uAlpha.value).toBe(SELECT_COLUMN_ALPHA)
+    // the shader clamps it whatever the uniform is set to, and adds no more than that share of the colour
+    expect(SELECT_COLUMN_FRAG).toContain(`min(uAlpha, ${SELECT_COLUMN_ALPHA})`)
+    expect(SELECT_COLUMN_FRAG).toMatch(/min\(uColor \* a, vec3\(HOLO_MAX\)\)/)
+    expect(column.material.blending).toBe(THREE.AdditiveBlending)
+    expect(column.material.depthWrite).toBe(false)
+    expect(column.material.uniforms.uColor.value).toEqual(linearRgb(PALETTES.holotable.select))
+    // as tall as building a (9) and SELECT_COLUMN_OVER over it, standing up from the flat ring
+    expect(column.scale.toArray()).toEqual([3.75, 9 + SELECT_COLUMN_OVER, 3.75]) // three quarters of a floor's width
+    column.updateWorldMatrix(true, false)
+    const up = new THREE.Vector3(0, 1, 0).transformDirection(column.matrixWorld)
+    expect(up.y).toBeCloseTo(1, 6)
+    // draw order: the column, then the strokes, then the rings, all after the lines
+    expect(column.renderOrder).toBe(SELECT_ORDER.column)
+    expect(SELECT_ORDER.column).toBeGreaterThan(LINE_ORDER)
+    expect(SELECT_ORDER.separator).toBeGreaterThan(SELECT_ORDER.column)
+    expect(SELECT_ORDER.core).toBeGreaterThan(SELECT_ORDER.separator)
+    const tube = (p: THREE.Object3D): number => ((p as THREE.Mesh).geometry as THREE.TorusGeometry).parameters.tube
+    expect([tube(parts[0]), tube(parts[1]), tube(parts[2]), tube(parts[3])]).toEqual([SELECT_RING.tube, SELECT_RING.tube + SELECT_RING.stroke, SELECT_RING.hexTube, SELECT_RING.hexTube + SELECT_RING.stroke])
+    expect(((parts[2] as THREE.Mesh).geometry as THREE.TorusGeometry).parameters.tubularSegments).toBe(6) // the hex ring
+    // an orb's column is an orb's height and width
+    r.setSelected('x')
+    expect(column.scale.toArray()).toEqual([2.2 * 1.2, 4.4 + SELECT_COLUMN_OVER, 2.2 * 1.2])
+    r.dispose()
   })
 })
