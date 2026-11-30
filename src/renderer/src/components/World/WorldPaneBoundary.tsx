@@ -1,4 +1,4 @@
-import { Component, createRef, lazy, Suspense, useEffect, useState, type ComponentProps, type LazyExoticComponent } from 'react'
+import { Component, createRef, lazy, Suspense, type ComponentProps, type LazyExoticComponent } from 'react'
 import type { WorldView } from './WorldView'
 import {
   WORLD_OPENING_BACKGROUND, WorldPaneOpening, worldPaneStyle, type WorldPaneOverlay,
@@ -26,15 +26,6 @@ interface State {
 
 const SLOW_HEADING = 'Lumopolis is taking longer than usual to open'
 const SLOW_LINE = 'It may be stuck. Try again starts it over. Your terminals keep working.'
-
-/** The slow pane's status: filled after it mounts, so a screen reader hears it, when the heading did not take the focus. */
-function SlowStatus({ announce }: { announce: boolean }): JSX.Element {
-  const [text, setText] = useState('')
-  useEffect(() => {
-    if (announce) setText(`${SLOW_HEADING}. ${SLOW_LINE}`)
-  }, [announce])
-  return <div role="status" className="sr-only">{text}</div>
-}
 
 export class WorldPaneBoundary extends Component<Props, State> {
   /** Settles with the first load to open, from any attempt: every attempt opens that one (OF-3). */
@@ -138,8 +129,8 @@ export class WorldPaneBoundary extends Component<Props, State> {
       )
     }
 
-    // Slow swaps only the fallback: the pending load goes on, and still opens the world if it arrives first.
-    const fallback = slow
+    // Slow swaps only the panel: the pending load goes on, and still opens the world if it arrives first.
+    const panel = slow
       ? (
         <div style={worldPaneStyle(WORLD_OPENING_BACKGROUND, width, overlay)}>
           <div ref={this.panel} data-testid="world-pane-slow" className="m-auto flex flex-col items-center gap-3 p-4 text-center">
@@ -147,12 +138,22 @@ export class WorldPaneBoundary extends Component<Props, State> {
               {SLOW_HEADING}
             </h2>
             <p id="world-pane-slow-text" className="text-sm text-[#9ca3af]">{SLOW_LINE}</p>
-            <SlowStatus announce={!slowFocus} />
             {this.buttons(onClose)}
           </div>
         </div>
       )
       : <WorldPaneOpening width={width} overlay={overlay} onClose={onClose} takeFocus={refocus} />
+    // The status is there, empty, from the pane's first render, and stays as the opening gives way to the slow
+    // panel, so a screen reader hears the text that fills it when the heading did not take the focus (a region
+    // inserted with its text may go unheard). It goes with the fallback when the world opens.
+    const fallback = (
+      <>
+        <div role="status" data-testid="world-pane-status" className="sr-only">
+          {slow && !slowFocus ? `${SLOW_HEADING}. ${SLOW_LINE}` : ''}
+        </div>
+        {panel}
+      </>
+    )
     return (
       <Suspense fallback={fallback}>
         <View {...viewProps} />
