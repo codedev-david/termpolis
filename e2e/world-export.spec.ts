@@ -27,6 +27,9 @@ import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { CARD_HEADINGS } from '../src/shared/world/cardFacts'
 import { escapeHtml } from '../src/shared/world/html'
 import type { WorldDoc } from '../src/shared/world/types'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 const PROOF = process.env.PROOF === '1'
 
