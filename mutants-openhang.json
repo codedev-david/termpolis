@@ -1,0 +1,442 @@
+[
+  {
+    "id": "boundary-early",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "}, WORLD_OPEN_SLOW_MS)",
+    "replace": "}, WORLD_OPEN_SLOW_MS - 1)",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "says the load is slow once the wait is over"
+    ]
+  },
+  {
+    "id": "boundary-late",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "}, WORLD_OPEN_SLOW_MS)",
+    "replace": "}, WORLD_OPEN_SLOW_MS + 1)",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "says the load is slow once the wait is over"
+    ]
+  },
+  {
+    "id": "const-9999",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "WORLD_OPEN_SLOW_MS = 10000",
+    "replace": "WORLD_OPEN_SLOW_MS = 9999",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "waits ten seconds before a load counts as slow"
+    ]
+  },
+  {
+    "id": "const-9999-logged",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "WORLD_OPEN_SLOW_MS = 10000",
+    "replace": "WORLD_OPEN_SLOW_MS = 9999",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "says the load is slow once the wait is over"
+    ]
+  },
+  {
+    "id": "elapsed-from-zero",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "performance.now() - started",
+    "replace": "performance.now()",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "a retry that hangs as well says so again after a full new wait"
+    ]
+  },
+  {
+    "id": "retry-no-wait-slow",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "    this.startWait()\n    this.setState({ failed: false",
+    "replace": "    this.setState({ failed: false",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "a retry that hangs as well says so again after a full new wait"
+    ]
+  },
+  {
+    "id": "retry-no-wait-failed",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "    this.startWait()\n    this.setState({ failed: false",
+    "replace": "    this.setState({ failed: false",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "after a failure, Try again starts a new wait"
+    ]
+  },
+  {
+    "id": "retry-stays-slow",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "failed: false, slow: false, View",
+    "replace": "failed: false, slow: true, View",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "Try again starts a fresh load and a new wait"
+    ]
+  },
+  {
+    "id": "retry-same-attempt",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "View: this.attempt(), refocus })",
+    "replace": "View: this.state.View, refocus })",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "Try again starts a fresh load and a new wait"
+    ]
+  },
+  {
+    "id": "no-shared-open",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "      void this.opened.then(resolve)\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the abandoned load arriving after Try again opens the world once"
+    ]
+  },
+  {
+    "id": "no-shared-open-after-fail",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "      void this.opened.then(resolve)\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the retry failing shows the failure"
+    ]
+  },
+  {
+    "id": "won-not-shared",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "    this.open(loaded)\n",
+    "replace": "    void loaded\n",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the abandoned load arriving after Try again opens the world once"
+    ]
+  },
+  {
+    "id": "won-keeps-wait",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "    this.stopWait()\n    this.open(loaded)",
+    "replace": "    this.open(loaded)",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "a world that opens before the wait is over never says it is slow"
+    ]
+  },
+  {
+    "id": "late-reject-fails-pane",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "this.props.load().then(this.won, reject)",
+    "replace": "this.props.load().then(this.won, (e) => { this.setState({ failed: true }); reject(e) })",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the abandoned load failing after Try again is ignored"
+    ]
+  },
+  {
+    "id": "late-reject-same-attempt",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "View: this.attempt(), refocus })",
+    "replace": "View: this.state.View, refocus })",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the abandoned load failing after Try again is ignored"
+    ]
+  },
+  {
+    "id": "reject-swallowed",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "this.props.load().then(this.won, reject)",
+    "replace": "this.props.load().then(this.won, () => {})",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the retry failing shows the failure"
+    ]
+  },
+  {
+    "id": "failed-keeps-wait",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "    // A load that failed is not slow.\n    this.stopWait()\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "a load that failed is not called slow when the wait runs out"
+    ]
+  },
+  {
+    "id": "unmount-keeps-wait",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "  componentWillUnmount(): void {\n    this.stopWait()\n  }",
+    "replace": "  componentWillUnmount(): void {\n  }",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "a pane closed while waiting never logs"
+    ]
+  },
+  {
+    "id": "focus-not-from-body",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "!focused || focused === document.body || ",
+    "replace": "!focused || ",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the slow heading takes the focus when nothing has it"
+    ]
+  },
+  {
+    "id": "focus-not-from-pane",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "focused.closest('[data-testid=\"world-view-opening\"]') !== null",
+    "replace": "false",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the slow heading takes the focus from the pane"
+    ]
+  },
+  {
+    "id": "focus-always-taken",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "ref={slowFocus ? this.focusHeading : undefined}",
+    "replace": "ref={this.focusHeading}",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "with the focus in a terminal, the focus stays there"
+    ]
+  },
+  {
+    "id": "status-always",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "<SlowStatus announce={!slowFocus} />",
+    "replace": "<SlowStatus announce={true} />",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the slow heading takes the focus from the pane, and is read once"
+    ]
+  },
+  {
+    "id": "status-never",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "<SlowStatus announce={!slowFocus} />",
+    "replace": "<SlowStatus announce={false} />",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "with the focus in a terminal, the focus stays there and the status says it"
+    ]
+  },
+  {
+    "id": "status-at-mount",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "useState('')",
+    "replace": "useState(`${SLOW_HEADING}. ${SLOW_LINE}`)",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "the slow heading takes the focus from the pane, and is read once"
+    ]
+  },
+  {
+    "id": "refocus-always",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "contains(document.activeElement) === true",
+    "replace": "contains(document.activeElement) !== undefined",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "Try again clicked with the focus elsewhere leaves the focus where it is"
+    ]
+  },
+  {
+    "id": "refocus-never",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "contains(document.activeElement) === true",
+    "replace": "contains(document.activeElement) === false",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "Try again from the slow pane gives the focus to the opening's Close"
+    ]
+  },
+  {
+    "id": "slow-panel-unref",
+    "file": "src/renderer/src/components/World/WorldPaneBoundary.tsx",
+    "find": "<div ref={this.panel} data-testid=\"world-pane-slow\"",
+    "replace": "<div data-testid=\"world-pane-slow\"",
+    "tests": [
+      "tests/renderer/world/WorldPaneBoundary.test.tsx",
+      "-t",
+      "Try again from the slow pane gives the focus to the opening's Close"
+    ]
+  },
+  {
+    "id": "gate-off",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "return flag && !insideAsar(href)",
+    "replace": "return flag",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "is ignored by a packaged app even when switched on"
+    ]
+  },
+  {
+    "id": "asar-any-name",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "/[\\\\/]app\\.asar[\\\\/]/",
+    "replace": "/app\\.asar/",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "knows a page inside app.asar"
+    ]
+  },
+  {
+    "id": "asar-forward-only",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "/[\\\\/]app\\.asar[\\\\/]/",
+    "replace": "/\\/app\\.asar\\//",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "knows a page inside app.asar"
+    ]
+  },
+  {
+    "id": "preload-any-env",
+    "file": "src/preload/index.ts",
+    "find": "worldHang: process.env.NODE_ENV === 'test' && ",
+    "replace": "worldHang: ",
+    "tests": [
+      "tests/electron/preload.test.ts",
+      "-t",
+      "is on only in a test run that asks for it"
+    ]
+  },
+  {
+    "id": "preload-any-value",
+    "file": "src/preload/index.ts",
+    "find": "process.env.TERMPOLIS_TEST_WORLD_HANG === '1'",
+    "replace": "!!process.env.TERMPOLIS_TEST_WORLD_HANG",
+    "tests": [
+      "tests/electron/preload.test.ts",
+      "-t",
+      "is on only in a test run that asks for it"
+    ]
+  },
+  {
+    "id": "cache-off",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "    if (opened) return opened.then(toDefault)\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "once one load has opened, later loads use that module and import nothing"
+    ]
+  },
+  {
+    "id": "cache-last-wins",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "if (!opened) opened = Promise.resolve(m)",
+    "replace": "opened = Promise.resolve(m)",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "a later attempt that opens first is the one later loads use"
+    ]
+  },
+  {
+    "id": "attempt-not-counted",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "const n = attempts++",
+    "replace": "const n = attempts",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "makes each later load a fresh attempt at a new address while none has opened"
+    ]
+  },
+  {
+    "id": "hang-ignored",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "      if (s.hang()) {",
+    "replace": "      if (false) {",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "under the e2e hang switch the first load starts but never settles"
+    ]
+  },
+  {
+    "id": "hang-unswallowed",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "        loading.catch(() => {})\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "a hung first load that fails later is swallowed"
+    ]
+  },
+  {
+    "id": "hang-every-load",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "    } else {\n      loading = s.fresh(",
+    "replace": "    } else if (s.hang()) {\n      loading = new Promise<WorldModule>(() => {})\n    } else {\n      loading = s.fresh(",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "the hang switch holds only the first load"
+    ]
+  },
+  {
+    "id": "failure-unhandled",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "if (!opened) opened = Promise.resolve(m) }, () => {})",
+    "replace": "if (!opened) opened = Promise.resolve(m) })",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "a failed load is not kept"
+    ]
+  },
+  {
+    "id": "retry-same-address",
+    "file": "src/renderer/src/components/World/worldChunk.ts",
+    "find": "'?attempt=' + n",
+    "replace": "'?attempt=1'",
+    "tests": [
+      "tests/renderer/world/worldChunk.test.ts",
+      "-t",
+      "makes each later load a fresh attempt at a new address while none has opened"
+    ]
+  }
+]
