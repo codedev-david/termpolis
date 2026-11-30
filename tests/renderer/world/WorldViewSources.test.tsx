@@ -1176,6 +1176,41 @@ describe('WorldView sign in needed', () => {
     neverBlank()
   })
 
+  // FLAKES R8 (N2, Opus R7): a full world the Ask bar brings over run 2's first map is no run's map any more. The pane's
+  // own failure after it is the pane's alone: it follows no run for a map that is gone.
+  for (const how of ['the ask\'s setDoc', 'whenComplete'] as const) {
+    it(`takenMapAsked: a full world ${how} shows over run 2's first map forgets run 2, so the pane's own failure after it follows no run (N2)`, async () => {
+      const compile = deferred<Res<WorldDoc>>()
+      const u = updatedHub()
+      const api = bridge({
+        worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+        worldCompile: vi.fn(() => compile.promise),
+        worldAttach: vi.fn(async () => ok<number | null>(2)),
+        onWorldUpdated: u.on,
+      })
+      const m = await mount('/repo')
+      const event = { root: '/repo', projectKey: 'k' }
+      api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+      await u.emit({ ...event, run: 2 }) // run 2's first map: taken
+      await settle()
+      expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+      const link = lastSlot(m)[3] as WorldAskLink
+      const world = { ...minimal(), generatedAt: 47 }
+      if (how === 'whenComplete') {
+        api.worldGet.mockResolvedValue(ok(world))
+        void link.whenComplete?.()
+      } else act(() => link.setDoc(world))
+      await settle()
+      const shown = viewer().load.mock.calls
+      expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 47 })
+      await act(async () => { compile.resolve(fail('Snapshot failed')) })
+      await settle()
+      expect(screen.getByText('Snapshot failed')).toBeInTheDocument()
+      expect(api.worldAttach).not.toHaveBeenCalled()
+      neverBlank()
+    })
+  }
+
   it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {
     const first = deferred<Res<WorldDoc>>()
     const again = deferred<Res<WorldDoc>>()
