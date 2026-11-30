@@ -43,12 +43,23 @@ function enclosingFunction(n: ts.Node): string | null {
   for (let p: ts.Node | undefined = n.parent; p; p = p.parent) if (ts.isFunctionDeclaration(p) && p.name) return p.name.text
   return null
 }
-/** Whether a call's first argument is an object literal with one `pause` property, `pause: () => sweepPause()`, and
- *  no spread that could put another over it. */
+/** The name a property of an object literal sets: `pause`, `'pause'` and `['pause']` all set `pause`. Null for a
+ *  computed name that is not a literal (it may set any), undefined for none (a spread). */
+function propertyName(p: ts.ObjectLiteralElementLike): string | null | undefined {
+  const n = p.name
+  if (n === undefined) return undefined
+  if (ts.isComputedPropertyName(n)) return ts.isStringLiteralLike(n.expression) || ts.isNumericLiteral(n.expression) ? n.expression.text : null
+  return ts.isIdentifier(n) || ts.isStringLiteralLike(n) || ts.isNumericLiteral(n) || ts.isPrivateIdentifier(n) ? n.text : null
+}
+/** Whether a call's first argument is an object literal with one `pause` property, `pause: () => sweepPause()`, however
+ *  else a key is spelled (WP6 W5: quoted or computed), with no second pause, no spread and no computed key that could
+ *  put another over it. */
 function pausedWithSweepPause(call: ts.CallExpression): boolean {
   const arg = call.arguments[0]
   if (!arg || !ts.isObjectLiteralExpression(arg) || arg.properties.some(ts.isSpreadAssignment)) return false
-  const pauses = arg.properties.filter((p) => p.name?.getText() === 'pause')
+  const names = arg.properties.map(propertyName)
+  if (names.includes(null)) return false
+  const pauses = arg.properties.filter((_, i) => names[i] === 'pause')
   return pauses.length === 1 && pauses[0].getText() === PAUSE
 }
 /** Why the reference `id` to a sweep is not one allowed, or null when it is: the two declarations in codeGraph.ts, the
@@ -90,6 +101,10 @@ function sweepReferences(files: Array<{ rel: string; text: string }>): { faults:
       } else if (ts.isImportDeclaration(n) && isCodeGraph((n.moduleSpecifier as ts.StringLiteral).text) &&
         n.importClause?.namedBindings && ts.isNamespaceImport(n.importClause.namedBindings)) {
         faults.push(`${at(n)}: imports codeGraph as a namespace`)
+      } else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(n.expression) && n.expression.text === 'require')) && n.arguments[0] &&
+        ts.isStringLiteralLike(n.arguments[0]) && isCodeGraph(n.arguments[0].text)) {
+        faults.push(`${at(n)}: loads codeGraph whole, so a sweep can be looked up on it`)
       }
       ts.forEachChild(n, visit)
     }
@@ -182,12 +197,22 @@ describe('src/main/index.ts footprint', () => {
       otherPause: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: async () => {} }) }",
       elsewhere: "import { buildCodeGraph } from './codeGraph'\nfunction other() { return buildCodeGraph({ pause: () => sweepPause() }) }",
       watcher: 'function reindexWatchedChange() { return reindexRepoGraph(root) }',
+      // WP6 W5: a second pause spelled another way, or a computed key that may be one, puts another over the first.
+      quotedPause: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: () => sweepPause(), 'pause': async () => {} }) }",
+      computedPause: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: () => sweepPause(), ['pause']: async () => {} }) }",
+      computedKey: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: () => sweepPause(), [k]: async () => {} }) }",
+      secondPause: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: () => sweepPause(), pause: () => sweepPause() }) }",
+      required: "const cg = require('./codeGraph')\nconst f = cg[name]",
+      imported: "async function f() { const cg = await import('../codeGraph'); return cg[name] }",
     }
     for (const [name, text] of Object.entries(bad)) {
       expect({ name, faulted: sweepReferences([{ rel: 'main/index.ts', text }]).faults.length > 0 }).toEqual({ name, faulted: true })
     }
     // The same watcher call is allowed in codeGraph.ts, where reindexRepoGraph is declared.
     expect(sweepReferences([{ rel: 'main/codeGraph.ts', text: bad.watcher }]).faults).toEqual([])
+    // Another key quoted or computed beside the one pause is no second pause.
+    const others = "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ 'listFiles': l, ['root']: r, pause: () => sweepPause() }) }"
+    expect(sweepReferences([{ rel: 'main/index.ts', text: others }]).faults).toEqual([])
   })
 
   it('every reference to a full sweep under src is an allowed one, and every sweep is handed the pause', () => {
