@@ -231,6 +231,8 @@ function savedImport(v: unknown): v is [string, string[]] {
  *  list, a record of the wrong shape, or a symbol id seen before. Such a graph was not written by this code, so none of
  *  it is trusted: no record is picked out of it. */
 function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols: SymbolRec[]; imports: Array<[string, string[]]> } | null {
+  // Without the imports check the outcome is the same, but only by accident: no JSON value but an array has a callable
+  // .every, so the call throws into initCodeGraph's catch, which, like this refusal, logs nothing and builds nothing.
   if (!Array.isArray(data.symbols) || !Array.isArray(data.imports)) return null
   const ids = new Set<string>()
   for (const s of data.symbols) {
