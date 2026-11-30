@@ -150,7 +150,7 @@ jobs:
       # without the coverage denominator.
       - name: Unit tests (with coverage gates)
         if: matrix.os == 'windows-latest'
-        run: npx vitest run --coverage --retry=2 --exclude tests/electron/stuckProcessesLockdownProof.test.ts --reporter=verbose --reporter=json --outputFile.json=test-output.json
+        run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
       # Settings ▸ Processes under Windows' own Constrained Language Mode lockdown. The proof sets the machine's
       # __PSLockdownPolicy, which locks down every PowerShell that starts while it is set, so it runs here alone, in a
       # vitest process of its own after the rest of the suite, and only this step opts in (lockdownProofGate.ts).
@@ -159,6 +159,27 @@ jobs:
         env:
           TERMPOLIS_LOCKDOWN_PROOF: '1'
         run: npx vitest run tests/electron/stuckProcessesLockdownProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=lockdown-output.json
+      # A proof that ran no test proves nothing, and vitest exits 0 when every test in a file is skipped. So the proof
+      # counts only when its report shows its file ran, with at least one test of the real-runner block passed, none
+      # failed, and no test from the other blocks run (the skip note would pass if the opt-in never reached the gate).
+      - name: Constrained Language Mode proof ran (its report shows passing tests)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          node -e '
+            const r = require("./lockdown-output.json")
+            const files = r.testResults.filter((t) => t.name.split(String.fromCharCode(92)).join("/").endsWith("tests/electron/stuckProcessesLockdownProof.test.ts"))
+            const tests = files.flatMap((t) => t.assertionResults)
+            const real = (a) => (a.ancestorTitles[0] || "").includes("on a real runner")
+            const passed = tests.filter((a) => a.status === "passed" && real(a)).length
+            const other = tests.filter((a) => !real(a) && (a.status === "passed" || a.status === "failed")).length
+            const failed = tests.filter((a) => a.status === "failed").length
+            console.log(`lockdown proof: ${files.length} file, ${tests.length} tests, ${passed} passed on the real runner, ${failed} failed, ${other} run from other blocks; report: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`)
+            if (files.length !== 1 || passed < 1 || failed !== 0 || other !== 0 || r.numFailedTests !== 0) {
+              console.log("::error::the lockdown proof did not run: its report shows no passing test on the real runner")
+              process.exit(1)
+            }
+          '
       # Whatever happened in the proof (a crash, a timeout, a cancelled run), the lockdown policy goes: deleting a value
       # that is not there is fine. It counts as gone only when reg query says, in its own words, that there is no such
       # value (REG_NOT_FOUND in lockdownProofGate.ts); a value still there, or a query that failed any other way, fails

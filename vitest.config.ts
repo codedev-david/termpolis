@@ -65,7 +65,18 @@ export default defineConfig({
       },
       {
         extends: true,
-        test: { name: 'main', environment: 'node', include: ['tests/electron/**/*.test.{ts,tsx}'] },
+        test: {
+          name: 'main',
+          environment: 'node',
+          include: ['tests/electron/**/*.test.{ts,tsx}'],
+          // The lockdown proof sets __PSLockdownPolicy, which locks down every PowerShell on the machine while it
+          // runs, so it runs only in a vitest process of its own: the step in test.yml that sets
+          // TERMPOLIS_LOCKDOWN_PROOF=1. Every other run leaves it out here, in the config, so the exclusion holds
+          // however vitest is started (Tests, the release gate, a hand run). A CLI --exclude did not: vitest does
+          // not apply it to the projects below. If the file is ever collected without the opt-in on a hosted
+          // Windows runner, its own refusal test fails the run (lockdownProofGate.ts).
+          exclude: process.env.TERMPOLIS_LOCKDOWN_PROOF === '1' ? [] : ['tests/electron/stuckProcessesLockdownProof.test.ts'],
+        },
       },
     ],
     coverage: {
