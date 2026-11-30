@@ -35,6 +35,8 @@ import { shellAlone } from '../../src/main/shellAlone'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 import { AGENT_CLAIM, arm, holderOf, proofViewOf } from './_switchTerminal'
+import { lineEntered, promptRule } from '../../src/main/switchGate'
+import { TerminalScreen } from '../../src/shared/terminalScreen'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -233,6 +235,38 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(log.filter((e) => e.event === 'line' || e.event === 'key')).toEqual([])
         expect(log.filter((e) => e.event === 'start')).toHaveLength(1)
         expect(t.screen()).not.toContain('.claude-b')
+      }, 120_000)
+
+      // HOLD-C R8 ruling 3: on macOS's zsh every switch whose account line ran past the pane's right edge stopped at screen-mismatch
+      // (harness 46360680720): ZLE redraws a row that filled to its last column with a space, a carriage return and an erase from the first
+      // cell, and xterm's wrap flag (the gate's reading of a wrapped row) is cleared by that erase. The rows, their wrap flags and the gate's
+      // reading go in the message. Off Windows: ConPTY paints the line itself.
+      it.skipIf(cmd || process.platform === 'win32')('a line typed past the right margin is one logical line to the gate, exactly the draft; a differing draft is refused', async () => {
+        const { h } = world()
+        const t = await openShell(shell, h)
+        const line = `echo ${'abcdefghij'.repeat(25)} margin-end`
+        t.write(line)
+        await t.until(() => t.screen().replace(/\n/g, '').includes('margin-end'), 30_000, 'the line echoed')
+        let last = -1
+        while (last !== t.total) {
+          last = t.total
+          await sleep(700)
+        }
+        const io = t.io()
+        const { cols, rows } = t
+        const plain = new TerminalScreen({ cols, rows })
+        plain.write(t.raw)
+        const flags = plain.wrappedRows()
+        const shown = (): string => `${plain.lines().map((r, i) => `${flags[i] ? 'W' : '-'} ${r}`).join('\n')}\ngate: ${String(promptRule(io, ID, 0, line))}\n${debug(t)}`
+        expect(promptRule(io, ID, 0, line), shown()).toBeNull()
+        expect(promptRule(io, ID, 0, null), shown()).toBeNull()
+        expect(lineEntered(io, ID), shown()).toBe(false)
+        expect(promptRule(io, ID, 0, line.slice(0, -1)), shown()).toBe('screen-mismatch')
+        expect(promptRule(io, ID, 0, line + 'x'), shown()).toBe('screen-mismatch')
+        expect(promptRule(io, ID, 0, line.replace('abcdefghij', 'abcdefghiJ')), shown()).toBe('screen-mismatch')
+        // Entered: a line taken, never one to type at.
+        t.write('\r')
+        await t.until(() => lineEntered(t.io(), ID) === true, 30_000, 'the line entered')
       }, 120_000)
 
       it.skipIf(cmd)('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {

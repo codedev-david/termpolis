@@ -89,6 +89,13 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
     for (const spec of posix.slice(1)) expect(spec.shellType).toBe('bash')
   })
 
+  it.runIf(process.platform === 'linux')('Linux: the harness runs its bash, and its zsh where one is installed (HOLD-C R8 ruling 3)', () => {
+    const posix = shellsHere().filter((s) => s.family === 'posix')
+    expect(posix[0]).toMatchObject({ shellType: 'bash' })
+    const zsh = ['/usr/bin/zsh', '/bin/zsh'].find((f) => existsSync(f))
+    expect(posix.slice(1)).toEqual(zsh ? [{ shellType: 'zsh', family: 'posix', file: zsh, args: ['--login'] }] : [])
+  })
+
   it('no bash this machine\'s harness runs is given --norc, which would keep it from reading the rcfile', () => {
     for (const spec of shellsHere().filter((s) => s.family === 'posix')) expect(spec.args).not.toContain('--norc')
   })

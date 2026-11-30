@@ -62,13 +62,17 @@ export function shellsHere(): ShellSpec[] {
   }
   // macOS's terminals of Termpolis's are zsh (HOLD-C R8 HC-8/HC-9: its built-in profiles start zsh), started as terminalManager.ts
   // starts it (--login), and its own /bin/bash is 3.2, into which the switch types nothing: the harness runs zsh there, and a bash only
-  // when one that says when it takes a line (4.4 and later, Homebrew's) is installed. Linux runs its bash.
+  // when one that says when it takes a line (4.4 and later, Homebrew's) is installed. Linux runs its bash, and its zsh where one is
+  // installed (HOLD-C R8 ruling 3: zsh's margin redraw is ZLE's on every OS).
   if (process.platform === 'darwin') {
     if (existsSync('/bin/zsh')) out.push({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
     out.push(...bashesHere().filter((s) => bashHooked(s.file)))
     return out
   }
-  return bashesHere()
+  out.push(...bashesHere())
+  const zsh = ['/usr/bin/zsh', '/bin/zsh'].find((f) => existsSync(f))
+  if (zsh) out.push({ shellType: 'zsh', family: 'posix', file: zsh, args: ['--login'] })
+  return out
 }
 
 /** This machine's bash, for the tests about bash itself: one that says when it takes a line (4.4 and later) when there is one, else the

@@ -616,6 +616,41 @@ describe('the gate', () => {
     expect(promptRule(win('C:\\repo>' + `${E}]133;A${E}\\${E}]9;9;C:\\repo${E}\\C:\\repo>${E}]133;B${E}\\`).io, 'probe', 0, '')).toBe('mark-stale')
   })
 
+  // HOLD-C R8 ruling 3 (the macOS zsh screen-mismatch, harness 46360680720): zsh's ZLE, when a row fills to its last column and more is
+  // to come, writes a space (the autowrap), a carriage return and an erase from the first cell, then the next character, a carriage
+  // return and that character again ("'/var \r\e[K/\r/folders" in the trace). xterm clears the new row's isWrapped on that erase, and the
+  // gate read the row as a line entered: every key at a zsh line wider than the pane was refused. The row was reached by the real
+  // autowrap and no line feed came into it (H7-1 (d)): one logical line, exactly the draft. A real mismatch is still refused.
+  it('zsh past the right margin (HOLD-C R8 ruling 3): its space, carriage return and erase keep one logical line; a real mismatch is still refused', () => {
+    const zle = (text: string, col: number, cols: number): string => {
+      let out = ''
+      for (const ch of text) {
+        if (col === cols) {
+          out += ` \r${E}[K${ch}\r`
+          col = 0
+        }
+        out += ch
+        col++
+      }
+      return out
+    }
+    const cols = 40
+    const io = (raw: string): SwitchIO => probe(raw, { cols, rows: 10 }).io
+    const rule = (raw: string, draft: string | null): string | null => promptRule(io(raw), 'probe', 0, draft)
+    const typed = "export CLAUDE_CONFIG_DIR='/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/x/.claude-b' && claude --resume 3f2a9c1e"
+    const drawn = REPORT + 'runner@host project % ' + HOOKED_MARK + zle(typed, 22, cols)
+    expect(rule(drawn, typed)).toBeNull()
+    expect(rule(drawn, null)).toBeNull()
+    expect(lineEntered(io(drawn), 'probe')).toBe(false)
+    // Still refused: a draft the screen does not end with, one more key than the draft, a line feed into the row, a line entered.
+    expect(rule(drawn, typed.slice(0, -1))).toBe('screen-mismatch')
+    expect(rule(drawn, typed + 'x')).toBe('screen-mismatch')
+    expect(rule(drawn + '\r\n', typed)).toBe('screen-mismatch')
+    const broken = REPORT + 'runner@host project % ' + HOOKED_MARK + typed.slice(0, 18) + '\r\n' + typed.slice(18)
+    expect(rule(broken, typed)).toBe('screen-mismatch')
+    expect(lineEntered(io(drawn + '\r\n' + FRAME), 'probe')).toBe(true)
+  })
+
   it('macOS and Linux (H6-3): the screen from the mark to the cursor one logical line ending in the draft; an accepted mark vetoes', async () => {
     const narrow = (raw: string, cols = 40): SwitchIO => probe(raw, { cols, rows: 10 }).io
     const rule = (raw: string, draft: string | null = '', cols = 40): string | null => promptRule(narrow(raw, cols), 'probe', 0, draft)
