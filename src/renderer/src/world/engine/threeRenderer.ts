@@ -4176,7 +4176,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // for half a minute, every frame of it a whole draw of the city; and it was spent again on every input event.
     // The camera is moving when its pose is (cameraMoved), not when the update says so (viewMath's POSE_STILL), and
     // while what is left of the glide would still move it: the update just made spent the share f of it that timedUpdate
-    // set, so (1 - f) / f times that step is still to come (none with damping off, nor from an update that spent nothing).
+    // set, so (1 - f) / f times that step is still to come (none from an update that spent nothing). Damping is on in
+    // every update of the loop's: only halt turns it off, for its own update.
     const turning = controls.autoRotate
     loopUpdate = true
     try {
@@ -4184,7 +4185,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       loopUpdate = false
     }
-    const spent = controls.enableDamping ? controls.dampingFactor : 0
+    const spent = controls.dampingFactor
     const glide = spent > 0 ? (1 - spent) / spent : 0
     if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true
     poseSet()

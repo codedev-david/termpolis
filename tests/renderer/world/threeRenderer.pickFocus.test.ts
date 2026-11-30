@@ -1794,7 +1794,11 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       return out
     } finally {
       spy.mockRestore()
-      now.mockRestore()
+      // The harness's clock again, moved on to where this one got to. Not mockRestore: the spy is the harness's own
+      // (vi.spyOn hands back the mock already there), and a restore brings back the real clock, so the settle after
+      // would run on wall time (the macOS world suite, 46460317231: it stopped short of the look as the load went).
+      h.frames.advance(Math.max(0, t - h.frames.now))
+      now.mockImplementation(() => h.frames.now)
     }
   }
 
@@ -1805,6 +1809,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     try {
       const n = searches()
       const rays = await raysByTask(r, () => r.setCardReserve(380, 420))
+      expect(performance.now(), 'the settle runs on the test clock').toBe(h.frames.now)
       // The kept look, and each look the search turns down before the one it takes, fail before any ray (the tower in
       // the way); the look taken rays p's first probe in the panel's task, and q's in a slice of its own.
       expect(rays).toEqual([1, 1])
@@ -1829,6 +1834,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       const n = searches()
       const before = r.getCamera()
       const rays = await raysByTask(r, () => r.setCardReserve(380, 420))
+      expect(performance.now(), 'the settle runs on the test clock').toBe(h.frames.now)
       expect(rays).toEqual([1, 1]) // p shows at its first probe, in the panel's task; q at its first, in a slice
       expect(n.count()).toBe(0) // the look held: no search
       expect(want).not.toEqual(before)
