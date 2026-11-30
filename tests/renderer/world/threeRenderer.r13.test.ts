@@ -277,6 +277,34 @@ describe('Round 13, LR13-2: the pose version is derived', () => {
     expect(seen).toBeGreaterThan(15)
   })
 
+  it("static: no step of a search calls host code but the test hooks, so a click's pick (drain) is never reached inside one (Round 15)", () => {
+    const raw = readFileSync(join(__dirname, '../../../src/renderer/src/world/engine/threeRenderer.ts'), 'utf8')
+    const src = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (c, pre: string) => pre + ' '.repeat(c.length - pre.length))
+    const close = (from: number, open: string, shut: string): number => {
+      let depth = 0
+      for (let i = from; i < src.length; i++) {
+        if (src[i] === open) depth++
+        else if (src[i] === shut && --depth === 0) return i
+      }
+      throw new Error(`unclosed ${open} at ${from}`)
+    }
+    const hooks: string[] = []
+    let bodies = 0
+    for (const m of src.matchAll(/function\*\s*(\w+)\s*(<[^>(]*>)?\(/g)) {
+      const params = close(m.index + m[0].length - 1, '(', ')')
+      const open = src.indexOf(' {\n', params) + 1
+      const body = src.slice(open, close(open, '{', '}') + 1)
+      const line = raw.slice(0, m.index).split('\n').length
+      bodies++
+      for (const o of body.matchAll(/\bopts\.(\w+)/g)) hooks.push(o[1])
+      // Nothing a host can answer with a pick: no event dispatched, no focus moved, no rig call (its callbacks are the
+      // host's), no pick, ray hit or drain of its own.
+      expect(body.match(/\b(dispatchEvent|focus|blur|click|pick|rayHit|drain)\(|\b(document|window|host|rig)\./g), `${m[1]} at ${line}`).toBeNull()
+    }
+    expect(bodies).toBeGreaterThan(15)
+    expect([...new Set(hooks)].sort()).toEqual(['lookMeasure', 'lookSearch'])
+  })
+
   it('Codex R13 Medium (a21r13.test.ts:120): floors easing below EASED still change the pose, so the next slice measures the world again', () => {
     fakeTimers()
     const { r } = setup()
