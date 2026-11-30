@@ -528,7 +528,10 @@ export function graphStale(projectKey: string): boolean {
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
   activeKey = projectKey
   if (deps.root !== undefined) roots.set(projectKey, deps.root)
-  await loading.get(projectKey) // a saved graph is confined first (W4-1): the guard below keeps only what is left
+  // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
+  // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
+  const confining = loading.get(projectKey)
+  if (confining) await confining
   let files: string[]
   try {
     files = await deps.listFiles()
