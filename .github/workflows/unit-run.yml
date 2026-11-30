@@ -37,6 +37,12 @@ on:
         description: Mutant shards per OS (1-20)
         required: false
         default: '6'
+      task:
+        description: vitest (files/args/mutants above), or static (lint + typecheck, ubuntu only)
+        required: false
+        default: vitest
+        type: choice
+        options: [vitest, static]
       label:
         description: A name for this run, e.g. "WP6 R3 red"
         required: false
@@ -64,8 +70,34 @@ jobs:
           n=$(( ${SHARDS_IN:-6} )); [ "$n" -lt 1 ] && n=1; [ "$n" -gt 20 ] && n=20
           echo "shards=$(seq -s, 0 $((n-1)) | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
 
+  static:
+    if: inputs.task == 'static'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npm install && break
+            npm cache clean --force || true
+            sleep 10
+          done
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        if: always()
+        run: npm run typecheck
+
   run:
     needs: plan
+    if: inputs.task != 'static'
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +168,7 @@ jobs:
 
   summary:
     needs: run
-    if: always() && inputs.mutants != ''
+    if: always() && inputs.mutants != '' && inputs.task != 'static'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
