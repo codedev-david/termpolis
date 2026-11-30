@@ -4700,6 +4700,23 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     neverBlank()
   })
 
+  // FLAKES R9 (F9-4, lead ruling on r9-ended-reset): the runs the pane heard end are the world's it showed, and the next
+  // world starts with none, so the set never outgrows one world's visit. Main never numbers two runs alike, so the only
+  // way a test sees the reset is an attach of the next world answered with a number the world before saw end.
+  it('endedPerWorld: a run heard ending in the world before is no ended run of the next world, whose attach to that number shows its progress (F9-4)', async () => {
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), generatedAt: 40 })) })
+    const { rerender, onClose } = await mount()
+    b.progress({ root: '/repo', projectKey: 'k', run: 7, stage: '', pct: 100, done: true })
+    neverBlank()
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), projectKey: 'n', generatedAt: 50 }))
+    b.api.worldAttach.mockResolvedValue(ok(7))
+    rerender(<WorldView root="/next" onClose={onClose} />)
+    await settle()
+    b.progress({ root: '/next', projectKey: 'n', run: 7, stage: 'layout', pct: 40 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+    neverBlank(true)
+  })
+
   it('does not show compile A progress as relayout B progress for the same project (Codex R4 probe worldProgressView)', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
