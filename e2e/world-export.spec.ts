@@ -22,7 +22,7 @@ import os from 'os'
 import { pathToFileURL } from 'url'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, paletteType, removeDirs, expectPaneOpens } from './helpers/world'
-import { ask, askReady } from './export-page/helpers'
+import { ask, askReady, cityClip, decodePng, NO_WEBGL, paint } from './export-page/helpers'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { CARD_HEADINGS } from '../src/shared/world/cardFacts'
 import { escapeHtml } from '../src/shared/world/html'
@@ -100,7 +100,7 @@ async function worldDoc(): Promise<WorldDoc> {
  * stays empty even for a page that tries to reach out: what such an attempt leaves is a CSP violation on the
  * console, and close() fails on any of those (the export-page suite checks the CSP itself, request by request).
  */
-async function openOffline(file: string): Promise<{ win: Page; foreign: string[]; close(): Promise<void> }> {
+async function openOffline(file: string, opts: { noWebGL?: boolean } = {}): Promise<{ win: Page; foreign: string[]; close(): Promise<void> }> {
   const own = pathToFileURL(file).href
   const [win, id] = await Promise.all([
     app.waitForEvent('window'),
@@ -121,6 +121,7 @@ async function openOffline(file: string): Promise<{ win: Page; foreign: string[]
   win.on('pageerror', (e) => errors.push(String(e)))
   const refused: string[] = []
   win.on('console', (m) => { if (/Content Security Policy|Refused to/i.test(m.text())) refused.push(m.text()) })
+  if (opts.noWebGL) await win.addInitScript(NO_WEBGL)
   await win.goto(own, { waitUntil: 'load', timeout: 60_000 })
   return {
     win,
@@ -205,6 +206,69 @@ test.describe.serial('Lumopolis export in the real app', () => {
         expect(ids, `Ask "${b.name}" found that part`).toContain(b.id)
         await beat(2500)
       }
+      expect(opened.foreign, 'requests the opened file made beyond itself').toEqual([])
+    } finally {
+      await opened.close()
+    }
+  })
+
+  test('2a. the exported world draws the Holotable look, at the tier the engine picks, with the panels the app shows at that tier (look spec 5)', async () => {
+    const file = path.join(outDir, 'notes world.html')
+    expect(fs.existsSync(file), 'test 2 exported the world').toBe(true)
+    const opened = await openOffline(file)
+    try {
+      const w = opened.win
+      expect((await askReady(w)).state).toBe('keyword')
+      type View = { software: boolean; tier: string; auto: boolean; shaderErrors: number; frames: number }
+      const view = (): Promise<View | null> => w.evaluate(() => (window as unknown as { __worldExport: { view(): View | null } }).__worldExport.view())
+      await expect.poll(async () => (await view())?.frames ?? 0, { timeout: 30_000 }).toBeGreaterThan(2)
+      const v = (await view()) as View
+      // the Holotable shaders compiled (none fell back), and the engine picks the tier (quality 'auto')
+      expect(v.shaderErrors, 'Holotable shaders that failed to compile').toBe(0)
+      expect(v.auto).toBe(true)
+      expect(['high', 'low', 'flat']).toContain(v.tier)
+      // Holotable's background (#010409) behind the city, and something of the city drawn on it
+      expect(await w.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(1, 4, 9)')
+      const shot = await w.screenshot({ clip: await cityClip(w) })
+      const lit = paint(shot)
+      expect(lit.lit, 'share of the city view that is not background').toBeGreaterThan(0.02)
+      const box = await w.locator('.wx-view').boundingBox()
+      if (!box) throw new Error('no 3D view on the page')
+      const corner = decodePng(await w.screenshot({ clip: { x: box.x + 2, y: box.y + 2, width: 16, height: 16 } })).rgba
+      expect([corner[0], corner[1], corner[2]].map((c, i) => Math.abs(c - [1, 4, 9][i])).reduce((a, b) => a + b), 'the view\'s corner is the theme background').toBeLessThanOrEqual(24)
+      // The panels: glass (the blur) only over a city a GPU draws at High; opaque with no blur otherwise (look spec 3.7).
+      const glass = !v.software && v.tier === 'high'
+      const panel = await w.evaluate(() => {
+        const el = document.querySelector('.wx-panel:not([hidden])') as HTMLElement | null
+        const page = document.querySelector('.wx-page') as HTMLElement
+        return { solid: page.hasAttribute('data-solid'), backdrop: el ? getComputedStyle(el).backdropFilter : 'no panel' }
+      })
+      test.info().annotations.push({ type: 'look', description: `software ${v.software}, tier ${v.tier}, lit ${(lit.lit * 100).toFixed(1)}%, ${lit.colours} colours, panels ${glass ? 'glass' : 'solid'}` })
+      expect(panel).toEqual({ solid: !glass, backdrop: glass ? 'blur(10px)' : 'none' })
+      expect(opened.foreign, 'requests the opened file made beyond itself').toEqual([])
+    } finally {
+      await opened.close()
+    }
+  })
+
+  test('2b. without WebGL the exported world shows the 2D map, in the same palette, with opaque panels (look spec 5.3)', async () => {
+    const file = path.join(outDir, 'notes world.html')
+    const opened = await openOffline(file, { noWebGL: true })
+    try {
+      const w = opened.win
+      expect((await askReady(w)).state).toBe('keyword')
+      await expect(w.locator('.wx-map2d')).toBeVisible()
+      await expect(w.locator('canvas')).toHaveCount(0)
+      expect(await w.evaluate(() => (window as unknown as { __worldExport: { view(): unknown } }).__worldExport.view())).toBeNull()
+      // Holotable's background (#010409) behind the map and in its border strip, and its holo blue (#3fd0ff) in the plan
+      expect(await w.evaluate(() => getComputedStyle(document.querySelector('.wx-map2d') as HTMLElement).backgroundColor)).toBe('rgb(1, 4, 9)')
+      expect(await w.locator('.wx-map2d').innerHTML()).toContain('fill="#3fd0ff"')
+      expect(await w.locator('.wx-page').getAttribute('data-solid')).toBe('')
+      const backdrop = await w.evaluate(() => {
+        const el = document.querySelector('.wx-panel:not([hidden])') as HTMLElement | null
+        return el ? getComputedStyle(el).backdropFilter : 'no panel'
+      })
+      expect(backdrop).toBe('none')
       expect(opened.foreign, 'requests the opened file made beyond itself').toEqual([])
     } finally {
       await opened.close()
