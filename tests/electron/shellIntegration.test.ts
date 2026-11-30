@@ -5,6 +5,7 @@ import { delimiter, join } from 'path'
 import {
   detectShellKind,
   integrationArgs,
+  integrationLaunch,
   integrationEnv,
   integrationDisabled,
   needsScriptFile,
@@ -115,6 +116,27 @@ describe('integrationArgs', () => {
     // A Windows data folder (fish under MSYS2/Cygwin) is handed over with forward slashes.
     expect(integrationArgs('fish', 'C:\\Users\\a\\AppData\\Roaming\\Termpolis\\termpolis-integration.fish'))
       .toEqual(['--init-command', "builtin source 'C:/Users/a/AppData/Roaming/Termpolis/termpolis-integration.fish'"])
+  })
+})
+
+describe('integrationLaunch (HOLD-C R8: both terminalManager and the real-shell harness start shells with it)', () => {
+  it('bash that would be a login shell loses --login, gets its rcfile, and is told to read the login files', () => {
+    expect(integrationLaunch('bash', ['--login'], '/u/termpolis-bash.rc')).toEqual({ args: ['--rcfile', '/u/termpolis-bash.rc'], login: true })
+    expect(integrationLaunch('bash', ['--login', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['-i', '--rcfile', '/u/termpolis-bash.rc'], login: true })
+  })
+
+  it('bash that is no login shell keeps its arguments, gets its rcfile, and reads ~/.bashrc as before', () => {
+    expect(integrationLaunch('bash', ['--noprofile', '-i'], '/u/termpolis-bash.rc')).toEqual({ args: ['--noprofile', '-i', '--rcfile', '/u/termpolis-bash.rc'], login: false })
+  })
+
+  it('bash with no integration file keeps --login and gets nothing added', () => {
+    expect(integrationLaunch('bash', ['--login'], null)).toEqual({ args: ['--login'], login: false })
+  })
+
+  it('every other shell keeps its own arguments, with its integration after them, and is never a login rcfile', () => {
+    expect(integrationLaunch('zsh', ['--login'], '/u/z/.zshrc')).toEqual({ args: ['--login', ...integrationArgs('zsh', '/u/z/.zshrc')], login: false })
+    expect(integrationLaunch('powershell', [], 'C:\\s\\si.ps1')).toEqual({ args: integrationArgs('powershell', 'C:\\s\\si.ps1'), login: false })
+    expect(integrationLaunch('cmd', [], null)).toEqual({ args: [], login: false })
   })
 })
 
