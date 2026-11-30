@@ -69,23 +69,23 @@ describe('codeGraph store', () => {
     expect(callees[0].file).toBe('x.ts') // same-file bar, not y.ts's
   })
 
-  it('codeExplore returns source (injected reader) + callers + callees', () => {
+  it('codeExplore returns source (injected reader) + callers + callees', async () => {
     indexFileContent(A, aSrc)
     indexFileContent(B, bSrc)
     rebuildEdges()
-    const res = codeExplore('alpha', (f) => (f === A ? aSrc : bSrc))!
+    const res = (await codeExplore('alpha', (f) => (f === A ? aSrc : bSrc)))!
     expect(res.symbol.name).toBe('alpha')
     expect(res.source).toContain('return beta()')
     expect(res.callees.map((s) => s.name)).toContain('beta')
     expect(res.callers.map((s) => s.name)).toContain('gamma')
   })
 
-  it('codeExplore falls back to substring match and returns null when nothing matches', () => {
+  it('codeExplore falls back to substring match and returns null when nothing matches', async () => {
     indexFileContent(A, aSrc)
     rebuildEdges()
-    expect(codeExplore('alph', () => aSrc)?.symbol.name).toBe('alpha') // substring
-    expect(codeExplore('nonexistent', () => aSrc)).toBeNull()
-    expect(codeExplore('   ', () => aSrc)).toBeNull()
+    expect((await codeExplore('alph', () => aSrc))?.symbol.name).toBe('alpha') // substring
+    expect(await codeExplore('nonexistent', () => aSrc)).toBeNull()
+    expect(await codeExplore('   ', () => aSrc)).toBeNull()
   })
 
   it('codeSymbols searches by name substring', () => {
@@ -143,10 +143,10 @@ describe('codeGraph store', () => {
     expect(codeSymbols('alpha', 0)).toEqual([]) // limit 0
   })
 
-  it('codeExplore without an injected reader reads from disk (empty source when the file is gone)', () => {
+  it('codeExplore without an injected reader reads from disk (empty source when the file is gone)', async () => {
     indexFileContent('/nowhere/gone.ts', 'export function ghost() { return 1 }')
     rebuildEdges()
-    const res = codeExplore('ghost') // no reader → fs.readFileSync of a non-existent path → caught
+    const res = await codeExplore('ghost') // no reader: the file's project is not known (and it is gone) → caught
     expect(res?.symbol.name).toBe('ghost')
     expect(res?.source).toBe('') // source unavailable, structure still returned
   })

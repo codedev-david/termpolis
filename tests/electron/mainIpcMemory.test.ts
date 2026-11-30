@@ -4471,6 +4471,26 @@ describe('Lumopolis world wiring in index.ts', () => {
     }
   })
 
+  // WP6 fix round 3, R3-1: whether the graph can be the world's is asked before any snapshot is built from it, so a graph
+  // saved in an unknown format (one the snapshot would trip on) or still being swept is never copied: the world lists the folder.
+  it('R3-1: a stale or sweeping graph is never snapshotted, so a graph the snapshot would trip on still gives a world', async () => {
+    cg.graphStale.mockImplementation((key: string) => key === 'key:/repo/future')
+    cg.graphSnapshot.mockClear()
+    cg.graphSnapshot.mockImplementation(() => { throw new TypeError('imps is not iterable') })
+    try {
+      world.client.snapshotFromFiles.mockClear()
+      const snap = await world.opts.snapshot('/repo/future')
+      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith('/repo/future')
+      expect(snap.files).toEqual(['h.ts'])
+      cg.graphSweeping.mockReturnValueOnce(true)
+      expect((await world.opts.snapshot('/repo/swept')).files).toEqual(['h.ts'])
+      expect(cg.graphSnapshot).not.toHaveBeenCalled()
+    } finally {
+      cg.graphStale.mockImplementation(() => false)
+      cg.graphSnapshot.mockImplementation((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any)
+    }
+  })
+
   it('a folder with no source files is an error, so world:compile never saves an empty world; a Build it folder linked to a design may start empty', async () => {
     const empty = { root: '/mnt/gone', files: [], symbols: [], callEdges: [], fileImports: {} }
     cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] })
