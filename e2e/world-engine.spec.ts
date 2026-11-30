@@ -265,16 +265,16 @@ test('every Holotable shader compiles', async () => {
  * The signoff's condition on the Flat MAX blend (WP-LOOK-B Task 12, fix round 1): at Flat each slab keeps the brightest
  * layer under it, so a dimmed slab over its brighter plate is lost to the plate, and a fogged or a fading district must
  * still read differently from a lit one through its plate or its slab's outline. On this harness (software GL, reduced
- * motion, the camera locked to one view), world.min split into two districts of one building each (twoDistricts), at
+ * motion, the camera locked to one view framing both districts), world.min split into two districts of one building each (twoDistricts), at
  * Flat with the first lit, fogged (every claim of its building guessed at) and fading (a shown proposal takes its
  * building away), each against the lit one, the second district left as it is:
  * - with the slabs as they are, and with every slab drawn as dim as a dimmed one (?slabgain=SLAB_DIM, read back as the
  *   gain the drawn slab materials use), the case the ruling is about, where the plate outshines the slab;
  * - inside the first district's box on screen (drawn().districtBoxes: its plate's halo up to its slab's outline) each
  *   look changes at least FLAT_MIN_INSIDE of the pixels visibly, and the fading one is dimmer there;
- * - outside it at most FLAT_MAX_OUTSIDE change, and inside the second district's box as little: a look drawn on every
- *   district fails here; two shots of the same lit world do not differ inside the first box;
- * - each box covers under FLAT_MAX_BOX_SHARE of the shot and the two do not overlap, so "outside" is most of the map;
+ * - outside it at most FLAT_MAX_OUTSIDE change, and inside the second district's box as little, the lit shot drawing
+ *   that district there (FLAT_MIN_OTHER): a look drawn on every district fails here; two shots of the same lit world do not differ inside the first box;
+ * - each box lies in the shot, covers under FLAT_MAX_BOX_SHARE of it and the two do not overlap, so "outside" is most of the map;
  * - the slabs blend by MAX (drawn().slabBlend), not the additive fallback.
  * The unit check of the drawn state is threeRenderer.scene's "at Flat a fogged and a fading district still read
  * differently".
@@ -284,18 +284,33 @@ const THEMES_SRC = fs.readFileSync(path.resolve('src/renderer/src/world/engine/t
 const SLAB_DIM = Number(/export const SLAB_DIM = ([\d.]+)/.exec(THEMES_SRC)?.[1])
 /** The slabs' gain at Flat with MAX (themes.ts SLAB_GAIN.flat), read the same way. */
 const SLAB_GAIN_FLAT = Number(/export const SLAB_GAIN = \{ bloomed: [\d.]+, flat: ([\d.]+)/.exec(THEMES_SRC)?.[1])
+/** Their cut gain at Flat where they can only add (themes.ts SLAB_GAIN.flatAdded). */
+const SLAB_GAIN_ADDED = Number(/export const SLAB_GAIN = \{ bloomed: [\d.]+, flat: [\d.]+, flatAdded: ([\d.]+)/.exec(THEMES_SRC)?.[1])
 /**
  * Measured on ubuntu-24.04 with world.min's one district (soak 46349229054): a healthy build changes 31.6 to 33.7% of
  * the box's pixels with the slabs full and 21.3 to 26.5% with them dimmed; with the plate and the outline taken away
  * (soak 46349231713) the dimmed looks change only 1.85 to 1.89%. 6% sits about 3.5x under the healthy floor and 3.2x
  * over the sabotaged ceiling. Outside the box every healthy and sabotaged shot changed 0 pixels; 0.1% leaves room for
- * antialiasing noise and still catches a look that leaks across the map. The two-district fixture's own measurements
- * are in the fix round's report and test-results/world-engine/flat-measured.json.
+ * antialiasing noise and still catches a look that leaks across the map. On the two-district fixture, framed as locked
+ * (soak 46360677604), the first district's looks change 28.0 to 30.2% full and 20.3 to 25.0% dimmed; every look leaves
+ * the outside and the second district's box unchanged (0 pixels).
  */
 const FLAT_MIN_INSIDE = 0.06
 const FLAT_MAX_OUTSIDE = 0.001
 /** The most of the shot a district's box may cover (one district of world.min covered 11%). */
 const FLAT_MAX_BOX_SHARE = 0.5
+/**
+ * The least share of the second district's box drawn FLAT_OTHER_MARGIN over the lit shot's background in the lit shot, so
+ * its staying unchanged is not an empty box staying empty. The world's floor disc under both districts lies under the
+ * margin's reach mostly (a margin of LIT_MARGIN let the disc alone fill 41% of a box). Measured on ubuntu-24.04: 31.1%
+ * with the slabs full and 15.3% dimmed (soak 46360677604); with the second district's plate and slab not drawn, 5.7%
+ * (soak 46360680818). 10% sits 1.5x under the healthy least and 1.8x over the sabotaged.
+ */
+const FLAT_MIN_OTHER = 0.1
+const FLAT_OTHER_MARGIN = 64
+/** How far apart the two districts' buildings stand, and how much farther back than home the locked view is (both boxes lie in the shot, each about 3.5% of it). */
+const TWO_APART = 40
+const FLAT_FRAME_BACK = 1.8
 /**
  * The white-out budget of the Flat slabs (look spec §3.3): with MAX, the worst case over every world, theme and tier is
  * 0.197% white, and the additive fallback (a WebGL 1 context with no EXT_blend_minmax) is held to the same.
@@ -310,6 +325,8 @@ const FLAT_MIN_DRAWN = 0.1
 /** With every slab at this many times its gain the fallback must white out: the control that shows the budget can fail. */
 const FLAT_CONTROL_GAIN = 10
 const FLAT_SHOTS = path.resolve('test-results/world-engine')
+/** The dense view nearest in and lowest (0.35 of the home distance, 0.3 of its height), which the floors tier draws. */
+const FLOORS_VIEW = 'x0.35-lift0.3'
 
 type Cam = { pos: [number, number, number]; target: [number, number, number] }
 interface FlatHarness {
@@ -346,7 +363,7 @@ function twoDistricts(): FlatDoc {
   const d = w.districts[0]
   w.districts = [{ ...d, id: 'd1', members: ['b1'] }, { ...d, id: 'd2', name: 'Memory', hue: 150, members: ['b2'] }]
   for (const b of w.buildings) b.districtId = b.id === 'b1' ? 'd1' : 'd2'
-  w.layout.positions.b2 = [40, 0, 0]
+  w.layout.positions.b2 = [TWO_APART, 0, 0]
   w.edges = []
   w.tours = []
   return w
@@ -380,7 +397,12 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
     const d = (window as unknown as FlatWindow).__worldTest.drawn()
     return `${d.perf.tier} ${d.layers.proposal} ${d.changing}`
   }), { timeout: 30_000 }).toBe(`flat ${proposal} 0`)
-  if (cam) expect(await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState()), `${file}: the camera is locked`).toEqual(cam)
+  if (cam) {
+    // Where the camera is, to a micron: the controls' round trip may move the last bit of a coordinate.
+    const at = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
+    const off = at === null ? Infinity : Math.max(...[0, 1, 2].flatMap((i) => [Math.abs(at.pos[i] - cam.pos[i]), Math.abs(at.target[i] - cam.target[i])]))
+    expect(off, `${file}: the camera is locked (${JSON.stringify(at)})`).toBeLessThan(1e-6)
+  }
   const style = await page.addStyleTag({ content: '#view *:not(canvas) { visibility: hidden !important } #view canvas { visibility: visible !important }' })
   const before = await page.evaluate(() => {
     const t = (window as unknown as FlatWindow).__worldTest
@@ -409,6 +431,20 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
 /** The share of shot `s` that box `b` covers, clamped to the shot. */
 const boxShare = (s: FlatShot, b: PixelBox): number =>
   (Math.max(0, Math.min(s.width, b[2]) - Math.max(0, b[0])) * Math.max(0, Math.min(s.height, b[3]) - Math.max(0, b[1]))) / (s.width * s.height)
+/** The share of box `b` of PNG shot `buf` (clamped to it) brighter than luminance `y`. */
+function drawnIn(buf: Buffer, b: PixelBox, y: number): number {
+  const png = PNG.sync.read(buf)
+  const [x0, y0] = [Math.max(0, Math.floor(b[0])), Math.max(0, Math.floor(b[1]))]
+  const [x1, y1] = [Math.min(png.width, Math.ceil(b[2])), Math.min(png.height, Math.ceil(b[3]))]
+  let over = 0
+  for (let py = y0; py < y1; py++) {
+    for (let px = x0; px < x1; px++) {
+      const i = (py * png.width + px) * 4
+      if (0.2126 * png.data[i] + 0.7152 * png.data[i + 1] + 0.0722 * png.data[i + 2] > y) over++
+    }
+  }
+  return over / Math.max(1, (x1 - x0) * (y1 - y0))
+}
 const apart = (a: PixelBox, b: PixelBox): boolean => a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]
 
 test.describe.serial("at Flat a district's look reads through its plate and outline", () => {
@@ -433,7 +469,7 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
     const looksOf = (s: FlatShot): Record<string, string> => Object.fromEntries(s.looks.map((x) => [x.id, x.fading ? 'fading' : x.fog ? 'fog' : 'lit']))
 
     let cam: Cam | null = null
-    type Row = { mode: string; fogged: BoxChange; fading: BoxChange; again: BoxChange; otherFogged: number; otherFading: number; otherAgain: number }
+    type Row = { mode: string; fogged: BoxChange; fading: BoxChange; again: BoxChange; otherDrawn: number; otherFogged: number; otherFading: number; otherAgain: number }
     const results: Row[] = []
     expect(SLAB_DIM, 'SLAB_DIM is read from themes.ts').toBeGreaterThan(0)
     expect(SLAB_GAIN_FLAT, 'SLAB_GAIN.flat is read from themes.ts').toBeGreaterThan(0)
@@ -441,8 +477,13 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       await openFlat(mode.query)
       if (cam === null) {
         await flatShot('flat-settle.png', lit, null, null)
-        cam = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
-        expect(cam, 'the home view has a camera').not.toBeNull()
+        const home = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
+        expect(home, 'the home view has a camera').not.toBeNull()
+        // The home view keeps the first district near the middle and cuts the second at the edge: the view locked looks at
+        // the point between the two from the home view's direction, FLAT_FRAME_BACK times as far, so both lie in the shot.
+        const h = home as Cam
+        const mid: [number, number, number] = [TWO_APART / 2, h.target[1], 0]
+        cam = { pos: [0, 1, 2].map((i) => mid[i] + (h.pos[i] - h.target[i]) * FLAT_FRAME_BACK) as [number, number, number], target: mid }
       }
       const shots = {
         lit: await flatShot(`flat-${mode.name}-lit.png`, lit, null, cam),
@@ -463,6 +504,9 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       const box = shots.lit.boxes.d1 as PixelBox
       const other = shots.lit.boxes.d2 as PixelBox
       expect(apart(box, other), `${mode.name}: the two boxes do not overlap`).toBe(true)
+      for (const [id, b] of [['d1', box], ['d2', other]] as const) {
+        expect(b[0] >= 0 && b[1] >= 0 && b[2] <= shots.lit.width && b[3] <= shots.lit.height, `${mode.name}: ${id}'s box ${b.map(Math.round).join(',')} lies in the shot`).toBe(true)
+      }
       expect.soft([shots.lit, shots.fogged, shots.fading].map(looksOf), `${mode.name}: the slabs' looks`)
         .toEqual([{ d1: 'lit', d2: 'lit' }, { d1: 'fog', d2: 'lit' }, { d1: 'fading', d2: 'lit' }])
       const row: Row = {
@@ -470,6 +514,7 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
         fogged: r4(boxChange(shots.lit.buf, shots.fogged.buf, box)),
         fading: r4(boxChange(shots.lit.buf, shots.fading.buf, box)),
         again: r4(boxChange(shots.lit.buf, shots.again.buf, box)),
+        otherDrawn: +drawnIn(shots.lit.buf, other, pngMetrics(shots.lit.buf).bgY + FLAT_OTHER_MARGIN).toFixed(4),
         otherFogged: +boxChange(shots.lit.buf, shots.fogged.buf, other).inside.toFixed(5),
         otherFading: +boxChange(shots.lit.buf, shots.fading.buf, other).inside.toFixed(5),
         otherAgain: +boxChange(shots.lit.buf, shots.again.buf, other).inside.toFixed(5),
@@ -484,6 +529,8 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       expect.soft(r.fading.inside, `${r.mode}: fading against lit, changed share inside the district's box`).toBeGreaterThanOrEqual(FLAT_MIN_INSIDE)
       expect.soft(r.fading.meanB, `${r.mode}: the fading district is dimmer than the lit one`).toBeLessThan(r.fading.meanA)
       for (const k of ['fogged', 'fading', 'again'] as const) expect.soft(r[k].outside, `${r.mode}: ${k} against lit, changed share outside the box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
+      // The second district is drawn in its box, so its staying unchanged is not an empty box staying empty.
+      expect.soft(r.otherDrawn, `${r.mode}: share of the second district's box drawn over the background`).toBeGreaterThanOrEqual(FLAT_MIN_OTHER)
       for (const k of ['otherFogged', 'otherFading', 'otherAgain'] as const) expect.soft(r[k], `${r.mode}: ${k}, changed share inside the second district's box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
       expect.soft(r.again.inside, `${r.mode}: the same lit district twice, changed share inside`).toBe(0)
     }
@@ -491,14 +538,15 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
 
   test('on a GPU with no MAX blend the Flat slabs add, and a dense district stays under the white-out budget', async () => {
     const dense = denseWorld()
-    type Row = { blend: string; view: string; tier: string; slabs: number; boxes: number; white: number; drawn: number; mean: number }
+    type Row = { blend: string; view: string; tier: string; gain: number[]; slabs: number; boxes: number; white: number; drawn: number; mean: number }
     const rows: Row[] = []
     const control: Row[] = []
     const modes = [
-      { name: 'max', query: '', blend: ['max'], out: rows },
-      { name: 'add', query: '?nomax=1', blend: ['add'], out: rows },
-      { name: `add-gain${FLAT_CONTROL_GAIN}`, query: `?nomax=1&slabgain=${FLAT_CONTROL_GAIN}`, blend: ['add'], out: control },
+      { name: 'max', query: '', blend: ['max'], gain: SLAB_GAIN_FLAT, out: rows },
+      { name: 'add', query: '?nomax=1', blend: ['add'], gain: SLAB_GAIN_ADDED, out: rows },
+      { name: `add-gain${FLAT_CONTROL_GAIN}`, query: `?nomax=1&slabgain=${FLAT_CONTROL_GAIN}`, blend: ['add'], gain: SLAB_GAIN_ADDED * FLAT_CONTROL_GAIN, out: control },
     ]
+    expect(SLAB_GAIN_ADDED, 'SLAB_GAIN.flatAdded is read from themes.ts').toBeGreaterThan(0)
     for (const mode of modes) {
       await openFlat(mode.query)
       const home = await flatShot(`dense-${mode.name}-home.png`, dense, null, null)
@@ -515,8 +563,10 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       for (const v of views) {
         const s = v.view === 'home' ? home : await flatShot(`dense-${mode.name}-${v.view}.png`, dense, null, v.cam)
         expect(s.blend, `${mode.name} ${v.view}: the slab blend`).toEqual(mode.blend)
+        expect(s.gain, `${mode.name} ${v.view}: the slabs draw on one gain`).toHaveLength(1)
+        expect(s.gain[0], `${mode.name} ${v.view}: the gain the drawn slabs use`).toBeCloseTo(mode.gain, 6)
         const m = pngMetrics(s.buf)
-        mode.out.push({ blend: mode.name, view: v.view, tier: s.tier, slabs: s.slabs, boxes: s.floorBoxes, white: +m.white.toFixed(5), drawn: +brighterThan(s.buf, bgY + LIT_MARGIN).toFixed(4), mean: +m.mean.toFixed(2) })
+        mode.out.push({ blend: mode.name, view: v.view, tier: s.tier, gain: s.gain, slabs: s.slabs, boxes: s.floorBoxes, white: +m.white.toFixed(5), drawn: +brighterThan(s.buf, bgY + LIT_MARGIN).toFixed(4), mean: +m.mean.toFixed(2) })
       }
     }
     note('dense-white', rows)
@@ -529,10 +579,15 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
         expect.soft(r.slabs, `${r.blend} home: its slab is drawn`).toBeGreaterThan(0)
       } else {
         expect.soft(r.drawn, `${r.blend} ${r.view} (${r.tier}): share drawn over the background`).toBeGreaterThanOrEqual(FLAT_MIN_DRAWN)
-        if (r.tier !== 'districts') expect.soft(r.boxes, `${r.blend} ${r.view} (${r.tier}): floors drawn`).toBeGreaterThan(0)
+        // Below the districts tier the boxes are the buildings' blocks, and at the floors tier their floors (batching's partDrawn).
+        if (r.tier !== 'districts') expect.soft(r.boxes, `${r.blend} ${r.view} (${r.tier}): boxes drawn`).toBeGreaterThan(0)
       }
     }
-    expect.soft(rows.some((r) => r.blend === 'add' && r.tier === 'buildings' && r.boxes > 0), 'a fallback view nearer in draws the floors at the buildings tier').toBe(true)
+    for (const blend of ['max', 'add']) {
+      const near = rows.find((r) => r.blend === blend && r.view === FLOORS_VIEW)
+      expect.soft(near?.tier, `${blend} ${FLOORS_VIEW}: the nearest view is at the floors tier`).toBe('floors')
+      expect.soft(near?.boxes, `${blend} ${FLOORS_VIEW}: floors drawn at the floors tier`).toBeGreaterThan(0)
+    }
     expect.soft(rows.some((r) => r.blend === 'add' && r.tier === 'districts' && r.slabs > 0), 'a fallback view from far away draws the slab').toBe(true)
     // The control: at FLAT_CONTROL_GAIN times the gain the same fallback goes over the budget, so the check above can fail.
     expect.soft(Math.max(...control.map((r) => r.white)), `the add-gain${FLAT_CONTROL_GAIN} control's worst white share`).toBeGreaterThan(FLAT_WHITE_BUDGET)
