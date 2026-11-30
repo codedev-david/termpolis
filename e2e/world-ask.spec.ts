@@ -375,6 +375,60 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await closeMore(page)
     await expect(canvas()).toBeVisible()
   })
+
+  test('6d. an answer that walks a flow runs one pulse head along its line, then settles (look spec 3.2)', async () => {
+    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null }
+    const motion = (): Promise<Motion | null> => page.evaluate(
+      () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
+    )
+    // The head travels only with motion on: reduced motion lights the lines at once and runs none.
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    if (await card().count() > 0) await card().getByRole('button', { name: 'Close details' }).click()
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    type Probe = { cameraRegion(): string[]; apply(a: { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string }): Promise<void> }
+    const region = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())
+    const before = (await motion())!
+    const lines = new Set([...before.ribbons.solid, ...before.ribbons.dashed])
+    // Nothing selected and no line in view: a question carries only the selection, the matches and the camera's region
+    // (world-view spec 5.6), so it names no line, and the answer opens a building's card and plays no flow.
+    // The camera flies to a focus, so the region counts once two reads 300 ms apart agree (the flight is over); a
+    // district's close-up can still hold its own lines, so the first part whose settled close-up shows none is used.
+    const settledClear = async (): Promise<boolean> => {
+      const a = await region()
+      await page.waitForTimeout(300)
+      const b = await region()
+      return a.join() === b.join() && b.every((id) => !lines.has(id))
+    }
+    let clear = false
+    for (const part of (await region()).filter((id) => !lines.has(id)).slice(0, 12)) {
+      await page.evaluate((id) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply({ type: 'focus', ids: [id] }), part)
+      clear = await expect.poll(settledClear, { timeout: 5_000, intervals: [0] }).toBe(true).then(() => true, () => false)
+      if (clear) break
+    }
+    expect(clear).toBe(true)
+    expect((await region()).filter((id) => lines.has(id))).toEqual([])
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    await expect(card()).toBeVisible({ timeout: 15_000 })
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    await card().getByRole('button', { name: 'Close details' }).click()
+    // A line is selected, so the question's detail names it first.
+    const line = [...before.ribbons.solid, ...before.ribbons.dashed][0]
+    expect(line).toBeTruthy()
+    await page.evaluate((id) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply({ type: 'openCard', id }), line)
+    await expect(card()).toBeVisible({ timeout: 15_000 })
+    // A question naming a flow: the mock answers with a flow step along the first line the prompt carries.
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    const seen: { head: Motion['pulseHead'] } = { head: null }
+    await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+    const m = (await motion())!
+    // The head runs on a line one of the two ribbons draws; no mesh of its own stands for it.
+    expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(seen.head?.edge)
+    expect(seen.head?.edge).toBe(line)
+    await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+    await page.emulateMedia({ reducedMotion: null })
+  })
 })
 
 // The [E1] chip needs a labelled world: labelling runs `claude -p` through execFile without a

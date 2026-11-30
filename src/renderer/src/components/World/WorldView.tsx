@@ -124,6 +124,8 @@ export interface WorldProbe {
   position(id: string): number[] | null
   /** Runs one world action (focus, tour step...) as the agent would. */
   apply(a: WorldAction): Promise<void>
+  /** The ids a question carries as the camera's region (world-view spec 5.6). */
+  cameraRegion(): string[]
 }
 
 /** The e2e harness's frame-time window on window.__worldPerf (look spec §6.1): the counted frames between begin() and end(). */
@@ -823,7 +825,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (!viewer || !doc || !exposesWorldProbe()) return
     const w = window as unknown as { __termpolis_world?: WorldProbe }
     const positions = doc.layout.positions
-    const probe: WorldProbe = { screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a) }
+    const probe: WorldProbe = { screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a), cameraRegion: () => viewer.cameraRegion() }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
   }, [viewer, doc])
