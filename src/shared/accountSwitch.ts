@@ -370,7 +370,7 @@ export type SwitchRefusal =
   /** The prompt's line is not exactly what the switch typed there (text typed by someone else, text right of the cursor, a line the
    *  prompt broke). */
   | 'screen-mismatch'
-  /** A shell that prints no accepted mark under ConPTY (PowerShell without PSReadLine, bash before 4.4). */
+  /** A shell that prints no accepted mark (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). */
   | 'no-hook'
   /** The shell's screen never stayed quiet long enough to be read. */
   | 'unsettled'
@@ -395,10 +395,19 @@ export type SwitchRefusal =
   /** The shell is at its continuation prompt: the line typed at its prompt is not done (R7 H7-2). */
   | 'continuation'
 
+/** A shell the switch types nothing into, in a card's words (HOLD-C R8 HC-8): it never says when it takes a line. */
+const NO_HOOK_SHELL = 'doesn\'t tell Termpolis when it takes a line (bash older than 4.4, like macOS\'s own /bin/bash, or PowerShell without PSReadLine)'
+/** What to do about it. */
+const NO_HOOK_WAY = 'Quit the agent yourself, or open a new terminal in zsh, bash 4.4 or later, or PowerShell with PSReadLine'
+
+/** Why a switch refuses before it starts in such a shell (main's accountSwitch.ts and agySwitch.ts, by switchGate.ts shellUnhooked):
+ *  the card reads "Termpolis didn't switch: <this>." and "Nothing was typed." */
+export const NO_HOOK_WHY = `this terminal's shell ${NO_HOOK_SHELL}. ${NO_HOOK_WAY}`
+
 /** What a card says for a refusal the user can act on (HOLD-C R7 H7-6): what happened and what to do. The other reasons are moments
  *  (output arriving, the OS slow to answer) that Try again covers. */
 export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
-  'no-hook': 'This terminal\'s shell doesn\'t tell Termpolis when it takes a line (PowerShell without PSReadLine, or bash older than 4.4), so Termpolis types nothing into it. Quit the agent yourself, or open a new terminal.',
+  'no-hook': `This terminal's shell ${NO_HOOK_SHELL}, so Termpolis types nothing into it. ${NO_HOOK_WAY}.`,
   'cmd-unsupported': 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.',
   'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
   'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',
