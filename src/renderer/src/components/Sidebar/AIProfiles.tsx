@@ -3,7 +3,7 @@ import { useTerminalStore } from '../../store/terminalStore'
 import { v4 as uuid } from 'uuid'
 import { InstallHint } from '../InstallHint/InstallHint'
 import type { AIProfile, ShellInfo, ShellType } from '../../types'
-import { DEFAULT_AI_PROFILES, launchAgentProfile, resolveShellType } from '../../lib/aiProfiles'
+import { DEFAULT_AI_PROFILES, agentShellType, launchAgentProfile } from '../../lib/aiProfiles'
 import { CLAUDE_MODEL_OPTIONS } from '../../lib/modelBroker'
 import { AUTO_MODEL, getAgentModelDefaults } from '../../lib/agentModelDefaults'
 import { TASK_ARG_MAX } from '../../../../shared/taskRouter'
@@ -29,11 +29,12 @@ function AddProfileModal({ availableShells, onSave, onCancel }: AddProfileModalP
   const [model, setModel] = useState('')
   // Detection is async, so the modal can open before the list lands. Resolving
   // the displayed value the same way a launch resolves it keeps the control
-  // from showing a shell it does not offer, without an effect to sync state.
+  // from showing a shell it does not offer, without an effect to sync state. A new profile starts on the built-in agents' shell
+  // (zsh on macOS, HOLD-C R8 HC-9), shown in the control, which the user can change.
   const effectiveShell: ShellType =
     shell && availableShells.some(s => s.type === shell)
       ? shell
-      : resolveShellType('bash', availableShells)
+      : agentShellType(availableShells)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()

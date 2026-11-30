@@ -51,7 +51,7 @@ import { startRepoResweep } from './hooks/useAutoCodeIndex'
 import { useShallow } from 'zustand/react/shallow'
 import { matchesKeybinding, matchLaunchAgentSlot, matchCustomKeybinding, matchTerminalSwitch, isEditableTarget, withReservedDefaults } from './lib/keybindings'
 import { primaryModifier } from './lib/platform'
-import { DEFAULT_AI_PROFILES, agentLaunchConfig, launchAgentProfile } from './lib/aiProfiles'
+import { DEFAULT_AI_PROFILES, agentLaunchConfig, launchAgentProfile, welcomeShellType } from './lib/aiProfiles'
 
 import { sanitizeVoiceSettings } from './lib/voice/voicePipeline'
 import { getHomedir } from './lib/homedir'
@@ -1064,7 +1064,7 @@ export default function App() {
         if (!dirRes.success || !dirRes.data) break
         const pCwd = dirRes.data
         const pId = uuid()
-        const pShellType = navigator.platform.startsWith('Win') ? 'powershell' as const : 'bash' as const
+        const pShellType = welcomeShellType(availableShellsRef.current)
         // The account it will launch on (launchAgents resolves the same one): the proxy's step-aside and the
         // folder trust are that account's profile's.
         // (Asked first, in a sheet, when that account is out of usage and another is free: launchAsk.ts.)
@@ -1105,7 +1105,7 @@ export default function App() {
     const cwd = dirRes.data
     setLaunchingAgent(config.name)
     const id = uuid()
-    const shellType = navigator.platform.startsWith('Win') ? 'powershell' as const : 'bash' as const
+    const shellType = welcomeShellType(availableShellsRef.current)
     const picked = await launchAccountAsked(config.command)
     if (picked.cancelled) {
       setLaunchingAgent(null)
