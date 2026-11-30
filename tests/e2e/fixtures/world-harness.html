@@ -55,6 +55,8 @@
       ...(query.has('slabgain') ? { slabGainScale: Number(query.get('slabgain')) } : {}),
       // ?hidedistrict=<id> (repeatable): those districts drawn with no plate, slab outline or ring, their slabs' fill and everything else as it is.
       ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),
+      // The same sky on every load (the app's is a new one each load), so two loads' shots differ only where the city does.
+      starSeed: 0x5eed,
       renderCard: (html) => {
         card.innerHTML = html === null ? '' : html
         card.hidden = html === null

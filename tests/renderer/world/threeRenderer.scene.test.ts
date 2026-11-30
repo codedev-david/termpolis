@@ -1151,23 +1151,50 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
-  it('the stars are the same sky on every load, whatever Math.random gives, and keep their spread', () => {
-    const starsOf = (): Float32Array => {
-      const r = createThreeRenderer(host, DEFAULT_OPTS)
+  it('the stars are Math.random\'s, as before, and with starSeed (test only) the same sky on every load, spread the same way', () => {
+    const starsOf = (seed?: number): Float32Array => {
+      const r = createThreeRenderer(host, { ...DEFAULT_OPTS, ...(seed === undefined ? {} : { starSeed: seed }) })
       const pts = sceneOf().children.filter((c) => (c as THREE.Points).isPoints === true && (c as THREE.Points).geometry.attributes.position.count === 3500)
       expect(pts).toHaveLength(1)
       const out = Float32Array.from((pts[0] as THREE.Points).geometry.attributes.position.array as Float32Array)
       r.dispose()
       return out
     }
-    const first = starsOf()
+    /** The sky the base placed from these draws: per star a radius, an angle round the up axis and a height, in turn. */
+    const skyOf = (draws: number[]): Float32Array => {
+      const p = new Float32Array(draws.length)
+      for (let i = 0; i < draws.length / 3; i++) {
+        const r = 500 + draws[i * 3] * (1400 - 500)
+        const th = draws[i * 3 + 1] * Math.PI * 2
+        const ph = Math.acos(draws[i * 3 + 2] * 2 - 1)
+        p[i * 3] = r * Math.sin(ph) * Math.cos(th)
+        p[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.8 + 20
+        p[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th)
+      }
+      return p
+    }
+    // Production (no seed): every star from Math.random, three draws each in that order, as at the base.
+    const draws: number[] = []
+    let k = 0
+    const random = vi.spyOn(Math, 'random').mockImplementation(() => { const v = ((k++ * 0.618034) % 1); draws.push(v); return v })
+    const sky = starsOf()
+    // Other parts draw from Math.random too (each object's uuid): the stars' 10500 draws run on end somewhere among them.
+    const at = draws.findIndex((_, i) => i + 3500 * 3 <= draws.length && skyOf(draws.slice(i, i + 3)).slice(0, 3).every((v, j) => v === sky[j]))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(sky).toEqual(skyOf(draws.slice(at, at + 3500 * 3)))
+    random.mockRestore()
+    expect(starsOf()).not.toEqual(sky)
+    // Seeded: the same sky whatever Math.random gives, and another seed another sky.
+    const first = starsOf(0x5eed)
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
-    expect(starsOf()).toEqual(first)
+    expect(starsOf(0x5eed)).toEqual(first)
     vi.restoreAllMocks()
-    expect(starsOf()).toEqual(first)
-    // As Math.random spread them: a shell 500 to 1400 out with a uniform radius, a uniform angle round the up axis and a
-    // uniform height on the sphere (folded up, 0.8 tall, 20 over the ground).
+    expect(starsOf(0x5eed)).toEqual(first)
+    expect(starsOf(1)).not.toEqual(first)
+    // Spread as Math.random spreads them: a shell 500 to 1400 out with a uniform radius, a uniform angle round the up
+    // axis and a uniform height on the sphere (folded up, 0.8 tall, 20 over the ground).
     const n = first.length / 3
+    expect(n).toBe(3500)
     let sumR = 0, sumX = 0, sumZ = 0, sumUp = 0
     const seen = new Set<string>()
     for (let i = 0; i < n; i++) {

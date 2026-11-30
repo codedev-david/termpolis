@@ -273,6 +273,8 @@ export interface WorldViewerOptions {
   slabGainScale?: number
   /** Test only: passed to the renderer (RendererOptions.hideDistricts). */
   hideDistricts?: readonly string[]
+  /** Test only: passed to the renderer (RendererOptions.starSeed). */
+  starSeed?: number
 }
 
 /**
@@ -420,6 +422,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.countShaderErrors ? { countShaderErrors: true } : {}),
         ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
         ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),
+        ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })

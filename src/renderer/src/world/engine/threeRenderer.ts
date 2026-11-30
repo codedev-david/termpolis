@@ -118,6 +118,12 @@ export interface RendererOptions {
    * The option is test only and production never sets it.
    */
   hideDistricts?: readonly string[]
+  /**
+   * Test only (the e2e harness): the stars are placed from this seed (mulberry32) in place of Math.random, spread the
+   * same way, so every load of a spec draws the same sky and shots from two loads differ only where the city does.
+   * Production never sets it: its sky is Math.random's, a new one each load.
+   */
+  starSeed?: number
 }
 
 /**
@@ -364,9 +370,7 @@ const NEAR_PER_FAR = 1 / 30000
 /** The starfield's shell: its inner and outer radius at scale 1. */
 const STAR_INNER = 500
 const STAR_OUTER = 1400
-/** The starfield's seed: the same sky on every load (mulberry32), spread as Math.random spread it. */
-const STAR_SEED = 0x5eed
-/** mulberry32: a small known PRNG, uniform in [0, 1). */
+/** mulberry32: a small known PRNG, uniform in [0, 1) (the stars under RendererOptions.starSeed). */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
   return () => {
@@ -896,7 +900,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   {
     const n = 3500
     const p = new Float32Array(n * 3)
-    const random = mulberry32(STAR_SEED)
+    const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only
     for (let i = 0; i < n; i++) {
       const r = STAR_INNER + random() * (STAR_OUTER - STAR_INNER)
       const th = random() * Math.PI * 2

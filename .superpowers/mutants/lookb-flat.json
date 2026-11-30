@@ -549,12 +549,12 @@
  {
   "id": "stars-unseeded",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "const random = mulberry32(STAR_SEED)",
-  "replace": "const random = Math.random",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = opts.starSeed === undefined ? Math.random : Math.random // starSeed: test only",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
-   "the stars are the same sky on every load"
+   "the stars are Math.random"
   ]
  },
  {
@@ -565,7 +565,7 @@
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
-   "the stars are the same sky on every load"
+   "the stars are Math.random"
   ]
  },
  {
@@ -576,7 +576,7 @@
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
-   "the stars are the same sky on every load"
+   "the stars are Math.random"
   ]
  },
  {
@@ -665,6 +665,37 @@
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
    "records the camera each frame is presented with"
+  ]
+ },
+ {
+  "id": "stars-production-seeded",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = mulberry32(opts.starSeed ?? 0x5eed) // starSeed: test only",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "stars-seed-ignored",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only",
+  "replace": "const random = opts.starSeed === undefined ? Math.random : mulberry32(0x5eed) // starSeed: test only",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "the stars are Math.random"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-dropped",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "        ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
   ]
  }
 ]

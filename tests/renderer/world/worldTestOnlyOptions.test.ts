@@ -59,3 +59,22 @@ describe('the test-only hideDistricts option', () => {
     ])
   })
 })
+
+describe('the test-only starSeed option', () => {
+  it('no app code sets it: only the renderer reads it, the viewer passes it on and the e2e harness gives it', () => {
+    const naming = textFiles(SRC).filter((f) => read(f).includes('starSeed'))
+    expect(naming.sort()).toEqual([VIEWER, RENDERER].sort())
+    expect(linesWith(VIEWER, 'starSeed')).toEqual([
+      '/** Test only: passed to the renderer (RendererOptions.starSeed). */',
+      'starSeed?: number',
+      '...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),',
+    ])
+    expect(linesWith(RENDERER, 'opts.starSeed')).toEqual([
+      'const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only',
+    ])
+    expect(read(RENDERER)).toMatch(/\/\*\*\s*\n\s*\* Test only \(the e2e harness\): the stars are placed from this seed[^]*?Production never sets it[^]*?\*\/\s*\n\s*starSeed\?: number/)
+    const fixtures = textFiles(path.join(ROOT, 'tests/e2e')).filter((f) => read(f).includes('starSeed'))
+    expect(fixtures).toEqual([HARNESS])
+    expect(linesWith(HARNESS, 'starSeed')).toEqual(['starSeed: 0x5eed,'])
+  })
+})
