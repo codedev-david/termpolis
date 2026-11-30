@@ -141,7 +141,7 @@ function openTab(): void {
 const confirmQuestion = () => screen.getByTestId('processes-confirm').querySelector('p')?.textContent
 /** What the confirmation warns will happen — its second paragraph. */
 const confirmWarning = () => screen.getByTestId('processes-confirm').querySelectorAll('p')[1].textContent
-const infoLine = (row: HTMLElement) => within(row).getByText(/ · up /).textContent
+const infoLine = (row: HTMLElement) => within(row).getByText(/ · (up |start time unknown)/).textContent
 const GREEN = 'text-[#98c379]'
 const AMBER = 'text-[#e5c07b]'
 const RED = 'text-[#e06c75]'
@@ -550,6 +550,12 @@ describe('ProcessesSettings', () => {
           'session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd and ' +
           "PowerShell count as tools here), which can include one of Termpolis's own terminal shells. Nothing in " +
           'it is marked stuck, and nothing can be ended from it.',
+      )
+      // R4: a locked-down PowerShell has no basic list to fall back to.
+      expect(explained).toContain(
+        'Nothing in it is marked stuck, and nothing can be ended from it. Where PowerShell is locked down ' +
+          "(Constrained Language Mode, set by some companies' security policies), there is no basic list: a scan " +
+          'whose WMI does not answer fails after 5 minutes instead.',
       )
       expect(explained).toContain(
         "Processes in other Windows sessions (other users' processes on macOS and Linux) are not listed; " +
@@ -1436,6 +1442,76 @@ describe('ProcessesSettings', () => {
       fireEvent.click(screen.getByTestId('processes-refresh'))
       expect(await screen.findByTestId('processes-kill-stuck')).toBeEnabled()
       expect(screen.queryByTestId('processes-basic-note')).toBeNull()
+    })
+  })
+
+  // 1.63.3 R4: a list Windows did not finish is shown, but nothing in it is marked and nothing can be ended from it.
+  describe('an incomplete list and unknown start times (1.63.3 R4)', () => {
+    const WIN = { platformInfo: { platform: 'win32' } }
+    const INCOMPLETE =
+      'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.'
+
+    it('shows the rows of an incomplete list with its warning, and every way to end one is off', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))) })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      for (const pid of [4242, 5151, 777, 888]) expect(screen.getByTestId(`processes-row-${pid}`)).toBeInTheDocument()
+      expect(screen.getAllByTestId('processes-warning').map((w) => w.textContent)).toEqual([INCOMPLETE])
+      for (const id of [
+        'processes-kill-selected',
+        'processes-kill-stuck',
+        'processes-select-all-agent',
+        'processes-select-all-git',
+        'processes-select-all-leftover',
+        'processes-check-4242',
+        'processes-check-5151',
+        'processes-check-777',
+        'processes-check-888',
+      ]) {
+        expect(screen.getByTestId(id), id).toBeDisabled()
+      }
+      expect(screen.getByTestId('processes-refresh')).toBeEnabled()
+    })
+
+    it('does not say nothing is stuck when the list was incomplete and holds no rows', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [], incomplete: true, warnings: [INCOMPLETE] }))) })
+      openTab()
+      await screen.findByTestId('processes-summary')
+      expect(screen.queryByTestId('processes-empty')).toBeNull()
+      expect(screen.getAllByTestId('processes-warning').map((w) => w.textContent)).toEqual([INCOMPLETE])
+    })
+
+    it('a whole scan after an incomplete one brings the kill buttons back', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))).mockResolvedValue(ok(scan())),
+      })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      expect(screen.getByTestId('processes-kill-stuck')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      await waitFor(() => expect(screen.getByTestId('processes-kill-stuck')).toBeEnabled())
+      expect(screen.getByTestId('processes-check-4242')).toBeEnabled()
+      expect(screen.queryByTestId('processes-warning')).toBeNull()
+    })
+
+    it('says a start time is unknown rather than give an age', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [proc({ pid: 31337, created: 0 })] }))) })
+      openTab()
+      const row = await screen.findByTestId('processes-row-31337')
+      expect(infoLine(row)).toBe('under another program · start time unknown · CPU 0s · 0 B')
+    })
+
+    it('says so in a basic-list line too', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValue(
+          ok(scan({ processes: [], basic: [{ pid: 213, created: 0, name: 'jq', kind: 'other', frozen: true, ageMs: 0, cpuSec: 0, memBytes: 2 * MB }] })),
+        ),
+      })
+      openTab()
+      await screen.findByTestId('processes-basic-row-213')
+      expect(text('processes-basic-row-213')).toBe('jq · pid 213 · frozen · start time unknown · CPU 0s · 2.0 MB')
     })
   })
 })
