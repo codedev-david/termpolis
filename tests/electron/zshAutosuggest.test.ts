@@ -294,9 +294,8 @@ describe.skipIf(!zsh || !havePlugin)('zsh-autosuggestions on a real PTY: the buf
     await t.until(() => existsSync(join(h.home, 'reset.log')), 10_000, 'the async reset-prompt')
     await quiet(t)
     const since = rawSince(t, at)
-    // The order of the marks from the draft's first key on, for the report: what the reset printed, and where.
+    // The order of the marks from the draft's first key on, read in a failure's message: what the reset printed, and where.
     const order = marksIn(since)
-    console.log(`[p10k reset-prompt] marks after the draft: ${order}`)
     expect(t.screen(), debug(t)).toContain('[git:main] ')
     expect(t.screen(), debug(t)).toContain('echo seeded-history-line')
     expect(promptRule(io(), ID, 0, draft, at), `marks: ${order}\n${debug(t)}`).toBeNull()
