@@ -89,7 +89,10 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
     setStatus('Building the code graph…')
     try {
       const res = await window.termpolis.codeGraphBuild(root)
-      if (res.success) {
+      if (res.success && res.data.caseVariantOf !== undefined) {
+        // Refused (WP6 W5-3): nothing was built, so no count is shown as if it had been.
+        setStatus(`Not rebuilt: this folder's name differs only in letter case from ${res.data.caseVariantOf}, which is already indexed.`)
+      } else if (res.success) {
         setStats(res.data)
         setStatus(`Indexed ${res.data.symbols} symbols across ${res.data.files} files (${res.data.edges} edges).`)
       } else {

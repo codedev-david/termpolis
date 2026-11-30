@@ -47,6 +47,9 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** Set when a build was refused because another folder whose name differs only in letter case owns the project
+   *  (W5-3): that folder's name (not its path). The counts are then the owner's graph, not this folder's. */
+  caseVariantOf?: string
 }
 export interface ExploreResult {
   symbol: SymbolHit
@@ -734,7 +737,9 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
     // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
     if (deps.root !== undefined) {
       const claim = claimRoot(projectKey, deps.root)
-      if (claim !== true && !(await claim)) return statsOf(readState(projectKey))
+      if (claim !== true && !(await claim)) {
+        return { ...statsOf(readState(projectKey)), caseVariantOf: path.basename(roots.get(projectKey) as string) }
+      }
     }
     // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
     // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).

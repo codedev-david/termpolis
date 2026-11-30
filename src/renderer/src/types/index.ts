@@ -195,6 +195,8 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** A Rebuild refused: the name of the folder, differing only in letter case, that owns the project (WP6 W5-3). */
+  caseVariantOf?: string
 }
 export interface CodeSymbolHit {
   id: string
