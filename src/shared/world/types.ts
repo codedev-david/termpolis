@@ -144,9 +144,9 @@ export interface WorldUpdatedEvent {
    *  stays as it is. */
   notice?: string
 }
-/** PENDING SIGN-OFF (DSN R12, Opus R12 nit 1): what the pane says when a new map was not saved because the world's notes
- *  from an earlier version could not be moved into the notes store yet (the map on disk keeps them). */
-export const NOTES_NOT_MOVED_MESSAGE = "This world's notes from an earlier version could not be moved, so the new map was not saved, to keep them. Lumopolis tries again at the next change."
+/** DSN R12 (Opus R12 nit 1), approved by the lead: what the pane says when a new map was not saved because the world's
+ *  notes from an earlier version could not be moved into the notes store yet (the map on disk keeps them). */
+export const NOTES_NOT_MOVED_MESSAGE = "Your notes from an earlier version couldn't be moved yet, so the new map wasn't saved, to keep them safe. Lumopolis will try again the next time this world changes."
 /** PENDING SIGN-OFF (WP4b F-R6): what a mapping the person stopped (world:compile-cancel) answers. */
 export const COMPILE_STOPPED_MESSAGE = 'Lumopolis stopped mapping this project.'
 
