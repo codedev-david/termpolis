@@ -91,6 +91,27 @@ describe('CodeGraphPanel', () => {
     expect(screen.queryByTestId('code-graph-empty')).toBeNull()
   })
 
+  it('an Explore that fails shows no symbol and no reason', async () => {
+    const api = setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: false, error: 'boom' }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => expect(api.codeGraphImpact).toHaveBeenCalledWith('foo'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect({ detail: screen.queryByTestId('code-graph-detail'), status: screen.queryByTestId('code-graph-status') }).toEqual({ detail: null, status: null })
+  })
+
+  it('a rebuild that fails says so, and keeps the count shown before', async () => {
+    setApi({ codeGraphBuild: vi.fn().mockResolvedValue({ success: false, error: 'boom' }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    await waitFor(() => expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols'))
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toBe('Build failed.'))
+    expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols')
+  })
+
   it('rebuild resolves the git root from the cwd and re-indexes', async () => {
     const api = setApi()
     render(<CodeGraphPanel cwd="/repo/sub" />)
