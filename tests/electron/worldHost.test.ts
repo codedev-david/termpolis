@@ -2311,10 +2311,11 @@ describe('annotate', () => {
     await h.init(false)
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap('/repo'), HEAD] })
     expect(save).toHaveBeenCalledTimes(1)
-    expect(save.mock.calls[0][1]).toEqual({ compiled: true })
+    // DSN R12 (D12-2): a project save replaces only a snapshot whose notes moved (replaces), a compile's as any other.
+    expect(save.mock.calls[0][1]).toEqual({ compiled: true, replaces: expect.any(Function) })
     await h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
     expect(save).toHaveBeenCalledTimes(2)
-    expect(save.mock.calls[1][1]).toBeUndefined()
+    expect(save.mock.calls[1][1]).toEqual({ replaces: expect.any(Function) })
   })
 
   it('refuses to annotate a world a newer Termpolis saved, adding and saving nothing (M6)', async () => {
