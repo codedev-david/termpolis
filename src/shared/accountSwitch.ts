@@ -370,6 +370,17 @@ export type SwitchRefusal =
   /** The prompt's line is not exactly what the switch typed there (text typed by someone else, text right of the cursor, a line the
    *  prompt broke). */
   | 'screen-mismatch'
+  /** The prompt's line is exactly what the switch typed, with text drawn after the cursor that nothing says is or isn't part of the line
+   *  (a suggestion from the history, a right prompt, text typed there): no buffer mark from the shell (HOLD-C R8, option (b)). One code
+   *  for each shell the card's way out differs by (switchGate.ts afterCursorFor): this one for a shell of no kind below (bash, ssh's,
+   *  one not known). */
+  | 'after-cursor'
+  /** As 'after-cursor', in zsh: one with no buffer mark (before 5.3). */
+  | 'after-cursor-zsh'
+  /** As 'after-cursor', in fish (its autosuggestions). */
+  | 'after-cursor-fish'
+  /** As 'after-cursor', in PowerShell (PSReadLine's predictions). */
+  | 'after-cursor-pwsh'
   /** A shell that prints no accepted mark (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). */
   | 'no-hook'
   /** The shell's screen never stayed quiet long enough to be read. */
@@ -407,6 +418,11 @@ const NO_HOOK_WAY = 'To switch now, quit the agent and start it again on the oth
  *  the card reads "Termpolis didn't switch: <this>." It says itself that nothing was typed, so the card says it only there. */
 export const NO_HOOK_WHY = `this shell ${NO_HOOK_SHELL}, so nothing was typed. ${NO_HOOK_WAY}`
 
+/** Text after the cursor no buffer mark accounts for (HOLD-C R8 option (b)): what every shell's card says, before its own way out. */
+const AFTER_CURSOR = 'Termpolis can\'t switch this agent: the shell is showing text after the cursor, such as a suggestion from your history, '
+  + 'and Termpolis can\'t tell whether it is part of the line. If you typed it, clear the line and press Try again. If it\'s a suggestion, '
+  + 'quit the agent and start it again on the other account.'
+
 /** What a card says for a refusal the user can act on (HOLD-C R7 H7-6): what happened and what to do. The other reasons are moments
  *  (output arriving, the OS slow to answer) that Try again covers. */
 export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
@@ -416,6 +432,11 @@ export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
   'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
   'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',
   'screen-mismatch': 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again.',
+  // HOLD-C R8 option (b), condition 4: the lead's copy (signoff-decisions.md): one body, and the way out for the shell the gate knows.
+  'after-cursor': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off suggestions in this shell.`,
+  'after-cursor-zsh': `${AFTER_CURSOR} To let Termpolis switch it for you, use zsh 5.3 or later on this computer.`,
+  'after-cursor-fish': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off autosuggestions (set -g fish_autosuggestion_enabled 0).`,
+  'after-cursor-pwsh': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off PSReadLine predictions (Set-PSReadLineOption -PredictionSource None).`,
 }
 
 /** The sentences a card adds for a gate's refusal and for what its keys left typed (H7-6); '' for neither. */
