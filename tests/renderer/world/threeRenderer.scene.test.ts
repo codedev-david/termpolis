@@ -768,6 +768,65 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(blends(flatSlabs())).toEqual([max])
   })
 
+  it('at Flat a fogged and a fading district still read differently from a lit one, through their plates and outlines', () => {
+    // Signoff ruling, WP-LOOK-B Task 12: at Flat the slabs blend by MAX, so a dimmed slab over its brighter plate is lost
+    // to the plate. The look must then show where MAX takes nothing away: on the plate under the slab (added, drawn
+    // before it, and lit by the look from far away) and on the slab's outline (normal blending, over both). world-visual's
+    // 'at Flat a fogged and a fading district still read differently from a lit one' measures the same in pixels.
+    const FOG_TINT = 0xcbd5e1 // Holotable's (threeRenderer.themesLod's table)
+    const buildings = [
+      bldg('a', [-6, 0, 0]), bldg('b', [6, 0, 4]),
+      bldg('c', [60, 0, 0], { look: 'fog' }), bldg('d', [64, 0, 6], { look: 'fog' }),
+      bldg('e', [0, 0, 60], { look: 'fading' }), bldg('f', [6, 0, 66], { look: 'fading' }),
+    ]
+    const at: Record<string, [number, number, number]> = { lit: [0, 0, 0], fog: [60, 0, 0], fading: [0, 0, 60] }
+    const districts = Object.entries(at).map(([id, pos]) => district(id, pos, 20, { hue: 200 }))
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({ districts, buildings, conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    frames.run(3)
+    const drawn = r.drawnCounts()
+    expect(drawn.tier).toBe('districts')
+    expect(drawn.slabLooks.map((s) => [s.id, s.fog, s.fading])).toEqual([['lit', false, false], ['fog', true, false], ['fading', false, true]])
+    const world = worldOf(lastScene())
+    // The case the ruling names: the slabs keep the brightest layer.
+    const slabs = world.children.filter((c) => Array.isArray(c.userData.slabIds)) as THREE.InstancedMesh[]
+    expect(slabs).toHaveLength(3)
+    for (const s of slabs) expect((s.material as THREE.ShaderMaterial).blendEquation).toBe(THREE.MaxEquation)
+    // The plate: added under the slabs (drawn first), lit by each district's look from far away, the fading one dimmed.
+    const plate = world.children.find((c) => Array.isArray(c.userData.plateIds)) as THREE.InstancedMesh
+    const pm = plate.material as THREE.ShaderMaterial
+    expect(pm.blending).toBe(THREE.AdditiveBlending)
+    for (const s of slabs) expect(plate.renderOrder).toBeLessThan(s.renderOrder)
+    expect(pm.uniforms.uFar.value).toBe(1)
+    const lookAt = (id: string): number => plate.geometry.attributes.aLook.getX((plate.userData.plateIds as string[]).indexOf(id))
+    expect([lookAt('lit'), lookAt('fog'), lookAt('fading')]).toEqual([LOOK_CODE.solid, LOOK_CODE.fog, LOOK_CODE.fading])
+    expect(pm.uniforms.uFade.value).toBeCloseTo(2 / 3, 5) // FADE_MID over the pulse's peak, held under reduced motion
+    // The outlines: drawn as they are, over the plate and the slab; the fogged one washed toward the fog tint, the
+    // fading one faded.
+    const outlines = world.children.filter((c) => (c as THREE.LineSegments).isLineSegments === true && c.renderOrder === LINE_ORDER / 2 && ((c as THREE.LineSegments).material as THREE.LineBasicMaterial).vertexColors) as THREE.LineSegments[]
+    expect(outlines).toHaveLength(3)
+    const outlineOf = (id: string): THREE.LineSegments => outlines.find((o) => {
+      const p = o.geometry.attributes.position
+      return Math.hypot(p.getX(0) - at[id][0], p.getZ(0) - at[id][2]) < 30 // its own district's rim, 60 from the others'
+    }) as THREE.LineSegments
+    const colourOf = (id: string): THREE.Color => {
+      const c = outlineOf(id).geometry.attributes.color
+      return new THREE.Color(c.getX(0), c.getY(0), c.getZ(0))
+    }
+    for (const id of Object.keys(at)) expect((outlineOf(id).material as THREE.LineBasicMaterial).blending).toBe(THREE.NormalBlending)
+    expect(colourOf('fog').getHex()).toBe(colourOf('lit').clone().lerp(new THREE.Color(FOG_TINT), 0.4).getHex())
+    expect(colourOf('fog').getHex()).not.toBe(colourOf('lit').getHex())
+    const fadingLine = outlineOf('fading').material as THREE.LineBasicMaterial
+    const litLine = outlineOf('lit').material as THREE.LineBasicMaterial
+    expect([fadingLine.transparent, fadingLine.depthWrite]).toEqual([true, false])
+    expect(fadingLine.opacity).toBeCloseTo(0.3, 5) // FADE_MID, under reduced motion
+    expect([litLine.transparent, litLine.opacity]).toEqual([false, 1])
+    r.dispose()
+  })
+
   it('a district slab and its outline are hexagons, their corners where the plate shader puts them', () => {
     const r = createThreeRenderer(host, DEFAULT_OPTS)
     boxCanvas(r.canvas, 800, 600)

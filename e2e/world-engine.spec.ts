@@ -5,40 +5,20 @@
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
-import { execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { e2eUserDataDir, quitApp } from './helpers/launch'
+import { ensureWorldViewerBundle, WORLD_VIEWER_BUNDLE } from './helpers/world'
 
 let app: ElectronApplication
 let page: Page
 const consoleErrors: string[] = []
 
-const BUNDLE = path.resolve('dist-world/world-viewer.js')
-const SOURCES = ['src/renderer/src/world', 'src/shared/world'].map((d) => path.resolve(d))
-
-/** Newest mtime of any file under the given folders. */
-function newestSource(dirs: string[]): number {
-  let newest = 0
-  const walk = (dir: string): void => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, e.name)
-      if (e.isDirectory()) walk(p)
-      else newest = Math.max(newest, fs.statSync(p).mtimeMs)
-    }
-  }
-  for (const d of dirs) walk(d)
-  return newest
-}
-
 test.beforeAll(async () => {
-  // Rebuild when the bundle is missing or older than any engine/validator source, so the spec
-  // never passes against a stale bundle.
-  if (!fs.existsSync(BUNDLE) || fs.statSync(BUNDLE).mtimeMs < newestSource(SOURCES)) {
-    execSync('npm run build:world-viewer', { cwd: path.resolve('.'), stdio: 'pipe', timeout: 180_000 })
-  }
+  // Rebuilt when it is missing or older than any engine/validator source, so the spec never passes against a stale bundle.
+  ensureWorldViewerBundle()
   // The website loads this one file on its own: it must not import anything (Three is inlined).
-  const bundle = fs.readFileSync(BUNDLE, 'utf8')
+  const bundle = fs.readFileSync(WORLD_VIEWER_BUNDLE, 'utf8')
   expect(bundle.match(/^\s*import\s*[\w*{"']/m), 'world-viewer.js must be standalone (no import statements)').toBeNull()
   expect(bundle.match(/(?:^|[^\w$.])import\s*\(/m), 'world-viewer.js must not import() other chunks').toBeNull()
   app = await electron.launch({

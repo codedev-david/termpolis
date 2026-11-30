@@ -117,3 +117,22 @@ export function drawnBackground(hex: string, exposure = 1): [number, number, num
 
 /** The most any channel of `a` lies from `b`'s. */
 export const levelsApart = (a: readonly number[], b: readonly number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+
+/**
+ * The share of the pixels of two shots of the same view, the same size, that a person sees change: any channel moved
+ * more than CORNER_MAX_LEVELS, which the corner check still calls the same colour. world-visual's Flat check holds a
+ * fogged or a fading district to a share of at least MIN_LIT_FRACTION against the lit one: as much of the canvas as
+ * the overview must light at all to be seen.
+ */
+export function changedFraction(a: Buffer, b: Buffer): number {
+  const pa = PNG.sync.read(a)
+  const pb = PNG.sync.read(b)
+  if (pa.width !== pb.width || pa.height !== pb.height) throw new Error(`shots differ in size: ${pa.width}x${pa.height} and ${pb.width}x${pb.height}`)
+  const n = pa.width * pa.height
+  let changed = 0
+  for (let p = 0; p < n; p++) {
+    const i = p * 4
+    if (Math.max(Math.abs(pa.data[i] - pb.data[i]), Math.abs(pa.data[i + 1] - pb.data[i + 1]), Math.abs(pa.data[i + 2] - pb.data[i + 2])) > CORNER_MAX_LEVELS) changed++
+  }
+  return changed / n
+}

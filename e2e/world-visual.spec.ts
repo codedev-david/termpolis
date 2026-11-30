@@ -37,11 +37,11 @@ import { execFileSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { e2eUserDataDir, quitApp, ensureE2eBuild } from './helpers/launch'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
-import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
-import { bigFiles } from './helpers/world'
+import { changedFraction, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
+import { bigFiles, ensureWorldViewerBundle } from './helpers/world'
 
 // The thresholds (LIT_MARGIN and the rest), their measurements and the pixel math live in worldPixels.ts.
 /** District labels that must be readable at overview (fewer if the world has fewer districts). */
@@ -1241,5 +1241,97 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await off.click()
     await expect(off).toHaveAttribute('aria-pressed', 'false')
     await closeMore(page)
+  })
+})
+
+/**
+ * The signoff's condition on the Flat MAX blend (WP-LOOK-B Task 12): at Flat the slabs keep the brightest layer, so a
+ * dimmed slab over its brighter plate is lost to the plate. A fogged and a fading district must still read differently
+ * from a lit one, through the plate under the slab or the slab's outline. Drawn on the world-engine harness (the
+ * standalone bundle, software GL, reduced motion), where a proposal can take a district's buildings away: the same
+ * district at Flat, in the same view, lit, fogged (every claim of its buildings guessed at) and fading (a shown
+ * proposal removes them). The unit check of the drawn state is threeRenderer.scene's test of the same name.
+ */
+test.describe.serial("Lumopolis at Flat keeps a district's look under the slabs", () => {
+  interface FlatHarness {
+    load(doc: unknown): void
+    setQuality(q: 'flat'): void
+    setLayers(l: { proposal: string | null }): void
+    requestFrame(): void
+    drawn(): { tier: string; frames: number; changing: number; perf: { tier: string }; layers: { proposal: string | null }; slabLooks: Array<{ id: string; fog: boolean; fading: boolean }> }
+  }
+  type FlatWindow = { __worldTest: FlatHarness }
+  let harness: ElectronApplication
+  let hp: Page
+
+  test.beforeAll(async () => {
+    ensureWorldViewerBundle()
+    harness = await electron.launch({
+      args: [
+        path.resolve('tests/e2e/fixtures/world-harness-main.cjs'),
+        `--user-data-dir=${e2eUserDataDir('world-visual-flat')}`,
+        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+      ],
+    })
+    hp = await harness.firstWindow()
+    await hp.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
+  })
+
+  test.afterAll(async () => {
+    await quitApp(harness)
+  })
+
+  test('at Flat a fogged and a fading district still read differently from a lit one', async () => {
+    const lit = JSON.parse(fs.readFileSync(path.resolve('tests/shared/fixtures/world.min.json'), 'utf8')) as {
+      buildings: Array<{ id: string; how: Array<{ state: string }>; why: Array<{ state: string }> }>
+      layers: { plan: unknown[] }
+    }
+    const fogged = structuredClone(lit)
+    for (const b of fogged.buildings) for (const c of [...b.how, ...b.why]) c.state = 'inferred'
+    const fading = structuredClone(lit)
+    fading.layers.plan = [{ id: 'trim', title: 'Trim the core', summary: [], buildings: [], edges: [], removes: fading.buildings.map((b) => b.id) }]
+
+    /** The canvas at Flat, the overlays hidden, with `doc` loaded and `proposal` shown; and the district slab's look. */
+    const shot = async (file: string, doc: unknown, proposal: string | null): Promise<{ buf: Buffer; look: { fog: boolean; fading: boolean } }> => {
+      const before = await hp.evaluate(([d, p]) => {
+        const t = (window as unknown as FlatWindow).__worldTest
+        t.setQuality('flat')
+        t.load(d)
+        t.setLayers({ proposal: p })
+        t.requestFrame()
+        return t.drawn().frames
+      }, [doc, proposal] as const)
+      // Drawn since, at Flat, from the home view (the districts tier), with nothing still moving.
+      await expect.poll(() => hp.evaluate((b) => {
+        const d = (window as unknown as FlatWindow).__worldTest.drawn()
+        return `${d.perf.tier} ${d.tier} ${d.layers.proposal} ${d.changing} ${d.frames > b}`
+      }, before), { timeout: 30_000 }).toBe(`flat districts ${proposal} 0 true`)
+      const style = await hp.addStyleTag({ content: '#view *:not(canvas) { visibility: hidden !important } #view canvas { visibility: visible !important }' })
+      await hp.evaluate(() => (window as unknown as FlatWindow).__worldTest.requestFrame())
+      await hp.waitForTimeout(300)
+      const buf = await hp.locator('#view canvas').screenshot({ path: path.join(SHOTS, file) })
+      await style.evaluate((el) => el.remove())
+      const looks = await hp.evaluate(() => (window as unknown as FlatWindow).__worldTest.drawn().slabLooks)
+      expect(looks.map((l) => l.id)).toEqual(['d1'])
+      return { buf, look: { fog: looks[0].fog, fading: looks[0].fading } }
+    }
+
+    const shots = {
+      lit: await shot('flat-district-lit.png', lit, null),
+      fogged: await shot('flat-district-fogged.png', fogged, null),
+      fading: await shot('flat-district-fading.png', fading, 'trim'),
+    }
+    expect([shots.lit.look, shots.fogged.look, shots.fading.look]).toEqual([{ fog: false, fading: false }, { fog: true, fading: false }, { fog: false, fading: true }])
+    const m = Object.fromEntries(Object.entries(shots).map(([k, v]) => [k, pngMetrics(v.buf)])) as Record<keyof typeof shots, ReturnType<typeof pngMetrics>>
+    for (const [k, v] of Object.entries(m)) {
+      // Seen, and no white-out (the MAX blend's own budget, look spec §3.3).
+      expect(v.lit, `${k}: lit fraction`).toBeGreaterThanOrEqual(MIN_LIT_FRACTION)
+      expect(v.white, `${k}: white fraction`).toBeLessThanOrEqual(MAX_WHITE_FRACTION)
+    }
+    // Each look changes as much of the canvas, visibly, as the overview must light at all to be seen.
+    expect(changedFraction(shots.lit.buf, shots.fogged.buf), 'fogged against lit: changed share').toBeGreaterThanOrEqual(MIN_LIT_FRACTION)
+    expect(changedFraction(shots.lit.buf, shots.fading.buf), 'fading against lit: changed share').toBeGreaterThanOrEqual(MIN_LIT_FRACTION)
+    // and a fading district is dimmer than the lit one.
+    expect(m.fading.mean, 'fading against lit: mean luminance').toBeLessThan(m.lit.mean)
   })
 })

@@ -63,6 +63,8 @@
       },
       drawn: () => viewer.drawn(),
       setQuality: (q) => viewer.setQuality(q),
+      /** The layers to show (a proposal among them: the parts it takes away fade). */
+      setLayers: (l) => viewer.setLayers(l),
       setWorking: (on) => viewer.setWorking(on),
       requestFrame: () => viewer.requestFrame(),
       screenPoint: (id) => viewer.screenPoint(id),

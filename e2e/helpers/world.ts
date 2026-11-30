@@ -11,7 +11,7 @@
  */
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
-import { execFileSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
@@ -26,6 +26,34 @@ export async function expectPaneOpens(page: Page): Promise<void> {
   const pane = page.locator('[data-testid="world-view"]')
   await expect(pane.or(page.locator('[data-testid="world-view-opening"]'))).toBeVisible()
   await expect(pane).toBeVisible({ timeout: 60_000 })
+}
+
+/** The standalone viewer bundle the world-engine harness (tests/e2e/fixtures/world-harness.html) loads. */
+export const WORLD_VIEWER_BUNDLE = path.resolve('dist-world/world-viewer.js')
+const WORLD_VIEWER_SOURCES = ['src/renderer/src/world', 'src/shared/world'].map((d) => path.resolve(d))
+
+/** Newest mtime of any file under the given folders. */
+function newestSource(dirs: string[]): number {
+  let newest = 0
+  const walk = (dir: string): void => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else newest = Math.max(newest, fs.statSync(p).mtimeMs)
+    }
+  }
+  for (const d of dirs) walk(d)
+  return newest
+}
+
+/**
+ * Builds WORLD_VIEWER_BUNDLE when it is missing or older than any engine or validator source, so a spec on the harness
+ * never passes against a stale bundle (e2e/world-engine.spec.ts, and world-visual's Flat check).
+ */
+export function ensureWorldViewerBundle(): void {
+  if (!fs.existsSync(WORLD_VIEWER_BUNDLE) || fs.statSync(WORLD_VIEWER_BUNDLE).mtimeMs < newestSource(WORLD_VIEWER_SOURCES)) {
+    execSync('npm run build:world-viewer', { cwd: path.resolve('.'), stdio: 'pipe', timeout: 180_000 })
+  }
 }
 
 /** Writes `files` under a new temp folder and makes it a git repository with every file staged. */
