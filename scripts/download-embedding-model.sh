@@ -26,10 +26,13 @@
 # rather than reimplementing a token dance in bash.
 set -euo pipefail
 
-# "<hub repo> <local dir>" per model; every model ships the same four files.
+# "<hub repo> <revision> <local dir>" per model; every model ships the same four files. Each revision is pinned to
+# the hub commit downloaded on 2026-11-30, so the files are byte-identical on every run: CI caches the download under a
+# hash of this script (test.yml's and e2e-soak.yml's model jobs) and asks Hugging Face only when the script changes.
+# Moving a model on means a new revision here, which is a new cache key.
 MODELS=(
-  "Xenova/bge-small-en-v1.5 resources/models/bge-small-en-v1.5"
-  "Xenova/ms-marco-MiniLM-L-6-v2 resources/models/ms-marco-MiniLM-L-6-v2"
+  "Xenova/bge-small-en-v1.5 ea104dacec62c0de699686887e3f920caeb4f3e3 resources/models/bge-small-en-v1.5"
+  "Xenova/ms-marco-MiniLM-L-6-v2 a09144355adeed5f58c8ed011d209bf8ee5a1fec resources/models/ms-marco-MiniLM-L-6-v2"
 )
 FILES=(tokenizer.json tokenizer_config.json config.json onnx/model_quantized.onnx)
 
@@ -56,18 +59,18 @@ fi
 "$VPY" -m pip install --quiet --disable-pip-version-check --upgrade "huggingface_hub[hf_xet]"
 
 for spec in "${MODELS[@]}"; do
-  read -r REPO DIR <<<"$spec"
+  read -r REPO REV DIR <<<"$spec"
   mkdir -p "$DIR/onnx"
-  echo "Downloading $REPO into $DIR ..."
-  "$VPY" - "$REPO" "$DIR" "${FILES[@]}" <<'PY'
+  echo "Downloading $REPO at $REV into $DIR ..."
+  "$VPY" - "$REPO" "$REV" "$DIR" "${FILES[@]}" <<'PY'
 import sys, os
 from huggingface_hub import hf_hub_download
 
-repo, out, *files = sys.argv[1:]
+repo, rev, out, *files = sys.argv[1:]
 for f in files:
     # local_dir preserves the repo-relative layout, so onnx/model_quantized.onnx
     # lands under <out>/onnx/ exactly where electron-builder expects it.
-    p = hf_hub_download(repo_id=repo, filename=f, local_dir=out)
+    p = hf_hub_download(repo_id=repo, filename=f, revision=rev, local_dir=out)
     print(f"  {f} ({os.path.getsize(p):,} bytes)")
 PY
 
