@@ -273,6 +273,73 @@ describe('agentLaunch', () => {
     })
   })
 
+  // HOLD-C R8 H8-7 (e), Windows soak 46323573837: an agent typed before the console's reading at its prompt came back (or ahead of the
+  // prompt, as typeahead) had no baseline, and every announce got 409. A Windows launch now types it only once main says the reading is in.
+  describe('a Windows launch waits for the console baseline before it types its agent', () => {
+    const pendingOf = (id: string) => useTerminalStore.getState().terminals.find((t) => t.id === id)?.agentLaunchPending
+    beforeEach(() => {
+      useTerminalStore.setState({ terminals: [{ id: 'w1', name: 'a', color: '', shellType: 'powershell', cwd: 'C:/', fontSize: 1, theme: '', fontFamily: '', agentCommand: 'claude' }] })
+    })
+    afterEach(() => {
+      __setPlatformForTests(null)
+      delete (window as never as { termpolis?: unknown }).termpolis
+      useTerminalStore.setState({ terminals: [] })
+    })
+
+    it('flushes on the timer, then types the agent only once the baseline wait answers, pending meanwhile', async () => {
+      let answer!: (v: unknown) => void
+      const baselineReady = vi.fn(() => new Promise((r) => { answer = r }))
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + 5000)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(baselineReady).toHaveBeenCalledExactlyOnceWith('w1')
+      expect(pendingOf('w1')).toBe(true)
+      answer({ success: true, data: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'claude\r']])
+      expect(pendingOf('w1')).toBe(false)
+    })
+
+    it.each([
+      ['answers not ready (its cap)', () => Promise.resolve({ success: true, data: false })],
+      ['rejects', () => Promise.reject(new Error('ipc gone'))],
+      ['throws', () => { throw new Error('no bridge') }],
+    ])('still types the agent when the wait %s: the announce is then refused as it would have been', async (_why, baselineReady) => {
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'claude\r']])
+    })
+
+    it('waits on the preload by default on Windows, and on nothing elsewhere', async () => {
+      const terminalBaselineReady = vi.fn(async () => ({ success: true, data: true }))
+      ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn(), terminalBaselineReady }
+      __setPlatformForTests('win32')
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(terminalBaselineReady).toHaveBeenCalledExactlyOnceWith('w1')
+      expect(write).toHaveBeenLastCalledWith('w1', 'claude\r')
+      // A preload without it (an older main): typed all the same.
+      ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn() }
+      const bare = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'codex', shellType: 'powershell' }], { write: bare, accounts: null })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(bare).toHaveBeenLastCalledWith('w1', 'codex\r')
+      terminalBaselineReady.mockClear()
+      for (const platform of ['linux', 'darwin', '']) {
+        __setPlatformForTests(platform)
+        ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn(), terminalBaselineReady }
+        const w = vi.fn()
+        launchAgents([{ id: 'w1', agentCommand: 'codex', shellType: 'bash' }], { write: w, accounts: null })
+        vi.advanceTimersByTime(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+        expect(w).toHaveBeenLastCalledWith('w1', 'codex\r')
+      }
+      expect(terminalBaselineReady).not.toHaveBeenCalled()
+    })
+  })
+
   describe('default models (Settings › General › Default Models)', () => {
     const CATALOG = {
       claude: { provider: 'claude', models: [], source: 'builtin', fetchedAt: 0 },

@@ -63,6 +63,8 @@ const {
   terminalPromptState,
   terminalShellKind,
   terminalInputHolder,
+  terminalBaselineReady,
+  BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
 const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
 
@@ -369,6 +371,18 @@ describe('terminalManager', () => {
   })
 
   // HOLD-C R5 H5-1W/U: who holds the terminal's input is asked of the OS for that terminal's own shell, its pts named where the pty has one.
+  it('terminalBaselineReady is true at once off Windows: only Windows proves an agent by its console baseline', async () => {
+    const was = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      spawnTerminal('bl-unix', '/bin/zsh', '/tmp', vi.fn())
+      expect(await terminalBaselineReady('bl-unix', 5000)).toBe(true)
+      killTerminal('bl-unix')
+    } finally {
+      Object.defineProperty(process, 'platform', was)
+    }
+  })
+
   it('asks the OS who holds the terminal\'s input, for its own shell and pts; null with no such terminal or no pid', async () => {
     spawnTerminal('holder-1', '/bin/zsh', '/tmp', vi.fn())
     vi.mocked(inputHolder).mockClear()
@@ -882,6 +896,81 @@ describe('terminalManager', () => {
       // A terminal it doesn't know, or one with integration off: no state, so no key.
       expect(terminalPromptState('nope')).toBeNull()
       expect(terminalShellKind('nope')).toBeNull()
+    })
+
+    // HOLD-C R8 H8-7 (e), Windows soak 46323573837: a launch types its agent only once the prompt's console reading has the shell alone.
+    describe('terminalBaselineReady: a launch waits for the console baseline at the prompt', () => {
+      const ALONE = { shell: true, pids: [12345], own: 1 }
+      const markOf = (nonce: string, suffix = ''): string => `\x1b]7378;${nonce}${suffix}\x07`
+      function pwsh(id: string): { out: (s: string) => void; nonce: string } {
+        spawnTerminal(id, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', vi.fn())
+        const nonce = (lastCall()[2]!.env as Record<string, string>).TERMPOLIS_PROMPT_NONCE
+        return { out: mockPty.onData.mock.calls.at(-1)![0], nonce }
+      }
+      const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+
+      it('resolves true once the prompt\'s own reading shows the shell alone, and asks the OS nothing itself', async () => {
+        let answer!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
+        const { out, nonce } = pwsh('bl-1')
+        vi.mocked(inputHolder).mockClear()
+        let done: boolean | null = null
+        void terminalBaselineReady('bl-1', 5000).then((v) => { done = v })
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBeNull()
+        expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+        out(`PS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBeNull()
+        answer(ALONE)
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBe(true)
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
+        killTerminal('bl-1')
+      })
+
+      it('false after its cap where the reading shows more than the shell, or a line was already accepted at the prompt', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-2')
+        out(markOf(nonce, ';H'))
+        expect(await terminalBaselineReady('bl-2', 150)).toBe(false)
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-2', 150)).toBe(true)
+        out(markOf(nonce, ';C'))
+        expect(await terminalBaselineReady('bl-2', 150)).toBe(false)
+        killTerminal('bl-2')
+      })
+
+      // The launch's own Enter (its flush) written after the prompt came: that prompt is not where the agent's line lands, the next one is.
+      it('waits past a write made after the prompt for the next prompt and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-4')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-4', 150)).toBe(true)
+        writeToTerminal('bl-4', '\r')
+        expect(await terminalBaselineReady('bl-4', 150)).toBe(false)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-4', 150)).toBe(true)
+        killTerminal('bl-4')
+      })
+
+      it('false for no such terminal and for one that ends while it waits; true at once for a shell given no nonce (cmd)', async () => {
+        expect(await terminalBaselineReady('bl-none')).toBe(false)
+        pwsh('bl-3')
+        const waiting = terminalBaselineReady('bl-3', 5000)
+        killTerminal('bl-3')
+        expect(await waiting).toBe(false)
+        spawnTerminal('bl-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
+        expect(await terminalBaselineReady('bl-cmd', 5000)).toBe(true)
+        killTerminal('bl-cmd')
+        expect(BASELINE_WAIT_MS).toBe(10_000)
+      })
     })
 
     it('PowerShell 7 (pwsh.exe) launches with shell integration', () => {
