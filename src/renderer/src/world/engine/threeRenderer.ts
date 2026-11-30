@@ -30,6 +30,7 @@ import {
   createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms,
   ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
   SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
+  DISPLAY_FONT, MONO_FONT, floorNumber,
 } from './themes'
 import { screenRect } from './screenRect'
 
@@ -39,6 +40,8 @@ export interface SceneText {
   labels: Record<string, string>
   /** Floor captions per building, bottom floor first. */
   floors: Record<string, string[]>
+  /** How many files each floor holds, per building, bottom floor first (a floor tag's count). */
+  floorFiles: Record<string, number[]>
   /** District subtitles. The district name comes from the scene model. */
   districts: Record<string, string>
   /** Edge captions. */
@@ -245,16 +248,25 @@ export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
 }
 
 const STYLE_ID = 'lumopolis-world-style'
+/**
+ * The labels' look (look spec §3.6), in the system fonts of DISPLAY_FONT and MONO_FONT. The theme's colours come in as
+ * custom properties on the label layer (paintLabels): --lw-ink the text, --lw-rule the cyan left rule, --lw-attn the
+ * amber of a floor tag, --lw-plate a floor tag's opaque plate, and --lw-halo the text halo every label carries. Type is
+ * 12 px at the least (15 px for a district), times the label scale --lw-s.
+ */
 const CSS = `
-.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1;--lw-halo:0 0 1px #000,0 0 2px #010409}
-.lw-district{font:700 calc(15px * var(--lw-s)) system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;text-shadow:var(--lw-halo),0 0 .8em currentColor;white-space:nowrap;text-align:center}
-.lw-district span{display:block;font-size:.8em;letter-spacing:.08em;font-weight:500;opacity:.8;text-shadow:var(--lw-halo)}
+.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1;--lw-halo:0 0 1px #000,0 0 2px #010409;--lw-ink:#d6f3ff;--lw-rule:#3fd0ff;--lw-attn:#ffae42;--lw-plate:#010409}
+.lw-district{font:300 calc(15px * var(--lw-s)) ${DISPLAY_FONT};letter-spacing:.38em;text-transform:uppercase;text-shadow:var(--lw-halo),0 0 .8em currentColor;white-space:nowrap;text-align:center}
+.lw-district span{display:block;font:calc(12px * var(--lw-s)) ${MONO_FONT};letter-spacing:.04em;text-transform:none;opacity:.8;text-shadow:var(--lw-halo)}
 .lw-district.lw-on-solid{text-shadow:var(--lw-halo),0 0 2px rgba(0,0,0,.95),0 0 .3em rgba(0,0,0,.9),0 0 .7em rgba(0,0,0,.75),0 0 1.1em rgba(0,0,0,.5)}
-.lw-bldg{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.17em .67em;border-radius:.5em;background:rgba(3,7,18,.65);border:1px solid rgba(148,163,184,.25);white-space:nowrap;text-shadow:var(--lw-halo)}
-.lw-floor{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.08em .5em;border-radius:.33em;background:rgba(3,7,18,.82);border-left:2px solid #38bdf8;white-space:nowrap;opacity:0;text-shadow:var(--lw-halo)}
-.lw-edge{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.17em .58em;border-radius:99px;background:rgba(3,7,18,.85);border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
+.lw-bldg{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};color:var(--lw-ink);padding:.17em .6em;background:rgba(3,7,18,.65);border-left:1px solid var(--lw-rule);white-space:nowrap;text-shadow:var(--lw-halo)}
+.lw-bldg.lw-orb{font-family:${MONO_FONT};background:none;border-left:0}
+.lw-floor{font:calc(12px * var(--lw-s)) ${MONO_FONT};color:var(--lw-ink);padding:.08em .5em;background:var(--lw-plate);border-left:2px solid var(--lw-attn);white-space:nowrap;opacity:0;text-shadow:var(--lw-halo)}
+.lw-floor b{font-weight:400;color:var(--lw-attn)}
+.lw-floor i{font-style:normal;opacity:.7}
+.lw-edge{font:calc(12px * var(--lw-s)) ${DISPLAY_FONT};padding:.17em .58em;border-radius:2px;background:linear-gradient(180deg,rgba(6,26,42,.92),rgba(2,10,18,.88));border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
 .lw-edge:hover{background:rgba(30,41,59,.95)}
-.lw-proc{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.08em .58em;border-radius:.33em;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
+.lw-proc{font:calc(12px * var(--lw-s)) ${MONO_FONT};padding:.08em .58em;border-radius:2px;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
 `
 
 const FLOOR_W = 5
@@ -667,9 +679,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const labelRenderer = new CSS2DRenderer()
   labelRenderer.setSize(width, height)
   labelRenderer.domElement.className = 'lw-labels'
-  /** Every label's text halo (look spec §3.6): a 1px black edge, then 2px of the theme's background, so ink keeps 4.5:1 on a lit slab. */
-  const paintHalo = (name: ThemeName): void => { labelRenderer.domElement.style.setProperty('--lw-halo', labelHalo(PALETTES[name])) }
-  paintHalo(DEFAULT_THEME)
+  /**
+   * The theme's colours on the label layer (CSS): every label's text halo (look spec §3.6: a 1px black edge, then 2px
+   * of the background, so ink keeps 4.5:1 on a lit slab), the ink, the cyan rule, the amber and a floor tag's plate.
+   */
+  const paintLabels = (name: ThemeName): void => {
+    const p = PALETTES[name]
+    const style = labelRenderer.domElement.style
+    style.setProperty('--lw-halo', labelHalo(p))
+    style.setProperty('--lw-ink', p.ink)
+    style.setProperty('--lw-rule', p.holo)
+    style.setProperty('--lw-attn', p.attention)
+    style.setProperty('--lw-plate', p.background)
+  }
+  paintLabels(DEFAULT_THEME)
   undo.push(() => { labelRenderer.domElement.remove() })
   host.appendChild(labelRenderer.domElement)
 
@@ -1245,6 +1268,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const heat = heatMix(b.heat)
     const glowColor = col.clone().lerp(new THREE.Color(HEAT_COLOR), heat.toward) // heat 0: the district colour itself
     const captions = text.floors[b.id] ?? []
+    const files = text.floorFiles[b.id] ?? []
     // What the slab shader reads of this building per instance (fillBoxes): its district's hue, its heat, its look's
     // code and its resting glow, over which a change's pulse brightens it.
     const slabOf = { hue: col, heat: Math.min(1, Math.max(0, b.heat)), name: b.look, look: LOOK_CODE[b.look], glow: ghost ? 0.05 : extras.fillGlow * heat.glow }
@@ -1272,9 +1296,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fl.position.y = baseY
       fl.userData = { baseY, explodedY: fh * k * 2.4 + fh / 2 + 0.8 }
       const caption = captions[k]
+      // A floor tag (look spec §3.6): `NN name count`, the floor's number, its name and its files, on an opaque plate.
       n.floorLabels.push(caption === undefined ? null : addLabel(fl, 'floor', [FLOOR_W * 0.5 + 0.4, 0, FLOOR_W * 0.5 + 0.4], (el) => {
-        el.textContent = caption
-        el.style.borderLeftColor = hex(col.getHex())
+        el.dataset.name = caption
+        const num = document.createElement('b')
+        num.textContent = floorNumber(k)
+        const count = document.createElement('i')
+        count.textContent = String(files[k] ?? 0)
+        el.append(num, ` ${caption} `, count)
       }))
       g.add(fl)
       n.floors.push(fl)
@@ -1357,7 +1386,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     pickables.push(mesh)
     g.add(mesh)
     if (o.fog) fogCloud(n, ORB_R * 2, true)
-    n.labels.push(addLabel(g, 'bldg', [0, ORB_R * 2 + 3, 0], (el) => { el.textContent = text.labels[o.id] ?? o.id }))
+    n.labels.push(addLabel(g, 'bldg', [0, ORB_R * 2 + 3, 0], (el) => { el.classList.add('lw-orb'); el.textContent = text.labels[o.id] ?? o.id }))
     nodes.set(o.id, n)
   }
 
@@ -3599,7 +3628,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       theme = th
       palette = PALETTES[known]
       host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
-      paintHalo(known)
+      paintLabels(known)
       extras = EXTRAS[known]
       fogTarget = fogFor()
       fog.density = fogTarget
@@ -3674,7 +3703,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const names = n.floors
           .map((fl, k) => ({ y: fl.userData.baseY as number, label: n.floorLabels[k] }))
           .sort((a, b) => a.y - b.y)
-          .map((f) => f.label?.o.element.textContent ?? null)
+          .map((f) => f.label?.o.element.dataset.name ?? null)
           .filter((t): t is string => t !== null)
         floorOrder[n.id] = names
       }
