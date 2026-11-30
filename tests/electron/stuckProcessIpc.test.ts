@@ -290,6 +290,37 @@ describe('stuckProcessIpc', () => {
       expect(signals[1].aborted).toBe(false)
     })
 
+    // The finished run lets go of its windows after it stopped being the run in flight. If one of them goes while it
+    // does, and another window has started a scan by then, that scan stays the one in flight.
+    it('a window that goes while a finished scan lets go of it never drops the scan started since', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      let gone: (() => void) | undefined
+      let fromB: Promise<unknown> | undefined
+      const a = {
+        id: 1,
+        once: (_name: string, fn: () => void) => void (gone = fn),
+        removeListener: (_name: string, fn: () => void) => {
+          if (fn !== gone) return
+          gone = undefined
+          fromB = f.call('processes:scan-stuck', undefined, 2)
+          fn()
+        },
+      }
+      const fromA = f.call('processes:scan-stuck', undefined, a)
+      release(0, SCAN)
+      expect(await fromA).toEqual({ success: true, data: SCAN })
+      expect(scan).toHaveBeenCalledTimes(2)
+      expect(signals[1].aborted).toBe(false)
+      // Still the one run: a third window joins it.
+      const fromC = f.call('processes:scan-stuck', undefined, 3)
+      expect(scan).toHaveBeenCalledTimes(2)
+      release(1, { ...SCAN, totalProcesses: 6 })
+      expect(await fromB).toEqual({ success: true, data: { ...SCAN, totalProcesses: 6 } })
+      expect(await fromC).toEqual({ success: true, data: { ...SCAN, totalProcesses: 6 } })
+    })
+
     it('says false when there is no scan to cancel', async () => {
       const f = fakeIpc()
       registerStuckProcessIpc(f.ipc, { scan: vi.fn() })
