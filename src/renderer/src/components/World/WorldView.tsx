@@ -192,6 +192,8 @@ const MAP2D_KEY = 'termpolis.world.map2d'
 const readMap2d = (): boolean => {
   try { return localStorage.getItem(MAP2D_KEY) === '1' } catch { return false }
 }
+/** The run of main that holds a first map (`mapRun`); a complete world names none. */
+const runOf = (d: WorldDoc): number | undefined => (d as WorldReply).mapRun
 const hasPart = (d: WorldDoc, id: string): boolean =>
   d.buildings.some((b) => b.id === id) || d.externals.some((x) => x.id === id) || d.edges.some((e) => e.id === id) || d.districts.some((x) => x.id === id)
 
@@ -1002,7 +1004,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   useEffect(() => {
     if (!viewer || !doc) return
     const held = loadedRef.current
-    if (held && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt) return
+    // Main hands the first map of a run that ended to a run still compiling as the same doc (dropFirst), so two runs'
+    // maps share a generatedAt: the run that holds it tells them apart, and the load held is the one the pane shows.
+    if (held && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt && runOf(held) === runOf(doc)) return
     loadedRef.current = doc
     // The same project grows from the world it showed: new parts rise, changed ones pulse. The viewer
     // keeps the camera, the open building and the selection across it (a labelled follow-up, a
