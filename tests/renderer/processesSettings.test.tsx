@@ -1473,6 +1473,22 @@ describe('ProcessesSettings', () => {
       expect(screen.getByTestId('processes-refresh')).toBeEnabled()
     })
 
+    it('a row picked in a whole scan cannot be ended once Refresh brings back an incomplete list', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan())).mockResolvedValue(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))),
+      })
+      openTab()
+      fireEvent.click(await screen.findByTestId('processes-check-4242'))
+      expect(screen.getByTestId('processes-kill-selected')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      await screen.findByTestId('processes-warning')
+      // The pick is kept (same pid, same start), but nothing can be ended from this list.
+      expect(screen.getByTestId('processes-check-4242')).toBeChecked()
+      expect(screen.getByTestId('processes-kill-selected')).toHaveTextContent('Kill selected (1)')
+      expect(screen.getByTestId('processes-kill-selected')).toBeDisabled()
+    })
+
     it('does not say nothing is stuck when the list was incomplete and holds no rows', async () => {
       mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [], incomplete: true, warnings: [INCOMPLETE] }))) })
       openTab()
