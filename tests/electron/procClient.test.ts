@@ -460,6 +460,26 @@ describe('cancel (1.63.3): an abort signal settles the call at once and stops th
     expect(() => t.reply({ id, stdout: 'late' })).not.toThrow()
   })
 
+  it('an abort lets go of the call: its timer stops, and a late answer finds nothing to settle', async () => {
+    vi.useFakeTimers()
+    try {
+      const { transports } = install()
+      const ctl = new AbortController()
+      const before = vi.getTimerCount()
+      const call = execCaptureOffThread('git', [], { timeout: 300_000 }, ctl.signal)
+      expect(vi.getTimerCount()).toBe(before + 1)
+      const off = vi.spyOn(ctl.signal, 'removeEventListener')
+      ctl.abort()
+      await expect(call).resolves.toEqual(CANCELLED)
+      expect(vi.getTimerCount()).toBe(before)
+      // A call still pending would settle again here, and let go of its abort listener a second time.
+      transports[0].reply({ id: transports[0].sent[0].id, stdout: 'late' })
+      expect(off).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('an abort after the call settled posts nothing', async () => {
     const { transports } = install()
     const ctl = new AbortController()
