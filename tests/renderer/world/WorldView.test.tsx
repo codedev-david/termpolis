@@ -3616,6 +3616,149 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
 // FLAKES R4 (FR4-1): everything the pane shows for a run belongs to that run. The four Codex R4 probes
 // (worldProgressView.test.tsx), then the same rules for messages that carry their run.
 describe('WorldView shows only the runs it waits on (FR4-1)', () => {
+  // FLAKES R6 (FR5-1, Codex review of 728c2946): main draws one first map per project, so a pane reopened while the run of
+  // the pane closed before it is still listing (it starts a run of its own, which draws none) shows that run's first map,
+  // never the run's progress, and its own run's end replaces it.
+  it("reopenFirstMap: a pane reopened while the earlier pane's run lists the files shows that run's first map before its own compile ends, and none of that run's progress (FR5-1)", async () => {
+    const first = deferred<Res<WorldDoc>>()
+    const again = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => again.promise)
+    const worldGet = vi.fn(async () => ok<WorldDoc | null>(null))
+    const b = bridge({ worldGet, worldCompile })
+    const closed = await mount()
+    const old = worldCompile.mock.calls[0][1] as number
+    closed.unmount()
+    await mount()
+    expect(worldCompile).toHaveBeenCalledTimes(2)
+    const event = { root: '/repo', projectKey: 'k' }
+    b.progress({ ...event, run: 1, ask: old, stage: 'boundaries', pct: 60 }) // the earlier run's progress: not this pane's
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
+    // The earlier run (main's 1, the closed pane's ask) draws the first map from its listing.
+    worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 1, ask: old })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await act(async () => { again.resolve(ok(minimal())) })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+  })
+
+  it("another run's first map the pane shows goes with that run's failure, the pane mapping on without its error; a first map main still shows then stays (FR5-1)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile })
+    await mount()
+    const ask = worldCompile.mock.calls[0][1]
+    const event = { root: '/repo', projectKey: 'k' }
+    b.progress({ ...event, run: 1, ask, stage: 'structure', pct: 30 })
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 2 })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    // Its run fails and main hands the map to a third run: main still shows a first map, so the pane does.
+    await b.updated({ ...event, run: 2, error: 'Its compile failed' })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.queryByText('Its compile failed')).toBeNull()
+    // Which run holds it now the pane cannot tell: no run's failure takes it off, and no other run's map replaces it.
+    const gets = b.api.worldGet.mock.calls.length
+    await b.updated({ ...event, run: 2, error: 'Its compile failed' })
+    await b.updated({ ...event, run: 4 })
+    expect(b.api.worldGet.mock.calls.length).toBe(gets)
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+
+    // Again, with main showing no first map once that run failed: the pane maps on, its own bar up and no error said.
+    cleanup()
+    const again = deferred<Res<WorldDoc>>()
+    const compileAgain = vi.fn((_root: string, _ask: number) => again.promise)
+    const c = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: compileAgain })
+    await mount()
+    const ask2 = compileAgain.mock.calls[0][1]
+    c.progress({ ...event, run: 5, ask: ask2, stage: 'structure', pct: 30 })
+    c.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await c.updated({ ...event, run: 2 })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    c.api.worldGet.mockResolvedValue(ok(null))
+    await c.updated({ ...event, run: 2, error: 'Its compile failed' })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.queryByText('Its compile failed')).toBeNull()
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '30')
+  })
+
+  it("another run's saved world the pane fetched while it mapped shows, and once the pane's own run ended first, its answer stays (FR5-1)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn(() => compile.promise) })
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    // Another run saved the project's world: shown at once, the pane's own run going on.
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 41 }))
+    await b.updated({ ...event, run: 2 })
+    await settle()
+    const shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 41 })
+    // A world shown is no first map: that run's failure now changes nothing.
+    const gets = b.api.worldGet.mock.calls.length
+    await b.updated({ ...event, run: 2, error: 'late' })
+    expect(b.api.worldGet.mock.calls.length).toBe(gets)
+    cleanup()
+
+    // The pane's own run ends while another run's first map is being fetched: the fetched map never replaces its answer.
+    const mine = deferred<Res<WorldDoc>>()
+    const fetched = deferred<Res<WorldDoc | null>>()
+    const c = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn(() => mine.promise) })
+    await mount()
+    c.api.worldGet.mockReturnValueOnce(fetched.promise)
+    await c.updated({ ...event, run: 2 })
+    await act(async () => { mine.resolve(ok({ ...minimal(), generatedAt: 42 })) })
+    await settle()
+    const loads = viewer().load.mock.calls.length
+    await act(async () => { fetched.resolve(ok({ ...minimal(), provisional: true })) })
+    await settle()
+    expect(viewer().load.mock.calls.length).toBe(loads)
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+  })
+
+  it("a pane whose mapping failed, waiting on no run, still loads the world another run saves (FR5-1 takes only a pane that maps)", async () => {
+    const b = bridge({
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn(async (): Promise<Res<WorldDoc>> => ({ success: false, error: 'Mapping failed' })),
+    })
+    await mount()
+    expect(screen.getByText('Mapping failed')).toBeInTheDocument()
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 43 }))
+    await b.updated({ root: '/repo', projectKey: 'k', run: 7 })
+    await settle()
+    const shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 43 })
+    expect(screen.queryByText('Mapping failed')).toBeNull()
+  })
+
+  it("a run's first map the pane took is forgotten when the pane loads again: on the map it then attaches to, no other run's world is fetched (FR5-1)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile })
+    await mount()
+    const event = { root: '/repo', projectKey: 'k' }
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 2 }) // another run's first map: taken
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await act(async () => { compile.resolve({ success: false, error: 'Mapping failed' }) })
+    await settle()
+    b.api.worldAttach.mockResolvedValue(ok(2))
+    fireEvent.click(screen.getByTestId('world-retry')) // loads again: run 2's first map, and the pane attaches to run 2
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(worldCompile).toHaveBeenCalledTimes(1)
+    const gets = b.api.worldGet.mock.calls.length
+    await b.updated({ ...event, run: 3 })
+    expect(b.api.worldGet.mock.calls.length).toBe(gets)
+  })
+
   it('does not show compile A progress as relayout B progress for the same project (Codex R4 probe worldProgressView)', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
@@ -3671,7 +3814,7 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
   })
 
-  it("the run's own first map loads and keeps its bar; another run's first map or failure never touches the pane; its own failure does", async () => {
+  it("the run's own first map loads and keeps its bar; another run's first map shows only while the pane is on none or on another run's (FR5-1), no other run's failure touches it, and its own failure does", async () => {
     const compile = deferred<Res<WorldDoc>>()
     const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
     const worldGet = vi.fn(async () => ok<WorldDoc | null>(null))
@@ -3682,16 +3825,22 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     b.progress({ ...event, run: 1, ask, stage: 'structure', pct: 20 })
     worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
     const gets = worldGet.mock.calls.length
-    await b.updated({ ...event, run: 2, ask: ask + 1, provisional: true }) // another pane's run: not even fetched
-    await b.updated({ ...event, run: 3, provisional: true }) // a run no pane here asked for
+    await b.updated({ ...event, run: 3, error: 'Not its map' }) // a failure of a run whose map the pane does not show
+    await b.updated({ ...event, ask: ask + 1 }) // a call alone (no run) draws no first map: not fetched
     expect(worldGet.mock.calls.length).toBe(gets)
-    await b.updated({ ...event, run: 1, ask, provisional: true })
+    await b.updated({ ...event, run: 2, ask: ask + 1 }) // another pane's run drew the project's first map: shown (FR5-1)
     await settle()
     expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    await b.updated({ ...event, run: 3, error: 'Their compile failed' }) // not the run whose map is shown
+    expect(worldGet.mock.calls.length).toBe(gets + 1)
+    await b.updated({ ...event, run: 1, ask }) // the pane's own run's first map: from now on the map is its own
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    const own = worldGet.mock.calls.length
+    await b.updated({ ...event, run: 2, ask: ask + 1 }) // on its own first map: another run's push is not even fetched
     await b.updated({ ...event, run: 2, ask: ask + 1, error: 'Their compile failed' })
-    await settle()
+    expect(worldGet.mock.calls.length).toBe(own)
     expect(screen.queryByText('Their compile failed')).toBeNull()
-    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
     await b.updated({ ...event, run: 1, ask, error: 'This compile failed' })
     await settle()
     expect(screen.getByText('This compile failed')).toBeInTheDocument()

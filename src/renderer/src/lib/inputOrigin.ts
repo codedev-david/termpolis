@@ -16,6 +16,13 @@
  * to it is a person's and uses it up. Anything else, a program's CPR or DA reply included, is not, however soon it
  * comes. A commit with no text keeps nothing, and a commit xterm never sends is dropped at the next key: xterm sends a
  * pending commit in that key's own handling, which the key's event already tags.
+ *
+ * A key an IME gives keyCode 229 outside a composition (a digit or a mark typed with the IME on) is read the same late
+ * way (FLAKES R6, FR5-3): xterm's CompositionHelper notes the textarea's value at the key and, in a 0 ms timer, sends
+ * what the browser changed in it, with no event around it. So each such key keeps the textarea and its value before
+ * the key, and data equal to what xterm makes of the change (the text added, DEL for one removed, or the new value) is a
+ * person's and uses that key up, with every key kept before it. A composition that starts, or a key that is not the
+ * IME's or a modifier, drops them: xterm sends nothing for a key a composition took over, and has sent the rest by then.
  */
 
 /** The events whose handling makes the data xterm emits a person's. */
@@ -23,6 +30,20 @@ const PERSON_EVENTS = new Set(['keydown', 'keypress', 'beforeinput', 'input', 'p
 
 /** Keys that leave an IME's composition going: the IME's own key (229) and Shift, Control and Alt (as xterm's keydown). */
 const KEEPS_COMPOSING = new Set([229, 16, 17, 18])
+/** The IME's own key. */
+const IME_KEY = 229
+/** At most this many IME keys are kept: a key whose change xterm sent nothing for is never matched. */
+const KEYS_KEPT = 16
+
+/** A key xterm reads off its textarea after the event: the textarea, and its value before the key. */
+interface LateKey { area: HTMLTextAreaElement; before: string }
+/** What xterm's CompositionHelper sends for the change a late key made, or null when it sends nothing. */
+const lateData = (k: LateKey): string | null => {
+  const now = k.area.value
+  if (now.length > k.before.length) return now.replace(k.before, '')
+  if (now.length < k.before.length) return '\x7f'
+  return now !== k.before ? now : null
+}
 
 export interface InputOrigin {
   /** Whether `data`, which xterm emits now, is a person's input in this pane. Ask it once for each emission: an IME's
@@ -56,22 +77,47 @@ export function watchInputOrigin(host: HTMLElement, deps: InputOriginDeps = {}):
   let replaying = 0
   /** The text the last composition committed, until xterm sends it (or a key drops it). */
   let committed: string | null = null
+  /** A composition is going (xterm reads no IME key outside one then), and the IME keys xterm has yet to read. */
+  let composing = false
+  let late: LateKey[] = []
   const inHost = (e: Event): boolean => e.target instanceof Node && host.contains(e.target)
   // Captured on the host, so each runs before xterm's own handler on its textarea.
+  const onStart = (e: Event): void => {
+    if (!trusted(e)) return
+    composing = true
+    late = []
+  }
   const onCommit = (e: Event): void => {
     if (!trusted(e)) return
+    composing = false
     const text = (e as CompositionEvent).data
     committed = typeof text === 'string' && text !== '' ? text : null
   }
   const onKey = (e: Event): void => {
-    if (trusted(e) && !KEEPS_COMPOSING.has((e as KeyboardEvent).keyCode)) committed = null
+    if (!trusted(e)) return
+    const code = (e as KeyboardEvent).keyCode
+    if (!KEEPS_COMPOSING.has(code)) {
+      committed = null
+      late = []
+    }
+    // The listener is the host's, so the key's textarea is in the pane.
+    if (code === IME_KEY && !composing && e.target instanceof HTMLTextAreaElement) {
+      late.push({ area: e.target, before: e.target.value })
+      if (late.length > KEYS_KEPT) late.shift()
+    }
   }
+  host.addEventListener('compositionstart', onStart, true)
   host.addEventListener('compositionend', onCommit, true)
   host.addEventListener('keydown', onKey, true)
   return {
     tag: (data) => {
       if (committed !== null && data === committed) {
         committed = null
+        return true
+      }
+      const k = late.findIndex((key) => lateData(key) === data)
+      if (k >= 0) {
+        late = late.slice(k + 1)
         return true
       }
       if (replaying > 0) return true
@@ -84,6 +130,8 @@ export function watchInputOrigin(host: HTMLElement, deps: InputOriginDeps = {}):
     },
     dispose: () => {
       committed = null
+      late = []
+      host.removeEventListener('compositionstart', onStart, true)
       host.removeEventListener('compositionend', onCommit, true)
       host.removeEventListener('keydown', onKey, true)
     },

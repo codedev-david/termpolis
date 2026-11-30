@@ -1032,6 +1032,42 @@ describe('WorldView sign in needed', () => {
     expect(await runSaid()).toBe('updating')
   })
 
+  // FLAKES R6 (FR5-2, Codex review of 728c2946): a run the pane waited on for a project it has left is not waited on for
+  // the next one. A's first mapping or re-layout still going must not keep B's watcher progress off B's bar.
+  for (const [left, start] of [
+    ['a first mapping', async (): Promise<void> => undefined],
+    ['a re-layout', async (): Promise<void> => {
+      fireEvent.click(screen.getByTestId('world-relayout'))
+      fireEvent.click(screen.getByTestId('world-relayout-go'))
+      await settle()
+    }],
+  ] as const) {
+    it(`staleAskSwitch: with ${left} of project A still going, the pane switched to saved project B shows B's progress; A's late answer changes nothing (FR5-2)`, async () => {
+      const compile = deferred<Res<WorldDoc>>()
+      const relayout = deferred<Res<WorldDoc>>()
+      const p = progressHub()
+      const firstMap = left === 'a first mapping'
+      const api = bridge({
+        worldGet: vi.fn(async (r: string) => ok<WorldDoc | null>(r === '/a' && firstMap ? null : { ...minimal(), projectKey: r === '/a' ? 'ka' : 'kb' })),
+        worldCompile: vi.fn(() => compile.promise),
+        worldRelayout: vi.fn(() => relayout.promise),
+        onWorldProgress: p.on,
+        ...exportBits(),
+      })
+      const m = await mount('/a')
+      await start()
+      expect((firstMap ? api.worldCompile : api.worldRelayout)).toHaveBeenCalledWith('/a', expect.any(Number))
+      await m.rerender('/b')
+      expect(api.worldGet).toHaveBeenLastCalledWith('/b')
+      p.emit({ root: '/b', projectKey: 'kb', stage: 'layout', pct: 50 })
+      expect(await runSaid()).toBe('updating')
+      // A's answer, however late, neither clears B's bar nor shows anything on B.
+      await act(async () => { compile.resolve(ok({ ...minimal(), projectKey: 'ka' })); relayout.resolve(ok({ ...minimal(), projectKey: 'ka' })) })
+      await settle()
+      expect(await runSaid()).toBe('updating')
+    })
+  }
+
   it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {
     const first = deferred<Res<WorldDoc>>()
     const again = deferred<Res<WorldDoc>>()

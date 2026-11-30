@@ -418,6 +418,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
    */
   const waitsRef = useRef<string[]>([])
   const shownRef = useRef<string | null>(null)
+  /** The run whose first map the pane shows while it maps with a run of its own, which main then draws none for (FR5-1). */
+  const mapRunRef = useRef<string | null>(null)
   const askFor = (): number => {
     const ask = nextAsk()
     waitsRef.current.push(`a${ask}`)
@@ -531,6 +533,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (docRef.current !== null) viewerRef.current?.cancelActions()
     runGenRef.current++
     heldDocRef.current = null
+    mapRunRef.current = null
     setDoc(null)
     setProposalPick(undefined)
     setError(null)
@@ -555,13 +558,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     let ask: number | null = null
     // A run of the project going as the pane opens on its world (its first map, another pane's re-layout): the pane
     // shows its progress until main says it is over (FR4-1, Opus L3).
-    let attached: string | null = null
     const attach = (): void => {
       api.worldAttach(at).then(
         (r) => {
           if (!live || !r.success || r.data === null) return
-          attached = `r${r.data}`
-          waitsRef.current.push(attached)
+          waitsRef.current.push(`r${r.data}`)
         },
         () => undefined,
       )
@@ -599,7 +600,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       })
     return () => {
       live = false
-      if (attached !== null) settleWait(attached)
+      // Every run the pane waited on was this world's (its first mapping, the run it attached to, a recompile or a
+      // re-layout): the next world waits on none of them, so a late answer of one finds nothing to settle and never keeps
+      // the next world's progress off its bar (FLAKES R6, FR5-2).
+      waitsRef.current = []
     }
   }, [worldRoot, designKey, attempt, refresh])
 
@@ -661,21 +665,39 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       // While the pane waits on a run, another run's world, first map or failure never touches it, nor does a failure
       // no run claims (FR4-1); a world saved with no run (a watcher's) still loads. The bar is the run's: its end clears it.
       const waiting = waitsRef.current.length > 0
-      if (waiting && waitOf(e) === null && (e.ask !== undefined || e.run !== undefined || typeof e.error === 'string')) return
-      // Waiting on nothing, a saved world ends what the bar showed (a watcher's recompile); one that goes on reports again.
-      if (!waiting) setProgress(null)
+      const own = waitOf(e) !== null
       // The run that drew the first map ended without a world (it failed, or the world process stopped).
       const failed = typeof e.error === 'string' ? e.error : null
+      // Main draws one first map per project, so a pane that maps with a run of its own may get none from it: one reopened
+      // while the run of the pane closed before it lists the files (FLAKES R6, FR5-1). While the pane shows no map, or
+      // another run's first map, a run it does not wait on that pushes a world or a first map is fetched and shown (never
+      // its progress), and only that run's failure takes its map off again.
+      const shownNow = docRef.current
+      const adopt = waiting && !own && e.run !== undefined
+        && (shownNow === null || (shownNow.provisional === true && mapRunRef.current !== null))
+        && (failed === null || mapRunRef.current === `r${e.run}`)
+      if (waiting && !own && !adopt && (e.ask !== undefined || e.run !== undefined || failed !== null)) return
+      if (own) mapRunRef.current = null
+      // Waiting on nothing, a saved world ends what the bar showed (a watcher's recompile); one that goes on reports again.
+      if (!waiting) setProgress(null)
       const gen = runGenRef.current
       window.termpolis.worldGet(at).then(
         (res) => {
           if (rootRef.current !== at || runGenRef.current !== gen) return
+          // The pane's own run ended while this was fetched: its answer is what the pane shows.
+          if (adopt && waitsRef.current.length === 0) return
           const got = res.success ? res.data : null
           if (failed !== null) {
             // Only a pane still on a first map (or on none) hears of it: one showing a saved world keeps it as it is.
             const shown = docRef.current
             if (shown !== null && shown.provisional !== true) return
             if (got === null || got.provisional === true) {
+              // Another run's map went with it: the pane's own run goes on, with what main shows now (FR5-1).
+              if (adopt) {
+                mapRunRef.current = null
+                setDoc(got)
+                return
+              }
               setDoc(null)
               setMapping(false)
               setError(failed)
@@ -683,6 +705,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             }
           }
           if (got === null) return
+          // The run whose map or world the pane now shows (once a world shows, the pane takes no other run's push).
+          if (adopt) mapRunRef.current = `r${e.run}`
           // Loading a world stops the answer's tour, so it waits until the answer is over. A first map gives way at once:
           // the answer is computed from the complete world and its tour waits for it (whenComplete), never the reverse.
           // A status-only world stops nothing, so it loads at once, unless a world held back is waiting: it is newer than

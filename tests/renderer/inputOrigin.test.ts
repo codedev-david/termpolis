@@ -162,7 +162,7 @@ describe('watchInputOrigin', () => {
     const added = vi.spyOn(host, 'addEventListener')
     const removed = vi.spyOn(host, 'removeEventListener')
     const origin = watchInputOrigin(host)
-    expect(added.mock.calls.map((c) => c[0]).sort()).toEqual(['compositionend', 'keydown'])
+    expect(added.mock.calls.map((c) => c[0]).sort()).toEqual(['compositionend', 'compositionstart', 'keydown'])
     origin.dispose()
     expect(removed.mock.calls).toEqual(expect.arrayContaining(added.mock.calls))
     expect(removed.mock.calls).toHaveLength(added.mock.calls.length)
@@ -244,5 +244,169 @@ describe('watchInputOrigin with xterm (Codex R4 probes)', () => {
     } finally {
       term.dispose()
     }
+  })
+})
+
+// FLAKES R6 (FR5-3, Codex review of 728c2946): a key an IME gives keyCode 229 outside a composition (a digit or a
+// punctuation mark with the IME on) is read by xterm's CompositionHelper off its textarea in a 0 ms timer of its own,
+// with no event around it and no compositionend before it. It is a person's, so it must be tagged.
+describe('watchInputOrigin with an open xterm (FR5-3)', () => {
+  const opened = (): { term: Terminal; input: HTMLTextAreaElement; writes: Array<[string, boolean]> } => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} })))
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() =>
+      ({ createLinearGradient() {}, fillRect() {}, getImageData: () => ({ data: new Uint8Array(4) }) }) as unknown as RenderingContext) as typeof HTMLCanvasElement.prototype.getContext)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const term = new Terminal({ allowProposedApi: true })
+    term.open(host)
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    const writes: Array<[string, boolean]> = []
+    term.onData((data) => { writes.push([data, origin.tag(data)]) })
+    return { term, input: term.textarea as HTMLTextAreaElement, writes }
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it("imeTimerKey: a key the IME sends as keyCode 229 outside a composition, which xterm's CompositionHelper reads off the textarea in its timer, is tagged; a program reply beside it is not", async () => {
+    vi.useFakeTimers()
+    const { term, input, writes } = opened()
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode: 229 }))
+      input.value += '1' // the browser puts the IME's character in the textarea after the key
+      term.write('\x1b[6n') // the program asks where the cursor is; xterm answers while parsing it
+      await vi.runAllTimersAsync()
+      expect([...writes].sort()).toEqual([['1', true], ['\x1b[1;1R', false]].sort())
+      // The IME's Backspace, read off the textarea the same way, is a person's too; a CPR after it is not.
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode: 229 }))
+      input.value = input.value.slice(0, -1)
+      await vi.runAllTimersAsync()
+      term.write('\x1b[6n')
+      await vi.runAllTimersAsync()
+      expect(writes.slice(2)).toEqual([['\x7f', true], ['\x1b[1;1R', false]])
+    } finally {
+      term.dispose()
+    }
+  })
+})
+
+// FLAKES R6 (FR5-3): the IME keys xterm reads off its textarea later, without xterm: what each one keeps and drops.
+describe('watchInputOrigin and the IME keys xterm reads late (FR5-3)', () => {
+  const ime = (target: EventTarget, keyCode = 229): void => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode })) }
+
+  it("tags what xterm makes of the textarea's change once: the text added, DEL for one removed, or the new value", () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    textarea.value = 'ab'
+    ime(textarea)
+    textarea.value = 'abc'
+    expect(origin.tag('abc')).toBe(false) // not what xterm sends for an added character
+    expect(origin.tag('c')).toBe(true)
+    expect(origin.tag('c')).toBe(false) // used up
+    ime(textarea)
+    textarea.value = 'ab'
+    expect(origin.tag('\x7f')).toBe(true)
+    ime(textarea)
+    textarea.value = 'aX'
+    expect(origin.tag('X')).toBe(false)
+    expect(origin.tag('aX')).toBe(true)
+    // A key that changed nothing: xterm sends nothing, and nothing equal to the textarea is tagged for it.
+    ime(textarea)
+    expect(origin.tag('aX')).toBe(false)
+    expect(origin.tag('')).toBe(false)
+  })
+
+  it('a match uses up that key and every key kept before it, never a later one', () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    ime(textarea) // before ''
+    textarea.value = '1'
+    ime(textarea) // before '1'
+    textarea.value = '12'
+    expect(origin.tag('2')).toBe(true) // the later key
+    expect(origin.tag('12')).toBe(false) // the first one went with it
+    ime(textarea)
+    textarea.value = '123'
+    ime(textarea)
+    textarea.value = '1234'
+    expect(origin.tag('34')).toBe(true) // the earlier key's change: the later one is still kept
+    expect(origin.tag('4')).toBe(true)
+  })
+
+  it('a composition that starts, or a key that is not the IME\'s or a modifier, drops the kept keys; a modifier keeps them', () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    ime(textarea)
+    textarea.value = 'a'
+    textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(origin.tag('a')).toBe(false)
+    // While it goes, the IME's keys are the composition's: xterm reads none of them off the textarea.
+    ime(textarea)
+    textarea.value = 'ab'
+    expect(origin.tag('b')).toBe(false)
+    textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+    ime(textarea)
+    textarea.value = 'abc'
+    ime(textarea, 65)
+    expect(origin.tag('c')).toBe(false)
+    ime(textarea)
+    textarea.value = 'abcd'
+    for (const keyCode of [16, 17, 18]) ime(textarea, keyCode)
+    expect(origin.tag('d')).toBe(true)
+    // A key that is not the IME's keeps nothing of its own, a modifier included: xterm sent its data in its own handling.
+    ime(textarea, 65)
+    ime(textarea, 16)
+    textarea.value = 'abcde'
+    expect(origin.tag('e')).toBe(false)
+  })
+
+  it("keeps no key a script made, none outside the pane or off a textarea, and none after dispose; a script's composition start drops nothing", () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: (e) => e.type !== 'keydown' || (e as KeyboardEvent).key !== 'script' })
+    made.push(origin)
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode: 229, key: 'script' }))
+    textarea.value = 'a'
+    expect(origin.tag('a')).toBe(false)
+    const other = pane()
+    ime(other.textarea)
+    other.textarea.value = 'a'
+    expect(origin.tag('a')).toBe(false)
+    const span = document.createElement('span')
+    host.appendChild(span)
+    ime(span)
+    expect(origin.tag('a')).toBe(false)
+    const scripted = watchInputOrigin(host, { trusted: (e) => e.type !== 'compositionstart' })
+    made.push(scripted)
+    ime(textarea)
+    textarea.value = 'ab'
+    textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    ime(textarea) // not composing, as far as it knows: kept too
+    textarea.value = 'abc'
+    expect(scripted.tag('c')).toBe(true)
+    expect(scripted.tag('b')).toBe(false) // went with the later key
+    ime(textarea)
+    textarea.value = 'abcd'
+    scripted.dispose()
+    expect(scripted.tag('d')).toBe(false)
+  })
+
+  it('keeps the last 16 IME keys, dropping the oldest', () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    for (let i = 0; i < 17; i++) {
+      textarea.value = 'x'.repeat(i)
+      ime(textarea)
+    }
+    textarea.value = 'x'.repeat(16) + 'Y'
+    expect(origin.tag('x'.repeat(16) + 'Y')).toBe(false) // the first key's change (before ''): dropped
+    expect(origin.tag('x'.repeat(15) + 'Y')).toBe(true) // the second key's (before 'x'): the oldest kept
   })
 })
