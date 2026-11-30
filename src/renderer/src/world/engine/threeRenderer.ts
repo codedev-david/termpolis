@@ -3345,7 +3345,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const start = performance.now()
         settleCheck()
         nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
-        wake()
       }, 0)
       wake()
     }, BUFFER_SETTLE_MS)
