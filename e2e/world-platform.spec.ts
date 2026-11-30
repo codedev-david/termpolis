@@ -583,6 +583,12 @@ test.describe.serial('Lumopolis on this platform', () => {
 
   test('9. Design something new opens a design world of three planned parts', async () => {
     test.setTimeout(120_000)
+    // Test 8 is skipped on Windows, so the pane is still open from test 7: close it, so that this is a later open
+    // there too, timed like the others (most people reopen Lumopolis on Windows).
+    if (process.platform === 'win32' && (await pane().count())) {
+      await page.locator('[data-testid="world-close"]').click()
+      await expect(pane()).toHaveCount(0)
+    }
     if (!(await pane().count())) {
       await paletteType(page, 'Open Lumopolis')
       const clickedAt = await page.evaluate(() => Math.round(performance.now()))
