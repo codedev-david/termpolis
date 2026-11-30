@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { BUFFER_SETTLE_MS, createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { focusOpacity } from '../../../src/renderer/src/world/engine/interaction'
+import { RIBBON_SEGMENTS, RIBBON_STATE } from '../../../src/renderer/src/world/engine/batching'
 import { LABEL_MIN_OPACITY } from '../../../src/renderer/src/world/engine/viewMath'
 import { LOOK_CODE } from '../../../src/renderer/src/world/engine/themes'
 import type { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
@@ -305,11 +305,14 @@ function cityWithWire(): SceneModel {
   m.buildings.push(bldg('w', [-6, 0, -10], { look: 'wire' }))
   return m
 }
-const tubeOf = (id: string): THREE.Material => {
-  const pick = withData(worldOf(sceneOf()), 'edgeId').find((o) => o.userData.edgeId === id) as THREE.Mesh
-  // the drawn line shares the pick tube's course: the world child just before it
-  const world = worldOf(sceneOf())
-  return (world.children[world.children.indexOf(pick) - 1] as THREE.Mesh).material as THREE.Material
+/** The ribbon (solid or dashed) that draws every line of that kind (look spec §3.2). */
+const ribbonOf = (kind: 'solid' | 'dashed'): THREE.Mesh => worldOf(sceneOf()).children.find((c) => c.userData.ribbon === kind) as THREE.Mesh
+/** Line `slot`'s state in ribbon `kind` (RIBBON_STATE), the same on all its vertices, or NaN when they differ. */
+const stateOf = (kind: 'solid' | 'dashed', slot: number): number => {
+  const a = ribbonOf(kind).geometry.attributes.aState.array as Float32Array
+  const per = (RIBBON_SEGMENTS + 1) * 2
+  const vs = Array.from(a.slice(slot * per, (slot + 1) * per))
+  return vs.every((v) => v === vs[0]) ? vs[0] : NaN
 }
 const packetsOf = (id: string): THREE.Material[] => {
   const world = worldOf(sceneOf())
@@ -320,17 +323,14 @@ const packetsOf = (id: string): THREE.Material[] => {
 }
 
 describe('threeRenderer focus', () => {
-  it('dims the parts outside the focus (x0.12, labels 0.2, packets x0.06), lights those in it (packets x1.9, tubes by focusOpacity), and clears', () => {
+  it('dims the parts outside the focus (x0.12, labels 0.2, packets x0.06), lights those in it (packets x1.9, lines lit in their ribbon), and clears', () => {
     const r = drawn(cityWithWire())
     look(r, [-6, 22, 30], [-6, 5, 0])
     const world = worldOf(sceneOf())
     const fillOf = (id: string): THREE.MeshStandardMaterial => floorsOf(world, id)[0].material as THREE.MeshStandardMaterial
     const base = fillOf('a').opacity
     const wireSeam = (floorsOf(world, 'w')[0].parent as THREE.Object3D).children[1] as THREE.LineSegments
-    const tube1 = tubeOf('e1')
-    const tube2 = tubeOf('e2')
-    const tb1 = tube1.userData.base as number
-    const tb2 = tube2.userData.base as number
+    expect([stateOf('solid', 0), stateOf('dashed', 0)]).toEqual([RIBBON_STATE.rest, RIBBON_STATE.rest])
     const [p1] = packetsOf('e1')
     const [p2] = packetsOf('e2')
     const pb1 = p1.userData.base as number
@@ -339,8 +339,8 @@ describe('threeRenderer focus', () => {
     expect(fillOf('a').opacity).toBeCloseTo(base)
     expect(fillOf('b').opacity).toBeCloseTo(base * 0.12)
     expect(fillOf('b').userData.f).toBe(0.12)
-    expect(tube1.opacity).toBeCloseTo(focusOpacity(tb1, true))
-    expect(tube2.userData.f).toBeCloseTo(focusOpacity(tb2, false) / tb2) // dashed: its opacity is the pulse's
+    expect(stateOf('solid', 0)).toBe(RIBBON_STATE.lit) // e1, in the focus
+    expect(stateOf('dashed', 0)).toBe(RIBBON_STATE.dimmed) // e2, outside it
     expect(p1.opacity).toBeCloseTo(Math.min(1, pb1 * 1.9))
     expect(p2.opacity).toBeCloseTo(pb2 * 0.06)
     const wireBefore = (wireSeam.material as THREE.Material).opacity
@@ -368,9 +368,57 @@ describe('threeRenderer focus', () => {
     // cleared
     r.setFocus(null)
     expect(fillOf('b').opacity).toBeCloseTo(base)
-    expect(tube1.opacity).toBeCloseTo(tb1)
+    expect([stateOf('solid', 0), stateOf('dashed', 0)]).toEqual([RIBBON_STATE.rest, RIBBON_STATE.rest])
     expect(p1.opacity).toBeCloseTo(pb1)
     expect(p2.opacity).toBeCloseTo(pb2)
+    r.dispose()
+  })
+
+  it('hover changes per-edge state without rebuilding the geometry', () => {
+    const r = drawn()
+    look(r, [-6, 22, 30], [-6, 5, 0])
+    const solid = ribbonOf('solid')
+    const dashed = ribbonOf('dashed')
+    const geos = [solid.geometry, dashed.geometry]
+    const positions = [solid.geometry.attributes.position, dashed.geometry.attributes.position]
+    const state = solid.geometry.attributes.aState as THREE.BufferAttribute
+    const v0 = state.version
+    r.setFocus({ ids: new Set(['a', 'b']), edgeIds: new Set(['e1']), hover: true })
+    expect([stateOf('solid', 0), stateOf('dashed', 0)]).toEqual([RIBBON_STATE.lit, RIBBON_STATE.dimmed])
+    const v1 = state.version
+    expect(v1).toBeGreaterThan(v0) // sent to the GPU again
+    // the same focus again changes nothing: nothing is sent
+    r.setFocus({ ids: new Set(['a', 'b']), edgeIds: new Set(['e1']), hover: true })
+    expect(state.version).toBe(v1)
+    // the tall and low courses (the buildings and districts tiers) share the one state
+    h.frames.step()
+    r.setFocus(null)
+    expect([stateOf('solid', 0), stateOf('dashed', 0)]).toEqual([RIBBON_STATE.rest, RIBBON_STATE.rest])
+    expect(state.version).toBeGreaterThan(v1)
+    // nothing was built again: the same geometries, the same vertex buffers
+    expect([ribbonOf('solid').geometry, ribbonOf('dashed').geometry]).toEqual(geos)
+    expect([ribbonOf('solid').geometry.attributes.position, ribbonOf('dashed').geometry.attributes.position]).toEqual(positions)
+    for (const g of geos) for (const a of Object.values(g.attributes)) if (a !== g.attributes.aState) expect((a as THREE.BufferAttribute).version).toBe(0)
+    r.dispose()
+  })
+
+  it('the ribbon follows the same curve linePoints reports (within 0.5 px at the reference view)', () => {
+    const r = drawn()
+    look(r, [-6, 22, 30], [-6, 5, 0])
+    r.setFocus({ ids: new Set(['a']), edgeIds: new Set() }) // the buildings tier: the lines on the roofs, as linePoints has them
+    h.frames.step()
+    const solid = ribbonOf('solid')
+    solid.updateMatrixWorld()
+    const pos = solid.geometry.attributes.position
+    // e1 is the solid ribbon's slot 0: cross section s's centre is vertex s * 2 (and s * 2 + 1, the same point)
+    const centre = (k: number): { x: number; y: number } => {
+      const s = (k * RIBBON_SEGMENTS) / 20
+      return client(new THREE.Vector3(pos.getX(s * 2), pos.getY(s * 2), pos.getZ(s * 2)).applyMatrix4(solid.matrixWorld))
+    }
+    const centres = Array.from({ length: 19 }, (_, i) => centre(i + 1))
+    const pts = r.linePoints('e1')
+    expect(pts.length).toBeGreaterThan(10)
+    for (const p of pts) expect(Math.min(...centres.map((c) => Math.hypot(c.x - p.x, c.y - p.y)))).toBeLessThan(0.5)
     r.dispose()
   })
 

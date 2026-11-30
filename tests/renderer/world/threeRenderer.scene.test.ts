@@ -736,13 +736,52 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     }
   })
 
-  // KNOWN FAILURE until plan Task 13 (docs/superpowers/plans/2026-11-24-wp-look-holotable.md, Task 13,
-  // "Required acceptance (coordinator ruling 2026-11-27)"): every line is its own draw call (here 400 of
-  // them) until Task 13 merges the conduits into two light ribbons. This flips to passing when the ribbons
-  // land, and Task 13 is not done until it is a plain `it` that passes.
-  it.fails('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
+  // Plan Task 13's required acceptance (coordinator ruling 2026-11-27): the lines are two merged light ribbons, so
+  // their number no longer adds draw calls.
+  it('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat', () => {
     const BUDGET = { high: 80, low: 55, flat: 40 }
     for (const q of TIERS) expect(drawsAt(q, 1, 400).total).toBeLessThanOrEqual(BUDGET[q])
+  })
+
+  it('637 conduits draw in two calls: the solid ribbon and the dashed one', () => {
+    for (const q of TIERS) {
+      const many = drawsAt(q, 1, 637)
+      expect(many.total).toBe(drawsAt(q, 1, 30).total) // more lines, no more draw calls
+      const r = createThreeRenderer(host, { ...DEFAULT_OPTS, quality: q })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(wired(637), emptyText(), false)
+      frames.step()
+      const ribbons = worldOf(lastScene()).children.filter((c) => c.userData.ribbon !== undefined) as THREE.Mesh[]
+      expect(ribbons.map((m) => m.userData.ribbon)).toEqual(['solid', 'dashed'])
+      expect(ribbons.every((m) => m.visible && m.renderOrder === LINE_ORDER)).toBe(true)
+      const before = r.drawnCounts().drawCalls
+      for (const m of ribbons) m.visible = false
+      r.requestFrame()
+      frames.step()
+      expect(before - r.drawnCounts().drawCalls).toBe(2)
+      // every line is in one of them, the dashed ones (every third here) in the dashed one
+      const ms = r.motionState()
+      expect(ms.ribbons.solid.length + ms.ribbons.dashed.length).toBe(637)
+      expect(ms.ribbons.dashed).toEqual(Array.from({ length: 637 }, (_, i) => `e${i}`).filter((_, i) => i % 3 === 0))
+      r.dispose()
+    }
+  })
+
+  it('an empty ribbon is not drawn, and a city without lines adds no ribbon draw call', () => {
+    const r = createThreeRenderer(host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    const solidOnly = wired(0)
+    solidOnly.conduits = [conduit('s', [-6, 9, 0], [6, 6, 4])]
+    r.draw(solidOnly, emptyText(), false)
+    frames.step()
+    const ribbonsOf = (): THREE.Mesh[] => worldOf(lastScene()).children.filter((c) => c.userData.ribbon !== undefined) as THREE.Mesh[]
+    expect(ribbonsOf().map((m) => [m.userData.ribbon, m.visible])).toEqual([['solid', true], ['dashed', false]])
+    expect(r.motionState().ribbons).toEqual({ solid: ['s'], dashed: [] })
+    r.draw(wired(0), emptyText(), false)
+    frames.step()
+    expect(ribbonsOf().map((m) => m.visible)).toEqual([false, false])
+    expect(r.motionState().ribbons).toEqual({ solid: [], dashed: [] })
+    r.dispose()
   })
 
   it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {

@@ -40,6 +40,8 @@ import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
+import type { WorldDoc } from '../src/shared/world/types'
+import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles } from './helpers/world'
 
@@ -896,6 +898,7 @@ interface Visual {
   platformSides: Record<string, number>; platformLights: number
   floorOrder: Record<string, string[]>; orbs: string[]; exploded: string | null; explodeGap: number
   flight: { active: boolean; t: number; eased: number }; lineLabels: number
+  ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null
 }
 interface MotionDoc { buildings: { id: string; floors: { name: string }[] }[]; externals: { id: string }[]; edges: { id: string }[]; districts: { id: string }[] }
 type Cam = { pos: number[]; target: number[] }
@@ -949,6 +952,24 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     }, fx.dir)
     expect(motionDoc.buildings.length).toBeGreaterThan(1)
     await toOverview()
+  })
+
+  test('a dash means only a guess or a plan: the dashed ribbon holds exactly the lines the claims call one (look spec 3.2)', async () => {
+    await toOverview()
+    // motionDoc is the whole saved world (worldGet), typed here only by the fields the other tests read.
+    const doc = motionDoc as unknown as WorldDoc
+    const byId = new Map(doc.edges.map((e) => [e.id, e]))
+    const proposed = new Set(doc.buildings.filter((b) => b.status === 'proposed').map((b) => b.id))
+    const { ribbons } = await visual()
+    const drawn = [...ribbons.solid, ...ribbons.dashed]
+    // Every line of the world is drawn, in one ribbon only, and none that the world does not hold.
+    expect(drawn.length).toBeGreaterThan(0)
+    expect(new Set(drawn).size).toBe(drawn.length)
+    expect(drawn.filter((id) => !byId.has(id))).toEqual([])
+    // Dashed: a line touching a planned part, or whose claims are none of them seen, or mostly inferred.
+    const guess = drawn.filter((id) => conduitStyle(doc, byId.get(id)!, undefined, proposed).dashed)
+    expect([...ribbons.dashed].sort()).toEqual([...guess].sort())
+    test.info().annotations.push({ type: 'ribbons', description: `${ribbons.solid.length} solid, ${ribbons.dashed.length} dashed` })
   })
 
   test('the first double-click on a building explodes it floor by floor, and selects no page text', async () => {
