@@ -16,7 +16,7 @@ import { runAgyStep } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
-import { ACCEPT_MARK, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastPromptMark } from '../../src/main/shellIntegration'
+import { ACCEPT_MARK, BUF_MARK_HEAD, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
 import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, shellUnhooked, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR, NO_HOOK_WHY, REFUSAL_SAYS } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
@@ -675,9 +675,10 @@ describe('the gate', () => {
     expect(rule(drawn, typed.replace('claude-b', 'claude-c'))).toBe('screen-mismatch')
     expect(rule(drawn, typed.slice(0, -1))).toBe('screen-mismatch')
     expect(rule(drawn, typed + 'x')).toBe('screen-mismatch')
-    // (3) The cursor where the joined text ends. Extra text right of the cursor on its row; the cursor a cell back from the end.
-    expect(rule(at(zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBe('screen-mismatch')
-    expect(rule(drawn + `${E}[D`, typed.slice(0, -1))).toBe('screen-mismatch')
+    // (3) The cursor where the joined text ends. Extra text right of the cursor on its row; the cursor a cell back from the end. All that
+    // differs is text after the cursor, which no buffer mark says is none of the line (option (b), below): 'after-cursor'.
+    expect(rule(at(zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBe('after-cursor')
+    expect(rule(drawn + `${E}[D`, typed.slice(0, -1))).toBe('after-cursor')
     // A full row followed by extra text on the next row: a 5-column prompt, so the draft ends at the last column of its third row, and
     // "extra" redrawn on the fourth; the cursor back at the draft's end (its last cell printed again, the wrap pending). The joined line
     // goes on past the cursor, though xterm's (no wrap flag on the redrawn row) ends there.
@@ -685,12 +686,12 @@ describe('the gate', () => {
     expect((5 + typed.length) % cols).toBe(0)
     const back = (line: string): string => `${E}[1A${E}[${cols}G${line.slice(-1)}`
     expect(rule(five(zle(typed, 5, cols)), typed)).toBeNull()
-    expect(rule(five(zle(typed + 'extra', 5, cols)) + back(typed), typed)).toBe('screen-mismatch')
+    expect(rule(five(zle(typed + 'extra', 5, cols)) + back(typed), typed)).toBe('after-cursor')
     // One logical line to xterm, the same: the draft fills the prompt's row and "XYZ" is redrawn on the next. Before ruling 3 the gate
     // took it (xterm's line ends at the cursor); the line joined through the soft wrap does not.
     const row = typed.slice(0, 18)
     expect(rule(at(zle(row, 22, cols)), row)).toBeNull()
-    expect(rule(at(zle(row + 'XYZ', 22, cols)) + back(row), row)).toBe('screen-mismatch')
+    expect(rule(at(zle(row + 'XYZ', 22, cols)) + back(row), row)).toBe('after-cursor')
     // No draft: only one logical line, as before (the soft wrap is the draft's alone).
     expect(rule(drawn, null)).toBe('screen-mismatch')
     expect(rule(at(typed.slice(0, 10)), null)).toBeNull()
@@ -698,7 +699,8 @@ describe('the gate', () => {
     // draft's end. Text after the cursor, refused as before ruling 3 where it is on the cursor's row or a row xterm wraps to (H7-1 (c));
     // and now also where the draft fills its row and the suggestion is on the next one, joined by a soft wrap, which the gate before
     // ruling 3 took (it did not look past such a break). The probe (the account line's first ECHO_PROBE_CHARS) is what a second switch
-    // types where the first switch's line is in the history: the switch stops at screen-mismatch with the probe left on the line.
+    // types where the first switch's line is in the history: with no buffer mark the switch stops at 'after-cursor' (its card says clearing
+    // the line won't help), the probe left on the line.
     const DIM = `${E}[2m`
     const OFF = `${E}[0m`
     const probeText = typed.slice(0, 16)
@@ -706,9 +708,9 @@ describe('the gate', () => {
     const suggested = (rest: string): string => at(`${probeText}${DIM}${rest}${OFF}${E}[1;39H`)
     expect(rule(at(probeText), probeText)).toBeNull()
     expect(rule(suggested(''), probeText)).toBeNull()
-    expect(rule(suggested(typed.slice(16, 17)), probeText)).toBe('screen-mismatch')
-    expect(rule(suggested(typed.slice(16)), probeText)).toBe('screen-mismatch')
-    expect(rule(at(row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBe('screen-mismatch')
+    expect(rule(suggested(typed.slice(16, 17)), probeText)).toBe('after-cursor')
+    expect(rule(suggested(typed.slice(16)), probeText)).toBe('after-cursor')
+    expect(rule(at(row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBe('after-cursor')
     expect(rule(at(row) + back(row), row)).toBeNull()
     // lineEntered (the lead's R8 ruling): its screen reading takes the soft wrap as a wrap too, so zsh's redraw is no line entered and
     // lifts no veto from an agent key. Each screen above whose line is one joined so, with an OS answer naming the proven agent (which
@@ -725,6 +727,130 @@ describe('the gate', () => {
     expect(lineEntered(io(drawn + '\r\n' + FRAME), 'probe')).toBe(true)
     expect(lineEntered(io(at(typed.slice(0, 18) + '\r\n' + typed.slice(18))), 'probe')).toBe(true)
     expect(rule(drawn + '\r\n' + FRAME, typed)).toBe('screen-mismatch')
+  })
+
+  // HOLD-C R8 option (b) (the lead's ruling): zsh's buffer mark (shellIntegration.ts), printed by its line-pre-redraw hook before each
+  // redraw of the line, ZLE's CURSOR and ${#BUFFER}. Text after the cursor passes only where the latest one, after the prompt's mark and
+  // at or after where the output ended as the gate's last key went out, says CURSOR == #BUFFER == the draft's length; the text up to the
+  // cursor exactly the prompt's head and the draft; wrapped rows by the soft rule as before. With none, as before: 'after-cursor'.
+  it('zsh\'s buffer mark (HOLD-C R8 option (b)): text after the cursor passes only on its word that the line ends at the cursor', () => {
+    const cols = 40
+    const rule = (raw: string, draft: string | null, typedAt: number | null = 0): string | null =>
+      promptRule(probe(raw, { cols, rows: 10 }).io, 'probe', 0, draft, typedAt)
+    const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
+    const at = (tail: string): string => REPORT + 'runner@host project % ' + HOOKED_MARK + tail
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const typed = ACCOUNT_LINE
+    const n = typed.length
+    const probeText = typed.slice(0, 16)
+    const suggested = (rest: string, pre = ''): string => at(`${pre}${probeText}${DIM}${rest}${OFF}${E}[1;39H`)
+    const back = (line: string): string => `${E}[1A${E}[${cols}G${line.slice(-1)}`
+    const row = typed.slice(0, 18)
+    // The second switch's probe, the rest of the account line suggested after it: passes on a mark that says the cursor ends a 16-character line.
+    const good = suggested(typed.slice(16), bm(16, 16))
+    expect(rule(good, probeText)).toBeNull()
+    // A mark counts from where the output ended as the gate's last key went out: printed there, yes; one character before it, no.
+    expect(rule(good, probeText, good.indexOf(BUF_MARK_HEAD))).toBeNull()
+    expect(rule(good, probeText, good.indexOf(BUF_MARK_HEAD) + 1)).toBe('after-cursor')
+    // No key of this gate's (typedAt null: the line clear, the first key, is refused at a right prompt as before), or no draft: none counts.
+    expect(rule(good, probeText, null)).toBe('after-cursor')
+    expect(rule(good, null)).toBe('screen-mismatch')
+    // A mark before the prompt's is an older line's.
+    expect(rule(REPORT + bm(16, 16) + 'runner@host project % ' + HOOKED_MARK + `${probeText}${DIM}${typed.slice(16)}${OFF}${E}[1;39H`, probeText)).toBe('after-cursor')
+    // The mark says the cursor is short of the line's end, the line is longer, both more, both less: refused, the line not the draft.
+    for (const [c, l] of [[15, 16], [16, 17], [17, 17], [15, 15]]) expect(rule(suggested(typed.slice(16), bm(c, l)), probeText), `${c};${l}`).toBe('screen-mismatch')
+    // The latest mark is the one read.
+    expect(rule(suggested(typed.slice(16), bm(16, 16) + bm(15, 16)), probeText)).toBe('screen-mismatch')
+    expect(rule(suggested(typed.slice(16), bm(15, 16) + bm(16, 16)), probeText)).toBeNull()
+    // The text up to the cursor exactly the head and the draft, the mark or not.
+    expect(rule(good, typed.slice(0, 15) + 'X')).toBe('screen-mismatch')
+    // Wrapped rows: the soft rule as before. The draft filling its row, the suggestion redrawn on the next; the whole line past the margin
+    // with a suggestion, or other text, after the cursor; the same with nothing after it.
+    expect(rule(at(bm(18, 18) + row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed, 22, cols) + DIM + ' sugg' + OFF + `${E}[5D`), typed)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed, 22, cols)), typed)).toBeNull()
+    // A hard line feed is two lines, the mark or not.
+    expect(rule(at(bm(n, n) + typed.slice(0, 18) + '\r\n' + typed.slice(18)), typed)).toBe('screen-mismatch')
+    expect(rule(at(bm(n, n) + typed.slice(0, 18) + '\r\n' + zle(typed.slice(18), 0, cols)), typed)).toBe('screen-mismatch')
+    // The length in characters, as ZLE counts them: an astral character is one, not two UTF-16 units.
+    expect(rule(at(bm(3, 3) + 'a\u{1D400}b' + DIM + 'cd' + OFF + `${E}[2D`), 'a\u{1D400}b')).toBeNull()
+    expect(rule(at(bm(4, 4) + 'a\u{1D400}b' + DIM + 'cd' + OFF + `${E}[2D`), 'a\u{1D400}b')).toBe('screen-mismatch')
+    // Nothing after the cursor: as before.
+    expect(rule(at(probeText), probeText)).toBeNull()
+    expect(rule(at(probeText), probeText, null)).toBeNull()
+  })
+
+  it('a buffer mark forged in program output (another nonce, none, the kept head itself) is void, and the suggestion is refused (option (b))', () => {
+    const nonce = '0123456789abcdef'.repeat(2)
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const probeText = ACCOUNT_LINE.slice(0, 16)
+    // What main keeps: the shell's output through its filter.
+    const kept = (b: string): string => {
+      const f = createPromptMarkFilter(nonce)
+      return f.push(REPORT + 'runner@host project % ' + `${E}]7378;${nonce};H\x07` + b + `${probeText}${DIM}${ACCOUNT_LINE.slice(16)}${OFF}${E}[1;39H`) + f.flush()
+    }
+    const rule = (raw: string): string | null => promptRule(probe(raw, { cols: 40, rows: 10 }).io, 'probe', 0, probeText, 0)
+    expect(rule(kept(`${E}]7378;${nonce};B;16;16\x07`))).toBeNull()
+    for (const forged of [`${E}]7378;${'e'.repeat(32)};B;16;16\x07`, `${E}]7378;;B;16;16\x07`, `${E}]7378;B;16;16\x07`, `${BUF_MARK_HEAD};B;16;16\x07`,
+      `${E}]7378;${nonce.slice(0, 31)};B;16;16\x07`, `${E}]7378;${nonce};B;16;16x\x07`]) {
+      const raw = kept(forged)
+      expect(raw, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD)
+      expect(rule(raw), JSON.stringify(forged)).toBe('after-cursor')
+    }
+  })
+
+  it('a gate typing at zsh with a suggestion after the cursor: every key goes out with the buffer mark before each redraw; without it, after-cursor (option (b))', async () => {
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const history = 'claude --resume ' + NEW_ID
+    const typing = 'claude --res'
+    for (const marked of [true, false]) {
+      let line = ''
+      // zsh's redraw of each key: its buffer mark, the key, the rest of the history's line dim, the cursor put back to the line's end.
+      const p = probe(prompted('% '), {
+        alone: () => true,
+        onWrite: (key, raw) => {
+          line += key
+          const rest = history.startsWith(line) ? history.slice(line.length) : ''
+          const len = [...line].length
+          return raw + (marked ? `${BUF_MARK_HEAD};B;${len};${len}\x07` : '') + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+        },
+      })
+      const gate = gateOf(p.io)
+      const went: boolean[] = []
+      for (const ch of typing) went.push(await gate.write('shell', ch))
+      if (marked) {
+        expect(went.every(Boolean)).toBe(true)
+        expect(p.keys.join('')).toBe(typing)
+        expect(gate.typed).toBe(typing)
+      } else {
+        // The first key, at an empty line, goes; the second meets the suggestion the first drew.
+        expect(went).toEqual([true, ...Array(typing.length - 1).fill(false)])
+        expect(p.keys).toEqual(['c'])
+        expect(gate.lastRefusal).toBe('after-cursor')
+      }
+    }
+  })
+
+  it('typeAtPrompt: a probe refused at a suggestion with no buffer mark gets no take-back, and the card says what was left (option (b))', async () => {
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const LINE = 'claude --resume ' + NEW_ID
+    const p = probe(prompted('% '), {
+      alone: () => true,
+      onWrite: (key, raw) => {
+        if (key === LINE_CLEAR.posix) return raw
+        const rest = LINE.startsWith(key) ? LINE.slice(key.length) : ''
+        return raw + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+      },
+    })
+    const r = await typeAtPrompt(p.io, 'probe', 'posix', LINE, 0, Infinity, false, gateOf(p.io), {})
+    expect(r).toEqual({ outcome: 'unauthorized', refusal: 'after-cursor', left: LINE.slice(0, ECHO_PROBE_CHARS) })
+    expect(p.keys).toEqual([LINE_CLEAR.posix, LINE.slice(0, ECHO_PROBE_CHARS)])
+    expect(p.keys.join('')).not.toContain('\x7f')
   })
 
   it('macOS and Linux (H6-3): the screen from the mark to the cursor one logical line ending in the draft; an accepted mark vetoes', async () => {
@@ -1245,6 +1371,104 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
     expect(lastPromptMark(`${H}\x07`)).toEqual({ at: 0, len: H.length + 1, hooked: false, tail: null })
     expect(lastPromptMark(H)).toEqual({ at: 0, len: H.length, hooked: false, tail: null })
     expect(lastPromptMark('no mark')).toBeNull()
+  })
+
+  // HOLD-C R8 option (b): zsh's buffer mark, `<nonce>;B;<cursor>;<length>`. Trusted as the other marks are: this nonce only, rewritten to
+  // the same length, no state changed and heard by no onMark (agentProof.ts counts prompts and accepted lines, never redraws).
+  it('a buffer mark: this nonce\'s ";B;<cursor>;<length>", BEL or ST, kept the same length under BUF_MARK_HEAD; no state, no onMark', () => {
+    const heard: string[] = []
+    const f = createPromptMarkFilter(nonce, (k) => heard.push(k))
+    for (const term of ['\x07', `${E}\\`]) {
+      const b = `${E}]7378;${nonce};B;16;123456${term}`
+      const out = f.push('a' + b + 'b')
+      expect(out).toBe('a' + BUF_MARK_HEAD + ';B;16;123456' + term + 'b')
+      expect(out).toHaveLength(b.length + 2)
+    }
+    expect(BUF_MARK_HEAD).toHaveLength(PROMPT_MARK_HEAD.length)
+    expect(BUF_MARK_HEAD.slice(7)).toBe('b'.repeat(PROMPT_NONCE_CHARS))
+    expect(f.state()).toEqual({ marks: 0, entered: false, hooked: false, continuation: false })
+    expect(heard).toEqual([])
+    // At a prompt, an accepted line after it: the buffer mark changes neither.
+    f.push(`${E}]7378;${nonce};H\x07`)
+    expect(f.push(`${E}]7378;${nonce};B;0;0\x07`)).toBe(BUF_MARK_HEAD + ';B;0;0\x07')
+    expect(f.state()).toEqual({ marks: 1, entered: false, hooked: true, continuation: false })
+    f.push(`${E}]7378;${nonce};C\x07` + `${E}]7378;${nonce};B;3;3\x07`)
+    expect(f.state()).toEqual({ marks: 1, entered: true, hooked: true, continuation: false })
+    f.push(`${E}]7378;${nonce};2\x07` + `${E}]7378;${nonce};B;3;3\x07`)
+    expect(f.state().continuation).toBe(true)
+    expect(heard).toEqual(['prompt', 'accepted', 'continuation'])
+    // Malformed: void, and no buffer mark kept.
+    for (const bad of [';B', ';B;', ';B;5', ';B;5;', ';B;a;1', ';B;1;a', ';B;1234567;1', ';B;1;1234567', ';B;1;2;3', ';b;1;2', ';B;-1;2', ';B;1;2x', ';B ;1;2', ';B;;2', ';B;1;', ';BB;1;2']) {
+      const g = createPromptMarkFilter(nonce)
+      const out = g.push(`${E}]7378;${nonce}${bad}\x07`) + g.flush()
+      expect(out, JSON.stringify(bad)).toContain(`${E}]7379;`)
+      expect(out, JSON.stringify(bad)).not.toContain(BUF_MARK_HEAD)
+      expect(g.state().marks, JSON.stringify(bad)).toBe(0)
+    }
+    // Forged: another nonce, a cut one, none, the kept head itself.
+    for (const forged of [`${E}]7378;${'e'.repeat(32)};B;1;1\x07`, `${E}]7378;${nonce.slice(1)};B;1;1\x07`, `${E}]7378;;B;1;1\x07`, `${E}]7378;B;1;1\x07`, BUF_MARK_HEAD + ';B;1;1\x07']) {
+      const g = createPromptMarkFilter(nonce)
+      const out = g.push(forged) + g.flush()
+      expect(out, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD)
+      expect(lastBufferMark(out), JSON.stringify(forged)).toBeNull()
+    }
+    // A shell given no nonce: void.
+    const z = createPromptMarkFilter(null)
+    expect(z.push(`${E}]7378;${nonce};B;1;1\x07`)).not.toContain(BUF_MARK_HEAD)
+  })
+
+  it('a buffer mark split over chunks at any cut is read whole; a cut one is held while it may still be one, then voided', () => {
+    const text = 'x' + `${E}]7378;${nonce};B;12;345\x07` + 'y'
+    for (let cut = 0; cut <= text.length; cut++) {
+      for (let cut2 = cut; cut2 <= text.length; cut2 += 3) {
+        const f = createPromptMarkFilter(nonce)
+        expect(f.push(text.slice(0, cut)) + f.push(text.slice(cut, cut2)) + f.push(text.slice(cut2)) + f.flush(), `${cut} ${cut2}`).toBe('x' + BUF_MARK_HEAD + ';B;12;345\x07y')
+      }
+    }
+    for (const open of [';', ';B', ';B;', ';B;12', ';B;12;', ';B;123456;654321']) {
+      const h = createPromptMarkFilter(nonce)
+      expect(h.push('z' + `${E}]7378;${nonce}${open}`), JSON.stringify(open)).toBe('z')
+      expect(h.flush(), JSON.stringify(open)).toContain(`${E}]7379;`)
+    }
+    for (const open of [';Bx', ';B;a', ';B;1234567', ';B;1;1234567', ';B;1;2;', ';B;;;']) {
+      const g = createPromptMarkFilter(nonce)
+      expect(g.push(`${E}]7378;${nonce}${open}`), JSON.stringify(open)).toContain(`${E}]7379;`)
+    }
+  })
+
+  it('no forged sequence, in any chunking, comes out as a buffer mark (seeded)', () => {
+    const rnd = mulberry32(7380)
+    const pieces = [`${E}]7378;`, nonce.slice(0, 8), nonce, 'b'.repeat(32), ';B;1;2', ';B;', '12', ';', '\x07', `${E}\\`, 'text', BUF_MARK_HEAD.slice(0, 10), BUF_MARK_HEAD]
+    for (let seed = 0; seed < 300; seed++) {
+      let s = ''
+      const n = 1 + Math.floor(rnd() * 8)
+      for (let i = 0; i < n; i++) s += pieces[Math.floor(rnd() * pieces.length)]
+      if (s.includes(`${E}]7378;${nonce};B`)) continue
+      const f = createPromptMarkFilter(nonce)
+      let out = ''
+      let i = 0
+      while (i < s.length) {
+        const step = 1 + Math.floor(rnd() * 12)
+        out += f.push(s.slice(i, i + step))
+        i += step
+      }
+      out += f.flush()
+      expect(out.includes(BUF_MARK_HEAD), JSON.stringify(s)).toBe(false)
+    }
+  })
+
+  it('lastBufferMark reads the latest buffer mark\'s cursor and length to its BEL or ST; a cut or malformed latest one is none', () => {
+    const H = BUF_MARK_HEAD
+    expect(lastBufferMark('x' + H + ';B;3;4\x07')).toEqual({ at: 1, cursor: 3, length: 4 })
+    expect(lastBufferMark(H + `;B;123456;654321${E}\\`)).toEqual({ at: 0, cursor: 123456, length: 654321 })
+    expect(lastBufferMark(H + ';B;1;1\x07' + H + ';B;2;20\x07')).toEqual({ at: H.length + 7, cursor: 2, length: 20 })
+    expect(lastBufferMark(H + ';B;1;1\x07' + H + ';B;2;')).toBeNull()
+    expect(lastBufferMark(H + ';B;2;2')).toBeNull()
+    expect(lastBufferMark(H + ';B;1234567;1\x07')).toBeNull()
+    expect(lastBufferMark(H + ';B;1;2;3\x07')).toBeNull()
+    expect(lastBufferMark(H + `;B;1;2${E}x`)).toBeNull()
+    expect(lastBufferMark(PROMPT_MARK_HEAD + ';B;1;2\x07')).toBeNull()
+    expect(lastBufferMark('no mark')).toBeNull()
   })
 })
 

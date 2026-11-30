@@ -370,6 +370,9 @@ export type SwitchRefusal =
   /** The prompt's line is not exactly what the switch typed there (text typed by someone else, text right of the cursor, a line the
    *  prompt broke). */
   | 'screen-mismatch'
+  /** The prompt's line is exactly what the switch typed, with text drawn after the cursor that nothing says is or isn't part of the line
+   *  (a suggestion from the history, a right prompt, text typed there): no buffer mark from the shell (HOLD-C R8, option (b)). */
+  | 'after-cursor'
   /** A shell that prints no accepted mark (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). */
   | 'no-hook'
   /** The shell's screen never stayed quiet long enough to be read. */
@@ -416,6 +419,11 @@ export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
   'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
   'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',
   'screen-mismatch': 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again.',
+  // HOLD-C R8 option (b), condition 4: the copy is the lead's to sign off (signoff-decisions.md).
+  'after-cursor': 'The shell is showing text after the cursor, such as a suggestion from your history or a prompt on the right, and Termpolis '
+    + 'can\'t tell whether it is part of the line. If it is text you typed, clear the line and press Try again. If it is a suggestion, '
+    + 'clearing the line won\'t help, because it comes back as soon as Termpolis types: quit the agent and start it again on the other '
+    + 'account. To let Termpolis switch it for you, run the agent in zsh 5.3 or later on this computer, or turn suggestions off in this shell.',
 }
 
 /** The sentences a card adds for a gate's refusal and for what its keys left typed (H7-6); '' for neither. */

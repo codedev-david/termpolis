@@ -99,14 +99,14 @@ describe('Codex R5 probes (hold-c-round5.test.ts), each refused by the one rule 
     expect(gate.left).toBe('claude')
   })
 
-  it(':46 text right of the cursor (Unix): the line is not the gate\'s with the cursor at its end, screen-mismatch', async () => {
+  it(':46 text right of the cursor (Unix): the line is not the gate\'s with the cursor at its end, refused (after-cursor: no buffer mark, HOLD-C R8 option (b))', async () => {
     const p = probe(REPORT + '$ ' + HOOKED_MARK)
     const gate = gateOf(p.io)
     expect(await gate.write('shell', 'claude')).toBe(true)
     p.print(`claude; echo USER${E}[11D`)
     expect(await gate.write('shell', '\r')).toBe(false)
     expect(p.keys).toEqual(['claude'])
-    expect(gate.lastRefusal).toBe('screen-mismatch')
+    expect(gate.lastRefusal).toBe('after-cursor')
   })
 
   it(':52 a hard line feed after a full row, at bash\'s PS2: the continuation mark says the line is not entered (H7-2, Opus R6 L3)', () => {
@@ -260,12 +260,13 @@ describe('Opus R6 M1 and L1-L5', () => {
 
   // The real-PTY runs (a32de506) on macOS and Ubuntu: zsh's ZLE, a line filling its row to the last column, draws its margin as a space
   // that wraps, a carriage return and an erase from the new row's first cell, which clears that row's wrap flag as xterm's does
-  // (terminalScreen.test.ts 'wrap flags'). The rows are not joined by a real autowrap, so the gate's Enter is refused, never typed on a
-  // guess; the same line one cell shorter is one logical line and its Enter is written.
-  it('L3: zsh\'s margin redraw after a full row is no real autowrap, so the Enter is refused', async () => {
+  // (terminalScreen.test.ts 'wrap flags'). Since HOLD-C R8 ruling 3 that break is a soft wrap (the cursor reached the row by an autowrap,
+  // no line feed since), which the gate takes for its draft alone: the screen is exactly the draft, so the Enter is written, as for the
+  // line one cell shorter. A line feed after the full row instead is a new line, and the Enter is refused, never typed on a guess.
+  it('L3: zsh\'s margin redraw after a full row is a soft wrap the gate takes for its draft; a line feed there is refused', async () => {
     const line = 'for' + ' '.repeat(25) + 'x in 1; do'
-    for (const [margin, want] of [[` \r${E}[K`, false], ['', true]] as const) {
-      const typed = margin ? line : line.slice(1)
+    for (const [margin, want] of [[` \r${E}[K`, true], ['', true], ['\r\n', false]] as const) {
+      const typed = margin === '' ? line.slice(1) : line
       const p = probe(REPORT + '$ ' + HOOKED_MARK, { cols: 40, onWrite: (key, raw) => raw + (key === '\r' ? '' : key + margin) })
       const gate = gateOf(p.io)
       expect(await gate.write('shell', typed)).toBe(true)

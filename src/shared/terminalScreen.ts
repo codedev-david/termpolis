@@ -275,9 +275,11 @@ export class TerminalScreen {
 
   /** Whether row `r` continues the one above: reached by a real autowrap, with no line feed into it since (HOLD-C R7 H7-1 (d), Opus R6
    *  L3). A row above that is merely full does not join them: a hard line break after a full row is a new line (readline 5's line feed
-   *  where a row fills breaks the line here, and the switch refuses). */
+   *  where a row fills breaks the line here, and the switch refuses). An index (ESC D) or next line (ESC E) into the row is a line feed
+   *  too: xterm keeps its wrap flag (wrappedRows), the gate does not join (the row's reached flag, which they clear). */
   private wraps(r: number): boolean {
-    return this.main.grid[r].wrapped === true
+    const row = this.main.grid[r]
+    return row.wrapped === true && row.reached === true
   }
 
   /** Whether the break above row `r` is a soft wrap (HOLD-C R8 ruling 3): the row above filled to its last column, the cursor passed it
