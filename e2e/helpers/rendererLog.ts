@@ -5,13 +5,15 @@
  * `recordRenderer(app)` listens to every window the app has and every one it opens later; launchWorldApp
  * calls it, so a spec that launches through it records from the start. `attachRendererLogOnFailure()` is
  * called once at the top of a spec file: a failed test gets everything recorded since the file began,
- * with a marker where the test started, as `renderer-log.txt`.
+ * with a marker where the test started, as `renderer-log.txt`. `rendererLog()` reads the same lines, from the file's
+ * start: a worker runs several spec files in turn, and another file's lines are not this one's.
  */
 import { test, type ElectronApplication, type Page } from '@playwright/test'
 
 const lines: string[] = []
-/** Where the current spec file's launch began in `lines` (one worker runs one file at a time). */
+/** Where the current spec file's launch began in `lines` (one worker runs one file at a time), and that file. */
 let fileStart = 0
+let fileOf: string | undefined
 const watched = new WeakSet<Page>()
 const started = Date.now()
 
@@ -38,16 +40,24 @@ export function recordRenderer(app: ElectronApplication): void {
   app.on('window', recordPage)
 }
 
-/** The lines recorded so far (a copy). */
+/**
+ * The lines recorded since the calling spec file began (a copy): never an earlier file's, which the same worker ran
+ * before it (OF-3: an earlier spec's slow open would add its own "still opening" line). Throws in a file that did not
+ * call attachRendererLogOnFailure(), which marks where the file began.
+ */
 export function rendererLog(): string[] {
-  return [...lines]
+  const file = test.info().file
+  if (file !== fileOf) throw new Error(`rendererLog() in ${file}: call attachRendererLogOnFailure() at the top of the file, which marks where its lines begin`)
+  return lines.slice(fileStart)
 }
 
 /** Registers, in the calling spec file, the hooks that attach the renderer's log to a failed test. */
 export function attachRendererLogOnFailure(): void {
   let testStart = 0
-  test.beforeAll(() => {
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
+  test.beforeAll(({}, testInfo) => {
     fileStart = lines.length
+    fileOf = testInfo.file
   })
   test.beforeEach(() => {
     testStart = lines.length
