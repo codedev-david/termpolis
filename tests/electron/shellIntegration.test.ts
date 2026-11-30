@@ -149,6 +149,9 @@ describe('integrationLaunch (HOLD-C R8: both terminalManager and the real-shell 
     expect(integrationLaunch('zsh', ['--login'], '/u/z/.zshrc')).toEqual({ args: ['--login', ...integrationArgs('zsh', '/u/z/.zshrc')], login: false })
     expect(integrationLaunch('powershell', [], 'C:\\s\\si.ps1')).toEqual({ args: integrationArgs('powershell', 'C:\\s\\si.ps1'), login: false })
     expect(integrationLaunch('cmd', [], null)).toEqual({ args: [], login: false })
+    // With arguments of its own: PowerShell's -Command takes the rest of the line, so its own come first; fish's too.
+    expect(integrationLaunch('pwsh', ['-NoLogo'], 'C:\s\si.ps1').args).toEqual(['-NoLogo', ...integrationArgs('pwsh', 'C:\s\si.ps1')])
+    expect(integrationLaunch('fish', ['-l'], '/u/f.fish').args).toEqual(['-l', ...integrationArgs('fish', '/u/f.fish')])
   })
 })
 
@@ -538,8 +541,36 @@ describe('zsh start-up files', () => {
       'builtin autoload -Uz add-zsh-hook',
       'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi',
       'if ! add-zsh-hook preexec __termpolis_accepted 2>/dev/null; then preexec_functions+=(__termpolis_accepted); fi',
+      // The buffer mark (HOLD-C R8 option (b)), printed before each redraw of the line, from a widget added beside the person's.
+      String.raw`function __termpolis_buffer { builtin printf '\033]7378;%s;B;%d;%d\007' "${'$'}{__termpolis_pn-}" "$CURSOR" "${'$'}{#BUFFER}"; }`,
+      // HOLD-C R8 P1 (the lead's ruling): before each new prompt, the same mark saying the line is empty, `;B;0;0`, from precmd; added
+      // only where the buffer mark's widget was, so a zsh with no buffer mark prints neither.
+      String.raw`function __termpolis_line_empty { builtin printf '\033]7378;%s;B;0;0\007' "${'$'}{__termpolis_pn-}"; }`,
+      'if [[ -n ${__termpolis_pn-} ]] && builtin autoload -Uz add-zle-hook-widget 2>/dev/null; then builtin zle -N zle-termpolis-buffer __termpolis_buffer 2>/dev/null && add-zle-hook-widget line-pre-redraw zle-termpolis-buffer 2>/dev/null && { add-zsh-hook precmd __termpolis_line_empty 2>/dev/null || precmd_functions+=(__termpolis_line_empty); }; fi',
       `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi`,
     ])
+    // The buffer mark's hook costs nothing noticeable (the lead's condition 2): one builtin printf, no fork, no command substitution, no
+    // other command; it is added with add-zle-hook-widget, never by defining zle-line-pre-redraw, so the person's own still runs; and only
+    // where this terminal has a nonce.
+    const buffer = ZSH_ZSHRC.split('\n').filter((l) => l.includes('__termpolis_buffer'))
+    expect(buffer).toHaveLength(2)
+    const body = buffer[0].slice(buffer[0].indexOf('{') + 1, buffer[0].lastIndexOf('}'))
+    expect(body).not.toMatch(/\$\(|`|\$\[|<\(|>\(|\|/)
+    // One command: its quoted format (whose own semicolons are the mark's) and quoted arguments set aside, no `;` is left in it.
+    expect(body.replace(/'[^']*'|"[^"]*"/g, '').split(';').filter((c) => c.trim() !== '')).toHaveLength(1)
+    expect(body.trim().startsWith('builtin printf ')).toBe(true)
+    expect(buffer[1]).toMatch(/^if \[\[ -n \$\{__termpolis_pn-\} \]\] && builtin autoload -Uz add-zle-hook-widget 2>\/dev\/null; then /)
+    // precmd's empty-line mark: the same one builtin printf, `;B;0;0` under the nonce's variable, and the only line that defines it.
+    const empty = ZSH_ZSHRC.split('\n').filter((l) => l.startsWith('function __termpolis_line_empty '))
+    expect(empty).toHaveLength(1)
+    const emptyBody = empty[0].slice(empty[0].indexOf('{') + 1, empty[0].lastIndexOf('}'))
+    expect(emptyBody).not.toMatch(/\$\(|`|\$\[|<\(|>\(|\|/)
+    expect(emptyBody.replace(/'[^']*'|"[^"]*"/g, '').split(';').filter((c) => c.trim() !== '')).toHaveLength(1)
+    expect(emptyBody.trim()).toBe(String.raw`builtin printf '\033]7378;%s;B;0;0\007' "${'$'}{__termpolis_pn-}"`)
+    // Registered once, with the widget, never on its own line (where add-zle-hook-widget is missing it is not added).
+    expect(ZSH_ZSHRC.split('\n').filter((l) => l.includes('precmd __termpolis_line_empty'))).toEqual([buffer[1]])
+    expect(ZSH_ZSHRC).not.toContain('zle-line-pre-redraw')
+    expect(ZSH_ZSHRC).not.toMatch(/zle -N line-pre-redraw/)
     // Appended to, never replacing, a precmd of the person's (oh-my-zsh, powerlevel10k, starship).
     expect(ZSH_ZSHRC).not.toMatch(/precmd\s*\(\)|precmd_functions=\(/)
   })

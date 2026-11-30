@@ -1,0 +1,286 @@
+[
+ {
+  "id": "p1-1",
+  "file": "src/main/shellIntegration.ts",
+  "find": "  if (nonce === null || !body.startsWith(nonce)) return null\n",
+  "replace": "  if (nonce === null || (!body.startsWith(nonce) && !/^.{32};B;/.test(body))) return null\n",
+  "tests": [
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/zshAutosuggest.test.ts"
+  ]
+ },
+ {
+  "id": "p1-2",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-3",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null && out.end - (out.raw.length - b.at) > typedAt!",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-4",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt! - 1",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-5",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? true : b!.at > m.at) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-6",
+  "file": "src/main/switchGate.ts",
+  "find": "acceptedAfter(raw, from) || raw.includes(CONT_MARK_HEAD, from)",
+  "replace": "raw.includes(CONT_MARK_HEAD, from)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-7",
+  "file": "src/main/switchGate.ts",
+  "find": "acceptedAfter(raw, from) || raw.includes(CONT_MARK_HEAD, from)",
+  "replace": "acceptedAfter(raw, from)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-8",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && !takenAfter(out.raw, b!.at) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-9",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' || io.shell?.(id) === 'bash' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-10",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && b!.at > m.at ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-11",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : true) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-12",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at >= m.at) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-13",
+  "file": "src/main/switchGate.ts",
+  "find": "    if (io.shell?.(id) === 'zsh') {\n      const b = lastBufferMark(out.raw)",
+  "replace": "    if (false) {\n      const b = lastBufferMark(out.raw)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-14",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return b && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-15",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return b && since(b.at) && b.length === 0 ? '' : draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-16",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return b && since(b.at) && !takenAfter(out.raw, b.at) ? '' : draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-17",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-18",
+  "file": "src/main/switchGate.ts",
+  "find": "        const was = kind === 'shell' ? typedNow() : ''\n        writer!(id, data)\n",
+  "replace": "        writer!(id, data)\n        const was = kind === 'shell' ? typedNow() : ''\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "p1-19",
+  "file": "src/main/shellIntegration.ts",
+  "find": "' && { add-zsh-hook precmd __termpolis_line_empty 2>/dev/null || precmd_functions+=(__termpolis_line_empty); }; fi\\n'",
+  "replace": "'; fi\\n'",
+  "tests": [
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/zshAutosuggest.test.ts"
+  ]
+ },
+ {
+  "id": "p1-20",
+  "file": "src/main/shellIntegration.ts",
+  "find": "%s;B;0;0\\\\007' \"\\${__termpolis_pn-}\"; }",
+  "replace": "%s;B;0;1\\\\007' \"\\${__termpolis_pn-}\"; }",
+  "tests": [
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/zshAutosuggest.test.ts"
+  ]
+ },
+ {
+  "id": "p1-21",
+  "file": "src/main/shellIntegration.ts",
+  "find": "%s;B;0;0\\\\007' \"\\${__termpolis_pn-}\"; }",
+  "replace": "%s;B;0;0\\\\007' \"x\\${__termpolis_pn-}\"; }",
+  "tests": [
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/zshAutosuggest.test.ts"
+  ]
+ },
+ {
+  "id": "p1-22",
+  "file": "src/main/shellIntegration.ts",
+  "find": "add-zsh-hook precmd __termpolis_line_empty 2>/dev/null || ",
+  "replace": "",
+  "tests": [
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/zshAutosuggest.test.ts"
+  ]
+ },
+ {
+  "id": "p1-h1",
+  "file": "tests/electron/_realPty.ts",
+  "find": "shell: () => detectShellKind(this.shell.file)",
+  "replace": "shell: () => undefined",
+  "tests": [
+   "tests/electron/realPtyHarness.test.ts"
+  ]
+ },
+ {
+  "id": "b-3",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "b-4",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at >= m.at - 1) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "b-5",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null && out.end - (out.raw.length - b.at) > typedAt!",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "b-6",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ },
+ {
+  "id": "b-7",
+  "file": "src/main/switchGate.ts",
+  "find": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!",
+  "replace": "const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt! + 1",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts"
+  ]
+ }
+]

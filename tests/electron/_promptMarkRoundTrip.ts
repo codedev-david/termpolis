@@ -228,8 +228,8 @@ export async function promptMarksEndToEnd(sh: MarkedShell, nonce: string, cmd: M
   state()
   expect(shown).not.toContain(nonce)
   expect(sh.out()).toContain(nonce) // the shell's own marks carry it: the check above is no check where it never arrived
-  // Every prompt mark counted is one the shell printed with its nonce; accepted and continuation marks are not prompts, a forged one is
-  // nothing.
+  // Every prompt mark counted is one the shell printed with its nonce; accepted, continuation and buffer marks (zsh's, HOLD-C R8 option
+  // (b)) are not prompts, a forged one is nothing.
   const printed = (suffix: string): number => sh.out().split(`\x1b]7378;${nonce}${suffix}`).length - 1
-  expect(filter.state().marks).toBe(printed('') - printed(';C') - printed(';2'))
+  expect(filter.state().marks).toBe(printed('') - printed(';C') - printed(';2') - printed(';B'))
 }

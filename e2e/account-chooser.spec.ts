@@ -68,6 +68,16 @@ test.afterEach(async ({}, testInfo) => {
   for (const w of openWorlds) {
     const lines = gateRefusals(w)
     console.log(`[account-chooser] ${testInfo.title}: the switch gate's refusals (${w.userData}):\n${lines.length ? lines.join('\n') : '(none)'}`)
+    // And each terminal's screen as xterm holds it, row by row (JSON, so a row's trailing blanks and its width show): a refused key's
+    // line as the shell drew it.
+    try {
+      for (const t of await terminalsOf(w.page)) {
+        const rows = (await screenOf(w.page, t.id)).split('\n').slice(-30)
+        console.log(`[account-chooser] ${testInfo.title}: terminal ${t.id} (${t.shellType}, ${t.agentCommand}) screen:\n${rows.map((r) => JSON.stringify(r)).join('\n')}`)
+      }
+    } catch (e) {
+      console.log(`[account-chooser] ${testInfo.title}: no screens (${String(e)})`)
+    }
   }
 })
 
