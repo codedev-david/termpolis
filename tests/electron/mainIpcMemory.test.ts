@@ -266,7 +266,7 @@ const cg = vi.hoisted(() => ({
   initCodeGraph: vi.fn(),
   buildCodeGraph: vi.fn(async () => ({ symbols: 12, edges: 5 })),
   reindexWatchedChange: vi.fn(),
-  codeExplore: vi.fn(() => ({ symbols: [] })),
+  exploreOrWaiting: vi.fn(() => ({ symbols: [] })),
   codeCallers: vi.fn(() => [{ name: 'caller' }]),
   codeCallees: vi.fn(() => [{ name: 'callee' }]),
   codeImpact: vi.fn(() => [{ name: 'a' }, { name: 'b' }]),
@@ -276,6 +276,9 @@ const cg = vi.hoisted(() => ({
   graphSnapshot: vi.fn((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any),
   graphSweeping: vi.fn((_key: string) => false),
   graphStale: vi.fn((_key: string) => false),
+  graphLoaded: vi.fn(async (_key: string, _ms: number) => true),
+  openedInPane: vi.fn(async (_root: string) => {}),
+  GRAPH_LOAD_WAIT_MS: 3000,
   resolveCodeRefs: vi.fn(() => [{ symbol: 'foo', file: 'a.ts' }]),
   resolveToken: vi.fn(() => ({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })),
   ALL_REPOS: '__ALL_REPOS__',
@@ -609,7 +612,7 @@ beforeEach(() => {
   graph.graphStats.mockReturnValue({ nodes: 0, edges: 0 })
   primer.buildContextPrimer.mockResolvedValue(null)
   cg.buildCodeGraph.mockResolvedValue({ symbols: 12, edges: 5 })
-  cg.codeExplore.mockReturnValue({ symbols: [] })
+  cg.exploreOrWaiting.mockReturnValue({ symbols: [] })
   cg.codeCallers.mockReturnValue([{ name: 'caller' }])
   cg.codeCallees.mockReturnValue([{ name: 'callee' }])
   cg.codeImpact.mockReturnValue([{ name: 'a' }, { name: 'b' }])
@@ -1299,13 +1302,13 @@ describe('code-graph read handlers', () => {
 
   it('explore forwards the query, and coerces a missing one to ""', async () => {
     await invoke('code-graph:explore', { query: 'parse' })
-    expect(cg.codeExplore).toHaveBeenCalledWith('parse')
+    expect(cg.exploreOrWaiting).toHaveBeenCalledWith('parse')
     await invoke('code-graph:explore')
-    expect(cg.codeExplore).toHaveBeenLastCalledWith('')
+    expect(cg.exploreOrWaiting).toHaveBeenLastCalledWith('')
   })
 
   it('explore degrades to {success:false,error}', async () => {
-    cg.codeExplore.mockImplementationOnce(() => { throw new Error('boom') })
+    cg.exploreOrWaiting.mockImplementationOnce(() => { throw new Error('boom') })
     expect(await invoke('code-graph:explore', { query: 'x' })).toEqual({ success: false, error: 'boom' })
   })
 
@@ -1445,7 +1448,13 @@ describe('brain:import', () => {
     expect(mneme.initCompetence).toHaveBeenCalledWith(USER_DATA)
     expect(mneme.initIdentity).toHaveBeenCalledWith(USER_DATA)
     expect(ledger.initMetrics).toHaveBeenCalledWith(USER_DATA)
-    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA)
+    expect(cg.initCodeGraph).toHaveBeenCalledWith(USER_DATA, { rebuild: expect.any(Function) })
+    // The reload is handed the background indexer (WP6 W5-2): a graph it cannot serve as it is is built again from its
+    // folder, so Explore says it is being indexed rather than coming back empty after an import.
+    const { rebuild } = (cg.initCodeGraph.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { rebuild: (root: string) => Promise<void> }
+    cg.buildCodeGraph.mockClear()
+    await rebuild('/imported/proj')
+    expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/proj' }), 'key:/imported/proj')
   })
 
   it('reads nothing when the user cancels', async () => {
@@ -2545,7 +2554,7 @@ describe('MCP memory_anticipate', () => {
 describe('MCP code_* tools', () => {
   it('explore / callers / callees / impact forward the symbol straight to the graph', () => {
     expect(mcp.codeExplore({ query: 'parse' })).toEqual({ symbols: [] })
-    expect(cg.codeExplore).toHaveBeenCalledWith('parse')
+    expect(cg.exploreOrWaiting).toHaveBeenCalledWith('parse')
     expect(mcp.codeCallers({ name: 'foo' })).toEqual([{ name: 'caller' }])
     expect(cg.codeCallers).toHaveBeenCalledWith('foo')
     expect(mcp.codeCallees({ name: 'foo' })).toEqual([{ name: 'callee' }])
@@ -4505,11 +4514,13 @@ describe('Lumopolis world wiring in index.ts', () => {
     const graphDir = '/ud/code-graph'
     const saved = `code-graph-${key}.json`
     const v3 = JSON.stringify({ version: actual.CODE_GRAPH_VERSION + 1, symbols: { a: 1 }, imports: [['/repo/v3/a.ts', { from: './b' }]] })
-    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation() }
+    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation(), graphLoaded: cg.graphLoaded.getMockImplementation(), openedInPane: cg.openedInPane.getMockImplementation() }
     cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
     cg.graphStale.mockImplementation(actual.graphStale)
     cg.graphSweeping.mockImplementation(actual.graphSweeping)
     cg.graphSnapshot.mockImplementation(actual.graphSnapshot as any)
+    cg.graphLoaded.mockImplementation(actual.graphLoaded)
+    cg.openedInPane.mockImplementation(actual.openedInPane)
     fsMock.readdirSync.mockImplementation(((d: string) => (d === graphDir ? [saved] : [])) as any)
     fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? v3 : '{}')) as any)
     const src = 'export function alpha() { return 1 }\n'
@@ -4535,12 +4546,78 @@ describe('Lumopolis world wiring in index.ts', () => {
       world.client.snapshotFromFiles.mockClear()
       expect((await world.opts.snapshot(root)).files).toEqual(['a.ts'])
       expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
+      // The file saved, loaded again at the next launch, is that graph: current, of the folder, holding what was built.
+      const text = fsMock.promises.writeFile.mock.calls.filter((c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('"symbols"')).at(-1)![1] as string
+      fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? text : '{}')) as any)
+      actual._resetCodeGraphForTests()
+      actual.initCodeGraph(graphDir)
+      await actual.codeGraphReady()
+      expect({ stale: actual.graphStale(key), files: actual.graphSnapshot(key, root).files, names: actual.codeSymbols('', 50, key).map((r) => r.name) })
+        .toEqual({ stale: false, files: ['a.ts'], names: ['alpha'] })
+      world.client.snapshotFromFiles.mockClear()
+      expect((await world.opts.snapshot(root)).files).toEqual(['a.ts'])
+      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
     } finally {
       actual._resetCodeGraphForTests()
       cg.graphKeyForRoot.mockImplementation(real.graphKeyForRoot!)
       cg.graphStale.mockImplementation(real.graphStale!)
       cg.graphSweeping.mockImplementation(real.graphSweeping!)
       cg.graphSnapshot.mockImplementation(real.graphSnapshot!)
+      cg.graphLoaded.mockImplementation(real.graphLoaded!)
+      cg.openedInPane.mockImplementation(real.openedInPane!)
+      fsMock.readdirSync.mockImplementation(() => [] as string[])
+      fsMock.readFileSync.mockImplementation(() => '{}')
+    }
+  })
+
+  // WP6 fix round 5: the world waits for a saved graph's confinement for GRAPH_LOAD_WAIT_MS at most. A real path that
+  // never comes back (a hung mount) leaves the graph loading, which reads as stale: the world lists the folder itself.
+  it('W5: a saved graph whose confinement never settles holds the world GRAPH_LOAD_WAIT_MS at most, then the world lists the folder', async () => {
+    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
+    const fspm = await import('node:fs/promises')
+    const root = '/repo/hung'
+    const file = `${root}/a.ts`
+    const key = actual.graphKeyForRoot(root)
+    const graphDir = '/ud/code-graph'
+    const saved = `code-graph-${key}.json`
+    const rec = { id: `${file}#alpha@1`, name: 'alpha', kind: 'function', file, startLine: 1, endLine: 1, lang: 'typescript', refs: [] }
+    const v2 = JSON.stringify({ version: actual.CODE_GRAPH_VERSION, root, symbols: [rec], imports: [[file, []]] })
+    const realpath = vi.mocked(fspm.realpath)
+    const was = realpath.getMockImplementation()!
+    realpath.mockImplementation(((p: string) => (String(p).startsWith(root) ? new Promise(() => {}) : was(p))) as any)
+    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation(), graphLoaded: cg.graphLoaded.getMockImplementation(), openedInPane: cg.openedInPane.getMockImplementation() }
+    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
+    cg.graphStale.mockImplementation(actual.graphStale)
+    cg.graphSweeping.mockImplementation(actual.graphSweeping)
+    cg.graphSnapshot.mockImplementation(actual.graphSnapshot as any)
+    cg.graphLoaded.mockImplementation(actual.graphLoaded)
+    cg.openedInPane.mockImplementation(actual.openedInPane)
+    fsMock.readdirSync.mockImplementation(((d: string) => (d === graphDir ? [saved] : [])) as any)
+    fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? v2 : '{}')) as any)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      actual._resetCodeGraphForTests()
+      actual.initCodeGraph(graphDir)
+      expect(actual.graphStale(key)).toBe(true) // being confined
+      world.client.snapshotFromFiles.mockClear()
+      let settled = false
+      const snap = world.opts.snapshot(root).finally(() => { settled = true })
+      await vi.advanceTimersByTimeAsync(actual.GRAPH_LOAD_WAIT_MS - 1)
+      expect(settled).toBe(false) // it waits for the graph
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await snap).files).toEqual(['h.ts']) // then opens from the listing
+      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith(root)
+      expect(actual.graphStale(key)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      realpath.mockImplementation(was as any)
+      actual._resetCodeGraphForTests()
+      cg.graphKeyForRoot.mockImplementation(real.graphKeyForRoot!)
+      cg.graphStale.mockImplementation(real.graphStale!)
+      cg.graphSweeping.mockImplementation(real.graphSweeping!)
+      cg.graphSnapshot.mockImplementation(real.graphSnapshot!)
+      cg.graphLoaded.mockImplementation(real.graphLoaded!)
+      cg.openedInPane.mockImplementation(real.openedInPane!)
       fsMock.readdirSync.mockImplementation(() => [] as string[])
       fsMock.readFileSync.mockImplementation(() => '{}')
     }

@@ -47,12 +47,17 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** Set when a build was refused because another folder whose name differs only in letter case owns the project
+   *  (W5-3): that folder's name (not its path). The counts are then the owner's graph, not this folder's. */
+  caseVariantOf?: string
 }
 export interface ExploreResult {
   symbol: SymbolHit
   source: string
   callers: SymbolHit[]
   callees: SymbolHit[]
+  /** The project is still being indexed (W5-2): no folder is known yet to read `source` from, so it is empty. */
+  indexing?: true
 }
 /** A code location a token resolves to (for the memory<->code bridge, C2). */
 export interface ResolvedCode {
@@ -113,11 +118,26 @@ let dir: string | null = null
 const graphs = new Map<string, GraphState>()
 /** Full builds under way, by project key (buildCodeGraph), with how many: two may overlap. */
 const sweeping = new Map<string, number>()
-/** The new graphs full builds are filling, by project key (WP6 R3-2), each swapped in once complete. */
-const filling = new Map<string, Set<GraphState>>()
-/** Per project, per path: how many watcher re-indexes were applied while a full build was filling (WP6 W4-2), so the
- *  fill drops what it read of a path the watcher changed since. Kept only while a build is filling. */
-const revisions = new Map<string, Map<string, number>>()
+/** A project's full builds under way (WP6 R3-2): the new graphs they fill, each swapped in once complete, and per path
+ *  how many watcher re-indexes were applied meanwhile (W4-2), so a fill drops what it read of a path the watcher changed
+ *  since. Registered before the listing (W5-4), so an edit made while it lists is in the graph it swaps in. */
+interface Fill { states: Set<GraphState>; revisions: Map<string, number> }
+const filling = new Map<string, Fill>()
+/** Per project, the last time its graph was set aside (W5-3: the pane opened another folder of its key): a build, a
+ *  confinement or a rebuild that began before it installs nothing. */
+const asides = new Map<string, number>()
+let asideSeq = 0
+/** Projects whose saved graph is waiting for, or under, the full build a load scheduled (W5-2). */
+const rebuilding = new Set<string>()
+/** Projects whose saved legacy graph was set aside because which folder it is cannot be told (W5-5): nothing builds them
+ *  until a pane opens one, and Explore says they are not indexed yet, rather than find nothing. */
+const unplaced = new Set<string>()
+/** Runs the full build of a folder (index.ts: the world's paused background build), given at load; none in tests. */
+let rebuildFn: ((root: string) => Promise<unknown> | void) | null = null
+/** Rebuilds scheduled at load run one after another, never all at once. */
+let rebuildChain: Promise<void> = Promise.resolve()
+/** Each save writes its own temp file (W5 :717): two saves of one project never write one temp name. */
+let persistSeq = 0
 /** Graphs saved before this format, by project key, being confined to their projects before any query reads them
  *  (WP6 W4-1). Each job belongs to one initCodeGraph (loadGen): a later one discards it. */
 const loading = new Map<string, Promise<void>>()
@@ -228,7 +248,7 @@ function savedImport(v: unknown): v is [string, string[]] {
 }
 
 /** A saved graph's records, or null when it holds one a build never writes (WP6 R3-1, W4-4): a list that is not a
- *  list, a record of the wrong shape, or a symbol id seen before. Such a graph was not written by this code, so none of
+ *  list, a record of the wrong shape, a symbol id seen before, or a second import entry for one file (W5). Such a graph was not written by this code, so none of
  *  it is trusted: no record is picked out of it. */
 function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols: SymbolRec[]; imports: Array<[string, string[]]> } | null {
   // Without the imports check the outcome is the same, but only by accident: no JSON value but an array has a callable
@@ -239,7 +259,11 @@ function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols
     if (!savedSymbol(s) || ids.has(s.id)) return null
     ids.add(s.id)
   }
-  if (!data.imports.every(savedImport)) return null
+  const files = new Set<string>()
+  for (const i of data.imports) {
+    if (!savedImport(i) || files.has(i[0])) return null // a build saves each file's imports once
+    files.add(i[0])
+  }
   return { symbols: data.symbols as SymbolRec[], imports: data.imports as Array<[string, string[]]> }
 }
 
@@ -247,15 +271,20 @@ function savedRecords(data: { symbols?: unknown; imports?: unknown }): { symbols
  *  What a saved graph is decided before any record of it is taken in or any edge built (WP6 W4-4):
  *  - another version (unknown or newer), or any record a build never writes (savedRecords): nothing is built from it,
  *    and the project has no graph until a build (the world lists the folder);
- *  - this format (CODE_GRAPH_VERSION): the project's graph, current;
+ *  - this format (CODE_GRAPH_VERSION): confined to the folder saved with it (confineSaved, W5), then the project's
+ *    graph, current;
  *  - no version (saved before this format): confined to the project (confineSaved) before any query reads it, and
  *    stale: the code tools answer from it, and no reader that needs the whole project (the world's map) takes it until
- *    a full build replaces it. */
-export function initCodeGraph(d: string): void {
+ *    a full build replaces it, which the load schedules at once (`rebuild`, W5-2).
+ *  `opts.rebuild` runs the full build of a folder; without it (tests) a load schedules none. */
+export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Promise<unknown> | void } = {}): void {
   dir = d
+  rebuildFn = opts.rebuild ?? null
   graphs.clear()
   loading.clear()
   roots.clear()
+  rebuilding.clear()
+  unplaced.clear()
   const gen = ++loadGen
   activeKey = ''
   let names: string[] = []
@@ -282,15 +311,12 @@ export function initCodeGraph(d: string): void {
       const st = newState()
       for (const s of recs.symbols) addSymbolRec(st, s)
       for (const [f, imps] of recs.imports) st.fileImports.set(f, imps)
-      if (!legacy) {
-        edgesOf(st)
-        graphs.set(key, st)
-        // The folder it was built from bounds Explore's reads, when it is a folder of this project.
-        if (isText(data.root) && graphKeyForRoot(data.root) === key) roots.set(key, data.root)
-        continue
-      }
-      st.stale = true
-      confineSaved(key, st, gen)
+      // This format's graph names the folder it was built from, when that is a folder of this project: its paths are
+      // confined to that folder, which then bounds Explore's reads (W4-3). Without one, as a legacy graph is.
+      const root = !legacy && isText(data.root) && key !== '' && graphKeyForRoot(data.root) === key ? data.root : undefined
+      st.stale = legacy
+      if (root !== undefined) roots.set(key, root) // claimed at once: a pane that opens another folder outranks it (W5-3)
+      confineSaved(key, st, gen, root)
     } catch {
       /* skip a corrupt graph file */
     }
@@ -316,32 +342,222 @@ function projectFolderOf(file: string, key: string): string | null {
  * Only what is left is installed, and only if the load it belongs to is still the latest and nothing has been built
  * for the project meanwhile.
  */
-function confineSaved(key: string, st: GraphState, gen: number): void {
+function confineSaved(key: string, st: GraphState, gen: number, savedRoot?: string): void {
+  const epoch = asides.get(key)
   const job: Promise<void> = (async () => {
-    const folders = new Map<string, Promise<string>>()
-    for (const file of indexedFiles(st)) {
-      const at = projectFolderOf(file, key)
-      let inside = false
-      if (at !== null) {
-        let real = folders.get(at)
-        if (real === undefined) folders.set(at, (real = fsp.realpath(at)))
-        try {
-          inside = insideReal(await real, await fsp.realpath(file))
-        } catch {
-          /* gone, or the folder is: dropped */
-        }
-      }
-      if (!inside) removeFile(st, file)
+    const files = indexedFiles(st)
+    const folders = new Map<string, Promise<string | null>>()
+    const realFolder = (at: string): Promise<string | null> => {
+      let real = folders.get(at)
+      if (real === undefined) folders.set(at, (real = fsp.realpath(at).catch(() => null)))
+      return real
     }
+    // Each path's folder: the one saved with the graph, else the folder of its own path keyed `key`.
+    const kept = await mapLimit(files, CONFINE_PARALLEL, async (file) => {
+      const at = savedRoot ?? projectFolderOf(file, key)
+      if (at === null) return null
+      const [top, real] = await Promise.all([realFolder(at), fsp.realpath(file).catch(() => null)])
+      return top !== null && real !== null && insideReal(top, real) ? at : null // gone, or out of its folder: dropped
+    })
+    files.forEach((file, i) => { if (kept[i] === null) removeFile(st, file) })
     edgesOf(st)
-    if (gen === loadGen && !graphs.has(key) && (st.symbolsById.size > 0 || st.fileImports.size > 0)) graphs.set(key, st)
-  })().finally(() => {
+    const current = (): boolean => gen === loadGen && asides.get(key) === epoch && !graphs.has(key)
+    const empty = st.symbolsById.size === 0 && st.fileImports.size === 0
+    if (!current()) return
+    if (!st.stale) {
+      if (!empty) graphs.set(key, st)
+      // Nothing of it is left (its files gone, or out of its folder): the folder saved with it, which claimed the key,
+      // is built again (W5-2), so Explore says it is being indexed, never an empty answer with no build to come.
+      else if (savedRoot !== undefined) scheduleRebuild(key, savedRoot, gen, epoch)
+      return
+    }
+    if (empty) return
+    // A legacy graph names no folder. Its paths name one (W5-5): more than one, or one beside another folder of the
+    // same key (`repo` and `Repo` where names fold case), and which is the project is not known, so it is set aside.
+    // Spellings of one folder (`Repo` and `repo` where the disk folds case) are one folder: grouped by real path (a
+    // kept path's folder has one, so the null key never fills).
+    const byReal = new Map<string | null, string>()
+    for (const at of kept) {
+      if (at === null) continue
+      const real = await realFolder(at)
+      if (!byReal.has(real)) byReal.set(real, at)
+    }
+    const named = [...byReal.values()]
+    const alone = named.length === 1 && !(await hasSibling(named[0], key))
+    if (current()) {
+      if (alone) graphs.set(key, st)
+      else unplaced.add(key)
+    }
+    // The full build of the one folder it names replaces it (W5-2): Explore reports the project as being indexed meanwhile.
+    if (named.length === 1) scheduleRebuild(key, named[0], gen, epoch)
+  })().catch(() => { /* a graph that cannot be confined is not installed */ }).finally(() => {
     if (loading.get(key) === job) loading.delete(key)
   })
   loading.set(key, job)
 }
 
-/** Resolves once every saved graph being confined at load (confineSaved) is done. */
+/** Paths whose real path confineSaved checks at once: enough to keep libuv's pool busy, few enough not to flood it. */
+const CONFINE_PARALLEL = 16
+
+/** `fn` over `items`, at most `limit` at a time, in order. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return out
+}
+
+/** Whether `a` and `b` are one folder (one device and inode), whatever their spelling. False when either is gone. */
+async function sameFolder(a: string, b: string): Promise<boolean> {
+  try {
+    const [x, y] = await Promise.all([fsp.stat(a, { bigint: true }), fsp.stat(b, { bigint: true })])
+    return x.dev === y.dev && x.ino === y.ino
+  } catch {
+    return false
+  }
+}
+
+/** Whether a folder beside `folder` that is not `folder` shares its key `key` (on a volume that tells case apart, where
+ *  names fold case). */
+async function hasSibling(folder: string, key: string): Promise<boolean> {
+  const parent = path.dirname(folder)
+  let names: string[]
+  try {
+    names = await fsp.readdir(parent)
+  } catch {
+    return false
+  }
+  for (const name of names) {
+    const at = path.join(parent, name)
+    if (graphKeyForRoot(at) === key && !(await sameFolder(at, folder))) return true
+  }
+  return false
+}
+
+/** Runs the full build of `root` a load scheduled for `key` (W5-2), after every one scheduled before it, unless a later
+ *  load, a set-aside or a build of the project came first. */
+function scheduleRebuild(key: string, root: string, gen: number, epoch: number | undefined): void {
+  const run = rebuildFn
+  if (run === null) return
+  rebuilding.add(key)
+  rebuildChain = rebuildChain.then(async () => {
+    try {
+      // The folder the pane opened meanwhile is the one built (W5-3: it outranks the folder the graph's paths name).
+      if (gen === loadGen && asides.get(key) === epoch && graphs.get(key)?.stale !== false) await run(roots.get(key) ?? root)
+    } catch {
+      /* the stale graph stays; the world builds it again when it opens */
+    } finally {
+      if (gen === loadGen) rebuilding.delete(key)
+    }
+  })
+}
+
+/** Whether `key`'s root is claimed by `root` (W5-3): the first folder to name it claims it, and only that folder (or
+ *  the same folder spelled otherwise) is let through after; the pane's folder outranks every claim (openedInPane).
+ *  Synchronous unless a different spelling must be checked on disk, so a build lists with no extra turn of the loop. */
+function claimRoot(key: string, root: string): boolean | Promise<boolean> {
+  const cur = roots.get(key)
+  if (cur === undefined) {
+    roots.set(key, root)
+    return true
+  }
+  return cur === root || claimFrom(key, cur, root)
+}
+
+/** Whether `root`, spelled otherwise than `cur` (the folder that claimed `key`), may build it (W5-3): when it is `cur`'s
+ *  folder, or when `cur` is gone (renamed in case, or deleted), and the claim then passes to `root` unless another
+ *  folder took it meanwhile. A folder that is there but cannot be checked keeps its claim (it fails closed). */
+async function claimFrom(key: string, cur: string, root: string): Promise<boolean> {
+  if (await sameFolder(cur, root)) return true
+  if (!(await isGone(cur)) || roots.get(key) !== cur) return false
+  roots.set(key, root)
+  return true
+}
+
+/** Whether nothing is at `p`: a folder that cannot be read is there. */
+function isGone(p: string): Promise<boolean> {
+  return fsp.access(p).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT')
+}
+
+/**
+ * The pane opened `root` (W5-3): its folder is the project's, whatever claimed the key before. When another folder of
+ * the same key had claimed it (`Repo` before `repo`), that folder's graph is set aside (nothing of it is read, saved or
+ * installed by a build or a load under way), and the world's build of `root` replaces it; that folder's watcher events
+ * and builds are refused from then on (claimRoot).
+ */
+export async function openedInPane(root: string, ms: number = GRAPH_LOAD_WAIT_MS): Promise<void> {
+  const key = graphKeyForRoot(root)
+  if (key === '') return
+  const cur = roots.get(key)
+  roots.set(key, root)
+  // A spelling not known to be the same folder within `ms` (a hung mount) is taken as another: the graph is built
+  // again from the pane's folder, which is never wrong, only slower.
+  if (cur === undefined || cur === root || (await within(sameFolder(cur, root), ms, false))) return
+  graphs.delete(key)
+  loading.delete(key)
+  filling.delete(key)
+  rebuilding.delete(key)
+  asides.set(key, ++asideSeq)
+}
+
+/**
+ * Resolves true once `projectKey`'s saved graph is confined (confineSaved), or false after `ms` if it is not done (a
+ * realpath on a hung mount): a reader then goes on as for a stale graph (graphStale stays true until it is done).
+ */
+export function graphLoaded(projectKey: string, ms: number): Promise<boolean> {
+  const job = loading.get(projectKey)
+  return job === undefined ? Promise.resolve(true) : within(job.then(() => true), ms, false)
+}
+
+/** What `p` gives, or `late` once `ms` pass first. `p` never rejects. */
+function within<T>(p: Promise<T>, ms: number, late: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(late), ms)
+    void p.then((v) => {
+      clearTimeout(timer)
+      resolve(v)
+    })
+  })
+}
+
+/** How long the world waits for a saved graph's confinement before it lists the folder itself (graphLoaded). */
+export const GRAPH_LOAD_WAIT_MS = 3000
+
+/** Whether Explore should say `key` is being indexed: no folder is known yet to read its source from, and a load, a
+ *  scheduled rebuild or a full build of it is under way (W5-2). */
+function indexingNow(key: string): boolean {
+  return roots.get(key) === undefined && (loading.has(key) || rebuilding.has(key) || sweeping.has(key))
+}
+
+/** Explore's answer when a project has no graph to answer from yet: one is being loaded or built (`indexing`), or its
+ *  saved graph was set aside until a pane opens the project (`not-indexed`, W5-5). */
+export interface ExploreWaiting {
+  waiting: 'indexing' | 'not-indexed'
+}
+
+/** Why `projectKey` has no graph to answer from, or null when it has one or nothing is pending for it. */
+export function graphWaiting(projectKey: string = activeKey): ExploreWaiting['waiting'] | null {
+  if (graphs.has(projectKey)) return null
+  if (loading.has(projectKey) || rebuilding.has(projectKey) || sweeping.has(projectKey)) return 'indexing'
+  return unplaced.has(projectKey) ? 'not-indexed' : null
+}
+
+/** Explore as the panel and agents get it: its answer, else why the active project has none yet (W5-2, W5-5), so a
+ *  project without a graph is never answered with nothing as if it had been searched. */
+export async function exploreOrWaiting(query: string): Promise<ExploreResult | ExploreWaiting | null> {
+  const found = await codeExplore(query)
+  const waiting = found === null && query.trim() !== '' ? graphWaiting() : null
+  return waiting === null ? found : { waiting }
+}
+
+/** Resolves once every saved graph being confined at load (confineSaved) is done. A test seam: production waits per
+ *  project, bounded (graphLoaded). */
 export function codeGraphReady(): Promise<void> {
   return Promise.all([...loading.values()]).then(() => undefined)
 }
@@ -369,7 +585,8 @@ const NON_CALLABLE: ReadonlySet<string> = new Set(['interface', 'type', 'variabl
  *  MEASURED on the real 42 MB graph, old vs new: 1,951 ms -> 176 ms (11.1x), 634,881 edges both
  *  ways, IDENTICAL AS A LIST — same edges, same order. Order matters: the graph is persisted. */
 export function rebuildEdges(projectKey?: string): void {
-  edgesOf(stateFor(projectKey))
+  const st = graphs.get(projectKey ?? activeKey)
+  if (st) edgesOf(st)
 }
 function edgesOf(st: GraphState): void {
   st.callEdges = []
@@ -525,40 +742,58 @@ export function graphStale(projectKey: string): boolean {
   return loading.has(projectKey) || graphs.get(projectKey)?.stale === true
 }
 
+/** A build refused because another folder of the key owns the project (W5-3): the owner's counts, and its name (never
+ *  its path) for the panel to say why nothing was built. */
+function refusedBy(projectKey: string): CodeGraphStats {
+  return { ...statsOf(readState(projectKey)), caseVariantOf: path.basename(roots.get(projectKey) as string) }
+}
+
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
   activeKey = projectKey
-  if (deps.root !== undefined) roots.set(projectKey, deps.root)
-  // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
-  // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
-  const confining = loading.get(projectKey)
-  if (confining) await confining
-  let files: string[]
-  try {
-    files = await deps.listFiles()
-  } catch {
-    return statsOf(readState(projectKey))
-  }
-  if (files.length === 0) {
-    return statsOf(readState(projectKey)) // preserve the last good graph — don't wipe, or write, on empty discovery
-  }
   // The new graph is filled beside the one the code tools read, and swapped in only once complete (WP6 R3-2): until then
   // every query answers from the old graph, never from the files read so far. An edit re-indexed meanwhile goes to both
-  // (reindexPathsImpl), so the swap keeps it. Both graphs are held until the swap.
+  // (reindexPathsImpl), so the swap keeps it. It is registered before the listing (W5-4): a file made and re-indexed
+  // while the folder is listed is in the graph swapped in, though the listing missed it. Both graphs are held until the swap.
   const next = newState()
-  const fills = filling.get(projectKey) ?? new Set<GraphState>()
-  filling.set(projectKey, fills)
-  fills.add(next)
+  const fill = filling.get(projectKey) ?? { states: new Set<GraphState>(), revisions: new Map<string, number>() }
+  filling.set(projectKey, fill)
+  fill.states.add(next)
+  const epoch = asides.get(projectKey)
   try {
-    await fillGraph(next, files, deps, projectKey)
-  } finally {
-    fills.delete(next)
-    if (fills.size === 0) {
-      filling.delete(projectKey)
-      revisions.delete(projectKey)
+    // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
+    if (deps.root !== undefined) {
+      const claim = claimRoot(projectKey, deps.root)
+      if (claim !== true && !(await claim)) return refusedBy(projectKey)
     }
+    // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
+    // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
+    const confining = loading.get(projectKey)
+    if (confining) await confining
+    let files: string[]
+    try {
+      files = await deps.listFiles()
+    } catch {
+      return statsOf(readState(projectKey))
+    }
+    if (files.length === 0) {
+      return statsOf(readState(projectKey)) // preserve the last good graph — don't wipe, or write, on empty discovery
+    }
+    await fillGraph(next, files, deps, fill)
+  } finally {
+    // Only this build's own bookkeeping (W5 :560): a reset or a set-aside meanwhile left another fill in its place.
+    fill.states.delete(next)
+    if (fill.states.size === 0 && filling.get(projectKey) === fill) filling.delete(projectKey)
+  }
+  // The pane opened another folder of the key meanwhile (W5-3): what this build read is not the project's.
+  if (asides.get(projectKey) !== epoch) return statsOf(readState(projectKey))
+  // A reload meanwhile (Import Memory) forgot the claim (R4 NIT): the folder built claims the key again, so its graph is
+  // saved with its root and Explore reads its source. A folder the reload gave the key to keeps it: this build is refused.
+  if (deps.root !== undefined) {
+    const again = claimRoot(projectKey, deps.root)
+    if (again !== true && !(await again)) return refusedBy(projectKey)
   }
   graphs.set(projectKey, next) // next.stale is false: every file listed was read again, so the graph is this format's
-  rebuildEdges(projectKey)
+  edgesOf(next)
   await persistCodeGraph(projectKey)
   return statsOf(next)
 }
@@ -566,9 +801,9 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
 /** Fills `st` (a new graph, not yet read by any query) from `files`, yielding to the event loop as it goes.
  *  A path the watcher re-indexed (an edit or a delete) after the fill read it keeps the watcher's result (WP6 W4-2): the
  *  fill's read is older, so what it read is dropped, and a file deleted meanwhile is never put back. */
-async function fillGraph(st: GraphState, files: string[], deps: CodeGraphDeps, projectKey: string): Promise<void> {
+async function fillGraph(st: GraphState, files: string[], deps: CodeGraphDeps, fill: Fill): Promise<void> {
   const cap = maxGraphFileChars()
-  const revision = (file: string): number => revisions.get(projectKey)?.get(file) ?? 0
+  const revision = (file: string): number => fill.revisions.get(file) ?? 0
   let sinceYield = 0
   for (const file of files) {
     // Give the main thread back regularly — see yieldToEventLoop. Counted over EVERY file, skips
@@ -649,20 +884,19 @@ async function reindexPathsImpl(
       }
       if (content !== null) got = content.length > cap ? 'large' : { ex: (await extractFileTS(file, content)) ?? extractFile(file, content), content }
     }
-    const live = stateFor(key)
-    const fills = filling.get(key)
-    if (fills) {
-      // A build is filling: the fill drops what it read of this path before now (fillGraph, W4-2).
-      const moved = revisions.get(key) ?? new Map<string, number>()
-      revisions.set(key, moved)
-      moved.set(file, (moved.get(file) ?? 0) + 1)
-    }
-    for (const st of [live, ...(fills ?? [])]) {
+    // The graph the project has, if any: an edit never makes one of its own (W5-1), whose one file would pass for the
+    // project. With none, it goes only to the graphs builds are filling.
+    const live = graphs.get(key)
+    const fill = filling.get(key)
+    // A build is filling: the fill drops what it read of this path before now (fillGraph, W4-2).
+    if (fill) fill.revisions.set(file, (fill.revisions.get(file) ?? 0) + 1)
+    const targets = [...(live ? [live] : []), ...(fill?.states ?? [])]
+    for (const st of targets) {
       removeFile(st, file) // prune old symbols first — this alone handles a delete/rename
       if (got === 'large') st.fileImports.set(file, [])
       else if (got?.ex) {
         const added = indexExtract(st, got.ex, got.content)
-        if (st === live) n += added
+        if (st === targets[0]) n += added // counted once: in the graph read now, else in the first being filled
       }
     }
   }
@@ -680,14 +914,20 @@ export async function reindexWatchedChange(
   files: string[],
   readFile: (file: string) => Promise<string>,
 ): Promise<void> {
+  const key = graphKeyForRoot(root)
   try {
-    if (files.length === 0) {
+    // The watched folder is the project's if it claimed the root first or is the one the pane opened (W4-3, W5-3); a
+    // case-variant sibling's events are ignored.
+    const claim = claimRoot(key, root)
+    if (claim !== true && !(await claim)) return
+    await loading.get(key) // a saved graph is confined first (W4-1)
+    // No graph and no build of one under way (W5-1): the edit starts the full build, never a graph of the edited files.
+    if (files.length === 0 || (!graphs.has(key) && !filling.has(key))) {
       await reindexRepoGraph(root)
       return
     }
     const abs = files.map((f) => path.join(root, f)) // graph file keys are absolute (discoverRepoFiles)
-    roots.set(graphKeyForRoot(root), root) // the watched folder is the project's: Explore reads inside it (W4-3)
-    await reindexPaths(abs, readFile, graphKeyForRoot(root))
+    await reindexPaths(abs, readFile, key)
   } catch {
     try {
       await reindexRepoGraph(root)
@@ -700,7 +940,8 @@ export async function reindexWatchedChange(
 export async function persistCodeGraph(projectKey?: string): Promise<void> {
   if (!dir) return
   const key = projectKey ?? activeKey
-  const st = stateFor(key)
+  const st = graphs.get(key)
+  if (st === undefined) return // no graph: nothing to save (an edit never makes one, W5-1)
   // The write and the rename are async. This was the last synchronous tail in a file whose sweep had
   // already been moved onto setImmediate yields (see yieldToEventLoop: 645 files went from 2,777 ms
   // of unbroken starvation to a 68 ms worst-case stall) — and it runs on the 2-second-debounced
@@ -714,7 +955,7 @@ export async function persistCodeGraph(projectKey?: string): Promise<void> {
     const root = roots.get(key)
     const data = { ...(st.stale ? {} : { version: CODE_GRAPH_VERSION }), ...(root === undefined ? {} : { root }), symbols, imports }
     const target = path.join(dir!, graphFileFor(key))
-    const tmp = `${target}.tmp`
+    const tmp = `${target}.${process.pid}.${++persistSeq}.tmp` // its own name per save (W5): never another save's
     await fs.promises.writeFile(tmp, JSON.stringify(data))
     await fs.promises.rename(tmp, target) // atomic replace
   } catch {
@@ -804,6 +1045,8 @@ export async function codeExplore(
   projectKey?: string
 ): Promise<ExploreResult | null> {
   if (!query || !query.trim()) return null
+  // A saved graph being confined is waited for (bounded): its symbols are not read before then (W5-2).
+  if (projectKey !== ALL_REPOS) await graphLoaded(projectKey ?? activeKey, GRAPH_LOAD_WAIT_MS)
   const q = query.toLowerCase()
   const keyed: Array<[string, GraphState]> =
     projectKey === ALL_REPOS ? [...graphs.entries()] : [[projectKey ?? activeKey, readState(projectKey)]]
@@ -813,6 +1056,11 @@ export async function codeExplore(
     if (exact && exact.length) sym = st.symbolsById.get(exact[0])
     else sym = [...st.symbolsById.values()].find((s) => s.name.toLowerCase().includes(q))
     if (!sym) continue
+    // No folder is known to read the source from while the project is still being indexed (a legacy graph before its
+    // rebuild lands, W5-2): Explore says so, rather than give an empty source as if that were the answer.
+    if (readSource === undefined && indexingNow(key)) {
+      return { symbol: toHit(sym), source: '', callers: callersIn(st, sym.name), callees: calleesIn(st, sym.name), indexing: true }
+    }
     let source = ''
     try {
       const content = await (readSource ?? projectSource(roots.get(key)))(sym.file)
@@ -1005,7 +1253,11 @@ export function _resetCodeGraphForTests(): void {
   graphs.clear()
   sweeping.clear()
   filling.clear()
-  revisions.clear()
+  asides.clear()
+  rebuilding.clear()
+  unplaced.clear()
+  rebuildFn = null
+  rebuildChain = Promise.resolve()
   loading.clear()
   roots.clear()
   loadGen++

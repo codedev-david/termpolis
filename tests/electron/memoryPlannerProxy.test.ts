@@ -129,10 +129,11 @@ vi.mock('../../src/main/codeWatch', () => ({ ensureRepoWatch: vi.fn(), stopRepoW
 // is left alone. Stubbed so the bridge miner's resolution is deterministic.
 vi.mock('../../src/main/codeGraph', () => ({
   initCodeGraph: vi.fn(), buildCodeGraph: vi.fn(async () => ({})), reindexWatchedChange: vi.fn(),
-  codeExplore: vi.fn(() => []), codeCallers: vi.fn(() => []), codeCallees: vi.fn(() => []),
+  codeExplore: vi.fn(() => []), exploreOrWaiting: vi.fn(async () => null), codeCallers: vi.fn(() => []), codeCallees: vi.fn(() => []),
   codeImpact: vi.fn(() => []), codeSymbols: vi.fn(() => []), codeGraphStats: vi.fn(() => ({})),
   graphKeyForRoot: vi.fn((r: string) => `key:${r}`), resolveCodeRefs: mockResolveCodeRefs,
   resolveToken: vi.fn(() => ({ symbols: [], files: [] })), ALL_REPOS: Symbol('ALL_REPOS'),
+  graphLoaded: vi.fn(async () => true), openedInPane: vi.fn(async () => {}), GRAPH_LOAD_WAIT_MS: 3000,
 }))
 // Partial: swarmMemory itself calls initMemoryAudit() during init, so the real surface must survive.
 vi.mock('../../src/main/memoryAudit', async (orig) => ({
