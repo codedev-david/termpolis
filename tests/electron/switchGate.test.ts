@@ -650,9 +650,11 @@ describe('the gate', () => {
     expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_CO')).toBeNull()
     expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_C')).toBe('screen-mismatch')
     expect(promptRule(io(drawn), 'probe', 0, 'export CLAUDE_CX')).toBe('screen-mismatch')
+    // No line entered there (the lead's R8 ruling on lineEntered).
+    expect(lineEntered(io(drawn), 'probe')).toBe(false)
   })
 
-  it('zsh past the right margin (HOLD-C R8 ruling 3): a soft wrap only after a full row, for exactly the draft, the cursor at its end', () => {
+  it('zsh past the right margin (HOLD-C R8 ruling 3): a soft wrap only after a full row, for exactly the draft, the cursor at its end', async () => {
     const cols = 40
     const io = (raw: string): SwitchIO => probe(raw, { cols, rows: 10 }).io
     const rule = (raw: string, draft: string | null): string | null => promptRule(io(raw), 'probe', 0, draft)
@@ -692,8 +694,20 @@ describe('the gate', () => {
     // No draft: only one logical line, as before (the soft wrap is the draft's alone).
     expect(rule(drawn, null)).toBe('screen-mismatch')
     expect(rule(at(typed.slice(0, 10)), null)).toBeNull()
+    // lineEntered (the lead's R8 ruling): its screen reading takes the soft wrap as a wrap too, so zsh's redraw is no line entered and
+    // lifts no veto from an agent key. Each screen above whose line is one joined so, with an OS answer naming the proven agent (which
+    // the OS gives at no prompt, H8-1): the key refused, not-entered, nothing written. Before, the redraw read as a line entered.
+    for (const raw of [drawn, five(zle(typed, 5, cols)), five(zle(typed + 'extra', 5, cols)) + back(typed), at(zle(typed + ' extra', 22, cols)) + `${E}[6D`]) {
+      expect(lineEntered(io(raw), 'probe'), JSON.stringify(raw)).toBe(false)
+      const p = probe(raw, { cols, rows: 10, holder: async () => agentInForeground('claude') })
+      const gate = gateOf(p.io)
+      expect(await gate.write('agent', ESC), JSON.stringify(raw)).toBe(false)
+      expect(gate.lastRefusal).toBe('not-entered')
+      expect(p.keys).toEqual([])
+    }
     // A real mismatch, as before: a line entered.
     expect(lineEntered(io(drawn + '\r\n' + FRAME), 'probe')).toBe(true)
+    expect(lineEntered(io(at(typed.slice(0, 18) + '\r\n' + typed.slice(18))), 'probe')).toBe(true)
     expect(rule(drawn + '\r\n' + FRAME, typed)).toBe('screen-mismatch')
   })
 
