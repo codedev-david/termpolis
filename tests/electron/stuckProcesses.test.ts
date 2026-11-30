@@ -1938,6 +1938,9 @@ describe('orphaned runtimes (Windows)', () => {
     String.raw`C:\hostedtoolcache\windows\node\22.11.0\x64\node.exe`,
     String.raw`C:\Program Files\nodejs\tools\node.exe`,
     String.raw`C:\Apps\Program Files\nodejs\node.exe`,
+    // A prefixed form WMI does not report for an install: the Program Files patterns are anchored at the drive.
+    String.raw`\\?\C:\Program Files\nodejs\node.exe`,
+    String.raw`\\?\C:\Program Files\Python312\python.exe`,
     String.raw`C:\Program Files\VendorApp\python\python.exe`,
     String.raw`C:\Users\Dev\AppData\Local\Programs\VendorApp\python\python.exe`,
     String.raw`C:\Users\Dev\AppData\Local\VendorApp\.local\bin\node.exe`,
