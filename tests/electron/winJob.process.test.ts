@@ -396,18 +396,18 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     addon.close(job)
   })
 
-  // The bad pids above answer 87 even with js_assign's guards deleted, since OpenProcess answers 87 for a pid that
-  // does not exist. These are built on a pid that does (P4-2): without the round trip, pid + 0.5 converts to pid and
-  // joins the job; without both guards, 2^32 + pid converts (MSVC, x64) to its low 32 bits, pid, and joins it.
-  // The range guard alone cannot be caught here: past it, every out-of-range value fails the round trip but +-0,
-  // which is pid 0 and 87 from OpenProcess. It keeps the C conversion defined; the source pin in winjobStatic holds it.
+  // Several bad pids above would answer 87 on an open job even without js_assign's guards, since OpenProcess answers
+  // 87 for a pid that does not exist. These are built on a pid that does (P4-2): without the round trip, pid + 0.5
+  // converts to pid and joins the job. Without both guards, 2^32 + pid is an out-of-range conversion, undefined in C
+  // (C17 6.3.1.4); MSVC x64 gives its low 32 bits, pid, so on this build it joins. The range guard alone is shown by
+  // 0 and -0 on a closed job (above), and its place before the conversion by the source pin in winjobStatic.
   it('the raw addon answers 87 for a live pid plus a fraction and for 2^32 above it, and the job stays empty until the pid itself is assigned', async () => {
     const addon = createRequire(import.meta.url)(ADDON) as Record<string, (...a: unknown[]) => unknown>
     const job = addon.createJob()
     const pid = startOutside()
     expect(isAlive(pid), 'the sleeper should be running').toBe(true)
     // 2^32 above first, while the job is still empty, and soft, so each guard's case is reported on its own: with
-    // both guards gone, 2^32 + pid wraps to pid and joins; with only the round trip gone, pid + 0.5 joins.
+    // both guards gone, 2^32 + pid wraps to pid on MSVC x64 and joins; with only the round trip gone, pid + 0.5 joins.
     expect.soft(addon.assign(job, 2 ** 32 + pid), `assign(job, 2^32 + ${pid})`).toBe(87)
     expect.soft(addon.activeCount(job), '2^32 above a pid joined nothing').toBe(0)
     expect.soft(addon.assign(job, pid + 0.5), `assign(job, ${pid} + 0.5)`).toBe(87)

@@ -420,9 +420,11 @@ function auditC(raw: string): string[] {
       if (member || prev === '&') problems.push(`${name} used other than as a direct call (token ${k})`)
       valueUses[name] = (valueUses[name] ?? 0) + 1
     }
-    // A declaration: the name follows a type, static, const or struct (past any *), or a comma between declarators.
+    // A declaration: the name follows a type, static, const or struct, or a comma between declarators, past any "*"
+    // or "(" (a declarator in brackets, F4a-1). A "(" that opens a call, an if or a sizeof follows a name that is not
+    // a type, and a cast's first name is its type, so neither declares.
     let p = k - 1
-    while (p >= 0 && tokens[p].text === '*') p--
+    while (p >= 0 && (tokens[p].text === '*' || tokens[p].text === '(')) p--
     const declared = !TYPES.has(name) && !C_WORDS.includes(name) && p >= 0 &&
       ((tokens[p].kind === 'name' && DECLARES.has(tokens[p].text)) || (tokens[p].text === ',' && commaDeclares(tokens, p)))
     if (declared && !DECLARABLE.has(name)) problems.push(`a declaration of a name the file may not declare (a shadow): ${name} (token ${k})`)
@@ -449,6 +451,15 @@ function auditC(raw: string): string[] {
   }
   const props = at0 < 0 ? '' : tokens.slice(at0, end + 1).map((t) => (t.kind === 'string' ? `"${t.text}"` : t.text)).join(' ')
   if (named('napi_property_descriptor') !== 1 || props !== PROPS_PIN) problems.push(`the property list must be exactly the reviewed five methods, declared once: ${props}`)
+  // Each method is named exactly twice (F4a-4): its slot in the property list, pinned above, and its definition,
+  // `static napi_value js_x (`. Any other name is a direct call or another declaration.
+  for (const fn of LOCAL_FUNCTIONS.filter((f) => f.startsWith('js_'))) {
+    const definitions = tokens.filter((t, k) => t.kind === 'name' && t.text === fn && tokens[k + 1]?.text === '(' &&
+      tokens[k - 1]?.text === 'napi_value' && tokens[k - 2]?.text === 'static').length
+    if (named(fn) !== 2 || definitions !== 1) {
+      problems.push(`${fn} named ${named(fn)} times (${definitions} definitions), where only its definition and its property-list slot are allowed`)
+    }
+  }
   if (named('props') !== 4) problems.push(`props named ${named('props')} times, where only 4 is allowed (its declaration and the napi_define_properties call)`)
   const defines = callsOf(tokens, 'napi_define_properties')
   if (JSON.stringify(defines) !== JSON.stringify(DEFINE_PIN)) problems.push(`napi_define_properties must be called once, with the one property list: ${JSON.stringify(defines)}`)
@@ -684,6 +695,7 @@ describe('the allow-list catches each way round it (self-check)', () => {
       /shadow\): JobObjectExtendedLimitInformation/],
     ['a direct call to a method (Codex R4a)', IN_CLOSE, `js_assign(env, info); ${IN_CLOSE}`, /js_assign named 3 times/],
     ['a second declaration of a method', TAG, `static napi_value js_close(napi_env env, napi_callback_info info);\n${TAG}`, /js_close named 3 times/],
+    ['a method defined without static', 'static napi_value js_close(', 'napi_value js_close(', /js_close named 2 times \(0 definitions\)/],
   ]
 
   it.each(cases)('%s', (_what, find, replace, says) => {
@@ -784,10 +796,11 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
   })
 })
 
-// A pin on the source shape, not a behaviour test: the behaviour is in winJob.process.test.ts (a live pid plus 0.5, and
-// 2^32 above it, answer 87). Deleting the range check alone changes no answer (every value out of range then fails the
-// round trip, or is 0, which OpenProcess refuses with 87), but it leaves the conversion undefined in C, so only this
-// pin catches it.
+// A pin on the source shape and its order. The behaviour is in winJob.process.test.ts: a live pid plus 0.5 and 2^32
+// above it answer 87, and on a closed job 0 and -0 answer 87, where without the range check they convert to pid 0,
+// pass the round trip (0.0 == -0.0) and reach the handle check, 6. The order is C's: converting a double to DWORD is
+// undefined for NaN, an infinity or a value out of range (C17 6.3.1.4), so the range check must come before the one
+// conversion. What an out-of-range conversion gives (2^32 + pid wrapping to pid) is MSVC x64's behaviour, not C's.
 describe('js_assign keeps the range check, the one conversion and the round trip, in that order (P3-5, a source pin)', () => {
   it('the range check, then the one conversion of pid_value, then the round trip back to the double, with nothing between', () => {
     // In range the conversion is defined (it drops any fraction), so converting back and comparing catches a fraction.

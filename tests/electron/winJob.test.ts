@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import { join, resolve, win32 } from 'path'
 import { tmpdir } from 'os'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 
 const H = vi.hoisted(() => ({ app: { isPackaged: false } as { isPackaged: boolean } | undefined }))
 vi.mock('electron', () => ({
@@ -62,14 +62,29 @@ const realPlatform = process.platform
 const realResources = (process as { resourcesPath?: string }).resourcesPath
 const ON_GITHUB_ACTIONS = process.env.GITHUB_ACTIONS === 'true'
 
-/** The first component of a Windows `path` that is an 8.3 short name, as "SHORT~1 -> long name", or null. */
-function shortNameComponent(path: string, real: (p: string) => string = realpathSync.native): string | null {
-  const long = real(path)
-  return long === path ? null : `${path} -> ${long}`
+/** The first component of a Windows `path` that is an 8.3 short name, as "SHORT~1 -> long name", or null. A short
+ *  name holds "~digit", is no link, and its real path is another name in the same folder; a case difference or a
+ *  link (a junction elsewhere, or one named like a short name) is none. */
+function shortNameComponent(path: string, real: (p: string) => string = realpathSync.native,
+  isLink: (p: string) => boolean = (p) => lstatSync(p).isSymbolicLink()): string | null {
+  const { root } = win32.parse(path)
+  let parent = root
+  for (const name of path.slice(root.length).split(/[\\/]+/).filter(Boolean)) {
+    const here = win32.join(parent, name)
+    if (/~\d/.test(name) && !isLink(here)) {
+      const long = real(here)
+      const sameFolder = win32.dirname(long).toLowerCase() === real(parent).toLowerCase()
+      if (sameFolder && win32.basename(long).toLowerCase() !== name.toLowerCase()) return `${name} -> ${win32.basename(long)}`
+    }
+    parent = here
+  }
+  return null
 }
 
-/** A test whose precondition this machine lacks: it logs why and skips. */
+/** A test whose precondition this machine lacks: under GitHub Actions it fails, since the runners always have it;
+ *  elsewhere it logs why and skips. */
 function missingPrecondition(test: string, why: string, onGithubActions: boolean, skip: () => void): void {
+  if (onGithubActions) throw new Error(`the ${test} cannot run under GitHub Actions: ${why}`)
   console.log(`[winjob] skipped the ${test} on ${realPlatform}: ${why}`)
   skip()
 }
@@ -471,7 +486,7 @@ describe('the Windows path tests skip only for a real reason, and never under Gi
       'C:\\Users\\RUNNER~1': 'C:\\Users\\runneradmin',
       'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp': 'C:\\Users\\runneradmin\\AppData\\Local\\Temp',
     })
-    expect(shortNameComponent('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp', runner)).toBe('RUNNER~1 -> runneradmin')
+    expect(shortNameComponent('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp', runner, () => false)).toBe('RUNNER~1 -> runneradmin')
   })
   it.each([
     ['a path that is its own real path', 'C:\\Users\\me\\AppData\\Local\\Temp', {}],
@@ -486,8 +501,11 @@ describe('the Windows path tests skip only for a real reason, and never under Gi
       'C:\\Users\\me\\LINK~1': 'D:\\scratch', 'C:\\Users\\me\\LINK~1\\Temp': 'D:\\scratch\\Temp',
     }],
     ['a junction in a long TEMP', 'C:\\long\\Temp', { 'C:\\long': 'D:\\elsewhere', 'C:\\long\\Temp': 'D:\\elsewhere\\Temp' }],
-  ] as Array<[string, string, Record<string, string>]>)('%s has no 8.3 component', (_what, path, table) => {
-    expect(shortNameComponent(path, fake(table))).toBeNull()
+    ['a junction named like a short name, into a folder beside it', 'C:\\Users\\me\\LINK~1\\Temp', {
+      'C:\\Users\\me\\LINK~1': 'C:\\Users\\me\\other', 'C:\\Users\\me\\LINK~1\\Temp': 'C:\\Users\\me\\other\\Temp',
+    }, ['C:\\Users\\me\\LINK~1']],
+  ] as Array<[string, string, Record<string, string>, string[]?]>)('%s has no 8.3 component', (_what, path, table, links = []) => {
+    expect(shortNameComponent(path, fake(table), (p) => links.includes(p))).toBeNull()
   })
   it('under GitHub Actions a missing precondition fails the test, and elsewhere it skips', () => {
     const skip = vi.fn()
