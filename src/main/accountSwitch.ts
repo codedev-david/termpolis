@@ -737,10 +737,14 @@ function landed(l: Look, line: string, echo: string): 'box' | 'shell' | null {
 
 /** Is the whole of `line` drawn at the shell: the end of it, as well as the start `landed` read? A
  *  shell that reads slowly draws it all at once, but one that draws as it reads shows the start while
- *  the rest is still on its way. */
-function lineShown(l: Look, line: string, echo: string): boolean {
+ *  the rest is still on its way. The end is read in the echo as the terminal drew it (echoDrawn), never
+ *  in its bytes: zsh redraws a row's first character at the right margin (HOLD-C R8 path c). It is drawn
+ *  at the pane's size, so only while that is the size it had when the line was typed (`typedSize`): a pane
+ *  resized since may have had the echo printed at either size, or part at each, and is refused. */
+function lineShown(l: Look, line: string, echo: string, typedAt: number, typedSize: ScreenSize | null): boolean {
+  if (l.cols !== (typedSize?.cols || undefined) || l.rows !== (typedSize?.rows || undefined)) return false
   const key = bare(line.slice(-24))
-  if (!(bare(plain(echo)).includes(key) && bare(l.lines.slice(-6).join('')).includes(key))) return false
+  if (!(bare(echoDrawn(l, echo, typedAt)).includes(key) && bare(l.lines.slice(-6).join('')).includes(key))) return false
   // And the whole of it, not only its two ends: a character dropped in the middle (a path) would be caught
   // here and not by them. The rows it can take up on this width, and the prompt's, are the window read.
   const window = Math.ceil(line.length / (l.cols ?? 80)) + 3
@@ -748,6 +752,14 @@ function lineShown(l: Look, line: string, echo: string): boolean {
   // to compare, and they showed (SWITCH-R1 G1).
   if (l.rows !== undefined && window > l.rows) return true
   return bare(l.lines.slice(-window).join('')).includes(bare(line))
+}
+
+/** What the echo (the output since `typedAt`) drew, and only that: the output before it replayed, so the echo starts at the cursor the
+ *  key found and wraps where the terminal wrapped it; the screen then wiped, the cursor left where it was (ED 2); the echo replayed over
+ *  it. zsh past the right margin writes `␠\r\e[K6\r697…`: two 6s in the bytes, one on the screen (HOLD-C R8 path c). */
+function echoDrawn(l: Look, echo: string, typedAt: number): string {
+  const size = l.cols !== undefined && l.rows !== undefined ? { cols: l.cols, rows: l.rows } : null
+  return drawn(l.raw.slice(0, indexOf(l, typedAt)) + '\x1b[2J' + echo, size).lines.join('')
 }
 
 /** A line typed at the prompt: entered (`enterAt`, where the output ended before its Enter), or not; 'unauthorized' when the gate
@@ -779,7 +791,7 @@ const takeBack = (text: string): string => '\x7f'.repeat(text.length)
 /** The refusals a take-back, itself a shell key, would meet as well: the line not what the gate typed, no verified prompt, a shell
  *  Termpolis types nothing into, or the lease or its deadline gone. Trying it would only wait out the gate again. */
 const TAKE_BACK_FUTILE: ReadonlySet<Refusal> = new Set<Refusal>([
-  'screen-mismatch', 'mark-stale', 'accepted-after-prompt', 'continuation', 'no-hook', 'cmd-unsupported', 'no-marks', 'lease', 'deadline',
+  'screen-mismatch', 'after-cursor', 'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh', 'mark-stale', 'accepted-after-prompt', 'continuation', 'no-hook', 'cmd-unsupported', 'no-marks', 'lease', 'deadline',
 ])
 
 /** Types an account line at the shell's prompt (step 8): the line cleared, a sacrificial Enter and
@@ -869,6 +881,7 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
   // built for this terminal's shell doesn't fit (R1: only such a positive mismatch refuses).
   if (nestedShellReported(io.outputFrom(id, mark), family, reporting)) return { outcome: 'mismatch' }
   const typedAt = io.end(id)
+  const typedSize = io.size(id)
   if (!(await key('shell', probe))) return refused()
   const started = io.now()
   // The first part gets ECHO_MS and a slow shell's time a character, and while the shell is still PRINTING it is not stalled
@@ -898,7 +911,7 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
     const perChar = Math.max(1, Math.ceil((io.now() - started) / probe.length))
     if (!(await key('shell', line.slice(probe.length)))) return refused()
     typedText = line
-    const whole = await waitFor(io, wait(ECHO_MS + (line.length - probe.length) * perChar * 2), () => lineShown(look(io, id), line, io.outputFrom(id, typedAt)))
+    const whole = await waitFor(io, wait(ECHO_MS + (line.length - probe.length) * perChar * 2), () => lineShown(look(io, id), line, io.outputFrom(id, typedAt), typedAt, typedSize))
     if (!whole) {
       // The first part showed at the shell, so it is the shell that holds the rest, and its own clear takes all of it.
       return (await key('shell', LINE_CLEAR[family])) ? { outcome: 'didnt-start' } : refused()
