@@ -697,5 +697,38 @@
   "tests": [
    "tests/renderer/world/worldTestOnlyOptions.test.ts"
   ]
+ },
+ {
+  "id": "viewer-star-seed-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...({}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-zero-dropped",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...(opts.starSeed ? { starSeed: opts.starSeed } : {}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
+ },
+ {
+  "id": "viewer-star-seed-always",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),",
+  "replace": "...({ starSeed: opts.starSeed }),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes a star seed"
+  ]
  }
 ]
