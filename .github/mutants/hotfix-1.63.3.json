@@ -1,0 +1,1217 @@
+[
+ {
+  "id": "basic-marker-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (head.startsWith(BASIC_LIST_MARKER)) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-marker-no-trim",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "const head = list.r.stdout.trimStart()",
+  "replace": "const head = list.r.stdout",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "classify-basic-branch",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (snap.basic) return { rows: []",
+  "replace": "if (false) return { rows: []",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "classify-selfmissing-basic",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "selfPid: opts.selfPid, warnings, ...basic }",
+  "replace": "selfPid: opts.selfPid, warnings }",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "kill-basic-not-refused",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (cls.basic) {\n    for (const t of targets)",
+  "replace": "  if (false) {\n    for (const t of targets)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-frozen-no-age",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "const frozen = p.suspended && ageMs >= SUSPENDED_MIN_AGE_MS",
+  "replace": "const frozen = p.suspended",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-other-unfrozen-listed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (kind === 'other' && !(frozen && basicWhenFrozen(p.name))) continue",
+  "replace": "if (kind === 'other' && !basicWhenFrozen(p.name)) continue",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-any-frozen-listed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (kind === 'other' && !(frozen && basicWhenFrozen(p.name))) continue",
+  "replace": "if (kind === 'other' && !frozen) continue",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-self-listed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (p.pid === self.pid || p.scope !== self.scope) continue",
+  "replace": "if (p.scope !== self.scope) continue",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-other-session",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (p.pid === self.pid || p.scope !== self.scope) continue",
+  "replace": "if (p.pid === self.pid) continue",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-no-self-empty",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (!self) return []\n  const out: BasicProcess[]",
+  "replace": "  if (!self) return [{} as BasicProcess]\n  const out: BasicProcess[]",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-sort-frozen-first",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Number(b.frozen) - Number(a.frozen) || ",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "basic-sort-oldest",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Number(a.frozen) || b.ageMs - a.ageMs)",
+  "replace": "Number(a.frozen) || a.ageMs - b.ageMs)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "delay-no-upper-clamp",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Math.min(MAX_CIM_DELAY_SEC, Math.max(0, Math.floor(cimDelaySec)))",
+  "replace": "Math.max(0, Math.floor(cimDelaySec))",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "delay-no-floor",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Math.min(MAX_CIM_DELAY_SEC, Math.max(0, Math.floor(cimDelaySec)))",
+  "replace": "Math.min(MAX_CIM_DELAY_SEC, Math.max(0, cimDelaySec))",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "delay-no-lower-clamp",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Math.min(MAX_CIM_DELAY_SEC, Math.max(0, Math.floor(cimDelaySec)))",
+  "replace": "Math.min(MAX_CIM_DELAY_SEC, Math.floor(cimDelaySec))",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "delay-nan-passes",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "typeof cimDelaySec === 'number' && !Number.isNaN(cimDelaySec)",
+  "replace": "typeof cimDelaySec === 'number'",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "cim-wait-from-zero",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "${CIM_WAIT_MS} - $w0.ElapsedMilliseconds",
+  "replace": "${CIM_WAIT_MS}",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "cancel-not-checked",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (signal?.aborted) throw new Error(SCAN_CANCELLED)",
+  "replace": "if (false) throw new Error(SCAN_CANCELLED)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "run-signal-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "(signal ? runner(bin, args, SCAN_OPTS, signal) : runner(bin, args, SCAN_OPTS))",
+  "replace": "runner(bin, args, SCAN_OPTS)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "run-signal-always",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "(signal ? runner(bin, args, SCAN_OPTS, signal) : runner(bin, args, SCAN_OPTS))",
+  "replace": "runner(bin, args, SCAN_OPTS, signal)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "scan-basic-list-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "...(snap.basic ? { basic: basicList(snap, cls.selfPid) } : {}),",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-cancel-no-abort",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      run.ctl.abort()\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-scan-no-signal",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "scan({ signal: ctl.signal })",
+  "replace": "scan({ signal: new AbortController().signal })",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "client-preaborted-sends",
+  "file": "src/main/procClient.ts",
+  "find": "  if (signal?.aborted) return cancelled()\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-no-cancel-post",
+  "file": "src/main/procClient.ts",
+  "find": "        t.postMessage({ kind: 'cancel', id })",
+  "replace": "        void 0",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-no-listener",
+  "file": "src/main/procClient.ts",
+  "find": "    signal?.addEventListener('abort', onAbort, { once: true })",
+  "replace": "",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-listener-kept",
+  "file": "src/main/procClient.ts",
+  "find": "const done = (): void => signal?.removeEventListener('abort', onAbort)",
+  "replace": "const done = (): void => {}",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-fallback-signal-dropped",
+  "file": "src/main/procClient.ts",
+  "find": "(signal ? runExec(req.bin, req.args, req.opts, signal) : runExec(req.bin, req.args, req.opts))",
+  "replace": "runExec(req.bin, req.args, req.opts)",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-fallback-signal-always",
+  "file": "src/main/procClient.ts",
+  "find": "(signal ? runExec(req.bin, req.args, req.opts, signal) : runExec(req.bin, req.args, req.opts))",
+  "replace": "runExec(req.bin, req.args, req.opts, signal)",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-pending-kept",
+  "file": "src/main/procClient.ts",
+  "find": "    const onAbort = (): void => {\n      pending.delete(id)",
+  "replace": "    const onAbort = (): void => {\n",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-timer-kept",
+  "file": "src/main/procClient.ts",
+  "find": "      pending.delete(id)\n      clearTimeout(timer)\n      try {",
+  "replace": "      pending.delete(id)\n      try {",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-cancelled-code",
+  "file": "src/main/procClient.ts",
+  "find": "error: { message: 'cancelled', code: 'ABORT_ERR' }",
+  "replace": "error: { message: 'cancelled' }",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "host-cancel-ignored",
+  "file": "src/main/procHost.ts",
+  "find": "running.get(msg.id)?.abort()",
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/procHost.test.ts"
+  ]
+ },
+ {
+  "id": "host-cancel-answers",
+  "file": "src/main/procHost.ts",
+  "find": "    running.get(msg.id)?.abort()\n    return null",
+  "replace": "    running.get(msg.id)?.abort()\n    return { id: msg.id, stdout: '', stderr: '' } as never",
+  "tests": [
+   "tests/electron/procHost.test.ts"
+  ]
+ },
+ {
+  "id": "host-exec-no-signal",
+  "file": "src/main/procHost.ts",
+  "find": "return await runExec(msg.bin, msg.args, msg.opts, ctl.signal)",
+  "replace": "return await runExec(msg.bin, msg.args, msg.opts)",
+  "tests": [
+   "tests/electron/procHost.test.ts"
+  ]
+ },
+ {
+  "id": "host-running-not-cleared",
+  "file": "src/main/procHost.ts",
+  "find": "    running.delete(msg.id)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/procHost.test.ts"
+  ]
+ },
+ {
+  "id": "host-runexec-signal-dropped",
+  "file": "src/main/procHost.ts",
+  "find": ", ...(signal ? { signal } : {}) }",
+  "replace": " }",
+  "tests": [
+   "tests/electron/procHost.test.ts"
+  ]
+ },
+ {
+  "id": "ui-late-answer-kept",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "      if (scanSeq.current !== mine) return\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-late-error-kept",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "if (scanSeq.current === mine) setError(message(e))",
+  "replace": "setError(message(e))",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-late-finally-kept",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "    } finally {\n      if (scanSeq.current === mine) {",
+  "replace": "    } finally {\n      if (true) {",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-cancel-no-seq",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "    scanSeq.current++\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-cancel-no-main",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "void api?.processesCancelScan?.()?.catch(() => {})",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-cancel-stays-busy",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "    scanSeq.current++\n    setBusy(false)",
+  "replace": "    scanSeq.current++",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-cancel-clock-kept",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "    setBusy(false)\n    setScanStart(null)\n    try {",
+  "replace": "    setBusy(false)\n    try {",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-counter-frozen",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "setInterval(() => setNow(Date.now()), 1000)",
+  "replace": "setInterval(() => {}, 1000)",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-counter-ms",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "Math.floor((now - scanStart) / 1000)",
+  "replace": "Math.floor(now - scanStart)",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-windows-text",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "hostPlatform() === 'win32'",
+  "replace": "hostPlatform() !== 'win32'",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-waiting-hidden",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "      {scanning && (\n        <div className=\"flex items-center gap-2 mb-2\">",
+  "replace": "      {false && (\n        <div className=\"flex items-center gap-2 mb-2\">",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-initial-cancel-hidden",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "{scanning && cancelButton}",
+  "replace": "{null}",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-shows-groups",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "{scan && !basic && (",
+  "replace": "{scan && (",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-no-note",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "{scan && basic && (",
+  "replace": "{false && (",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-no-frozen",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "p.frozen ? 'frozen' : null",
+  "replace": "null",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-git-label",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "p.kind === 'git' ? 'Git' : null",
+  "replace": "null",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-agent-label",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "p.kind === 'agent' && p.agent ? AGENT_LABEL[p.agent]",
+  "replace": "false ? AGENT_LABEL[p.agent as 'claude']",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ui-basic-empty-hidden",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "{basic.length === 0 ? (",
+  "replace": "{false ? (",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "clm-guard-inverted",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "LanguageMode -ne 'FullLanguage') {",
+  "replace": "LanguageMode -eq 'FullLanguage') {",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-guard-gone",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "\"if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {",
+  "replace": "\"if ($false) {",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-branch-empty",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "    CLM_SCAN +\n",
+  "replace": "    'ConvertTo-Json -InputObject @() -Compress' +\n",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-suspended-always",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "s = $s['' + $w.ProcessId] -eq 1 }",
+  "replace": "s = $true }",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-wait-inverted",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "$t.ThreadState -notlike 'Wait'",
+  "replace": "$t.ThreadState -like 'Wait'",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-reads-starttime",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; \" +",
+  "replace": "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 }; $null = $p.StartTime }; \" +",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "full-utf8-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-no-iso",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  const iso = Date.parse(v)\n  return Number.isFinite(iso) ? iso : 0",
+  "replace": "  return 0",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-nan-kept",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "return Number.isFinite(iso) ? iso : 0",
+  "replace": "return iso",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-any-type",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (typeof v !== 'string') return 0\n  const ms",
+  "replace": "  const ms",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "parse-t-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "e.t === undefined ? wmiDate(e.d) : num(e.t)",
+  "replace": "wmiDate(e.d)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "parse-d-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "e.t === undefined ? wmiDate(e.d) : num(e.t)",
+  "replace": "num(e.t)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "parse-created-negative",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "created: Math.max(0, e.t === undefined ? wmiDate(e.d) : num(e.t)),",
+  "replace": "created: e.t === undefined ? wmiDate(e.d) : num(e.t),",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "parse-no-kernel-cpu",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "(num(e.u) + num(e.k)) / 1e7",
+  "replace": "num(e.u) / 1e7",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-session-filter-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "'foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ' +",
+  "replace": "'foreach ($p in $a) { ' +",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-own-session-wrong",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if ($p.Id -eq $PID) { $me = $p.SessionId }",
+  "replace": "if ($p.Id -eq $PID) { $me = -1 }",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-name-filter-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "')))) { continue }; ` +",
+  "replace": "')))) { }; ` +",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-frozen-not-required",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "-or ($f -and ($z -contains",
+  "replace": "-or ($true -and ($z -contains",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-handle-read-before-wait",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "    'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +\n    `$r = @();",
+  "replace": "    'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 }; $null = $p.StartTime }; ' +\n    `$r = @();",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "edr-self-not-named",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "$p.Id -eq ${self} -or ",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "selfpid-not-sanitized",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Number.isSafeInteger(selfPid) && selfPid > 0 ? selfPid : -1",
+  "replace": "selfPid",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "selfpid-zero-allowed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "Number.isSafeInteger(selfPid) && selfPid > 0",
+  "replace": "Number.isSafeInteger(selfPid) && selfPid >= 0",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "selfpid-not-passed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "windowsScanScript(deps.cimDelaySec ?? 0, deps.selfPid ?? process.pid)",
+  "replace": "windowsScanScript(deps.cimDelaySec ?? 0)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "seen-not-in-script",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "' + $a.Count + ' ' + (ConvertTo-Json -InputObject $b",
+  "replace": "' + (ConvertTo-Json -InputObject $b",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "seen-not-parsed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "...(seen ? { seen: Number(seen[1]) } : {})",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "seen-not-used",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "totalProcesses: snap.seen ?? snap.procs.length",
+  "replace": "totalProcesses: snap.procs.length",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-abort-before-last",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "if (run.waiters.size === 0) {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ui-tip-says-never-listed",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "              listed in a full scan.\n",
+  "replace": "              listed.\n",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ipc-inflight-identity-leave",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      if (inFlight === run) inFlight = null\n      run.ctl.abort()",
+  "replace": "      inFlight = null\n      run.ctl.abort()",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-inflight-identity-settle",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "            if (inFlight === run) inFlight = null\n            for",
+  "replace": "            inFlight = null\n            for",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-cancel-keeps-inflight",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      if (inFlight === run) inFlight = null\n      run.ctl.abort()",
+  "replace": "      run.ctl.abort()",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-cancel-idle-true",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "ok(run ? leave(run, senderOf(event)) : false)",
+  "replace": "ok(run ? leave(run, senderOf(event)) : true)",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-cancel-any-window",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "    const detach = run.waiters.get(who)\n    if (!detach) return false",
+  "replace": "    const detach = run.waiters.get(who) ?? ((): void => {})",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-waiter-not-added",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "    run.waiters.set(who, detach)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-sender-ignored",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "const senderOf = (event: unknown): unknown => senderObj(event)?.id",
+  "replace": "const senderOf = (event: unknown): unknown => undefined",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "parse-cmd-not-cut",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "cmd: typeof e.c === 'string' ? cutCommandLine(e.c) : '',",
+  "replace": "cmd: typeof e.c === 'string' ? e.c : '',",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-no-start-anchor",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "replace": "/\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-no-end-anchor",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "replace": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\//",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-offset-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "replace": "/^\\/Date\\((\\d+)\\)\\/$/",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-offset-required",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "replace": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})\\)\\/$/",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-offset-plus-only",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "/^\\/Date\\((\\d+)(?:[+-]\\d{4})?\\)\\/$/",
+  "replace": "/^\\/Date\\((\\d+)(?:[+]\\d{4})?\\)\\/$/",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-offset-added",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (ms) return Number(ms[1])\n",
+  "replace": "  if (ms) return Number(ms[1]) + (/[+-]\\d{4}/.test(v) ? 3600000 : 0)\n",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "wmidate-value-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (isRecord(v) && typeof v.value === 'string') return wmiDate(v.value)\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "cut-no-backoff",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "high >= 0xd800 && high <= 0xdbff ? MAX_CMDLINE_CHARS - 1 : MAX_CMDLINE_CHARS",
+  "replace": "MAX_CMDLINE_CHARS",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "cut-low-surrogate-too",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "high >= 0xd800 && high <= 0xdbff",
+  "replace": "high >= 0xd800 && high <= 0xdfff",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "cut-wrong-index",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "const high = c.charCodeAt(MAX_CMDLINE_CHARS - 1)",
+  "replace": "const high = c.charCodeAt(MAX_CMDLINE_CHARS)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "ps-cut-no-backoff",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "`if ([char]::IsHighSurrogate($c, ${MAX_CMDLINE_CHARS - 1})) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS - 1}) } }; ` +",
+  "replace": "' }; ' +",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-marker-anywhere",
+  "file": "src/main/stuckProcesses.ts",
+  "find": ".trim() === ROW_LIST_MARKER)",
+  "replace": ".includes(ROW_LIST_MARKER))",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-marker-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  if (at >= 0) {\n    const procs",
+  "replace": "  if (false) {\n    const procs",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-drop-not-counted",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "      if (row) procs.push(row)\n      else dropped++",
+  "replace": "      if (row) procs.push(row)",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-blank-counted",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "      if (!text) continue\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-bad-row-throws",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "      } catch {\n        row = null\n      }",
+  "replace": "      } catch {\n        throw new Error('Could not list processes: PowerShell returned a list that could not be read')\n      }",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-all-dropped-ok",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "    if (procs.length === 0) {\n      throw new Error(dropped",
+  "replace": "    if (false) {\n      throw new Error(dropped",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "list-before-marker-read",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "for (const line of lines.slice(at + 1)) {",
+  "replace": "for (const line of lines.slice(at)) {",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "warn-dropped-not-pushed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "    if (dropped > 0) warnings.push(unreadRowsWarning(dropped))\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "warn-singular-always",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "return n === 1 ? 'One process",
+  "replace": "return true ? 'One process",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "snapshot-rows-error-thrown",
+  "file": "src/main/stuckProcesses.ts",
+  "find": " && !list.r.stdout.includes(ROW_LIST_MARKER)) {",
+  "replace": ") {",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-row-marker-dropped",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  `'${ROW_LIST_MARKER}'; ` +\n  '$s = @{};",
+  "replace": "  '$s = @{};",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-name-not-ascii",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "n = ('' + $w.Name) ${ASCII_ONLY};",
+  "replace": "n = ('' + $w.Name);",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-cmd-not-ascii",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "c = ('' + $w.CommandLine) ${ASCII_ONLY};",
+  "replace": "c = ('' + $w.CommandLine);",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-ascii-class-del",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "-replace '[^\\\\x20-\\\\x7E]','?'",
+  "replace": "-replace '[^\\\\x20-\\\\x7F]','?'",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "clm-ascii-class-tab",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "-replace '[^\\\\x20-\\\\x7E]','?'",
+  "replace": "-replace '[^\\\\x09\\\\x20-\\\\x7E]','?'",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-pattern-unanchored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "return `^(${[...names].map(one).join('|')})$`",
+  "replace": "return `(${[...names].map(one).join('|')})`",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-pattern-no-start",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "return `^(${[...names].map(one).join('|')})$`",
+  "replace": "return `(${[...names].map(one).join('|')})$`",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-pattern-plain-names",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "`git-[${n[4]}]${n.slice(5)}`",
+  "replace": "n",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-pattern-prefix-match",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "return `^(${[...names].map(one).join('|')})$`",
+  "replace": "return `^(${[...names].map(one).join('|')})`",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-filter-not-used",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "$n -match '${gitNamesPattern()}' -or ",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "git-filter-loose",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "$n -match '${gitNamesPattern()}' -or ",
+  "replace": "$n -like 'git*' -or ",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-destroyed-not-watched",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      on.call(sender, 'destroyed', gone)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-detach-noop",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      detach = () => off.call(sender, 'destroyed', gone)",
+  "replace": "      detach = () => {}",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-join-duplicates",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "    if (run.waiters.has(who)) return\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-leave-no-detach",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "    run.waiters.delete(who)\n    detach()\n",
+  "replace": "    run.waiters.delete(who)\n",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-leave-not-deleted",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "    run.waiters.delete(who)\n    detach()\n",
+  "replace": "    detach()\n",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-settle-no-detach",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "            for (const detach of run.waiters.values()) detach()\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "ipc-gone-other-window",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      const gone = (): void => void leave(run, who)",
+  "replace": "      const gone = (): void => void leave(run, undefined)",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "gate-hand-run-refuses",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "env.GITHUB_WORKFLOW === HAND_RUN_WORKFLOW ? 'skip' : 'refuse'",
+  "replace": "'refuse'",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "gate-every-workflow-skips",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "env.GITHUB_WORKFLOW === HAND_RUN_WORKFLOW ? 'skip' : 'refuse'",
+  "replace": "'skip'",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "gate-hand-run-name-loose",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "env.GITHUB_WORKFLOW === HAND_RUN_WORKFLOW ?",
+  "replace": "env.GITHUB_WORKFLOW?.toLowerCase() === HAND_RUN_WORKFLOW.toLowerCase() ?",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "gate-opt-in-ignored",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "  if (env[LOCKDOWN_OPT_IN] === '1') return 'run'\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ }
+]
