@@ -1239,14 +1239,12 @@ describe("Round 15, the lead's ruling: every start of a flight, a change, a look
    */
   const glideAfterDrag = (button: 0 | 2, reducedMotion: boolean): void => {
     let controls: OrbitControls | undefined
-    const listen = THREE.EventDispatcher.prototype.addEventListener as (...a: unknown[]) => void
-    const made = vi.spyOn(THREE.EventDispatcher.prototype, 'addEventListener').mockImplementation(function (this: unknown, ...a: unknown[]) {
-      if (this instanceof OrbitControls) controls = this
-      listen.apply(this, a)
-    } as never)
+    // The spy calls through; the renderer's OrbitControls is the one whose listeners were added while it was made.
+    const made = vi.spyOn(THREE.EventDispatcher.prototype, 'addEventListener')
     let c: Ctx
     try {
       c = base({}, reducedMotion)
+      controls = (made.mock.contexts as unknown[]).find((x): x is OrbitControls => x instanceof OrbitControls)
     } finally {
       made.mockRestore()
     }
