@@ -3688,6 +3688,11 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
     })
 
+    it('an empty pane with no bar, while a run goes (killed by "an empty pane with no bar")', () => {
+      render(<div data-testid="world-empty" />)
+      expect(() => neverBlank(true)).toThrow('an empty pane with no bar')
+    })
+
     it('a failure with no way out (killed by "a failure with no way out")', () => {
       render(<WorldEmptyState mode="error" error="Snapshot failed" />)
       expect(() => neverBlank()).toThrow('a failure with no way out')
