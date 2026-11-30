@@ -1,8 +1,8 @@
 // FLAKES R10: the one gate every answer of worldGet goes through before it touches what the pane shows: the opening
-// fetch, a push's fetch (a watcher's world, a run's first map, a run's failure), Ask's whenComplete, a reply held while an
-// answer plays, and a call that rejected. It is pure: it judges a reply against the pane's state and says what to apply,
-// so the orderings of those replies can be enumerated against stated invariants (replyGate.test.ts) rather than chased one
-// at a time.
+// fetch, the fetch a push starts (for a watcher's world, a run's first map or a run's failure), Ask's whenComplete, a reply
+// held while an answer plays, and a call that rejected. It is pure: it judges a reply against the pane's state and says
+// what to apply, so the orderings of those replies can be enumerated against stated invariants (replyGate.test.ts) rather
+// than chased one at a time.
 //
 // It decides from three things the reply carries:
 //   - the visit (`gen`, `root`): a reply sent for another opening of the world, or another world, is dropped;
