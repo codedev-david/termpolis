@@ -207,6 +207,18 @@ describe('WorldPaneBoundary: a load that hangs', () => {
     expect(load).toHaveBeenCalledOnce()
   })
 
+  it("the log line carries the loader's record of what it asked for, read at the wait's end", async () => {
+    useClock()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const at = performance.now()
+    const asked = vi.fn(() => [{ n: 0, at, held: false }])
+    await renderPane(Object.assign(vi.fn(never), { asked }))
+    await pass(WORLD_OPEN_SLOW_MS - 1)
+    expect(asked).not.toHaveBeenCalled()
+    await pass(1)
+    expect(warn.mock.calls[0][0]).toMatch(/; world chunk: attempt 0 \(lumopolis-world\.js\) asked 10000 ms ago, not settled; document /)
+  })
+
   it('Try again starts a fresh load and a new wait, and the world opens when that load arrives', async () => {
     useClock()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

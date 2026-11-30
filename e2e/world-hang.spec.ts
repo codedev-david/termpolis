@@ -59,10 +59,15 @@ test.describe.serial('a Lumopolis load that never finishes', () => {
     await expect(slow).toContainText('It may be stuck. Try again starts it over. Your terminals keep working.')
     await expect(slow.getByRole('button', { name: 'Close' })).toBeVisible()
 
-    // The evidence line, once, with the World chunk's resource entry and how far the page got.
+    // The evidence line, once: the first import, by file name only, whether it settled (it normally has: the
+    // switch holds it back from the pane, not from the page), and how far the page got.
     const warned = rendererLog().filter((l) => l.includes('[lumopolis] still opening after'))
     expect(warned).toHaveLength(1)
-    expect(warned[0]).toMatch(/console\.warning: \[lumopolis\] still opening after \d+ ms; world chunk: .*lumopolis-world\.js.*; document complete/)
+    expect(warned[0]).toMatch(
+      /console\.warning: \[lumopolis\] still opening after \d+ ms; world chunk: attempt 0 \(lumopolis-world\.js\) asked \d+ ms ago, (loaded in \d+ ms|not settled), held by the e2e hang switch; document complete/,
+    )
+    // File names only: no folder of the user's in the log.
+    expect(warned[0].split('console.warning: ')[1]).not.toMatch(/file:|[\\/]/)
 
     await slow.getByRole('button', { name: 'Try again' }).click()
     await expect(page.locator('[data-testid="world-view"]')).toBeVisible({ timeout: 60_000 })

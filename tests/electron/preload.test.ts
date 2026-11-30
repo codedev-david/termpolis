@@ -368,9 +368,16 @@ describe('preload: termpolisTestFlags', () => {
           else process.env[k] = v
         }
         vi.resetModules()
+        // Its own electron: the launchIntro test above undoes the file's mock with doUnmock.
+        vi.doMock('electron', () => ({
+          webUtils: { getPathForFile: vi.fn() },
+          contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api } },
+          ipcRenderer: { invoke: vi.fn(), send: vi.fn(), sendSync: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
+        }))
         await import('../../src/preload/index')
         return exposed.termpolisTestFlags.worldHang
       } finally {
+        vi.doUnmock('electron')
         for (const [k, v] of Object.entries(saved)) {
           if (v === undefined) delete process.env[k]
           else process.env[k] = v

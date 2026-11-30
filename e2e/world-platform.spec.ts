@@ -74,6 +74,15 @@ const consoleErrors: string[] = []
 const lumopolisLines: string[] = []
 /** One JSON line per open (OF-3): the first open after launch against later ones, with the World chunk's timing. */
 const OPENS = path.resolve(FORCED_2D ? 'test-results/world-open-timing-2d' : 'test-results/world-open-timing')
+/**
+ * The World chunk's requests as the DevTools protocol saw them (OF-3). A page loaded from file:// gets no Resource
+ * Timing entries in Electron, so the page cannot time its own chunk; the protocol's Network events can. Times are
+ * the protocol's monotonic seconds, and `wallMs` the request's wall clock, against which the click is measured.
+ */
+interface ChunkRequest { file: string; wallMs: number; sent: number; response?: number; status?: number; finished?: number; failed?: string }
+const chunkRequests = new Map<string, ChunkRequest>()
+/** Requests not yet taken by an open's record. */
+const chunkLog: ChunkRequest[] = []
 /** WebGL ('webgl') or the 2D list ('2d'), set by test 1. */
 let mode: 'webgl' | '2d' = 'webgl'
 
@@ -150,6 +159,28 @@ test.beforeAll(async () => {
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
+  // Before the first open, so test 1's request is seen. Network.enable only listens: it changes no cache.
+  const cdp = await app.context().newCDPSession(page)
+  cdp.on('Network.requestWillBeSent', (e) => {
+    if (!e.request.url.includes('lumopolis-world.js')) return
+    // The file name only: the folders are the runner's.
+    const r: ChunkRequest = { file: e.request.url.split('/').pop() ?? '', wallMs: Math.round(e.wallTime * 1000), sent: e.timestamp }
+    chunkRequests.set(e.requestId, r)
+    chunkLog.push(r)
+  })
+  cdp.on('Network.responseReceived', (e) => {
+    const r = chunkRequests.get(e.requestId)
+    if (r) { r.response = e.timestamp; r.status = e.response.status }
+  })
+  cdp.on('Network.loadingFinished', (e) => {
+    const r = chunkRequests.get(e.requestId)
+    if (r) r.finished = e.timestamp
+  })
+  cdp.on('Network.loadingFailed', (e) => {
+    const r = chunkRequests.get(e.requestId)
+    if (r) { r.finished = e.timestamp; r.failed = e.errorText }
+  })
+  await cdp.send('Network.enable')
   await page.setViewportSize({ width: 1280, height: 800 })
   video = await page.video()?.path()
 })
@@ -209,9 +240,11 @@ function note(line: string): void {
 
 /**
  * Waits for an open and records it, whether the pane came or not (OF-3: the pane stuck on "Opening Lumopolis…" on
- * a fresh macOS app's first open). The record holds the World chunk's resource entry in the page's clock against
- * the click (`clickedAt`): an entry whose end lands long after its start is a file read held up (a scan of a newly
- * written file); no entry at all is an import that never finished. `first` is the first open since the app launched.
+ * a fresh macOS app's first open). The record holds each World chunk request the protocol saw since the last
+ * record: from the click (`since`) to the request, and from the request to its response and its finish. A request
+ * that finished while the pane still waits is an import held after its file was read; a request that finished
+ * late is a file read held up (a scan of a newly written file). Later opens reuse the loaded module, so they
+ * usually ask for nothing. `first` is the first open since the app launched.
  */
 async function timedOpen(label: string, first: boolean, wait: () => Promise<void>, since = Date.now(), clickedAt: number | null = null): Promise<number> {
   let opened = false
@@ -221,13 +254,15 @@ async function timedOpen(label: string, first: boolean, wait: () => Promise<void
     return Date.now() - since
   } finally {
     const ms = Date.now() - since
-    const chunk = await page.evaluate(() => ({
-      now: Math.round(performance.now()),
-      entries: (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
-        .filter((e) => e.name.includes('lumopolis-world.js'))
-        .map((e) => ({ name: e.name.replace(/^.*\/assets\//, ''), start: Math.round(e.startTime), responseStart: Math.round(e.responseStart), end: Math.round(e.responseEnd), bytes: e.decodedBodySize })),
-      resources: performance.getEntriesByType('resource').length,
-    })).catch((err: unknown) => ({ error: String(err) }))
+    const span = (from: number, to?: number): number | null => (to === undefined ? null : Math.round((to - from) * 1000))
+    const chunk = chunkLog.splice(0).map((r) => ({
+      file: r.file,
+      clickToRequest: r.wallMs - since,
+      requestToResponse: span(r.sent, r.response),
+      requestToFinish: span(r.sent, r.finished),
+      status: r.status ?? null,
+      failed: r.failed ?? null,
+    }))
     const record = { platform: PLATFORM, forced2d: FORCED_2D, retry: test.info().retry, test: test.info().title, label, first, opened, ms, clickedAt, chunk, said: lumopolisLines.splice(0) }
     fs.mkdirSync(OPENS, { recursive: true })
     fs.appendFileSync(path.join(OPENS, 'opens.jsonl'), `${JSON.stringify(record)}\n`)

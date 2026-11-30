@@ -52,6 +52,7 @@ export function attachRendererLogOnFailure(): void {
   test.beforeEach(() => {
     testStart = lines.length
   })
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads the first argument's fixtures, and this hook uses none
   test.afterEach(async ({}, testInfo) => {
     if (testInfo.status === testInfo.expectedStatus) return
     const body = [
