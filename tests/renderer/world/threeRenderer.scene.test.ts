@@ -1104,12 +1104,19 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       frames.run(3)
       expect(r.drawnCounts().tier).toBe('districts')
       expect(r.drawnCounts().slabLooks.map((s) => s.id)).toEqual(['a', 'b', 'c'])
-      const out = Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40))
+      // Over the whole view, and at points on each slab's top (its middle and a ring at half its radius): from this far
+      // the slabs are small, and the grid alone may miss them.
+      const onSlabs = districts.flatMap((d) => Array.from({ length: 9 }, (_, k) => {
+        const reach = k === 0 ? 0 : d.radius / 2
+        const p = new THREE.Vector3(d.pos[0] + reach * Math.cos(k * Math.PI / 4), 1, d.pos[2] + reach * Math.sin(k * Math.PI / 4)).project(cameraOf())
+        return r.pick(((p.x + 1) / 2) * 800, ((1 - p.y) / 2) * 600)
+      }))
+      const out = [...Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40)), ...onSlabs]
       r.dispose()
       return out
     }
     const all = picks()
-    // The tie is there: b is picked over the view and c never is.
+    // The tie is there: b is picked on the slab b and c share, and c never is.
     expect(all).toContainEqual({ kind: 'district', id: 'b' })
     expect(all).not.toContainEqual({ kind: 'district', id: 'c' })
     expect(all).toContainEqual({ kind: 'district', id: 'a' })
