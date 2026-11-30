@@ -397,10 +397,14 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
   })
 
   // Several bad pids above would answer 87 on an open job even without js_assign's guards, since OpenProcess answers
-  // 87 for a pid that does not exist. These are built on a pid that does (P4-2): without the round trip, pid + 0.5
-  // converts to pid and joins the job. Without both guards, 2^32 + pid is an out-of-range conversion, undefined in C
-  // (C17 6.3.1.4); MSVC x64 gives its low 32 bits, pid, so on this build it joins. The range guard alone is shown by
-  // 0 and -0 on a closed job (above), and its place before the conversion by the source pin in winjobStatic.
+  // 87 for a pid that does not exist. These are built on a pid that does (P4-2). Which case covers which guard:
+  //   - pid + 0.5 covers the round trip alone: without it, pid + 0.5 converts to pid and joins the job.
+  //   - 2^32 + pid covers only the round trip and the range check together: either one alone answers 87 for it, and
+  //     only with both gone is it an out-of-range conversion, undefined in C (C17 6.3.1.4), which MSVC x64 takes to
+  //     its low 32 bits, pid, so on this build it joins.
+  //   - 0 and -0 on a closed job (above) cover the range check alone: they pass the round trip, so without the range
+  //     check they reach the handle check and answer 6. Its place before the conversion is the source pin in
+  //     winjobStatic.
   it('the raw addon answers 87 for a live pid plus a fraction and for 2^32 above it, and the job stays empty until the pid itself is assigned', async () => {
     const addon = createRequire(import.meta.url)(ADDON) as Record<string, (...a: unknown[]) => unknown>
     const job = addon.createJob()

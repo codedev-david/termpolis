@@ -86,6 +86,9 @@ function shortNameComponent(path: string, real: (p: string) => string = realpath
 function makeCaseSensitive(dir: string, platform: NodeJS.Platform = realPlatform, env: NodeJS.ProcessEnv = process.env,
   run: (file: string, args: string[]) => unknown = (file, args) => execFileSync(file, args, { stdio: 'pipe', windowsHide: true })): string | null {
   if (platform !== 'win32') return null
+  if (!winjobNativeTestsRequired(platform, env)) {
+    return 'fsutil runs only on Windows under GitHub Actions: this machine may be monitored, and nothing in the suite may change or enumerate system state locally'
+  }
   try {
     run('fsutil', ['file', 'setCaseSensitiveInfo', dir, 'enable'])
   } catch (e) {
@@ -520,14 +523,14 @@ describe('the Windows path tests skip only for a real reason, and never on Windo
   // runs, and the test skips with the reason. Other platforms need no command.
   it('runs fsutil only on Windows under GitHub Actions', () => {
     const run = vi.fn()
-    expect(makeCaseSensitive('C:\r', 'win32', { GITHUB_ACTIONS: 'true' }, run)).toBeNull()
-    expect(run.mock.calls).toEqual([['fsutil', ['file', 'setCaseSensitiveInfo', 'C:\r', 'enable']]])
+    expect(makeCaseSensitive('C:/run', 'win32', { GITHUB_ACTIONS: 'true' }, run)).toBeNull()
+    expect(run.mock.calls).toEqual([['fsutil', ['file', 'setCaseSensitiveInfo', 'C:/run', 'enable']]])
     run.mockClear()
-    expect(makeCaseSensitive('C:\r', 'win32', {}, run)).toMatch(/fsutil runs only on Windows under GitHub Actions/)
+    expect(makeCaseSensitive('C:/run', 'win32', {}, run)).toMatch(/fsutil runs only on Windows under GitHub Actions/)
     expect(makeCaseSensitive('/r', 'linux', { GITHUB_ACTIONS: 'true' }, run)).toBeNull()
     expect(run).not.toHaveBeenCalled()
     const failing = vi.fn(() => { throw Object.assign(new Error('x'), { stderr: Buffer.from('Access is denied.') }) })
-    expect(makeCaseSensitive('C:\r', 'win32', { GITHUB_ACTIONS: 'true' }, failing)).toBe('fsutil file setCaseSensitiveInfo failed: Access is denied.')
+    expect(makeCaseSensitive('C:/run', 'win32', { GITHUB_ACTIONS: 'true' }, failing)).toBe('fsutil file setCaseSensitiveInfo failed: Access is denied.')
   })
   it('on Windows under GitHub Actions a missing precondition fails the test', () => {
     const skip = vi.fn()

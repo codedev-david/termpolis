@@ -14,7 +14,10 @@
 //          token for token, and no type on the list is callable;
 //        - nothing declares a Win32, N-API or C name (so no local shadows the information-class constants), also
 //          after a comma that follows a brace initializer; a "{" after ")" opens only a function or if body, so no
-//          compound literal can hide a declarator;
+//          compound literal can hide a declarator; there is no label or bit-field (every ":" closes a "?" in its
+//          statement), so no label can hide one either;
+//        - each of the file's own functions is defined once, at file scope, by its pinned signature, and its name is
+//          declared nowhere else (a parameter of function type is a function pointer, C17 6.7.6.3p8);
 //        - the N-API callback slots are pinned: the one property list token for token (the five methods, each in
 //          its method slot, every other slot NULL), named only there and in the one napi_define_properties call,
 //          and napi_create_external called once with finalize_job as its finalizer and NULL as its hint, so no
@@ -158,10 +161,25 @@ const TYPES = new Set([
 ])
 const DECLARES = new Set([...TYPES, 'static', 'const', 'struct'])
 // What the file may declare: its own functions, types, constants, variables and parameters, never a Win32, N-API or
-// C name (that would shadow it, as a local JobObjectBasicAccountingInformation = 3 would shadow the enum).
+// C name (that would shadow it, as a local JobObjectBasicAccountingInformation = 3 would shadow the enum). A local
+// function's name is declared only by its own definition (DEFINITIONS below), never in any other scope or form.
 const DECLARABLE = new Set([...LOCAL_FUNCTIONS, ...LOCAL_NAMES])
 // The one typedef, token for token. No other type can be made, so no name can be given a function or pointer type.
 const TYPEDEF = 'typedef struct RunJob { HANDLE handle ; } RunJob ;'
+// Each local function's one definition, token for token from "static" to its body's "{" (B-1). Its name is declared
+// nowhere else: not as a parameter (a parameter of function type is a function pointer, C17 6.7.6.3p8, so calling
+// it would reach any address), a K&R parameter, a local, a struct member or a prototype. The pin ends in ")" then
+// "{", which opens a function body only at file scope (inside a block it may open only an if body), so a match is
+// at file scope.
+const METHOD = (fn: string): string => `static napi_value ${fn} ( napi_env env , napi_callback_info info ) {`
+const DEFINITIONS: Record<string, string> = {
+  close_job: 'static void close_job ( RunJob * job ) {',
+  finalize_job: 'static void finalize_job ( napi_env env , void * data , void * hint ) {',
+  throw_win32: 'static napi_value throw_win32 ( napi_env env , const char * code , const char * message , DWORD win_error ) {',
+  unwrap_job: 'static RunJob * unwrap_job ( napi_env env , size_t argc , napi_value * args ) {',
+  number_of: 'static napi_value number_of ( napi_env env , double value ) {',
+  ...Object.fromEntries(['js_create_job', 'js_assign', 'js_terminate', 'js_active_count', 'js_close'].map((fn) => [fn, METHOD(fn)])),
+}
 
 // The preprocessor lines, exactly and in this order (string literals blanked to ""). No macro can build or rename a
 // call, and the only headers are windows.h and node_api.h (the file calls nothing from the C standard library).
@@ -385,8 +403,10 @@ function auditC(raw: string): string[] {
   }
 
   const valueUses: Record<string, number> = {}
+  const declaredAt: Record<string, number[]> = {}
   let typedefs = 0
   let braces = 0
+  let questions = 0
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k]
     const prev = spell(tokens[k - 1] ?? { kind: 'punct', text: '' })
@@ -403,6 +423,18 @@ function auditC(raw: string): string[] {
       }
       if (t.text === '{') braces++
       if (t.text === '}') braces--
+      // No label and no bit-field (I-1): every ":" closes a "?" opened in the same statement, and a statement ends
+      // with none open. A label at a statement's start would hide a declarator after a comma from commaDeclares;
+      // a ?: inside an initializer is part of the declaration, so commaDeclares does not stop at it.
+      if (t.text === '?') questions++
+      if (t.text === ':') {
+        if (questions > 0) questions--
+        else problems.push(`a ":" that closes no "?" in its statement, a label or a bit-field (token ${k})`)
+      }
+      if ((t.text === ';' || t.text === '{' || t.text === '}') && questions > 0) {
+        problems.push(`a "?" with no ":" in its statement (token ${k})`)
+        questions = 0
+      }
       continue
     }
     if (t.kind !== 'name') continue
@@ -428,6 +460,7 @@ function auditC(raw: string): string[] {
     const declared = !TYPES.has(name) && !C_WORDS.includes(name) && p >= 0 &&
       ((tokens[p].kind === 'name' && DECLARES.has(tokens[p].text)) || (tokens[p].text === ',' && commaDeclares(tokens, p)))
     if (declared && !DECLARABLE.has(name)) problems.push(`a declaration of a name the file may not declare (a shadow): ${name} (token ${k})`)
+    if (declared && LOCAL_FUNCTIONS.includes(name)) (declaredAt[name] ??= []).push(k)
     if (TYPES.has(name) && p >= 0 && tokens[p].kind === 'name' && TYPES.has(tokens[p].text)) problems.push(`two type names in a row: ${tokens[p].text} ${name} (token ${k})`)
   }
   for (const name of new Set([...Object.keys(valueUses), ...Object.keys(VALUE_USES)])) {
@@ -459,6 +492,15 @@ function auditC(raw: string): string[] {
     if (named(fn) !== 2 || definitions !== 1) {
       problems.push(`${fn} named ${named(fn)} times (${definitions} definitions), where only its definition and its property-list slot are allowed`)
     }
+  }
+  // B-1: each local function is defined once, by its pinned signature, and declared nowhere else.
+  for (const fn of LOCAL_FUNCTIONS) {
+    const pin = DEFINITIONS[fn]
+    const before = pin.split(' ').indexOf(fn)
+    const defs = tokens.flatMap((t, k) => (t.kind === 'name' && t.text === fn && k >= before &&
+      tokens.slice(k - before, k - before + pin.split(' ').length).map(spell).join(' ') === pin ? [k] : []))
+    if (defs.length !== 1) problems.push(`${fn} must be defined once, at file scope, as: ${pin} (${defs.length} found)`)
+    for (const k of declaredAt[fn] ?? []) if (k !== defs[0]) problems.push(`${fn} declared other than as its own definition (token ${k})`)
   }
   if (named('props') !== 4) problems.push(`props named ${named('props')} times, where only 4 is allowed (its declaration and the napi_define_properties call)`)
   const defines = callsOf(tokens, 'napi_define_properties')
