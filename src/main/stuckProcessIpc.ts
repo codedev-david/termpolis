@@ -1,6 +1,7 @@
 /**
- * IPC for Settings ▸ Processes. Two request/response channels:
+ * IPC for Settings ▸ Processes. Three request/response channels:
  *   processes:scan-stuck — what looks stuck right now (stuckProcesses.ts says what that means)
+ *   processes:cancel-scan — stop the scan in flight (its PowerShell is ended); true when there was one
  *   processes:kill-stuck — end the given { pid, created } targets; `stuckOnly: true` (the
  *                          "Kill all stuck" button) also skips any target no longer stuck
  *
@@ -22,7 +23,7 @@ export interface StuckProcessIpcLike {
 }
 
 export interface StuckProcessIpcDeps {
-  scan?: () => Promise<StuckScan>
+  scan?: (opts: { signal: AbortSignal }) => Promise<StuckScan>
   kill?: (targets: unknown, opts: StuckKillOptions) => Promise<StuckKillResult>
 }
 
@@ -35,19 +36,35 @@ function message(e: unknown): string {
 }
 
 export function registerStuckProcessIpc(ipc: StuckProcessIpcLike, deps: StuckProcessIpcDeps = {}): void {
-  const scan = deps.scan ?? (() => scanStuckProcesses())
+  const scan = deps.scan ?? ((opts: { signal: AbortSignal }) => scanStuckProcesses(opts))
   const kill = deps.kill ?? ((targets: unknown, opts: StuckKillOptions) => killStuckProcesses(targets, {}, opts))
-  let inFlight: Promise<StuckScan> | null = null
+  let inFlight: { promise: Promise<StuckScan>; ctl: AbortController } | null = null
 
   ipc.handle('processes:scan-stuck', async () => {
     try {
-      inFlight ??= scan().finally(() => {
-        inFlight = null
-      })
-      return ok(await inFlight)
+      if (!inFlight) {
+        const ctl = new AbortController()
+        const run: { promise: Promise<StuckScan>; ctl: AbortController } = {
+          ctl,
+          promise: scan({ signal: ctl.signal }).finally(() => {
+            // A cancelled run settles after the next one started: it must not drop that one.
+            if (inFlight === run) inFlight = null
+          }),
+        }
+        inFlight = run
+      }
+      return ok(await inFlight.promise)
     } catch (e) {
       return err(message(e))
     }
+  })
+
+  ipc.handle('processes:cancel-scan', () => {
+    const run = inFlight
+    if (!run) return ok(false)
+    inFlight = null
+    run.ctl.abort()
+    return ok(true)
   })
 
   ipc.handle('processes:kill-stuck', async (_event, input) => {
