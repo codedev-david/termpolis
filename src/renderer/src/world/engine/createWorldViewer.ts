@@ -161,7 +161,7 @@ export type WorldDrawnVisual = MotionState
 const noVisual = (): WorldDrawnVisual => ({
   ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0,
   floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0,
-  discAngle: 0, sweep: 0, dustDrift: 0,
+  discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null,
 })
 
 /** The 3D map's frame times (look spec §6.1), and whether its tier is chosen for you (the quality is 'auto'). */

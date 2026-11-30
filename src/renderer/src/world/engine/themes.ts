@@ -2,7 +2,7 @@
 //   1. Palette: each theme's colour tokens and the two folds a district's plate takes. Plain data and arithmetic.
 //   2. Themes: the theme records the renderer turns into materials, and the names a theme was renamed from.
 //   3. Marks: what the look draws, as data: data marks from the scene model, stage marks from the layout's extent.
-//   4. Shaders: the GLSL of the stage, the slabs and the plates, and the uniforms each is made with.
+//   4. Shaders: the GLSL of the stage, the slabs, the plates and the conduit ribbons, and the uniforms each is made with.
 //   5. Slabs and plates: the hologram slabs and the district plates as three.js objects.
 //   6. Stage: the projector disc, the track, the beams, the light shafts and the dust as three.js objects.
 // Sections 1 to 4 make no three.js object, read no clock and touch no window; threeRenderer wires 5 and 6.
@@ -415,6 +415,96 @@ void main() {
 }
 `
 
+/** A lit line's light over its resting light, and a dimmed one's (look spec §3.2). */
+export const RIBBON_LIT = 4
+export const RIBBON_DIM = 0.08
+/** A lit line's width over its resting width (1.5 px to 3.0 px at the reference width). */
+export const RIBBON_LIT_WIDTH = 2
+/** The dashed ribbon's pattern in world units along the line, as the dashed lines had it: a dash of 1, a gap of 0.7. */
+export const RIBBON_DASH = { dash: 1, gap: 0.7 } as const
+/** The pulse head's half-length and its tail's, as shares of the line (the head travels t from 0 to 1). */
+export const RIBBON_HEAD = { length: 0.035, tail: 0.14 } as const
+
+/**
+ * A conduit ribbon (look spec §3.2): each vertex sits on its line's curve and is pushed aWidth / 2 pixels to its side
+ * (aSide) across the line's direction on screen, so the line keeps its width in pixels at any distance. aState is the
+ * line's focus (RIBBON_STATE: 1 lit, 0 at rest, -1 dimmed); aEdge its slot, which the pulse head (uHeadEdge, at uHeadT
+ * along it; -1 for none) is matched against.
+ */
+export const RIBBON_VERT = `${HEAD}attribute vec3 aTangent;
+attribute float aSide;
+attribute float aT;
+attribute float aEdge;
+attribute float aWidth;
+attribute float aAlong;
+attribute float aState;
+attribute vec3 aColor;
+uniform vec2 uRes;
+uniform float uRatio;
+uniform float uHeadEdge;
+uniform float uHeadT;
+varying vec3 vColor;
+varying float vSide;
+varying float vK;
+varying float vAlong;
+varying float vT;
+varying float vHeadOn;
+void main() {
+  vec4 cp = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 cq = projectionMatrix * modelViewMatrix * vec4(position + aTangent * 0.5, 1.0);
+  vec2 dir = (cq.xy / cq.w - cp.xy / cp.w) * uRes;
+  float l = length(dir);
+  dir = l > 1e-6 ? dir / l : vec2(1.0, 0.0);
+  float lit = step(0.5, aState);
+  float dim = step(aState, -0.5);
+  vHeadOn = step(abs(aEdge - uHeadEdge), 0.5);
+  float dh = (aT - uHeadT) / ${glf(RIBBON_HEAD.length * 2)};
+  float w = aWidth * uRatio * (1.0 + lit * ${glf(RIBBON_LIT_WIDTH - 1)}) * (1.0 + vHeadOn * exp(-dh * dh));
+  cp.xy += vec2(-dir.y, dir.x) * aSide * w / uRes * cp.w;
+  vColor = aColor;
+  vSide = aSide;
+  vK = mix(mix(1.0, ${glf(RIBBON_LIT)}, lit), ${glf(RIBBON_DIM)}, dim);
+  vAlong = aAlong;
+  vT = aT;
+  gl_Position = cp;
+}
+`
+
+/** The ribbon's light: brightest along its middle, the line's colour times its state, dashed where uDashed is 1, and the amber head. */
+export const RIBBON_FRAG = `${HEAD}uniform float uGain;
+uniform float uDashed;
+uniform float uHeadT;
+uniform vec3 uHead;
+varying vec3 vColor;
+varying float vSide;
+varying float vK;
+varying float vAlong;
+varying float vT;
+varying float vHeadOn;
+void main() {
+  if (uDashed > 0.5 && mod(vAlong, ${glf(RIBBON_DASH.dash + RIBBON_DASH.gap)}) > ${glf(RIBBON_DASH.dash)}) discard;
+  float core = 1.0 - smoothstep(0.4, 1.0, abs(vSide));
+  float d = vT - uHeadT;
+  float dh = d / ${glf(RIBBON_HEAD.length)};
+  float head = vHeadOn * (d > 0.0 ? exp(-dh * dh) : exp(d / ${glf(RIBBON_HEAD.tail)}));
+  vec3 col = vColor * (core * vK * uGain) + uHead * (head * core);
+  gl_FragColor = vec4(min(col, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface RibbonUniforms {
+  uRes: Uniform<number[]>; uRatio: Uniform<number>; uGain: Uniform<number>; uDashed: Uniform<number>
+  uHeadEdge: Uniform<number>; uHeadT: Uniform<number>; uHead: Uniform<number[]>
+}
+
+/** A ribbon's uniforms: dashed or solid, its resting gain, and the pulse head's colour (`#rrggbb`: the palette's attention amber). */
+export function ribbonUniforms(dashed: boolean, gain: number, head: string): RibbonUniforms {
+  return {
+    uRes: { value: [1, 1] }, uRatio: { value: 1 }, uGain: { value: gain }, uDashed: { value: dashed ? 1 : 0 },
+    uHeadEdge: { value: -1 }, uHeadT: { value: 0 }, uHead: { value: linearRgb(head) },
+  }
+}
+
 /** A `#rrggbb` colour in linear light, as three.js keeps its own colours (sRGB decoded). */
 export function linearRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16)
@@ -782,6 +872,11 @@ function holoMaterial(key: string, uniforms: Record<string, THREE.IUniform>, ver
   m.extensions.derivatives = true // the edges and the hexagon's rim from fwidth
   m.customProgramCacheKey = () => key
   return m
+}
+
+/** A conduit ribbon's material (look spec §3.2): RIBBON_VERT and RIBBON_FRAG over these uniforms, additive and writing no depth. */
+export function ribbonMaterial(u: RibbonUniforms): THREE.ShaderMaterial {
+  return holoMaterial('lw-ribbon', { ...u }, RIBBON_VERT, RIBBON_FRAG)
 }
 
 export interface SlabLook {
