@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -715,6 +715,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function poseSet(): void {
     setPose = [camera.position.x, camera.position.y, camera.position.z, controls.target.x, controls.target.y, controls.target.z]
   }
+  /** Whether the camera moved from where the frame loop last found it moving (viewMath's stillWatch, poseMoved). */
+  const cameraMoved = stillWatch()
   /** A camera moved since it was last put (setPose) is the hand's: the rig's flight and framing end there (taken). */
   function ownerCheck(): void {
     const p = setPose
@@ -788,9 +790,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // click leaves the camera, its flight and the picture as they are).
   /** Between the controls' start and end: a hand is on them (a drag), and a wheel then does nothing, as OrbitControls has it. */
   let handHeld = false
-  // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end.
+  /** The frame loop's own controls update is under way (drawFrame): its change wakes nothing, the loop finds the camera's motion itself (cameraMoved). */
+  let loopUpdate = false
+  // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end. The change
+  // the loop's own update fires does not: OrbitControls fires it at a camera standing still (viewMath's POSE_STILL), and a wake
+  // inside a frame asks for the next one, so the loop never slept; the loop draws the glide while cameraMoved finds it.
   const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake() }
-  const onControlChange = (): void => { rig.move(); wake() }
+  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake() }
   const onControlEnd = (): void => { handHeld = false; rig.release(); wake() }
   controls.addEventListener('start', onControlStart)
   controls.addEventListener('change', onControlChange)
@@ -4168,8 +4174,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // since the last update's (timedUpdate; CONTROLS_DAMPING_RATE, 0.05 at 60 fps). A share fixed per frame made a
     // glide last as many frames at any rate, so drawn in software (about 5 frames a second) each one ran in slow motion
     // for half a minute, every frame of it a whole draw of the city; and it was spent again on every input event.
+    // The camera is moving when its pose is (cameraMoved), not when the update says so (viewMath's POSE_STILL), and
+    // while what is left of the glide would still move it: the update just made spent the share f of it that timedUpdate
+    // set, so (1 - f) / f times that step is still to come (none with damping off, nor from an update that spent nothing).
     const turning = controls.autoRotate
-    if (controls.update(dt) && !turning) moving = true
+    loopUpdate = true
+    try {
+      controls.update(dt)
+    } finally {
+      loopUpdate = false
+    }
+    const spent = controls.enableDamping ? controls.dampingFactor : 0
+    const glide = spent > 0 ? (1 - spent) / spent : 0
+    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true
     poseSet()
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()

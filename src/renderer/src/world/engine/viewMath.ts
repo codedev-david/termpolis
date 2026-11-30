@@ -572,6 +572,81 @@ export const FOG_RATE = at60(2 / 60)
 /** The camera's glide after a hand lets go (OrbitControls damping): the 0.05 of what is left that its default spends a frame at 60 fps. */
 export const CONTROLS_DAMPING_RATE = at60(0.05)
 
+/**
+ * How far the camera may move between frames and still be at rest (look plan A2.1, Round 15). The frame loop finds the
+ * camera's motion from its pose (poseMoved), never from OrbitControls' update(): that answers true, and fires its
+ * change, whenever the target is not exactly where its last update left it, and every update clamps the target
+ * (clampLength, a divide and a multiply by its length), which at some targets (the overview's) moves it by a rounding
+ * error each time. The camera stood still and the frame loop never slept.
+ * POSE_STILL, for the camera's position and its target, in world units: OrbitControls' own threshold for the position
+ * (the square root of its EPS, 1e-6). The camera comes no closer to its target than its minDistance, 6 units, where the
+ * view's height spans 2 * 6 * tan(27.5 deg) = 6.25 units at the base 55 degree field: a pixel of the tallest view drawn
+ * (2880 px) is 0.0022 units there, so a move under POSE_STILL is under half a pixel. The clamp's rounding, at the
+ * scene's coordinates (under a few thousand units), is near 1e-13, ten orders of magnitude below.
+ */
+export const POSE_STILL = 1e-3
+/** For the camera's turn, in radians: a pixel of that view spans 0.96 rad / 2880 = 3.3e-4 rad, so under a third of one. */
+export const TURN_STILL = 1e-4
+/** For its zoom, a share of the zoom: a millionth of the picture's scale, under a pixel of a view under a million pixels across. */
+export const ZOOM_STILL = 1e-6
+
+interface XYZ { x: number; y: number; z: number }
+/** A camera's pose: its position, the point it looks at, its turn (a unit quaternion) and its zoom. */
+export interface CameraPose { pos: XYZ; target: XYZ; turn: XYZ & { w: number }; zoom: number }
+
+const distSq = (a: XYZ, b: XYZ): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2
+
+/**
+ * Whether the camera moved from `from` to `to`: its position or target by more than POSE_STILL, its turn by more than
+ * TURN_STILL, or its zoom by more than ZOOM_STILL of it. The turn as OrbitControls measures it: 8 * (1 - |q1.q2|) is
+ * the angle squared, for small angles. `scale`: the move counted that many times over (stillWatch's glide still to
+ * come; 0 counts nothing). A pose with a NaN in it (none yet) has always moved.
+ */
+export function poseMoved(from: CameraPose, to: CameraPose, scale = 1): boolean {
+  const turned = 8 * (1 - Math.abs(from.turn.x * to.turn.x + from.turn.y * to.turn.y + from.turn.z * to.turn.z + from.turn.w * to.turn.w))
+  const k = scale * scale
+  return (
+    !(distSq(from.pos, to.pos) * k <= POSE_STILL * POSE_STILL) ||
+    !(distSq(from.target, to.target) * k <= POSE_STILL * POSE_STILL) ||
+    !(turned * k <= TURN_STILL * TURN_STILL) ||
+    !(Math.abs(to.zoom - from.zoom) * scale <= to.zoom * ZOOM_STILL)
+  )
+}
+
+/** A pose not yet seen: it has always moved (poseMoved). */
+const noPose = (): CameraPose => ({ pos: { x: NaN, y: NaN, z: NaN }, target: { x: NaN, y: NaN, z: NaN }, turn: { x: NaN, y: NaN, z: NaN, w: NaN }, zoom: NaN })
+
+/** Puts a copy of `now` in `into` (the caller's vectors move on). */
+function keepPose(into: CameraPose, now: CameraPose): void {
+  into.pos = { x: now.pos.x, y: now.pos.y, z: now.pos.z }
+  into.target = { x: now.target.x, y: now.target.y, z: now.target.z }
+  into.turn = { x: now.turn.x, y: now.turn.y, z: now.turn.z, w: now.turn.w }
+  into.zoom = now.zoom
+}
+
+/**
+ * The frame loop's watch on the camera: whether its pose now has moved (poseMoved) from the pose it was last found
+ * moving at, which it then becomes. Measured from there, not from the last frame, so a drift too small to count frame
+ * by frame still counts once it adds up. The first pose has always moved.
+ * And whether what is left of a glide would still move it. OrbitControls' damping spends a share f of what is left of
+ * the glide on each update, so after a step s of it s (1 - f) / f is left, all of it spent over the updates to come.
+ * `tail` is that (1 - f) / f for the update just made (0: none, the step tells nothing), and the step since the last
+ * call counted `tail` times over is what is left: the camera is moving while that is past the thresholds too. Without
+ * it the loop slept once the glide's steps were small, with more than half a pixel of it unspent: the camera stopped
+ * short, and the next wake's update (a long time since the last, so a share near 1) spent it in one jump.
+ */
+export function stillWatch(): (now: CameraPose, tail?: number) => boolean {
+  const at = noPose()
+  const last = noPose()
+  return (now, tail = 0) => {
+    const gliding = tail > 0 && poseMoved(last, now, tail)
+    keepPose(last, now)
+    if (!gliding && !poseMoved(at, now)) return false
+    keepPose(at, now)
+    return true
+  }
+}
+
 /** Whether two free areas are the same to within half a pixel on every side. */
 export function sameArea(a: FreeArea, b: FreeArea): boolean {
   return Math.abs(a.left - b.left) < 0.5 && Math.abs(a.top - b.top) < 0.5 && Math.abs(a.right - b.right) < 0.5 && Math.abs(a.bottom - b.bottom) < 0.5
