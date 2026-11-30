@@ -614,6 +614,48 @@ describe('the allow-list catches each way round it (self-check)', () => {
     expect(added.length).toBeGreaterThan(0)
     if (says) expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
   })
+
+  // Round 4 (P4-1): a declarator hidden behind a brace initializer or a compound literal, and a computed pointer in
+  // an N-API callback slot. Each case is a list of edits, applied in order (a `data` to hold the pointer, then its use).
+  const mutateAll = (edits: Array<[string, string]>): string => edits.reduce((text, [find, replace]) => {
+    const at = text.indexOf(find)
+    expect(at, `"${find}" must be in winjob.c`).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf(find, at + 1), `"${find}" must be in winjob.c only once`).toBe(-1)
+    return text.slice(0, at) + replace + text.slice(at + find.length)
+  }, real)
+  const PID = '  DWORD pid;'
+  const INIT = 'NAPI_MODULE_INIT() {'
+  const DATA_IN_INIT: [string, string] = [INIT, `${INIT}\n  void* data = NULL;`]
+  const ASSIGN_ENTRY = '{ "assign", NULL, js_assign, NULL, NULL, NULL, napi_enumerable, NULL },'
+  const CLOSE_ENTRY = '{ "close", NULL, js_close, NULL, NULL, NULL, napi_enumerable, NULL },'
+  const EXTERNAL = '  napi_value external;'
+  const CREATE_EXTERNAL = 'napi_create_external(env, job, finalize_job, NULL, &external)'
+  const DEFINE_PROPS = 'if (napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props) != napi_ok) return NULL;'
+  const slotCases: Array<[string, Array<[string, string]>, RegExp]> = [
+    ['a shadow declared after a comma that follows a brace initializer (Codex R3)',
+      [[PID, '  DWORD pid = {0}, JobObjectExtendedLimitInformation = 9;']], /shadow\): JobObjectExtendedLimitInformation/],
+    ['a shadow declared after a comma that follows a nested brace initializer',
+      [[PID, '  DWORD pid = { {0}, 1 }, JobObjectExtendedLimitInformation = 9;']], /shadow\): JobObjectExtendedLimitInformation/],
+    ['a shadow declared after a comma that follows a compound literal',
+      [[PID, '  DWORD pid = (DWORD){0}, JobObjectExtendedLimitInformation = 9;']], /a "\{" straight after "\)"/],
+    ['a sixth property whose method is a computed pointer (Opus R3 I1)',
+      [DATA_IN_INIT, [CLOSE_ENTRY, `${CLOSE_ENTRY}\n    { "data", NULL, data, NULL, NULL, NULL, napi_enumerable, NULL },`]], /the property list/],
+    ['a method moved to the getter slot, with a computed pointer in the method slot',
+      [DATA_IN_INIT, [ASSIGN_ENTRY, '{ "assign", NULL, data, js_assign, NULL, NULL, napi_enumerable, NULL },']], /the property list/],
+    ['a method kept in a variable that the property list then holds',
+      [[INIT, `${INIT}\n  void* data = js_close;`], [CLOSE_ENTRY, '{ "close", NULL, data, NULL, NULL, NULL, napi_enumerable, NULL },']], /the property list/],
+    ['a method slot written through a cast of the property list',
+      [[DEFINE_PROPS, `void* data = NULL;\n  ((void**)&props[0])[2] = data;\n  ${DEFINE_PROPS}`]], /props named 5 times/],
+    ['a second property list handed to napi_define_properties',
+      [[DEFINE_PROPS, `${DEFINE_PROPS}\n  void* data = NULL;\n  napi_property_descriptor hint[] = { { "data", NULL, data, NULL, NULL, NULL, napi_enumerable, NULL } };\n  napi_define_properties(env, exports, 1, hint);`]],
+      /napi_define_properties must be called once/],
+    ['a computed pointer as the finalizer, with the finalizer moved to the hint',
+      [[EXTERNAL, `${EXTERNAL}\n  void* data = NULL;`], [CREATE_EXTERNAL, 'napi_create_external(env, job, data, finalize_job, &external)']], /napi_create_external must be called once/],
+  ]
+  it.each(slotCases)('%s', (_what, edits, says) => {
+    const added = auditC(mutateAll(edits)).filter((p) => !base.has(p))
+    expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
+  })
 })
 
 // binding.gyp may add nothing a compiler reads: no include folders, defines past the fixed four, forced includes,

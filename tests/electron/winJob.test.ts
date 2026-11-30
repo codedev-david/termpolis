@@ -6,7 +6,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import { join, resolve } from 'path'
 import { tmpdir } from 'os'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 
 const H = vi.hoisted(() => ({ app: { isPackaged: false } as { isPackaged: boolean } | undefined }))
 vi.mock('electron', () => ({
@@ -20,7 +21,8 @@ import {
 } from '../../src/main/winJob'
 import { captureConsole, clearAppLog, readAppLog } from '../../src/main/appLog'
 
-// As index.ts does at its first line: main's console goes to the main log, which is where a refused load must land.
+// As index.ts does when it loads, before anything calls loadWinJob: main's console goes to the main log, which is
+// where a refused load must land (mainIpcAppLog.test.ts pins that index.ts does it).
 let releaseConsole: () => void = () => undefined
 beforeAll(() => { releaseConsole = captureConsole(console, 'main') })
 afterAll(() => releaseConsole())
@@ -346,10 +348,14 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   })
 
   // A GitHub Windows runner's temp folder is an 8.3 short name (C:\Users\RUNNER~1\...), so a root under it as
-  // handed over is not its own real path; the \\?\ form of a canonical root is another name for it.
-  it.runIf(realPlatform === 'win32')('on Windows an 8.3 short-name root and a \\\\?\\ root load, by the real path', () => {
+  // handed over is not its own real path. Where TEMP has no short form (short names off, or a path that is already
+  // its own real name) there is no such root to hand over, so the test skips and logs why (P4-5).
+  it.runIf(realPlatform === 'win32')('on Windows an 8.3 short-name root loads, by the real path', (ctx) => {
     const shortTemp = tmpdir()
-    expect(realpathSync.native(shortTemp)).not.toBe(shortTemp)
+    if (realpathSync.native(shortTemp) === shortTemp) {
+      console.log(`[winjob] skipped the 8.3 root test: TEMP (${shortTemp}) is its own real path, so it has no short form here`)
+      ctx.skip()
+    }
     const shortBase = mkdtempSync(join(shortTemp, 'tp-winjob-short-'))
     const realBase = realpathSync.native(shortBase)
     bases.push(realBase)
@@ -357,9 +363,18 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     writeFileSync(join(shortBase, 'native', WINJOB_ADDON_NAME), 'MZ')
     const dl = spyDlopen()
     expect(loadWinJob(packagedAt(shortBase))).not.toBeNull()
-    expect(loadWinJob(packagedAt(`\\\\?\\${realBase}`))).not.toBeNull()
-    expect(dl).toHaveBeenCalledTimes(2)
-    for (const call of dl.mock.calls) expect(call[1]).toBe(join(realBase, 'native', WINJOB_ADDON_NAME))
+    expect(dl).toHaveBeenCalledTimes(1)
+    expect(dl.mock.calls[0][1]).toBe(join(realBase, 'native', WINJOB_ADDON_NAME))
+  })
+
+  // The \\?\ form of a canonical root is another name for it.
+  it.runIf(realPlatform === 'win32')('on Windows a \\\\?\\ root loads, by the real path', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(`\\\\?\\${base}`))).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+    expect(dl.mock.calls[0][1]).toBe(join(native, WINJOB_ADDON_NAME))
   })
 
   // The compare is exact on every OS: a folder whose real name differs from native/ only in case is not the fixed
@@ -388,16 +403,45 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     ])
   })
 
-  // Linux names files with case, so a folder link whose target differs only in case is still a link elsewhere.
-  it.runIf(realPlatform === 'linux')('off Windows a linked folder whose target differs only in case is still a link, and refused', () => {
-    const linkBase = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
-    bases.push(linkBase)
-    mkdirSync(join(linkBase, 'NATIVE'))
-    writeFileSync(join(linkBase, 'NATIVE', WINJOB_ADDON_NAME), 'MZ')
-    symlinkSync(join(linkBase, 'NATIVE'), join(linkBase, 'native'), 'dir')
+  // A case-variant link BELOW the root (P4-5): native/ is a link to the NATIVE/ folder beside it. The compare is
+  // exact, so the real path (NATIVE) is refused where a case-folding compare would load it. A Linux volume holds both
+  // names by default. A Windows folder holds both only once it is made case-sensitive (fsutil file
+  // setCaseSensitiveInfo); where that is not available the Windows run skips and logs why, and Linux carries the proof.
+  /** A fresh root that holds a NATIVE/ folder and no native/ yet, or why this machine cannot give one. */
+  function caseSensitiveRoot(): { base: string } | { why: string } {
+    const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
+    bases.push(base)
+    if (realPlatform === 'win32') {
+      try {
+        execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', base, 'enable'], { stdio: 'pipe', windowsHide: true })
+      } catch (e) {
+        const out = (e as { stdout?: Buffer; stderr?: Buffer })
+        return { why: `fsutil file setCaseSensitiveInfo failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.trim() || String(e)}` }
+      }
+    }
+    mkdirSync(join(base, 'NATIVE'))
+    if (existsSync(join(base, 'native'))) return { why: `${base} folds case (native/ finds NATIVE/)` }
+    return { base }
+  }
+
+  it.runIf(realPlatform === 'win32' || realPlatform === 'linux')('a native/ link to a NATIVE/ folder beside it, below the root, is refused', (ctx) => {
+    const root = caseSensitiveRoot()
+    if ('why' in root) {
+      console.log(`[winjob] skipped the case-variant link test on ${realPlatform}: ${root.why}`)
+      ctx.skip()
+      return
+    }
+    const { base } = root
+    writeFileSync(join(base, 'NATIVE', WINJOB_ADDON_NAME), 'MZ')
+    linkFolder(join(base, 'NATIVE'), join(base, 'native'))
     const dl = spyDlopen()
-    expect(loadWinJob(packagedAt(linkBase))).toBeNull()
+    const log: string[] = []
+    expect(loadWinJob({ ...packagedAt(base), log: (line) => log.push(line) })).toBeNull()
     expect(dl).not.toHaveBeenCalled()
+    expect(log).toEqual([
+      `winjob: run containment is off this launch, the Job Object addon was not loaded: its real path ${join(base, 'NATIVE', WINJOB_ADDON_NAME)} is not ${join(base, 'native', WINJOB_ADDON_NAME)}`,
+    ])
+    console.log(`[winjob] the case-variant link test ran on ${realPlatform}`)
   })
 })
 
@@ -459,6 +503,38 @@ describe('loadWinJob: a refused or failed load is logged once, with its reason (
     expect(reasons(deps({ load: () => { throw Object.assign(new Error('denied C:\\private'), { code: 'EACCES' }) } }))).toEqual(['EACCES'])
     expect(reasons(deps({ load: () => { throw 'a string' } }))).toEqual(['an error without a code'])
     expect(reasons(deps({ load: () => { throw Object.assign(new Error('x'), { code: 42 }) } }))).toEqual(['an error without a code'])
+    // An error that throws when it is read (P4-3): a code getter, and a proxy that throws on instanceof.
+    const codeThrows = Object.defineProperty(new Error('x'), 'code', { get(): never { throw new Error('the getter') } })
+    expect(reasons(deps({ load: () => { throw codeThrows } }))).toEqual(['an error whose code could not be read'])
+    const protoThrows = new Proxy({}, { getPrototypeOf(): never { throw new Error('the trap') } })
+    expect(reasons(deps({ load: () => { throw protoThrows } }))).toEqual(['an error whose code could not be read'])
+  })
+
+  it('without deps: a load error whose code getter throws is cached and logged once across three calls (P4-3)', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    asPackagedWindows(base)
+    let reads = 0
+    const dl = spyDlopen(() => {
+      throw Object.defineProperty(new Error('bad image'), 'code', { get(): never { reads++; throw new Error('the getter') } })
+    })
+    for (let i = 0; i < 3; i++) expect(loadWinJob()).toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+    expect(reads).toBe(1)
+    expect(winjobLog()).toEqual([`${OFF}an error whose code could not be read`])
+  })
+
+  // process.dlopen resolves a relative path against the working directory; the loader hands it only an absolute one.
+  it('a real path that is not absolute is refused before dlopen (Opus R3 NIT)', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    const relative = join('relative', 'native', WINJOB_ADDON_NAME)
+    vi.spyOn(realpathSync, 'native').mockImplementation(((p: string) => (p === base ? 'relative' : relative)) as unknown as typeof realpathSync.native)
+    const dl = spyDlopen()
+    const log: string[] = []
+    expect(loadWinJob({ ...packagedAt(base), log: (line) => log.push(line) })).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+    expect(log).toEqual([`${OFF}its real path ${relative} is not an absolute path`])
   })
 
   it('a load that works logs nothing', () => {

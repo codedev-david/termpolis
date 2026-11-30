@@ -638,3 +638,17 @@ describe('app-log:append IPC', () => {
     expect(lines[0].trimEnd().endsWith('7')).toBe(true)
   })
 })
+
+// ===========================================================================
+// index.ts mirrors main's own console into the log (captureConsole when it loads).
+// winJob.ts reports a refused or failed addon load through console.warn and relies on this
+// to reach the main log (PRC2 R3, P4-6), so the real index.ts is what must do it.
+// ===========================================================================
+describe('main console mirror', () => {
+  it('a console.warn in the main process reaches the log as a main warn line', async () => {
+    const probe = `winjob: mirror probe ${newId('warn')}`
+    console.warn(probe)
+    const { data } = await invoke('app-log:read', { limit: 500 })
+    expect(data.entries.filter((e: any) => e.msg === probe)).toEqual([expect.objectContaining({ level: 'warn', source: 'main', msg: probe })])
+  })
+})

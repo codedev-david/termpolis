@@ -241,6 +241,24 @@ describe('the deadline waits time each probe after it returns (self-check, any O
     const unread = fakeClock([10])
     expect(await msUntilEmpty({ activeCount: probe(unread, [-1]) }, 0, 200, unread.clock)).toEqual({ ms: null, unreadable: true })
   })
+
+  // The wall clock can step (NTP, a VM resumed), so the waits default to the monotonic clock (P4-4): with Date.now
+  // frozen, a probe that returns after the deadline by performance.now is still past it.
+  it('by default the waits read performance.now, never Date.now', async () => {
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(0)
+    try {
+      const slow = <T>(answer: T): (() => T) => () => {
+        const until = performance.now() + 60
+        while (performance.now() < until) { /* a probe that takes 60 ms */ }
+        return answer
+      }
+      const since = performance.now()
+      expect(await msUntilDead(1, since, since + 20, slow(false))).toBeNull()
+      expect(await msUntilEmpty({ activeCount: slow(0) }, since, since + 20)).toEqual({ ms: null, unreadable: false })
+    } finally {
+      frozen.mockRestore()
+    }
+  })
 })
 
 describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI)', () => {
@@ -363,4 +381,27 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     expect(addon.assign(job, 1234)).toBe(6)
     addon.close(job)
   })
+
+  // The bad pids above answer 87 even with js_assign's guards deleted, since OpenProcess answers 87 for a pid that
+  // does not exist. These are built on a pid that does (P4-2): without the round trip, pid + 0.5 converts to pid and
+  // joins the job; without both guards, 2^32 + pid converts (MSVC, x64) to its low 32 bits, pid, and joins it.
+  // The range guard alone cannot be caught here: past it, every out-of-range value fails the round trip but +-0,
+  // which is pid 0 and 87 from OpenProcess. It keeps the C conversion defined; the source pin in winjobStatic holds it.
+  it('the raw addon answers 87 for a live pid plus a fraction and for 2^32 above it, and the job stays empty until the pid itself is assigned', async () => {
+    const addon = createRequire(import.meta.url)(ADDON) as Record<string, (...a: unknown[]) => unknown>
+    const job = addon.createJob()
+    const pid = startOutside()
+    expect(isAlive(pid), 'the sleeper should be running').toBe(true)
+    expect(addon.assign(job, pid + 0.5), `assign(job, ${pid} + 0.5)`).toBe(87)
+    expect(addon.activeCount(job), 'a fraction joined nothing').toBe(0)
+    expect(addon.assign(job, 2 ** 32 + pid), `assign(job, 2^32 + ${pid})`).toBe(87)
+    expect(addon.activeCount(job), '2^32 above a pid joined nothing').toBe(0)
+    // The positive control: the same pid, whole, is assignable, so the 87s above were the guards and not the pid.
+    expect(addon.assign(job, pid)).toBe(0)
+    expect(addon.activeCount(job)).toBe(1)
+    const t0 = performance.now()
+    addon.close(job)
+    const now = (): number => performance.now()
+    expect(await msUntilDead(pid, t0, t0 + DEAD_WITHIN_MS, isAlive, now), 'closing the job ends the sleeper it holds').not.toBeNull()
+  }, 60_000)
 })
