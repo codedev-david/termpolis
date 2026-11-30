@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react'
-import type { BuildItResult, WorldDoc, WorldEntry, WorldProgressEvent } from '../../../src/shared/world/types'
+import type { BuildItResult, WorldDoc, WorldEntry, WorldProgressEvent, WorldUpdatedEvent } from '../../../src/shared/world/types'
 import type { WorldViewerOptions } from '../../../src/renderer/src/world/engine'
 import { minimal } from './helpers'
 
@@ -64,6 +64,15 @@ const progressHub = () => {
   return {
     on: vi.fn((cb: (e: WorldProgressEvent) => void) => { cbs.add(cb); return () => { cbs.delete(cb) } }),
     emit: (e: WorldProgressEvent) => act(() => { for (const cb of cbs) cb(e) }),
+  }
+}
+
+/** Main's saved-world pushes, by hand. */
+const updatedHub = () => {
+  const cbs = new Set<(e: WorldUpdatedEvent) => void>()
+  return {
+    on: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { cbs.add(cb); return () => { cbs.delete(cb) } }),
+    emit: async (e: WorldUpdatedEvent) => { await act(async () => { for (const cb of cbs) cb(e) }) },
   }
 }
 
@@ -1067,6 +1076,64 @@ describe('WorldView sign in needed', () => {
       expect(await runSaid()).toBe('updating')
     })
   }
+
+  // FLAKES R7 (FR6-2, Codex R6 MED WorldView.tsx:688): a first map another run pushed, which main answers only after the
+  // pane's compile showed its full world, is older than that world and never replaces it, though a second compile of the
+  // pane's (the repository update's) still goes on.
+  it("lateForeignFetch: another run's first map fetched late never replaces the full world the pane's compile showed meanwhile, with its second compile still going (FR6-2)", async () => {
+    const first = deferred<Res<WorldDoc>>()
+    const again = deferred<Res<WorldDoc>>()
+    const fetched = deferred<Res<WorldDoc | null>>()
+    const u = updatedHub()
+    const api = gitBridge(ok({ changed: true }), {
+      worldGet: vi.fn(async () => ok<WorldDoc | null>(null)),
+      worldCompile: vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => again.promise),
+      onWorldUpdated: u.on,
+      ...exportBits(),
+    })
+    const answer = hangNext(api)
+    await openGit()
+    expect(api.worldCompile).toHaveBeenCalledTimes(1)
+    api.worldGet.mockImplementationOnce(() => fetched.promise)
+    await u.emit({ root: 'C:/data/r', projectKey: 'k', run: 9 }) // another run's first map: fetched, main answering late
+    await answer(ok({ changed: true })) // the repository update: the pane's second compile
+    await settle()
+    expect(api.worldCompile).toHaveBeenCalledTimes(2)
+    await act(async () => { first.resolve(ok({ ...minimal(), generatedAt: 46 })) })
+    await settle()
+    const loads = viewer().load.mock.calls.length
+    expect(viewer().load.mock.calls[loads - 1][0]).toMatchObject({ generatedAt: 46 })
+    await act(async () => { fetched.resolve(ok({ ...minimal(), provisional: true })) })
+    await settle()
+    expect(viewer().load.mock.calls.length).toBe(loads)
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+  })
+
+  // FLAKES R7 (FR6-3, Opus N2): the run the bar showed for project A is not one of project B's. Kept, it would keep the end
+  // of B's re-layout from clearing the bar B showed.
+  it("shownReset: the run the bar showed for project A is forgotten on the switch, so the end of B's re-layout clears B's bar (FR6-3)", async () => {
+    const p = progressHub()
+    const relayout = deferred<Res<WorldDoc>>()
+    bridge({
+      worldGet: vi.fn(async (r: string) => ok<WorldDoc | null>({ ...minimal(), projectKey: r === '/a' ? 'ka' : 'kb' })),
+      worldAttach: vi.fn(async (r: string) => ok<number | null>(r === '/a' ? 7 : null)),
+      worldRelayout: vi.fn(() => relayout.promise),
+      onWorldProgress: p.on,
+      ...exportBits(),
+    })
+    const m = await mount('/a')
+    p.emit({ root: '/a', projectKey: 'ka', stage: 'layout', pct: 30, run: 7 }) // the run A opened on: on the bar
+    expect(await runSaid()).toBe('updating')
+    await m.rerender('/b')
+    p.emit({ root: '/b', projectKey: 'kb', stage: 'layout', pct: 50 }) // B waits on no run: a watcher's progress shows
+    expect(await runSaid()).toBe('updating')
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    await settle()
+    await act(async () => { relayout.resolve(ok({ ...minimal(), projectKey: 'kb' })) })
+    await settle()
+    expect(await runSaid()).toBeNull()
+  })
 
   it("a first mapping that ends while the bar shows the update's newer recompile leaves the bar to the recompile (FR3-1)", async () => {
     const first = deferred<Res<WorldDoc>>()

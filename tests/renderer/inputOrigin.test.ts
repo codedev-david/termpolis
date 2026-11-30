@@ -321,6 +321,18 @@ describe('watchInputOrigin and the IME keys xterm reads late (FR5-3)', () => {
     expect(origin.tag('')).toBe(false)
   })
 
+  // FLAKES R7 (Codex R6 MED inputOrigin.ts:118, accepted as documented): the match is on bytes, and what an IME adds to
+  // the textarea is text, never ESC. A program's reply that comes before xterm's timer is therefore not the key's.
+  it("imeCprPin: a 229 key that adds plain text, then a CPR before xterm's timer: the CPR is untagged and leaves the key for its text", () => {
+    const { host, textarea } = pane()
+    const origin = watchInputOrigin(host, { trusted: () => true })
+    made.push(origin)
+    ime(textarea)
+    textarea.value = '7'
+    expect(origin.tag('\x1b[1;1R')).toBe(false)
+    expect(origin.tag('7')).toBe(true)
+  })
+
   it('a match uses up that key and every key kept before it, never a later one', () => {
     const { host, textarea } = pane()
     const origin = watchInputOrigin(host, { trusted: () => true })

@@ -23,6 +23,17 @@
  * the key, and data equal to what xterm makes of the change (the text added, DEL for one removed, or the new value) is a
  * person's and uses that key up, with every key kept before it. A composition that starts, or a key that is not the
  * IME's or a modifier, drops them: xterm sends nothing for a key a composition took over, and has sent the rest by then.
+ *
+ * Limits accepted as they are (FLAKES R7, the R6 reviews):
+ * - The match is on bytes. A program's reply equal to exactly what the IME just added to the textarea would count as
+ *   typing; an IME puts no ESC in the textarea and every reply starts with one, so only a script writing the textarea
+ *   can make that happen, and it costs one false typing signal, which only defers the world compile.
+ * - Two fast-typing races lose one key's signal. An ordinary key (Enter, say) that comes before xterm's 0 ms timer drops
+ *   the IME key still kept, so the character xterm then sends is untagged; and a 229 key typed inside a commit's timer
+ *   makes xterm send the commit and the key as one string, which matches neither. The person is typing either way, and
+ *   the keys around it keep the compile backed off.
+ * - A composition whose compositionend never comes (a browser bug) leaves it going here, so IME keys are not kept until
+ *   a composition ends again (post-2.0-followups.md).
  */
 
 /** The events whose handling makes the data xterm emits a person's. */

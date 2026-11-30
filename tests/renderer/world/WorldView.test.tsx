@@ -3759,6 +3759,104 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     expect(b.api.worldGet.mock.calls.length).toBe(gets)
   })
 
+  // FLAKES R7 (FR6-1, Codex R6 MED WorldView.tsx:587, Opus N1): a first map the pane took from another run is that run's.
+  // Only that run's failure takes it off and that run's world replaces it: the pane's own failure never does, nor does
+  // any other run's, and a map pushed before the pane asked for its compile is taken the same.
+  it("takenMapOwnFail: a first map the pane took from another run stays through the pane's own failure, pushed and answered, and through any other run's, and goes only with that run's failure (FR6-1)", async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile })
+    await mount()
+    const ask = worldCompile.mock.calls[0][1]
+    const event = { root: '/repo', projectKey: 'k' }
+    b.progress({ ...event, run: 1, ask, stage: 'structure', pct: 30 })
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+    await b.updated({ ...event, run: 2 }) // run 2 drew the project's first map: taken
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    // The pane's own run fails while it lists the files, pushed and then answered: run 2's map is still main's, so it stays.
+    await b.updated({ ...event, run: 1, ask, error: 'Snapshot failed' })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.queryByText('Snapshot failed')).toBeNull()
+    await act(async () => { compile.resolve({ success: false, error: 'Snapshot failed' }) })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.queryByText('Snapshot failed')).toBeNull()
+    // Waiting on no run now, another run's failure leaves it too while main still shows a first map.
+    await b.updated({ ...event, run: 3, error: 'Their compile failed' })
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.queryByText('Their compile failed')).toBeNull()
+    // Run 2's failure takes it off, in run 2's words.
+    b.api.worldGet.mockResolvedValue(ok(null))
+    await b.updated({ ...event, run: 2, error: 'Its compile failed' })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByText('Its compile failed')).toBeInTheDocument()
+  })
+
+  for (const [how, end] of [
+    ['answers', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.resolve({ success: false, error: 'Snapshot failed' })],
+    ['throws', (c: { resolve: (v: Res<WorldDoc>) => void; reject: (e: unknown) => void }) => c.reject(new Error('Snapshot failed'))],
+  ] as const) {
+    it(`takenMapWorld: when the pane's own compile ${how} a failure while another run's first map shows, the map stays, and that run's world, fetched as the compile ended, replaces it (FR6-1)`, async () => {
+      const compile = deferred<Res<WorldDoc>>()
+      const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn((_root: string, _ask: number) => compile.promise) })
+      await mount()
+      const event = { root: '/repo', projectKey: 'k' }
+      b.api.worldGet.mockResolvedValue(ok({ ...minimal(), provisional: true }))
+      await b.updated({ ...event, run: 2 })
+      await settle()
+      expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+      const fetched = deferred<Res<WorldDoc | null>>()
+      b.api.worldGet.mockReturnValueOnce(fetched.promise)
+      await b.updated({ ...event, run: 2 }) // run 2 saved its world: fetched, main answering late
+      await act(async () => { end(compile) })
+      await settle()
+      expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+      expect(screen.queryByText('Snapshot failed')).toBeNull()
+      await act(async () => { fetched.resolve(ok({ ...minimal(), generatedAt: 44 })) })
+      await settle()
+      const shown = viewer().load.mock.calls
+      expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 44 })
+      expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    })
+  }
+
+  it("earlyTakenMap: a first map another run pushed before the pane asked for its compile is that run's: its world replaces it while the pane maps, and its failure takes it off (FR6-1, Opus N1)", async () => {
+    const event = { root: '/repo', projectKey: 'k' }
+    for (const ending of ['world', 'failure'] as const) {
+      const answer = deferred<Res<WorldDoc | null>>()
+      const compile = deferred<Res<WorldDoc>>()
+      const worldCompile = vi.fn((_root: string, _ask: number) => compile.promise)
+      const worldGet = vi.fn().mockImplementationOnce(() => answer.promise).mockResolvedValue(ok({ ...minimal(), provisional: true }))
+      const b = bridge({ worldGet, worldCompile })
+      await mount()
+      await b.updated({ ...event, run: 2 }) // main's null answer is on its way: the pane waits on no run yet
+      await settle()
+      expect(screen.getByText(/Still reading the files/), ending).toBeInTheDocument()
+      await act(async () => { answer.resolve(ok(null)) })
+      await settle()
+      expect(worldCompile, ending).toHaveBeenCalledTimes(1)
+      if (ending === 'world') {
+        worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 45 }))
+        await b.updated({ ...event, run: 2 })
+        await settle()
+        const shown = viewer().load.mock.calls
+        expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 45 })
+      } else {
+        worldGet.mockResolvedValue(ok(null))
+        await b.updated({ ...event, run: 2, error: 'Its compile failed' })
+        await settle()
+        // The pane maps on with its own run: no error, as for any taken map whose run failed.
+        expect(screen.queryByText('Its compile failed')).toBeNull()
+      }
+      expect(screen.queryByText(/Still reading the files/), ending).toBeNull()
+      cleanup()
+    }
+  })
+
   it('does not show compile A progress as relayout B progress for the same project (Codex R4 probe worldProgressView)', async () => {
     const compile = deferred<Res<WorldDoc>>()
     const b = bridge({ worldGet: vi.fn(async () => ok(null)), worldCompile: vi.fn(() => compile.promise) })
