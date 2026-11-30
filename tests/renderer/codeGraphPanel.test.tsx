@@ -76,6 +76,21 @@ describe('CodeGraphPanel', () => {
     expect(screen.queryByTestId('code-graph-detail')).toBeNull()
   })
 
+  // WP6 W5-3: a Rebuild refused because a folder differing only in letter case owns the project says so, never a count.
+  it('a refused rebuild names the folder that owns the project, and shows no count', async () => {
+    const api = setApi({
+      codeGraphBuild: vi.fn().mockResolvedValue({ success: true, data: { files: 0, symbols: 0, edges: 0, caseVariantOf: 'repo' } }),
+    })
+    render(<CodeGraphPanel cwd="/Repo/sub" />)
+    await waitFor(() => expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols'))
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent)
+      .toBe("Not rebuilt: this folder's name differs only in letter case from repo, which is already indexed."))
+    expect(api.codeGraphBuild).toHaveBeenCalledWith('/repo')
+    expect(screen.getByTestId('code-graph-stats').textContent).toContain('42 symbols')
+    expect(screen.queryByTestId('code-graph-empty')).toBeNull()
+  })
+
   it('rebuild resolves the git root from the cwd and re-indexes', async () => {
     const api = setApi()
     render(<CodeGraphPanel cwd="/repo/sub" />)

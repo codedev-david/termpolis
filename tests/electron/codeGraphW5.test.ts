@@ -202,6 +202,12 @@ describe.runIf(process.platform === 'linux')('W5-3: a case-variant folder never 
     await reindexWatchedChange(upper, ['a.ts'], read)
     await reindexRepoGraph(upper)
     expect(names(key)).toEqual(['lowerFn'])
+    // A Rebuild of the sibling (the panel's build) is refused, and says by which folder: its name only, never its path.
+    const refused = await buildCodeGraph({ listFiles: async () => [path.join(upper, 'a.ts')], readFile: read, root: upper }, key)
+    expect(refused).toEqual({ files: 1, symbols: 1, edges: 0, caseVariantOf: 'repo' })
+    const built = await buildCodeGraph({ listFiles: async () => [path.join(lower, 'a.ts')], readFile: read, root: lower }, key)
+    expect(built).toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect(names(key)).toEqual(['lowerFn'])
     expect((await codeExplore('lowerFn', undefined, key))?.source).toBe(fn('lowerFn').trimEnd())
     expect(saved(key).root).toBe(lower)
   })
