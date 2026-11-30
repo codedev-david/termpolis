@@ -53,7 +53,7 @@
       countShaderErrors: true,
       // ?slabgain=k: every slab drawn at k times its gain (SLAB_DIM: as dim as a dimmed one), the plates as they are.
       ...(query.has('slabgain') ? { slabGainScale: Number(query.get('slabgain')) } : {}),
-      // ?hidedistrict=<id> (repeatable): those districts drawn with no plate and no slab, everything else as it is.
+      // ?hidedistrict=<id> (repeatable): those districts drawn with no plate, slab outline or ring, their slabs' fill and everything else as it is.
       ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),
       renderCard: (html) => {
         card.innerHTML = html === null ? '' : html

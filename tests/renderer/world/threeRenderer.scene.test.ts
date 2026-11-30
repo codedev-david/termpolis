@@ -800,7 +800,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
-  it('a hidden district (test only) loses its plate and its slab and nothing else: the others, the buildings, the floors, the stage, the lines, the labels, picking and the framing are as they were', () => {
+  it('a hidden district (test only) loses its plate, its slab outline and its ring and nothing else: its slab fill, the others, the buildings, the floors, the stage, the lines, the labels, picking and the framing are as they were', () => {
     const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
     // y is a planned part: its slab wears the proposed-colour ring, which is the slab's too.
     const buildings = [bldg('x', [0, 0, 0], { floors: 6, height: 18 }), bldg('y', [70, 0, 10], { outline: true })]
@@ -860,7 +860,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
         districtBoxes: r.drawnCounts().districtBoxes,
         plates: byDistrict(world, 'plateIds'),
         slabs: byDistrict(world, 'slabIds'),
-        // Every slab built, drawn or not: what a ray from far away can meet.
+        // Every slab built, drawn or not: what a ray from far away can meet (all of them drawn).
         slabsBuilt: byDistrict(world, 'slabIds', false),
         // The line's course (the drawn line and its pick tube), its ends on the slabs' tops. Only a conduit's drawn
         // line (a tube, or a Line when dashed) sits at LINE_ORDER on its own; the packets' batches there are instanced.
@@ -908,11 +908,13 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(all.far.picks).toContainEqual({ kind: 'district', id: 'b' })
     expect(new Set(all.framing.map((f) => JSON.stringify(f))).size).toBeGreaterThan(1)
     expect(shot([])).toEqual(all)
+    expect(all.far.slabsBuilt).toEqual(all.far.slabs)
     const hid = shot(['b'])
-    // b has no plate, no slab and no outline; a's are the same instances, colours and vertices.
+    // b has no plate and no outline; a's are the same instances, colours and vertices.
     expect(hid.far.plates).toEqual({ a: all.far.plates.a })
-    expect(hid.far.slabs).toEqual({ a: all.far.slabs.a })
-    // b's slab is still built, not drawn: a click on it picks b as before, so picking is unchanged across the view.
+    // b's slab fill is drawn as it was, the same instance in the same pool: a click on it picks b as before, so
+    // picking is unchanged across the view.
+    expect(hid.far.slabs).toEqual(all.far.slabs)
     expect(hid.far.slabsBuilt).toEqual(all.far.slabsBuilt)
     expect(hid.far.picks).toEqual(all.far.picks)
     // The line's ends stand where they stood (b's slab height kept), and so do its pick tube and its label.
@@ -923,7 +925,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     // The camera frames the city and each part as before.
     expect(hid.framing).toEqual(all.framing)
     expect(hid.far.outlines).toEqual({ a: all.far.outlines.a })
-    expect(hid.far.slabsDrawn).toBe(1)
+    expect(hid.far.slabsDrawn).toBe(2)
     expect(hid.far.rings).toBe(0)
     // Its height and its signals stay (what its box, the lines' ends and its plate's look are made from).
     expect(hid.far.looks).toEqual(all.far.looks)
@@ -932,6 +934,13 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(hid.far.stage).toEqual(all.far.stage)
     // b's box is still given (what a spec compares the shots with and without it in), and a's is where it was.
     expect(hid.far.districtBoxes).toEqual(all.far.districtBoxes)
+    // Hiding the first district instead: b keeps its plate, outline and ring, every slab its fill, as they were.
+    const hidA = shot(['a'])
+    expect(hidA.far.plates).toEqual({ b: all.far.plates.b })
+    expect(hidA.far.outlines).toEqual({ b: all.far.outlines.b })
+    expect(hidA.far.slabs).toEqual(all.far.slabs)
+    expect([hidA.far.slabsDrawn, hidA.far.rings]).toEqual([2, 1])
+    expect(hidA.far.picks).toEqual(all.far.picks)
     // Nearer in, every building's boxes and floors are drawn as they were.
     expect([all.near.tier, all.floors.tier]).toEqual(['buildings', 'floors'])
     expect(all.near.boxes.length).toBe(2)
@@ -1123,6 +1132,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     Object.defineProperty(text, 'labels', { get: () => { throw new Error('no names') } })
     const next = [district('a', [0, 0, 0], 20), district('n', [-70, 0, 10], 12)]
     expect(() => r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, text, false)).toThrow('no names')
+    expect(r.drawnCounts().tier).toBe('districts')
     expect(r.drawnCounts().districtBoxes).toEqual([])
     // A whole draw after it gives every district its box again.
     r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, emptyText(), false)
@@ -1178,7 +1188,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     atRatio(r, frames, 2)
     const now = (): unknown => {
       const cam = cameraOf()
-      return { presented: r.drawnCounts().presented, ...r.getCamera(), view: Array.from(cam.matrixWorldInverse.elements), projection: Array.from(cam.projectionMatrix.elements) }
+      return { presented: r.drawnCounts().presented, ...r.getCamera(), view: Array.from(cam.matrixWorld.elements), projection: Array.from(cam.projectionMatrix.elements) }
     }
     const shown = r.drawnCounts().shown
     expect(r.drawnCounts().presented).toBeGreaterThan(0)

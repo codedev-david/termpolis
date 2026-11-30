@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 
-// The renderer's test-only option hideDistricts (RendererOptions.hideDistricts) draws a district with no plate and no
-// slab, so the e2e spec can tell what they put on screen. Production never sets it: no app code names it but the
+// The renderer's test-only option hideDistricts (RendererOptions.hideDistricts) draws a district with no plate, no slab
+// outline and no ring (its slab's fill drawn), so the e2e spec can tell what they put on screen. Production never sets it: no app code names it but the
 // renderer that reads it and the viewer that passes it on, and only the e2e harness turns ?hidedistrict into it.
 
 const ROOT = path.resolve(__dirname, '../../..')
@@ -38,15 +38,15 @@ describe('the test-only hideDistricts option', () => {
       'hideDistricts?: readonly string[]',
       '...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),',
     ])
-    // The renderer declares it and reads it once, into the set the plates and the slabs are filtered by.
+    // The renderer declares it and reads it once, into the set the plates and the slab outlines are filtered by.
     const renderer = linesWith(RENDERER, 'hideDistricts')
     expect(renderer).toContain('hideDistricts?: readonly string[]')
     expect(renderer.filter((l) => l.includes('opts.hideDistricts'))).toEqual([
-      '/** The districts drawn with no plate and no slab (opts.hideDistricts, test only). */',
+      '/** The districts drawn with no plate, no slab outline and no ring (opts.hideDistricts, test only). */',
       'const hiddenDistricts = new Set(opts.hideDistricts ?? [])',
     ])
     // Its doc comment says it is test only.
-    expect(read(RENDERER)).toMatch(/\/\*\*\s*\n\s*\* Test only \(the e2e harness\): the districts whose plate and slab are not drawn[^]*?\*\/\s*\n\s*hideDistricts\?: readonly string\[\]/)
+    expect(read(RENDERER)).toMatch(/\/\*\*\s*\n\s*\* Test only \(the e2e harness\): the districts whose plate, slab outline and seams and proposed-colour ring are not[^]*?\*\/\s*\n\s*hideDistricts\?: readonly string\[\]/)
   })
 
   it('no app code reads ?hidedistrict: only the e2e harness turns it into the option', () => {
