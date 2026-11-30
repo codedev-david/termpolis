@@ -1737,6 +1737,14 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
       { root: ROOT, projectKey: KEY, statusOnly: true },
       { root: ROOT, projectKey: KEY }
     ])
+    // DSN R12 (Opus R12 nit 1): a save the host refused, to keep a world's notes from before, carries its notice through;
+    // junk in its place is left out.
+    spawned[0].emit({ kind: 'updated', projectKey: KEY, notice: 'notes kept' })
+    spawned[0].emit({ kind: 'updated', projectKey: KEY, notice: 7 })
+    expect(updated.slice(6)).toEqual([
+      { root: ROOT, projectKey: KEY, notice: 'notes kept' },
+      { root: ROOT, projectKey: KEY }
+    ])
   })
 })
 

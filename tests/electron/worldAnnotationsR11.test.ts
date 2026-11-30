@@ -87,7 +87,8 @@ describe('DSN R11 (Codex R8 HIGH :1998, Opus R11 B1): a save over a snapshot who
     try {
       const store = withAnnotations(createWorldStore(dir), failing)
       const loaded = (await store.load(doc.projectKey)) as WorldDoc
-      await expect(store.save(loaded)).rejects.toThrow('disk full')
+      // DSN R12 (Opus R12 nit 1): refused with its own code, so the host tells the pane (NOTES_NOT_MOVED).
+      await expect(store.save(loaded)).rejects.toMatchObject({ code: 'NOTES_NOT_MOVED' })
       const raw = (await createWorldStore(dir).load(doc.projectKey)) as WorldDoc
       expect(texts(raw.buildings.find((b) => b.id === id)?.claims)).toEqual(['legacy'])
       await withAnnotations(createWorldStore(dir), notes).save(loaded)
@@ -190,7 +191,7 @@ describe('DSN R11 (Codex R8 MED :1002, Opus R11 N3): an alias store made inside 
 })
 
 describe('DSN R11 (Opus R11 N1): a doubt reached by another spelling of its folder', () => {
-  it.runIf(process.platform === 'win32')('is settled by the next transaction on its file', () => sandbox(async (dir) => {
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('is settled by the next transaction on its file', () => sandbox(async (dir) => {
     const { deps, blind } = blindAfterWrite()
     const a = createAnnotationStore(dir, deps)
     await expect(a.add('project', 'part', agent('new'), { op: nextAnnotationOp() })).rejects.toMatchObject({ code: 'ENOSPC' })
