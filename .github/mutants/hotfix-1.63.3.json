@@ -1,0 +1,101 @@
+[
+ {
+  "id": "basic-self-listed",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "if (p.pid === self.pid || p.scope !== self.scope) continue",
+  "replace": "if (p.scope !== self.scope) continue",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-pending-kept",
+  "file": "src/main/procClient.ts",
+  "find": "    const onAbort = (): void => {\n      pending.delete(id)",
+  "replace": "    const onAbort = (): void => {\n",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "client-abort-timer-kept",
+  "file": "src/main/procClient.ts",
+  "find": "      pending.delete(id)\n      clearTimeout(timer)\n      try {",
+  "replace": "      pending.delete(id)\n      try {",
+  "tests": [
+   "tests/electron/procClient.test.ts"
+  ]
+ },
+ {
+  "id": "ui-late-finally-kept",
+  "file": "src/renderer/src/components/SettingsPane/ProcessesSettings.tsx",
+  "find": "    } finally {\n      if (scanSeq.current === mine) {",
+  "replace": "    } finally {\n      if (true) {",
+  "tests": [
+   "tests/renderer/processesSettings.test.tsx"
+  ]
+ },
+ {
+  "id": "ipc-inflight-identity-leave",
+  "file": "src/main/stuckProcessIpc.ts",
+  "find": "      if (inFlight === run) inFlight = null\n      run.ctl.abort()",
+  "replace": "      inFlight = null\n      run.ctl.abort()",
+  "tests": [
+   "tests/electron/stuckProcessIpc.test.ts"
+  ]
+ },
+ {
+  "id": "classify-selfmissing-basic",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "selfPid: opts.selfPid, warnings, ...basic, ...inc }",
+  "replace": "selfPid: opts.selfPid, warnings, ...inc }",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "end-not-last-ok",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "  const text = last >= 0 ? lines[last].trim() : ''\n  if (!text.startsWith",
+  "replace": "  const text = lines.map((l) => l.trim()).find((l) => l.startsWith(END_MARKER)) ?? ''\n  if (!text.startsWith",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "end-count-rows-only",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "count.end === procs.length + dropped && ",
+  "replace": "count.end === procs.length && ",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "end-negative-ok",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "(v.end as number) < 0 || (v.e as number) < 0",
+  "replace": "false",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "end-fraction-ok",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "!Number.isInteger(v.end) || !Number.isInteger(v.e)",
+  "replace": "typeof v.end !== 'number' || typeof v.e !== 'number'",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ },
+ {
+  "id": "snapshot-killed-ignored",
+  "file": "src/main/stuckProcesses.ts",
+  "find": "(!!le.killed || !!le.signal || ",
+  "replace": "(!!le.signal || ",
+  "tests": [
+   "tests/electron/stuckProcesses.test.ts"
+  ]
+ }
+]
