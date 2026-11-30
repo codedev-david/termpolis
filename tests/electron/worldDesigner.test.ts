@@ -686,6 +686,15 @@ describe('design annotations are written by the designer, under the design lock 
     expect(add).not.toHaveBeenCalled()
   })
 
+  it('DSN R11 (Opus R11 B2): refuses a note of a compiled claim\'s shape, writing nothing', async () => {
+    const add = vi.fn(async () => undefined)
+    const { designer, store } = setup(noRun, { annotations: { add, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    await stored(store)
+    const seen = { text: 'Seen in code', state: 'observed' as const, evidence: [{ kind: 'file' as const, ref: 'src/api.ts' }] }
+    expect(await failure(designer.annotate('design:id1', 'api', seen))).toBe(DESIGN_SAVE_FAILED)
+    expect(add).not.toHaveBeenCalled()
+  })
+
   it('a failed annotation write or design save is a friendly error', async () => {
     const real = createWorldStore(dir)
     await stored(real)

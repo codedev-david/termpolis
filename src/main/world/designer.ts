@@ -14,7 +14,7 @@ import type { ExecAgent, ExecDeps, ExecRequest, ExecResult } from '../headlessEx
 import { isSafeModelId } from '../modelCatalog'
 import { ISOLATION_SETUP_FAILED } from '../readOnlyIsolation'
 import { LUMOPOLIS_RUN } from './agentProfile'
-import { cleanClaim, hasPart, mergeDesign, NO_PART, stripNotes, withClaim, type AnnotationStore } from './annotations'
+import { cleanNote, hasPart, mergeDesign, NO_PART, stripNotes, withClaim, type AnnotationStore } from './annotations'
 import { agentMissingMessage, isMissingCli } from './askRunner'
 import { MAX_PROMPT_CHARS, MAX_SUMMARY_CHARS, summarize } from './askContext'
 import { createKeyedLock } from './keyedLock'
@@ -450,7 +450,8 @@ export function createDesigner(deps: DesignerDeps): Designer {
 
     annotate(key, itemId, claim) {
       return designLock(key, async () => {
-        const clean = cleanClaim(claim)
+        // DSN R11: a note, never one of a compiled claim's shape (cleanNote).
+        const clean = cleanNote(claim)
         // One transaction (DSN R5, T2; DSN R6, D6-3): the store's claim first, written pending with its op id, the design
         // file second, recording that op id. A save that fails, or that finds a newer Termpolis saved the design, records
         // nothing, so the transaction's end takes back exactly that op's claim and puts back what its cap took, never a

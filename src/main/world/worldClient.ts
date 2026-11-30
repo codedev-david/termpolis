@@ -673,7 +673,7 @@ export function createWorldClient(
       // Any failure is settled so, not only a stopped host: an add main applied is never reported failed, and one it did not
       // keeps its own error.
       // DSN R10 (D10-5): issued and settled in one place (withAnnotationOp), after every check above: an id no write took is
-      // settled refused once this settles, so a rejected design call never holds the watermark back.
+      // settled refused once this settles, so a rejected design call leaves nothing tracked (DSN R11).
       return withAnnotationOp(async (op) => {
         try {
           return await call<WorldDoc>('annotate', [key, itemId, claim, op])
