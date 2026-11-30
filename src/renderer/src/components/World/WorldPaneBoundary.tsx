@@ -3,12 +3,12 @@ import type { WorldView } from './WorldView'
 import {
   WORLD_OPENING_BACKGROUND, WorldPaneOpening, worldPaneStyle, type WorldPaneOverlay,
 } from './worldPane'
-import { WORLD_OPEN_SLOW_MS, worldOpenEvidence } from './worldChunk'
+import { WORLD_OPEN_SLOW_MS, worldOpenEvidence, type WorldLoader } from './worldChunk'
 
 type Loaded = { default: typeof WorldView }
 
 type Props = ComponentProps<typeof WorldView> & {
-  load: () => Promise<Loaded>
+  load: (() => Promise<Loaded>) & { asked?: WorldLoader['asked'] }
   width: number
   overlay: WorldPaneOverlay | null
 }
@@ -86,7 +86,8 @@ export class WorldPaneBoundary extends Component<Props, State> {
     const started = performance.now()
     this.wait = setTimeout(() => {
       this.wait = undefined
-      console.warn(worldOpenEvidence(performance.now() - started))
+      const now = performance.now()
+      console.warn(worldOpenEvidence(now - started, this.props.load.asked?.() ?? [], now))
       const focused = document.activeElement
       const slowFocus = !focused || focused === document.body || focused.closest('[data-testid="world-view-opening"]') !== null
       this.setState({ slow: true, slowFocus })

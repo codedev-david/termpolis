@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   WORLD_OPEN_SLOW_MS, createWorldLoader, insideAsar, loadWorldView, worldAttemptUrl, worldChunkSources,
-  worldHangApplies, worldOpenEvidence, type WorldModule,
+  worldHangApplies, worldOpenEvidence, type AskedLoad, type WorldModule,
 } from '../../../src/renderer/src/components/World/worldChunk'
 import { WORLD_CHUNK } from '../../../src/renderer/src/components/World/worldChunkName'
 
@@ -27,6 +27,7 @@ function sources(over: Partial<Parameters<typeof createWorldLoader>[0]> = {}) {
     base: PACKAGED_ENTRY,
     dev: false,
     hang: () => false,
+    now: () => 0,
     ...over,
   }
 }
@@ -178,39 +179,96 @@ describe('the app loader', () => {
   it('opens the real World module, and a fresh attempt evaluates it at its own address', async () => {
     const { WorldView } = await import('../../../src/renderer/src/components/World/WorldView')
     await expect(loadWorldView()).resolves.toEqual({ default: WorldView })
+    expect(loadWorldView.asked()).toEqual([{ n: 0, at: expect.any(Number), held: false, settled: { at: expect.any(Number), ok: true } }])
     const fresh = await worldChunkSources.fresh(worldAttemptUrl(worldChunkSources.base, worldChunkSources.dev, 1))
     expect(typeof fresh.WorldView).toBe('function')
   })
 })
 
+describe('the loader\'s record of what it asked for', () => {
+  it('records each import with its attempt and time, and when it settled and how', async () => {
+    let clock = 100
+    const zero = deferred<WorldModule>()
+    const one = deferred<WorldModule>()
+    const load = createWorldLoader(sources({ first: () => zero.promise, fresh: () => one.promise, now: () => clock }))
+    void load().catch(() => {})
+    expect(load.asked()).toEqual([{ n: 0, at: 100, held: false }])
+    clock = 10_200
+    void load()
+    clock = 10_250
+    zero.reject(new Error('chunk unavailable'))
+    await flush()
+    clock = 10_300
+    one.resolve({ WorldView: WorldB })
+    await flush()
+    expect(load.asked()).toEqual([
+      { n: 0, at: 100, held: false, settled: { at: 10_250, ok: false } },
+      { n: 1, at: 10_200, held: false, settled: { at: 10_300, ok: true } },
+    ])
+    await load()
+    expect(load.asked()).toHaveLength(2)
+  })
+
+  it('marks the load the hang switch holds, and still records when its import settled', async () => {
+    let clock = 5
+    const zero = deferred<WorldModule>()
+    const load = createWorldLoader(sources({ first: () => zero.promise, hang: () => true, now: () => clock }))
+    void load()
+    clock = 40
+    zero.resolve({ WorldView: WorldA })
+    await flush()
+    expect(load.asked()).toEqual([{ n: 0, at: 5, held: true, settled: { at: 40, ok: true } }])
+  })
+
+  it('hands out a copy, so a reader cannot change the record', () => {
+    const load = createWorldLoader(sources({ first: () => new Promise<WorldModule>(() => {}) }))
+    void load()
+    ;(load.asked() as AskedLoad[]).length = 0
+    expect(load.asked()).toHaveLength(1)
+  })
+})
+
 describe('worldOpenEvidence', () => {
-  const entry = (name: string, startTime: number, responseEnd: number, extra: Record<string, unknown> = {}) =>
-    ({ name, startTime, responseEnd, duration: responseEnd - startTime, transferSize: 0, responseStatus: 200, ...extra })
-
-  it('says how long it waited, what became of the chunk, and how far the page got', () => {
-    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
-      entry('file:///x/out/renderer/assets/index-abc.js', 10.2, 40.7),
-      entry('file:///x/out/renderer/assets/lumopolis-world.js', 812.4, 845.6, { transferSize: 300 }),
-      entry('file:///x/out/renderer/assets/lumopolis-world.js?attempt=1', 10900, 10950),
-    ] as unknown as PerformanceEntryList)
-    expect(worldOpenEvidence(10_000.4)).toBe(
-      `[lumopolis] still opening after 10000 ms; world chunk: lumopolis-world.js start 812 ms end 846 ms (33 ms, 300 bytes, status 200), `
-      + `lumopolis-world.js?attempt=1 start 10900 ms end 10950 ms (50 ms, 0 bytes, status 200) (2 of 3 resources timed); document ${document.readyState}`,
-    )
-    expect(performance.getEntriesByType).toHaveBeenCalledWith('resource')
-  })
-
-  it('says so when the chunk has no resource entry', () => {
-    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([entry('file:///x/assets/index-abc.js', 1, 2)] as unknown as PerformanceEntryList)
-    expect(worldOpenEvidence(12_345.6)).toBe(
-      `[lumopolis] still opening after 12346 ms; world chunk: no resource entry (0 of 1 resources timed); document ${document.readyState}`,
+  it('names each import by attempt and file, when it was asked, and whether it settled', () => {
+    const asked: AskedLoad[] = [
+      { n: 0, at: 800.4, held: false, settled: { at: 845.6, ok: false } },
+      { n: 1, at: 10_900, held: false, settled: { at: 10_950.2, ok: true } },
+      { n: 2, at: 21_000, held: false },
+    ]
+    expect(worldOpenEvidence(10_000.4, asked, 31_003)).toBe(
+      '[lumopolis] still opening after 10000 ms; world chunk: '
+      + 'attempt 0 (lumopolis-world.js) asked 30203 ms ago, failed after 45 ms; '
+      + 'attempt 1 (lumopolis-world.js?attempt=1) asked 20103 ms ago, loaded in 50 ms; '
+      + `attempt 2 (lumopolis-world.js?attempt=2) asked 10003 ms ago, not settled; document ${document.readyState}`,
     )
   })
 
-  it('an entry without a status says so', () => {
-    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
-      entry('file:///x/assets/lumopolis-world.js', 1, 2, { responseStatus: undefined }),
-    ] as unknown as PerformanceEntryList)
-    expect(worldOpenEvidence(1)).toContain('lumopolis-world.js start 1 ms end 2 ms (1 ms, 0 bytes, status none)')
+  it('says so when the loader has asked for nothing', () => {
+    expect(worldOpenEvidence(12_345.6, [], 0)).toBe(
+      `[lumopolis] still opening after 12346 ms; world chunk: nothing asked; document ${document.readyState}`,
+    )
+  })
+
+  it('says a load is held only when the hang switch held it', () => {
+    expect(worldOpenEvidence(10_000, [{ n: 0, at: 0, held: true, settled: { at: 30, ok: true } }], 10_000))
+      .toContain('attempt 0 (lumopolis-world.js) asked 10000 ms ago, loaded in 30 ms, held by the e2e hang switch;')
+  })
+
+  it('never names the hang switch when the switch is off, or ignored inside app.asar, and never a path', async () => {
+    const asarHref = 'file:///C:/Program%20Files/Termpolis/resources/app.asar/out/renderer/index.html'
+    for (const hang of [() => false, () => worldHangApplies(true, asarHref)]) {
+      const zero = deferred<WorldModule>()
+      const load = createWorldLoader(sources({ first: () => zero.promise, fresh: () => new Promise<WorldModule>(() => {}), hang }))
+      void load()
+      zero.resolve({ WorldView: WorldA })
+      await flush()
+      const pending = createWorldLoader(sources({ first: () => new Promise<WorldModule>(() => {}), fresh: () => new Promise<WorldModule>(() => {}), hang }))
+      void pending()
+      void pending()
+      for (const line of [worldOpenEvidence(10_000, load.asked(), 10_000), worldOpenEvidence(10_000, pending.asked(), 10_000)]) {
+        expect(line).not.toMatch(/hang|held/)
+        expect(line).not.toMatch(/[\\/]|file:|Program/)
+      }
+    }
   })
 })
