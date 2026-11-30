@@ -33,7 +33,9 @@
 // shows, and a first map of a run whose end the pane heard is that dead run's, so both are dropped (FLAKES R9, F9-1). A
 // full world shown is never replaced by the opening fetch's null, failure or first map, nor covered by the error page: the
 // pane's own later failure, or that of a run it attached to, is the banner over it, with its Try again (F9-2). A doc shown
-// that is no first map is no run's (mapRunRef), whatever installed it (F9-3).
+// that is no first map is no run's (mapRunRef), whatever installed it (F9-3). Known limit: the runs heard ending (endedRef)
+// are kept with no cap, one entry per ended run, for the life of a world's visit, as dropping one could let a dead run's
+// wait or first map back in (F9-4); the next world starts with none.
 //
 // E2E only (TERMPOLIS_TEST_WORLD_PROBE): window.__termpolis_world, a read-only probe of the map
 // (a part's place on screen, what is drawn), so a spec can click a building and see a layer change
