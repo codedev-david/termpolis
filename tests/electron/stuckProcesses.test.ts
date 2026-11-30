@@ -786,7 +786,9 @@ describe('takeProcessSnapshot — Windows', () => {
     const fl = script.slice(script.indexOf(' } else { '))
     expect(fl.indexOf("[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'")).toBeGreaterThan(0)
     expect(fl.indexOf('PriorityClass')).toBeLessThan(fl.indexOf('Get-Process'))
-    expect(script).not.toMatch(/AboveNormal|High|RealTime/)
+    // As whole words: [char]::IsHighSurrogate (the command-line cut) is not a priority.
+    expect(script).not.toMatch(/\b(AboveNormal|High|RealTime)\b/)
+    expect(script.match(/PriorityClass = '\w+'/g)).toEqual(["PriorityClass = 'Normal'"])
     // A command line is cut to 4,000 characters before it leaves PowerShell.
     expect(script).toContain('$c.Substring(0, 4000)')
     // The production script: no test delay in front of WMI, and the scan's own pid for the basic list.
@@ -2522,6 +2524,8 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(clm).not.toContain('::')
     expect(clm).not.toMatch(/\.\w+\(/)
     expect(clm).not.toContain('pscustomobject')
+    // Every hashtable it builds (each row, and the closing count) is made of plain keys, variables and properties.
+    expect(clm).not.toMatch(/New-Object|Add-Type|Invoke-Expression/i)
     // What Constrained Language Mode refuses lives in the FullLanguage branch only: no runspace, no stopwatch, no
     // fallback and no test delay there. The 300 s backstop still covers it.
     for (const t of ['[Diagnostics.Stopwatch]', '[powershell]::Create()', '[Math]::Max', '[Console]::Out.Write', '[Environment]::Exit', '[Collections.ArrayList]', 'AddArgument(130)', BASIC, 'PriorityClass', '[Console]::OutputEncoding']) {
@@ -2591,8 +2595,10 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     for (const h of ['StartTime', 'TotalProcessorTime', 'WorkingSet64', 'Select-Object', '| ConvertTo-Json', 'ConvertTo-Json -InputObject $p', 'ConvertTo-Json -InputObject @(Get-Process']) {
       expect(clm).not.toContain(h)
     }
-    expect(clm.match(/ConvertTo-Json/g)).toEqual(['ConvertTo-Json'])
+    // Two: one row per WMI process, and the closing count (R4), both of hashtables built here.
+    expect(clm.match(/ConvertTo-Json/g)).toEqual(['ConvertTo-Json', 'ConvertTo-Json'])
     expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; ')
+    expect(clm).toContain('(ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })')
     expect(clm).toContain('foreach ($w in Get-CimInstance Win32_Process ')
     // Up to the wait for WMI: exactly what v1.63.2 read, so no handle to any process (lsass included).
     expect(props(full.slice(0, wait))).toEqual(['Id', 'Threads'])
