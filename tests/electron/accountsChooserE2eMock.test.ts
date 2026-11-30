@@ -212,7 +212,30 @@ describe('the e2e fixture', () => {
 describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, read and switched by the real engine', { retry: 2 }, () => {
   for (const shell of shells) {
     describe(shell.shellType, () => {
-      it('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
+      // cmd gets no shell keys and no agent keys, ever (HOLD-C R7 H7-3): its switch stops before its first key with cmd-unsupported on the
+      // card, so the cases that switch run in the other shells, and cmd's own case below shows the refusal on the real engine.
+      const cmd = shell.family === 'cmd'
+
+      it.runIf(cmd)('cmd: the switch types nothing into the agent or the shell, and says cmd-unsupported (H7-3)', async () => {
+        const { h, accounts } = world()
+        const t = await openShell(shell, h)
+        const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'claude')
+        await untilBox(t, 'the mock Claude Code box')
+        const writes: string[] = []
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+        })
+        expect(outcome, debug(t)).toMatchObject({ kind: 'unknown-exit', refusal: 'cmd-unsupported' })
+        expect(writes, debug(t)).toEqual([])
+        const log = eventsOf(h, 'claude')
+        expect(log.filter((e) => e.event === 'line' || e.event === 'key')).toEqual([])
+        expect(log.filter((e) => e.event === 'start')).toHaveLength(1)
+        expect(t.screen()).not.toContain('.claude-b')
+      }, 120_000)
+
+      it.skipIf(cmd)('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const A = accounts.claudeMain
@@ -336,7 +359,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Claude Code: its rate-limit menu is read as a limit, and the switch closes the menu with Esc before it types the exit command', async () => {
+      it.skipIf(cmd)('Claude Code: its rate-limit menu is read as a limit, and the switch closes the menu with Esc before it types the exit command', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -363,7 +386,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('a swarm worker\'s restart: the flags run_command started it with come back, the exact session resumes, and the lock says it is a worker\'s', async () => {
+      it.skipIf(cmd)('a swarm worker\'s restart: the flags run_command started it with come back, the exact session resumes, and the lock says it is a worker\'s', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         // The worker as the conductor starts it (run_command's line): bypass mode, no session id of its own.
@@ -399,7 +422,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(relaunchLockReason(ID)).toBeNull()
       }, 120_000)
 
-      it('Claude Code: an agent that ignores its exit command stays up, and nothing more is typed', async () => {
+      it.skipIf(cmd)('Claude Code: an agent that ignores its exit command stays up, and nothing more is typed', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -420,7 +443,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Claude Code: an agent that already exited gets no key, and the shell goes on to the resume', async () => {
+      it.skipIf(cmd)('Claude Code: an agent that already exited gets no key, and the shell goes on to the resume', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -493,7 +516,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(seen.live).toBe(false)
       }, 120_000)
 
-      it('Codex: a limit is read as one, and the switch exits it with /quit and resumes the rollout through the linked sessions folder', async () => {
+      it.skipIf(cmd)('Codex: a limit is read as one, and the switch exits it with /quit and resumes the rollout through the linked sessions folder', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const X = accounts.codexMain
@@ -526,7 +549,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
+      it.skipIf(cmd)('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
         const { h, accounts } = world()
         // The second profile has no link: it can't see the first one's rollouts.
         const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
@@ -545,7 +568,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 
-      it('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
+      it.skipIf(cmd)('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
         const { h } = world()
         const t = await openShell(shell, h)
         const start = launch(t, 'agy', 'agy')
@@ -620,7 +643,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
     // The one Google sign-in is the new account's now, for every agy that starts.
     expect(JSON.parse(readFileSync(join(h.home, '.mock-agy.json'), 'utf8'))).toEqual({ signedIn: true, email: EMAILS.agyTwo })
     const spec: ShellSpec = { shellType: 'bash', family: 'posix', file: process.execPath, args: [mock, 'agy'] }
-    const next = new RealTerminal(pty as PtyModule, spec, { cwd: h.project, env })
+    // agy itself on the PTY, no shell: bare, as no shell integration applies to it (the harness gave node bash's rcfile, "bad option: --rcfile").
+    const next = new RealTerminal(pty as PtyModule, spec, { cwd: h.project, env, bare: true })
     terminals.push(next)
     await next.until(() => next.screen().includes(`${EMAILS.agyTwo} (Google AI Pro)`), 30_000, 'the new email in agy\'s header')
   }, 120_000)
