@@ -689,16 +689,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       controls.update()
       poseSet()
     },
-    // A drag's glide (OrbitControls damping) is spent at once, where the camera is now. Damping is off only for this
-    // update, and on again however it ends: the frame loop reads the glide's share with damping on (drawFrame), and
-    // nothing of the loop runs inside this call (it draws only from its requestAnimationFrame callback).
+    // A drag's glide (OrbitControls damping) is spent at once, where the camera is now.
     halt: () => {
       controls.enableDamping = false
-      try {
-        controls.update()
-      } finally {
-        controls.enableDamping = true
-      }
+      controls.update()
+      controls.enableDamping = true
       poseSet()
     },
     onMode: () => {
