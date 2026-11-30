@@ -1,8 +1,10 @@
 // holoMarks: every mark the Holotable look draws is a data mark (from the scene model, so from doc fields) or one of
 // the named stage marks of look spec §4.3, which vary only with the layout's extent, the tier and time.
 import { describe, expect, it } from 'vitest'
-import { DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, STAGE_MARKS, TRACK_SEGMENTS, type StageMark } from '../../../src/renderer/src/world/engine/holoMarks'
-import { foldHue, memberGain, PALETTES, plateColor } from '../../../src/renderer/src/world/engine/holoPalette'
+import {
+  DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, STAGE_MARKS, TRACK_SEGMENTS, type StageMark, foldHue,
+  memberGain, PALETTES, plateColor,
+} from '../../../src/renderer/src/world/engine/themes'
 import { buildSceneModel, DEFAULT_LAYERS, type SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { TIER_LOOK, type TierName } from '../../../src/renderer/src/world/engine/tierBudget'
 import { bldg, conduit, district, orb } from './threeHarness'

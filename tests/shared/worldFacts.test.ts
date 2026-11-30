@@ -5,8 +5,7 @@ import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { validateWorld } from '../../src/shared/world/validate'
 import { buildSceneModel, DEFAULT_LAYERS } from '../../src/renderer/src/world/engine/sceneModel'
-import { holoMarks, layoutExtent, STAGE_MARKS } from '../../src/renderer/src/world/engine/holoMarks'
-import { PALETTES } from '../../src/renderer/src/world/engine/holoPalette'
+import { holoMarks, layoutExtent, STAGE_MARKS, PALETTES } from '../../src/renderer/src/world/engine/themes'
 import { minimal, rich } from '../renderer/world/helpers'
 
 const ROOT = resolve(__dirname, '../..')

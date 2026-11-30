@@ -24,12 +24,12 @@ import { timedUpdate } from './timedDamping'
 import { type CachedLineShot, createLineShotCache, lineShotKey, reaim } from './lineShotCache'
 import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
 import { HEAT_COLOR, heatMix, type Look, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
-import { DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName } from './themes'
-import { hexNumber, labelHalo, memberGain, PALETTES, plateColor } from './holoPalette'
-import { stageMarks } from './holoMarks'
-import { GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget, slabState } from './holoShaders'
-import { addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, type Plates } from './holoSlab'
-import { createHoloStage } from './holoStage'
+import {
+  DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName, hexNumber, labelHalo, memberGain, PALETTES,
+  plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
+  slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, type Plates,
+  createHoloStage,
+} from './themes'
 import { screenRect } from './screenRect'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
@@ -886,7 +886,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
   // The Holotable palette of the theme drawn: the stage's colours.
   let palette = PALETTES[DEFAULT_THEME]
-  // The Holotable stage (holoStage): its dust goes up here, with the backdrop; the disc, the track, the beams and the
+  // The Holotable stage (themes.ts, its stage section): its dust goes up here, with the backdrop; the disc, the track, the beams and the
   // shafts go up after the batch layer. Its marks read only the plates and the orbs of the world drawn (none yet).
   const holo = createHoloStage(dotTex, stageMarks(NO_TABLE, palette, 'high'))
   scene.add(holo.dust)
@@ -2954,7 +2954,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const batchLayer = new THREE.Group()
   scene.add(batchLayer)
 
-  // ---------------- the Holotable stage (look spec §3.2-3.4: holoStage) ----------------
+  // ---------------- the Holotable stage (look spec §3.2-3.4: themes.ts, its stage section) ----------------
   scene.add(holo.group)
   /** A compile or an Ask is under way (setWorking). */
   let working = false

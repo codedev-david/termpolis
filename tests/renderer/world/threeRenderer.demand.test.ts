@@ -9,7 +9,7 @@ import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, sceneOf, smallCity, smallText, withHarness, type Frames } from './threeHarness'
 import * as THREE from 'three'
-import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/holoShaders'
+import { PLATE_FOCUS } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))

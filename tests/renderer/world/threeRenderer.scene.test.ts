@@ -7,10 +7,11 @@ import { createThreeRenderer } from '../../../src/renderer/src/world/engine/thre
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { batchCapacity, LINE_ORDER, PLATFORM_ORDER } from '../../../src/renderer/src/world/engine/batching'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
-import { DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS } from '../../../src/renderer/src/world/engine/holoMarks'
-import { memberGain, PALETTES, plateColor } from '../../../src/renderer/src/world/engine/holoPalette'
-import { DISC_GAIN, DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN, SLAB_STATE, SLAB_VERT, TRACK_Y } from '../../../src/renderer/src/world/engine/holoShaders'
-import { THEMES } from '../../../src/renderer/src/world/engine/themes'
+import {
+  DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS, memberGain, PALETTES, plateColor, DISC_GAIN,
+  DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
+  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES,
+} from '../../../src/renderer/src/world/engine/themes'
 import { atRatio, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))

@@ -1,7 +1,94 @@
-// Lumopolis themes: plain colour data, no Three.js. The renderer turns these strings into materials. Holotable (look
+// Lumopolis themes and the Holotable look (look spec §3-§4), in one module, in dependency order:
+//   1. Palette: each theme's colour tokens and the two folds a district's plate takes. Plain data and arithmetic.
+//   2. Themes: the theme records the renderer turns into materials, and the names a theme was renamed from.
+//   3. Marks: what the look draws, as data: data marks from the scene model, stage marks from the layout's extent.
+//   4. Shaders: the GLSL of the stage, the slabs and the plates, and the uniforms each is made with.
+//   5. Slabs and plates: the hologram slabs and the district plates as three.js objects.
+//   6. Stage: the projector disc, the track, the beams, the light shafts and the dust as three.js objects.
+// Sections 1 to 4 make no three.js object, read no clock and touch no window; threeRenderer wires 5 and 6.
+// One module on purpose (LB-1): as five holo* files the look's code won the renderer's cluster under the compiler's
+// building cap and pulled the code graph into a building named after its IPC (worldAcceptance.test.ts).
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { BACKDROP_ORDER, PLATFORM_ORDER } from './batching'
+import { HEAT_COLOR, type Look, type SceneModel, type Vec3 } from './sceneModel'
+import { TIER_LOOK, type TierName } from './tierBudget'
+import { easeShare } from './viewMath'
+
+
+// ======== 1. Palette ====================================================================================================
+// The Holotable look's palette (look spec §3.1): the colour tokens of each theme, and the two folds a district's plate
+// takes, its hue into the blue family and its brightness by member count. Plain data and arithmetic: no Three.js.
+
+/** The colour tokens one palette holds (look spec §3.1). */
+export interface HoloPalette {
+  /** Clear colour, pane and canvas host background, export page body. */
+  background: string
+  /** The cyan family: plates, slab edges, the disc, a conduit's base glow. */
+  holo: string
+  /** Label and card text. */
+  ink: string
+  /** Secondary text. */
+  muted: string
+  /** Amber: built parts with no tests, hot links, the travelling pulse head, the focus ring. */
+  attention: string
+  /** Outside orbs. */
+  orb: string
+  /** Live latency (heat): HEAT_COLOR in every palette. */
+  heat: string
+  /** The verified ring. */
+  seal: string
+  /** The selection mark (D1). */
+  select: string
+}
+
+/** The selection colour, ice-white in every palette (look spec §10, D1): amber already means "built, no tests". */
+export const selectColor = '#eafaff'
+
+/**
+ * Holotable is look spec §3.1's table. Blueprint and Glass keep their backgrounds, glow and text from the older themes
+ * (section 2, from before the Holotable look) and their verified-ring greens from the renderer's tuning; amber, heat and selection are shared.
+ */
+export const PALETTES: Record<ThemeName, HoloPalette> = {
+  holotable: { background: '#010409', holo: '#3fd0ff', ink: '#d6f3ff', muted: 'rgba(150,205,230,.55)', attention: '#ffae42', orb: '#7fdcff', heat: HEAT_COLOR, seal: '#4ade80', select: selectColor },
+  blueprint: { background: '#061a33', holo: '#7dd3fc', ink: '#f0f9ff', muted: 'rgba(186,230,253,.6)', attention: '#ffae42', orb: '#bae6fd', heat: HEAT_COLOR, seal: '#99f6e4', select: selectColor },
+  glass: { background: '#111827', holo: '#67e8f9', ink: '#f8fafc', muted: 'rgba(203,213,225,.6)', attention: '#ffae42', orb: '#93c5fd', heat: HEAT_COLOR, seal: '#6ee7b7', select: selectColor },
+}
+
+/** A district's hue folded into the blue family: 186 + ((h * 0.37) mod 38) degrees, in [186, 224). */
+export function foldHue(h: number): number {
+  return 186 + ((((h * 0.37) % 38) + 38) % 38)
+}
+
+/** A plate's brightness by its member count: min(1, 2.2 / sqrt(n)), so a big district does not outshine the rest. */
+export function memberGain(n: number): number {
+  return Math.min(1, 2.2 / Math.sqrt(n))
+}
+
+/** `#rrggbb` of an HSL colour: hue in degrees (any angle), saturation and lightness 0..1. */
+export function hslHex(h: number, s: number, l: number): string {
+  const a = s * Math.min(l, 1 - l)
+  const channel = (n: number): string => {
+    const k = (((n + h / 30) % 12) + 12) % 12
+    const v = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return Math.round(v * 255).toString(16).padStart(2, '0')
+  }
+  return `#${channel(0)}${channel(8)}${channel(4)}`
+}
+
+/** A district plate's colour: its folded hue at saturation 0.9 and lightness 0.56 (look spec §3.1). */
+export const plateColor = (h: number): string => hslHex(foldHue(h), 0.9, 0.56)
+
+/** A `#rrggbb` token as the number three.js colours take. */
+export const hexNumber = (hex: string): number => parseInt(hex.slice(1), 16)
+
+/** A label's text halo (look spec §3.6): a 1px black edge, then 2px of the background, so text keeps 4.5:1 on a lit slab. */
+export const labelHalo = (p: HoloPalette): string => `0 0 1px #000, 0 0 2px ${p.background}`
+
+// ======== 2. Themes =====================================================================================================
+// Lumopolis themes: plain colour data. The renderer turns these strings into materials. Holotable (look
 // spec §3.1) replaced Neon (D2); Blueprint and Glass keep the prototype's palettes. Background, glow and text come
-// from the theme's palette (holoPalette.ts), so the two never disagree.
-import { PALETTES } from './holoPalette'
+// from the theme's palette (section 1), so the two never disagree.
 
 export interface Theme {
   background: string
@@ -46,4 +133,1084 @@ export function normalizeTheme(name: unknown): ThemeName | null {
   if (Object.keys(THEMES).includes(name)) return name as ThemeName
   const renamed = RENAMED.find(([old]) => old === name)
   return renamed ? renamed[1] : null
+}
+
+// ======== 3. Marks ======================================================================================================
+// What the Holotable look draws, as data (look spec §4): every mark is either a data mark, taken from the scene model
+// (so from doc fields and nothing else), or one of the named stage marks of §4.3, taken from the layout's extent, the
+// tier and the palette. The 2.0 spec's rule #12, extended to every mark; worldFacts.test.ts pins both halves.
+// Pure: no Three.js, no clock, no window.
+
+/** The closed list of stage marks (look spec §4.3), in drawing order. Nothing else may draw that is not data. */
+export const STAGE_MARKS = ['disc', 'discSweep', 'track', 'beams', 'shafts', 'dust', 'vignetteGrain'] as const
+export type StageKind = typeof STAGE_MARKS[number]
+
+/** The disc reaches this far past the farthest plate edge (the spike's 1.06). */
+export const DISC_SCALE = 1.06
+/** The disc of a world with no plates. */
+export const DISC_MIN_RADIUS = 10
+/** The outside-ring track is a loop of this many segments. */
+export const TRACK_SEGMENTS = 256
+/** The grade pass's vignette and grain (look spec §3.3), where the tier has a composer and grain. */
+const VIGNETTE = 0.5
+const GRAIN = 0.03
+
+/** The grade pass's vignette and grain at `tier`: none without a composer, grain only where the tier has it. */
+export function gradeOf(tier: TierName): { vignette: number; grain: number } {
+  const look = TIER_LOOK[tier]
+  return { vignette: look.composer ? VIGNETTE : 0, grain: look.grain ? GRAIN : 0 }
+}
+
+export type DataMark =
+  | { kind: 'plate'; id: string; pos: Vec3; radius: number; hue: number; color: string; gain: number; members: number }
+  | {
+    kind: 'slab'; id: string; pos: Vec3; floors: number; height: number; look: Look; color: string
+    /** The verified ring's colour, or null when the part is not verified. */
+    ring: string | null
+    outline: boolean; heat: number; heatColor: string; processShell: string | null
+  }
+  | { kind: 'conduit'; id: string; from: Vec3; to: Vec3; ctrl: Vec3; width: number; color: string; dashed: boolean; cargo: string }
+  | { kind: 'orb'; id: string; pos: Vec3; fog: boolean; color: string }
+
+/** A point on the table, [x, z]. */
+export type TablePoint = [number, number]
+
+export type StageMark =
+  | { kind: 'disc'; center: TablePoint; radius: number; color: string; arcColor: string; moving: boolean }
+  /** The sweep runs only while the world is working (a compile or an Ask); `moving` is whether the tier animates it. */
+  | { kind: 'discSweep'; center: TablePoint; radius: number; whileWorking: true; moving: boolean }
+  | { kind: 'track'; radius: number; segments: number; color: string }
+  | { kind: 'beams'; from: TablePoint; to: TablePoint[]; color: string }
+  | { kind: 'shafts'; count: number }
+  | { kind: 'dust'; count: number; stars: true }
+  | { kind: 'vignetteGrain'; vignette: number; grain: number }
+
+/** The layout's extent: the table's centre and reach round the plates, and the ring the outside orbs sit on. */
+export interface LayoutExtent {
+  /** The centre of the box round every plate (position ± radius). */
+  center: TablePoint
+  /** The farthest any plate's edge lies from the centre. */
+  reach: number
+  /** The farthest an orb lies from the origin (the compiler rings the orbs round it), or null with no orbs. */
+  orbRing: number | null
+}
+
+/**
+ * The extent the stage marks follow. Nothing computed it before this task: the compiler places the orbs on a ring
+ * past the farthest building (compile.ts, in main), and the renderer only read positions. Defined here as the
+ * spike's table (core.js) measures it.
+ */
+export function layoutExtent(scene: Pick<SceneModel, 'districts' | 'orbs'>): LayoutExtent {
+  let [minX, minZ, maxX, maxZ] = [Infinity, Infinity, -Infinity, -Infinity]
+  for (const d of scene.districts) {
+    minX = Math.min(minX, d.pos[0] - d.radius)
+    maxX = Math.max(maxX, d.pos[0] + d.radius)
+    minZ = Math.min(minZ, d.pos[2] - d.radius)
+    maxZ = Math.max(maxZ, d.pos[2] + d.radius)
+  }
+  const center: TablePoint = scene.districts.length > 0 ? [(minX + maxX) / 2, (minZ + maxZ) / 2] : [0, 0]
+  let reach = 0
+  for (const d of scene.districts) reach = Math.max(reach, Math.hypot(d.pos[0] - center[0], d.pos[2] - center[1]) + d.radius)
+  let orbRing: number | null = null
+  for (const o of scene.orbs) orbRing = Math.max(orbRing ?? 0, Math.hypot(o.pos[0], o.pos[2]))
+  return { center, reach, orbRing }
+}
+
+/** Every mark of `scene` in `palette` at `tier` (High when none is given): the data marks, then the stage marks. */
+export function holoMarks(scene: SceneModel, palette: HoloPalette, tier: TierName = 'high'): { data: DataMark[]; stage: StageMark[] } {
+  const data: DataMark[] = [
+    ...scene.districts.map((d): DataMark => ({
+      kind: 'plate', id: d.id, pos: d.pos, radius: d.radius, hue: foldHue(d.hue), color: plateColor(d.hue), gain: memberGain(d.members), members: d.members,
+    })),
+    ...scene.buildings.map((b): DataMark => ({
+      kind: 'slab', id: b.id, pos: b.pos, floors: b.floors, height: b.height, look: b.look,
+      color: b.look === 'amber' ? palette.attention : palette.holo, ring: b.ring ? palette.seal : null,
+      outline: b.outline, heat: b.heat, heatColor: palette.heat, processShell: b.processShell ?? null,
+    })),
+    // A line keeps its cargo colour as the doc gives it: cargo colours are data, and the legend shows them as they are.
+    ...scene.conduits.map((c): DataMark => ({ kind: 'conduit', id: c.id, from: c.from, to: c.to, ctrl: c.ctrl, width: c.width, color: c.color, dashed: c.dashed, cargo: c.cargo })),
+    ...scene.orbs.map((o): DataMark => ({ kind: 'orb', id: o.id, pos: o.pos, fog: o.fog, color: palette.orb })),
+  ]
+
+  return { data, stage: stageMarks(scene, palette, tier) }
+}
+
+/**
+ * The stage marks alone of `scene` in `palette` at `tier` (High when none is given), in drawing order: what the stage
+ * is built and fitted from (section 6), without the data marks. They read only the plates and the orbs.
+ */
+export function stageMarks(scene: Pick<SceneModel, 'districts' | 'orbs'>, palette: HoloPalette, tier: TierName = 'high'): StageMark[] {
+  const look = TIER_LOOK[tier]
+  const extent = layoutExtent(scene)
+  const radius = scene.districts.length > 0 ? extent.reach * DISC_SCALE : DISC_MIN_RADIUS
+  const stage: StageMark[] = [
+    { kind: 'disc', center: extent.center, radius, color: palette.holo, arcColor: palette.attention, moving: look.discMoving },
+    { kind: 'discSweep', center: extent.center, radius, whileWorking: true, moving: look.scanLinesMoving },
+  ]
+  if (extent.orbRing !== null) stage.push({ kind: 'track', radius: extent.orbRing, segments: TRACK_SEGMENTS, color: palette.holo })
+  // A beam stands on each plate: the plates' positions, which the layout gives; no data of their own.
+  if (look.beams) stage.push({ kind: 'beams', from: extent.center, to: scene.districts.map((d): TablePoint => [d.pos[0], d.pos[2]]), color: palette.holo })
+  stage.push(
+    { kind: 'shafts', count: look.shafts },
+    { kind: 'dust', count: look.dust, stars: true },
+    { kind: 'vignetteGrain', ...gradeOf(tier) },
+  )
+  return stage
+}
+
+// ======== 4. Shaders ====================================================================================================
+// The Holotable stage's shaders (look spec §3.2-3.4): the projector disc, the light shafts, the beams and the grade
+// pass, with the uniforms each is made with and the pure geometry of the shafts and beams. Pure: no Three.js, no
+// clock, no window; sections 5 and 6 make the objects and threeRenderer feeds the clocks.
+//
+// GLSL 1 throughout (texture2D, gl_FragColor, attribute, varying) and no #version: three.js writes the version line
+// and, on WebGL 2, maps those words to GLSL 3; r160 still falls back to WebGL 1. holoShaders.test.ts pins both.
+
+/** The define every Holotable shader carries, which the bundle check (plan Task 16) looks for in the built viewers. */
+export const HOLO_SLAB = 'HOLO_SLAB'
+
+/** The disc's height at rest (the spike's), under the grid (-1.3) and the plates, whose foot is at PLATE_FOOT. */
+export const DISC_Y = -1.4
+/** The underside of a district plate (its 1.2-tall prism stands at y -0.6). */
+export const PLATE_FOOT = -1.2
+/** The outside-ring track lies just above the disc. */
+export const TRACK_Y = DISC_Y + 0.05
+/** The beams' strength (the spike's uK). */
+export const BEAM_K = 0.15
+/** A beam's radius, as a share of its plate's. */
+const BEAM_SHARE = 0.86
+/** The brightest any light the stage adds may be, per channel: never white (world-visual's MAX_WHITE_FRACTION). */
+export const STAGE_MAX = 0.9
+/** The disc's gain where bloom adds its glow (High and Low), and at Flat, where nothing does. */
+export const DISC_GAIN = { bloomed: 0.6, flat: 0.8 } as const
+
+/** How fast each moving part of the stage goes, in Hz (turns or cycles a second). Nothing exceeds 3 Hz (look spec §7). */
+export const MOTION_HZ = {
+  /** The cyan arcs round the disc's rim. */
+  arcA: 0.012,
+  /** The amber arcs, the other way. */
+  arcB: 0.02,
+  /** The sweep, while the world is working. */
+  sweep: 0.045,
+  /** The two ripples in the light shafts (the spike's 0.35 and 0.22 rad/s). */
+  shaftA: 0.056,
+  shaftB: 0.035,
+  /** The light rising up the beams (the spike's 6 rad/s). */
+  beam: 0.95,
+  /** How often the grain changes. */
+  grain: 2.5,
+} as const
+
+/** A number as a GLSL float literal. */
+export const glf = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n))
+
+const HEAD = `#define ${HOLO_SLAB} 1\n#define HOLO_TAU 6.28318531\n#define HOLO_MAX ${glf(STAGE_MAX)}\n`
+/** Every lit fragment ends the way three.js's own materials do: tone mapped (on screen) and in the output's colour space. */
+const TAIL = '  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n'
+
+export const DISC_VERT = `${HEAD}varying vec3 vL;
+void main() {
+  vL = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`
+
+export const DISC_FRAG = `${HEAD}uniform float uR;
+uniform float uTime;
+uniform float uSweep;
+uniform float uSweepOn;
+uniform vec3 uCyan;
+uniform vec3 uAmber;
+uniform float uGain;
+varying vec3 vL;
+float ringL(float r, float at, float fr, float px) { return 1.0 - smoothstep(0.0, px * fr, abs(r - at)); }
+float band(float r, float a, float b, float fr) { return smoothstep(a - fr, a, r) * (1.0 - smoothstep(b, b + fr, r)); }
+float tick(float a, float n, float fa) { float t = fract(a * n); return 1.0 - smoothstep(0.5, 1.5, min(t, 1.0 - t) / max(fa * n, 1e-5)); }
+void main() {
+  float r = length(vL.xz) / uR;
+  if (r > 1.12) discard;
+  float fr = max(fwidth(r), 1e-5);
+  float a = atan(vL.z, vL.x + 1e-4) / HOLO_TAU + 0.5;
+  float fa = min(max(fwidth(a), 1e-6), 0.002);
+  float k = 0.09 * exp(-r * r * 2.6) + 0.035 * (1.0 - smoothstep(0.15, 1.0, r));
+  k += ringL(r, 1.0, fr, 1.6) + 0.4 * ringL(r, 0.986, fr, 1.0) + 0.32 * ringL(r, 0.9, fr, 1.0) + 0.16 * ringL(r, 0.62, fr, 1.0) + 0.12 * ringL(r, 0.34, fr, 1.0);
+  float t10 = tick(a, 36.0, fa) * band(r, 0.918, 0.975, fr);
+  float t2 = tick(a, 180.0, fa) * band(r, 0.952, 0.975, fr);
+  k += 0.5 * t10 + 0.26 * t2;
+  float spokes = tick(a, 24.0, fa) * step(0.34, r) * step(r, 0.9) * 0.05;
+  float cr = fract(r * 18.0);
+  float conc = (1.0 - smoothstep(0.5, 1.5, min(cr, 1.0 - cr) / (fr * 18.0))) * step(r, 0.9) * 0.035;
+  float arcs = band(r, 1.022, 1.036, fr) * step(fract(fract(a + uTime * ${glf(MOTION_HZ.arcA)}) * 3.0), 0.21);
+  float arcB = band(r, 1.056, 1.062, fr) * step(fract(fract(a - uTime * ${glf(MOTION_HZ.arcB)}) * 2.0), 0.07);
+  float dots = tick(a, 90.0, fa * 2.0) * band(r, 1.08, 1.086, fr) * 0.5;
+  float sweep = exp(-fract(a - uSweep) * 18.0) * step(r, 0.9) * 0.06 * uSweepOn;
+  vec3 col = uCyan * (k + spokes + conc + arcs * 0.75 + dots + sweep) + uAmber * (arcB * 0.7 + t10 * step(0.99, fract(a * 4.0 + 0.005)) * 1.2);
+  gl_FragColor = vec4(min(col * uGain, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export const SHAFT_VERT = `${HEAD}attribute float aK;
+varying float vK;
+varying vec2 vUv;
+void main() {
+  vK = aK;
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`
+
+export const SHAFT_FRAG = `${HEAD}uniform float uTime;
+uniform vec3 uCyan;
+varying float vK;
+varying vec2 vUv;
+void main() {
+  float fall = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 2.4);
+  float s = 0.5 + 0.5 * sin(vUv.x * HOLO_TAU * 29.0 + uTime * HOLO_TAU * ${glf(MOTION_HZ.shaftA)}) * sin(vUv.x * HOLO_TAU * 9.0 - uTime * HOLO_TAU * ${glf(MOTION_HZ.shaftB)});
+  s = s * s * s;
+  float k = fall * (0.02 + 0.11 * s) * vK;
+  gl_FragColor = vec4(min(uCyan * k, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export const BEAM_VERT = `${HEAD}varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`
+
+export const BEAM_FRAG = `${HEAD}uniform float uTime;
+uniform float uK;
+uniform vec3 uColor;
+varying vec2 vUv;
+void main() {
+  float h = vUv.y;
+  float k = (0.05 + 0.25 * pow(clamp(1.0 - h, 0.0, 1.0), 3.0)) * uK * (0.8 + 0.2 * sin(h * 40.0 - uTime * HOLO_TAU * ${glf(MOTION_HZ.beam)}));
+  gl_FragColor = vec4(min(uColor * k, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export const GRADE_VERT = `${HEAD}varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`
+
+/** The last pass, on the finished picture: a vignette, and grain whose pattern changes only when uSeed steps. */
+export const GRADE_FRAG = `${HEAD}uniform sampler2D tDiffuse;
+uniform float uSeed;
+uniform float uGrain;
+uniform float uVignette;
+varying vec2 vUv;
+float holoHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv);
+  vec2 d = (vUv - 0.5) * vec2(1.0, 0.82);
+  float v = 1.0 - smoothstep(0.18, 0.78, length(d));
+  c.rgb *= mix(1.0 - uVignette, 1.0, v);
+  c.rgb += (holoHash(vUv * vec2(1931.0, 1213.0) + fract(uSeed * 0.618034)) - 0.5) * uGrain;
+  c.rgb = max(c.rgb, vec3(0.0));
+  gl_FragColor = c;
+}
+`
+
+/** A `#rrggbb` colour in linear light, as three.js keeps its own colours (sRGB decoded). */
+export function linearRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16)
+  const lin = (byte: number): number => {
+    const c = byte / 255
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  }
+  return [lin((n >> 16) & 255), lin((n >> 8) & 255), lin(n & 255)]
+}
+
+interface Uniform<T> { value: T }
+export interface DiscUniforms {
+  uR: Uniform<number>; uTime: Uniform<number>; uSweep: Uniform<number>; uSweepOn: Uniform<number>
+  uCyan: Uniform<number[]>; uAmber: Uniform<number[]>; uGain: Uniform<number>
+}
+export interface GradeUniforms { tDiffuse: Uniform<null>; uSeed: Uniform<number>; uGrain: Uniform<number>; uVignette: Uniform<number> }
+
+/** The disc's gain at `tier`: lower where bloom adds its glow (High and Low) than at Flat, where nothing does. */
+export const discGain = (tier: TierName): number => (TIER_LOOK[tier].bloom ? DISC_GAIN.bloomed : DISC_GAIN.flat)
+
+/** The disc's uniforms: its radius and colours from the disc mark, its gain from whether the tier blooms. */
+export function discUniforms(disc: Extract<StageMark, { kind: 'disc' }>, tier: TierName): DiscUniforms {
+  return {
+    uR: { value: disc.radius },
+    uTime: { value: 0 },
+    uSweep: { value: 0 },
+    uSweepOn: { value: 0 },
+    uCyan: { value: linearRgb(disc.color) },
+    uAmber: { value: linearRgb(disc.arcColor) },
+    uGain: { value: discGain(tier) },
+  }
+}
+
+/** The grade pass's uniforms at `tier` (gradeOf: the vignette at High and Low, grain only at High). */
+export function gradeUniforms(tier: TierName): GradeUniforms {
+  const g = gradeOf(tier)
+  return { tDiffuse: { value: null }, uSeed: { value: 0 }, uGrain: { value: g.grain }, uVignette: { value: g.vignette } }
+}
+
+export function shaftUniforms(color: string): { uTime: Uniform<number>; uCyan: Uniform<number[]> } {
+  return { uTime: { value: 0 }, uCyan: { value: linearRgb(color) } }
+}
+
+export function beamUniforms(color: string): { uTime: Uniform<number>; uK: Uniform<number>; uColor: Uniform<number[]> } {
+  return { uTime: { value: 0 }, uK: { value: BEAM_K }, uColor: { value: linearRgb(color) } }
+}
+
+/** The light shafts standing on a disc of radius `r`: the wide one, then (where the tier draws two) the narrow one. */
+export function shaftParts(r: number, count: number): Array<{ radius: number; height: number; k: number }> {
+  return [{ radius: r, height: r * 0.55, k: 1 }, { radius: r * 0.62, height: r * 0.32, k: 0.6 }].slice(0, count)
+}
+
+/** One beam per plate, from the disc up to the plate's underside, inside its rim. `radii[i]` is plate `to[i]`'s radius. */
+export function beamParts(to: ReadonlyArray<readonly [number, number]>, radii: readonly number[]): Array<{ x: number; z: number; radius: number; y0: number; y1: number }> {
+  return to.map(([x, z], i) => ({ x, z, radius: radii[i] * BEAM_SHARE, y0: DISC_Y, y1: PLATE_FOOT }))
+}
+
+// ---------------- the hologram slab and the district plate (look spec §3.2, §3.3) ----------------
+
+/** A dimmed slab's light, as a share of its lit light (look spec §3.2). */
+export const SLAB_DIM = 0.14
+/** How fast a slab's fill falls with the floors above it along a view ray (look spec §3.3's white-out budget). */
+export const STACK_FALL = 0.12
+/** The states a slab's `aState` takes: each inside its band, away from the band edges the shader tests. */
+export const SLAB_STATE = { selected: 1.5, hovered: 1, related: 0.5, rest: 0, dimmed: -1 } as const
+/**
+ * A slab's gain where bloom adds its glow (High and Low), and at Flat, where nothing does (look spec §3.3): `flat` with
+ * the slabs blended by max (each keeps the brightest layer under it), `flatAdded` where they can only add (a WebGL 1
+ * context without EXT_blend_minmax), cut so overlapping floors still stay below white: measured in SwiftShader on
+ * WebGL 1 with the extension withheld, a Termpolis repo card at 0.6 was 4.4% white, at 0.15 0.58%, and at 0.12 0.29%
+ * (budget 0.5%), with the overview's mean over the background still 21 and more.
+ */
+export const SLAB_GAIN = { bloomed: 0.8, flat: 1.3, flatAdded: 0.12 } as const
+/** Each look's `aLook` code: by it the shader draws a wire with no fill, a fog veil or a fading pulse. */
+export const LOOK_CODE: Record<Look, number> = { solid: 0, wire: 1, amber: 2, fog: 3, fading: 4 }
+/** The slab's fill at rest (its fresnel, scan lines, sweep and roof are scaled by it). */
+export const SLAB_FILL = 0.3
+
+/**
+ * A slab's state (the spike's encoding, look spec §3.2): selected 1.5, hovered 1, related 0.5 (in the focus of what is
+ * hovered or selected), dimmed -1 (outside a focus), and 0 with no focus. Selection wins over hover, hover over related.
+ */
+export function slabState(focus: boolean, selected: boolean, hovered: boolean, related: boolean): number {
+  if (selected) return SLAB_STATE.selected
+  if (hovered) return SLAB_STATE.hovered
+  if (!focus) return SLAB_STATE.rest
+  return related ? SLAB_STATE.related : SLAB_STATE.dimmed
+}
+
+/** What the slab shader makes of a state: `1 + 0.8 hover + 0.35 related + 0.9 selected`, times SLAB_DIM when dimmed. */
+export function slabGain(state: number): number {
+  const selected = state >= 1.5 ? 1 : 0
+  const hover = state >= 0.75 ? 1 - selected : 0
+  const related = state >= 0.25 && state < 0.75 ? 1 : 0
+  return (1 + 0.8 * hover + 0.35 * related + 0.9 * selected) * (state <= -0.5 ? SLAB_DIM : 1)
+}
+
+/** A slab's fill with `stack` floors above it: `1 / (1 + 0.12 * stack)`, so a tall tower's fill never sums to white. */
+export const stackFill = (stack: number): number => 1 / (1 + STACK_FALL * stack)
+
+/** The slab's gain at `tier`: higher at Flat, where no bloom adds its glow, unless the slabs there can only add (`max` false). */
+export const slabTierGain = (tier: TierName, max = true): number =>
+  TIER_LOOK[tier].bloom ? SLAB_GAIN.bloomed : max ? SLAB_GAIN.flat : SLAB_GAIN.flatAdded
+
+const LOOK_TEST = 'float lookIs(float l, float c) { return step(c - 0.5, l) * (1.0 - step(c + 0.5, l)); }\n'
+
+export const SLAB_VERT = `${HEAD}attribute float aState;
+attribute float aHeat;
+attribute float aStack;
+attribute float aLook;
+attribute vec3 lineColor;
+varying vec3 vBox;
+varying vec3 vBoxN;
+varying vec3 vN;
+varying vec3 vView;
+varying float vY;
+varying vec3 vFill;
+varying vec3 vLine;
+varying float vState;
+varying float vHeat;
+varying float vStack;
+varying float vLook;
+void main() {
+  mat4 inst = mat4(1.0);
+  #ifdef USE_INSTANCING
+  inst = instanceMatrix;
+  #endif
+  vec4 wp = modelMatrix * inst * vec4(position, 1.0);
+  vBox = position;
+  vBoxN = normal;
+  vN = normalize(mat3(modelMatrix * inst) * normal);
+  vView = cameraPosition - wp.xyz;
+  vY = wp.y;
+  vFill = vec3(1.0);
+  #ifdef USE_INSTANCING_COLOR
+  vFill = instanceColor;
+  #endif
+  vLine = lineColor;
+  vState = aState;
+  vHeat = aHeat;
+  vStack = aStack;
+  vLook = aLook;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/**
+ * The hologram slab: a fresnel fill, edges from fwidth (on a unit box: uEdges), scan lines sin(worldY * 6.5 - t * 2.2),
+ * a slow sweep band and a brighter roof, lit by its state and its look, clamped to HOLO_MAX. No per-slab flicker (§7).
+ */
+export const SLAB_FRAG = `${HEAD}uniform float uTime;
+uniform float uGain;
+uniform float uFill;
+uniform float uWire;
+uniform float uFade;
+uniform float uEdges;
+uniform vec3 uHeatColor;
+varying vec3 vBox;
+varying vec3 vBoxN;
+varying vec3 vN;
+varying vec3 vView;
+varying float vY;
+varying vec3 vFill;
+varying vec3 vLine;
+varying float vState;
+varying float vHeat;
+varying float vStack;
+varying float vLook;
+${LOOK_TEST}void main() {
+  float sel = step(1.5, vState);
+  float hov = step(0.75, vState) * (1.0 - sel);
+  float rel = step(0.25, vState) * (1.0 - step(0.75, vState));
+  float gain = (1.0 + 0.8 * hov + 0.35 * rel + 0.9 * sel) * mix(1.0, ${glf(SLAB_DIM)}, 1.0 - step(-0.5, vState));
+  float wire = lookIs(vLook, ${glf(LOOK_CODE.wire)});
+  float fog = lookIs(vLook, ${glf(LOOK_CODE.fog)});
+  float fading = lookIs(vLook, ${glf(LOOK_CODE.fading)});
+  float edge = 0.0;
+  if (uEdges > 0.5) {
+    vec3 axis = abs(vBoxN);
+    vec3 px = (0.5 - abs(vBox)) / max(fwidth(vBox), vec3(1e-6));
+    float e = 1e6;
+    if (axis.x < 0.5) e = min(e, px.x);
+    if (axis.y < 0.5) e = min(e, px.y);
+    if (axis.z < 0.5) e = min(e, px.z);
+    edge = 1.0 - smoothstep(0.0, 1.0, e);
+  }
+  // Squares written out: pow's base must not be negative in GLSL ES (undefined, NaN on some drivers, which bloom spreads).
+  float rim1 = max(1.0 - abs(dot(normalize(vN), normalize(vView))), 0.0);
+  float fres = rim1 * rim1;
+  float scan = 0.5 + 0.5 * sin(vY * 6.5 - uTime * 2.2);
+  float bandY = vY - mod(uTime * 4.0, 80.0) + 10.0;
+  float band = exp(-bandY * bandY * 0.08);
+  float roof = step(0.5, vBoxN.y);
+  float fill = (0.25 + 0.45 * fres + 0.1 * scan + 0.2 * band + 0.3 * roof) * uFill / (1.0 + ${glf(STACK_FALL)} * vStack);
+  fill *= (1.0 - wire) * mix(1.0, 0.6, fog);
+  vec3 col = mix(vFill, uHeatColor, vHeat * 0.5) * fill + vLine * edge * mix(1.0, uWire, wire);
+  col *= mix(1.0, uFade, fading);
+  gl_FragColor = vec4(min(col * gain * uGain, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+/** The district plate's focus at rest, lit (its building hovered or in focus), selected, and dimmed (look spec §3.2). */
+export const PLATE_FOCUS = { rest: 0, lit: 0.5, selected: 0.7, dimmed: -0.5 } as const
+/** The plate focus's ease: 0.15 of the way a frame at 60 fps (the spike's step), as a rate in time. */
+export const PLATE_EASE_RATE = -60 * Math.log(1 - 0.15)
+/** The plate's gain where bloom adds its glow, and at Flat. */
+export const PLATE_GAIN = { bloomed: 0.7, flat: 0.9 } as const
+/** How far a plate's quad reaches past its hexagon's corners (radius 1): its halo fades out from the corners to here. */
+export const PLATE_REACH = 1.4
+/** How long a change animation's wave takes to cross its plate, in seconds (once per rise). */
+export const PLATE_WAVE_S = 1.6
+
+/** Where a district plate's focus goes: selected 0.7, lit 0.5, dimmed -0.5 outside a focus, and 0 with none. */
+export function plateFocusTarget(focus: boolean, lit: boolean, selected: boolean): number {
+  if (selected) return PLATE_FOCUS.selected
+  if (!focus) return PLATE_FOCUS.rest
+  return lit ? PLATE_FOCUS.lit : PLATE_FOCUS.dimmed
+}
+
+/** One step of a plate's focus toward `to` over `dt` seconds: by time (easeShare), the same at any frame rate. */
+export const easePlate = (from: number, to: number, dt: number): number => from + (to - from) * easeShare(PLATE_EASE_RATE, dt)
+
+/** The plate's gain at `tier`. */
+export const plateTierGain = (tier: TierName): number => (TIER_LOOK[tier].bloom ? PLATE_GAIN.bloomed : PLATE_GAIN.flat)
+
+export const PLATE_VERT = `${HEAD}attribute float aFocus;
+attribute float aWave;
+attribute float aHeat;
+attribute float aLook;
+attribute float aOutline;
+varying vec2 vP;
+varying vec2 vW;
+varying float vR;
+varying vec3 vColor;
+varying float vFocus;
+varying float vWave;
+varying float vHeat;
+varying float vLook;
+varying float vOutline;
+void main() {
+  mat4 inst = mat4(1.0);
+  #ifdef USE_INSTANCING
+  inst = instanceMatrix;
+  #endif
+  vec4 wp = modelMatrix * inst * vec4(position, 1.0);
+  vP = position.xz;
+  vW = wp.xz;
+  vR = length(inst[0].xyz);
+  vColor = vec3(1.0);
+  #ifdef USE_INSTANCING_COLOR
+  vColor = instanceColor;
+  #endif
+  vFocus = aFocus;
+  vWave = aWave;
+  vHeat = aHeat;
+  vLook = aLook;
+  vOutline = aOutline;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/** A district's sides: its plate's hexagon here, its slab's CylinderGeometry and the seams drawn on it in threeRenderer. */
+export const HEX_SIDES = 6
+/** The plate's half-angle sine and cosine (π / HEX_SIDES), to 7 places as GLSL takes them: 0.5 and 0.8660254. */
+const HEX_SIN = glf(Number(Math.sin(Math.PI / HEX_SIDES).toFixed(7)))
+const HEX_COS = glf(Number(Math.cos(Math.PI / HEX_SIDES).toFixed(7)))
+
+/**
+ * The district plate: a hexagon's distance field on one quad (its corners at ±z, where CylinderGeometry lays a
+ * hexagon's), drawn as a rim, an inner rim, a 5-unit grid, a halo and a faint wall band, with a wave out from the centre
+ * while aWave runs from 0 to 1 (only on a change animation or a focused district). At the districts tier (uFar) it
+ * carries the slab signals: its hottest building's heat on the rim, the proposed-colour outline, the fog veil, the fading pulse.
+ */
+export const PLATE_FRAG = `${HEAD}uniform float uGain;
+uniform float uFar;
+uniform float uWire;
+uniform float uFade;
+uniform vec3 uHeatColor;
+uniform vec3 uGhost;
+uniform vec3 uFogTint;
+varying vec2 vP;
+varying vec2 vW;
+varying float vR;
+varying vec3 vColor;
+varying float vFocus;
+varying float vWave;
+varying float vHeat;
+varying float vLook;
+varying float vOutline;
+${LOOK_TEST}float hexSd(vec2 p) {
+  p = abs(p);
+  return max(p.x, dot(p, vec2(${HEX_SIN}, ${HEX_COS}))) - ${HEX_COS};
+}
+void main() {
+  float d = hexSd(vP) * vR;
+  float aa = max(fwidth(d), 1e-4);
+  float rim = 1.0 - smoothstep(0.0, aa * 1.5, abs(d));
+  float inner = 1.0 - smoothstep(0.0, aa * 1.5, abs(d + 1.2));
+  vec2 g = abs(fract(vW / 5.0 - 0.5) - 0.5) / max(fwidth(vW / 5.0), vec2(1e-4));
+  float inside = 1.0 - step(0.0, d);
+  float grid = (1.0 - min(min(g.x, g.y), 1.0)) * inside;
+  float wall = smoothstep(-3.0, 0.0, d) * inside;
+  float halo = exp(-max(d, 0.0) * 0.6) * (1.0 - inside) * (1.0 - smoothstep(1.0, ${glf(PLATE_REACH)}, length(vP)));
+  float r = length(vP) * vR;
+  float waveR = r - vWave * vR; // a square written out: pow's base must not be negative in GLSL ES
+  float wave = vWave > 0.0 ? exp(-waveR * waveR * 0.5) * (1.0 - vWave) * inside : 0.0;
+  float far = step(0.5, uFar);
+  float fog = lookIs(vLook, ${glf(LOOK_CODE.fog)}) * far;
+  float fading = lookIs(vLook, ${glf(LOOK_CODE.fading)}) * far;
+  vec3 base = mix(vColor, uFogTint, fog * 0.4);
+  vec3 rimCol = mix(base, uHeatColor, vHeat * far);
+  float outline = (1.0 - smoothstep(0.0, aa * 1.5, abs(d - 1.0))) * vOutline * far;
+  float lit = (1.0 + 0.8 * max(vFocus, 0.0)) * mix(1.0, 0.25, clamp(-vFocus * 2.0, 0.0, 1.0));
+  vec3 col = rimCol * rim * 0.9 + base * (inner * 0.4 + grid * 0.12 * (1.0 - fog) + wall * 0.12 + halo * 0.25 + wave * 0.5);
+  col = col * lit + uGhost * outline * uWire;
+  col *= mix(1.0, uFade, fading);
+  if (d > 8.0) discard;
+  gl_FragColor = vec4(min(col * uGain, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface SlabUniforms {
+  uTime: Uniform<number>; uGain: Uniform<number>; uFill: Uniform<number>; uWire: Uniform<number>; uFade: Uniform<number>
+  uEdges: Uniform<number>; uHeatColor: Uniform<number[]>
+}
+export interface PlateUniforms {
+  uGain: Uniform<number>; uFar: Uniform<number>; uWire: Uniform<number>; uFade: Uniform<number>
+  uHeatColor: Uniform<number[]>; uGhost: Uniform<number[]>; uFogTint: Uniform<number[]>
+}
+
+/** The slab's uniforms at `tier`, its heat colour `heat` (`#rrggbb`); `edges` draws a unit box's edges (a hexagon's are lines). */
+export function slabUniforms(tier: TierName, heat: string, edges: boolean, max = true): SlabUniforms {
+  return {
+    uTime: { value: 0 }, uGain: { value: slabTierGain(tier, max) }, uFill: { value: SLAB_FILL }, uWire: { value: 1 }, uFade: { value: 1 },
+    uEdges: { value: edges ? 1 : 0 }, uHeatColor: { value: linearRgb(heat) },
+  }
+}
+
+/** The plate's uniforms at `tier`, with the heat colour, the proposed outline's and the fog tint (`#rrggbb` each). */
+export function plateUniforms(tier: TierName, colors: { heat: string; ghost: string; fogTint: string }): PlateUniforms {
+  return {
+    uGain: { value: plateTierGain(tier) }, uFar: { value: 0 }, uWire: { value: 1 }, uFade: { value: 1 },
+    uHeatColor: { value: linearRgb(colors.heat) }, uGhost: { value: linearRgb(colors.ghost) }, uFogTint: { value: linearRgb(colors.fogTint) },
+  }
+}
+
+// ======== 5. Slabs and plates ===========================================================================================
+/**
+ * The hologram slabs and the district plates as three.js objects (look spec §3.2, §3.3), so threeRenderer only wires
+ * them: one slab look (its uniforms shared by the batched floors, a unit box each, and the districts' hexagonal slabs),
+ * the per-instance attributes the slab shader reads (aState, aHeat, aStack, aLook and the edge colour), and the
+ * district plates, one instanced quad each drawn by the plate shader, whose focus eases by time and whose wave runs
+ * once across a plate on a change.
+ */
+
+/** A floor's light while a change pulses it: its glow over its resting glow (changeAnimation's pulse), never below 1. */
+export const pulseOf = (intensity: number, base: number): number => 1 + Math.max(0, intensity - base)
+
+/** A hologram material: added onto what is behind it, writing no depth, both faces drawn. */
+function holoMaterial(key: string, uniforms: Record<string, THREE.IUniform>, vertexShader: string, fragmentShader: string): THREE.ShaderMaterial {
+  const m = new THREE.ShaderMaterial({
+    uniforms, vertexShader, fragmentShader, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  })
+  m.extensions.derivatives = true // the edges and the hexagon's rim from fwidth
+  m.customProgramCacheKey = () => key
+  return m
+}
+
+export interface SlabLook {
+  uniforms: SlabUniforms
+  /** A slab material on the shared uniforms: `edges` for the unit-box floors, without for the hexagonal slabs (their edges are lines). */
+  material(edges: boolean): THREE.ShaderMaterial
+  setTier(tier: TierName): void
+  /** A frame's time (0 holds the scan lines still), the wireframe's pulse and the fading look's, 0..1 each. */
+  tick(time: number, wire: number, fade: number): void
+}
+
+/**
+ * How a slab adds onto what is behind it at `tier`. Bloomed (High, Low), the layers sum in the linear target the
+ * composer tone-maps once. At Flat each layer is tone-mapped and encoded on its own straight to the screen, where a sum
+ * of encoded layers runs to white wherever floors overlap: there the slab keeps the brightest layer (look spec §3.3).
+ * `max` false: the context has no MAX blend equation (WebGL 1 without EXT_blend_minmax, where three.js would hand GL an
+ * undefined equation), so the slabs add at Flat too, on the cut gain SLAB_GAIN.flatAdded (slabTierGain).
+ */
+export function slabBlend(m: THREE.Material, tier: TierName, max = true): void {
+  if (tier !== 'flat' || !max) {
+    m.blending = THREE.AdditiveBlending
+    return
+  }
+  m.blending = THREE.CustomBlending
+  m.blendEquation = THREE.MaxEquation
+  m.blendSrc = THREE.OneFactor
+  m.blendDst = THREE.OneFactor
+}
+
+/** The slab look at `tier`, its heat colour `heat` (`#rrggbb`); `max`: the context blends by MAX (slabBlend). */
+export function createSlabLook(tier: TierName, heat: string, max = true): SlabLook {
+  const u = slabUniforms(tier, heat, true, max)
+  const made = new Set<THREE.ShaderMaterial>()
+  let now = tier
+  return {
+    uniforms: u,
+    material: (edges) => {
+      const m = holoMaterial(edges ? 'lw-slab-box' : 'lw-slab-hex', { ...u, uEdges: { value: edges ? 1 : 0 } }, SLAB_VERT, SLAB_FRAG)
+      slabBlend(m, now, max)
+      made.add(m)
+      // A batch's material goes with its batch: once disposed, the look lets it go.
+      m.addEventListener('dispose', () => made.delete(m))
+      return m
+    },
+    setTier: (t) => {
+      now = t
+      u.uGain.value = slabTierGain(t, max)
+      for (const m of made) slabBlend(m, t, max)
+    },
+    tick: (time, wire, fade) => {
+      u.uTime.value = time
+      u.uWire.value = wire
+      u.uFade.value = fade
+    },
+  }
+}
+
+/** The per-instance attributes of a slab, in the order writeSlab fills them. */
+export const SLAB_ATTRS = ['aState', 'aHeat', 'aStack', 'aLook'] as const
+
+/** One slab instance: its state (slabState), heat (0..1), the floors above it, its look's code, and its edge colour when it has edges. */
+export interface SlabInstance { state: number; heat: number; stack: number; look: number; line?: THREE.Color }
+
+const dynamic = (cap: number, size: number): THREE.InstancedBufferAttribute =>
+  new THREE.InstancedBufferAttribute(new Float32Array(cap * size), size).setUsage(THREE.DynamicDrawUsage)
+
+/** Gives `g` room for `cap` slab instances; `lines`: an edge colour each too (`lineColor`, the floors' outlines). */
+export function addSlabAttributes(g: THREE.BufferGeometry, cap: number, lines: boolean): THREE.BufferGeometry {
+  for (const a of SLAB_ATTRS) g.setAttribute(a, dynamic(cap, 1))
+  if (lines) g.setAttribute('lineColor', dynamic(cap, 3))
+  return g
+}
+
+/** Writes instance `k`'s slab attributes. */
+export function writeSlab(g: THREE.BufferGeometry, k: number, s: SlabInstance): void {
+  const at = g.attributes
+  ;(at.aState as THREE.BufferAttribute).setX(k, s.state)
+  ;(at.aHeat as THREE.BufferAttribute).setX(k, s.heat)
+  ;(at.aStack as THREE.BufferAttribute).setX(k, s.stack)
+  ;(at.aLook as THREE.BufferAttribute).setX(k, s.look)
+  if (s.line && at.lineColor) (at.lineColor as THREE.BufferAttribute).setXYZ(k, s.line.r, s.line.g, s.line.b)
+}
+
+/** The attributes slabsWritten sends: the slab's own and the edge colour. */
+const SLAB_SENT: readonly string[] = [...SLAB_ATTRS, 'lineColor']
+
+/** Sends the slab attributes written since the last frame. */
+export function slabsWritten(g: THREE.BufferGeometry): void {
+  for (const a of SLAB_SENT) {
+    const b = g.attributes[a] as THREE.BufferAttribute | undefined
+    if (b) b.needsUpdate = true
+  }
+}
+
+/** A district's plate: where it stands, its radius, its colour (`#rrggbb`) and the share of it lit (memberGain). */
+export interface PlateSpec { id: string; pos: readonly number[]; radius: number; color: string; gain: number }
+
+/** What a plate shows of its district at the districts tier (slabSignals): its heat, its look's code, a proposed outline. */
+export interface PlateSignal { heat: number; look: number; outline: boolean }
+
+export interface Plates {
+  mesh: THREE.InstancedMesh
+  uniforms: PlateUniforms
+  /** Each plate's focus target (plateFocusTarget): a plate newly selected starts a wave. */
+  setTargets(target: (id: string) => number): void
+  setSignals(signals: ReadonlyMap<string, PlateSignal>): void
+  /** The districts tier: the plates carry the slab signals. */
+  setFar(far: boolean): void
+  setTier(tier: TierName): void
+  /** The wireframe's pulse and the fading look's, as the slabs have them. */
+  pulse(wire: number, fade: number): void
+  /** A change rose in these districts: a wave crosses each of their plates once. */
+  wave(ids: Iterable<string>): void
+  /**
+   * Eases each focus by `dt` seconds and runs the waves; reduced motion snaps the focus and holds no wave. True while
+   * anything moves. A focus or wave attribute is sent only on a frame that changed one of its values.
+   */
+  tick(dt: number, reduced: boolean): boolean
+  focusOf(id: string): number | undefined
+  waveOf(id: string): number | undefined
+  /** Frees the quad and its material, once, and takes the mesh out of the scene (whose clear then frees nothing of it). */
+  dispose(): void
+}
+
+/** Where a wave starts: above 0, so the shader (which draws one while aWave > 0) draws it from the first frame. */
+const WAVE_START = 1e-3
+/** How near its target a focus snaps to it, so an ease ends. */
+const FOCUS_SNAP = 1e-3
+
+/** The plates of `specs`, one instanced quad, its hexagon from the plate shader's distance field. */
+export function createPlates(specs: readonly PlateSpec[], tier: TierName, colors: { heat: string; ghost: string; fogTint: string }): Plates {
+  const n = specs.length
+  const u = plateUniforms(tier, colors)
+  // A quad past the hexagon's corners (radius 1, the instance scaled by the district's radius) that holds its halo.
+  const g = new THREE.PlaneGeometry(PLATE_REACH * 2, PLATE_REACH * 2).rotateX(-Math.PI / 2)
+  const attr: Record<'aFocus' | 'aWave' | 'aHeat' | 'aLook' | 'aOutline', THREE.InstancedBufferAttribute> = {
+    aFocus: dynamic(n, 1), aWave: dynamic(n, 1), aHeat: dynamic(n, 1), aLook: dynamic(n, 1), aOutline: dynamic(n, 1),
+  }
+  for (const [k, a] of Object.entries(attr)) g.setAttribute(k, a)
+  const mesh = new THREE.InstancedMesh(g, holoMaterial('lw-plate', { ...u }, PLATE_VERT, PLATE_FRAG), n)
+  const m = new THREE.Matrix4()
+  const c = new THREE.Color()
+  specs.forEach((s, i) => {
+    m.makeScale(s.radius, 1, s.radius).setPosition(s.pos[0], s.pos[1] - 0.05, s.pos[2])
+    mesh.setMatrixAt(i, m)
+    mesh.setColorAt(i, c.set(s.color).multiplyScalar(s.gain))
+  })
+  mesh.userData.plateIds = specs.map((s) => s.id) // which district each instance is
+  mesh.computeBoundingSphere()
+  mesh.renderOrder = PLATFORM_ORDER // under the buildings, over the grid
+  const index = new Map(specs.map((s, i) => [s.id, i]))
+  const focus = new Float64Array(n)
+  const target = new Float64Array(n)
+  const waves = new Float64Array(n)
+  const sent = (a: THREE.InstancedBufferAttribute): void => { a.needsUpdate = true }
+  return {
+    mesh,
+    uniforms: u,
+    setTargets(to) {
+      specs.forEach((s, i) => {
+        const t = to(s.id)
+        if (t === PLATE_FOCUS.selected && target[i] !== PLATE_FOCUS.selected) waves[i] = WAVE_START
+        target[i] = t
+      })
+    },
+    setSignals(signals) {
+      specs.forEach((s, i) => {
+        const sg = signals.get(s.id)
+        attr.aHeat.setX(i, sg ? sg.heat : 0)
+        attr.aLook.setX(i, sg ? sg.look : 0)
+        attr.aOutline.setX(i, sg?.outline ? 1 : 0)
+      })
+      sent(attr.aHeat); sent(attr.aLook); sent(attr.aOutline)
+    },
+    setFar: (far) => { u.uFar.value = far ? 1 : 0 },
+    setTier: (t) => { u.uGain.value = plateTierGain(t) },
+    pulse: (wire, fade) => {
+      u.uWire.value = wire
+      u.uFade.value = fade
+    },
+    wave(ids) {
+      for (const id of ids) {
+        const i = index.get(id)
+        if (i !== undefined) waves[i] = WAVE_START
+      }
+    },
+    tick(dt, reduced) {
+      let moving = false
+      let focusMoved = false
+      let waveMoved = false
+      for (let i = 0; i < n; i++) {
+        let v = reduced ? target[i] : easePlate(focus[i], target[i], dt)
+        if (Math.abs(target[i] - v) < FOCUS_SNAP) v = target[i]
+        else moving = true
+        if (v !== focus[i]) {
+          focus[i] = v
+          attr.aFocus.setX(i, v)
+          focusMoved = true
+        }
+        if (waves[i] > 0) {
+          const w = reduced ? 0 : waves[i] + dt / PLATE_WAVE_S
+          waves[i] = w >= 1 ? 0 : w
+          if (waves[i] > 0) moving = true
+          attr.aWave.setX(i, waves[i])
+          waveMoved = true
+        }
+      }
+      if (focusMoved) sent(attr.aFocus)
+      if (waveMoved) sent(attr.aWave)
+      return moving
+    },
+    focusOf: (id) => { const i = index.get(id); return i === undefined ? undefined : focus[i] },
+    waveOf: (id) => { const i = index.get(id); return i === undefined ? undefined : waves[i] },
+    dispose() {
+      mesh.removeFromParent()
+      g.dispose()
+      ;(mesh.material as THREE.Material).dispose()
+      mesh.dispose()
+    },
+  }
+}
+
+// ======== 6. Stage ======================================================================================================
+// The Holotable stage (look spec §3.2-3.4): the projector disc under the plates, the track the orbs ride, a beam under
+// each plate, the light shafts and the dust. A world's stage is built from its stage marks (section 3's stageMarks) at
+// the fullest tier, and each tier draws its share (fit, from that tier's marks), so a tier change builds nothing. Its
+// clock (tick) turns the disc's arcs, the working sweep and the dust where the tier's marks say they move, and rests
+// them at t = 0 wherever they do not (Flat, reduced motion: look spec §3.4). The shaders and their uniforms are
+// section 4's. Nothing here is picked (the picks test their own lists of objects).
+
+type Mark<K extends StageMark['kind']> = Extract<StageMark, { kind: K }>
+/** The mark of `kind` in `marks`, if there is one. */
+const markOf = <K extends StageMark['kind']>(marks: StageMark[], kind: K): Mark<K> | undefined =>
+  marks.find((m): m is Mark<K> => m.kind === kind)
+
+/** How high the dust rises (it starts again at DUST_FLOOR) and how fast. */
+const DUST_TOP = 58
+const DUST_FLOOR = -2
+const DUST_RISE = 1.1
+
+/** Where the stage's motions stand (motionState). */
+export interface StageMotion {
+  /** The dust points the tier draws. */
+  dust: number
+  /** How far the disc's cyan arcs have turned (radians), the working sweep (turns), and the dust risen (world units). */
+  discAngle: number; sweep: number; dustDrift: number
+}
+
+/** The part of the grade pass the stage fits: its uniforms (the vignette and the grain). */
+export interface GradeLike { uniforms: Record<string, THREE.IUniform> }
+
+export interface HoloStage {
+  /** The disc, the track, the beams and the shafts of the world drawn: the renderer adds it to its scene. */
+  readonly group: THREE.Group
+  /** The dust, built once (the most the fullest marks draw): the renderer adds it to its scene with the backdrop. */
+  readonly dust: THREE.Points
+  /** Builds the stage of a world from its marks at the fullest tier (High), for plates of `plateRadii`. */
+  build(fullest: StageMark[], plateRadii: number[], tier: TierName): void
+  /** The share of the stage `marks` (the tier's own) draw: the shafts, the beams, the dust, what moves, and the grade's vignette and grain. */
+  fit(marks: StageMark[], tier: TierName, grade: GradeLike | null): void
+  /** Whether the stage keeps frames coming while motion is allowed: dust drawn, a disc whose arcs turn, or its sweep while working. */
+  looping(working: boolean): boolean
+  /** One frame of `dt` seconds: the clocks run where the tier's marks move and motion is allowed, and rest at t = 0 where not. */
+  tick(dt: number, working: boolean, reduced: boolean): void
+  motion(): StageMotion
+  /** Frees the world's stage (a new world, or the view closing). */
+  free(): void
+  /** Frees all of it, the dust too. */
+  dispose(): void
+}
+
+/** The stage, its dust drawn with `dotTex` and as many points as the `fullest` marks' dust. */
+export function createHoloStage(dotTex: THREE.Texture, fullest: StageMark[]): HoloStage {
+  const group = new THREE.Group()
+  group.name = 'holo-stage'
+  let discMat: THREE.ShaderMaterial | null = null
+  let beams: THREE.Mesh | null = null
+  let shafts: THREE.Mesh | null = null
+  /** The index count that draws the first shaft, then both. */
+  let shaftEnds: number[] = []
+  /** The stage's materials whose light moves (uTime). */
+  let timed: THREE.ShaderMaterial[] = []
+  /** What the tier's marks move: the disc's arcs (with the shafts and beams), and the working sweep. */
+  let discMoving = false
+  let sweepMoving = false
+  /** The stage's clock and the working sweep's (each rests at 0 where it does not move). */
+  let stageT = 0
+  let sweepT = 0
+
+  // Dust drifting upward through the city: the most the fullest marks draw is built once, and each tier draws its
+  // share of it. Where it is at rest it stands at its first places (dustHome), as it stood at t = 0.
+  const most = (markOf(fullest, 'dust') as Mark<'dust'>).count
+  const dustHome = new Float32Array(most * 3)
+  for (let i = 0; i < most; i++) {
+    dustHome[i * 3] = (Math.random() - 0.5) * 200
+    dustHome[i * 3 + 1] = Math.random() * 60 + DUST_FLOOR
+    dustHome[i * 3 + 2] = (Math.random() - 0.5) * 200
+  }
+  const dustPos = dustHome.slice()
+  const dustGeo = new THREE.BufferGeometry()
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
+  const dustMat = new THREE.PointsMaterial({ color: 0x7dd3fc, size: 0.6, map: dotTex, transparent: true, opacity: 0.5, alphaTest: 0.02, depthWrite: false })
+  const dust = new THREE.Points(dustGeo, dustMat)
+  dust.name = 'holo-dust'
+  dust.renderOrder = BACKDROP_ORDER // shows through the platforms
+  /** The dust points the tier draws (the first of them), and how far they have risen in all. */
+  let dustDrawn = 0
+  let dustDrift = 0
+
+  const material = (uniforms: Record<string, THREE.IUniform>, vertexShader: string, fragmentShader: string): THREE.ShaderMaterial => {
+    const m = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
+    timed.push(m)
+    return m
+  }
+  const add = (o: THREE.Mesh | THREE.LineLoop, kind: string, at: [number, number] | null): void => {
+    o.userData.stage = kind
+    o.renderOrder = BACKDROP_ORDER // under the plates, as the grid and the stars
+    if (at) o.position.set(at[0], DISC_Y, at[1])
+    group.add(o)
+  }
+  const free = (): void => {
+    for (const o of group.children) {
+      const m = o as THREE.Mesh
+      m.geometry.dispose()
+      ;(m.material as THREE.Material).dispose()
+    }
+    group.clear()
+    discMat = null
+    beams = null
+    shafts = null
+    timed = []
+  }
+  /** The dust back at its first places, where it stood at t = 0. */
+  const restDust = (): void => {
+    if (dustDrift === 0) return
+    dustPos.set(dustHome)
+    dustDrift = 0
+    dustGeo.attributes.position.needsUpdate = true
+  }
+
+  return {
+    group,
+    dust,
+    build(marks, plateRadii, tier) {
+      free()
+      let at: [number, number] = [0, 0]
+      let radius = 0
+      for (const mark of marks) {
+        if (mark.kind === 'disc') {
+          at = mark.center
+          radius = mark.radius
+          // A square round the disc a little past its outer ring of dots (the shader discards past 1.12 radii).
+          discMat = material({ ...discUniforms(mark, tier) }, DISC_VERT, DISC_FRAG)
+          discMat.side = THREE.FrontSide
+          discMat.extensions.derivatives = true // fwidth, for the rings' widths (WebGL 1)
+          add(new THREE.Mesh(new THREE.PlaneGeometry(radius * 2.3, radius * 2.3).rotateX(-Math.PI / 2), discMat), 'disc', at)
+        } else if (mark.kind === 'track') {
+          const pts: number[] = []
+          for (let i = 0; i < mark.segments; i++) {
+            const a = (i / mark.segments) * Math.PI * 2
+            pts.push(Math.cos(a) * mark.radius, TRACK_Y, Math.sin(a) * mark.radius)
+          }
+          const geo = new THREE.BufferGeometry()
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+          const mat = new THREE.LineBasicMaterial({ color: mark.color, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })
+          add(new THREE.LineLoop(geo, mat), 'track', null)
+        } else if (mark.kind === 'beams' && mark.to.length > 0) {
+          const parts = beamParts(mark.to, plateRadii)
+            .map((b) => new THREE.CylinderGeometry(b.radius, b.radius, 1, 6, 1, true).scale(1, b.y1 - b.y0, 1).translate(b.x, (b.y0 + b.y1) / 2, b.z))
+          beams = new THREE.Mesh(mergeGeometries(parts), material({ ...beamUniforms(mark.color) }, BEAM_VERT, BEAM_FRAG))
+          for (const g of parts) g.dispose()
+          add(beams, 'beams', null)
+        } else if (mark.kind === 'shafts') {
+          const parts = shaftParts(radius, mark.count).map((p) => {
+            const g = new THREE.CylinderGeometry(p.radius, p.radius * 1.02, p.height, 96, 1, true).translate(0, p.height / 2, 0)
+            g.setAttribute('aK', new THREE.Float32BufferAttribute(new Array<number>(g.getAttribute('position').count).fill(p.k), 1))
+            return g
+          })
+          let end = 0
+          shaftEnds = parts.map((g) => (end += (g.index as THREE.BufferAttribute).count))
+          // The shafts take the disc's colour (the palette's holo, as every stage light).
+          shafts = new THREE.Mesh(mergeGeometries(parts), material({ ...shaftUniforms((markOf(marks, 'disc') as Mark<'disc'>).color) }, SHAFT_VERT, SHAFT_FRAG))
+          for (const g of parts) g.dispose()
+          add(shafts, 'shafts', at)
+        }
+      }
+    },
+    fit(marks, tier, grade) {
+      const shaftCount = (markOf(marks, 'shafts') as Mark<'shafts'>).count
+      discMoving = (markOf(marks, 'disc') as Mark<'disc'>).moving
+      sweepMoving = (markOf(marks, 'discSweep') as Mark<'discSweep'>).moving
+      if (discMat) discMat.uniforms.uGain.value = discGain(tier)
+      if (beams) beams.visible = markOf(marks, 'beams') !== undefined
+      if (shafts) {
+        shafts.visible = shaftCount > 0
+        shafts.geometry.setDrawRange(0, shaftEnds[Math.max(0, shaftCount - 1)])
+      }
+      dustDrawn = (markOf(marks, 'dust') as Mark<'dust'>).count
+      dustGeo.setDrawRange(0, dustDrawn)
+      dust.visible = dustDrawn > 0
+      if (grade) {
+        const g = markOf(marks, 'vignetteGrain') as Mark<'vignetteGrain'>
+        grade.uniforms.uVignette.value = g.vignette
+        grade.uniforms.uGrain.value = g.grain
+      }
+    },
+    looping: (working) => dustDrawn > 0 || (discMat !== null && (discMoving || (sweepMoving && working))),
+    tick(dt, working, reduced) {
+      if (dustDrawn > 0 && !reduced) {
+        for (let i = 1; i < dustDrawn * 3; i += 3) { dustPos[i] += dt * DUST_RISE; if (dustPos[i] > DUST_TOP) dustPos[i] = DUST_FLOOR }
+        dustDrift += dt * DUST_RISE
+        dustGeo.attributes.position.needsUpdate = true
+      } else restDust()
+      // The arcs, shafts and beams turn at the tiers whose disc moves; the sweep only while the world works, and holds
+      // where it was while it does not (it is not drawn then). Where either does not move, it rests at t = 0.
+      stageT = discMat !== null && discMoving && !reduced ? stageT + dt : 0
+      const sweepOn = discMat !== null && working && sweepMoving && !reduced
+      sweepT = sweepMoving && !reduced ? (sweepOn ? sweepT + dt : sweepT) : 0
+      for (const m of timed) m.uniforms.uTime.value = stageT
+      if (discMat) {
+        discMat.uniforms.uSweep.value = sweepT * MOTION_HZ.sweep
+        discMat.uniforms.uSweepOn.value = sweepOn ? 1 : 0
+      }
+    },
+    motion: () => ({ dust: dustDrawn, discAngle: stageT * MOTION_HZ.arcA * Math.PI * 2, sweep: sweepT * MOTION_HZ.sweep, dustDrift }),
+    free,
+    dispose() {
+      free()
+      dustGeo.dispose()
+      dustMat.dispose()
+    },
+  }
 }

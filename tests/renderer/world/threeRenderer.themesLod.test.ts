@@ -4,10 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { TIER_LOOK } from '../../../src/renderer/src/world/engine/tierBudget'
-import { THEMES, type ThemeName } from '../../../src/renderer/src/world/engine/themes'
+import { THEMES, type ThemeName, memberGain, plateColor, LOOK_CODE } from '../../../src/renderer/src/world/engine/themes'
 import { heatMix, type SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { memberGain, plateColor } from '../../../src/renderer/src/world/engine/holoPalette'
-import { LOOK_CODE } from '../../../src/renderer/src/world/engine/holoShaders'
 import {
   atRatio, batchedBoxes, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, floorsOf, gpu, orb,
   packetBatches, sceneOf, smallCity, smallText, withHarness, withData, worldOf,

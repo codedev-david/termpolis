@@ -18,8 +18,7 @@ import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPic
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
-import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName } from './themes'
-import { PALETTES } from './holoPalette'
+import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, PALETTES } from './themes'
 import type { ZoomTier } from './viewMath'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'

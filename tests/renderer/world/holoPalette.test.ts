@@ -1,7 +1,7 @@
 // The Holotable palette (look spec §3.1): the tokens of each palette, the fold of a district's hue into the blue
 // family, and the plate gain that keeps a big district from outshining the rest.
 import { describe, expect, it } from 'vitest'
-import { foldHue, hexNumber, hslHex, labelHalo, memberGain, PALETTES, plateColor, selectColor } from '../../../src/renderer/src/world/engine/holoPalette'
+import { foldHue, hexNumber, hslHex, labelHalo, memberGain, PALETTES, plateColor, selectColor } from '../../../src/renderer/src/world/engine/themes'
 import { HEAT_COLOR } from '../../../src/renderer/src/world/engine/sceneModel'
 
 describe('holoPalette', () => {
