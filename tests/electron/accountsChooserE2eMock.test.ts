@@ -37,6 +37,7 @@ import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 import { AGENT_CLAIM, arm, holderOf, proofViewOf } from './_switchTerminal'
 import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
+import { PROMPT_MARK_HEAD } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -260,6 +261,15 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const flags = plain.wrappedRows()
         const shown = (): string => `${plain.lines().map((r, i) => `${flags[i] ? 'W' : '-'} ${r}`).join('\n')}\ngate: ${String(promptRule(io, ID, 0, line))}\n${debug(t)}`
         expect(promptRule(io, ID, 0, line), shown()).toBeNull()
+        // The line as the gate joins it: every break a wrap or, zsh's, a soft wrap. With no draft only xterm's one logical line is taken
+        // (markLatest: a soft wrap is the draft's alone, the lead's R8 ruling), so zsh's redraw is refused there; bash's wrap is not.
+        // And no line entered, by either reading (the lead's R8 ruling on lineEntered).
+        const gated = new TerminalScreen({ cols, rows }, { mark: PROMPT_MARK_HEAD.slice(2) })
+        gated.write(io.output(ID)?.raw ?? '')
+        const read = gated.promptLine()
+        expect(read, shown()).toMatchObject({ soft: true, joined: true, after: '' })
+        expect(promptRule(io, ID, 0, null), shown()).toBe(read?.oneLine ? null : 'screen-mismatch')
+        expect(lineEntered(io, ID), shown()).toBe(false)
         expect(promptRule(io, ID, 0, line.slice(0, -1)), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line + 'x'), shown()).toBe('screen-mismatch')
         expect(promptRule(io, ID, 0, line.replace('abcdefghij', 'abcdefghiJ')), shown()).toBe('screen-mismatch')
