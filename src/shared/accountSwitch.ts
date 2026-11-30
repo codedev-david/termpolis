@@ -395,19 +395,23 @@ export type SwitchRefusal =
   /** The shell is at its continuation prompt: the line typed at its prompt is not done (R7 H7-2). */
   | 'continuation'
 
-/** A shell the switch types nothing into, in a card's words (HOLD-C R8 HC-8): it never says when it takes a line. */
-const NO_HOOK_SHELL = 'doesn\'t tell Termpolis when it takes a line (bash older than 4.4, like macOS\'s own /bin/bash, or PowerShell without PSReadLine)'
-/** What to do about it. */
-const NO_HOOK_WAY = 'Quit the agent yourself, or open a new terminal in zsh, bash 4.4 or later, or PowerShell with PSReadLine'
+/** A shell the switch types nothing into, in a card's words (HOLD-C R8 HC-8): it never says when it takes a line. The copy is the
+ *  lead's (signoff-decisions.md, HC-9 copy). */
+const NO_HOOK_SHELL = 'doesn\'t tell Termpolis when it takes a line (bash before 4.4, such as macOS\'s /bin/bash, or PowerShell without PSReadLine)'
+/** What to do about it: switch by hand, or run the agent where Termpolis can switch it (HC-9: macOS's built-in agents already do). */
+const NO_HOOK_WAY = 'To switch now, quit the agent and start it again on the other account. To let Termpolis switch it for you, run the agent in zsh, '
+  + 'bash 4.4 or later, or PowerShell with PSReadLine. On macOS the built-in agents already use zsh; for a profile you saved with Bash, '
+  + 'remove it and add it again with Zsh'
 
 /** Why a switch refuses before it starts in such a shell (main's accountSwitch.ts and agySwitch.ts, by switchGate.ts shellUnhooked):
- *  the card reads "Termpolis didn't switch: <this>." and "Nothing was typed." */
-export const NO_HOOK_WHY = `this terminal's shell ${NO_HOOK_SHELL}. ${NO_HOOK_WAY}`
+ *  the card reads "Termpolis didn't switch: <this>." It says itself that nothing was typed, so the card says it only there. */
+export const NO_HOOK_WHY = `this shell ${NO_HOOK_SHELL}, so nothing was typed. ${NO_HOOK_WAY}`
 
 /** What a card says for a refusal the user can act on (HOLD-C R7 H7-6): what happened and what to do. The other reasons are moments
  *  (output arriving, the OS slow to answer) that Try again covers. */
 export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
-  'no-hook': `This terminal's shell ${NO_HOOK_SHELL}, so Termpolis types nothing into it. ${NO_HOOK_WAY}.`,
+  // The cards these go in say already that Termpolis typed nothing.
+  'no-hook': `This shell ${NO_HOOK_SHELL}. ${NO_HOOK_WAY}.`,
   'cmd-unsupported': 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.',
   'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
   'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',

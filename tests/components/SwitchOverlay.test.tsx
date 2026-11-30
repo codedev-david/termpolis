@@ -114,6 +114,15 @@ describe('SwitchOverlay', () => {
     put(run({ status: 'failed', card: { what: 'w', now: 'n', actions: [{ kind: 'close', label: 'Close' }] } }))
     expect(screen.getByTestId('switch-action-close').className).toBe(screen.getByTestId('switch-show-steps').className)
   })
+
+  it('draws no empty line under a card whose words say it all (HOLD-C R8 HC-9 copy)', () => {
+    render(<SwitchOverlay terminalId="t1" />)
+    put(run({ status: 'failed', card: { what: 'w, so nothing was typed. Do this', now: '', actions: [{ kind: 'close', label: 'Close' }] } }))
+    const card = screen.getByTestId('switch-error')
+    expect([...card.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['w, so nothing was typed. Do this'])
+    put(run({ status: 'failed', card: { what: 'w', now: 'n', actions: [{ kind: 'close', label: 'Close' }] } }))
+    expect([...screen.getByTestId('switch-error').querySelectorAll('p')].map((p) => p.textContent)).toEqual(['w', 'n'])
+  })
 })
 
 describe('where the keyboard goes when the card or the toast goes (UI-R1-F)', () => {
