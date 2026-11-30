@@ -205,6 +205,13 @@ jobs:
             console.log(JSON.stringify({ ...sum, rows: undefined }));
             // A batch that ran no mutants proves nothing: fail it so it never reads as a pass.
             if (sum.total === 0) { console.error("No mutant results: no shard ran or uploaded a result."); process.exitCode = 1; }
+            // An invalid mutant proved nothing either (a red or empty baseline, a find text that does not match):
+            // fail the batch so a void run never shows green.
+            if (sum.invalid > 0) {
+              console.error(`${sum.invalid} invalid mutant(s); the batch proves nothing for them:`);
+              for (const r of by("invalid")) console.error(`  ${r.id} (${r.os}): ${(r.note || "").slice(0, 200)}`);
+              process.exitCode = 1;
+            }
           '
       - uses: actions/upload-artifact@v4
         if: always()
