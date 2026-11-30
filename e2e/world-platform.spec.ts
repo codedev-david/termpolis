@@ -583,19 +583,25 @@ test.describe.serial('Lumopolis on this platform', () => {
 
   test('9. Design something new opens a design world of three planned parts', async () => {
     test.setTimeout(120_000)
-    // Test 8 is skipped on Windows, so the pane is still open from test 7: close it, so that this is a later open
-    // there too, timed like the others (most people reopen Lumopolis on Windows).
-    if (process.platform === 'win32' && (await pane().count())) {
-      await page.locator('[data-testid="world-close"]').click()
-      await expect(pane()).toHaveCount(0)
-    }
-    if (!(await pane().count())) {
-      await paletteType(page, 'Open Lumopolis')
-      const clickedAt = await page.evaluate(() => Math.round(performance.now()))
-      await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
-      // The same wait as test 8's opens: each open makes a new WebGL context, and on a slow macOS runner (SwiftShader)
-      // that held the page about 6 s (test 8's traces: 5.9 s and 6.0 s from Enter to the pane), past the default 5 s.
-      await timedOpen('palette, test 9', false, () => expect(pane()).toBeVisible({ timeout: 20_000 }), Date.now(), clickedAt)
+    // Test 8 is skipped on Windows (its `lumopolis` command is the bash and zsh one), so there the pane is still open
+    // from test 7, and a run would time one later open against the other platforms' five (test 8's four and this
+    // one). On Windows only, close and reopen it five times, so that a soak's later opens count the same on every OS
+    // (and most people reopen Lumopolis on Windows).
+    const opens = process.platform === 'win32' ? 5 : 1
+    for (let i = 0; i < opens; i++) {
+      if (process.platform === 'win32' && (await pane().count())) {
+        await page.locator('[data-testid="world-close"]').click()
+        await expect(pane()).toHaveCount(0)
+      }
+      if (!(await pane().count())) {
+        await paletteType(page, 'Open Lumopolis')
+        const clickedAt = await page.evaluate(() => Math.round(performance.now()))
+        await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
+        // The same wait as test 8's opens: each open makes a new WebGL context, and on a slow macOS runner (SwiftShader)
+        // that held the page about 6 s (test 8's traces: 5.9 s and 6.0 s from Enter to the pane), past the default 5 s.
+        const label = opens === 1 ? 'palette, test 9' : `palette, test 9, open ${i + 1} of ${opens}`
+        await timedOpen(label, false, () => expect(pane()).toBeVisible({ timeout: 20_000 }), Date.now(), clickedAt)
+      }
     }
     const home = page.locator('[data-testid="world-home"]')
     await page.getByRole('combobox', { name: 'Worlds' }).selectOption('__home')
