@@ -72,6 +72,16 @@ describe('replyGate: the owning run', () => {
     expect(v.put).toBeNull()
     expect(v.error).toBe('Run 2 failed')
   })
+
+  it("another run's first map a push brings is taken for that run, and the pane's own run's is no other run's (FR6-1, F8-2)", () => {
+    const s = step(state(), reply({ seq: 1, got: M(3), from: 3 }))
+    expect(s.shown).toMatchObject({ provisional: true, mapRun: 3 })
+    expect(s.taken).toBe(3)
+    expect(s.applied).toBe(1)
+    const own = step({ ...s, taken: 3 }, reply({ seq: 2, got: M(4, 31), from: 4, own: true }))
+    expect(own.shown).toMatchObject({ mapRun: 4 })
+    expect(own.taken).toBeNull()
+  })
 })
 
 describe('replyGate: the opening', () => {
