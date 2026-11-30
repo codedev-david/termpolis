@@ -3917,6 +3917,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * nothing may draw (paused, lost, disposed, still being built).
    */
   function wake(): void {
+    if (!drawing) (globalThis as unknown as { __dgWake?: string[] }).__dgWake?.push((new Error().stack ?? '').split('\n').slice(2, 6).map((l) => l.trim()).join(' < '))
     idleLeft = SETTLE_FRAMES
     if (!drawing) {
       changed = true
@@ -4051,6 +4052,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Draws one frame; returns whether anything is still moving (another frame will differ from this one): 'looping'
    * when only the looping motions are, which never stop.
    */
+  const dgG = globalThis as unknown as { __dgWake?: string[]; __dgMove?: string[] }
+  const dgM = (s: string): boolean => { dgG.__dgMove?.push(s); return true }
   function drawFrame(): FrameMotion {
     frameNo++
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
@@ -4076,16 +4079,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (keys.a) mv.sub(right)
     if (keys.e) mv.y += 1
     if (keys.q) mv.y -= 1
-    if (mv.lengthSq()) { mv.normalize().multiplyScalar(sp); camera.position.add(mv); controls.target.add(mv); moving = true }
+    if (mv.lengthSq()) { mv.normalize().multiplyScalar(sp); camera.position.add(mv); controls.target.add(mv); moving = dgM('m1') }
     if (!sameArea(area, areaGoal)) {
       area = easeArea(area, areaGoal, dt)
       project(area)
-      moving = true
+      moving = dgM('m2')
     }
-    if (rig.flying()) moving = true
+    if (rig.flying()) moving = dgM('m3')
     rig.step()
     movePose(() => easeFloors(dt))
-    if (floorsEasing) { refill = true; moving = true } // a closing building's floors settle in their batch
+    if (floorsEasing) { refill = true; moving = dgM('m4') } // a closing building's floors settle in their batch
     for (const n of nodes.values()) {
       n.floors.forEach((_fl, k) => {
         const fLabel = n.floorLabels[k]
@@ -4149,13 +4152,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         pulseAnim = null
         pa.done()
       }
-      moving = true
+      moving = dgM('m5')
     }
     // The fog eases to its density, and is put on it once the rest is too small to see.
     if (Math.abs(fogTarget - fog.density) <= fogTarget * FOG_SETTLED) fog.density = fogTarget
     else {
       fog.density += (fogTarget - fog.density) * easeShare(FOG_RATE, dt)
-      moving = true
+      moving = dgM('m6')
     }
     if (dustDrawn > 0 && !reduced) {
       const dp = dustGeo.attributes.position.array as Float32Array
@@ -4169,7 +4172,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // glide last as many frames at any rate, so drawn in software (about 5 frames a second) each one ran in slow motion
     // for half a minute, every frame of it a whole draw of the city; and it was spent again on every input event.
     const turning = controls.autoRotate
-    if (controls.update(dt) && !turning) moving = true
+    if (controls.update(dt) && !turning) moving = dgM('m7')
     poseSet()
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()
@@ -4178,7 +4181,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
     namesMoved = showNames()
-    if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
+    if (namesMoved) moving = dgM('m8') // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
     if (composer) composer.render()
