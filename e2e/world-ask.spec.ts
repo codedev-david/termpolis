@@ -375,6 +375,57 @@ test.describe.serial('Lumopolis Ask bar in the real app', () => {
     await closeMore(page)
     await expect(canvas()).toBeVisible()
   })
+
+  test('6d. an answer that walks a flow runs one pulse head along its line, then settles (look spec 3.2)', async () => {
+    type Motion = { ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null }
+    const motion = (): Promise<Motion | null> => page.evaluate(
+      () => (window as unknown as { __termpolis_world?: { drawn(): { visual: Motion } } }).__termpolis_world?.drawn().visual ?? null
+    )
+    // The head travels only with motion on: reduced motion lights the lines at once and runs none.
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    if (await card().count() > 0) await card().getByRole('button', { name: 'Close details' }).click()
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    type Probe = { cameraRegion(): string[]; apply(a: { type: 'focus'; ids: string[] } | { type: 'openCard'; id: string }): Promise<void> }
+    const region = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.cameraRegion())
+    const before = (await motion())!
+    const lines = new Set([...before.ribbons.solid, ...before.ribbons.dashed])
+    // Nothing selected and no line in view: a question carries only the selection, the matches and the camera's region
+    // (world-view spec 5.6), so it names no line, and the answer opens a building's card and plays no flow.
+    // The fixture names no part whose close-up is known to hold no line (that rests on the computed layout), so the
+    // test tries the parts in a fixed order (sorted ids) and logs the one it used: the layout is deterministic, so a
+    // change of part is a change in the world. apply() resolves once a focus's flight has landed, and the flight ends
+    // the opening turn for good, so each region is read with the camera still.
+    let part: string | undefined
+    for (const id of (await region()).filter((i) => !lines.has(i)).sort()) {
+      await page.evaluate((x) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply({ type: 'focus', ids: [x] }), id)
+      if ((await region()).every((i) => !lines.has(i))) { part = id; break }
+    }
+    console.log(`[6d] the part with no line in its close-up: ${part ?? 'none'}`)
+    test.info().annotations.push({ type: '6d part', description: part ?? 'none' })
+    expect(part).toBeTruthy()
+    expect((await region()).filter((id) => lines.has(id))).toEqual([])
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    await expect(card()).toBeVisible({ timeout: 15_000 })
+    expect((await motion())?.pulseHead ?? null).toBeNull()
+    await card().getByRole('button', { name: 'Close details' }).click()
+    // A line is selected, so the question's detail names it first.
+    const line = [...before.ribbons.solid, ...before.ribbons.dashed][0]
+    expect(line).toBeTruthy()
+    await page.evaluate((id) => (window as unknown as { __termpolis_world: Probe }).__termpolis_world.apply({ type: 'openCard', id }), line)
+    await expect(card()).toBeVisible({ timeout: 15_000 })
+    // A question naming a flow: the mock answers with a flow step along the first line the prompt carries.
+    await ask('Show me the flow')
+    await expect(answer()).toContainText('Answer to: Show me the flow', { timeout: 30_000 })
+    const seen: { head: Motion['pulseHead'] } = { head: null }
+    await expect.poll(async () => { const m = await motion(); if (m?.pulseHead) seen.head = m.pulseHead; return seen.head !== null }, { timeout: 15_000, intervals: [50] }).toBe(true)
+    const m = (await motion())!
+    // The head runs on a line one of the two ribbons draws; no mesh of its own stands for it.
+    expect([...m.ribbons.solid, ...m.ribbons.dashed]).toContain(seen.head?.edge)
+    expect(seen.head?.edge).toBe(line)
+    await expect.poll(async () => (await motion())?.pulseHead ?? null, { timeout: 15_000 }).toBeNull()
+    await page.emulateMedia({ reducedMotion: null })
+  })
 })
 
 // The [E1] chip needs a labelled world: labelling runs `claude -p` through execFile without a
