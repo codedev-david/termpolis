@@ -1,0 +1,56 @@
+[
+ {
+  "id": "note-always-null",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "  if (lockdownProofGate(env, platform) !== 'skip') return null\n",
+  "replace": "  return null\n",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "note-when-not-skipping",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "  if (lockdownProofGate(env, platform) !== 'skip') return null\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "note-hosted-check-dropped",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "  if (platform === 'win32' && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted') {",
+  "replace": "  if (true) {",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "note-hosted-check-platform",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "  if (platform === 'win32' && env.GITHUB_ACTIONS === 'true' &&",
+  "replace": "  if (env.GITHUB_ACTIONS === 'true' &&",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "note-unit-run-text",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "'lockdown proof skipped: Unit run without opt-in'",
+  "replace": "'lockdown proof skipped'",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ },
+ {
+  "id": "gate-hand-run-name",
+  "file": "tests/electron/lockdownProofGate.ts",
+  "find": "export const HAND_RUN_WORKFLOW = 'Unit run'",
+  "replace": "export const HAND_RUN_WORKFLOW = 'Unit runs'",
+  "tests": [
+   "tests/electron/lockdownProofGate.test.ts"
+  ]
+ }
+]
