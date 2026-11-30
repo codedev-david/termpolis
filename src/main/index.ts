@@ -2776,7 +2776,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
 /** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. */
 function buildGraphFor(root: string) {
   const read = (f: string): Promise<string> => fsPromises.readFile(f, 'utf8')
-  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read), pause: () => sweepPause() }, graphKeyForRoot(root))
+  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read) }, graphKeyForRoot(root))
 }
 /** Background indexes started for a first world, one per graph key at a time. */
 const worldGraphBuilds = new Map<string, Promise<void>>()
