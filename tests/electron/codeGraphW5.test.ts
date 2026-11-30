@@ -18,12 +18,15 @@ import * as path from 'path'
 import { execFileSync } from 'child_process'
 
 /** A real path (or a stat) that never comes back, under `hang.on`: a hung mount. */
-const hang = vi.hoisted(() => ({ on: null as string | null }))
+const hang = vi.hoisted(() => ({ on: null as string | null, fail: null as string | null }))
 vi.mock('fs/promises', async (importOriginal) => {
   const m = await importOriginal<typeof import('fs/promises')>()
   const hung = (p: unknown): boolean => hang.on !== null && String(p).startsWith(hang.on)
   const realpath = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {}) : (m.realpath as any)(p, ...r))) as typeof m.realpath
-  const stat = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {}) : (m.stat as any)(p, ...r))) as typeof m.stat
+  // Under `hang.fail`, a stat that fails (a folder gone or denied): a spelling then not known to be the same folder.
+  const failed = (p: unknown): boolean => hang.fail !== null && String(p).startsWith(hang.fail)
+  const stat = ((p: string, ...r: unknown[]) => (hung(p) ? new Promise(() => {})
+    : failed(p) ? Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })) : (m.stat as any)(p, ...r))) as typeof m.stat
   return { ...m, default: { ...m, realpath, stat }, realpath, stat }
 })
 
@@ -60,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   _resetCodeGraphForTests()
   hang.on = null
+  hang.fail = null
   vi.useRealTimers()
   Object.defineProperty(process, 'platform', { value: platform })
   fs.rmSync(base, { recursive: true, force: true })
@@ -389,6 +393,61 @@ describe('W5 cheap items', () => {
     initCodeGraph(gdir)
     await codeGraphReady()
     expect(codeGraphStats(key)).toEqual({ files: 0, symbols: 0, edges: 0 })
+  })
+})
+
+describe('W5-3 on every OS: a refused build says which folder owns the project, and a reload never drops the claim', () => {
+  /** `proj`, and `PROJ` spelled beside it: a second folder on Linux (names fold case as on macOS), the same one elsewhere. */
+  function spellings(): { lower: string; other: string; key: string } {
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const other = path.join(base, 'PROJ')
+    if (process.platform === 'linux') {
+      fs.mkdirSync(other)
+      fs.writeFileSync(path.join(other, 'a.ts'), fn('upper'))
+      foldCase()
+    }
+    const key = graphKeyForRoot(lower)
+    expect(graphKeyForRoot(other)).toBe(key)
+    return { lower, other, key }
+  }
+
+  it("a build of a spelling not known to be the owner's folder is refused, with the owner's name and no count of its own", async () => {
+    const { lower, other, key } = spellings()
+    initCodeGraph(gdir)
+    await openedInPane(other) // the pane's folder owns the key
+    hang.fail = other // and it cannot be checked to be `proj`
+    const got = await buildCodeGraph({ root: lower, listFiles: async () => [path.join(lower, 'a.ts')], readFile: read }, key)
+    expect(got).toEqual({ files: 0, symbols: 0, edges: 0, caseVariantOf: 'PROJ' })
+    expect(names(key)).toEqual([])
+  })
+
+  it('a reload during a build forgets the claim: the build claims it again, saves its root, and Explore reads its source', async () => {
+    const { lower, key } = spellings()
+    initCodeGraph(gdir)
+    const g = gate()
+    const build = buildCodeGraph({ root: lower, listFiles: async () => { g.hit(); await g.release; return [path.join(lower, 'a.ts')] }, readFile: read }, key)
+    await g.reached // claimed, and listing
+    initCodeGraph(gdir) // Import Memory reloads the graphs
+    g.open()
+    expect(await build).toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect(saved(key).root).toBe(lower)
+    expect((await codeExplore('alpha', undefined, key))?.source).toBe(fn('alpha').trimEnd())
+  })
+
+  it('a reload during a build that gives the key to another spelling refuses the build, which installs nothing', async () => {
+    const { lower, other, key } = spellings()
+    initCodeGraph(gdir)
+    const g = gate()
+    const build = buildCodeGraph({ root: lower, listFiles: async () => { g.hit(); await g.release; return [path.join(lower, 'a.ts')] }, readFile: read }, key)
+    await g.reached
+    const a = path.join(other, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: other, symbols: [rec(a, 'upper')], imports: [[a, []]] }))
+    initCodeGraph(gdir) // the reloaded graph names `PROJ`
+    await codeGraphReady()
+    hang.fail = other
+    g.open()
+    expect(await build).toEqual({ files: 1, symbols: 1, edges: 0, caseVariantOf: 'PROJ' })
+    expect(names(key)).toEqual(['upper'])
   })
 })
 
