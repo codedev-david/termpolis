@@ -17,15 +17,16 @@ import { registerStuckProcessIpc, type StuckProcessIpcLike } from '../../src/mai
 
 type Handler = (event: unknown, input?: unknown) => unknown
 
-function fakeIpc(): { ipc: StuckProcessIpcLike; channels: () => string[]; call: (channel: string, input?: unknown) => any } {
+/** `sender` is the window asking (Electron's event.sender.id); left out, the event carries none. */
+function fakeIpc(): { ipc: StuckProcessIpcLike; channels: () => string[]; call: (channel: string, input?: unknown, sender?: number) => any } {
   const handlers = new Map<string, Handler>()
   return {
     ipc: { handle: (channel, listener) => void handlers.set(channel, listener) },
     channels: () => [...handlers.keys()],
-    call: (channel, input) => {
+    call: (channel, input, sender) => {
       const h = handlers.get(channel)
       if (!h) throw new Error(`no handler registered for ${channel}`)
-      return h({}, input)
+      return h(sender === undefined ? {} : { sender: { id: sender } }, input)
     },
   }
 }
@@ -176,6 +177,57 @@ describe('stuckProcessIpc', () => {
       release(1, { ...SCAN, totalProcesses: 9 })
       expect(await b).toEqual({ success: true, data: { ...SCAN, totalProcesses: 9 } })
       expect(await c).toEqual({ success: true, data: { ...SCAN, totalProcesses: 9 } })
+    })
+
+    it('a Cancel from a window that is not waiting on the scan stops nothing', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = f.call('processes:scan-stuck', undefined, 1)
+      expect(await f.call('processes:cancel-scan', undefined, 2)).toEqual({ success: true, data: false })
+      expect(signals[0].aborted).toBe(false)
+      // Still the one run: a second ask from the first window joins it.
+      const again = f.call('processes:scan-stuck', undefined, 1)
+      expect(scan).toHaveBeenCalledTimes(1)
+      release(0, SCAN)
+      expect(await a).toEqual({ success: true, data: SCAN })
+      expect(await again).toEqual({ success: true, data: SCAN })
+    })
+
+    it('two windows share a scan: it stops only when the last one waiting on it cancels', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      f.call('processes:scan-stuck', undefined, 1)
+      const b = f.call('processes:scan-stuck', undefined, 2)
+      expect(scan).toHaveBeenCalledTimes(1)
+      expect(await f.call('processes:cancel-scan', undefined, 1)).toEqual({ success: true, data: true })
+      expect(signals[0].aborted).toBe(false)
+      // A second Cancel from the window that already let go changes nothing.
+      expect(await f.call('processes:cancel-scan', undefined, 1)).toEqual({ success: true, data: false })
+      expect(signals[0].aborted).toBe(false)
+      expect(await f.call('processes:cancel-scan', undefined, 2)).toEqual({ success: true, data: true })
+      expect(signals[0].aborted).toBe(true)
+      // Gone: the next Scan starts afresh.
+      f.call('processes:scan-stuck', undefined, 2)
+      expect(scan).toHaveBeenCalledTimes(2)
+      release(0, SCAN)
+      await b
+    })
+
+    it('a stale Cancel, for a scan that has finished, never stops the scan another window started since', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = f.call('processes:scan-stuck', undefined, 1)
+      release(0, SCAN)
+      await a
+      const b = f.call('processes:scan-stuck', undefined, 2)
+      expect(scan).toHaveBeenCalledTimes(2)
+      expect(await f.call('processes:cancel-scan', undefined, 1)).toEqual({ success: true, data: false })
+      expect(signals[1].aborted).toBe(false)
+      release(1, { ...SCAN, totalProcesses: 5 })
+      expect(await b).toEqual({ success: true, data: { ...SCAN, totalProcesses: 5 } })
     })
 
     it('says false when there is no scan to cancel', async () => {
