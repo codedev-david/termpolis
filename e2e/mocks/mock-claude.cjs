@@ -166,6 +166,12 @@ function runWorldAnswer(args, at) {
       // Nothing in the data answers a "why" question: say so and fog the building (spec gap 101).
       lines.splice(1, 1, "The evidence doesn't say why.");
       lines.push('', '```world-actions', JSON.stringify([{ type: 'fog', ids: [building] }]), '```');
+    } else if (/flow/i.test(question) && /
+edge (\S+): /.test(prompt)) {
+      // A flow question: one flow step along the first line the prompt carries (world-ask.spec.ts 6d).
+      const edge = /
+edge (\S+): /.exec(prompt)[1];
+      lines.push('', '```world-actions', JSON.stringify([{ type: 'flow', edgeIds: [edge] }]), '```');
     } else if (building) {
       // [A1] and [A2] pin the steps to the two sentences: the pane plays each as its sentence appears.
       lines[0] += ' [A1]';
