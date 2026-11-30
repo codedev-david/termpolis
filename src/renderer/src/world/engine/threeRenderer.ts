@@ -657,6 +657,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * from the same side, when a panel opens, closes or changes size, or the view is resized), or left
    * where a hand moved it. Its deps are only called once the camera and controls exist.
    */
+  // DIAG (not shipped): when the camera, the names and the searches move, on the wall clock, for the open settle.
+  const dgHost = globalThis as unknown as { __lookDiag?: string[] }
+  if (!dgHost.__lookDiag) dgHost.__lookDiag = []
+  const dgLog = dgHost.__lookDiag
+  const dg = (m: string): void => { if (dgLog.length < 4000) dgLog.push(`${Date.now()} ${m}`) }
+  let dgFlying = false
+  let dgMode = ''
+  let dgLast = 0
+  let dgCam = ''
+  let dgCamMoving = false
+  let dgNamesMoved = false
+  let dgNamesWas = false
+  let dgChanging = 0
+  let dgSlices = 0
+  let dgSliceMs = 0
+  let dgSearchAt = 0
   const rig = createCameraRig<Framing>({
     home: () => ({ pos: v3(overviewPos), target: v3(overviewTarget) }),
     shot: (f) => {
@@ -1882,12 +1898,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dropLook() // a search for the framing before is never applied
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
     endTurn() // a flight ends the idle turn
+    dg(`frame ${ids.join('+')} instant=${instant}`)
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
     wake()
     return flight
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
   function reframe(): void {
+    dg('reframe')
     dropLook() // the search under way was for the panels before: the check below starts one for these, under its rules
     wake()
     applyView(false)
@@ -2513,6 +2531,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const lookShotMs = opts.lookShotMs ?? LOOK_SHOT_MS
   /** Drops the search under way: its queued frame and slice are cancelled, and a slice already running finds none. */
   function dropLook(): void {
+    if (looking) dg('dropLook')
     looking = null
     stopSlices()
   }
@@ -2580,6 +2599,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const start = performance.now()
     const out = sliceOf(l.run, start + lookSliceMs, 1)
     nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
+    dgSlices++
+    dgSliceMs += performance.now() - start
+    if (out) dg(`search landed slices=${dgSlices} sliceMs=${dgSliceMs.toFixed(1)} after=${Date.now() - dgSearchAt}ms held=${out.held}`)
+    else if (l.best?.shot) dg(`best aim slices=${dgSlices} after=${Date.now() - dgSearchAt}ms`)
     if (!out) {
       // A new framing whose own task found no look yet (`best`): its flight sets off in the slice that finds one.
       // (the glide asks for no search: lineShot gives the rig the shot it is handed, `landed`)
@@ -2595,6 +2618,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** The rig heads for `shot`, given as the framing's shot once (lineShot): a flight under way is re-aimed, a still camera glides. */
   function aimAt(shot: Shot): void {
+    dg(`aimAt flying=${rig.flying()}`)
     landed = shot
     try {
       rig.refit()
@@ -2605,6 +2629,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** A relayout or a new world: the search under way ends, the kept close-ups and the world's measure are dropped. */
   function newLayout(): void {
+    dg('newLayout')
     dropLook()
     layoutVersion++
     lineShots.clear()
@@ -2691,6 +2716,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return lineLook(held, e, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }, from, state)
     })
     const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
+    dg(`lineShot ${e.id} recheck=${recheck} kept=${!!kept} ${out ? 'done in task' : 'sliced'} ${(performance.now() - t0).toFixed(1)}ms`)
+    dgSlices = 0
+    dgSliceMs = 0
+    dgSearchAt = Date.now()
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, out)
     dropLook() // one search at a time: a slice queued for one before (a framing's, which the settle's check asks again) never runs
     looking = { e, key, run, best: !recheck && !best.shot ? best : null, paused: false, state }
@@ -3973,6 +4002,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     namesStale = false
     const shown = layLabels()
     const moved = !sameLayout(lastShown, shown)
+    dgNamesMoved = moved
     lastShown = shown
     for (const l of labels) {
       l.o.visible = shown.has(l.key)
@@ -4023,6 +4053,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function drawFrame(): FrameMotion {
     frameNo++
+    const dgNow = Date.now()
+    if (dgLast && dgNow - dgLast > 400) dg(`gap ${dgNow - dgLast}ms before frame ${frameNo}`)
+    dgLast = dgNow
+    if (rig.flying() !== dgFlying) { dgFlying = rig.flying(); dg(dgFlying ? 'flight start' : 'flight end') }
+    if (rig.mode() !== dgMode) { dgMode = rig.mode(); dg(`mode ${dgMode}`) }
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
     // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
@@ -4159,6 +4194,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
+    const dgC = [camera.position.x, camera.position.y, camera.position.z, controls.target.x, controls.target.y, controls.target.z].map((v) => v.toFixed(2)).join(',')
+    const dgM = dgC !== dgCam
+    if (dgM !== dgCamMoving) { dgCamMoving = dgM; dg(dgM ? `cam moving flying=${rig.flying()} frame ${frameNo}` : `cam still frame ${frameNo}`) }
+    dgCam = dgC
+    if (dgNamesMoved !== dgNamesWas) { dgNamesWas = dgNamesMoved; dg(dgNamesMoved ? `names moving frame ${frameNo}` : `names still frame ${frameNo}`) }
+    const dgCh = changes.active()
+    if ((dgCh > 0) !== (dgChanging > 0)) dg(`changing ${dgCh} frame ${frameNo}`)
+    dgChanging = dgCh
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**

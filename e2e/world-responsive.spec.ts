@@ -242,7 +242,9 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  settles still leaves the test its other states. */
 async function still(state: string): Promise<void> {
   const log: string[] = []
+  const dgAt = Date.now()
   const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
+  console.log(`[diag still] ${state} start=${dgAt} settled=${settled} samples: ${log.join(', ')}`)
   expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
 }
 
@@ -1374,7 +1376,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }, path.resolve('.'))
     await page.evaluate((folder) => window.dispatchEvent(new CustomEvent('termpolis:openWorld', { detail: { folder } })), root)
     await expect(page.locator(PANE)).toBeVisible({ timeout: 60_000 })
+    console.log(`[diag open] pane visible at ${Date.now()}`)
     await settled(180_000)
+    console.log(`[diag look] ${await page.evaluate(() => ((globalThis as unknown as { __lookDiag?: string[] }).__lookDiag ?? []).splice(0).join(' | '))}`)
     if (await provisional(root)) {
       await expect.poll(() => provisional(root), { timeout: 240_000 }).toBe(false)
       await settled(180_000)
