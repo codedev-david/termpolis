@@ -150,7 +150,15 @@ jobs:
       # without the coverage denominator.
       - name: Unit tests (with coverage gates)
         if: matrix.os == 'windows-latest'
-        run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+        run: npx vitest run --coverage --retry=2 --exclude tests/electron/stuckProcessesLockdownProof.test.ts --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # Settings ▸ Processes under Windows' own Constrained Language Mode lockdown. The proof sets the machine's
+      # __PSLockdownPolicy, which locks down every PowerShell that starts while it is set, so it runs here alone, in a
+      # vitest process of its own after the rest of the suite, and only this step opts in (lockdownProofGate.ts).
+      - name: Constrained Language Mode proof (Windows lockdown, alone)
+        if: matrix.os == 'windows-latest'
+        env:
+          TERMPOLIS_LOCKDOWN_PROOF: '1'
+        run: npx vitest run tests/electron/stuckProcessesLockdownProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=lockdown-output.json
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
@@ -161,6 +169,7 @@ jobs:
           name: vitest-output-${{ matrix.os }}
           path: |
             test-output.json
+            lockdown-output.json
             coverage/
           retention-days: 7
 
