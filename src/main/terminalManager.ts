@@ -108,6 +108,8 @@ const processes = new Map<string, PtyProcess>()
  *  the writes main made to it and `promptTyped` is that count at its latest verified prompt: a prompt printed before the last write
  *  may not be where that write lands (terminalBaselineReady). */
 const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number }>()
+const DIAG_T = new Map<string, string[]>()
+const dt = (id: string, e: string): void => { const a = DIAG_T.get(id) ?? []; a.push((Date.now() % 1000000) + ' ' + e); if (a.length > 80) a.shift(); DIAG_T.set(id, a) }
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -354,8 +356,9 @@ export function spawnTerminal(
     if (kind === 'prompt') {
       promptSeen(id)
       marking.promptTyped = marking.typed
+      dt(id, 'P e' + proofToken(id).epoch + ' ty' + marking.typed)
       if (process.platform === 'win32') askBaseline(id)
-    } else if (kind === 'accepted') acceptedSeen(id)
+    } else if (kind === 'accepted') { acceptedSeen(id); dt(id, 'A ty' + marking.typed) }
   })
   const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
   promptFilters.set(id, marking)
@@ -550,6 +553,7 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 }
 
 export function writeToTerminal(id: string, data: string): void {
+  dt(id, 'm ' + JSON.stringify(String(data).slice(0, 16)))
   noteTerminalWritten(id)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
@@ -559,7 +563,7 @@ export function writeToTerminal(id: string, data: string): void {
  *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435). */
 export function noteTerminalWritten(id: string): void {
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
-  if (marking) marking.typed++
+  if (marking) { marking.typed++; dt(id, 'W' + marking.typed) }
 }
 
 /** A relaunch holds terminal `id` until `until` (0: no longer): what the renderer types straight to the pty host must go
@@ -701,6 +705,7 @@ export function terminalInputHolder(id: string): Promise<InputHolder | null> {
   return inputHolder(shellPid, proc.executable, tty, process.platform).then((h) => {
     if (!h) return h
     if (processes.get(id) === proc) observeHolder(id, token, h, shellPid)
+    dt(id, 'H ' + JSON.stringify(token) + ' sh' + h.shell + ' n' + (h.pids ? h.pids.length : -1) + ' o' + h.own + ' now' + JSON.stringify(proofToken(id)) + ' br' + baselineReady(id))
     return { ...h, epoch: token.epoch }
   })
 }
@@ -736,12 +741,13 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
   const proc = processes.get(id)
   const marking = proc ? promptFilters.get(id) : undefined
   if (!marking) return false
+  dt(id, 'BR? ty' + marking.typed + ' pty' + marking.promptTyped + ' m' + marking.marked)
   if (process.platform !== 'win32' || !marking.marked) return true
   const until = Date.now() + capMs
   for (;;) {
     if (processes.get(id) !== proc) return false
-    if (marking.promptTyped === marking.typed && baselineReady(id)) return true
-    if (Date.now() >= until) return false
+    if (marking.promptTyped === marking.typed && baselineReady(id)) { dt(id, 'BR true ty' + marking.typed); return true }
+    if (Date.now() >= until) { dt(id, 'BR timeout ty' + marking.typed + ' pty' + marking.promptTyped + ' br' + baselineReady(id)); return false }
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }
@@ -761,7 +767,7 @@ export async function announceAgent(id: string, spawn: unknown, pid: unknown): P
   const ok = announceClaim(id, token, h, proc.pty.pid, pid)
   const m = promptFilters.get(id)
   DIAG_ANNOUNCE.why += ' marking=' + JSON.stringify(m ? { typed: m.typed, promptTyped: m.promptTyped, marked: m.marked, state: m.filter?.state() } : null) +
-    ' tokenNow=' + JSON.stringify(proofToken(id))
+    ' tokenNow=' + JSON.stringify(proofToken(id)) + ' trace=' + JSON.stringify(DIAG_T.get(id) ?? [])
   return ok ? 'ok' : 'unproven'
 }
 
