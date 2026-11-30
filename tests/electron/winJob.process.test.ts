@@ -400,10 +400,12 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     const job = addon.createJob()
     const pid = startOutside()
     expect(isAlive(pid), 'the sleeper should be running').toBe(true)
-    expect(addon.assign(job, pid + 0.5), `assign(job, ${pid} + 0.5)`).toBe(87)
-    expect(addon.activeCount(job), 'a fraction joined nothing').toBe(0)
-    expect(addon.assign(job, 2 ** 32 + pid), `assign(job, 2^32 + ${pid})`).toBe(87)
-    expect(addon.activeCount(job), '2^32 above a pid joined nothing').toBe(0)
+    // 2^32 above first, while the job is still empty, and soft, so each guard's case is reported on its own: with
+    // both guards gone, 2^32 + pid wraps to pid and joins; with only the round trip gone, pid + 0.5 joins.
+    expect.soft(addon.assign(job, 2 ** 32 + pid), `assign(job, 2^32 + ${pid})`).toBe(87)
+    expect.soft(addon.activeCount(job), '2^32 above a pid joined nothing').toBe(0)
+    expect.soft(addon.assign(job, pid + 0.5), `assign(job, ${pid} + 0.5)`).toBe(87)
+    expect.soft(addon.activeCount(job), 'a fraction joined nothing').toBe(0)
     // The positive control: the same pid, whole, is assignable, so the 87s above were the guards and not the pid.
     expect(addon.assign(job, pid)).toBe(0)
     expect(addon.activeCount(job)).toBe(1)
