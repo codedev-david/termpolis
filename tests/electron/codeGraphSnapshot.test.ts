@@ -129,7 +129,7 @@ describe('graphSnapshot', () => {
     expect(graphSnapshot('nope', 'C:/r', { structureOnly: true })).toEqual({ root: 'C:/r', files: [], symbols: [], callEdges: [], fileImports: {} })
   })
 
-  it('says a full build is under way until it ends, overlapping builds and a failed listing included, while the graph holds only the files read so far', async () => {
+  it('says a full build is under way until it ends, overlapping builds and a failed listing included, the graph read meanwhile being the one before it (WP6 R3-2)', async () => {
     const cg = await import('../../src/main/codeGraph')
     expect(cg.graphSweeping('k')).toBe(false)
     let release!: () => void
@@ -145,7 +145,7 @@ describe('graphSnapshot', () => {
     await expect.poll(() => reads).toBe(2)
     expect(cg.graphSweeping('k')).toBe(true)
     expect(cg.graphSweeping('other')).toBe(false)
-    expect(graphSnapshot('k', 'C:/repo/src', { structureOnly: true }).files).toEqual(['a.ts']) // part of the project
+    expect(graphSnapshot('k', 'C:/repo/src', { structureOnly: true }).files).toEqual([]) // the graph before it, never a part
     const second = cg.buildCodeGraph({ listFiles: async () => { throw new Error('no git') }, readFile: async () => '' }, 'k')
     await second
     expect(cg.graphSweeping('k')).toBe(true) // the first is still running

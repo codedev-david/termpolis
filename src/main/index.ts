@@ -2800,7 +2800,7 @@ ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
 })
 ipcMain.handle('memory:anomalies', async (_, opts?: { limit?: number }) => { try { return ok({ anomalies: getAnomalies(opts?.limit ?? 100), total: anomalyCount() }) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:stats', async () => { try { return ok(codeGraphStats()) } catch (e: any) { return err(e.message) } })
-ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(codeExplore(opts?.query || '')) } catch (e: any) { return err(e.message) } })
+ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(await codeExplore(opts?.query || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:search', async (_, opts: { query?: string; limit?: number }) => { try { return ok(codeSymbols(opts?.query, opts?.limit ?? 50)) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:callers', async (_, opts: { name: string }) => { try { return ok(codeCallers(opts?.name || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:impact', async (_, opts: { name: string }) => { try { return ok(codeImpact(opts?.name || '')) } catch (e: any) { return err(e.message) } })
@@ -2956,9 +2956,13 @@ const worldClient = createWorldClient(undefined, {
     // the project is under way the graph holds only the files read so far (a terminal opened in the folder
     // starts one), and a world compiled from that would map part of the project: the world lists it itself. A graph
     // saved before this format (WP6 W2-3: an oversized file left out, a file linked out of the folder kept) is never
-    // the world's either: the world lists the folder, and the graph is built again in the background below.
-    const snap = graphSnapshot(key, root, { structureOnly: true })
-    if (snap.files.length > 0 && !graphSweeping(key) && !graphStale(key)) return snap
+    // the world's either: the world lists the folder, and the graph is built again in the background below. Nothing
+    // is built from such a graph before that is known (WP6 R3-1): one saved in another format may not even have the
+    // shape a snapshot reads, and a throw there would leave the folder no world at all.
+    if (!graphSweeping(key) && !graphStale(key)) {
+      const snap = graphSnapshot(key, root, { structureOnly: true })
+      if (snap.files.length > 0) return snap
+    }
     const built = await worldClient.snapshotFromFiles(root)
     void worldClient.whenCompiled(root).then(() => indexInBackground(root))
     // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.

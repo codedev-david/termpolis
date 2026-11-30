@@ -31,10 +31,10 @@ describe('code_* MCP dispatch', () => {
 
 describe('code graph — the wired handler path over a real index', () => {
   const src = 'export function alpha() {\n  return beta()\n}\nexport function beta() { return 1 }\nexport function gamma() { return alpha() }'
-  it('code_explore returns source + callees; code_impact returns the blast radius', () => {
+  it('code_explore returns source + callees; code_impact returns the blast radius', async () => {
     indexFileContent('a.ts', src)
     rebuildEdges()
-    const res = codeExplore('alpha', () => src) // the exact call index.ts codeExplore handler makes
+    const res = await codeExplore('alpha', () => src) // the exact call index.ts codeExplore handler makes
     expect(res?.symbol.name).toBe('alpha')
     expect(res?.source).toContain('return beta()')
     expect(res?.callees.map((s) => s.name)).toContain('beta')
