@@ -157,6 +157,11 @@ jobs:
       # node_modules and lands a fraction lower on the razor-thin branch gate).
       - name: Copy tree-sitter grammars
         run: node scripts/copy-grammars.cjs
+      # The Windows Job Object addon (PRC2). winJob.process.test.ts and winjobStatic.test.ts FAIL on Windows CI when
+      # it is missing (they skip everywhere else), so it is built here, with the node-gyp already in the lockfile.
+      - name: Build the Job Object addon (Windows)
+        if: matrix.os == 'windows-latest'
+        run: npx node-gyp rebuild -C native/winjob --arch=x64
       # The accounts tests (accountsChooserE2eMock, signInSessionPty, accountsSignIn, realPtyLoad,
       # accountsUiE2eMock) start shells and mock CLIs on a REAL node-pty. On macOS node-pty forks
       # through its prebuilt spawn-helper, which npm can extract without +x, and every spawn then

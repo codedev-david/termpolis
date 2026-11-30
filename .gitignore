@@ -78,3 +78,6 @@ mobile/store/shots/
 
 # Router evaluation output (prompts from local transcripts)
 .router-eval/
+
+# The Job Object addon (native/winjob), built by node-gyp in CI
+native/winjob/build/
