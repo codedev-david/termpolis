@@ -83,6 +83,11 @@ const BASIC_NOTE =
   'lines and parent processes nothing can be checked, so nothing is marked stuck and nothing can be ended here. ' +
   'Press Refresh to try again.'
 
+/** How long it has run, or that its start time could not be read (0): an age from 0 would be decades. */
+function ageText(p: { created: number; ageMs: number }): string {
+  return p.created === 0 ? 'start time unknown' : `up ${formatAge(p.ageMs)}`
+}
+
 /** One basic-list line: the agent or Git label when it has one, then name, pid, frozen, age, CPU and memory. */
 function basicLine(p: BasicProcessView): string {
   const label = p.kind === 'agent' && p.agent ? AGENT_LABEL[p.agent] : p.kind === 'git' ? 'Git' : null
@@ -91,7 +96,7 @@ function basicLine(p: BasicProcessView): string {
     p.name,
     `pid ${p.pid}`,
     p.frozen ? 'frozen' : null,
-    `up ${formatAge(p.ageMs)}`,
+    ageText(p),
     `CPU ${formatCpu(p.cpuSec)}`,
     formatBytes(p.memBytes),
   ]
@@ -146,7 +151,7 @@ function ProcessRow({
           {p.mcp && <span className="px-1.5 rounded bg-[#1e3a5f] text-[#9cdcfe]">MCP</span>}
         </div>
         <div className="text-xs text-[#9ca3af] mt-0.5">
-          {ownerLabel(p)} · up {formatAge(p.ageMs)} · CPU {formatCpu(p.cpuSec)} · {formatBytes(p.memBytes)}
+          {ownerLabel(p)} · {ageText(p)} · CPU {formatCpu(p.cpuSec)} · {formatBytes(p.memBytes)}
           {p.treeSize > 1 && ` · +${p.treeSize - 1} child process${p.treeSize === 2 ? '' : 'es'}`}
           {p.serving.length > 0 && ` · serving port ${p.serving.join(', ')}`}
         </div>
@@ -276,6 +281,8 @@ export function ProcessesSettings(): JSX.Element {
   // someone presses Scan or Refresh (tests/electron/endpointActivityGuard.test.ts).
 
   const basic = scan?.basic
+  // Part of the list only: rows are shown, but nothing can be selected or ended from it.
+  const incomplete = !!scan?.incomplete
   const rows = scan?.processes ?? []
   const selectedRows = rows.filter((p) => selected.has(processKey(p)))
   const stuckRows = rows.filter((p) => p.stuck)
@@ -425,7 +432,9 @@ export function ProcessesSettings(): JSX.Element {
               basic list instead, and none of the above can be checked. It lists Git and AI agent programs in your
               Windows session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd
               and PowerShell count as tools here), which can include one of Termpolis&apos;s own terminal shells.
-              Nothing in it is marked stuck, and nothing can be ended from it.
+              Nothing in it is marked stuck, and nothing can be ended from it. Where PowerShell is locked down
+              (Constrained Language Mode, set by some companies&apos; security policies), there is no basic list: a
+              scan whose WMI does not answer fails after 5 minutes instead.
             </p>
             <p>
               Processes in other Windows sessions (other users&apos; processes on macOS and Linux) are not
@@ -517,7 +526,7 @@ export function ProcessesSettings(): JSX.Element {
             <button
               type="button"
               data-testid="processes-kill-selected"
-              disabled={busy || selectedRows.length === 0}
+              disabled={busy || incomplete || selectedRows.length === 0}
               onClick={(e) => ask('selected', e.currentTarget)}
               className={DANGER}
             >
@@ -526,7 +535,7 @@ export function ProcessesSettings(): JSX.Element {
             <button
               type="button"
               data-testid="processes-kill-stuck"
-              disabled={busy || stuckRows.length === 0}
+              disabled={busy || incomplete || stuckRows.length === 0}
               onClick={(e) => ask('stuck', e.currentTarget)}
               className={BUTTON}
             >
@@ -589,9 +598,12 @@ export function ProcessesSettings(): JSX.Element {
           )}
 
           {rows.length === 0 ? (
-            <p className="text-xs text-[#98c379]" data-testid="processes-empty">
-              Nothing stuck. No headless agents, frozen git or orphaned leftovers were found.
-            </p>
+            // An incomplete list proves nothing about what is missing from it; its warning says so.
+            !incomplete && (
+              <p className="text-xs text-[#98c379]" data-testid="processes-empty">
+                Nothing stuck. No headless agents, frozen git or orphaned leftovers were found.
+              </p>
+            )
           ) : (
             GROUPS.map((g) => {
               const members = rows.filter((p) => p.category === g.id)
@@ -610,7 +622,7 @@ export function ProcessesSettings(): JSX.Element {
                       data-testid={`processes-select-all-${g.id}`}
                       aria-label={`Select all ${g.title}`}
                       checked={all}
-                      disabled={busy}
+                      disabled={busy || incomplete}
                       onChange={() => toggle(keys, !all)}
                     />
                     {g.title} ({members.length})
@@ -627,7 +639,7 @@ export function ProcessesSettings(): JSX.Element {
                           p={p}
                           platform={scan.platform}
                           checked={selected.has(k)}
-                          disabled={busy}
+                          disabled={busy || incomplete}
                           onToggle={() => toggle([k], !selected.has(k))}
                         />
                       )

@@ -56,6 +56,8 @@ export interface ProcRecord {
   suspended: boolean
   /** Windows session id or POSIX uid. Only processes in the app's own scope are ever listed. */
   scope?: number
+  /** `cmd` was cut at MAX_CMDLINE_CHARS (or one fewer, to keep a surrogate pair whole), so its last word may be partial. */
+  cmdCut?: true
 }
 
 export interface ProcSnapshot {
@@ -80,6 +82,12 @@ export interface ProcSnapshot {
   basic?: true
   /** Windows basic only: how many processes Get-Process saw. `procs` holds only the few the basic list can name. */
   seen?: number
+  /**
+   * Windows only: the list did not end with its own count of rows and errors, or that count did not match, or a row
+   * could not be read, or the scan was killed or timed out. A missing parent may only be a missing row, so nothing
+   * is classified as orphaned or stuck, and a kill refuses every target.
+   */
+  incomplete?: true
 }
 
 export interface StuckProcess {
@@ -119,6 +127,8 @@ export interface StuckClassification {
   warnings: string[]
   /** Made from a basic snapshot: there are no rows, and a kill refuses every target. */
   basic?: true
+  /** Made from an incomplete snapshot: rows are listed, none is orphaned or stuck, and a kill refuses every target. */
+  incomplete?: true
 }
 
 /** One entry of the basic list: a process found by name, or frozen, with nothing known about its parent. */
@@ -143,6 +153,8 @@ export interface StuckScan {
   warnings: string[]
   /** Only when WMI did not answer: the basic list, frozen first, then oldest. `processes` is then empty. */
   basic?: BasicProcess[]
+  /** Windows did not return the whole list: the rows are shown, nothing is orphaned or stuck, nothing can be ended. */
+  incomplete?: true
 }
 
 export interface StuckKillTarget {
@@ -674,16 +686,20 @@ function homePatterns(home: string): RegExp[] {
  * can be too short for any pattern to recognise, and it is still half a secret. The OS readers cut
  * at the same length, so a command line that long may already have lost its end.
  */
-function capCommandLine(cmd: string): string {
-  if (cmd.length < MAX_CMDLINE_CHARS) return cmd
-  const cut = cmd.slice(0, MAX_CMDLINE_CHARS)
-  return cut.slice(0, cut.search(/\s\S*$/) + 1)
+function capCommandLine(cmd: string, cut: boolean): string {
+  if (!cut) return cmd
+  const head = cmd.slice(0, MAX_CMDLINE_CHARS)
+  return head.slice(0, head.search(/\s\S*$/) + 1)
 }
 
-/** A command line fit to show: the real command, secrets masked, home shortened to `~`, capped. */
-export function displayCommand(cmd: string, homeDir = ''): string {
+/**
+ * A command line fit to show: the real command, secrets masked, home shortened to `~`, capped. `cut` says the command
+ * line was already cut (ProcRecord.cmdCut), which a line cut one short of MAX_CMDLINE_CHARS cannot show by its length;
+ * without it, only a line that long counts as cut.
+ */
+export function displayCommand(cmd: string, homeDir = '', cut = cmd.length >= MAX_CMDLINE_CHARS): string {
   // Mask first: redactSecrets stops a quoted value at its first space and would leave the rest.
-  let s = redactSecrets(maskCommandSecrets(unwrapEval(capCommandLine(cmd), cmd.length >= MAX_CMDLINE_CHARS)))
+  let s = redactSecrets(maskCommandSecrets(unwrapEval(capCommandLine(cmd, cut), cut)))
   for (const re of homePatterns(homeDir)) s = s.replace(re, '~')
   s = s.replace(/\s+/g, ' ').trim()
   return s.length > MAX_COMMAND_CHARS ? `${s.slice(0, MAX_COMMAND_CHARS)}…` : s
@@ -707,35 +723,82 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$/
+
 /**
- * A start time as Windows PowerShell's ConvertTo-Json writes a date, `/Date(<ms since 1970, UTC>)/` or, for a local
- * time, `/Date(<ms>+hhmm)/` (the ms are UTC either way, so the offset is not added), or as an ISO string (PowerShell
- * 7). A date PowerShell wrapped with notes of its own comes out as an object, `{"value":"/Date(<ms>)/",...}`: its
- * `value` is read the same way. Anything else reads as 0, as a missing start time did in v1.63.2.
+ * An ISO 8601 date and time as `Get-Date -Format o` writes it (Constrained Language Mode, R4): the same digits on every
+ * culture, with the PC's offset (`-08:00`), a `Z`, or no zone (the PC's own time). Read strictly: a field out of
+ * range or a day the month does not have is 0, never a date Date.parse would guess at.
+ */
+function isoDate(v: string): number {
+  const m = ISO_DATE_RE.exec(v)
+  if (!m) return 0
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number)
+  const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return 0
+  // A real day: Feb 30 rolls into March.
+  if (new Date(Date.UTC(y, mo - 1, d)).getUTCDate() !== d) return 0
+  const zone = m[8]
+  if (!zone) return new Date(y, mo - 1, d, h, mi, s, ms).getTime()
+  let off = 0
+  if (zone !== 'Z') {
+    const oh = Number(zone.slice(1, 3))
+    const om = Number(zone.slice(4, 6))
+    if (oh > 14 || om > 59) return 0
+    off = (zone[0] === '-' ? -1 : 1) * (oh * 60 + om) * 60_000
+  }
+  return Date.UTC(y, mo - 1, d, h, mi, s, ms) - off
+}
+
+/**
+ * A start time. Constrained Language Mode writes it as an ISO string (isoDate). Windows PowerShell's ConvertTo-Json
+ * writes a date as `/Date(<ms since 1970, UTC>)/` or, for a local time, `/Date(<ms>+hhmm)/` (the ms are UTC either
+ * way, so the offset is not added); a date PowerShell wrapped with notes of its own comes out as an object,
+ * `{"value":"/Date(<ms>)/",...}`, whose `value` is read the same way. Anything else is 0: the start time is unknown,
+ * which the panel says, and a kill of that row is refused.
  */
 function wmiDate(v: unknown): number {
   if (isRecord(v) && typeof v.value === 'string') return wmiDate(v.value)
   if (typeof v !== 'string') return 0
   const ms = /^\/Date\((\d+)(?:[+-]\d{4})?\)\/$/.exec(v)
   if (ms) return Number(ms[1])
-  const iso = Date.parse(v)
-  return Number.isFinite(iso) ? iso : 0
+  return isoDate(v)
 }
 
 /** One row of the PowerShell scanner's JSON, or null when it has no usable pid. */
 function windowsRecord(e: unknown): ProcRecord | null {
   if (!isRecord(e) || typeof e.i !== 'number' || !Number.isInteger(e.i) || e.i < 0) return null
+  const raw = typeof e.c === 'string' ? e.c : ''
+  const cmd = cutCommandLine(raw)
   return {
     pid: e.i,
     ppid: num(e.p),
     name: (typeof e.n === 'string' ? e.n : '').toLowerCase().replace(/\.exe$/, ''),
-    cmd: typeof e.c === 'string' ? cutCommandLine(e.c) : '',
+    cmd,
     created: Math.max(0, e.t === undefined ? wmiDate(e.d) : num(e.t)),
     cpuSec: (num(e.u) + num(e.k)) / 1e7,
     memBytes: num(e.m),
     suspended: e.s === true,
     scope: num(e.x),
+    // FullLanguage cuts in PowerShell and says so (z); Constrained Language Mode sends it whole and it is cut here.
+    ...(e.z === 1 || cmd.length < raw.length ? { cmdCut: true as const } : {}),
   }
+}
+
+/** The count line, the last non-blank line of a whole list: `{"end":<rows written>,"e":<WMI errors>}`, or null. */
+function endCount(lines: string[]): { end: number; e: number } | null {
+  let last = lines.length - 1
+  while (last >= 0 && !lines[last].trim()) last--
+  const text = last >= 0 ? lines[last].trim() : ''
+  if (!text.startsWith(`${END_MARKER} `)) return null
+  let v: unknown
+  try {
+    v = JSON.parse(text.slice(END_MARKER.length + 1))
+  } catch {
+    return null
+  }
+  if (!isRecord(v) || !Number.isInteger(v.end) || !Number.isInteger(v.e) || (v.end as number) < 0 || (v.e as number) < 0) return null
+  return { end: v.end as number, e: v.e as number }
 }
 
 /**
@@ -743,16 +806,23 @@ function windowsRecord(e: unknown): ProcRecord | null {
  * line, so a row that cannot be read costs that row alone, and says how many it dropped. Otherwise the output is one
  * JSON array, sliced from the first `[` to the last `]` because a UTF-8 console can prefix a BOM and a host can print
  * a stray line around it.
+ *
+ * Either way a whole list ends with END_MARKER and its count: how many rows the pass wrote and how many WMI errors it
+ * saw. `complete` is true only when that is the last line, it counts every row (read or dropped), no row was dropped
+ * and WMI reported no error. Anything less means a missing parent may be a missing row (see ProcSnapshot.incomplete).
  */
-export function parseWindowsList(stdout: string): { procs: ProcRecord[]; dropped: number } {
+export function parseWindowsList(stdout: string): { procs: ProcRecord[]; dropped: number; complete: boolean } {
   const lines = stdout.split(/\r?\n/)
+  const count = endCount(lines)
+  const whole = (procs: ProcRecord[], dropped: number): boolean =>
+    count !== null && count.end === procs.length + dropped && dropped === 0 && count.e === 0
   const at = lines.findIndex((l) => l.replace(/^\uFEFF/, '').trim() === ROW_LIST_MARKER)
   if (at >= 0) {
     const procs: ProcRecord[] = []
     let dropped = 0
     for (const line of lines.slice(at + 1)) {
       const text = line.trim()
-      if (!text) continue
+      if (!text || text.startsWith(END_MARKER)) continue
       let row: ProcRecord | null = null
       try {
         row = windowsRecord(JSON.parse(text))
@@ -765,7 +835,7 @@ export function parseWindowsList(stdout: string): { procs: ProcRecord[]; dropped
     if (procs.length === 0) {
       throw new Error(dropped ? 'Could not list processes: PowerShell returned a list that could not be read' : 'Could not list processes: PowerShell returned nothing')
     }
-    return { procs, dropped }
+    return { procs, dropped, complete: whole(procs, dropped) }
   }
   const start = stdout.indexOf('[')
   const end = stdout.lastIndexOf(']')
@@ -777,11 +847,13 @@ export function parseWindowsList(stdout: string): { procs: ProcRecord[]; dropped
     throw new Error('Could not list processes: PowerShell returned a list that could not be read')
   }
   const procs: ProcRecord[] = []
+  let dropped = 0
   for (const e of rows) {
     const row = windowsRecord(e)
     if (row) procs.push(row)
+    else dropped++
   }
-  return { procs, dropped: 0 }
+  return { procs, dropped, complete: whole(procs, dropped) }
 }
 
 /** parseWindowsList's processes. */
@@ -857,14 +929,15 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
   const argsByPid = new Map<number, string>()
   for (const line of argsOut.split(/\r?\n/)) {
     const m = PS_ARGS_RE.exec(line)
-    if (m) argsByPid.set(Number(m[1]), cutCommandLine(m[2].trim()))
+    if (m) argsByPid.set(Number(m[1]), m[2].trim())
   }
   const out: ProcRecord[] = []
   for (const line of statOut.split(/\r?\n/)) {
     const m = PS_STAT_RE.exec(line)
     if (!m || m[4].startsWith('Z')) continue
     const pid = Number(m[1])
-    const cmd = argsByPid.get(pid) ?? ''
+    const raw = argsByPid.get(pid) ?? ''
+    const cmd = cutCommandLine(raw)
     // macOS prints the executable's full path, and a login shell's argv0 starts with '-'.
     let name = path.posix.basename(m[8].trim()).toLowerCase().replace(/^-/, '')
     // Linux truncates comm to 15 characters: git-remote-https would read as git-remote-http.
@@ -882,6 +955,7 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
       memBytes: Number(m[7]) * 1024,
       suspended: /^[Tt]/.test(m[4]),
       scope: Number(m[3]),
+      ...(cmd.length < raw.length ? { cmdCut: true as const } : {}),
     })
   }
   return out
@@ -891,12 +965,20 @@ export function parsePosixProcesses(statOut: string, argsOut: string, takenAt: n
 export const BASIC_LIST_MARKER = 'TERMPOLIS-BASIC-LIST '
 /** The line Constrained Language Mode prints in front of its rows, one JSON row per line. */
 export const ROW_LIST_MARKER = 'TERMPOLIS-ROWS'
-/** PowerShell's -replace that keeps printable ASCII only, every other character a `?`. */
-const ASCII_ONLY = "-replace '[^\\x20-\\x7E]','?'"
+/** The last line of a whole list, then its count as JSON: `{"end":<rows written>,"e":<WMI errors>}`. */
+export const END_MARKER = 'TERMPOLIS-END'
 /** The marker, then how many processes Get-Process saw. */
 const BASIC_COUNT_RE = /^TERMPOLIS-BASIC-LIST (\d+) /
 export const SCAN_CANCELLED = 'Scan cancelled.'
 export const BASIC_KILL_REFUSED = "Windows' process details service did not answer, so it could not be checked"
+export const INCOMPLETE_WARNING =
+  'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.'
+export const TIMED_OUT_PARTIAL_WARNING =
+  `Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to finish the process list, so it is incomplete: nothing is marked orphaned or stuck, ` +
+  'and nothing can be ended from this scan. Press Refresh to try again.'
+export const INCOMPLETE_KILL_REFUSED = 'Windows did not return the whole process list, so it could not be checked'
+export const START_UNKNOWN_KILL_REFUSED = 'start time unknown, so a reused pid could not be ruled out'
+const TIMEOUT_MESSAGE = `Could not list processes: Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to answer. Press Scan to try again.`
 
 /**
  * The scan where PowerShell is not in FullLanguage (see windowsScanScript): Get-Process for the suspended flags, then
@@ -908,18 +990,29 @@ export const BASIC_KILL_REFUSED = "Windows' process details service did not answ
  *
  * The console stays on its code page there, and the proc host reads stdout as UTF-8. On a double-byte code page
  * (Japanese CP932 among them) a character's second byte can be 0x5C, a backslash, which broke the JSON, so one name
- * listed nothing at all. So the name and the command line keep printable ASCII only, anything else a `?`, which every
- * code page writes as the same bytes. And each row is a JSON line of its own after ROW_LIST_MARKER, so a row that
- * still cannot be read costs that row alone, and the scan says how many.
+ * listed nothing at all. So each whole row, once ConvertTo-Json has written it, keeps printable ASCII only, anything
+ * else a `?`, which every code page writes as the same bytes. ConvertTo-Json writes its escapes in ASCII, so a `?`
+ * never lands inside one and the row stays JSON. It is -creplace: -replace ignores case, and K (U+212A) and İ
+ * (U+0130) fold to ASCII letters, so they passed. The start time is `Get-Date -Format o`, one invariant ASCII string,
+ * never a DateTime object. And each row is a JSON line of its own after ROW_LIST_MARKER, so a row that still cannot
+ * be read costs that row alone, and the scan says how many.
+ *
+ * Last comes END_MARKER with how many rows it wrote and how many errors WMI reported: a list without it, or with
+ * another count, is incomplete (parseWindowsList), since a missing parent row would make its child look orphaned.
  */
+/** The WMI fields both passes read. */
+const WMI_PROPS = 'ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId'
+
 const CLM_SCAN =
   `'${ROW_LIST_MARKER}'; ` +
   '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
   "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
   "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-  'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-  `ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = ('' + $w.Name) ${ASCII_ONLY}; c = ('' + $w.CommandLine) ${ASCII_ONLY}; d = $w.CreationDate; ` +
-  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }"
+  `$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ${WMI_PROPS} -ErrorVariable ce) { $j++; ` +
+  "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
+  "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; " +
+  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
+  `'${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })`
 
 /** The agents' own program names, as agentByName knows them. */
 const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
@@ -938,7 +1031,8 @@ const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
  * only: no fallback there, only the 300 s backstop. It cannot raise its own priority or set the console to UTF-8;
  * the console stays on its code page.
  *
- * In FullLanguage it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, and
+ * In FullLanguage it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, which
+ * hands back its count (END_MARKER, as in CLM_SCAN) after the rows; a command line cut there says so (`z`). And it
  * meanwhile reads `Get-Process` for the suspended flag. That reads only what v1.63.2 read, the ids and the thread
  * states in Get-Process's snapshot, so no process is opened. WMI gets CIM_WAIT_MS, timed by a stopwatch started once
  * PowerShell is running, so a slow PowerShell start does not eat into it. An answer gives the full list. No answer,
@@ -966,19 +1060,22 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
     '$w0 = [Diagnostics.Stopwatch]::StartNew(); ' +
     "$q = [powershell]::Create().AddScript({ param($d) $ErrorActionPreference='SilentlyContinue'; if ($d -gt 0) { Start-Sleep -Seconds $d }; " +
     "$e = [datetime]'1970-01-01'; " +
-    'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-    `$c = [string]$w.CommandLine; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}); ` +
+    `$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ${WMI_PROPS} -ErrorVariable ce) { $j++; ` +
+    `$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $y = 1; $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}); ` +
     `if ([char]::IsHighSurrogate($c, ${MAX_CMDLINE_CHARS - 1})) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS - 1}) } }; ` +
     '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
     '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
-    'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId } } ' +
-    `}).AddArgument(${delay}); $h = $q.BeginInvoke(); ` +
+    'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; z = $y } }; ' +
+    `[pscustomobject]@{ end = $j; e = @($ce).Count } }).AddArgument(${delay}); $h = $q.BeginInvoke(); ` +
     '$a = @(Get-Process); $s = @{}; foreach ($p in $a) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
     "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
     'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
     `$r = @(); if ($h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, ${CIM_WAIT_MS} - $w0.ElapsedMilliseconds))) { try { $r = @($q.EndInvoke($h)) } catch {} }; ` +
+    // The runspace's last object is its count, not a row.
+    '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; ' +
     'if ($r.Count -gt 0) { $o = foreach ($w in $r) { [pscustomobject]@{ i = $w.i; p = $w.p; n = $w.n; c = $w.c; t = $w.t; ' +
-    'u = $w.u; m = $w.m; x = $w.x; s = [bool]$s.ContainsKey([string]$w.i) } }; ConvertTo-Json -InputObject @($o) -Compress } ' +
+    'u = $w.u; m = $w.m; x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }; ConvertTo-Json -InputObject @($o) -Compress; ' +
+    `if ($fin) { '${END_MARKER} ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } ` +
     "else { $e = [datetime]'1970-01-01'; " +
     '$me = -1; foreach ($p in $a) { if ($p.Id -eq $PID) { $me = $p.SessionId } }; ' +
     `$g = ${list(AGENT_NAMES)}; $z = ${list([...SHELLS, ...TOOLS, ...RUNTIMES, ...WRAPPER_NAMES])}; ` +
@@ -1227,24 +1324,36 @@ export async function takeProcessSnapshot(deps: StuckScanDeps = {}): Promise<Pro
       run(runner, path.win32.join(root, 'System32', 'NETSTAT.EXE'), ['-ano'], signal),
     ])
     stopIfCancelled()
+    const le = list.r.error as { message: string; killed?: boolean; signal?: string } | undefined
+    // Killed at the backstop: whatever it printed is only part of the list, the marker included.
+    const timedOut = !!le && (!!le.killed || !!le.signal || /timed out/i.test(le.message))
     if (list.r.error && !list.r.stdout.includes('[') && !list.r.stdout.includes(ROW_LIST_MARKER)) {
-      const e = list.r.error as { message: string; killed?: boolean; signal?: string }
-      if (e.killed || e.signal || /timed out/i.test(e.message)) {
-        throw new Error(`Could not list processes: Windows took longer than ${SCAN_TIMEOUT_MS / 1000} seconds to answer. Press Scan to try again.`)
-      }
-      throw new Error(`Could not list processes: ${failure(list.r)}`)
+      throw new Error(timedOut ? TIMEOUT_MESSAGE : `Could not list processes: ${failure(list.r)}`)
     }
     let listening: Map<number, number[]> | null = null
     // A netstat that timed out or was killed printed only part of the table.
     if (net.error && (!net.stdout.trim() || net.error.killed || net.error.signal)) warnings.push(PORTS_UNKNOWN)
     else listening = parseNetstat(net.stdout)
-    const { procs, dropped } = parseWindowsList(list.r.stdout)
+    let parsed: ReturnType<typeof parseWindowsList>
+    try {
+      parsed = parseWindowsList(list.r.stdout)
+    } catch (e) {
+      // Nothing readable before the kill.
+      if (timedOut) throw new Error(TIMEOUT_MESSAGE)
+      throw e
+    }
+    const { procs, dropped, complete } = parsed
     if (dropped > 0) warnings.push(unreadRowsWarning(dropped))
     // WMI did not answer: no command lines, so no Git Bash install is asked about its processes either.
     const head = list.r.stdout.trimStart()
     if (head.startsWith(BASIC_LIST_MARKER)) {
       const seen = BASIC_COUNT_RE.exec(head)
       return { procs, listening, takenAt: list.at, platform, warnings, basic: true, ...(seen ? { seen: Number(seen[1]) } : {}) }
+    }
+    // Shown, but nothing is orphaned or stuck in it, so no Git Bash install is asked about its processes either.
+    if (!complete || timedOut) {
+      warnings.push(timedOut ? TIMED_OUT_PARTIAL_WARNING : INCOMPLETE_WARNING)
+      return { procs, listening, takenAt: list.at, platform, warnings, incomplete: true }
     }
     const msysParents = await findMsysParents(procs, runner, env, deps.selfPid ?? process.pid, warnings, signal)
     stopIfCancelled()
@@ -1304,9 +1413,10 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
   const warnings = [...snap.warnings]
   const self = byPid.get(opts.selfPid)
   const basic = snap.basic ? { basic: true as const } : {}
+  const inc = snap.incomplete ? { incomplete: true as const } : {}
   if (!self) {
     warnings.push('Termpolis could not find itself in the process list, so nothing was flagged.')
-    return { rows: [], protectedPids: new Set([opts.selfPid]), created, children, selfPid: opts.selfPid, warnings, ...basic }
+    return { rows: [], protectedPids: new Set([opts.selfPid]), created, children, selfPid: opts.selfPid, warnings, ...basic, ...inc }
   }
   // Without parents and command lines nothing can be told apart, so nothing is classified, let alone stuck.
   if (snap.basic) return { rows: [], protectedPids: new Set([self.pid]), created, children, selfPid: self.pid, warnings, basic: true }
@@ -1332,6 +1442,8 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
   const age = (p: ProcRecord): number => (p.created > 0 ? Math.max(0, now - p.created) : 0)
   const managed = snap.managedPids ?? new Set<number>()
   const isOrphan = (p: ProcRecord): boolean => {
+    // A parent missing from an incomplete list may only be a row Windows did not send.
+    if (snap.incomplete) return false
     const par = validParent(p)
     // An MSYS program is only orphaned when its own install confirmed it has no parent.
     if (win) return !par && (msysParents.get(p.pid) === 0 || msysBinDir(p.cmd) === null)
@@ -1372,6 +1484,8 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
     return (i.interactive || i.interactiveAgent) && !(win && frozen(byPid.get(pid) as ProcRecord))
   }
 
+  const shown = (p: ProcRecord): string =>
+    p.cmd ? (p.cmdCut ? displayCommand(p.cmd, homeDir, true) : displayCommand(p.cmd, homeDir)) : displayCommand(p.name, homeDir)
   const rows: StuckRow[] = []
   const addRow = (root: ProcRecord, tree: number[]): void => {
     for (const pid of tree) covered.add(pid)
@@ -1402,6 +1516,7 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
         ? age(members[headlessAt]) >= AGENT_ORPHAN_STUCK_MS
         : category === 'leftover' || (!mi[gitAt].maintenance && age(members[gitAt]) >= GIT_LONG_RUNNING_MS)
     const stuck =
+      !snap.incomplete &&
       listening !== null &&
       serving.length === 0 &&
       !tree.some(attended) &&
@@ -1423,8 +1538,8 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
       ageMs: age(root),
       cpuSec: members.reduce((n, m) => n + m.cpuSec, 0),
       memBytes: members.reduce((n, m) => n + m.memBytes, 0),
-      command: displayCommand(root.cmd || root.name, homeDir),
-      ...(definingAt > 0 ? { detail: displayCommand(defining.cmd || defining.name, homeDir) } : {}),
+      command: shown(root),
+      ...(definingAt > 0 ? { detail: shown(defining) } : {}),
       treeSize: tree.length,
       tree,
     })
@@ -1481,7 +1596,7 @@ export function classifyProcesses(snap: ProcSnapshot, opts: { selfPid: number; h
   }
 
   rows.sort((a, b) => Number(b.stuck) - Number(a.stuck) || b.ageMs - a.ageMs)
-  return { rows, protectedPids, created, children, selfPid: self.pid, warnings }
+  return { rows, protectedPids, created, children, selfPid: self.pid, warnings, ...inc }
 }
 
 export async function classifyStuckProcesses(deps: StuckScanDeps = {}): Promise<{ snap: ProcSnapshot; cls: StuckClassification }> {
@@ -1525,6 +1640,7 @@ export async function scanStuckProcesses(deps: StuckScanDeps = {}): Promise<Stuc
     totalProcesses: snap.seen ?? snap.procs.length,
     warnings: cls.warnings,
     ...(snap.basic ? { basic: basicList(snap, cls.selfPid) } : {}),
+    ...(cls.incomplete ? { incomplete: true as const } : {}),
   }
 }
 
@@ -1579,9 +1695,11 @@ export async function killStuckProcesses(
   const alive = deps.alive ?? defaultAlive
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const tolerance = platform === 'win32' ? CREATED_TOLERANCE_MS : POSIX_KILL_TOLERANCE_MS
-  // The fresh check could only get the basic list: nothing on it can be confirmed, so nothing is ended.
-  if (cls.basic) {
-    for (const t of targets) result.skipped.push({ pid: t.pid, reason: BASIC_KILL_REFUSED })
+  // The fresh check could only get the basic list, or part of the list: nothing on it can be confirmed, so nothing is
+  // ended.
+  if (cls.basic || cls.incomplete) {
+    const reason = cls.basic ? BASIC_KILL_REFUSED : INCOMPLETE_KILL_REFUSED
+    for (const t of targets) result.skipped.push({ pid: t.pid, reason })
     return result
   }
 
@@ -1603,7 +1721,13 @@ export async function killStuckProcesses(
       result.skipped.push({ pid: t.pid, reason })
       continue
     }
-    if (Math.abs((cls.created.get(t.pid) as number) - t.created) > tolerance) {
+    const fresh = cls.created.get(t.pid) as number
+    // 0 is a start time that could not be read: two zeros match, so they cannot tell a reused pid apart.
+    if (fresh === 0 || t.created === 0) {
+      result.skipped.push({ pid: t.pid, reason: START_UNKNOWN_KILL_REFUSED })
+      continue
+    }
+    if (Math.abs(fresh - t.created) > tolerance) {
       result.skipped.push({ pid: t.pid, reason: 'pid reused by a different process' })
       continue
     }
