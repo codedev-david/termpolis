@@ -47,6 +47,35 @@ describe('CodeGraphPanel', () => {
     expect(api.codeGraphImpact).toHaveBeenCalledWith('foo')
   })
 
+  // WP6 W5-2: a project still being indexed has no source to show yet, and the panel says so instead of showing none.
+  it('says the project is still being indexed when Explore has no source for that reason', async () => {
+    const sym = { id: 'a#foo@1', name: 'foo', kind: 'function', file: '/repo/a.ts', startLine: 1, endLine: 5, lang: 'ts' }
+    setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: true, data: { symbol: sym, source: '', callers: [], callees: [], indexing: true } }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => screen.getByTestId('code-graph-detail'))
+    expect(screen.getByTestId('code-graph-indexing').textContent).toContain('still being indexed')
+    expect(screen.queryByTestId('code-graph-source')).toBeNull()
+  })
+
+  // WP6 W5-5: a project with no graph yet is answered with why, never with nothing as if the symbol were not there.
+  it.each([
+    ['indexing', 'still being indexed'],
+    ['not-indexed', 'not indexed yet'],
+  ])('says why Explore has no answer when the project is %s', async (waiting, says) => {
+    setApi({ codeGraphExplore: vi.fn().mockResolvedValue({ success: true, data: { waiting } }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.change(screen.getByTestId('code-graph-search'), { target: { value: 'foo' } })
+    fireEvent.click(screen.getByTestId('code-graph-search-btn'))
+    await waitFor(() => screen.getByTestId('cg-sym-foo'))
+    fireEvent.click(screen.getByTestId('cg-sym-foo'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toContain(says))
+    expect(screen.queryByTestId('code-graph-detail')).toBeNull()
+  })
+
   it('rebuild resolves the git root from the cwd and re-indexes', async () => {
     const api = setApi()
     render(<CodeGraphPanel cwd="/repo/sub" />)
