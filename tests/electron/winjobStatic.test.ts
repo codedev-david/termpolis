@@ -169,8 +169,8 @@ const TYPEDEF = 'typedef struct RunJob { HANDLE handle ; } RunJob ;'
 // Each local function's one definition, token for token from "static" to its body's "{" (B-1). Its name is declared
 // nowhere else: not as a parameter (a parameter of function type is a function pointer, C17 6.7.6.3p8, so calling
 // it would reach any address), a K&R parameter, a local, a struct member or a prototype. The pin ends in ")" then
-// "{", which opens a function body only at file scope (inside a block it may open only an if body), so a match is
-// at file scope.
+// "{", which opens a function body only at file scope (inside a block it may open only an if body); the audit asserts
+// that too, requiring the match at brace depth 0, since a nested function is a compiler extension (GCC).
 const METHOD = (fn: string): string => `static napi_value ${fn} ( napi_env env , napi_callback_info info ) {`
 const DEFINITIONS: Record<string, string> = {
   close_job: 'static void close_job ( RunJob * job ) {',
@@ -404,6 +404,7 @@ function auditC(raw: string): string[] {
 
   const valueUses: Record<string, number> = {}
   const declaredAt: Record<string, number[]> = {}
+  const depthAt: number[] = []
   let typedefs = 0
   let braces = 0
   let questions = 0
@@ -411,7 +412,11 @@ function auditC(raw: string): string[] {
     const t = tokens[k]
     const prev = spell(tokens[k - 1] ?? { kind: 'punct', text: '' })
     const next = spell(tokens[k + 1] ?? { kind: 'punct', text: '' })
+    depthAt[k] = braces
     if (t.kind === 'punct') {
+      // No attribute: "[[" opens a C23 attribute, which could carry a compiler's own meaning ("::" inside one is
+      // refused by the ":" rule below as well). winjob.c never indexes with an index.
+      if (t.text === '[' && next === '[') problems.push(`a "[[", an attribute (token ${k})`)
       if (t.text === '(' && (prev === ')' || prev === ']')) problems.push(`a call through ${prev === ')' ? 'a parenthesised expression or a cast' : 'an array element'} (token ${k})`)
       if (t.text === '(' && next === '*') problems.push(`a function-pointer declarator (token ${k})`)
       // A "{" after ")" opens a function body (one of the file's own, at file scope) or an if body, nothing else:
@@ -425,7 +430,9 @@ function auditC(raw: string): string[] {
       if (t.text === '}') braces--
       // No label and no bit-field (I-1): every ":" closes a "?" opened in the same statement, and a statement ends
       // with none open. A label at a statement's start would hide a declarator after a comma from commaDeclares;
-      // a ?: inside an initializer is part of the declaration, so commaDeclares does not stop at it.
+      // a ?: inside an initializer is part of the declaration, so commaDeclares does not stop at it. Only punctuator
+      // tokens reach this: a string is one string token (a ":" in it never counts), a character literal is refused
+      // by the lexer, and "::" lexes as two ":" tokens, the first of which closes no "?".
       if (t.text === '?') questions++
       if (t.text === ':') {
         if (questions > 0) questions--
@@ -497,7 +504,7 @@ function auditC(raw: string): string[] {
   for (const fn of LOCAL_FUNCTIONS) {
     const pin = DEFINITIONS[fn]
     const before = pin.split(' ').indexOf(fn)
-    const defs = tokens.flatMap((t, k) => (t.kind === 'name' && t.text === fn && k >= before &&
+    const defs = tokens.flatMap((t, k) => (t.kind === 'name' && t.text === fn && k >= before && depthAt[k - before] === 0 &&
       tokens.slice(k - before, k - before + pin.split(' ').length).map(spell).join(' ') === pin ? [k] : []))
     if (defs.length !== 1) problems.push(`${fn} must be defined once, at file scope, as: ${pin} (${defs.length} found)`)
     for (const k of declaredAt[fn] ?? []) if (k !== defs[0]) problems.push(`${fn} declared other than as its own definition (token ${k})`)
