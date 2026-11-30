@@ -7,6 +7,8 @@ import { mkdirSync, writeFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
+import { WORLD_RETRY } from '../../src/renderer/src/components/World/worldChunkName'
+
 const check = require('../../scripts/verifyWorldChunk.cjs')
 
 let dir: string
@@ -26,7 +28,7 @@ function file(name: string, source: string): void {
 }
 
 const PAGE = '<!doctype html><html><head><script type="module" crossorigin src="./assets/index-Ab12.js"></script></head><body></body></html>'
-const ENTRY = 'import "./vendor-Zz9.js";const n="lumopolis-world.js";const l=()=>__vitePreload(()=>import("./lumopolis-world.js"),[]);export{a as R,b as j};'
+const ENTRY = 'import "./vendor-Zz9.js";const r="./lumopolis-world.js?attempt=";const l=()=>__vitePreload(()=>import("./lumopolis-world.js"),[]);export{a as R,b as j};'
 const WORLD = 'import{R as r,j as e}from"./index-Ab12.js";globalThis.x=1;export{W as WorldView};'
 
 /** A build as Vite lays it out: the page, its entry chunk, and the World chunk next to it. */
@@ -41,6 +43,10 @@ function goodBuild(): void {
 describe('verifyWorldChunk', () => {
   it('knows the name the app asks for, from the source', () => {
     expect(check.worldChunkName()).toBe('lumopolis-world.js')
+  })
+
+  it("looks for the retry's address as the app writes it", () => {
+    expect(check.retryAddress(check.worldChunkName())).toBe(WORLD_RETRY)
   })
 
   it('reads static and dynamic imports from minified chunks', () => {
@@ -110,12 +116,38 @@ describe('verifyWorldChunk', () => {
     expect(check.verify(dir, 'lumopolis-world.js').join('\n')).toMatch(/does not load \.\/lumopolis-world\.js/)
   })
 
-  it("fails when the entry does not carry the name the retry asks for", () => {
+  it("fails when the entry does not carry the retry's address", () => {
     goodBuild()
     file('assets/index-Ab12.js', 'const l=()=>import("./lumopolis-world.js");')
-    // The dynamic import's own string is not the retry's: the retry builds its address from the
-    // name as a separate string, which a minifier keeps as a literal.
-    expect(check.verify(dir, 'lumopolis-world.js').join('\n')).toMatch(/retry/)
+    // The dynamic import's own string is not the retry's address.
+    expect(check.verify(dir, 'lumopolis-world.js').join('\n')).toMatch(/does not carry the retry's address \.\/lumopolis-world\.js\?attempt=/)
+  })
+
+  it('fails when the name is in the entry only for the log line, as a constant or written out', () => {
+    // As the build lays out worldChunk.ts: the name's constant, the import, and the slow pane's log line, which
+    // names the file and its attempt but builds no address. If the retry stopped using WORLD_RETRY, this is the
+    // entry that would be left, and it must not pass.
+    const logOnly = [
+      'const WORLD_CHUNK = "lumopolis-world.js";',
+      'const first = () => __vitePreload(() => import("./lumopolis-world.js"), [], import.meta.url);',
+      'const file = a.n === 0 ? WORLD_CHUNK : `${WORLD_CHUNK}?attempt=${a.n}`;',
+    ].join('\n')
+    const inlined = 'const l=()=>import("./lumopolis-world.js");const f=a.n===0?"lumopolis-world.js":`lumopolis-world.js?attempt=${a.n}`;'
+    for (const entry of [logOnly, inlined]) {
+      goodBuild()
+      file('assets/index-Ab12.js', entry)
+      expect(check.verify(dir, 'lumopolis-world.js')).toEqual([
+        "index-Ab12.js does not carry the retry's address ./lumopolis-world.js?attempt= (WORLD_RETRY, components/World/worldChunk.ts)",
+      ])
+    }
+  })
+
+  it("passes the retry's address however the build quotes it", () => {
+    for (const r of ['"./lumopolis-world.js?attempt="', "'./lumopolis-world.js?attempt='", '`./lumopolis-world.js?attempt=${n}`']) {
+      goodBuild()
+      file('assets/index-Ab12.js', `const r=${r};const l=()=>import("./lumopolis-world.js");`)
+      expect(check.verify(dir, 'lumopolis-world.js')).toEqual([])
+    }
   })
 
   it('fails when the page has no entry chunk', () => {

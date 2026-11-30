@@ -21,6 +21,11 @@ function worldChunkName() {
   return m[1]
 }
 
+/** The start of the retry's address for the chunk `name` (worldChunkName.ts's WORLD_RETRY, which only the retry uses). */
+function retryAddress(name) {
+  return `./${name}?attempt=`
+}
+
 /**
  * The specifiers of a chunk's static imports and re-exports (`import x from`, `import"..."`, `export * from`).
  * Rollup writes all of them in one block at the top of the chunk, before any code (a banner comment may come
@@ -86,10 +91,10 @@ function verify(dir, name) {
   if (entry !== null) {
     const src = readFileSync(join(assets, entry), 'utf8')
     if (!dynamicImports(src).includes(`./${name}`)) problems.push(`${entry} does not load ./${name}`)
-    // The retry builds its address from the name as a string of its own; the import's own string is not it.
-    const rest = src.split(new RegExp(`import\\(\\s*["']\\./${escape(name)}["']\\s*\\)`)).join('')
-    if (!new RegExp(`["'\`](?:\\./)?${escape(name)}`).test(rest)) {
-      problems.push(`${entry} does not carry the name ${name} for the retry's address (components/World/worldChunk.ts)`)
+    // The retry's address starts with a string of its own. The name alone proves nothing: the import's own string
+    // has it, and so does the slow pane's log line, which names the file but builds no address.
+    if (!new RegExp(`["'\`]${escape(retryAddress(name))}`).test(src)) {
+      problems.push(`${entry} does not carry the retry's address ${retryAddress(name)} (WORLD_RETRY, components/World/worldChunk.ts)`)
     }
   }
   return problems
@@ -107,11 +112,11 @@ function main(argv) {
     for (const p of problems) console.error(`FAIL: ${p}`)
     return 1
   }
-  console.log(`OK: ${join(basename(dir), 'assets', name)} is the one World chunk, loaded by the entry, which carries its name for the retry.`)
+  console.log(`OK: ${join(basename(dir), 'assets', name)} is the one World chunk, loaded by the entry, which carries the retry's address.`)
   return 0
 }
 
-module.exports = { worldChunkName, staticImports, dynamicImports, entryChunk, verify, main }
+module.exports = { worldChunkName, retryAddress, staticImports, dynamicImports, entryChunk, verify, main }
 
 if (require.main === module) {
   process.exit(main(process.argv.slice(2)))
