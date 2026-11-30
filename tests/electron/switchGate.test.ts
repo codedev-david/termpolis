@@ -16,14 +16,14 @@ import { runAgyStep } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
-import { ACCEPT_MARK, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastPromptMark } from '../../src/main/shellIntegration'
-import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, shellUnhooked, switchGate } from '../../src/main/switchGate'
+import { ACCEPT_MARK, BUF_MARK_HEAD, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
+import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterCursorFor, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, shellUnhooked, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR, NO_HOOK_WHY, REFUSAL_SAYS } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGate'
 import type { SwitchWiring } from '../../src/main/accountSwitch'
 import type { InputHolder } from '../../src/main/shellAlone'
-import type { PromptState } from '../../src/main/shellIntegration'
+import type { PromptState, ShellKind } from '../../src/main/shellIntegration'
 import { AGENT_CLAIM, AGENT_PID, AGENT_START, FakeTerminal, SHELL_PID, agentInForeground, agentRows, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import type { AgentClaim } from '../../src/main/agentProof'
 import type { TermScript } from './_switchTerminal'
@@ -78,6 +78,8 @@ function probe(initial: string, opts: {
   rows?: number
   /** The pids proven to be the agent's (H7-5): its MCP server's word. Absent: the agent's, AGENT_PID. */
   proofs?: AgentClaim[]
+  /** The shell's kind, as terminalManager names it; absent, none said. */
+  shell?: ShellKind
 } = {}): Probe {
   let raw = initial
   let now = 0
@@ -105,6 +107,7 @@ function probe(initial: string, opts: {
     ...(holder ? { inputHolder: (_id: string) => holder() } : {}),
     promptState: () => (opts.marks !== undefined ? opts.marks : promptStateOf(raw)),
     agentProof: () => proofViewOf(opts.proofs ?? [AGENT_CLAIM]),
+    ...(opts.shell ? { shell: () => opts.shell! } : {}),
   }
   return { io: arm(wiring), wiring, keys, raw: () => raw }
 }
@@ -533,7 +536,8 @@ describe('the gate', () => {
     // Text on the line the gate did not type, or text after the cursor (a prediction drawn ahead of it).
     expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'del *')).toBe('screen-mismatch')
     expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'del *', 'del *')).toBeNull()
-    expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'claude' + `${E}[90m --resume${E}[m${E}[9D`, 'claude')).toBe('screen-mismatch')
+    // A prediction after exactly the draft, and nothing to say it is no part of the line: after-cursor (option (b)), never a pass.
+    expect(rule(REPORT + PS_MARK + CONPTY_PROMPT + 'claude' + `${E}[90m --resume${E}[m${E}[9D`, 'claude')).toBe('after-cursor')
     // A hooked mark with no prompt line in it (an older integration): nothing to read the row against.
     expect(rule(REPORT + HOOKED_MARK + CONPTY_PROMPT)).toBe('screen-mismatch')
     // A line taken: the accepted mark after the prompt's, wherever its text went.
@@ -675,9 +679,10 @@ describe('the gate', () => {
     expect(rule(drawn, typed.replace('claude-b', 'claude-c'))).toBe('screen-mismatch')
     expect(rule(drawn, typed.slice(0, -1))).toBe('screen-mismatch')
     expect(rule(drawn, typed + 'x')).toBe('screen-mismatch')
-    // (3) The cursor where the joined text ends. Extra text right of the cursor on its row; the cursor a cell back from the end.
-    expect(rule(at(zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBe('screen-mismatch')
-    expect(rule(drawn + `${E}[D`, typed.slice(0, -1))).toBe('screen-mismatch')
+    // (3) The cursor where the joined text ends. Extra text right of the cursor on its row; the cursor a cell back from the end. All that
+    // differs is text after the cursor, which no buffer mark says is none of the line (option (b), below): 'after-cursor'.
+    expect(rule(at(zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBe('after-cursor')
+    expect(rule(drawn + `${E}[D`, typed.slice(0, -1))).toBe('after-cursor')
     // A full row followed by extra text on the next row: a 5-column prompt, so the draft ends at the last column of its third row, and
     // "extra" redrawn on the fourth; the cursor back at the draft's end (its last cell printed again, the wrap pending). The joined line
     // goes on past the cursor, though xterm's (no wrap flag on the redrawn row) ends there.
@@ -685,12 +690,12 @@ describe('the gate', () => {
     expect((5 + typed.length) % cols).toBe(0)
     const back = (line: string): string => `${E}[1A${E}[${cols}G${line.slice(-1)}`
     expect(rule(five(zle(typed, 5, cols)), typed)).toBeNull()
-    expect(rule(five(zle(typed + 'extra', 5, cols)) + back(typed), typed)).toBe('screen-mismatch')
+    expect(rule(five(zle(typed + 'extra', 5, cols)) + back(typed), typed)).toBe('after-cursor')
     // One logical line to xterm, the same: the draft fills the prompt's row and "XYZ" is redrawn on the next. Before ruling 3 the gate
     // took it (xterm's line ends at the cursor); the line joined through the soft wrap does not.
     const row = typed.slice(0, 18)
     expect(rule(at(zle(row, 22, cols)), row)).toBeNull()
-    expect(rule(at(zle(row + 'XYZ', 22, cols)) + back(row), row)).toBe('screen-mismatch')
+    expect(rule(at(zle(row + 'XYZ', 22, cols)) + back(row), row)).toBe('after-cursor')
     // No draft: only one logical line, as before (the soft wrap is the draft's alone).
     expect(rule(drawn, null)).toBe('screen-mismatch')
     expect(rule(at(typed.slice(0, 10)), null)).toBeNull()
@@ -698,7 +703,8 @@ describe('the gate', () => {
     // draft's end. Text after the cursor, refused as before ruling 3 where it is on the cursor's row or a row xterm wraps to (H7-1 (c));
     // and now also where the draft fills its row and the suggestion is on the next one, joined by a soft wrap, which the gate before
     // ruling 3 took (it did not look past such a break). The probe (the account line's first ECHO_PROBE_CHARS) is what a second switch
-    // types where the first switch's line is in the history: the switch stops at screen-mismatch with the probe left on the line.
+    // types where the first switch's line is in the history: with no buffer mark the switch stops at 'after-cursor' (its card says clearing
+    // the line won't help), the probe left on the line.
     const DIM = `${E}[2m`
     const OFF = `${E}[0m`
     const probeText = typed.slice(0, 16)
@@ -706,9 +712,9 @@ describe('the gate', () => {
     const suggested = (rest: string): string => at(`${probeText}${DIM}${rest}${OFF}${E}[1;39H`)
     expect(rule(at(probeText), probeText)).toBeNull()
     expect(rule(suggested(''), probeText)).toBeNull()
-    expect(rule(suggested(typed.slice(16, 17)), probeText)).toBe('screen-mismatch')
-    expect(rule(suggested(typed.slice(16)), probeText)).toBe('screen-mismatch')
-    expect(rule(at(row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBe('screen-mismatch')
+    expect(rule(suggested(typed.slice(16, 17)), probeText)).toBe('after-cursor')
+    expect(rule(suggested(typed.slice(16)), probeText)).toBe('after-cursor')
+    expect(rule(at(row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBe('after-cursor')
     expect(rule(at(row) + back(row), row)).toBeNull()
     // lineEntered (the lead's R8 ruling): its screen reading takes the soft wrap as a wrap too, so zsh's redraw is no line entered and
     // lifts no veto from an agent key. Each screen above whose line is one joined so, with an OS answer naming the proven agent (which
@@ -725,6 +731,282 @@ describe('the gate', () => {
     expect(lineEntered(io(drawn + '\r\n' + FRAME), 'probe')).toBe(true)
     expect(lineEntered(io(at(typed.slice(0, 18) + '\r\n' + typed.slice(18))), 'probe')).toBe(true)
     expect(rule(drawn + '\r\n' + FRAME, typed)).toBe('screen-mismatch')
+  })
+
+  // HOLD-C R8 option (b) (the lead's ruling): zsh's buffer mark (shellIntegration.ts), printed by its line-pre-redraw hook before each
+  // redraw of the line, ZLE's CURSOR and ${#BUFFER}. Text after the cursor passes only where the latest one, after the prompt's mark and
+  // at or after where the output ended as the gate's last key went out, says CURSOR == #BUFFER == the draft's length; the text up to the
+  // cursor exactly the prompt's head and the draft; wrapped rows by the soft rule as before. With none, as before: 'after-cursor'.
+  it('zsh\'s buffer mark (HOLD-C R8 option (b)): text after the cursor passes only on its word that the line ends at the cursor', () => {
+    const cols = 40
+    const rule = (raw: string, draft: string | null, typedAt: number | null = 0): string | null =>
+      promptRule(probe(raw, { cols, rows: 10 }).io, 'probe', 0, draft, typedAt)
+    const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
+    const at = (tail: string): string => REPORT + 'runner@host project % ' + HOOKED_MARK + tail
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const typed = ACCOUNT_LINE
+    const n = typed.length
+    const probeText = typed.slice(0, 16)
+    const suggested = (rest: string, pre = ''): string => at(`${pre}${probeText}${DIM}${rest}${OFF}${E}[1;39H`)
+    const back = (line: string): string => `${E}[1A${E}[${cols}G${line.slice(-1)}`
+    const row = typed.slice(0, 18)
+    // The second switch's probe, the rest of the account line suggested after it: passes on a mark that says the cursor ends a 16-character line.
+    const good = suggested(typed.slice(16), bm(16, 16))
+    expect(rule(good, probeText)).toBeNull()
+    // A mark counts from where the output ended as the gate's last key went out: printed there, yes; one character before it, no.
+    expect(rule(good, probeText, good.indexOf(BUF_MARK_HEAD))).toBeNull()
+    expect(rule(good, probeText, good.indexOf(BUF_MARK_HEAD) + 1)).toBe('after-cursor')
+    // No key of this gate's (typedAt null: the line clear, the first key, is refused at a right prompt as before), or no draft: none counts.
+    expect(rule(good, probeText, null)).toBe('after-cursor')
+    expect(rule(good, null)).toBe('screen-mismatch')
+    // A mark before the prompt's is an older line's.
+    expect(rule(REPORT + bm(16, 16) + 'runner@host project % ' + HOOKED_MARK + `${probeText}${DIM}${typed.slice(16)}${OFF}${E}[1;39H`, probeText)).toBe('after-cursor')
+    // The mark says the cursor is short of the line's end, the line is longer, both more, both less: refused, the line not the draft.
+    for (const [c, l] of [[15, 16], [16, 17], [17, 17], [15, 15]]) expect(rule(suggested(typed.slice(16), bm(c, l)), probeText), `${c};${l}`).toBe('screen-mismatch')
+    // The latest mark is the one read.
+    expect(rule(suggested(typed.slice(16), bm(16, 16) + bm(15, 16)), probeText)).toBe('screen-mismatch')
+    expect(rule(suggested(typed.slice(16), bm(15, 16) + bm(16, 16)), probeText)).toBeNull()
+    // The text up to the cursor exactly the head and the draft, the mark or not.
+    expect(rule(good, typed.slice(0, 15) + 'X')).toBe('screen-mismatch')
+    // Wrapped rows: the soft rule as before. The draft filling its row, the suggestion redrawn on the next; the whole line past the margin
+    // with a suggestion, or other text, after the cursor; the same with nothing after it.
+    expect(rule(at(bm(18, 18) + row + ` \r${E}[K${DIM}${typed.slice(18, 30)}${OFF}`) + back(row), row)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed, 22, cols) + DIM + ' sugg' + OFF + `${E}[5D`), typed)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed + ' extra', 22, cols)) + `${E}[6D`, typed)).toBeNull()
+    expect(rule(at(bm(n, n) + zle(typed, 22, cols)), typed)).toBeNull()
+    // A hard line feed is two lines, the mark or not.
+    expect(rule(at(bm(n, n) + typed.slice(0, 18) + '\r\n' + typed.slice(18)), typed)).toBe('screen-mismatch')
+    expect(rule(at(bm(n, n) + typed.slice(0, 18) + '\r\n' + zle(typed.slice(18), 0, cols)), typed)).toBe('screen-mismatch')
+    // The length in characters, as ZLE counts them: an astral character is one, not two UTF-16 units.
+    expect(rule(at(bm(3, 3) + 'a\u{1D400}b' + DIM + 'cd' + OFF + `${E}[2D`), 'a\u{1D400}b')).toBeNull()
+    expect(rule(at(bm(4, 4) + 'a\u{1D400}b' + DIM + 'cd' + OFF + `${E}[2D`), 'a\u{1D400}b')).toBe('screen-mismatch')
+    // Nothing after the cursor: as before.
+    expect(rule(at(probeText), probeText)).toBeNull()
+    expect(rule(at(probeText), probeText, null)).toBeNull()
+  })
+
+  // HOLD-C R8 P1 (the lead's ruling, signoff-decisions.md 'HOLD-C R8: p10k async reset-prompt'). powerlevel10k's gitstatus answer calls
+  // `zle reset-prompt` after the switch's last key: the prompt, its mark with it, is drawn again over the same line, and zsh prints no
+  // buffer mark after that. zsh's precmd now prints a verified `;B;0;0` before each new prompt. For zsh only, the latest verified buffer
+  // mark counts where it is at or after the gate's last key and no accepted or continuation mark follows it, wherever the prompt mark
+  // is; bash, fish and PowerShell keep the rule above (after the latest prompt mark). A missing or stale mark refuses, never allows.
+  describe('zsh\'s prompt drawn again (HOLD-C R8 P1): the latest buffer mark since the key counts, whatever prompt mark follows', () => {
+    const cols = 50
+    const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
+    const PROMPT = 'runner@host project % '
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    /** A new prompt as zsh draws it since P1: precmd's report and its `;B;0;0`, then the prompt and its mark. `precmd` false: a theme took
+     *  Termpolis's precmd hook away. */
+    const fresh = (precmd = true): string => REPORT + (precmd ? bm(0, 0) : '') + PROMPT + HOOKED_MARK
+    /** p10k's reset-prompt: the prompt drawn again on its row (its git segment in now), its mark with it, then the line; no buffer mark. */
+    const reset = (line: string): string => `\r${E}[0m${E}[J[git:main] ${PROMPT}${HOOKED_MARK}${line}`
+    /** A line with a suggestion drawn dim after it, the cursor put back at the line's end. */
+    const suggest = (line: string, rest: string): string => `${line}${DIM}${rest}${OFF}${E}[${rest.length}D`
+    /** A right prompt, drawn near the row's end, the cursor put back after the prompt (column 23, or 34 after p10k's segment). */
+    const rprompt = (back: number): string => `${E}[41G[12:00]${E}[${back}G`
+    // `null`: no shell said (an `undefined` here would take the default, zsh).
+    const rule = (raw: string, draft: string | null, typedAt: number | null, shell: ShellKind | null = 'zsh'): string | null =>
+      promptRule(probe(raw, { cols, rows: 10, ...(shell ? { shell } : {}) }).io, 'probe', 0, draft, typedAt)
+
+    it('(1) a reset-prompt after the draft (and on an empty line): allowed on the buffer mark printed since the key; bash as before', () => {
+      // The gate types 'echo' (its key goes out where `typed` is); zsh's line-pre-redraw mark, the echo and a suggestion; then the reset.
+      const before = fresh()
+      const typed = before.length
+      const raw = before + bm(4, 4) + suggest('echo', ' seeded') + reset(suggest('echo', ' seeded'))
+      expect(rule(raw, 'echo', typed)).toBeNull()
+      // The same output from bash (or no shell said): the mark is before the latest prompt mark, so it is an older line's, as before.
+      expect(rule(raw, 'echo', typed, 'bash')).toBe('after-cursor')
+      expect(rule(raw, 'echo', typed, null)).toBe('after-cursor')
+      // Two resets in a row: the same mark still the latest.
+      expect(rule(raw + reset(suggest('echo', ' seeded')), 'echo', typed)).toBeNull()
+      // An empty line (the gate's line clear the last key): the reset leaves it empty; a right prompt passes on the `;B;0;0` since the key.
+      const cleared = fresh() + 'echo' + bm(4, 4)
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(''), '', cleared.length)).toBeNull()
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(rprompt(34)), '', cleared.length)).toBeNull()
+      expect(rule(cleared + bm(0, 0) + `\b\b\b\b${E}[K` + reset(rprompt(34)), '', cleared.length, 'bash')).toBe('after-cursor')
+      // The screen check stays: the mark says 4;4, but the line drawn again is not the draft.
+      expect(rule(before + bm(4, 4) + 'echo' + reset(suggest('ech0', ' seeded')), 'echo', typed)).toBe('screen-mismatch')
+    })
+
+    it('(2) the person\'s own draft, there before the key with no mark since, then a reset-prompt: refused; a redraw is never a buffer mark', () => {
+      // 'ls -la', typed by the person before the switch: its mark is older than the gate's key.
+      const raw = fresh() + 'ls -la' + bm(6, 6)
+      const at = raw.length
+      expect(rule(raw + reset('ls -la'), '', at)).toBe('screen-mismatch')
+      expect(rule(raw + reset(suggest('ls -la', ' /tmp')), '', at)).toBe('screen-mismatch')
+      // Even where the draft were the gate's: the reset's prompt mark, after the key, is no buffer mark, so the text after the cursor
+      // refuses as with no mark at all.
+      expect(rule(raw + reset(suggest('ls -la', ' /tmp')), 'ls -la', at)).toBe('after-cursor-zsh')
+      expect(rule(fresh() + reset(suggest('ls -la', ' /tmp')), 'ls -la', fresh().length)).toBe('after-cursor-zsh')
+    })
+
+    it('(3) a draft, Ctrl+C, a new prompt with a right prompt: allowed only on precmd\'s `;B;0;0`, refused where a theme removed the hook', () => {
+      const raw = fresh() + 'echo hi' + bm(7, 7)
+      const at = raw.length
+      const after = (precmd: boolean): string => raw + '^C\r\n' + fresh(precmd) + rprompt(23)
+      expect(rule(after(true), '', at)).toBeNull()
+      expect(rule(after(false), '', at)).toBe('after-cursor-zsh')
+      // bash keeps its rule: a mark before the prompt's counts for nothing there.
+      expect(rule(after(true), '', at, 'bash')).toBe('after-cursor')
+      // An older prompt's `;B;0;0`, before the key, counts for nothing.
+      expect(rule(fresh() + rprompt(23), '', fresh().length)).toBe('after-cursor-zsh')
+    })
+
+    it('(4) typeahead while a command runs: refused until a buffer mark since the key says the line; an older line\'s mark never counts', () => {
+      // 'sleep 1' entered (its accepted mark); the gate's keys go out while it runs.
+      const running = fresh() + 'sleep 1' + bm(7, 7) + ACCEPT_MARK + '\r\n'
+      const at = running.length
+      expect(rule(running, 'echo hi', at)).toBe('accepted-after-prompt')
+      // The command done: precmd's `;B;0;0` and the new prompt, the typeahead not read yet: the line is not the draft.
+      expect(rule(running + fresh(), 'echo hi', at)).toBe('screen-mismatch')
+      // zle reads it: its mark, the line, a suggestion after it.
+      expect(rule(running + fresh() + bm(7, 7) + suggest('echo hi', ' there'), 'echo hi', at)).toBeNull()
+      // A mark at or after the key but with the line it describes taken after it (an accepted mark), and no precmd mark since: refused.
+      const taken = fresh() + 'echo hi' + bm(7, 7) + ACCEPT_MARK + '\r\nhi\r\n' + fresh(false) + suggest('echo hi', ' there')
+      expect(rule(taken, 'echo hi', 0)).toBe('after-cursor-zsh')
+      // The same with a continuation mark after it (the line went on at PS2, then Ctrl+C), no precmd mark since: refused.
+      const continued = fresh() + 'echo hi' + bm(7, 7) + '\r\n> ' + CONT_MARK + '^C\r\n' + fresh(false) + suggest('echo hi', ' there')
+      expect(rule(continued, 'echo hi', 0)).toBe('after-cursor-zsh')
+    })
+
+    it('(5) a `;B;0;0` under another nonce is void: the new prompt\'s right prompt refuses as with none', () => {
+      const nonce = '0123456789abcdef'.repeat(2)
+      const kept = (precmd: string): { raw: string; at: number } => {
+        const f = createPromptMarkFilter(nonce)
+        const head = f.push(REPORT + PROMPT + `${E}]7378;${nonce};H\x07` + 'echo hi' + `${E}]7378;${nonce};B;7;7\x07`)
+        return { raw: head + f.push('^C\r\n' + REPORT + precmd + PROMPT + `${E}]7378;${nonce};H\x07` + rprompt(23)) + f.flush(), at: head.length }
+      }
+      const genuine = kept(`${E}]7378;${nonce};B;0;0\x07`)
+      expect(rule(genuine.raw, '', genuine.at)).toBeNull()
+      for (const forged of [`${E}]7378;${'e'.repeat(32)};B;0;0\x07`, `${E}]7378;;B;0;0\x07`, `${E}]7378;B;0;0\x07`, `${E}]7378;${nonce.slice(0, 31)};B;0;0\x07`]) {
+        const k = kept(forged)
+        expect(k.raw, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD + ';B;0;0')
+        expect(rule(k.raw, '', k.at), JSON.stringify(forged)).toBe('after-cursor-zsh')
+      }
+    })
+
+    it('the gate\'s own draft survives a reset-prompt in zsh (typed stays the line), and a new prompt empties it only on zsh\'s `;B;0;0`', async () => {
+      const ZSH_ECHO = (key: string, raw: string): string => {
+        if (key === LINE_CLEAR.posix) return raw + bm(0, 0) + `\r${E}[22C${E}[K`
+        const line = (raw.match(/([a-z ]*)$/) ?? ['', ''])[1] + key
+        return raw + bm(line.length, line.length) + key
+      }
+      // zsh: 'echo' typed, the reset after it (once its echo is there), then ' hi': the gate's draft is still 'echo', so ' hi' goes and it is 'echo hi'.
+      let resets = 1
+      const p = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (resets > 0 && raw.endsWith('echo') && resets-- > 0 ? raw + reset('echo') : raw) })
+      const gate = gateOf(p.io)
+      expect(await gate.write('shell', 'echo')).toBe(true)
+      expect(await gate.write('shell', ' hi')).toBe(true)
+      expect(gate.typed).toBe('echo hi')
+      expect(p.keys).toEqual(['echo', ' hi'])
+      // bash, the same output: as before, a prompt mark since the key is a new prompt, its line taken as empty, so ' hi' is refused.
+      resets = 1
+      const q = probe(fresh(), { cols, rows: 10, shell: 'bash', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (resets > 0 && raw.endsWith('echo') && resets-- > 0 ? raw + reset('echo') : raw) })
+      const g2 = gateOf(q.io)
+      expect(await g2.write('shell', 'echo')).toBe(true)
+      expect(await g2.write('shell', ' hi')).toBe(false)
+      expect(g2.lastRefusal).toBe('screen-mismatch')
+      // zsh: the line the gate typed taken by something else (a program that read it), then a new prompt. With precmd's `;B;0;0` the
+      // gate's draft is empty and its next key goes; with the hook removed it is not, and the key is refused (the line is not the draft).
+      for (const precmd of [true, false]) {
+        let once = 1
+        const r = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: ZSH_ECHO, onSleep: (raw) => (once > 0 && raw.endsWith('echo') && once-- > 0 ? raw + '\r\n' + fresh(precmd) : raw) })
+        const g3 = gateOf(r.io)
+        expect(await g3.write('shell', 'echo')).toBe(true)
+        expect(await g3.write('shell', 'ls'), String(precmd)).toBe(precmd)
+        expect(g3.typed, String(precmd)).toBe(precmd ? 'ls' : 'echo')
+      }
+    })
+  })
+
+  it('a buffer mark forged in program output (another nonce, none, the kept head itself) is void, and the suggestion is refused (option (b))', () => {
+    const nonce = '0123456789abcdef'.repeat(2)
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const probeText = ACCOUNT_LINE.slice(0, 16)
+    // What main keeps: the shell's output through its filter.
+    const kept = (b: string): string => {
+      const f = createPromptMarkFilter(nonce)
+      return f.push(REPORT + 'runner@host project % ' + `${E}]7378;${nonce};H\x07` + b + `${probeText}${DIM}${ACCOUNT_LINE.slice(16)}${OFF}${E}[1;39H`) + f.flush()
+    }
+    const rule = (raw: string): string | null => promptRule(probe(raw, { cols: 40, rows: 10 }).io, 'probe', 0, probeText, 0)
+    expect(rule(kept(`${E}]7378;${nonce};B;16;16\x07`))).toBeNull()
+    for (const forged of [`${E}]7378;${'e'.repeat(32)};B;16;16\x07`, `${E}]7378;;B;16;16\x07`, `${E}]7378;B;16;16\x07`, `${BUF_MARK_HEAD};B;16;16\x07`,
+      `${E}]7378;${nonce.slice(0, 31)};B;16;16\x07`, `${E}]7378;${nonce};B;16;16x\x07`]) {
+      const raw = kept(forged)
+      expect(raw, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD)
+      expect(rule(raw), JSON.stringify(forged)).toBe('after-cursor')
+    }
+  })
+
+  it('a gate typing at zsh with a suggestion after the cursor: every key goes out with the buffer mark before each redraw; without it, after-cursor (option (b))', async () => {
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const history = 'claude --resume ' + NEW_ID
+    const typing = 'claude --res'
+    for (const marked of [true, false]) {
+      let line = ''
+      // zsh's redraw of each key: its buffer mark, the key, the rest of the history's line dim, the cursor put back to the line's end.
+      const p = probe(prompted('% '), {
+        alone: () => true,
+        onWrite: (key, raw) => {
+          line += key
+          const rest = history.startsWith(line) ? history.slice(line.length) : ''
+          const len = [...line].length
+          return raw + (marked ? `${BUF_MARK_HEAD};B;${len};${len}\x07` : '') + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+        },
+      })
+      const gate = gateOf(p.io)
+      const went: boolean[] = []
+      for (const ch of typing) went.push(await gate.write('shell', ch))
+      if (marked) {
+        expect(went.every(Boolean)).toBe(true)
+        expect(p.keys.join('')).toBe(typing)
+        expect(gate.typed).toBe(typing)
+      } else {
+        // The first key, at an empty line, goes; the second meets the suggestion the first drew.
+        expect(went).toEqual([true, ...Array(typing.length - 1).fill(false)])
+        expect(p.keys).toEqual(['c'])
+        expect(gate.lastRefusal).toBe('after-cursor')
+      }
+    }
+  })
+
+  it('typeAtPrompt: a probe refused at a suggestion with no buffer mark gets no take-back, and the card says what was left (option (b))', async () => {
+    const DIM = `${E}[2m`
+    const OFF = `${E}[0m`
+    const LINE = 'claude --resume ' + NEW_ID
+    // The refusal names the shell the gate knows (afterCursorFor), so the card gives that shell's way out; each is one a take-back meets.
+    const shells: Array<[ShellKind | null | undefined, string]> = [
+      [undefined, 'after-cursor'], [null, 'after-cursor'], ['bash', 'after-cursor'], ['unknown', 'after-cursor'], ['zsh', 'after-cursor-zsh'],
+      ['fish', 'after-cursor-fish'], ['pwsh', 'after-cursor-pwsh'], ['powershell', 'after-cursor-pwsh'],
+    ]
+    for (const [shell, code] of shells) {
+      const p = probe(prompted('% '), {
+        alone: () => true,
+        onWrite: (key, raw) => {
+          if (key === LINE_CLEAR.posix) return raw
+          const rest = LINE.startsWith(key) ? LINE.slice(key.length) : ''
+          return raw + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+        },
+      })
+      const io: SwitchIO = shell === undefined ? p.io : { ...p.io, shell: () => shell }
+      const r = await typeAtPrompt(io, 'probe', 'posix', LINE, 0, Infinity, false, gateOf(io), {})
+      expect(r, String(shell)).toEqual({ outcome: 'unauthorized', refusal: code, left: LINE.slice(0, ECHO_PROBE_CHARS) })
+      // The probe went; the line clear after it met the suggestion the probe drew, so nothing more was typed.
+      expect(p.keys, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS)])
+      expect(p.keys.join('')).not.toContain('\x7f')
+    }
+  })
+
+  it('afterCursorFor: zsh, fish and PowerShell each get their own after-cursor, every other shell the plain one (the lead\'s copy)', () => {
+    expect(afterCursorFor('zsh')).toBe('after-cursor-zsh')
+    expect(afterCursorFor('fish')).toBe('after-cursor-fish')
+    expect(afterCursorFor('pwsh')).toBe('after-cursor-pwsh')
+    expect(afterCursorFor('powershell')).toBe('after-cursor-pwsh')
+    for (const other of ['bash', 'cmd', 'unknown', null, undefined] as const) expect(afterCursorFor(other), String(other)).toBe('after-cursor')
   })
 
   it('macOS and Linux (H6-3): the screen from the mark to the cursor one logical line ending in the draft; an accepted mark vetoes', async () => {
@@ -1246,6 +1528,104 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
     expect(lastPromptMark(H)).toEqual({ at: 0, len: H.length, hooked: false, tail: null })
     expect(lastPromptMark('no mark')).toBeNull()
   })
+
+  // HOLD-C R8 option (b): zsh's buffer mark, `<nonce>;B;<cursor>;<length>`. Trusted as the other marks are: this nonce only, rewritten to
+  // the same length, no state changed and heard by no onMark (agentProof.ts counts prompts and accepted lines, never redraws).
+  it('a buffer mark: this nonce\'s ";B;<cursor>;<length>", BEL or ST, kept the same length under BUF_MARK_HEAD; no state, no onMark', () => {
+    const heard: string[] = []
+    const f = createPromptMarkFilter(nonce, (k) => heard.push(k))
+    for (const term of ['\x07', `${E}\\`]) {
+      const b = `${E}]7378;${nonce};B;16;123456${term}`
+      const out = f.push('a' + b + 'b')
+      expect(out).toBe('a' + BUF_MARK_HEAD + ';B;16;123456' + term + 'b')
+      expect(out).toHaveLength(b.length + 2)
+    }
+    expect(BUF_MARK_HEAD).toHaveLength(PROMPT_MARK_HEAD.length)
+    expect(BUF_MARK_HEAD.slice(7)).toBe('b'.repeat(PROMPT_NONCE_CHARS))
+    expect(f.state()).toEqual({ marks: 0, entered: false, hooked: false, continuation: false })
+    expect(heard).toEqual([])
+    // At a prompt, an accepted line after it: the buffer mark changes neither.
+    f.push(`${E}]7378;${nonce};H\x07`)
+    expect(f.push(`${E}]7378;${nonce};B;0;0\x07`)).toBe(BUF_MARK_HEAD + ';B;0;0\x07')
+    expect(f.state()).toEqual({ marks: 1, entered: false, hooked: true, continuation: false })
+    f.push(`${E}]7378;${nonce};C\x07` + `${E}]7378;${nonce};B;3;3\x07`)
+    expect(f.state()).toEqual({ marks: 1, entered: true, hooked: true, continuation: false })
+    f.push(`${E}]7378;${nonce};2\x07` + `${E}]7378;${nonce};B;3;3\x07`)
+    expect(f.state().continuation).toBe(true)
+    expect(heard).toEqual(['prompt', 'accepted', 'continuation'])
+    // Malformed: void, and no buffer mark kept.
+    for (const bad of [';B', ';B;', ';B;5', ';B;5;', ';B;a;1', ';B;1;a', ';B;1234567;1', ';B;1;1234567', ';B;1;2;3', ';b;1;2', ';B;-1;2', ';B;1;2x', ';B ;1;2', ';B;;2', ';B;1;', ';BB;1;2']) {
+      const g = createPromptMarkFilter(nonce)
+      const out = g.push(`${E}]7378;${nonce}${bad}\x07`) + g.flush()
+      expect(out, JSON.stringify(bad)).toContain(`${E}]7379;`)
+      expect(out, JSON.stringify(bad)).not.toContain(BUF_MARK_HEAD)
+      expect(g.state().marks, JSON.stringify(bad)).toBe(0)
+    }
+    // Forged: another nonce, a cut one, none, the kept head itself.
+    for (const forged of [`${E}]7378;${'e'.repeat(32)};B;1;1\x07`, `${E}]7378;${nonce.slice(1)};B;1;1\x07`, `${E}]7378;;B;1;1\x07`, `${E}]7378;B;1;1\x07`, BUF_MARK_HEAD + ';B;1;1\x07']) {
+      const g = createPromptMarkFilter(nonce)
+      const out = g.push(forged) + g.flush()
+      expect(out, JSON.stringify(forged)).not.toContain(BUF_MARK_HEAD)
+      expect(lastBufferMark(out), JSON.stringify(forged)).toBeNull()
+    }
+    // A shell given no nonce: void.
+    const z = createPromptMarkFilter(null)
+    expect(z.push(`${E}]7378;${nonce};B;1;1\x07`)).not.toContain(BUF_MARK_HEAD)
+  })
+
+  it('a buffer mark split over chunks at any cut is read whole; a cut one is held while it may still be one, then voided', () => {
+    const text = 'x' + `${E}]7378;${nonce};B;12;345\x07` + 'y'
+    for (let cut = 0; cut <= text.length; cut++) {
+      for (let cut2 = cut; cut2 <= text.length; cut2 += 3) {
+        const f = createPromptMarkFilter(nonce)
+        expect(f.push(text.slice(0, cut)) + f.push(text.slice(cut, cut2)) + f.push(text.slice(cut2)) + f.flush(), `${cut} ${cut2}`).toBe('x' + BUF_MARK_HEAD + ';B;12;345\x07y')
+      }
+    }
+    for (const open of [';', ';B', ';B;', ';B;12', ';B;12;', ';B;123456;654321']) {
+      const h = createPromptMarkFilter(nonce)
+      expect(h.push('z' + `${E}]7378;${nonce}${open}`), JSON.stringify(open)).toBe('z')
+      expect(h.flush(), JSON.stringify(open)).toContain(`${E}]7379;`)
+    }
+    for (const open of [';Bx', ';B;a', ';B;1234567', ';B;1;1234567', ';B;1;2;', ';B;;;']) {
+      const g = createPromptMarkFilter(nonce)
+      expect(g.push(`${E}]7378;${nonce}${open}`), JSON.stringify(open)).toContain(`${E}]7379;`)
+    }
+  })
+
+  it('no forged sequence, in any chunking, comes out as a buffer mark (seeded)', () => {
+    const rnd = mulberry32(7380)
+    const pieces = [`${E}]7378;`, nonce.slice(0, 8), nonce, 'b'.repeat(32), ';B;1;2', ';B;', '12', ';', '\x07', `${E}\\`, 'text', BUF_MARK_HEAD.slice(0, 10), BUF_MARK_HEAD]
+    for (let seed = 0; seed < 300; seed++) {
+      let s = ''
+      const n = 1 + Math.floor(rnd() * 8)
+      for (let i = 0; i < n; i++) s += pieces[Math.floor(rnd() * pieces.length)]
+      if (s.includes(`${E}]7378;${nonce};B`)) continue
+      const f = createPromptMarkFilter(nonce)
+      let out = ''
+      let i = 0
+      while (i < s.length) {
+        const step = 1 + Math.floor(rnd() * 12)
+        out += f.push(s.slice(i, i + step))
+        i += step
+      }
+      out += f.flush()
+      expect(out.includes(BUF_MARK_HEAD), JSON.stringify(s)).toBe(false)
+    }
+  })
+
+  it('lastBufferMark reads the latest buffer mark\'s cursor and length to its BEL or ST; a cut or malformed latest one is none', () => {
+    const H = BUF_MARK_HEAD
+    expect(lastBufferMark('x' + H + ';B;3;4\x07')).toEqual({ at: 1, cursor: 3, length: 4 })
+    expect(lastBufferMark(H + `;B;123456;654321${E}\\`)).toEqual({ at: 0, cursor: 123456, length: 654321 })
+    expect(lastBufferMark(H + ';B;1;1\x07' + H + ';B;2;20\x07')).toEqual({ at: H.length + 7, cursor: 2, length: 20 })
+    expect(lastBufferMark(H + ';B;1;1\x07' + H + ';B;2;')).toBeNull()
+    expect(lastBufferMark(H + ';B;2;2')).toBeNull()
+    expect(lastBufferMark(H + ';B;1234567;1\x07')).toBeNull()
+    expect(lastBufferMark(H + ';B;1;2;3\x07')).toBeNull()
+    expect(lastBufferMark(H + `;B;1;2${E}x`)).toBeNull()
+    expect(lastBufferMark(PROMPT_MARK_HEAD + ';B;1;2\x07')).toBeNull()
+    expect(lastBufferMark('no mark')).toBeNull()
+  })
 })
 
 // The switch modules: every source file in src/main that takes the switch's terminal IO. Each reaches a user's terminal only through
@@ -1343,6 +1723,10 @@ interface World {
   wrote: { agent: number; shell: number }
   osKind: OsKind
   integrated: boolean
+  /** The line at the shell's prompt, as the shell holds it. */
+  line: () => string
+  /** zsh worlds: the reset-prompts drawn, and those drawn over a line that held a draft. */
+  resets: { all: number; onDraft: number }
 }
 
 const NONCE = 'c'.repeat(PROMPT_NONCE_CHARS)
@@ -1354,8 +1738,10 @@ const GENUINE_ACCEPT = `${E}]7378;${NONCE};C\x07`
 
 /** A seeded world: the agent, its shell, the OS's answers. `marks` is the integrated shell's kind (HOLD-C R8 HC-8): `hooked` ends each
  *  prompt with a `;H` mark and prints an accepted mark for each line it takes; `unhooked` (bash before 4.4, macOS's own /bin/bash)
- *  prints only a plain mark, ahead of its prompt, from PROMPT_COMMAND. */
-function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
+ *  prints only a plain mark, ahead of its prompt, from PROMPT_COMMAND. `zsh` (HOLD-C R8 P1) is `hooked` as zsh is: precmd's `;B;0;0`
+ *  before each prompt, line-pre-redraw's buffer mark before each redraw of the line, and, at random sleeps, powerlevel10k's reset-prompt:
+ *  the prompt and its mark drawn again over the line, with no buffer mark after them. */
+function world(seed: number, marks: 'hooked' | 'unhooked' | 'zsh' = 'hooked'): World {
   const rnd = mulberry32(seed * 7919 + 1)
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]
   const integrated = rnd() < 0.7
@@ -1367,14 +1753,20 @@ function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
   const emit = (s: string): void => { const t = filter.push(s); if (t) { raw += t; seq++ } }
   // The prompt, its verified mark ending it (HOLD-C R5); the line typed at it, as the shell shows it.
   let line = ''
+  let promptRow = ''
+  const zsh = marks === 'zsh'
+  /** zsh's buffer mark (its cursor and length, here always the line's end), under the world's nonce. */
+  const bufMark = (n: number): string => (zsh && integrated ? `${E}]7378;${NONCE};B;${n};${n}\x07` : '')
+  const resets = { all: 0, onDraft: 0 }
   const shellPrompt = (): string => {
     line = ''
     const text = pick(['user@host:~$ ', 'host% ', '╭─ me ~/r\r\n╰─❯ ', 'PS C:\\repo> '])
+    promptRow = text.split('\r\n').pop() ?? text
     if (!integrated) return text
-    return marks === 'hooked' ? REPORT + text + GENUINE_HOOKED : REPORT + GENUINE + text
+    return marks === 'unhooked' ? REPORT + GENUINE + text : REPORT + bufMark(0) + text + GENUINE_HOOKED
   }
-  // The shell takes a line: a hooked shell says so.
-  const accepted = (): void => { if (integrated && marks === 'hooked') emit(GENUINE_ACCEPT) }
+  // The shell takes a line: a hooked shell (zsh is one) says so.
+  const accepted = (): void => { if (integrated && marks !== 'unhooked') emit(GENUINE_ACCEPT) }
   const noise = (): string => pick([
     `${OSC133}nested$ `, `${OSC633}nested$ `, `${REPORT}nested$ `, `${E}]7378;${'d'.repeat(32)}\x07`, `${E}]7378;${'d'.repeat(32)};H\x07`, PROMPT_MARK, HOOKED_MARK, ACCEPT_MARK, GENUINE.slice(0, 9),
     'building...\r\n', LIMIT_MENU.join('\r\n') + '\r\n', `${E}]133;B\x07`, '✻ Thinking… (2s · esc to interrupt)\r\n',
@@ -1423,6 +1815,12 @@ function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
       sleeps++
       if (sleeps === exitAtSleep) exitNow()
       if (truth === 'agent' && rnd() < 0.05) emit(noise())
+      // zsh's reset-prompt (p10k's git segment answered): the prompt's row drawn again, its mark, the line; no buffer mark.
+      if (zsh && integrated && truth === 'shell' && rnd() < 0.2) {
+        resets.all++
+        if (line !== '') resets.onDraft++
+        emit(`\r${E}[0m${E}[J[git:main] ${promptRow}${GENUINE_HOOKED}${line}`)
+      }
     },
     now: () => now,
     write: (_id, key) => {
@@ -1455,17 +1853,19 @@ function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
         emit(shellPrompt())
         return
       }
-      // readline's ^E^U: the line wiped from the screen.
+      // readline's ^E^U: the line wiped from the screen (zsh's mark first: the line is empty).
       if (key === LINE_CLEAR.posix) {
-        if (line !== '') emit('\b'.repeat(line.length) + `${E}[K`)
+        emit(bufMark(0) + (line !== '' ? '\b'.repeat(line.length) + `${E}[K` : ''))
         line = ''
         return
       }
       const shown = key.replace(/[\x00-\x1f\x7f]/g, '')
       line += shown
-      emit(shown)
+      emit(bufMark(line.length) + shown)
     },
     promptState: () => (integrated ? filter.state() : null),
+    // As terminalManager's terminalShellKind says it, in zsh worlds only (the other worlds' shells name none, as before).
+    ...(zsh ? { shell: () => 'zsh' as const } : {}),
     // The agent's pid, as its MCP server reports it (H7-5).
     agentProof: () => proofViewOf([AGENT_CLAIM]),
     // Present, as main's is, and never the gate's word (Codex R4 4): a program present is not a program holding the input.
@@ -1489,7 +1889,7 @@ function world(seed: number, marks: 'hooked' | 'unhooked' = 'hooked'): World {
       },
     }),
   }
-  return { io: arm(wiring), truth: () => truth, violations, keys, start, wrote, osKind, integrated }
+  return { io: arm(wiring), truth: () => truth, violations, keys, start, wrote, osKind, integrated, line: () => line, resets }
 }
 
 describe('property: no byte reaches the pty without a fresh authorizer of its kind', () => {
@@ -1583,4 +1983,64 @@ describe('property: no byte reaches the pty without a fresh authorizer of its ki
     // Not vacuous: most worlds' shells are integrated, so most switches meet the unhooked shell.
     expect(unhooked).toBeGreaterThan(60)
   }, 240_000)
+
+  it('zsh, its reset-prompts and precmd marks (HOLD-C R8 P1): the gate (its draft always the shell\'s line) and whole switches, over 300 seeded worlds', async () => {
+    const total = { shell: 0, agent: 0, resets: 0, onDraft: 0, typedAfterReset: 0 }
+    for (let seed = 0; seed < 150; seed++) {
+      const w = world(seed + 40_000, 'zsh')
+      const rnd = mulberry32(seed + 4)
+      const gate = switchGate<object>(w.io, 't', {
+        ...(rnd() < 0.8 ? { start: w.start } : {}), os: { known: false }, record: () => {},
+        lease: heldLease(), atFoot: () => agentAtFoot(look(w.io, 't'), 'claude'),
+      })
+      for (let i = 0; i < 8; i++) {
+        const kind = rnd() < 0.4 ? 'agent' : 'shell'
+        const data = kind === 'agent' ? (rnd() < 0.5 ? ESC : CLEAR_BOX_KEYS) : pick3(rnd, [LINE_CLEAR.posix, 'x', 'echo'])
+        const resetsBefore = w.resets.onDraft
+        const ok = await gate.write(kind, data)
+        if (ok && kind === 'shell' && w.resets.onDraft > 0 && resetsBefore === w.resets.onDraft) total.typedAfterReset++
+        // The invariant P1 keeps: what the gate holds as its draft is the shell's line, reset-prompts or not.
+        expect(gate.typed, `seed ${seed}, step ${i}`).toBe(w.line())
+        await w.io.sleep(50)
+        expect(gate.typed, `seed ${seed}, step ${i}, after a sleep`).toBe(w.line())
+      }
+      expect(w.violations, `seed ${seed}`).toEqual([])
+      expect(gate.wrote, `seed ${seed}`).toBe(w.wrote.agent + w.wrote.shell)
+      total.shell += w.wrote.shell
+      total.agent += w.wrote.agent
+      total.resets += w.resets.all
+      total.onDraft += w.resets.onDraft
+      if (w.osKind === 'none' || w.osKind === 'null' || !w.integrated) expect(w.keys, `seed ${seed}`).toEqual([])
+    }
+    // Not vacuous: shell keys typed in zsh worlds, reset-prompts drawn over a draft, and keys typed after one.
+    expect(total.shell).toBeGreaterThan(50)
+    expect(total.agent).toBeGreaterThan(20)
+    expect(total.resets).toBeGreaterThan(50)
+    expect(total.onDraft).toBeGreaterThan(10)
+    expect(total.typedAfterReset).toBeGreaterThan(5)
+    let onTarget = 0
+    let switchedResets = 0
+    for (let seed = 0; seed < 150; seed++) {
+      _resetSwitchLocksForTest()
+      const w = world(seed + 50_000, 'zsh')
+      const rnd = mulberry32(seed + 5)
+      const outcome = await runAccountSwitch({ terminalId: 't', targetId: TARGET.id, shellType: 'zsh', ...(rnd() < 0.3 ? { assumeExited: true } : {}) }, {
+        io: w.io, agent: 'claude', ...(rnd() < 0.85 ? { start: w.start } : {}), target: TARGET, newSessionId: () => NEW_ID, record: () => {},
+      })
+      expect(w.violations, `seed ${seed}: ${JSON.stringify(w.keys)}`).toEqual([])
+      if (outcome.kind === 'switched' || outcome.kind === 'fresh') {
+        onTarget++
+        switchedResets += w.resets.onDraft
+      }
+      if (outcome.kind === 'unknown-exit') expect(w.keys, `seed ${seed}`).toEqual([])
+    }
+    expect(onTarget).toBeGreaterThan(10)
+    // And switches ran to the end through a reset-prompt over the line they were typing.
+    expect(switchedResets).toBeGreaterThan(0)
+  }, 240_000)
 })
+
+/** One of `xs`, by `rnd`. */
+function pick3<T>(rnd: () => number, xs: readonly T[]): T {
+  return xs[Math.floor(rnd() * xs.length)]
+}

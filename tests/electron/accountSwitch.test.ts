@@ -1402,6 +1402,90 @@ describe('what on the screen is not this switch\'s own evidence', () => {
     expect(writes.filter((w) => w === '\r')).toHaveLength(1)
   })
 
+  // HOLD-C R8 path c: zsh at the right margin, byte for byte as the w25 run's dump recorded it (110 columns, a 15-column prompt, the
+  // line's 95th character the row's last; its buffer marks left out, as Termpolis's filter turns them into nothing on the screen): a
+  // space, `\r\e[K`, the next row's first character, `\r`, and that row again from its start. The 6 is in the bytes twice, on the screen
+  // once. Built from those bytes, with no zsh, so its read batching can't move the case.
+  describe("zsh's margin redraw (HOLD-C R8 path c, the w25 dump's bytes)", () => {
+    const PROMPT = 'runnervm3lb7s% '
+    const CODEX_LINE = "export CODEX_HOME='/tmp/termpolis-chooser-home-MV63nF/.codex-b' && codex resume c003930c-005b-4697-b9f6-6178962f0a7e"
+    const MARGIN_ECHO = "e\bexport CODEX_HOME='/tmp/termpolis-chooser-home-MV63nF/.codex-b' && codex resume c003930c-005b-4 \r\x1b[K6\r697-b9f6-6178962f0a7e"
+    /** A zsh at its prompt that echoes `echo`: the first part's share as the first part goes out, the rest with the rest. `before` is
+     *  what the screen held above the prompt. */
+    function zshEchoing(echo: string, before = '', resizeTo: number | null = null): { io: SwitchIO; writes: string[]; at: number } {
+      let raw = `${before}\r\x1b[0m\x1b[27m\x1b[24m\x1b[J${PROMPT}\x1b[K\x1b[?1h\x1b=\x1b[?2004h`
+      let clock = 0
+      let cols = 110
+      const writes: string[] = []
+      const first = 2 + ECHO_PROBE_CHARS
+      const io: SwitchIO = {
+        output: () => ({ raw, end: raw.length }),
+        outputFrom: (_id, from) => raw.slice(Math.max(0, from)),
+        end: () => raw.length,
+        size: () => ({ cols, rows: 24 }),
+        // `resizeTo`: the pane is resized once the rest is echoed, before the line is looked at.
+        write: (_id, data) => {
+          writes.push(data)
+          if (data === CODEX_LINE.slice(0, ECHO_PROBE_CHARS)) raw += echo.slice(0, first)
+          else if (data === CODEX_LINE.slice(ECHO_PROBE_CHARS)) {
+            raw += echo.slice(first)
+            if (resizeTo !== null) cols = resizeTo
+          }
+        },
+        sleep: async (ms: number) => { clock += ms },
+        now: () => clock,
+      }
+      return { io, writes, at: raw.length }
+    }
+
+    it('pin: the fixture is the margin: the prompt and the line up to the space fill the 110 columns exactly', () => {
+      expect(PROMPT.length + CODEX_LINE.indexOf('697-b9f6')).toBe(110)
+      expect(MARGIN_ECHO.slice(2, 2 + ECHO_PROBE_CHARS)).toBe(CODEX_LINE.slice(0, ECHO_PROBE_CHARS))
+      // In the bytes the 6 is there twice; drawn, the line is whole and once.
+      expect(plain(MARGIN_ECHO).replace(/[\b\r]/g, '')).not.toContain(CODEX_LINE.slice(-24))
+    })
+
+    it('a line zsh drew whole past the right margin is entered (its echo read as drawn, not as its bytes)', async () => {
+      const z = zshEchoing(MARGIN_ECHO)
+      const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+      expect(typed.outcome, JSON.stringify(z.writes)).toBe('entered')
+      // The same line left to the terminal's own wrap, no redraw: entered as before, so the case above is the margin redraw and nothing else.
+      const wide = zshEchoing('e\b' + CODEX_LINE)
+      expect((await typeAt(wide.io, 't1', 'posix', CODEX_LINE, wide.at)).outcome).toBe('entered')
+    })
+
+    it('pin: the same margin redraw with one character drawn wrong is still refused, and no Enter goes out for it', async () => {
+      for (const wrong of [MARGIN_ECHO.replace('\r697-', '\r797-'), MARGIN_ECHO.replace('6178962f0a7e', '6178962f0a8e'), MARGIN_ECHO.replace('\x1b[K6\r697', '\x1b[K6\r69')]) {
+        const z = zshEchoing(wrong)
+        const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+        expect(typed.outcome, JSON.stringify(wrong)).toBe('didnt-start')
+        expect(z.writes.filter((w) => w === '\r'), JSON.stringify(wrong)).toHaveLength(1)
+      }
+    })
+
+    it('pin: the echo is only what was written since the key: the same line on the screen from before, the rest never echoed, is refused', async () => {
+      // An earlier switch's identical line still on the screen, above the prompt; this time the shell echoes only the first part.
+      const z = zshEchoing(MARGIN_ECHO.slice(0, 2 + ECHO_PROBE_CHARS), `${PROMPT}${CODEX_LINE}\r\n`)
+      const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+      expect(typed.outcome).toBe('didnt-start')
+      expect(z.writes.filter((w) => w === '\r')).toHaveLength(1)
+    })
+
+    it('a pane resized between the typing and the look is refused: the echo is drawn only at the size the line was typed at', async () => {
+      // A whole echo by the terminal's own wrap, which drawn at the new width would read whole: refused all the same, wider or narrower,
+      // as the size it was printed at is no longer known (printed at either size, or part at each).
+      for (const to of [120, 200, 80]) {
+        const z = zshEchoing('e\b' + CODEX_LINE, '', to)
+        const typed = await typeAt(z.io, 't1', 'posix', CODEX_LINE, z.at)
+        expect(typed.outcome, String(to)).toBe('didnt-start')
+        expect(z.writes.filter((w) => w === '\r'), String(to)).toHaveLength(1)
+      }
+      // The margin redraw, resized: refused.
+      const m = zshEchoing(MARGIN_ECHO, '', 120)
+      expect((await typeAt(m.io, 't1', 'posix', CODEX_LINE, m.at)).outcome).toBe('didnt-start')
+    })
+  })
+
   it('shows a long line whole on a narrow pane, wrapped over several rows', async () => {
     const long = `& { $env:CODEX_HOME = 'C:\\Users\\me\\.codex-b'; codex -m gpt-5.6-sol resume ${ID2} }`
     const cols = 40
