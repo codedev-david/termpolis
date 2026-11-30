@@ -1555,6 +1555,17 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('slabGainScale')
   })
 
+  it('passes the hidden districts (test only) to the renderer only when given them', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { hideDistricts: ['d2'] })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ hideDistricts: ['d2'] })
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('hideDistricts')
+  })
+
   it('passes the ask bar strip on to the renderer, at creation and when it changes, and not after dispose', () => {
     withWebGL()
     let fake: ReturnType<typeof fakeRenderer> | null = null

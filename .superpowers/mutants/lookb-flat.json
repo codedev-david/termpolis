@@ -289,8 +289,8 @@
  {
   "id": "boxes-no-outline-height",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "(slabHeight.get(p.id) ?? 0) * OUTLINE_SCALE,",
-  "replace": "(slabHeight.get(p.id) ?? 0),",
+  "find": "(slabHeight.get(p.id) as number) * OUTLINE_SCALE,",
+  "replace": "(slabHeight.get(p.id) as number),",
   "tests": [
    "tests/renderer/world/themes.shaders.test.ts",
    "tests/renderer/world/themes.slabs.test.ts",
@@ -328,6 +328,211 @@
    "tests/renderer/world/themes.shaders.test.ts",
    "tests/renderer/world/themes.slabs.test.ts",
    "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "hide-plate-filter-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look,",
+  "replace": "createPlates(plateSpecs, look,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-plate-filter-inverted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plateSpecs.filter((p) => !hiddenDistricts.has(p.id))",
+  "replace": "plateSpecs.filter((p) => hiddenDistricts.has(p.id))",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-filter-dropped",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const hidden = hiddenDistricts.has(sg.id)",
+  "replace": "const hidden = false",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-filter-inverted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const hidden = hiddenDistricts.has(sg.id)",
+  "replace": "const hidden = !hiddenDistricts.has(sg.id)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-option-ignored",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const hiddenDistricts = new Set(opts.hideDistricts ?? [])",
+  "replace": "const hiddenDistricts = new Set<string>()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-drops-the-district",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plateSpecs.push({ id: d.id,",
+  "replace": "if (!hiddenDistricts.has(d.id)) plateSpecs.push({ id: d.id,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "viewer-hide-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes the hidden districts"
+  ]
+ },
+ {
+  "id": "viewer-hide-always-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),",
+  "replace": "hideDistricts: opts.hideDistricts ?? [],",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "passes the hidden districts"
+  ]
+ },
+ {
+  "id": "harness-hide-parse-dropped",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "      ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ },
+ {
+  "id": "harness-hide-parse-first-only",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "hideDistricts: query.getAll('hidedistrict')",
+  "replace": "hideDistricts: [query.get('hidedistrict')]",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
+  ]
+ },
+ {
+  "id": "hide-ring-not-filtered",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "slabLooks[i].outline && !hiddenDistricts.has(sl.id)",
+  "replace": "slabLooks[i].outline",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-before-signals",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)",
+  "replace": "    buildSlabs(slabsFor(model.districts, model.buildings).filter((sl) => !hiddenDistricts.has(sl.id)), model, districtOf)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-not-built",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      pool.idx.push(i)",
+  "replace": "      if (!hidden) pool.idx.push(i)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-material-shown",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (hidden) (im.material as THREE.Material).visible = false\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-slab-lines-shown",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": ", ...(hidden ? { visible: false } : {}) }))",
+  "replace": " }))",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-pools-merged",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const key = hidden ? `${look}:hidden` : look",
+  "replace": "const key = look",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "hide-count-ignores-material",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "im.visible && (im.material as THREE.Material).visible ? im.count : 0",
+  "replace": "im.visible ? im.count : 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "a hidden district \\(test only\\) loses its plate and its slab"
+  ]
+ },
+ {
+  "id": "slabs-skip-empty",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "return districts.map((d) => {",
+  "replace": "return districts.filter((d) => sum.has(d.id)).map((d) => {",
+  "tests": [
+   "tests/renderer/world/batching.test.ts",
+   "-t",
+   "gives every district a slab, in order"
+  ]
+ },
+ {
+  "id": "slabs-skip-one-file",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "return districts.map((d) => {",
+  "replace": "return districts.filter((d) => sum.get(d.id)?.n !== 1).map((d) => {",
+  "tests": [
+   "tests/renderer/world/batching.test.ts",
+   "-t",
+   "gives every district a slab, in order"
   ]
  }
 ]

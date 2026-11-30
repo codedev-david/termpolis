@@ -110,6 +110,14 @@ export interface RendererOptions {
    * as dim as a dimmed one (SLAB_DIM) and check what the plate and outline alone show under it at Flat.
    */
   slabGainScale?: number
+  /**
+   * Test only (the e2e harness): the districts whose plate and slab are not drawn, everything else as it is, so a spec
+   * can tell what a district's plate and slab put on screen from a shot of the same view without them. A hidden
+   * district's slab is still built (on a material that is not drawn), so a ray still meets it and a click there still
+   * picks the district: on purpose, so the two shots differ only in what is drawn. Do not "fix" that: the option is
+   * test only and production never sets it.
+   */
+  hideDistricts?: readonly string[]
 }
 
 export interface ThreeRenderer {
@@ -1046,6 +1054,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * EXT_blend_minmax: without it they add, on a cut gain (slabBlend).
    */
   const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
+  /** The districts drawn with no plate and no slab (opts.hideDistricts, test only). */
+  const hiddenDistricts = new Set(opts.hideDistricts ?? [])
   /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */
   let plates: Plates | null = null
   let plateSpecs: Array<{ id: string; pos: Vec3; radius: number; color: string; gain: number }> = []
@@ -1543,7 +1553,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
     for (const d of model.districts) buildDistrict(d, text)
     if (plateSpecs.length > 0) {
-      plates = createPlates(plateSpecs, look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
+      plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
       world.add(plates.mesh)
     }
     // Again, now the district names are in the page: the fit keeps their measured widths clear.
@@ -1606,17 +1616,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     slabHeight = new Map(slabs.map((sl) => [sl.id, sl.height]))
     slabLooks = slabSignals(slabs.map((sl) => sl.id), model.buildings, of)
     const hue = new Map(model.districts.map((d) => [d.id, d.hue]))
-    const byLook = new Map<SlabLook, number[]>()
+    const byLook = new Map<string, { look: SlabLook; hidden: boolean; idx: number[] }>()
     slabLooks.forEach((sg, i) => {
-      const k = slabLook(sg)
-      byLook.set(k, [...(byLook.get(k) ?? []), i])
+      const look = slabLook(sg)
+      // A hidden district's slab (test only) is built in a pool of its own that is never drawn: its height, its signals
+      // and its mesh stay, so its box, the lines' ends, its plate's look, the labels' room and picking are as they were.
+      const hidden = hiddenDistricts.has(sg.id)
+      const key = hidden ? `${look}:hidden` : look
+      const pool = byLook.get(key) ?? { look, hidden, idx: [] }
+      pool.idx.push(i)
+      byLook.set(key, pool)
     })
     const rim = UNIT_HEX_EDGES.attributes.position as THREE.BufferAttribute
-    for (const [look, idx] of byLook) {
+    for (const { look, hidden, idx } of byLook.values()) {
       const fading = look === 'fading'
       // The hologram slab (look spec §3.2), its edges the outline and seam lines below; it writes no depth.
       const sg = addSlabAttributes(UNIT_HEX.clone(), idx.length, false)
       const im = new THREE.InstancedMesh(sg, hologram.material(false), idx.length)
+      // The same material as a drawn slab's (a ray meets it the same way), only not drawn.
+      if (hidden) (im.material as THREE.Material).visible = false
       im.userData.slabIds = idx.map((i) => slabs[i].id)
       // The outline, and a seam round the slab at every floor (slabSeams): six segments each.
       const seams = idx.map((i) => slabSeams(slabs[i].height))
@@ -1660,7 +1678,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
       g.setAttribute('color', new THREE.BufferAttribute(cols, 3))
-      const lm = trackBase(new THREE.LineBasicMaterial({ vertexColors: true, transparent: fading, depthWrite: !fading }))
+      const lm = trackBase(new THREE.LineBasicMaterial({ vertexColors: true, transparent: fading, depthWrite: !fading, ...(hidden ? { visible: false } : {}) }))
       const lines = new THREE.LineSegments(g, lm)
       lines.renderOrder = LINE_ORDER / 2
       if (fading) fadeMats.push(lm) // pulses out with the buildings it stands for (the slab with the look's uFade)
@@ -1668,7 +1686,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       slabLines.push(lines)
     }
     // A planned or changed part under a slab: the proposed-colour outline its buildings wear, round the slab.
-    const ringed = slabs.filter((_, i) => slabLooks[i].outline)
+    const ringed = slabs.filter((sl, i) => slabLooks[i].outline && !hiddenDistricts.has(sl.id))
     if (ringed.length > 0) {
       const pos = new Float32Array(ringed.length * rim.count * 3)
       let o = 0
@@ -2886,9 +2904,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function districtBoxes(): Array<{ id: string; box: Rect | null }> {
     camera.updateMatrixWorld()
+    // Every plate has its slab's height: both are made from the same districts in the same draw, and slabsFor gives
+    // every district a slab, a hidden one included (batching.test.ts: "gives every district a slab, in order").
     return plateSpecs.map((p) => ({
       id: p.id,
-      box: screenBox(p.radius * PLATE_REACH, (slabHeight.get(p.id) ?? 0) * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])),
+      box: screenBox(p.radius * PLATE_REACH, (slabHeight.get(p.id) as number) * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])),
     }))
   }
   function layLabels(): Map<string, Nudge> {
@@ -3532,7 +3552,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         perf: perfNow(), shaderErrors,
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
-        slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),
+        slabs: slabMeshes.reduce((n, im) => n + (im.visible && (im.material as THREE.Material).visible ? im.count : 0), 0),
         slabLooks: tier === 'districts' ? slabLooks.map((sg) => ({ ...sg })) : [],
         slabBlend: hologram.blend(),
         slabGain: hologram.gain(),

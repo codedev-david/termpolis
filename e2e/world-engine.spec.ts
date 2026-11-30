@@ -274,6 +274,9 @@ test('every Holotable shader compiles', async () => {
  *   look changes at least FLAT_MIN_INSIDE of the pixels visibly, and the fading one is dimmer there;
  * - outside it at most FLAT_MAX_OUTSIDE change, and inside the second district's box as little, the lit shot drawing
  *   that district there (FLAT_MIN_OTHER): a look drawn on every district fails here; two shots of the same lit world do not differ inside the first box;
+ * - the lit shot against the same view drawn with only the second district's plate and slab left out (?hidedistrict=d2)
+ *   changes at least FLAT_MIN_OTHER_HIDDEN of that district's box and nothing outside it, so what is drawn there is its own;
+ * - the camera of each shot's presented frame is the locked one, read once the frame is presented and after the shot;
  * - each box lies in the shot, covers under FLAT_MAX_BOX_SHARE of it and the two do not overlap, so "outside" is most of the map;
  * - the slabs blend by MAX (drawn().slabBlend), not the additive fallback.
  * The unit check of the drawn state is threeRenderer.scene's "at Flat a fogged and a fading district still read
@@ -304,10 +307,21 @@ const FLAT_MAX_BOX_SHARE = 0.5
  * its staying unchanged is not an empty box staying empty. The world's floor disc under both districts lies under the
  * margin's reach mostly (a margin of LIT_MARGIN let the disc alone fill 41% of a box). Measured on ubuntu-24.04: 31.1%
  * with the slabs full and 15.3% dimmed (soak 46360677604); with the second district's plate and slab not drawn, 5.7%
- * (soak 46360680818). 10% sits 1.5x under the healthy least and 1.8x over the sabotaged.
+ * (soak 46360680818). 10% sits 1.5x under the healthy least and 1.8x over the sabotaged. It is a floor, not the gate:
+ * a harness that ignores ?hidedistrict still passes it (31.1% full, 15.3% dimmed, soak 46365995671), and the
+ * differential check (FLAT_MIN_OTHER_HIDDEN) is the one that fails then.
  */
 const FLAT_MIN_OTHER = 0.1
 const FLAT_OTHER_MARGIN = 64
+/**
+ * The least share of the second district's box that changes between the lit shot and the same view drawn with only that
+ * district's plate and slab left out (?hidedistrict=d2, RendererOptions.hideDistricts, test only): what they put on
+ * screen there, measured against the same frame without them rather than against the background. Measured on
+ * ubuntu-24.04: 38.5% with the slabs full and 36.3% dimmed (soak 46372499115); 0 with the second district skipped
+ * (soak 46365991585) and 0 with a harness that ignores ?hidedistrict (soak 46365995671). 12% sits 3.0x under the
+ * healthy least and any change at all over the sabotaged. This is the gate for the second district's slab.
+ */
+const FLAT_MIN_OTHER_HIDDEN = 0.12
 /** How far apart the two districts' buildings stand, and how much farther back than home the locked view is (both boxes lie in the shot, each about 3.5% of it). */
 const TWO_APART = 40
 const FLAT_FRAME_BACK = 1.8
@@ -397,12 +411,6 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
     const d = (window as unknown as FlatWindow).__worldTest.drawn()
     return `${d.perf.tier} ${d.layers.proposal} ${d.changing}`
   }), { timeout: 30_000 }).toBe(`flat ${proposal} 0`)
-  if (cam) {
-    // Where the camera is, to a micron: the controls' round trip may move the last bit of a coordinate.
-    const at = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
-    const off = at === null ? Infinity : Math.max(...[0, 1, 2].flatMap((i) => [Math.abs(at.pos[i] - cam.pos[i]), Math.abs(at.target[i] - cam.target[i])]))
-    expect(off, `${file}: the camera is locked (${JSON.stringify(at)})`).toBeLessThan(1e-6)
-  }
   const style = await page.addStyleTag({ content: '#view *:not(canvas) { visibility: hidden !important } #view canvas { visibility: visible !important }' })
   const before = await page.evaluate(() => {
     const t = (window as unknown as FlatWindow).__worldTest
@@ -411,15 +419,24 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
     return n
   })
   await expect.poll(() => page.evaluate(() => (window as unknown as FlatWindow).__worldTest.drawn().presented), { message: `${file}: the frame asked for is presented`, timeout: 30_000 }).toBeGreaterThan(before)
+  // The camera the presented frame was drawn with, once it is presented (nothing moves, so the shot shows that frame).
+  const shown = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
   const buf = await page.locator('#view canvas').screenshot({ path: path.join(FLAT_SHOTS, file) })
   await style.evaluate((el) => el.remove())
   const after = await page.evaluate(() => {
     const w = window as unknown as FlatWindow
     const d = w.__worldTest.drawn()
     const c = (document.querySelector('#view canvas') as HTMLCanvasElement).getBoundingClientRect()
-    return { errors: w.__errors.length, shader: d.shaderErrors, tier: d.tier, blend: d.slabBlend, gain: d.slabGain, slabs: d.slabs, floorBoxes: d.boxes, boxes: d.districtBoxes, looks: d.slabLooks, cssW: c.width }
+    return { errors: w.__errors.length, shader: d.shaderErrors, tier: d.tier, blend: d.slabBlend, gain: d.slabGain, slabs: d.slabs, floorBoxes: d.boxes, boxes: d.districtBoxes, looks: d.slabLooks, cssW: c.width, cam: w.__worldTest.cameraState(), presented: d.presented }
   })
   expect({ errors: after.errors, shader: after.shader }, `${file}: no error and no failed shader since`).toEqual(t0)
+  if (cam) {
+    // Where the camera is, to a micron (the controls' round trip may move the last bit of a coordinate), for the frame
+    // the shot shows: read once it was presented and again after the shot, no other frame drawn between.
+    const off = (at: Cam | null): number => (at === null ? Infinity : Math.max(...[0, 1, 2].flatMap((i) => [Math.abs(at.pos[i] - cam.pos[i]), Math.abs(at.target[i] - cam.target[i])])))
+    expect(off(shown), `${file}: the presented frame's camera is locked (${JSON.stringify(shown)})`).toBeLessThan(1e-6)
+    expect(off(after.cam), `${file}: the camera is still locked after the shot (${JSON.stringify(after.cam)})`).toBeLessThan(1e-6)
+  }
   // The boxes are in the canvas's CSS pixels: scaled to the shot's, and padded by 2 px for the outline's antialiasing.
   const png = PNG.sync.read(buf)
   const k = png.width / after.cssW
@@ -469,7 +486,7 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
     const looksOf = (s: FlatShot): Record<string, string> => Object.fromEntries(s.looks.map((x) => [x.id, x.fading ? 'fading' : x.fog ? 'fog' : 'lit']))
 
     let cam: Cam | null = null
-    type Row = { mode: string; fogged: BoxChange; fading: BoxChange; again: BoxChange; otherDrawn: number; otherFogged: number; otherFading: number; otherAgain: number }
+    type Row = { mode: string; fogged: BoxChange; fading: BoxChange; again: BoxChange; otherDrawn: number; otherHidden: BoxChange; firstHidden: number; otherFogged: number; otherFading: number; otherAgain: number }
     const results: Row[] = []
     expect(SLAB_DIM, 'SLAB_DIM is read from themes.ts').toBeGreaterThan(0)
     expect(SLAB_GAIN_FLAT, 'SLAB_GAIN.flat is read from themes.ts').toBeGreaterThan(0)
@@ -503,6 +520,15 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       expect(shots.lit.boxes.d2, `${mode.name}: the second district's box is on screen`).not.toBeNull()
       const box = shots.lit.boxes.d1 as PixelBox
       const other = shots.lit.boxes.d2 as PixelBox
+      // The same lit view with only the second district's plate and slab left out (everything else drawn as it is).
+      await openFlat(`${mode.query === '' ? '?' : `${mode.query}&`}hidedistrict=d2`)
+      const noD2 = await flatShot(`flat-${mode.name}-no-d2.png`, lit, null, cam)
+      expect(noD2.tier, `${mode.name} no-d2: from far away`).toBe('districts')
+      expect(noD2.gain, `${mode.name} no-d2: the gain the drawn slabs use`).toHaveLength(1)
+      expect(noD2.gain[0], `${mode.name} no-d2: the gain the drawn slabs use`).toBeCloseTo(mode.gain, 6)
+      expect(noD2.boxes, `${mode.name} no-d2: the same boxes as lit`).toEqual(shots.lit.boxes)
+      expect.soft([shots.lit.slabs, noD2.slabs], `${mode.name}: slabs drawn with and without the second district's`).toEqual([2, 1])
+      expect.soft(looksOf(noD2), `${mode.name} no-d2: both districts keep their looks (only the slab is not drawn)`).toEqual({ d1: 'lit', d2: 'lit' })
       expect(apart(box, other), `${mode.name}: the two boxes do not overlap`).toBe(true)
       for (const [id, b] of [['d1', box], ['d2', other]] as const) {
         expect(b[0] >= 0 && b[1] >= 0 && b[2] <= shots.lit.width && b[3] <= shots.lit.height, `${mode.name}: ${id}'s box ${b.map(Math.round).join(',')} lies in the shot`).toBe(true)
@@ -515,6 +541,8 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
         fading: r4(boxChange(shots.lit.buf, shots.fading.buf, box)),
         again: r4(boxChange(shots.lit.buf, shots.again.buf, box)),
         otherDrawn: +drawnIn(shots.lit.buf, other, pngMetrics(shots.lit.buf).bgY + FLAT_OTHER_MARGIN).toFixed(4),
+        otherHidden: r4(boxChange(shots.lit.buf, noD2.buf, other)),
+        firstHidden: +boxChange(shots.lit.buf, noD2.buf, box).inside.toFixed(5),
         otherFogged: +boxChange(shots.lit.buf, shots.fogged.buf, other).inside.toFixed(5),
         otherFading: +boxChange(shots.lit.buf, shots.fading.buf, other).inside.toFixed(5),
         otherAgain: +boxChange(shots.lit.buf, shots.again.buf, other).inside.toFixed(5),
@@ -531,6 +559,10 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       for (const k of ['fogged', 'fading', 'again'] as const) expect.soft(r[k].outside, `${r.mode}: ${k} against lit, changed share outside the box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
       // The second district is drawn in its box, so its staying unchanged is not an empty box staying empty.
       expect.soft(r.otherDrawn, `${r.mode}: share of the second district's box drawn over the background`).toBeGreaterThanOrEqual(FLAT_MIN_OTHER)
+      // And it is the second district's plate and slab drawn there: without them that box changes, and nothing else does.
+      expect.soft(r.otherHidden.inside, `${r.mode}: lit against no-d2, changed share inside the second district's box`).toBeGreaterThanOrEqual(FLAT_MIN_OTHER_HIDDEN)
+      expect.soft(r.otherHidden.outside, `${r.mode}: lit against no-d2, changed share outside the second district's box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
+      expect.soft(r.firstHidden, `${r.mode}: lit against no-d2, changed share inside the first district's box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
       for (const k of ['otherFogged', 'otherFading', 'otherAgain'] as const) expect.soft(r[k], `${r.mode}: ${k}, changed share inside the second district's box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
       expect.soft(r.again.inside, `${r.mode}: the same lit district twice, changed share inside`).toBe(0)
     }
