@@ -755,6 +755,9 @@ ${TAG}`,
     // Round 4a, fix 2 (I-1): no label at all, so none can start a statement that hides a declarator after a comma.
     ['a label in front of a declaration (Opus R4a I-1)', '  DWORD pid;', '  code: DWORD pid, JobObjectBasicAccountingInformation = 3;',
       /a ":" that closes no "\?" in its statement/],
+    ['an attribute', IN_CLOSE, `[[nodiscard]] ${IN_CLOSE}`, /a "\[\[", an attribute/],
+    ['an attribute with a scoped name (C23 "::")', IN_CLOSE, `[[msvc::noop]] ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
+    ['a ":" in a character literal', IN_CLOSE, `data = ':'; ${IN_CLOSE}`, /a character literal/],
     ['a bit-field', IN_CLOSE, `struct RunJob { DWORD pid : 3; } *tagged = NULL; ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
     ['a label after a "?" left open in an earlier statement', IN_CLOSE, `job ? 1; code: ${IN_CLOSE}`, /a "\?" with no ":" in its statement/],
     // ...while a ?: in an initializer is read as part of the declaration, so a declarator after it is still seen.
@@ -810,6 +813,10 @@ ${TAG}`,
     ['a computed pointer as the finalizer, with the finalizer moved to the hint',
       [[EXTERNAL, `${EXTERNAL}\n  void* data = NULL;`], [CREATE_EXTERNAL, 'napi_create_external(env, job, data, finalize_job, &external)']], /napi_create_external must be called once/],
   ]
+  // B-1: a pinned definition's exact tokens inside a block (a nested function, a GCC extension) is not its definition.
+  slotCases.push(['a local function defined inside a block (a nested function)',
+    [['static void close_job(RunJob* job) {', '{ static void close_job(RunJob* job) {'], ['static void finalize_job(', '} static void finalize_job(']],
+    /close_job must be defined once, at file scope/])
   it.each(slotCases)('%s', (_what, edits, says) => {
     const added = auditC(mutateAll(edits)).filter((p) => !base.has(p))
     expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
@@ -826,6 +833,9 @@ ${TAG}`,
     ['a sizeof', 'number_of(env, (double)sizeof(ERROR_INVALID_PARAMETER));'],
     ['a cast', 'number_of(env, (DWORD)ERROR_INVALID_PARAMETER);'],
     ['a pointer cast', 'number_of(env, (DWORD*)ERROR_INVALID_PARAMETER);'],
+    // I-1 pins: a ":" in a string is no label, and a ?: in an expression closes in its statement.
+    ['a ":" in a string', 'throw_win32(env, "a:b", "c::d", 0);'],
+    ['a ?: in an argument', 'number_of(env, ERROR_INVALID_PARAMETER ? 1 : 0);'],
   ]
   it.each(notDeclarations)('a "(" that opens %s declares nothing', (_what, statement) => {
     expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
