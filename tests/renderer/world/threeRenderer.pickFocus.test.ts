@@ -2257,94 +2257,103 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('review one-shot: a new framing in a 1002-building world whose rays all miss searches no more than LOOK_SHOT_MS in its own task, flies at once to the best look so far, and lands where the search in one go does, no task over 50 ms', async () => {
-    const world = (): SceneModel => ({
-      districts: [district('d1', [0, 0, 0], 650)],
-      buildings: [
-        bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]),
-        ...Array.from({ length: 1000 }, (_, i) => bldg('x' + i, [350 + (i % 40) * 15, 0, -150 + Math.floor(i / 40) * 15], { floors: 6, height: 30 })),
-      ],
-      conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
-      orbs: [],
-    })
-    type Cam = ReturnType<ThreeRenderer['getCamera']>
-    // Every probe ray misses (no end ever shows), so the search tries every look: each ray costs `rayMs` of the thread,
-    // the scene's matrices `measureMs` and the pick bounds `measureMs` over the 1002 buildings, on the harness's clock.
-    // The prototypes are patched by hand: a spy would record each of the millions of calls the rays make.
-    const run = async (rayMs: number, measureMs: number, lookShotMs?: number): Promise<{ start: Cam; flown: Cam; camera: Cam; own: number[]; rays: number; moved: number; rest: Cam | null }> => {
-      const r = createThreeRenderer(h.host, lookShotMs === undefined ? DEFAULT_OPTS : { ...DEFAULT_OPTS, lookShotMs })
-      boxCanvas(r.canvas, 800, 600)
-      r.draw(world(), smallText(), false)
-      h.frames.step()
-      look(r, [0, 40, 120], [0, 0, 0])
-      r.setCardReserve(380, 100)
-      r.setSelected('e')
-      h.frames.step()
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      let rays = 0
-      let inRay = false
-      const X = THREE.Matrix4.prototype
-      const C = THREE.Raycaster.prototype
-      const scale = X.getMaxScaleOnAxis
-      const cast = C.intersectObjects
-      measureHook.run = () => h.frames.advance(measureMs)
-      X.getMaxScaleOnAxis = function (this: THREE.Matrix4) {
-        if (!inRay) h.frames.advance(measureMs / 1002)
-        return scale.call(this)
-      }
-      C.intersectObjects = function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
-        rays++
-        h.frames.advance(rayMs)
+  /** The all-miss fixture: p and q with line e, and `towers` towers of 6 floors off to the side. */
+  const oneShotWorld = (towers: number): SceneModel => ({
+    districts: [district('d1', [0, 0, 0], 650)],
+    buildings: [
+      bldg('p', [-40, 0, 0]), bldg('q', [40, 0, 0]),
+      ...Array.from({ length: towers }, (_, i) => bldg('x' + i, [350 + (i % 40) * 15, 0, -150 + Math.floor(i / 40) * 15], { floors: 6, height: 30 })),
+    ],
+    conduits: [conduit('e', [-40, 0, 0], [40, 0, 0])],
+    orbs: [],
+  })
+  type OneShotCam = ReturnType<ThreeRenderer['getCamera']>
+  // Every probe ray misses (no end ever shows), so the search tries every look: each ray costs `rayMs` of the thread,
+  // the scene's matrices `measureMs` and the pick bounds `measureMs` over all the buildings, on the harness's clock.
+  // With `realCast` false the ray is counted and charged but three's own cast is not run: its result is thrown away
+  // and its cost is the harness's, so the search is the same, and over 1002 buildings the real casts alone took the
+  // test to 92 s of its 120 s on a coverage run (CI-1, A2.1 R15). The 30-building test below runs them.
+  // The prototypes are patched by hand: a spy would record each of the millions of calls the rays make.
+  const oneShot = async (towers: number, realCast: boolean, rayMs: number, measureMs: number, lookShotMs?: number): Promise<{ start: OneShotCam; flown: OneShotCam; camera: OneShotCam; own: number[]; rays: number; casts: number; moved: number; rest: OneShotCam | null }> => {
+    const r = createThreeRenderer(h.host, lookShotMs === undefined ? DEFAULT_OPTS : { ...DEFAULT_OPTS, lookShotMs })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(oneShotWorld(towers), smallText(), false)
+    h.frames.step()
+    look(r, [0, 40, 120], [0, 0, 0])
+    r.setCardReserve(380, 100)
+    r.setSelected('e')
+    h.frames.step()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let rays = 0
+    let casts = 0
+    let inRay = false
+    const X = THREE.Matrix4.prototype
+    const C = THREE.Raycaster.prototype
+    const scale = X.getMaxScaleOnAxis
+    const cast = C.intersectObjects
+    measureHook.run = () => h.frames.advance(measureMs)
+    X.getMaxScaleOnAxis = function (this: THREE.Matrix4) {
+      if (!inRay) h.frames.advance(measureMs / (towers + 2))
+      return scale.call(this)
+    }
+    C.intersectObjects = function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      rays++
+      h.frames.advance(rayMs)
+      if (realCast) {
+        casts++
         inRay = true
         try {
           cast.apply(this, a)
         } finally {
           inRay = false
         }
-        return []
-      } as typeof cast
-      const restore = (): void => {
-        measureHook.run = null
-        X.getMaxScaleOnAxis = scale
-        C.intersectObjects = cast
       }
-      try {
-        const s = slices()
-        const start = r.getCamera()
-        const t0 = performance.now()
-        void r.frame(['e'], true)
-        const own = [performance.now() - t0]
-        const flown = r.getCamera()
-        // The slices run before the camera first moves from where the framing's own task left it (-1: never).
-        // And where the camera stood before the frame whose slice landed the search.
-        let moved = -1
-        let rest: Cam | null = null
-        for (let k = 0, n = s.count(); k < 3000; k++) {
-          const pre = r.getCamera()
-          cycle()
-          if (moved < 0 && JSON.stringify(r.getCamera()) !== JSON.stringify(flown)) moved = n
-          if (s.count() === n) break
-          rest = pre
-          n = s.count()
-        }
-        for (const sp of s.spans()) own.push(sp.end - sp.start)
-        restore()
-        // The glide to the look landed on, if any: frames until the camera holds still (the lines' packets loop on, so
-        // frames never stop coming).
-        let at = r.getCamera()
-        for (let k = 0, still = 0; k < 200 && still < 3; k++) {
-          h.frames.step()
-          const now = r.getCamera()
-          still = JSON.stringify(now) === JSON.stringify(at) ? still + 1 : 0
-          at = now
-        }
-        return { start, flown, camera: at, own, rays, moved, rest }
-      } finally {
-        restore()
-        r.dispose()
-        vi.useRealTimers()
-      }
+      return []
+    } as typeof cast
+    const restore = (): void => {
+      measureHook.run = null
+      X.getMaxScaleOnAxis = scale
+      C.intersectObjects = cast
     }
+    try {
+      const s = slices()
+      const start = r.getCamera()
+      const t0 = performance.now()
+      void r.frame(['e'], true)
+      const own = [performance.now() - t0]
+      const flown = r.getCamera()
+      // The slices run before the camera first moves from where the framing's own task left it (-1: never).
+      // And where the camera stood before the frame whose slice landed the search.
+      let moved = -1
+      let rest: OneShotCam | null = null
+      for (let k = 0, n = s.count(); k < 3000; k++) {
+        const pre = r.getCamera()
+        cycle()
+        if (moved < 0 && JSON.stringify(r.getCamera()) !== JSON.stringify(flown)) moved = n
+        if (s.count() === n) break
+        rest = pre
+        n = s.count()
+      }
+      for (const sp of s.spans()) own.push(sp.end - sp.start)
+      restore()
+      // The glide to the look landed on, if any: frames until the camera holds still (the lines' packets loop on, so
+      // frames never stop coming).
+      let at = r.getCamera()
+      for (let k = 0, still = 0; k < 200 && still < 3; k++) {
+        h.frames.step()
+        const now = r.getCamera()
+        still = JSON.stringify(now) === JSON.stringify(at) ? still + 1 : 0
+        at = now
+      }
+      return { start, flown, camera: at, own, rays, casts, moved, rest }
+    } finally {
+      restore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+  it('review one-shot: a new framing in a 1002-building world whose rays all miss searches no more than LOOK_SHOT_MS in its own task, flies at once to the best look so far, and lands where the search in one go does, no task over 50 ms', async () => {
+    const run = (rayMs: number, measureMs: number, lookShotMs?: number): ReturnType<typeof oneShot> => oneShot(1000, false, rayMs, measureMs, lookShotMs)
     const once = await run(0, 0) // the clock never moves: the whole search in the framing's own task
     expect(once.own.length).toBe(1)
     const sliced = await run(0.25, 1)
@@ -2378,4 +2387,19 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     // wide pass finds on the way.
     expect(first.rest).toEqual(early.flown)
   }, 120000)
+
+  it('the real cast on the probe path: a 30-building world whose rays all miss searches the same rays, sliced the same way, and lands on the same look with three\'s cast run as with it skipped', async () => {
+    const real = await oneShot(28, true, 0.25, 1)
+    const skipped = await oneShot(28, false, 0.25, 1)
+    const once = await oneShot(28, true, 0, 0)
+    expect(real.rays).toBeGreaterThan(0)
+    expect(real.casts).toBe(real.rays) // every probe ray ran three's real cast, and none threw
+    expect(skipped.casts).toBe(0)
+    expect(skipped.rays).toBe(real.rays)
+    expect(once.rays).toBe(real.rays)
+    expect(skipped.own).toEqual(real.own)
+    expect(skipped.flown).toEqual(real.flown)
+    expect(skipped.camera).toEqual(real.camera)
+    expect(real.camera).toEqual(once.camera)
+  })
 })
