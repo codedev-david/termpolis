@@ -4021,6 +4021,8 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       await settle()
       expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
       expect(screen.getByTestId('world-failure')).toHaveTextContent('Lumopolis could not map this project.')
+      // ...said beside the map, which stays: not the failure page that would replace it.
+      expect(screen.queryByTestId('world-empty')).toBeNull()
       if (how === 'answers') expect(screen.getByText('Snapshot failed')).toBeInTheDocument()
       expect(screen.getByTestId('world-retry')).toBeInTheDocument()
       expect(b.api.worldAttach).toHaveBeenCalledTimes(1) // the pane follows run 2 now
