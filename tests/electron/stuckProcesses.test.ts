@@ -456,6 +456,37 @@ describe('parseWindowsProcesses', () => {
     expect(parseWindowsProcesses('[null, 1, "x", [], {"i":"5"}, {"i":1.5}, {"i":-1}, {"i":7}]').map((p) => p.pid)).toEqual([7])
   })
 
+  // 1.63.3: in Constrained Language Mode the script cannot do arithmetic on .NET values, so it prints WMI's raw fields
+  // and the parse does the rest: the start time from ConvertTo-Json's date, user plus kernel CPU, and the cut.
+  it('reads the raw WMI row Constrained Language Mode prints', () => {
+    const long = 'node ' + 'a'.repeat(5000)
+    const out = JSON.stringify([
+      { i: 40, p: 4, n: 'node.exe', c: long, d: '/Date(1796008463335)/', u: 20_000_000, k: 5_000_000, m: 7, x: 1, s: true },
+      { i: 41, d: '2026-11-30T03:18:02.000Z' },
+      { i: 42, d: 'x/Date(5)/' },
+      { i: 43, d: '/Date(5)/x' },
+      { i: 44, d: 1796008463335 },
+      { i: 45, d: 'soon' },
+      { i: 46, t: 9, d: '/Date(5)/' },
+    ])
+    const rows = parseWindowsProcesses(out)
+    expect(rows[0]).toEqual({ pid: 40, ppid: 4, name: 'node', cmd: long.slice(0, 4000), created: 1796008463335, cpuSec: 2.5, memBytes: 7, suspended: true, scope: 1 })
+    expect(rows.map((r) => [r.pid, r.created])).toEqual([[40, 1796008463335], [41, Date.UTC(2026, 10, 30, 3, 18, 2)], [42, 0], [43, 0], [44, 0], [45, 0], [46, 9]])
+  })
+
+  // The Constrained Language Mode console stays on its code page, so a character outside it arrives as U+FFFD: the
+  // row still counts, under the name and command line it has.
+  it('keeps a process whose name or command line came through as replacement characters', () => {
+    const out = '[{"i":50,"n":"caf\uFFFD.exe","c":"C:\\\\Users\\\\J\uFFFDrgen\\\\x.exe --\uFFFD","d":"/Date(10)/","s":false}]'
+    expect(parseWindowsProcesses(out)).toEqual([
+      { pid: 50, ppid: 0, name: 'caf\uFFFD', cmd: 'C:\\Users\\J\uFFFDrgen\\x.exe --\uFFFD', created: 10, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
+    ])
+    // The bytes as a code-page console writes them (é in code page 437 is 0x82), read back as UTF-8 the way the
+    // proc host reads every stdout.
+    const bytes = Buffer.concat([Buffer.from('[{"i":51,"n":"caf'), Buffer.from([0x82]), Buffer.from('","c":"x'), Buffer.from([0x82, 0xe9]), Buffer.from('"}]')])
+    expect(parseWindowsProcesses(bytes.toString('utf8')).map((r) => [r.pid, r.name, r.cmd])).toEqual([[51, 'caf\uFFFD', 'x\uFFFD\uFFFD']])
+  })
+
   it('says what went wrong when there is no list to read', () => {
     expect(() => parseWindowsProcesses('')).toThrow('Could not list processes: PowerShell returned nothing')
     expect(() => parseWindowsProcesses('][')).toThrow('Could not list processes: PowerShell returned nothing')
@@ -2296,24 +2327,19 @@ describe('on this machine (read-only)', () => {
 // alone can say: a basic list, with nothing marked stuck and nothing that can be ended from it.
 describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
   const BASIC = 'TERMPOLIS-BASIC-LIST '
-  /** The guard the script opens with: anything but FullLanguage (WDAC, AppLocker) runs v1.63.2's pass alone. */
+  /** The guard the script opens with: anything but FullLanguage (WDAC, AppLocker) runs the cmdlets-only pass alone. */
   const GUARD = "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { "
-  /** v1.63.2's whole Windows script, word for word. */
-  const V1_63_2 =
-    "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
-    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
+  /** The whole Constrained Language Mode branch: cmdlets, hashtables and operators, nothing Constrained Language Mode refuses. */
+  const CLM_PASS =
+    "$ErrorActionPreference='SilentlyContinue'; " +
     '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
-    "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
-    'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
-    "$e = [datetime]'1970-01-01'; " +
+    "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
+    "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
     '$r = foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-    '$c = [string]$w.CommandLine; if ($c.Length -gt 4000) { $c = $c.Substring(0, 4000) }; ' +
-    '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
-    '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
-    'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; ' +
-    's = [bool]$s.ContainsKey([string]$w.ProcessId) } }; ' +
+    '@{ i = $w.ProcessId; p = $w.ParentProcessId; n = $w.Name; c = $w.CommandLine; d = $w.CreationDate; ' +
+    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }; " +
     'ConvertTo-Json -InputObject @($r) -Compress'
-  /** The script's two branches: v1.63.2's pass for Constrained Language Mode, and the FullLanguage one. */
+  /** The script's two branches: the cmdlets-only pass for Constrained Language Mode, and the FullLanguage one. */
   const branches = (script: string): { clm: string; full: string } => {
     expect(script.startsWith(GUARD)).toBe(true)
     expect(script.endsWith(' }')).toBe(true)
@@ -2377,19 +2403,33 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(windowsScanScript(5).replace('}).AddArgument(5); ', '}).AddArgument(0); ')).toBe(windowsScanScript())
   })
 
-  it('runs v1.63.2s single pass, word for word, when PowerShell is not in FullLanguage (WDAC or AppLocker)', () => {
+  it('runs a single pass of cmdlets only when PowerShell is not in FullLanguage (WDAC or AppLocker)', () => {
     const script = windowsScanScript(130, SELF)
     // The guard is the first thing the script does, so nothing .NET runs ahead of it.
     expect(script.startsWith(GUARD)).toBe(true)
     const { clm, full } = branches(script)
-    expect(clm).toBe(V1_63_2)
+    expect(clm).toBe(CLM_PASS)
+    // Constrained Language Mode refuses conversions to all but its core types, [pscustomobject] among them: v1.63.2
+    // built every row with one, so on such a PC it listed nothing. No type name, no static or instance method call.
+    expect(clm).not.toMatch(/\[[A-Za-z][\w.]*\]/)
+    expect(clm).not.toContain('::')
+    expect(clm).not.toMatch(/\.\w+\(/)
+    expect(clm).not.toContain('pscustomobject')
     // What Constrained Language Mode refuses lives in the FullLanguage branch only: no runspace, no stopwatch, no
     // fallback and no test delay there. The 300 s backstop still covers it.
-    for (const t of ['[Diagnostics.Stopwatch]', '[powershell]::Create()', '[Math]::Max', '[Console]::Out', '[Environment]::Exit', '[Collections.ArrayList]', 'AddArgument(130)', BASIC]) {
+    for (const t of ['[Diagnostics.Stopwatch]', '[powershell]::Create()', '[Math]::Max', '[Console]::Out.Write', '[Environment]::Exit', '[Collections.ArrayList]', 'AddArgument(130)', BASIC, 'PriorityClass', '[Console]::OutputEncoding']) {
       expect(clm).not.toContain(t)
       expect(full).toContain(t)
     }
-    expect(windowsScanScript().startsWith(GUARD + V1_63_2 + ' } else { ')).toBe(true)
+    expect(windowsScanScript().startsWith(GUARD + CLM_PASS + ' } else { ')).toBe(true)
+  })
+
+  it('keeps FullLanguage on UTF-8, set before anything is written', () => {
+    const full = fullLanguage(windowsScanScript())
+    const utf8 = full.indexOf('try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ')
+    expect(utf8).toBeGreaterThan(0)
+    expect(utf8).toBeLessThan(full.indexOf('ConvertTo-Json'))
+    expect(utf8).toBeLessThan(full.indexOf('[Console]::Out.Write'))
   })
 
   it('opens no process on the normal path: it reads only the ids and threads Get-Process already holds, as v1.63.2 did', () => {
@@ -2397,6 +2437,14 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     const wait = full.indexOf('$h.AsyncWaitHandle.WaitOne(')
     expect(wait).toBeGreaterThan(0)
     expect(props(clm)).toEqual(['Id', 'Threads'])
+    // Constrained Language Mode too: start times and CPU come from WMI, never from the Get-Process objects, and no
+    // process object goes whole into ConvertTo-Json or Select-Object, which would read every property.
+    for (const h of ['StartTime', 'TotalProcessorTime', 'WorkingSet64', 'Select-Object', '| ConvertTo-Json', 'ConvertTo-Json -InputObject $p', 'ConvertTo-Json -InputObject @(Get-Process']) {
+      expect(clm).not.toContain(h)
+    }
+    expect(clm.match(/ConvertTo-Json/g)).toEqual(['ConvertTo-Json'])
+    expect(clm).toContain('ConvertTo-Json -InputObject @($r) -Compress')
+    expect(clm).toContain('$r = foreach ($w in Get-CimInstance Win32_Process ')
     // Up to the wait for WMI: exactly what v1.63.2 read, so no handle to any process (lsass included).
     expect(props(full.slice(0, wait))).toEqual(['Id', 'Threads'])
     expect(full.slice(0, wait)).toContain(
