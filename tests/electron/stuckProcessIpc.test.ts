@@ -237,7 +237,7 @@ describe('stuckProcessIpc', () => {
     /** A window as Electron hands it to a handler: an id, and 'destroyed' once it closes. */
     const windowWith = (id: number): EventEmitter & { id: number } => Object.assign(new EventEmitter(), { id })
 
-    it('a window that closes mid-scan lets go, so the other window's Cancel stops PowerShell at once', async () => {
+    it("a window that closes mid-scan lets go, so the other window's Cancel stops PowerShell at once", async () => {
       const { scan, release, signals } = pausedScan()
       const f = fakeIpc()
       registerStuckProcessIpc(f.ipc, { scan })

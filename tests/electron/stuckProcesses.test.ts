@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   classifyProcesses,
+  classifyStuckProcesses,
   cutCommandLine,
   displayCommand,
   gitNamesPattern,
@@ -25,9 +26,14 @@ import {
   unreadRowsWarning,
   windowsScanScript,
   BASIC_KILL_REFUSED,
+  END_MARKER,
   GIT_NAMES,
+  INCOMPLETE_KILL_REFUSED,
+  INCOMPLETE_WARNING,
   ROW_LIST_MARKER,
   SCAN_CANCELLED,
+  START_UNKNOWN_KILL_REFUSED,
+  TIMED_OUT_PARTIAL_WARNING,
   type ProcRecord,
   type ProcSnapshot,
   type StuckClassification,
@@ -476,7 +482,7 @@ describe('parseWindowsProcesses', () => {
       { i: 46, t: 9, d: '/Date(5)/' },
     ])
     const rows = parseWindowsProcesses(out)
-    expect(rows[0]).toEqual({ pid: 40, ppid: 4, name: 'node', cmd: long.slice(0, 4000), created: 1796008463335, cpuSec: 2.5, memBytes: 7, suspended: true, scope: 1 })
+    expect(rows[0]).toEqual({ pid: 40, ppid: 4, name: 'node', cmd: long.slice(0, 4000), created: 1796008463335, cpuSec: 2.5, memBytes: 7, suspended: true, scope: 1, cmdCut: true })
     expect(rows.map((r) => [r.pid, r.created])).toEqual([[40, 1796008463335], [41, Date.UTC(2026, 10, 30, 3, 18, 2)], [42, 0], [43, 0], [44, 0], [45, 0], [46, 9]])
   })
 
@@ -511,6 +517,7 @@ describe('parseWindowsProcesses', () => {
         { pid: 62, ppid: 0, name: 'b', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: true, scope: 0 },
       ],
       dropped: 1,
+      complete: false,
     })
     expect(parseWindowsProcesses(out).map((p) => p.pid)).toEqual([60, 62])
     // The same rows as one JSON array, as 1.63.3's earlier rounds printed them: the one name breaks the whole list.
@@ -519,12 +526,12 @@ describe('parseWindowsProcesses', () => {
   })
 
   it('finds the marker after a BOM or a stray line, counts every row it cannot use, and needs one it can', () => {
-    expect(parseWindowsList('\uFEFFTERMPOLIS-ROWS \n{"i":7}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0 })
+    expect(parseWindowsList('\uFEFFTERMPOLIS-ROWS \n{"i":7}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0, complete: false })
     expect(parseWindowsList('WARNING: x\nTERMPOLIS-ROWS\n{"i":7}\nnull\n{"i":-1}\n[]\n{"i":"8"}\n{bad').dropped).toBe(5)
     expect(() => parseWindowsList('TERMPOLIS-ROWS\r\n\r\n')).toThrow('Could not list processes: PowerShell returned nothing')
     expect(() => parseWindowsList('TERMPOLIS-ROWS\n{bad\n{"i":"1"}')).toThrow('Could not list processes: PowerShell returned a list that could not be read')
     // The marker counts only as a line of its own, never inside a full list's process name or command line.
-    expect(parseWindowsList('[{"i":4,"c":"TERMPOLIS-ROWS"}]')).toEqual({ procs: [expect.objectContaining({ pid: 4, cmd: 'TERMPOLIS-ROWS' })], dropped: 0 })
+    expect(parseWindowsList('[{"i":4,"c":"TERMPOLIS-ROWS"}]')).toEqual({ procs: [expect.objectContaining({ pid: 4, cmd: 'TERMPOLIS-ROWS' })], dropped: 0, complete: false })
     expect(parseWindowsList('x TERMPOLIS-ROWS\n[{"i":4}]').procs.map((p) => p.pid)).toEqual([4])
   })
 
@@ -559,11 +566,13 @@ describe('parseWindowsProcesses', () => {
     expect(cutCommandLine('')).toBe('')
     const [w] = parseWindowsProcesses(JSON.stringify([{ i: 1, c: 'a'.repeat(3999) + face }]))
     expect(w.cmd).toBe('a'.repeat(3999))
+    expect(w.cmdCut).toBe(true)
     const [p] = parsePosixProcesses('  7 1 0 S 01:00 00:00 1 node', `  7 ${'a'.repeat(3999)}${face}`, NOW, 'linux')
     expect(p.cmd).toBe('a'.repeat(3999))
+    expect(p.cmdCut).toBe(true)
     // FullLanguage cuts in PowerShell, by the same rule.
     expect(windowsScanScript()).toContain(
-      '$c = [string]$w.CommandLine; if ($c.Length -gt 4000) { $c = $c.Substring(0, 4000); if ([char]::IsHighSurrogate($c, 3999)) { $c = $c.Substring(0, 3999) } }; ',
+      '$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt 4000) { $y = 1; $c = $c.Substring(0, 4000); if ([char]::IsHighSurrogate($c, 3999)) { $c = $c.Substring(0, 3999) } }; ',
     )
   })
 
@@ -749,7 +758,7 @@ function recorder(calls: Call[], respond: (bin: string, args: string[]) => ProcO
   }
 }
 
-const LIST = JSON.stringify([{ i: 4, p: 0, n: 'System', t: 0, x: 0 }])
+const LIST = JSON.stringify([{ i: 4, p: 0, n: 'System', t: 0, x: 0 }]) + '\r\nTERMPOLIS-END {"end":1,"e":0}\r\n'
 const SYSTEM: ProcRecord = { pid: 4, ppid: 0, name: 'system', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 }
 const SCAN_OPTS = { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }
 const isList = (bin: string): boolean => bin.toLowerCase().endsWith('powershell.exe')
@@ -773,8 +782,10 @@ describe('takeProcessSnapshot — Windows', () => {
     expect(script).toContain('Get-CimInstance Win32_Process')
     // Before anything else it puts itself back to normal priority: the proc host is below normal and Windows hands
     // that down, which made the scan time out on a busy box (1.61.1). Itself only, and never above normal.
-    expect(script.indexOf("[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'")).toBeGreaterThan(0)
-    expect(script.indexOf('PriorityClass')).toBeLessThan(script.indexOf('Get-Process'))
+    // (FullLanguage only: Constrained Language Mode cannot set its own priority, see the basic-list tests.)
+    const fl = script.slice(script.indexOf(' } else { '))
+    expect(fl.indexOf("[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'")).toBeGreaterThan(0)
+    expect(fl.indexOf('PriorityClass')).toBeLessThan(fl.indexOf('Get-Process'))
     expect(script).not.toMatch(/AboveNormal|High|RealTime/)
     // A command line is cut to 4,000 characters before it leaves PowerShell.
     expect(script).toContain('$c.Substring(0, 4000)')
@@ -851,6 +862,8 @@ describe('takeProcessSnapshot — Windows', () => {
       runner: async (bin) => (isList(bin) ? { stdout: LIST, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: '', stderr: '' }),
     })
     expect(out.procs).toEqual([SYSTEM])
+    // It ended with its count, and the error was not a timeout: the list is whole.
+    expect(out.incomplete).toBeUndefined()
   })
 
   it('lists the rows it could read from Constrained Language Mode, says how many it could not, even after an error', async () => {
@@ -861,7 +874,8 @@ describe('takeProcessSnapshot — Windows', () => {
       runner: async (bin) => (isList(bin) ? { stdout: rows, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: NETSTAT, stderr: '' }),
     })
     expect(out.procs).toEqual([SYSTEM])
-    expect(out.warnings).toEqual(['One process could not be read and is not listed.'])
+    expect(out.warnings).toEqual(['One process could not be read and is not listed.', INCOMPLETE_WARNING])
+    expect(out.incomplete).toBe(true)
   })
 
   it('marks the port table unknown, rather than empty, when netstat fails outright', async () => {
@@ -894,7 +908,7 @@ describe('takeProcessSnapshot — Windows', () => {
 function listOf(procs: ProcRecord[]): string {
   return JSON.stringify(
     procs.map((p) => ({ i: p.pid, p: p.ppid, n: p.name, c: p.cmd, t: p.created, u: p.cpuSec * 1e7, m: p.memBytes, x: p.scope, s: p.suspended })),
-  )
+  ) + `\r\nTERMPOLIS-END {"end":${procs.length},"e":0}`
 }
 
 const isPs = (bin: string): boolean => bin.toLowerCase().endsWith('\\ps.exe')
@@ -2083,7 +2097,7 @@ describe('scanStuckProcesses', () => {
       { i: 10, p: 5, n: 'explorer.exe', c: 'C:\\Windows\\Explorer.EXE', t: NOW - 600 * MIN, x: 1, s: false },
       { i: SELF, p: 10, n: 'Termpolis.exe', c: 'Termpolis.exe', t: NOW - 120 * MIN, x: 1, s: false },
       { i: 500, p: 499, n: 'git.exe', c: 'git status', t: NOW - 10 * MIN, m: 4096, x: 1, s: true },
-    ])
+    ]) + '\r\nTERMPOLIS-END {"end":3,"e":0}'
     const scan = await scanStuckProcesses({
       runner: async (bin) => ({ stdout: isList(bin) ? list : '', stderr: '' }),
       platform: 'win32',
@@ -2427,10 +2441,11 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
     "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
     "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-    'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-    "ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = ('' + $w.Name) -replace '[^\\x20-\\x7E]','?'; " +
-    "c = ('' + $w.CommandLine) -replace '[^\\x20-\\x7E]','?'; d = $w.CreationDate; " +
-    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }"
+    '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; ' +
+    "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
+    "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; " +
+    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
+    "'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })"
   /** The script's two branches: the cmdlets-only pass for Constrained Language Mode, and the FullLanguage one. */
   const branches = (script: string): { clm: string; full: string } => {
     expect(script.startsWith(GUARD)).toBe(true)
@@ -2517,15 +2532,21 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
   })
 
   // R3 (Codex): everything the Constrained Language Mode branch prints is printable ASCII, the same bytes on every code
-  // page, so a double-byte code page can never put a backslash into the JSON.
-  it('keeps the Constrained Language Mode output to printable ASCII: the name and command line, and the marker', () => {
+  // page, so a double-byte code page can never put a backslash into the JSON. R4 (Opus I-2): the whole row at once, after
+  // ConvertTo-Json, and case-sensitively: -replace ignores case, so K (U+212A) and İ (U+0130) passed as the ASCII
+  // letters they fold to. ConvertTo-Json writes every escape in ASCII, so a `?` can never land inside one.
+  it('keeps the Constrained Language Mode output to printable ASCII: each whole row, and the markers', () => {
     const { clm } = branches(windowsScanScript())
-    const ascii = "-replace '[^\\x20-\\x7E]','?'"
-    expect(clm).toContain(`n = ('' + $w.Name) ${ascii}; `)
-    expect(clm).toContain(`c = ('' + $w.CommandLine) ${ascii}; `)
-    expect(clm.split(ascii)).toHaveLength(3)
-    // Every other field is a number, a date or a flag, which ConvertTo-Json writes in ASCII.
-    expect(clm).toContain("d = $w.CreationDate; u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }")
+    const ascii = "-creplace '[^\\x20-\\x7E]','?'"
+    expect(clm.split(ascii)).toHaveLength(2)
+    expect(clm).not.toContain("-replace '[^")
+    expect(clm).toContain(`}) ${ascii} }; `)
+    expect(clm).toContain("n = '' + $w.Name; c = '' + $w.CommandLine; d = $d; ")
+    // The start time as one invariant ASCII string (ISO 8601 round trip, the same on every culture), never an object.
+    expect(clm).toContain("$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; ")
+    // The count of rows written and of WMI errors seen, printed last.
+    expect(clm).toContain('-ErrorVariable ce')
+    expect(clm.endsWith("'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })")).toBe(true)
     // One JSON line per row, after the marker, printed first.
     expect(clm.indexOf("'TERMPOLIS-ROWS'; ")).toBe("$ErrorActionPreference='SilentlyContinue'; ".length)
     expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ ')
@@ -2811,5 +2832,272 @@ describe('cancel (1.63.3)', () => {
     const ctl = new AbortController()
     const out = await takeProcessSnapshot({ platform: 'win32', env: {}, now: () => 1, signal: ctl.signal, runner: async (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' }) })
     expect(out.procs).toEqual([SYSTEM])
+  })
+})
+
+// 1.63.3 R4 (Codex R3 HIGH, Opus I-1): a list Windows did not finish must never drive a kill. Each pass ends with the
+// count of rows it wrote and of WMI errors it saw. A list without that line, with another count, with an error or a
+// row that could not be read, or from a run that was killed or timed out, is incomplete: its rows are shown, nothing is
+// marked orphaned or stuck, and Kill refuses everything.
+describe('an incomplete process list (1.63.3 R4)', () => {
+  const KILLED = { message: 'Command failed', killed: true, signal: 'SIGTERM' }
+  const winSnap = (list: ProcOutcome) =>
+    takeProcessSnapshot({ platform: 'win32', env: {}, now: () => NOW, selfPid: SELF, runner: async (bin) => (isList(bin) ? list : { stdout: NETSTAT, stderr: '' }) })
+
+  it('takes a list as whole only when its last line counts every row it wrote and no error', () => {
+    expect(END_MARKER).toBe('TERMPOLIS-END')
+    const rows = 'TERMPOLIS-ROWS\n{"i":7}\n{"i":8}\n'
+    const whole = (out: string): boolean => parseWindowsList(out).complete
+    expect(whole(`${rows}TERMPOLIS-END {"end":2,"e":0}\n`)).toBe(true)
+    expect(whole(`${rows}TERMPOLIS-END {"e":0,"end":2}`)).toBe(true)
+    expect(whole(`${rows.replace(/\n/g, '\r\n')}TERMPOLIS-END {"end":2,"e":0}\r\n\r\n`)).toBe(true)
+    expect(whole(rows)).toBe(false)
+    for (const end of ['{"end":3,"e":0}', '{"end":1,"e":0}', '{"end":2,"e":1}', '{"end":1.5,"e":0}', '{"end":-1,"e":0}', '{"end":2}', '{"e":0}',
+      '{"end":"2","e":0}', '{"end":2,"e":-1}', '{"end":2,"e":0.5}', '{"end":2,"e":"0"}', 'x', '{"end":2,"e":0} x', '[2,0]', 'null', '']) {
+      expect(whole(`${rows}TERMPOLIS-END ${end}\n`), end).toBe(false)
+    }
+    // Rows after the count: it was not the last line.
+    expect(whole('TERMPOLIS-ROWS\n{"i":7}\nTERMPOLIS-END {"end":1,"e":0}\n{"i":8}\n')).toBe(false)
+    // The count is never a row of its own, and a row that cannot be read leaves the list incomplete even when counted.
+    expect(parseWindowsList(`${rows}TERMPOLIS-END {"end":2,"e":0}`)).toEqual({
+      procs: [expect.objectContaining({ pid: 7 }), expect.objectContaining({ pid: 8 })],
+      dropped: 0,
+      complete: true,
+    })
+    expect(parseWindowsList('TERMPOLIS-ROWS\n{"i":7}\n{bad\nTERMPOLIS-END {"end":2,"e":0}')).toEqual({
+      procs: [expect.objectContaining({ pid: 7 })],
+      dropped: 1,
+      complete: false,
+    })
+  })
+
+  it('reads the count after a FullLanguage list too, and counts a row there it could not use', () => {
+    expect(parseWindowsList('[{"i":7}]\r\nTERMPOLIS-END {"end":1,"e":0}\r\n')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0, complete: true })
+    expect(parseWindowsList('[{"i":7},{"i":-1}]\r\nTERMPOLIS-END {"end":2,"e":0}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 1, complete: false })
+    expect(parseWindowsList('[{"i":7}]').complete).toBe(false)
+    expect(parseWindowsList('[{"i":7}]\r\nTERMPOLIS-END {"end":1,"e":2}').complete).toBe(false)
+  })
+
+  it('ends every pass with how many rows it wrote and how many WMI errors it saw', () => {
+    const script = windowsScanScript()
+    const at = script.indexOf(' } else { ')
+    const clm = script.slice(0, at)
+    const full = script.slice(at)
+    const each =
+      '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,' +
+      'KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; '
+    expect(clm.split(each)).toHaveLength(2)
+    expect(full.split(each)).toHaveLength(2)
+    expect(clm.endsWith("'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })")).toBe(true)
+    // FullLanguage: the runspace hands the count back as its last object, which is taken off the rows and printed after
+    // them; and each row says whether its command line was cut.
+    expect(full).toContain('$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt 4000) { $y = 1; ')
+    expect(full).toContain('x = [int]$w.SessionId; z = $y } }; [pscustomobject]@{ end = $j; e = @($ce).Count } }).AddArgument(')
+    expect(full).toContain(
+      '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; if ($r.Count -gt 0) {',
+    )
+    expect(full).toContain('x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }')
+    expect(full).toContain(
+      "ConvertTo-Json -InputObject @($o) -Compress; if ($fin) { 'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } else { ",
+    )
+  })
+
+  // Opus I-1: the marker is printed before WMI is asked, so it says nothing about whether the list finished.
+  it('says a scan timed out when it was killed before any row, marker or not', async () => {
+    const timedOut = 'Could not list processes: Windows took longer than 300 seconds to answer. Press Scan to try again.'
+    await expect(winSnap({ stdout: 'TERMPOLIS-ROWS\r\n', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+    await expect(winSnap({ stdout: 'TERMPOLIS-ROWS\r\n{bad', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+    // A FullLanguage list cut off part way is no JSON at all.
+    await expect(winSnap({ stdout: '[{"i":4,"p":0},{"i":5', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+  })
+
+  it('lists what a scan killed part way had written, as incomplete, and says it timed out', async () => {
+    const one = 'TERMPOLIS-ROWS\r\n{"i":4,"p":0,"n":"System","x":0}\r\n'
+    for (const error of [KILLED, { message: 'Command failed', signal: 'SIGTERM' }, { message: 'Command timed out', code: 1 }]) {
+      const out = await winSnap({ stdout: one, stderr: '', error })
+      expect(out.procs, error.message).toEqual([SYSTEM])
+      expect(out.incomplete, error.message).toBe(true)
+      expect(out.warnings, error.message).toEqual([TIMED_OUT_PARTIAL_WARNING])
+      expect(out.msysParents, error.message).toBeUndefined()
+    }
+    const half = await winSnap({ stdout: `${one}{"i":5,"p":4,"n":"sv`, stderr: '', error: KILLED })
+    expect(half.procs).toEqual([SYSTEM])
+    expect(half.incomplete).toBe(true)
+    expect(half.warnings).toEqual([unreadRowsWarning(1), TIMED_OUT_PARTIAL_WARNING])
+    // Even a list that counted itself whole: the run was cut off, so it is not trusted.
+    const counted = await winSnap({ stdout: LIST, stderr: '', error: KILLED })
+    expect(counted.procs).toEqual([SYSTEM])
+    expect(counted.incomplete).toBe(true)
+    expect(counted.warnings).toEqual([TIMED_OUT_PARTIAL_WARNING])
+  })
+
+  /** A Constrained Language Mode row for `p`, as the script prints it. */
+  const clmRow = (p: ProcRecord): string =>
+    JSON.stringify({ i: p.pid, p: p.ppid, n: `${p.name}.exe`, c: p.cmd, d: new Date(p.created).toISOString(), u: 0, k: 0, m: p.memBytes, x: p.scope, s: p.suspended })
+  const clmList = (lines: string[], end = lines.length): string =>
+    ['TERMPOLIS-ROWS', ...lines, `TERMPOLIS-END {"end":${end},"e":0}`].join('\r\n') + '\r\n'
+  const git600 = (): ProcRecord => proc(600, { name: 'git', ppid: 20, cmd: 'git fetch', created: NOW - 40 * MIN })
+  const deps = (out: string) => ({
+    runner: (async (bin: string) => ({ stdout: isList(bin) ? out : NETSTAT, stderr: '' })) as StuckRunner,
+    platform: 'win32' as const,
+    env: {},
+    selfPid: SELF,
+    homeDir: '',
+    now: () => NOW,
+  })
+
+  // Codex R3: a parent whose row was lost made its child look orphaned, so Kill all could end a git under a live VS Code.
+  it('marks nothing orphaned or stuck when the parent row could not be read, and Kill refuses it', async () => {
+    const lines = [...base(), code(), git600()].map((p) => (p.pid === 20 ? '{"i":20,"n":"\uFFFD\\.exe"}' : clmRow(p)))
+    const out = clmList(lines)
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBe(true)
+    expect(snap.warnings).toEqual([unreadRowsWarning(1), INCOMPLETE_WARNING])
+    expect(snap.msysParents).toBeUndefined()
+    expect(cls.incomplete).toBe(true)
+    expect(row(cls, 600)).toMatchObject({ owner: 'external', stuck: false, reasons: ['long-running'] })
+    const scan = await scanStuckProcesses(deps(out))
+    expect(scan.incomplete).toBe(true)
+    expect(scan.warnings).toEqual([unreadRowsWarning(1), INCOMPLETE_WARNING])
+    expect(scan.processes.map((p) => [p.pid, p.owner, p.stuck])).toEqual([[600, 'external', false]])
+    const kill = vi.fn()
+    const result = await killStuckProcesses([{ pid: 600, created: NOW - 40 * MIN }], {
+      classify: async () => (await classifyStuckProcesses(deps(out))).cls,
+      kill,
+      platform: 'win32',
+    })
+    expect(result).toEqual({ killed: [], failed: [], skipped: [{ pid: 600, reason: INCOMPLETE_KILL_REFUSED }] })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('the same list with the parent truly gone, and counted whole, does mark the child orphaned and stuck', async () => {
+    const out = clmList([...base(), git600()].map(clmRow))
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBeUndefined()
+    expect(snap.warnings).toEqual([])
+    expect(cls.incomplete).toBeUndefined()
+    expect(row(cls, 600)).toMatchObject({ owner: 'orphaned', stuck: true })
+    expect((await scanStuckProcesses(deps(out))).incomplete).toBeUndefined()
+  })
+
+  it('a list that was not counted whole marks nothing orphaned or stuck, even a frozen process', async () => {
+    const frozen = proc(700, { name: 'git', ppid: 20, cmd: 'git status', created: NOW - 10 * MIN, suspended: true })
+    const out = clmList([...base(), code(), frozen, git600()].map(clmRow), 4)
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBe(true)
+    expect(snap.warnings).toEqual([INCOMPLETE_WARNING])
+    expect(cls.rows.filter((r) => r.stuck || r.owner === 'orphaned')).toEqual([])
+    expect(row(cls, 700).reasons).toEqual(['suspended'])
+  })
+
+  it('refuses every kill when the fresh check got an incomplete list', async () => {
+    const kill = vi.fn()
+    const cls: StuckClassification = {
+      rows: [stuckRow(20, [20], 5000)],
+      protectedPids: new Set([SELF]),
+      created: new Map([[20, 5000]]),
+      children: new Map(),
+      selfPid: SELF,
+      warnings: [],
+      incomplete: true,
+    }
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }, { pid: 21, created: 1 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(result).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 20, reason: INCOMPLETE_KILL_REFUSED },
+        { pid: 21, reason: INCOMPLETE_KILL_REFUSED },
+      ],
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Codex R3 MED: a start time that could not be read is 0, and a 0 on both sides matched, so a reused pid could pass.
+  it('refuses to end a row whose start time is unknown, in the fresh scan or in the list it was picked from', async () => {
+    const kill = vi.fn()
+    const cls = killCls([stuckRow(30, [30], 0)])
+    cls.created.set(30, 0)
+    const both = await killStuckProcesses([{ pid: 30, created: 0 }, { pid: 20, created: 0 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(both).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 30, reason: START_UNKNOWN_KILL_REFUSED },
+        { pid: 20, reason: START_UNKNOWN_KILL_REFUSED },
+      ],
+    })
+    const fresh = await killStuckProcesses([{ pid: 30, created: 5 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(fresh.skipped).toEqual([{ pid: 30, reason: START_UNKNOWN_KILL_REFUSED }])
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Codex R3 MED: the display only knew a line was cut when it was 4,000 units long, so one cut to 3,999 (to keep a
+  // surrogate pair whole) showed its last, partial word as if it were whole.
+  it('shows a command line cut at 3,999 units as cut, by a flag the cut sets', () => {
+    const face = '\u{1F600}'
+    const cmd = 'git' + ' '.repeat(3985) + 'x'.repeat(11) + face + 'a'.repeat(30) + ' done'
+    expect(cmd.charCodeAt(3999)).toBe(0xd83d)
+    const cut = cutCommandLine(cmd)
+    expect(cut).toHaveLength(3999)
+    expect(displayCommand(cut, '', true)).toBe('git')
+    expect(displayCommand(cut)).toBe('git ' + 'x'.repeat(11))
+    const gitOver = { name: 'git', ppid: 20, cmd: cut, suspended: true, created: NOW - 10 * MIN }
+    expect(row(classify([...base(), code(), proc(500, { ...gitOver, cmdCut: true })]), 500).command).toBe('git')
+    expect(row(classify([...base(), code(), proc(500, gitOver)]), 500).command).toBe('git ' + 'x'.repeat(11))
+    // The cut command line of the process that defines a row, shown under it.
+    const bash = proc(510, { name: 'bash', ppid: 20, cmd: 'bash -c x', suspended: true, created: NOW - 10 * MIN })
+    const child = proc(511, { name: 'git', ppid: 510, cmd: cut, cmdCut: true, created: NOW - 9 * MIN })
+    expect(row(classify([...base(), code(), bash, child]), 510)).toMatchObject({ command: 'bash -c x', detail: 'git' })
+    // The flag comes from PowerShell (FullLanguage cuts there) or from the cut here.
+    const [z, plain, long] = parseWindowsProcesses(JSON.stringify([{ i: 1, c: 'short', z: 1 }, { i: 2, c: 'short' }, { i: 3, c: cmd }]))
+    expect(z.cmdCut).toBe(true)
+    expect(plain.cmdCut).toBeUndefined()
+    expect(long.cmdCut).toBe(true)
+    const [p] = parsePosixProcesses('  7 1 0 S 01:00 00:00 1 node', '  7 node x', NOW, 'linux')
+    expect(p.cmdCut).toBeUndefined()
+  })
+
+  // Codex R3 MED: Constrained Language Mode now writes the start time as Get-Date's round-trip string.
+  it('reads an ISO 8601 start time, with or without a zone, strictly, and nothing else', () => {
+    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
+    expect(created('2026-11-30T03:18:02.1234567-08:00')).toBe(Date.UTC(2026, 10, 30, 11, 18, 2, 123))
+    expect(created('2026-11-30T03:18:02.5Z')).toBe(Date.UTC(2026, 10, 30, 3, 18, 2, 500))
+    expect(created('2026-11-30T03:18:02Z')).toBe(Date.UTC(2026, 10, 30, 3, 18, 2))
+    expect(created('2026-11-30T03:18:02+05:30')).toBe(Date.UTC(2026, 10, 29, 21, 48, 2))
+    expect(created('2026-11-30T03:18:02+14:00')).toBe(Date.UTC(2026, 10, 29, 13, 18, 2))
+    expect(created('2024-02-29T00:00:00Z')).toBe(Date.UTC(2024, 1, 29))
+    // No zone: the PC's own time.
+    expect(created('2026-11-30T03:18:02.1234567')).toBe(new Date(2026, 10, 30, 3, 18, 2, 123).getTime())
+    for (const bad of ['2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z', '2026-11-00T00:00:00Z', '2026-02-30T00:00:00Z', '2025-02-29T00:00:00Z',
+      '2026-11-31T00:00:00Z', '2026-11-30T24:00:00Z', '2026-11-30T23:60:00Z', '2026-11-30T23:59:60Z', '2026-11-30', 'soon',
+      '2026-11-30T03:18:02+0800', '2026-11-30T03:18:02+15:00', '2026-11-30T03:18:02+05:60', ' 2026-11-30T03:18:02Z', '2026-11-30T03:18:02Z ',
+      '2026-11-30 03:18:02Z', '2026-11-30T03:18:02.Z', '2026-11-30T3:18:02Z', 'Sunday, November 29, 2026 3:18:02 AM', '']) {
+      expect(created(bad), bad).toBe(0)
+    }
+  })
+
+  // Opus I-2: the whole row goes through the `?` at once. ConvertTo-Json writes every escape in ASCII (as
+  // JSON.stringify does), so the row stays JSON and a `?` replaces only characters, never part of an escape.
+  it('a whole row with each non-ASCII character made a `?` is still the same row', () => {
+    const name = 'K\u212A\u0130\u8868\u00e9.exe'
+    const cmd = 'a\u0001b\t"\\ \u2028\u{1F600}<>&\''
+    const line = JSON.stringify({ i: 7, p: 4, n: name, c: cmd, d: '2026-11-30T03:18:02Z' }).replace(/[^\x20-\x7E]/g, '?')
+    expect(line).toMatch(/^[\x20-\x7E]*$/)
+    expect(JSON.parse(line)).toEqual({ i: 7, p: 4, n: 'K????.exe', c: 'a\u0001b\t"\\ ???<>&\'', d: '2026-11-30T03:18:02Z' })
+    const list = parseWindowsList(`TERMPOLIS-ROWS\r\n${line}\r\nTERMPOLIS-END {"end":1,"e":0}\r\n`)
+    expect(list.complete).toBe(true)
+    expect(list.procs).toEqual([expect.objectContaining({ pid: 7, ppid: 4, name: 'k????', created: Date.UTC(2026, 10, 30, 3, 18, 2) })])
+  })
+
+  it('says in plain words why nothing can be marked or ended', () => {
+    expect(INCOMPLETE_WARNING).toBe(
+      'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.',
+    )
+    expect(TIMED_OUT_PARTIAL_WARNING).toBe(
+      'Windows took longer than 300 seconds to finish the process list, so it is incomplete: nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.',
+    )
+    expect(INCOMPLETE_KILL_REFUSED).toBe('Windows did not return the whole process list, so it could not be checked')
+    expect(START_UNKNOWN_KILL_REFUSED).toBe('start time unknown, so a reused pid could not be ruled out')
   })
 })
