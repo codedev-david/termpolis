@@ -19,6 +19,9 @@ import {
   scanStuckProcesses,
   takeProcessSnapshot,
   tokenizeCommand,
+  windowsScanScript,
+  BASIC_KILL_REFUSED,
+  SCAN_CANCELLED,
   type ProcRecord,
   type ProcSnapshot,
   type StuckClassification,
@@ -637,7 +640,7 @@ function recorder(calls: Call[], respond: (bin: string, args: string[]) => ProcO
 
 const LIST = JSON.stringify([{ i: 4, p: 0, n: 'System', t: 0, x: 0 }])
 const SYSTEM: ProcRecord = { pid: 4, ppid: 0, name: 'system', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 }
-const SCAN_OPTS = { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }
+const SCAN_OPTS = { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }
 const isList = (bin: string): boolean => bin.toLowerCase().endsWith('powershell.exe')
 
 describe('takeProcessSnapshot — Windows', () => {
@@ -664,6 +667,8 @@ describe('takeProcessSnapshot — Windows', () => {
     expect(script).not.toMatch(/AboveNormal|High|RealTime/)
     // A command line is cut to 4,000 characters before it leaves PowerShell.
     expect(script).toContain('$c.Substring(0, 4000)')
+    // The production script: no test delay in front of WMI.
+    expect(script).toBe(windowsScanScript())
     expect(calls[1].args).toEqual(['-ano'])
     for (const c of calls) expect(c.opts).toEqual(SCAN_OPTS)
     expect(out).toEqual({
@@ -711,13 +716,13 @@ describe('takeProcessSnapshot — Windows', () => {
       failWith(() => {
         throw new Error('proc host timed out')
       }),
-    ).rejects.toThrow('Could not list processes: Windows took longer than 120 seconds to answer. Press Scan to try again.')
+    ).rejects.toThrow('Could not list processes: Windows took longer than 300 seconds to answer. Press Scan to try again.')
     // The host's own timeout kills PowerShell: same plain words, not node's "Command failed".
     await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', killed: true, signal: 'SIGTERM' } }))).rejects.toThrow(
-      'Windows took longer than 120 seconds',
+      'Windows took longer than 300 seconds',
     )
     await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', signal: 'SIGTERM' } }))).rejects.toThrow(
-      'Windows took longer than 120 seconds',
+      'Windows took longer than 300 seconds',
     )
     await expect(
       failWith(() => {
@@ -2271,7 +2276,7 @@ describe('on this machine (read-only)', () => {
     expect(scan.platform).toBe(process.platform)
     expect(scan.processes.some((p) => p.pid === process.pid)).toBe(false)
     expect(scan.warnings).not.toContain(SELF_MISSING)
-  }, 180_000)
+  }, 400_000)
 
   it('refuses to end a pid that is not a listed row, without signalling anything', async () => {
     // Stubbed anyway, so a bug here can never end a real process.
@@ -2283,5 +2288,227 @@ describe('on this machine (read-only)', () => {
       skipped: [{ pid: target, reason: 'already exited' }],
     })
     expect(spy).not.toHaveBeenCalled()
-  }, 90_000)
+  }, 400_000)
+})
+
+// 1.63.3: on a managed Windows laptop WMI's first answer can take minutes, and 120 s was not enough. The scan now waits
+// for it inside PowerShell, in a runspace of its own, and when it has not answered in time hands back what Get-Process
+// alone can say: a basic list, with nothing marked stuck and nothing that can be ended from it.
+describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
+  const BASIC = 'TERMPOLIS-BASIC-LIST '
+  /** What the script prints from Get-Process alone: no parent, no command line. */
+  const basicOut = (procs: ProcRecord[]): string =>
+    BASIC + JSON.stringify(procs.map((p) => ({ i: p.pid, n: p.name, t: p.created, u: p.cpuSec * 1e7, m: p.memBytes, x: p.scope, s: p.suspended })))
+  const basicSnap = (out: ProcOutcome) => {
+    const calls: Call[] = []
+    const run = takeProcessSnapshot({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: recorder(calls, (bin) => (isList(bin) ? out : { stdout: NETSTAT, stderr: '' })),
+    })
+    return { calls, run }
+  }
+
+  it('waits for WMI in a runspace of its own, timed from inside PowerShell, and falls back to Get-Process', () => {
+    const script = windowsScanScript()
+    expect(script).not.toContain('"')
+    expect(script).toContain('[powershell]::Create()')
+    expect(script).toContain('$h = $q.BeginInvoke()')
+    // 180 s of waiting, measured once PowerShell is already running, not from when it was asked to start.
+    expect(script).toContain('[Diagnostics.Stopwatch]::StartNew()')
+    expect(script).toContain('$h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, 180000 - $w0.ElapsedMilliseconds))')
+    // No answer, or an empty one: the basic list, written straight to stdout, and PowerShell ends without waiting
+    // on the WMI call that never came back.
+    expect(script).toContain('if ($r.Count -gt 0) {')
+    expect(script).toContain("[Console]::Out.Write('TERMPOLIS-BASIC-LIST ' + (ConvertTo-Json -InputObject $b -Compress))")
+    expect(script.indexOf('[Console]::Out.Flush()')).toBeGreaterThan(script.indexOf('TERMPOLIS-BASIC-LIST'))
+    expect(script.indexOf('[Console]::Out.Flush()')).toBeLessThan(script.indexOf('[Environment]::Exit(0)'))
+    // The basic list is Get-Process only: name, start, CPU, memory, session and frozen.
+    expect(script).toContain('n = [string]$p.ProcessName')
+    expect(script).toContain('m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f')
+    // Priority first, as before, then WMI is started before Get-Process so the two run side by side.
+    const at = (t: string): number => script.indexOf(t)
+    expect(at('PriorityClass')).toBeGreaterThan(-1)
+    expect(at('PriorityClass')).toBeLessThan(at('[powershell]::Create()'))
+    expect(at('Get-CimInstance Win32_Process')).toBeLessThan(at('$h = $q.BeginInvoke()'))
+    expect(at('$h = $q.BeginInvoke()')).toBeLessThan(at('Get-Process'))
+    // No test delay unless one is asked for.
+    expect(script).toContain('}).AddArgument(0); ')
+  })
+
+  it('puts only a whole number of seconds into the script for the test delay', () => {
+    expect(windowsScanScript(130)).toContain('}).AddArgument(130); ')
+    expect(windowsScanScript(2.9)).toContain('}).AddArgument(2); ')
+    expect(windowsScanScript(-5)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(Number.NaN)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(Number.POSITIVE_INFINITY)).toContain('}).AddArgument(86400); ')
+    expect(windowsScanScript(1e12)).toContain('}).AddArgument(86400); ')
+    expect(windowsScanScript('1); Remove-Item x' as unknown as number)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(5).replace('}).AddArgument(5); ', '}).AddArgument(0); ')).toBe(windowsScanScript())
+  })
+
+  it('passes the test delay through from the scan', async () => {
+    const calls: Call[] = []
+    await takeProcessSnapshot({ platform: 'win32', env: {}, cimDelaySec: 130, runner: recorder(calls, (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' })) })
+    expect(calls[0].args[3]).toBe(windowsScanScript(130))
+  })
+
+  it('reads the basic list into a snapshot marked basic, and asks nothing else', async () => {
+    const procs = [proc(SELF, { name: 'termpolis' }), proc(201, { name: 'claude', suspended: true, cpuSec: 2, memBytes: 9 })]
+    const { calls, run } = basicSnap({ stdout: basicOut(procs), stderr: '' })
+    const snap = await run
+    expect(snap.basic).toBe(true)
+    expect(snap.procs).toEqual(procs.map((p) => ({ ...p, ppid: 0, cmd: '' })))
+    expect(snap.takenAt).toBe(NOW)
+    expect(snap.msysParents).toBeUndefined()
+    // No command lines, so no Git Bash install is asked about its processes.
+    expect(calls.map((c) => c.bin.split('\\').at(-1))).toEqual(['powershell.exe', 'NETSTAT.EXE'])
+  })
+
+  it('takes the marker only at the start of the output, never from a process name inside a full list', async () => {
+    const full = JSON.stringify([{ i: 4, p: 0, n: 'TERMPOLIS-BASIC-LIST ', t: 0, x: 0 }])
+    expect((await basicSnap({ stdout: full, stderr: '' }).run).basic).toBeUndefined()
+    expect((await basicSnap({ stdout: `\r\n  ${basicOut([proc(4)])}`, stderr: '' }).run).basic).toBe(true)
+    expect((await basicSnap({ stdout: `x${basicOut([proc(4)])}`, stderr: '' }).run).basic).toBeUndefined()
+  })
+
+  it('classifies nothing from a basic snapshot, not even what would be stuck in a full one', () => {
+    const procs = [
+      ...base(),
+      // Frozen git, orphaned: stuck in a full scan.
+      proc(300, { name: 'git', ppid: 999, cmd: 'git status', suspended: true, created: NOW - 10 * MIN }),
+    ]
+    const full = classify(procs)
+    expect(full.rows.map((r) => [r.pid, r.stuck])).toEqual([[300, true]])
+    const basic = classify(procs, { warnings: ['w'], basic: true })
+    expect(basic.rows).toEqual([])
+    expect(basic.basic).toBe(true)
+    expect(basic.warnings).toEqual(['w'])
+    expect(full.basic).toBeUndefined()
+  })
+
+  it('lists Git and AI agents by name, and frozen shells and tools, from this session only, frozen first', async () => {
+    const at = (min: number) => NOW - min * MIN
+    const procs = [
+      proc(SELF, { name: 'Termpolis', created: at(500) }),
+      proc(201, { name: 'claude', created: at(40), cpuSec: 3, memBytes: 100 }),
+      proc(202, { name: 'Codex', created: at(30) }),
+      proc(203, { name: 'git', created: at(2), suspended: true }),
+      proc(204, { name: 'bash', created: at(5), suspended: true }),
+      // Frozen, but only for half a minute: a blip, not frozen.
+      proc(205, { name: 'bash', created: NOW - 30_000, suspended: true }),
+      proc(206, { name: 'bash', created: at(90) }),
+      proc(207, { name: 'claude', created: at(10), scope: 2 }),
+      proc(208, { name: 'notepad', created: at(90), suspended: true }),
+      proc(209, { name: 'node', created: at(3), suspended: true }),
+      proc(210, { name: 'python3', created: at(4), suspended: true }),
+      proc(211, { name: 'git-remote-https', created: at(20) }),
+      proc(212, { name: 'pwsh', created: at(6), suspended: true }),
+      proc(213, { name: 'jq', created: at(7), suspended: true }),
+      proc(214, { name: 'gemini', created: at(8) }),
+    ]
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.processes).toEqual([])
+    expect(scan.totalProcesses).toBe(procs.length)
+    expect(scan.warnings).toEqual([])
+    const row = (pid: number, kind: string, frozen: boolean, extra: Record<string, unknown> = {}) => {
+      const p = procs.find((q) => q.pid === pid) as ProcRecord
+      return { pid, created: p.created, name: p.name.toLowerCase(), kind, frozen, ageMs: NOW - p.created, cpuSec: p.cpuSec, memBytes: p.memBytes, ...extra }
+    }
+    expect(scan.basic).toEqual([
+      row(213, 'other', true),
+      row(212, 'other', true),
+      row(204, 'other', true),
+      row(210, 'other', true),
+      row(209, 'other', true),
+      row(203, 'git', true),
+      row(201, 'agent', false, { agent: 'claude' }),
+      row(202, 'agent', false, { agent: 'codex' }),
+      row(211, 'git', false),
+      row(214, 'agent', false, { agent: 'gemini' }),
+    ])
+  })
+
+  it('lists nothing from a basic list that does not hold Termpolis itself, and says so', async () => {
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut([proc(201, { name: 'claude' })]) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.basic).toEqual([])
+    expect(scan.warnings).toEqual([SELF_MISSING])
+  })
+
+  it('a full scan carries no basic list', async () => {
+    const scan = await scanStuckProcesses({ platform: 'win32', env: {}, selfPid: 4, runner: async (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' }) })
+    expect(scan).not.toHaveProperty('basic')
+  })
+
+  it('refuses every kill when the fresh check could only get the basic list', async () => {
+    const kill = vi.fn()
+    const cls: StuckClassification = {
+      rows: [],
+      protectedPids: new Set([SELF]),
+      created: new Map([[20, 5000]]),
+      children: new Map(),
+      selfPid: SELF,
+      warnings: [],
+      basic: true,
+    }
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }, { pid: 21, created: 1 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(result).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 20, reason: BASIC_KILL_REFUSED },
+        { pid: 21, reason: BASIC_KILL_REFUSED },
+      ],
+    })
+    expect(BASIC_KILL_REFUSED).toBe("Windows' process details service did not answer, so it could not be checked")
+    expect(kill).not.toHaveBeenCalled()
+  })
+})
+
+describe('cancel (1.63.3)', () => {
+  it('hands the cancel signal to every command a scan runs, and nothing extra without one', async () => {
+    const seen: unknown[][] = []
+    const runner = (async (...a: unknown[]) => {
+      seen.push(a)
+      return { stdout: isList(a[0] as string) ? LIST : NETSTAT, stderr: '' }
+    }) as StuckRunner
+    await takeProcessSnapshot({ platform: 'win32', env: {}, runner })
+    expect(seen.map((a) => a.length)).toEqual([3, 3])
+    const ctl = new AbortController()
+    seen.length = 0
+    await takeProcessSnapshot({ platform: 'win32', env: {}, runner, signal: ctl.signal })
+    expect(seen.map((a) => a[3])).toEqual([ctl.signal, ctl.signal])
+  })
+
+  it('reports a cancelled scan as cancelled, not as a failed one, on Windows and elsewhere', async () => {
+    expect(SCAN_CANCELLED).toBe('Scan cancelled.')
+    for (const platform of ['win32', 'linux'] as const) {
+      const ctl = new AbortController()
+      const runner: StuckRunner = async () => {
+        ctl.abort()
+        return { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+      }
+      await expect(takeProcessSnapshot({ platform, env: {}, runner, signal: ctl.signal })).rejects.toThrow(/^Scan cancelled\.$/)
+    }
+  })
+
+  it('a signal nobody aborted changes nothing', async () => {
+    const ctl = new AbortController()
+    const out = await takeProcessSnapshot({ platform: 'win32', env: {}, now: () => 1, signal: ctl.signal, runner: async (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' }) })
+    expect(out.procs).toEqual([SYSTEM])
+  })
 })
