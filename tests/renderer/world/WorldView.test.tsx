@@ -4,6 +4,7 @@ import type { WorldDoc, WorldEntry, WorldProgressEvent, WorldUpdatedEvent } from
 import type { WorldSelection, WorldViewerOptions } from '../../../src/renderer/src/world/engine'
 import { buildingCard, edgeCard } from '../../../src/renderer/src/world/engine'
 import { minimal, rich } from './helpers'
+import { WorldEmptyState } from '../../../src/renderer/src/components/World/WorldEmptyState'
 
 // The engine is real except the two things jsdom cannot do: a WebGL probe and a WebGL viewer.
 const h = vi.hoisted(() => ({ webgl: true, software: false, viewers: [] as any[], perf: null as Record<string, unknown> | null }))
@@ -97,6 +98,10 @@ const viewer = () => h.viewers[h.viewers.length - 1]
  *  stale mapping flag: both fail, as does "Opening Lumopolis…" (F8-1). */
 const neverBlank = (running = false): void => {
   expect(screen.queryByTestId('world-loading')).toBeNull()
+  // The error page is for a pane with nothing to show: a world under it (its Export, or a first map's notice) is covered.
+  if (screen.queryByTestId('world-empty') !== null) {
+    expect(screen.queryByTestId('world-export') ?? screen.queryByText(/Still reading the files/), 'a world under the error page').toBeNull()
+  }
   if (screen.queryByTestId('world-failure') !== null) {
     expect(screen.queryByTestId('world-retry') ?? screen.queryByTestId('world-choose-folder'), 'a failure with no way out').not.toBeNull()
     return
@@ -3636,6 +3641,59 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
 // FLAKES R4 (FR4-1): everything the pane shows for a run belongs to that run. The four Codex R4 probes
 // (worldProgressView.test.tsx), then the same rules for messages that carry their run.
 describe('WorldView shows only the runs it waits on (FR4-1)', () => {
+  // FLAKES R9 (lead): neverBlank still fails when it should. Each state below is one it must refuse.
+  describe('neverBlank refuses', () => {
+    it('a stale mapping flag: the bar with no run going (killed by "the bar shows with no run going")', async () => {
+      bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn(() => new Promise<Res<WorldDoc>>(() => undefined)) })
+      await mount()
+      expect(screen.getByRole('progressbar')).toBeInTheDocument()
+      neverBlank(true)
+      expect(() => neverBlank()).toThrow('the bar shows with no run going')
+    })
+
+    it('a world covered by the error page (killed by "a world under the error page")', async () => {
+      bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(minimal())) })
+      await mount()
+      expect(screen.getByTestId('world-export')).toBeInTheDocument()
+      neverBlank()
+      render(<WorldEmptyState mode="error" error="Snapshot failed" onRetry={vi.fn()} />)
+      expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+      expect(() => neverBlank()).toThrow('a world under the error page')
+    })
+
+    it('a first map covered by the error page (killed by "a world under the error page")', async () => {
+      bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), provisional: true })), worldAttach: vi.fn(async () => ok<number | null>(2)) })
+      await mount()
+      expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+      neverBlank(true)
+      render(<WorldEmptyState mode="error" error="Snapshot failed" onRetry={vi.fn()} />)
+      expect(() => neverBlank(true)).toThrow('a world under the error page')
+    })
+
+    it('no world, no progress and no error: "Opening Lumopolis…" (killed by the world-loading check)', async () => {
+      bridge({ worldGet: vi.fn(() => new Promise<Res<WorldDoc | null>>(() => undefined)) })
+      await mount()
+      expect(screen.getByTestId('world-loading')).toBeInTheDocument()
+      expect(() => neverBlank(true)).toThrow()
+    })
+
+    it('no world, no progress and no error, nothing drawn at all (killed by "no world shown")', () => {
+      render(<div />)
+      expect(() => neverBlank(true)).toThrow('no world shown')
+    })
+
+    it('a first map left with no run going and no failure said (killed by "a first map shows with no run going")', async () => {
+      bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), provisional: true })), worldAttach: vi.fn(async () => ok<number | null>(2)) })
+      await mount()
+      expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
+    })
+
+    it('a failure with no way out (killed by "a failure with no way out")', () => {
+      render(<WorldEmptyState mode="error" error="Snapshot failed" />)
+      expect(() => neverBlank()).toThrow('a failure with no way out')
+    })
+  })
+
   // FLAKES R6 (FR5-1, Codex review of 728c2946): main draws one first map per project, so a pane reopened while the run of
   // the pane closed before it is still listing (it starts a run of its own, which draws none) shows that run's first map,
   // never the run's progress, and its own run's end replaces it.

@@ -107,6 +107,10 @@ const viewer = () => h.viewers[h.viewers.length - 1]
  *  stale mapping flag: both fail, as does "Opening Lumopolis…" (F8-1). */
 const neverBlank = (running = false): void => {
   expect(screen.queryByTestId('world-loading')).toBeNull()
+  // The error page is for a pane with nothing to show: a world under it (its Export, or a first map's notice) is covered.
+  if (screen.queryByTestId('world-empty') !== null) {
+    expect(screen.queryByTestId('world-export') ?? screen.queryByText(/Still reading the files/), 'a world under the error page').toBeNull()
+  }
   if (screen.queryByTestId('world-failure') !== null) {
     expect(screen.queryByTestId('world-retry') ?? screen.queryByTestId('world-choose-folder'), 'a failure with no way out').not.toBeNull()
     return
