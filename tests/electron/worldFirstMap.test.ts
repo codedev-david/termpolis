@@ -300,6 +300,20 @@ describe('the first map of a big project (WP4a)', () => {
       await compiling
     })
 
+    // FLAKES R11 (Opus R10 N-1): a call the client runs with no page's id gets a quiet id below 0 (worldClient.ts), never 0
+    // and never one of main's (1 and up). Its first map names that id, and the push that drops it carries the same id, so a
+    // pane that hears it end drops its map like any other run's: run ids are only ever compared for equality.
+    it('mapRun: a quiet run (an id below 0) names its first map by that id, and its end tells the pane under the same id (FLAKES R11, N-1)', async () => {
+      const h = setup()
+      await h.init()
+      await h.call<GraphSnapshot>('snapshotFromFiles', '/r', { ...early(), run: -1 })
+      await until(() => h.updated() === 1)
+      expect(await h.pane()).toMatchObject({ provisional: true, mapRun: -1 })
+      await h.end(-1)
+      expect(await h.pane()).toBeNull()
+      expect(h.out.filter((m) => m.kind === 'updated' && 'error' in m)).toEqual([{ kind: 'updated', projectKey: 'k1', error: UNFINISHED, run: -1 }])
+    })
+
     /** Run `run`'s progress as the pane saw it rises and never falls. */
     const rising = (h: ReturnType<typeof setup>, run: number): number[] => {
       const pcts = h.progress().filter((p) => p.run === run).map((p) => p.pct)
