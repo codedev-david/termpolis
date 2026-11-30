@@ -47,11 +47,11 @@ export const sharedRef = shared
 `,
   // The retry's address is built from a variable, as worldAttemptUrl builds it, so nothing rewrites it.
   'out/renderer/assets/index-proof.js': `import { shared } from './shared-proof.js'
-const name = 'lumopolis-world.js'
+const retry = './lumopolis-world.js?attempt='
 window.__proof = (async () => {
   const first = await import('./lumopolis-world.js')
   const again = await import('./lumopolis-world.js')
-  const url = new URL('./' + name + '?attempt=1', import.meta.url).href
+  const url = new URL(retry + 1, import.meta.url).href
   const fresh = await import(/* @vite-ignore */ url)
   return {
     page: location.href,
@@ -80,17 +80,23 @@ test.beforeAll(async () => {
 })
 
 test.afterAll(() => {
-  try { fs.rmSync(work, { recursive: true, force: true }) } catch { /* still held */ }
+  // The profile too, which is inside it; on Windows the quit app's handles can outlive it by a moment.
+  try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }) } catch { /* still held */ }
 })
 
 test('inside app.asar, the World chunk at ?attempt=1 loads and evaluates afresh', async () => {
   test.setTimeout(60_000)
+  // A profile of its own, under the run's temporary folder: never an asar-proof folder left in the user's app data.
+  const profile = path.join(work, 'profile')
   const app = await electron.launch({
-    args: [path.join(work, 'app.asar'), ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
+    args: [path.join(work, 'app.asar'), `--user-data-dir=${profile}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
     env: { ...process.env, NODE_ENV: 'test' },
   })
   recordRenderer(app)
   try {
+    // The fixture really runs on that profile.
+    const real = (p: string): string => fs.realpathSync.native(p)
+    expect(real(await app.evaluate(({ app: a }) => a.getPath('userData')))).toBe(real(profile))
     const page = await app.firstWindow()
     await page.waitForFunction(() => (window as unknown as { __proof?: unknown }).__proof !== undefined)
     const proof = await page.evaluate(() => (window as unknown as { __proof: Promise<Record<string, unknown>> }).__proof)
