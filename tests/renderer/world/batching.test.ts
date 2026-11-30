@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { batchable, batchCapacity, batchRank, buildingNamesShown, districtAt, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, slabKey, BACKDROP_ORDER, PLATFORM_ORDER, poolChanges, SLAB_INSET, SLAB_MIN_HEIGHT, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type SortItem } from '../../../src/renderer/src/world/engine/batching'
+import { batchable, batchCapacity, batchRank, buildingNamesShown, districtAt, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, slabKey, BACKDROP_ORDER, PLATFORM_ORDER, poolChanges, SLAB_INSET, SLAB_MIN_HEIGHT, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type SortItem, bezierPoint, bezierTangent, buildRibbons, RIBBON_PX, RIBBON_REFERENCE_WIDTH, RIBBON_SEGMENTS, RIBBON_STATE, ribbonPx, writeRibbonState, type RibbonLine } from '../../../src/renderer/src/world/engine/batching'
+import * as THREE from 'three'
 
 describe('partDrawn', () => {
   it('draws floors from the floors tier in, and one block further out', () => {
@@ -228,5 +229,89 @@ describe('batch draw order', () => {
   it('draws the backdrop before the platforms, even a nearer star', () => {
     expect(BACKDROP_ORDER).toBeLessThan(PLATFORM_ORDER)
     expect(transparentOrder(item({ renderOrder: BACKDROP_ORDER, z: 0.01, id: 1 }), item({ renderOrder: PLATFORM_ORDER, z: 0.9, id: 2 }))).toBeLessThan(0)
+  })
+})
+
+describe('ribbon geometry (look spec §3.2)', () => {
+  const line = (over: Partial<RibbonLine> = {}): RibbonLine =>
+    ({ from: [0, 0, 0], to: [10, 0, 0], ctrl: [5, 4, 0], dashed: false, width: RIBBON_REFERENCE_WIDTH, rgb: [0.2, 0.4, 0.8], ...over })
+
+  it('a dashed conduit goes to the dashed ribbon, a solid one to the solid ribbon', () => {
+    const { solid, dashed } = buildRibbons([line(), line({ dashed: true }), line(), line({ dashed: true, width: 0.12 })], 4)
+    expect(solid.lines).toEqual([0, 2])
+    expect(dashed.lines).toEqual([1, 3])
+    // five cross sections of two vertices per line, four quads of two triangles
+    expect(solid.side).toHaveLength(2 * 10)
+    expect(solid.index).toHaveLength(2 * 4 * 6)
+    expect(Array.from(solid.index.slice(0, 6))).toEqual([0, 1, 2, 1, 3, 2])
+    expect(Array.from(solid.index.slice(24, 30))).toEqual([10, 11, 12, 11, 13, 12]) // the second line starts at its own slot
+    expect(Array.from(dashed.edge.slice(0, 10))).toEqual(Array(10).fill(0))
+    expect(Array.from(dashed.edge.slice(10))).toEqual(Array(10).fill(1))
+    expect(dashed.width[10]).toBeCloseTo(2 * RIBBON_PX) // twice the reference width, twice the pixels
+    expect(Array.from(solid.side.slice(0, 4))).toEqual([-1, 1, -1, 1])
+    expect(Array.from(solid.t.slice(0, 10))).toEqual([0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1])
+  })
+
+  it('no ribbon is dashed unless conduitStyle says dashed', () => {
+    const { solid, dashed } = buildRibbons([line(), line(), line()])
+    expect(dashed.lines).toEqual([])
+    expect(dashed.position).toHaveLength(0)
+    expect(dashed.index).toHaveLength(0)
+    expect(solid.lines).toEqual([0, 1, 2])
+    const none = buildRibbons([])
+    expect(none.solid.lines).toEqual([])
+    expect(none.dashed.lines).toEqual([])
+  })
+
+  it('the centre of every cross section is the curve point THREE.QuadraticBezierCurve3 gives, and its tangent the curve direction', () => {
+    const l = line({ from: [1, 2, 3], to: [-7, 5, 11], ctrl: [4, 9, -2] })
+    const { solid } = buildRibbons([l], RIBBON_SEGMENTS)
+    const c = new THREE.QuadraticBezierCurve3(new THREE.Vector3(1, 2, 3), new THREE.Vector3(4, 9, -2), new THREE.Vector3(-7, 5, 11))
+    for (let s = 0; s <= RIBBON_SEGMENTS; s++) {
+      const p = c.getPoint(s / RIBBON_SEGMENTS)
+      const d = c.getTangent(s / RIBBON_SEGMENTS)
+      for (const v of [s * 2, s * 2 + 1]) {
+        expect(solid.position[v * 3]).toBeCloseTo(p.x, 4)
+        expect(solid.position[v * 3 + 1]).toBeCloseTo(p.y, 4)
+        expect(solid.position[v * 3 + 2]).toBeCloseTo(p.z, 4)
+        expect(solid.tangent[v * 3]).toBeCloseTo(d.x, 4)
+        expect(solid.tangent[v * 3 + 1]).toBeCloseTo(d.y, 4)
+        expect(solid.tangent[v * 3 + 2]).toBeCloseTo(d.z, 4)
+        expect(Array.from(solid.color.slice(v * 3, v * 3 + 3)).map((x) => +x.toFixed(4))).toEqual([0.2, 0.4, 0.8])
+      }
+    }
+    // the distance along runs from 0 to the polyline's length, rising
+    expect(solid.along[0]).toBe(0)
+    expect(solid.along[1]).toBe(0)
+    for (let s = 1; s <= RIBBON_SEGMENTS; s++) expect(solid.along[s * 2]).toBeGreaterThan(solid.along[s * 2 - 2])
+    const pts = c.getPoints(RIBBON_SEGMENTS)
+    expect(solid.along[RIBBON_SEGMENTS * 2]).toBeCloseTo(pts.reduce((n, q, i) => (i ? n + q.distanceTo(pts[i - 1]) : 0), 0), 3)
+    expect(bezierPoint([0, 0, 0], [1, 2, 0], [2, 0, 0], 0.5)).toEqual([1, 1, 0])
+    expect(bezierTangent([0, 0, 0], [1, 0, 0], [2, 0, 0], 0.3)).toEqual([1, 0, 0])
+    expect(bezierTangent([0, 0, 0], [0, 0, 0], [0, 0, 0], 0.3)).toEqual([1, 0, 0]) // a line from a point to itself
+    expect(bezierTangent([0, 0, 0], [0, 0, 0], [0, 0, 3], 1)).toEqual([0, 0, 1])
+    expect(ribbonPx(RIBBON_REFERENCE_WIDTH)).toBe(RIBBON_PX)
+    expect(ribbonPx(RIBBON_REFERENCE_WIDTH / 2)).toBeCloseTo(RIBBON_PX / 2)
+  })
+
+  it('writes a line state only where it changed, and says whether anything did', () => {
+    const { solid } = buildRibbons([line(), line(), line()], 2)
+    const per = 6
+    const out = new Float32Array(solid.side.length)
+    const state = [RIBBON_STATE.rest, RIBBON_STATE.rest, RIBBON_STATE.rest]
+    expect(writeRibbonState(solid.lines, (i) => state[i], out, 2)).toBe(false)
+    state[1] = RIBBON_STATE.lit
+    state[2] = RIBBON_STATE.dimmed
+    expect(writeRibbonState(solid.lines, (i) => state[i], out, 2)).toBe(true)
+    expect(Array.from(out)).toEqual([...Array(per).fill(0), ...Array(per).fill(1), ...Array(per).fill(-1)])
+    expect(writeRibbonState(solid.lines, (i) => state[i], out, 2)).toBe(false)
+    // a ribbon's k-th line is its input line lines[k]
+    const out2 = new Float32Array(per * 2)
+    expect(writeRibbonState([2, 0], (i) => state[i], out2, 2)).toBe(true)
+    expect(Array.from(out2)).toEqual([...Array(per).fill(-1), ...Array(per).fill(0)])
+    expect(RIBBON_SEGMENTS % 20).toBe(0) // linePoints samples k / 20: every one of them is a cross section
+    const big = new Float32Array((RIBBON_SEGMENTS + 1) * 2)
+    expect(writeRibbonState([0], () => RIBBON_STATE.lit, big)).toBe(true)
+    expect(big.every((x) => x === 1)).toBe(true)
   })
 })
