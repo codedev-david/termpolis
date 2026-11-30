@@ -302,6 +302,29 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     expect(loadWinJob(packagedAt(real.base))).not.toBeNull()
     expect(dl).toHaveBeenCalledTimes(1)
   })
+
+  // Windows names files without case, so a path that differs from the real one only in case is the same file
+  // (a resourcesPath the shell handed over in other case must not switch the job off).
+  it.runIf(realPlatform === 'win32')('on Windows a path that differs from the real path only in case is the same file, and loads', () => {
+    const { base, native } = resourcesDir()
+    writeFileSync(join(native, WINJOB_ADDON_NAME), 'MZ')
+    const dl = spyDlopen()
+    expect(base.toUpperCase()).not.toBe(base)
+    expect(loadWinJob(packagedAt(base.toUpperCase()))).not.toBeNull()
+    expect(dl).toHaveBeenCalledTimes(1)
+  })
+
+  // Linux names files with case, so a folder link whose target differs only in case is still a link elsewhere.
+  it.runIf(realPlatform === 'linux')('off Windows a linked folder whose target differs only in case is still a link, and refused', () => {
+    const linkBase = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
+    bases.push(linkBase)
+    mkdirSync(join(linkBase, 'NATIVE'))
+    writeFileSync(join(linkBase, 'NATIVE', WINJOB_ADDON_NAME), 'MZ')
+    symlinkSync(join(linkBase, 'NATIVE'), join(linkBase, 'native'), 'dir')
+    const dl = spyDlopen()
+    expect(loadWinJob(packagedAt(linkBase))).toBeNull()
+    expect(dl).not.toHaveBeenCalled()
+  })
 })
 
 describe('the wrapped job (never throws)', () => {
