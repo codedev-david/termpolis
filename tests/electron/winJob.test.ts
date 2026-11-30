@@ -3,7 +3,7 @@
 // root, while any name for the root itself loads), when loadWinJob answers null and the one log line that says why,
 // the kill switch, the cached first load, and that no call into it can throw at a caller. process.dlopen is spied on, so
 // no native code runs here, on any OS. The real addon and real processes are in winJob.process.test.ts (Windows CI).
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import { join, resolve } from 'path'
 import { tmpdir } from 'os'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
@@ -18,7 +18,12 @@ import {
   WINJOB_ADDON_NAME, NO_RUN_JOB_ENV, ERROR_INVALID_PARAMETER, ERROR_WINJOB_ADDON_FAILED, RUN_CANCELLED_EXIT_CODE,
   type WinJobAddon, type WinJobDeps,
 } from '../../src/main/winJob'
-import { clearAppLog, readAppLog } from '../../src/main/appLog'
+import { captureConsole, clearAppLog, readAppLog } from '../../src/main/appLog'
+
+// As index.ts does at its first line: main's console goes to the main log, which is where a refused load must land.
+let releaseConsole: () => void = () => undefined
+beforeAll(() => { releaseConsole = captureConsole(console, 'main') })
+afterAll(() => releaseConsole())
 
 /** The lines the default load wrote to the main log. */
 const winjobLog = (): string[] => readAppLog().filter((e) => e.msg.startsWith('winjob:')).map((e) => e.msg)

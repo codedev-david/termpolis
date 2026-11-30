@@ -33,7 +33,6 @@
 import { lstatSync, realpathSync } from 'fs'
 import path from 'path'
 import { app } from 'electron'
-import { logToApp } from './appLog'
 
 export const WINJOB_ADDON_NAME = 'termpolis_winjob.node'
 
@@ -191,7 +190,8 @@ export function _resetWinJobForTests(): void {
 /** One load, start to finish: the place, the file checks, the load and the check of what it exports. Any failure,
  *  a throwing export included, is null and one log line, so the default load's cache keeps it too. */
 function tryLoad(deps: WinJobDeps): WinJobModule | null {
-  const log = deps.log ?? ((line: string): void => logToApp('warn', 'main', [line]))
+  // console.warn: index.ts mirrors main's console into the main log (captureConsole) from its first line.
+  const log = deps.log ?? ((line: string): void => console.warn(line))
   const off = (why: string): null => {
     log(`winjob: run containment is off this launch, the Job Object addon was not loaded: ${why}`)
     return null
