@@ -542,7 +542,15 @@ describe('ProcessesSettings', () => {
           'listed for being orphaned or long-running. Every headless agent is still listed, though, including ' +
           'one whose tree holds something in use.',
       )
-      expect(explained).toContain('its own windows and terminal shells are never listed')
+      expect(explained).toContain('its own windows and terminal shells are never listed in a full scan.')
+      // The basic list (1.63.3) is the exception, and the tip says so rather than claim "never listed".
+      expect(explained).toContain(
+        "On Windows, when Windows' process details service (WMI) does not answer in time, the tab shows a basic " +
+          'list instead, and none of the above can be checked. It lists Git and AI agent programs in your Windows ' +
+          'session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd and ' +
+          "PowerShell count as tools here), which can include one of Termpolis's own terminal shells. Nothing in " +
+          'it is marked stuck, and nothing can be ended from it.',
+      )
       expect(explained).toContain(
         "Processes in other Windows sessions (other users' processes on macOS and Linux) are not listed; " +
           'elevated ones can only be killed from an elevated Termpolis.',
