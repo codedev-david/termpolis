@@ -320,17 +320,21 @@ const FLAT_MIN_OTHER = 0.1
 const FLAT_OTHER_MARGIN = 64
 /**
  * The least share of the second district's box that changes between the lit shot and the same view drawn with every
- * slab's fill at no gain (?slabgain=0): what that district's slab body puts on screen there. PROVISIONAL until the
- * 3-OS soaks of this head measure it with and without that body.
+ * slab's fill at no gain (?slabgain=0): what that district's slab body puts on screen there. Measured healthy at
+ * 19.3% full and 11.7% dimmed on Ubuntu (soak 46438669083), 18.9% and 11.3% on Windows (soak 46438676858); with that
+ * district's slab drawn at no size (its plate and outline kept, sabotage soak 46438701236) and with neither its slab
+ * nor its plate (46438694938), 0% each. The floors sit about 2x under the healthy least.
  */
-const FLAT_MIN_BODY = { full: 0.05, dimmed: 0.02 }
+const FLAT_MIN_BODY = { full: 0.09, dimmed: 0.055 }
 /**
  * The least share of the second district's box that changes between the lit shot and the same view drawn with that
  * district's plate, slab outline and ring left out (?hidedistrict=d2, RendererOptions.hideDistricts, test only), its
- * fill drawn: what those put on screen there. PROVISIONAL until the 3-OS soaks of this head measure it with and
- * without them.
+ * fill drawn: what those put on screen there. Measured healthy at 24.1% full and 32.0% dimmed on Ubuntu (soak
+ * 46438669083), 24.5% and 31.8% on Windows (soak 46438676858); with that district's plate and outline always left out
+ * (its slab kept, sabotage soak 46438707428) and with neither (46438694938), 0% each. The floors sit about 2x under the
+ * healthy least.
  */
-const FLAT_MIN_PLATE = { full: 0.12, dimmed: 0.12 }
+const FLAT_MIN_PLATE = { full: 0.12, dimmed: 0.15 }
 /** How far apart the two districts' buildings stand, and how much farther back than home the locked view is (both boxes lie in the shot, each about 3.5% of it). */
 const TWO_APART = 40
 const FLAT_FRAME_BACK = 1.8
