@@ -244,6 +244,13 @@ export function batchRank(kind: 'packet' | 'fill', opacity: number): number {
 export const LINE_ORDER = 1
 
 /**
+ * The render order of the selection mark (look spec §3.5): after the lines, so nothing lit adds onto it. Its light
+ * column first, then the dark stroke round each ring, then the rings, so the column's light never lifts the stroke
+ * that keeps the rings 3:1 against the brightest slab behind them (§7).
+ */
+export const SELECT_ORDER = { column: LINE_ORDER + 1, separator: LINE_ORDER + 2, core: LINE_ORDER + 3 } as const
+
+/**
  * The render order of the district platforms: before everything else that is see-through but the
  * backdrop (BACKDROP_ORDER). A platform sorted by its centre could draw after a building on it, and
  * over a dimmed one (which writes no depth, writesDepth) it would lay its dark top across the
