@@ -159,6 +159,15 @@ jobs:
         env:
           TERMPOLIS_LOCKDOWN_PROOF: '1'
         run: npx vitest run tests/electron/stuckProcessesLockdownProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=lockdown-output.json
+      # Whatever happened in the proof (a crash, a timeout, a cancelled run), the lockdown policy goes: deleting a value
+      # that is not there is fine, one still there afterwards fails the job.
+      - name: Constrained Language Mode proof cleanup (lockdown policy removed)
+        if: always() && matrix.os == 'windows-latest'
+        shell: cmd
+        run: |
+          reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f >nul 2>&1
+          reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy >nul 2>&1 && (echo ::error::the lockdown policy is still set & exit /b 1)
+          echo the lockdown policy is not set
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
