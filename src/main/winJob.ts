@@ -24,6 +24,8 @@
 //   - The moment between the checks and the load (an accepted limit). process.dlopen takes only a path, so the file
 //     or a folder on its path could be swapped after the checks and before the load. Doing that needs write access
 //     to the install folder, and with that app.asar can be replaced anyway.
+//   - An install on a UNC path or a mapped network share (an accepted limit). The checks then read the share's
+//     answers, and whoever controls the share controls what loads, as they would control app.asar there.
 //
 // loadWinJob() answers null, and the caller keeps today's taskkill path, when:
 //   - this is not Windows;
@@ -132,16 +134,23 @@ function loadAddonFile(root: string, inside: readonly string[]): unknown {
   const real = realpathSync.native(file)
   const expected = path.join(realpathSync.native(root), ...inside)
   if (real !== expected) throw new WinJobRefusal(`its real path ${real} is not ${expected}`)
+  // dlopen searches the library path for a name that is not absolute; only an absolute path is loaded as given.
+  if (!path.isAbsolute(real)) throw new WinJobRefusal(`its real path ${real} is not an absolute path`)
   const holder = { exports: {} as unknown }
   process.dlopen(holder, real)
   return holder.exports
 }
 
-/** Why a load failed, for the log: a refusal's own words, an error's code, and nothing else of the error. */
+/** Why a load failed, for the log: a refusal's own words, an error's code, and nothing else of the error. It never
+ *  throws: a thrown value whose code getter throws, or a proxy whose prototype cannot be read, is still an answer. */
 function failureOf(err: unknown): string {
-  if (err instanceof WinJobRefusal) return err.message
-  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined
-  return typeof code === 'string' ? code : 'an error without a code'
+  try {
+    if (err instanceof WinJobRefusal) return err.message
+    const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined
+    return typeof code === 'string' ? code : 'an error without a code'
+  } catch {
+    return 'an error whose code could not be read'
+  }
 }
 
 function isAddon(value: unknown): value is WinJobAddon {
@@ -191,7 +200,7 @@ export function _resetWinJobForTests(): void {
  *  a throwing export included, is null and one log line, so the default load's cache keeps it too. */
 function tryLoad(deps: WinJobDeps): WinJobModule | null {
   // console.warn, not appLog: index.ts mirrors main's console into the main log (captureConsole) before anything
-  // loads this module, and an appLog import here moves Lumopolis's clustering of src/ (worldAcceptance, OF-4).
+  // calls loadWinJob, and an appLog import here moves Lumopolis's clustering of src/ (worldAcceptance, OF-4).
   const log = deps.log ?? ((line: string): void => console.warn(line))
   const off = (why: string): null => {
     log(`winjob: run containment is off this launch, the Job Object addon was not loaded: ${why}`)

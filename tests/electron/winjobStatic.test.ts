@@ -12,8 +12,14 @@
 //        - nothing is called through a pointer: a call needs a function's name straight before "(", nothing
 //          may follow ")" or "]" with "(", there is no "(*" declarator, the one typedef is the RunJob struct
 //          token for token, and no type on the list is callable;
-//        - nothing declares a Win32, N-API or C name (so no local shadows the information-class constants);
-//        - the preprocessor lines are exactly the seven the file needs (no macro can build or rename anything),
+//        - nothing declares a Win32, N-API or C name (so no local shadows the information-class constants), also
+//          after a comma that follows a brace initializer; a "{" after ")" opens only a function or if body, so no
+//          compound literal can hide a declarator;
+//        - the N-API callback slots are pinned: the one property list token for token (the five methods, each in
+//          its method slot, every other slot NULL), named only there and in the one napi_define_properties call,
+//          and napi_create_external called once with finalize_job as its finalizer and NULL as its hint, so no
+//          slot holds a pointer computed from anything else;
+//        - the preprocessor lines are exactly the six the file needs (no macro can build or rename anything),
 //          with no `##`, no line splice, no digraph or trigraph, no escapes, and no merged string that spells a
 //          name on the deny list;
 //        - binding.gyp is exactly the reviewed object: no include folders, defines past the fixed four, forced
@@ -21,6 +27,10 @@
 //        - each job information class is the one named constant its call needs, never a number or a cast;
 //        - OpenProcess asks for exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE;
 //      and the deny list below still runs over the raw text (comments included) and over winJob.ts.
+//      What a token allow-list cannot rule out: a write out of bounds (an index past an array, a pointer stepped off
+//      its object) is undefined behaviour that could land anywhere, a callback slot included. That is for review,
+//      as is the build environment: MSVC's INCLUDE and the other compiler variables come from the CI image, which is
+//      trusted at that level, so the headers they find are out of scope here (PRC2 R4 ruling).
 //   2. the built module's import table (Windows CI, where test.yml and the Unit run build it first): pinned to
 //      the exact kernel32 and node.exe (delay-loaded N-API) lists the reviewed build produced.
 // endpointActivityGuard test 5 (round 2) takes this over for the packaged app.
@@ -316,7 +326,33 @@ function callsOf(tokens: Token[], name: string): string[][] {
   return out
 }
 
-/** Whether the comma at `k` separates declarators: the statement it is in, outside any brackets, starts with a type. */
+/** The index of the opening bracket (`open`) that the closing one (`close`, at `at`) ends, or -1. */
+function opening(tokens: Token[], at: number, open: string, close: string): number {
+  let depth = 0
+  for (let j = at; j >= 0; j--) {
+    if (tokens[j].kind !== 'punct') continue
+    if (tokens[j].text === close) depth++
+    else if (tokens[j].text === open && --depth === 0) return j
+  }
+  return -1
+}
+const openingBrace = (tokens: Token[], at: number): number => opening(tokens, at, '{', '}')
+const openingParen = (tokens: Token[], at: number): number => opening(tokens, at, '(', ')')
+
+// The N-API callback slots, token for token (strings shown with their text): the five methods in the method slot of
+// the one property list, every other slot NULL, and the finalizer in napi_create_external's finalizer slot. With
+// VALUE_USES at one each, these are the only places a method or the finalizer appears, and no slot holds a pointer
+// computed from anything else. `props` is named only here and in the one napi_define_properties call (4 times), so
+// nothing can alias the list or write an element of it.
+const PROPS_PIN = 'napi_property_descriptor props [ ] = { ' +
+  [['createJob', 'js_create_job'], ['assign', 'js_assign'], ['terminate', 'js_terminate'], ['activeCount', 'js_active_count'], ['close', 'js_close']]
+    .map(([name, fn]) => `{ "${name}" , NULL , ${fn} , NULL , NULL , NULL , napi_enumerable , NULL } , `).join('') + '} ;'
+const EXTERNAL_PIN = [['env', 'job', 'finalize_job', 'NULL', '& external']]
+const DEFINE_PIN = [['env', 'exports', 'sizeof ( props ) / sizeof ( props [ 0 ] )', 'props']]
+
+/** Whether the comma at `k` separates declarators: the statement it is in, outside any brackets, starts with a type.
+ *  A brace initializer (`= { ... }`, nested or not) is inside the statement, so the walk steps over it; any other
+ *  "}" ends a block, and the statement starts after it. */
 function commaDeclares(tokens: Token[], k: number): boolean {
   let depth = 0
   let j = k - 1
@@ -326,7 +362,11 @@ function commaDeclares(tokens: Token[], k: number): boolean {
     else if (t === '(' || t === '[') {
       if (depth === 0) return false
       depth--
-    } else if (depth === 0 && (t === ';' || t === '{' || t === '}')) break
+    } else if (t === '}') {
+      const open = openingBrace(tokens, j)
+      if (open > 0 && tokens[open - 1].text === '=') j = open
+      else if (depth === 0) break
+    } else if (depth === 0 && (t === ';' || t === '{')) break
   }
   let s = j + 1
   while (s < k && (tokens[s].text === 'static' || tokens[s].text === 'const')) s++
@@ -336,7 +376,7 @@ function commaDeclares(tokens: Token[], k: number): boolean {
 /** Everything that puts a C source outside the allow-list; [] when nothing does. */
 function auditC(raw: string): string[] {
   const { tokens, directives, problems } = lex(raw)
-  if (JSON.stringify(directives) !== JSON.stringify(DIRECTIVES)) problems.push(`preprocessor lines other than the fixed seven: ${JSON.stringify(directives)}`)
+  if (JSON.stringify(directives) !== JSON.stringify(DIRECTIVES)) problems.push(`preprocessor lines other than the fixed six: ${JSON.stringify(directives)}`)
 
   // A string, once merged, may not spell a name on the deny list (a name looked up or built at run time).
   for (const t of tokens) {
@@ -346,6 +386,7 @@ function auditC(raw: string): string[] {
 
   const valueUses: Record<string, number> = {}
   let typedefs = 0
+  let braces = 0
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k]
     const prev = spell(tokens[k - 1] ?? { kind: 'punct', text: '' })
@@ -353,6 +394,15 @@ function auditC(raw: string): string[] {
     if (t.kind === 'punct') {
       if (t.text === '(' && (prev === ')' || prev === ']')) problems.push(`a call through ${prev === ')' ? 'a parenthesised expression or a cast' : 'an array element'} (token ${k})`)
       if (t.text === '(' && next === '*') problems.push(`a function-pointer declarator (token ${k})`)
+      // A "{" after ")" opens a function body (one of the file's own, at file scope) or an if body, nothing else:
+      // a compound literal, (T){ ... }, would hide a declarator after it from commaDeclares.
+      if (t.text === '{' && prev === ')') {
+        const opener = tokens[openingParen(tokens, k - 1) - 1]?.text ?? ''
+        const body = braces === 0 ? LOCAL_FUNCTIONS.includes(opener) || opener === 'NAPI_MODULE_INIT' : opener === 'if'
+        if (!body) problems.push(`a "{" straight after ")" that opens no function or if body, as a compound literal does (token ${k})`)
+      }
+      if (t.text === '{') braces++
+      if (t.text === '}') braces--
       continue
     }
     if (t.kind !== 'name') continue
@@ -386,6 +436,26 @@ function auditC(raw: string): string[] {
   const at = tokens.findIndex((t) => t.text === 'typedef')
   const typedef = tokens.slice(at, at + 10).map(spell).join(' ')
   if (typedefs !== 1 || typedef !== TYPEDEF) problems.push(`a typedef other than the one RunJob struct (${typedefs} typedefs; the first reads ${typedef})`)
+
+  // The callback slots (P4-1).
+  const named = (name: string): number => tokens.filter((t) => t.kind === 'name' && t.text === name).length
+  const at0 = tokens.findIndex((t) => t.kind === 'name' && t.text === 'napi_property_descriptor')
+  let end = at0
+  for (let depth = 0; at0 >= 0 && end < tokens.length; end++) {
+    const t = tokens[end].text
+    if (tokens[end].kind === 'punct' && t === '{') depth++
+    if (tokens[end].kind === 'punct' && t === '}') depth--
+    if (tokens[end].kind === 'punct' && t === ';' && depth === 0) break
+  }
+  const props = at0 < 0 ? '' : tokens.slice(at0, end + 1).map((t) => (t.kind === 'string' ? `"${t.text}"` : t.text)).join(' ')
+  if (named('napi_property_descriptor') !== 1 || props !== PROPS_PIN) problems.push(`the property list must be exactly the reviewed five methods, declared once: ${props}`)
+  if (named('props') !== 4) problems.push(`props named ${named('props')} times, where only 4 is allowed (its declaration and the napi_define_properties call)`)
+  const defines = callsOf(tokens, 'napi_define_properties')
+  if (JSON.stringify(defines) !== JSON.stringify(DEFINE_PIN)) problems.push(`napi_define_properties must be called once, with the one property list: ${JSON.stringify(defines)}`)
+  const externals = callsOf(tokens, 'napi_create_external')
+  if (JSON.stringify(externals) !== JSON.stringify(EXTERNAL_PIN)) {
+    problems.push(`napi_create_external must be called once, as (env, job, finalize_job, NULL, &external): ${JSON.stringify(externals)}`)
+  }
 
   const code = tokens
   for (const [call, cls] of Object.entries(INFO_CLASS)) {
@@ -638,6 +708,11 @@ describe('the allow-list catches each way round it (self-check)', () => {
       [[PID, '  DWORD pid = { {0}, 1 }, JobObjectExtendedLimitInformation = 9;']], /shadow\): JobObjectExtendedLimitInformation/],
     ['a shadow declared after a comma that follows a compound literal',
       [[PID, '  DWORD pid = (DWORD){0}, JobObjectExtendedLimitInformation = 9;']], /a "\{" straight after "\)"/],
+    ['a compound literal at file scope',
+      [[INIT, `static DWORD spare = (DWORD){0};\n${INIT}`]], /a "\{" straight after "\)"/],
+    ['a second property list, never handed to N-API',
+      [[DEFINE_PROPS, `napi_property_descriptor hint[] = { { "close", NULL, js_close, NULL, NULL, NULL, napi_enumerable, NULL } };\n  ${DEFINE_PROPS}`]],
+      /the property list/],
     ['a sixth property whose method is a computed pointer (Opus R3 I1)',
       [DATA_IN_INIT, [CLOSE_ENTRY, `${CLOSE_ENTRY}\n    { "data", NULL, data, NULL, NULL, NULL, napi_enumerable, NULL },`]], /the property list/],
     ['a method moved to the getter slot, with a computed pointer in the method slot',
@@ -686,7 +761,11 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
   })
 })
 
-describe('js_assign rejects a fraction on the double, before any conversion to DWORD (P3-5)', () => {
+// A pin on the source shape, not a behaviour test: the behaviour is in winJob.process.test.ts (a live pid plus 0.5, and
+// 2^32 above it, answer 87). Deleting the range check alone changes no answer (every value out of range then fails the
+// round trip, or is 0, which OpenProcess refuses with 87), but it leaves the conversion undefined in C, so only this
+// pin catches it.
+describe('js_assign keeps the range check, the one conversion and the round trip, in that order (P3-5, a source pin)', () => {
   it('the range check, then the one conversion of pid_value, then the round trip back to the double, with nothing between', () => {
     // In range the conversion is defined (it drops any fraction), so converting back and comparing catches a fraction.
     const code = flat(readText(join(NATIVE, 'winjob.c')))

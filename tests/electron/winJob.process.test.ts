@@ -16,8 +16,12 @@
 // timed after it returns, so a death or an empty job first seen after the deadline fails, and a count of -1 (the job
 // could not be read) fails as itself. The member test checks the pids the test started, never a count going down:
 // each is running before, each is ended by the job's terminate, and a process the test started outside the job is
-// not, so only membership can have ended them; the count (not pinned, as a runner image can add a helper) reads 0
-// after. Asking Windows directly whether a pid is in the job would need IsProcessInJob, which the addon does not call.
+// not; the count (not pinned, as a runner image can add a helper) reads 0 after. Membership is inferred, as there is
+// no product API to ask it (IsProcessInJob, which the addon does not call and the allow-list keeps out): each pid is
+// seen alive just before terminate(); the stand-ins sleep 120 s and nothing in the test signals them; the negative
+// control below shows (c) and (d) outlive their root and taskkill /T, so the root ending does not end them; and the
+// control started outside the job outlives the same terminate(). So TerminateJobObject is the only event that could
+// have ended them, and it ends only the job's members.
 // The negative control is today's path: with TERMPOLIS_NO_RUN_JOB=1 loadWinJob answers null and the tree is ended by
 // taskkill /T (endProcessTree), which walks parent pids down from the live root, so (c) and (d), whose parents are
 // gone, survive it.
@@ -110,6 +114,10 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** The clock every wait and deadline here reads: monotonic, so a wall-clock step (NTP, a VM resumed) moves no
+ *  deadline (P4-4). Date.now is never read for a time span. */
+const monotonic = (): number => performance.now()
+
 /** A probe's answer and the time it returned: the clock is read after the probe, never before (left to right). */
 function timed<T>(probe: () => T, clock: () => number): [T, number] {
   return [probe(), clock()]
@@ -119,7 +127,7 @@ function timed<T>(probe: () => T, clock: () => number): [T, number] {
  *  Each probe is timed after it returns, so a death first seen after the deadline is null. `alive` and `clock` are
  *  for the self-check below. */
 async function msUntilDead(pid: number, since: number, deadline = since + DEAD_WITHIN_MS,
-  alive: (pid: number) => boolean = isAlive, clock: () => number = Date.now): Promise<number | null> {
+  alive: (pid: number) => boolean = isAlive, clock: () => number = monotonic): Promise<number | null> {
   for (;;) {
     const [up, now] = timed(() => alive(pid), clock)
     if (!up) {
@@ -134,7 +142,7 @@ async function msUntilDead(pid: number, since: number, deadline = since + DEAD_W
 /** ms from `since` until the job's count was first read as 0, or null when it was not 0 by `deadline`; each read
  *  is timed after it returns. A read of -1 (the count could not be read) ends the wait as `unreadable`. */
 async function msUntilEmpty(job: Pick<WinJob, 'activeCount'>, since: number, deadline: number,
-  clock: () => number = Date.now): Promise<{ ms: number | null; unreadable: boolean }> {
+  clock: () => number = monotonic): Promise<{ ms: number | null; unreadable: boolean }> {
   for (;;) {
     const [n, now] = timed(() => job.activeCount(), clock)
     if (n === -1) return { ms: null, unreadable: true }
@@ -157,7 +165,7 @@ interface Tree {
   child: ChildProcessWithoutNullStreams
   pids: TreePids
   assigned: number | null
-  /** When the run's pipes closed (Date.now()). */
+  /** When the run's pipes closed (monotonic()). */
   closed: Promise<number>
   /** The root's exit code. */
   exitCode: Promise<number | null>
@@ -173,24 +181,24 @@ async function startTree(job: WinJob | null): Promise<Tree> {
   const assigned = job ? job.assign(child.pid!) : null
   children.push(child)
   if (child.pid) unverified.add(child.pid)
-  const closed = new Promise<number>((r) => child.on('close', () => r(Date.now())))
+  const closed = new Promise<number>((r) => child.on('close', () => r(monotonic())))
   const exitCode = new Promise<number | null>((r) => child.on('exit', (code) => r(code)))
   child.stdout.resume()
   child.stderr.resume()
   let exited = false
   child.on('exit', () => { exited = true })
   child.stdin.write('go\n')
-  const until = Date.now() + 30_000
+  const until = monotonic() + 30_000
   while (!existsSync(pidsFile)) {
     if (exited) throw new Error('the stand-in exited before it wrote its pids')
-    if (Date.now() > until) throw new Error('the stand-in never wrote its pids')
+    if (monotonic() > until) throw new Error('the stand-in never wrote its pids')
     await new Promise((r) => setTimeout(r, 25))
   }
   const pids = JSON.parse(readFileSync(pidsFile, 'utf8')) as TreePids
   for (const k of DESCENDANTS) unverified.add(pids[k])
   for (const k of DESCENDANTS) {
     while (!existsSync(`${pidsFile}.ready-${k}`)) {
-      if (Date.now() > until) throw new Error(`(${k}) never started`)
+      if (monotonic() > until) throw new Error(`(${k}) never started`)
       await new Promise((r) => setTimeout(r, 25))
     }
   }
@@ -277,12 +285,12 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
 
     // One deadline, from the terminate() call, for every observation. They run side by side, so none of them
     // gets a window of its own after another finished.
-    const t0 = Date.now()
+    const t0 = monotonic()
     const deadline = t0 + DEAD_WITHIN_MS
     expect(job!.terminate()).toBe(true)
     const [dead, closedAt, empty] = await Promise.all([
       Promise.all(TREE.map((k) => msUntilDead(pids[k], t0, deadline))),
-      Promise.race([closed, pause(deadline - Date.now()).then(() => null)]),
+      Promise.race([closed, pause(deadline - monotonic()).then(() => null)]),
       msUntilEmpty(job!, t0, deadline),
     ])
     const deadMs = Object.fromEntries(TREE.map((k, i) => [k, dead[i]]))
@@ -309,7 +317,7 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     expect(before, 'activeCount answered -1 (the job could not be read)').not.toBe(-1)
     expect(before, 'the root and (a) to (d) are all in the job').toBeGreaterThanOrEqual(TREE.length)
 
-    const t0 = Date.now()
+    const t0 = monotonic()
     const deadline = t0 + DEAD_WITHIN_MS
     expect(job.terminate()).toBe(true)
     const [dead, empty] = await Promise.all([
@@ -327,14 +335,14 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
   it('negative control: with TERMPOLIS_NO_RUN_JOB=1 there is no job, and taskkill /T leaves (c) and (d) running', async () => {
     expect(loadWinJob({ platform: 'win32', env: { [NO_RUN_JOB_ENV]: '1' }, isPackaged: false })).toBeNull()
     const { child, pids } = await startTree(null)
-    const t0 = Date.now()
+    const t0 = monotonic()
     expect(await endProcessTree(child.pid, { platform: 'win32' })).toBe(true)
     expect(await msUntilDead(pids.root, t0, t0 + 15_000), 'the root itself should end').not.toBeNull()
     await pause(2_000)
     // (a) and (b) are reached through the live root; seen dead here, the cleanup leaves their pids alone.
-    for (const k of ['a', 'b'] as const) await msUntilDead(pids[k], Date.now(), Date.now() + 1_000)
+    for (const k of ['a', 'b'] as const) await msUntilDead(pids[k], monotonic(), monotonic() + 1_000)
     const alive = Object.fromEntries(DESCENDANTS.map((k) => [k, isAlive(pids[k])]))
-    console.log(`[winjob control] alive ${Date.now() - t0} ms after taskkill /T: ${JSON.stringify(alive)}`)
+    console.log(`[winjob control] alive ${Math.round(monotonic() - t0)} ms after taskkill /T: ${JSON.stringify(alive)}`)
     expect(alive.c, '(c) the orphan should survive taskkill /T').toBe(true)
     expect(alive.d, '(d) the daemon should survive taskkill /T').toBe(true)
   }, 60_000)
@@ -343,7 +351,7 @@ describe.skipIf(!nativeRequired)('Job Object addon on real processes (Windows CI
     const job = need(loadWinJob({ platform: 'win32', env: {}, isPackaged: false })).createJob()!
     const { child, pids, assigned } = await startTree(job)
     expect(assigned).toBe(0)
-    const t0 = Date.now()
+    const t0 = monotonic()
     job.close()
     const deadMs: Record<string, number | null> = {}
     for (const k of TREE) deadMs[k] = await msUntilDead(pids[k], t0)
