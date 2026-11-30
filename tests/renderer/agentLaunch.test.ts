@@ -748,12 +748,14 @@ describe('agentLaunch', () => {
       expect(read.mock.calls.every((c) => c[0] === 'p1')).toBe(true)
     })
 
-    // Windows' console keeps what is typed before PowerShell reads it, with its Enter, so its
-    // launch stays on the timer.
+    // Windows' console keeps what is typed before PowerShell reads it, with its Enter, so its launch does not read for the prompt; on
+    // Windows it waits only on main's console baseline (HOLD-C R8 H8-7), here answering ready at once.
     it.each([['win32'], ['']])('does not wait on platform %j', async (platform) => {
       __setPlatformForTests(platform)
       const read = reads('')
       bridge(read)
+      const bridged = (window as never as { termpolis: Record<string, unknown> }).termpolis
+      bridged.terminalBaselineReady = vi.fn(async () => ({ success: true, data: 'ready' }))
       const write = vi.fn()
       launchAgents([{ id: 'p1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
