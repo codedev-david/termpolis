@@ -795,7 +795,7 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
-  it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and screen on the cut gain where it has not', () => {
+  it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {
     const reported: unknown[] = []
     const flatSlabs = (): THREE.ShaderMaterial[] => {
       const r = createThreeRenderer(host, { ...DEFAULT_OPTS, quality: 'flat' })
@@ -812,14 +812,14 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     }
     const blends = (ms: THREE.ShaderMaterial[]): unknown[] => [...new Set(ms.map((m) => `${m.blending}/${m.blendEquation}/${m.uniforms.uGain.value}`))]
     const max = `${THREE.CustomBlending}/${THREE.MaxEquation}/${SLAB_GAIN.flat}`
-    const screened = `${THREE.CustomBlending}/${THREE.AddEquation}/${SLAB_GAIN.flatScreen}`
+    const added = `${THREE.AdditiveBlending}/${THREE.AddEquation}/${SLAB_GAIN.flatAdded}`
     expect(blends(flatSlabs())).toEqual([max]) // WebGL 2: MAX is core
     gpu.webgl2 = false
-    expect(blends(flatSlabs())).toEqual([screened]) // WebGL 1 without EXT_blend_minmax
+    expect(blends(flatSlabs())).toEqual([added]) // WebGL 1 without EXT_blend_minmax
     gpu.glExtensions.add('EXT_blend_minmax')
     expect(blends(flatSlabs())).toEqual([max])
     // drawn() reports the path the slabs are on (what e2e reads to know it measures MAX, not the fallback).
-    expect(reported).toEqual([['max'], ['screen'], ['max']])
+    expect(reported).toEqual([['max'], ['add'], ['max']])
   })
 
   it('at Flat a fogged and a fading district still read differently from a lit one, through their plates and outlines', () => {

@@ -1042,7 +1042,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * The hologram slab look every floor, block and district slab draws with (look spec §3.2): one set of uniforms. Its
    * Flat slabs blend by MAX, which WebGL 2 has and WebGL 1 (the context createWorldViewer falls back to) only with
-   * EXT_blend_minmax: without it they screen, on a cut gain (slabBlend).
+   * EXT_blend_minmax: without it they add, on a cut gain (slabBlend).
    */
   const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
   /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */

@@ -247,7 +247,7 @@ export function removeDirs(dirs: Array<string | undefined>): void {
 }
 
 /**
- * A dense world for the white-out check of the Flat slabs' screened fallback (world-engine): one district of `side`
+ * A dense world for the white-out check of the Flat slabs' additive fallback (world-engine): one district of `side`
  * x `side` tall buildings packed a floor's width apart (5 wide, 6 apart, as world.min's two), 6 to 14 floors each, so
  * from the home view and from nearer in, along a low look, many floors lie behind one another on screen.
  */

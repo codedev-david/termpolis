@@ -210,7 +210,7 @@ export interface WorldDrawn {
    * outline for a planned or changed part, fading or fog when all of them are); empty nearer in and in 2D.
    */
   slabLooks: SlabSignals[]
-  /** How the slabs blend now, each way once (slabBlendOf: 'max' at Flat where the GPU has MAX, 'screen' at Flat where it has not, else 'add'; empty in 2D). */
+  /** How the slabs blend now, each way once (slabBlendOf: 'max' at Flat where the GPU has MAX, else 'add'; empty in 2D). */
   slabBlend: SlabBlend[]
   /** At the districts tier, each district's box on screen, its plate, slab and outline inside it (client pixels; empty nearer in and in 2D). */
   districtBoxes: Array<{ id: string; box: [number, number, number, number] | null }>

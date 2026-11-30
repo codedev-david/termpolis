@@ -272,17 +272,24 @@ test('every Holotable shader compiles', async () => {
  * - inside the district's box on screen (drawn().districtBoxes: its plate's halo up to its slab's outline) each look
  *   changes at least FLAT_MIN_INSIDE of the pixels visibly, and the fading one is dimmer there;
  * - outside it at most FLAT_MAX_OUTSIDE change, and two shots of the same lit district do not differ inside it;
- * - the slabs blend by MAX (drawn().slabBlend), not the screened fallback.
+ * - the slabs blend by MAX (drawn().slabBlend), not the additive fallback.
  * The unit check of the drawn state is threeRenderer.scene's "at Flat a fogged and a fading district still read
  * differently".
  */
 /** A dimmed slab's fill (themes.ts SLAB_DIM), read from the source: the spec runs in Node and does not load Three. */
 const SLAB_DIM = Number(/export const SLAB_DIM = ([\d.]+)/.exec(fs.readFileSync(path.resolve('src/renderer/src/world/engine/themes.ts'), 'utf8'))?.[1])
-const FLAT_MIN_INSIDE = 0.02
+/**
+ * Measured on ubuntu-24.04 (soak 46349229054): a healthy build changes 31.6 to 33.7% of the box's pixels with the
+ * slabs full and 21.3 to 26.5% with them dimmed; with the plate and the outline taken away (soak 46349231713) the
+ * dimmed looks change only 1.85 to 1.89%. 6% sits about 3.5x under the healthy floor and 3.2x over the sabotaged
+ * ceiling. Outside the box every healthy and sabotaged shot changed 0 pixels; 0.1% leaves room for antialiasing
+ * noise and still catches a look that leaks across the map.
+ */
+const FLAT_MIN_INSIDE = 0.06
 const FLAT_MAX_OUTSIDE = 0.001
 /**
  * The white-out budget of the Flat slabs (look spec §3.3): with MAX, the worst case over every world, theme and tier is
- * 0.197% white, and the screened fallback (a WebGL 1 context with no EXT_blend_minmax) is held to the same.
+ * 0.197% white, and the additive fallback (a WebGL 1 context with no EXT_blend_minmax) is held to the same.
  */
 const FLAT_WHITE_BUDGET = 0.00197
 const FLAT_SHOTS = path.resolve('test-results/world-engine')
@@ -424,7 +431,7 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
   test('on a GPU with no MAX blend the Flat slabs add, and a dense district stays under the white-out budget', async () => {
     const dense = denseWorld()
     const rows: Array<{ blend: string; view: string; tier: string; white: number; mean: number }> = []
-    for (const mode of [{ name: 'max', query: '', blend: ['max'] }, { name: 'screen', query: '?nomax=1', blend: ['screen'] }]) {
+    for (const mode of [{ name: 'max', query: '', blend: ['max'] }, { name: 'add', query: '?nomax=1', blend: ['add'] }]) {
       await openFlat(mode.query)
       const home = await flatShot(`dense-${mode.name}-home.png`, dense, null, null)
       const cam = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState()) as Cam
