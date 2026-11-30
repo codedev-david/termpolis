@@ -127,6 +127,12 @@ function gate(): { reached: Promise<void>; hit: () => void; open: () => void; re
 /** Names fold case here as on macOS (projectKeyOf), while the folders stay two on the Linux disk. */
 const foldCase = (): void => { Object.defineProperty(process, 'platform', { value: 'darwin' }) }
 
+// foldCase's stub never outlives its test: afterEach puts the real platform back (these two run in order).
+describe('foldCase is undone after each test', () => {
+  it('a test that folds case reads as darwin', () => { foldCase(); expect(process.platform).toBe('darwin') })
+  it('pin: platform-restored: the next test reads the real platform again', () => { expect(process.platform).toBe(platform) })
+})
+
 describe('W5-1: an edit never makes a graph of its own', () => {
   it('an edit to a project with no graph builds the whole folder, current and saved', async () => {
     const root = folder('proj', { 'a.ts': fn('alpha'), 'b.ts': fn('beta') })
