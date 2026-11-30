@@ -1,0 +1,880 @@
+[
+ {
+  "id": "t13-dash-route",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "(l.dashed ? dashed : solid).push(i)",
+  "replace": "(l.dashed ? solid : dashed).push(i)",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-side",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "b.side[v] = side === 0 ? -1 : 1",
+  "replace": "b.side[v] = 1",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-state-skip",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "if (out[k * per] === s) return",
+  "replace": "if (out[k * per] !== s) return",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-state-fill",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "out.fill(s, k * per, (k + 1) * per)",
+  "replace": "out.fill(s, k * per, k * per + 1)",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-state-changed",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "out.fill(s, k * per, (k + 1) * per)\n    changed = true",
+  "replace": "out.fill(s, k * per, (k + 1) * per)\n    changed = false",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-px",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "RIBBON_PX * (width / RIBBON_REFERENCE_WIDTH)",
+  "replace": "RIBBON_PX",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-along",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": "if (last) along += ",
+  "replace": "if (last) along = ",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-tangent-degenerate",
+  "file": "src/renderer/src/world/engine/batching.ts",
+  "find": ": [1, 0, 0]\n}",
+  "replace": ": [0, 0, 0]\n}",
+  "tests": [
+   "tests/renderer/world/batching.test.ts"
+  ]
+ },
+ {
+  "id": "t13-edge-state",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "e.state = !f ? RIBBON_STATE.rest : on ? RIBBON_STATE.lit : RIBBON_STATE.dimmed",
+  "replace": "e.state = !f ? RIBBON_STATE.rest : RIBBON_STATE.lit",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-state-upload",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (writeRibbonState(r.lines, (i) => lineRecs[i].state, r.state.array as Float32Array)) r.state.needsUpdate = true",
+  "replace": "writeRibbonState(r.lines, (i) => lineRecs[i].state, r.state.array as Float32Array)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-ribbon-visible",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "r.mesh.visible = r.lines.length > 0",
+  "replace": "r.mesh.visible = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-head-edge",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "r.u.uHeadEdge.value = p && p.ribbon === r ? p.slot : -1",
+  "replace": "r.u.uHeadEdge.value = p ? p.slot : -1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-head-t",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "r.u.uHeadT.value = p ? p.t : 0",
+  "replace": "r.u.uHeadT.value = 0",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-pulse-end",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (pa.t >= PULSE_END) {",
+  "replace": "if (pa.t > PULSE_END) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-lod-geo",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "for (const r of ribbons) r.mesh.geometry = far ? r.low : r.tall",
+  "replace": "for (const r of ribbons) r.mesh.geometry = r.tall",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-dashed-gain",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "ribbons[1].u.uGain.value = DASHED_GAIN * gp",
+  "replace": "ribbons[1].u.uGain.value = DASHED_GAIN",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t13-ribbon-ghost",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const rgb = (c.dashed ? new THREE.Color(extras.ghost) : col).toArray()",
+  "replace": "const rgb = col.toArray()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-dim",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "(inFocus ? 1 : ORB_DIM) * (selected ? ORB_SELECTED : 1)",
+  "replace": "(selected ? ORB_SELECTED : 1)",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-sel",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "(inFocus ? 1 : ORB_DIM) * (selected ? ORB_SELECTED : 1)",
+  "replace": "(inFocus ? 1 : ORB_DIM)",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-skip",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "    if (out[i] !== v) {",
+  "replace": "    if (out[i] === v) {",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-changed",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "      out[i] = v\n      changed = true",
+  "replace": "      out[i] = v\n      changed = false",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-nofocus",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "orbState(focusIds === null || focusIds.has(id), id === selectedId)",
+  "replace": "orbState(focusIds !== null && focusIds.has(id), id === selectedId)",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-grid",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "uGrid: { value: glyph === 'service' ? 1 : 0 }",
+  "replace": "uGrid: { value: 1 }",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-gain",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "(TIER_LOOK[tier].bloom ? ORB_GAIN.bloomed : ORB_GAIN.flat)",
+  "replace": "ORB_GAIN.bloomed",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-clamp",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "float a = min(uAlpha, ${glf(SELECT_COLUMN_ALPHA)}) *",
+  "replace": "float a = uAlpha *",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-alpha",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "uAlpha: { value: SELECT_COLUMN_ALPHA }",
+  "replace": "uAlpha: { value: 0.5 }",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-pulse-hz",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "Math.sin(2 * Math.PI * MOTION_HZ.selectPulse * t)",
+  "replace": "Math.sin(Math.PI * MOTION_HZ.selectPulse * t)",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-separator",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "separator: p.background",
+  "replace": "separator: p.select",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-place-light",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "  function placeRing(): void {\n    lightOrbs()\n",
+  "replace": "  function placeRing(): void {\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-focus-light",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    lightOrbs()\n    regroup = true",
+  "replace": "    regroup = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-upload",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "Float32Array)) p.state.needsUpdate = true",
+  "replace": "Float32Array)) p.state.needsUpdate = false",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-height",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": ".scale.set(w, n.height + SELECT_COLUMN_OVER, w)",
+  "replace": ".scale.set(w, n.height, w)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-width",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const w = n.orb ? ORB_R * 1.2 : FLOOR_W * 0.75",
+  "replace": "const w = ORB_R * 1.2",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-pulse-apply",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      selRing.scale.setScalar(selectPulse(t))",
+  "replace": "      selRing.scale.setScalar(1)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-stroke-tone",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "toneMapped: role === 'core'",
+  "replace": "toneMapped: true",
+  "tests": [
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-sync-tick",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (running) syncOrbs()",
+  "replace": "    if (false) syncOrbs()",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-sync-stop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "changes.stop(); syncOrbs();",
+  "replace": "changes.stop();",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-tier-gain",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "for (const p of orbPools) p.u.uGain.value = orbGain(t)",
+  "replace": "for (const p of orbPools) p.u.uGain.value = p.u.uGain.value",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-grid-time",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "p.u.uTime.value = TIER_LOOK[look].scanLinesMoving ? t : 0",
+  "replace": "p.u.uTime.value = t",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-heat",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "Float32Array.from(mine, (o) => o.heat)",
+  "replace": "Float32Array.from(mine, () => 0)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-fog",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "Float32Array.from(mine, (o) => (o.fog ? 1 : 0))",
+  "replace": "Float32Array.from(mine, () => 0)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-lift",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "p.mesh.setMatrixAt(i, m.multiplyMatrices(g.matrix, orbLift))",
+  "replace": "p.mesh.setMatrixAt(i, m.copy(g.matrix))",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ },
+ {
+  "id": "t14-model-glyph",
+  "file": "src/renderer/src/world/engine/sceneModel.ts",
+  "find": "glyph: x.kind === 'agent' ? 'agent' : 'service'",
+  "replace": "glyph: 'service'",
+  "tests": [
+   "tests/renderer/world/sceneModel.test.ts"
+  ]
+ },
+ {
+  "id": "t14-model-heat",
+  "file": "src/renderer/src/world/engine/sceneModel.ts",
+  "find": "heat: heatOf(live, x.id)",
+  "replace": "heat: 0",
+  "tests": [
+   "tests/renderer/world/sceneModel.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-edge",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "0.0, 1.0) * edge;",
+  "replace": "0.0, 1.0) * (0.35 + 0.65 * edge);",
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-column-side",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.side = THREE.FrontSide",
+  "replace": "m.side = THREE.DoubleSide",
+  "occurrence": 2,
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orb-side",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.side = THREE.FrontSide",
+  "replace": "m.side = THREE.DoubleSide",
+  "occurrence": 1,
+  "tests": [
+   "tests/renderer/world/holoShaders.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/threeRenderer.motion.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-solid-tier",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "const solid = software || !webgl || (!flat && tier !== 'high')",
+  "replace": "const solid = software || !webgl",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-solid-flat",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "const solid = software || !webgl || (!flat && tier !== 'high')",
+  "replace": "const solid = software || !webgl || tier !== 'high'",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-solid-sw",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "const solid = software || !webgl || (!flat && tier !== 'high')",
+  "replace": "const solid = !webgl || (!flat && tier !== 'high')",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-ontier-wire",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      onTier: setTier,\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-pane-attr",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      data-world-pane=\"\"\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx",
+   "tests/renderer/world/worldFocusRings.test.ts"
+  ]
+ },
+ {
+  "id": "t15-chrome-mount",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      <WorldChromeStyle theme={theme} />\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-saytier-dedupe",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "    if (t === tierSaid) return\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "t15-saytier-remember",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "    tierSaid = t\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "t15-saytier-make",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "  if (r3) sayTier()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "t15-settier-say",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "    ;(r3 as ThreeRenderer).setTier(t)\n    sayTier()\n",
+  "replace": "    ;(r3 as ThreeRenderer).setTier(t)\n",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "t15-floorfiles",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "text.floorFiles[b.id] = b.floors.map((f) => f.members.length)",
+  "replace": "text.floorFiles[b.id] = b.floors.map(() => 0)",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-ring-code",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": ":focus-visible:not([tabindex=\"-1\"]){",
+  "replace": ":focus-visible{",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-ring-within",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "[data-world-ring=within]:focus-within{",
+  "replace": "[data-world-ring=within]:focus{",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-ring-inset",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "pointer-events:none;${focusRingInset(p)}}",
+  "replace": "pointer-events:none;${focusRing(p)}}",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-panel-solid",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": ".world-panel[data-solid]{background:${SOLID_PANEL}",
+  "replace": ".world-panel[data-solid]{background:${PANEL_FILL}",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-panel-blur",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "backdrop-filter:${PANEL_BLUR};-webkit",
+  "replace": "backdrop-filter:none;-webkit",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-card-rule",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "border-left:2px solid ${p.attention}",
+  "replace": "border-left:2px solid ${p.holo}",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-overline",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "font:500 12px/1.4 ${MONO_FONT}",
+  "replace": "font:500 12px/1.4 sans-serif",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-forced",
+  "file": "src/renderer/src/components/World/worldChrome.tsx",
+  "find": "outline-color:Highlight",
+  "replace": "outline-color:CanvasText",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-ring-color",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "`outline:2px solid ${p.attention};outline-offset:1px;box-shadow:0 0 0 4px ${p.background}`",
+  "replace": "`outline:2px solid ${p.attention};outline-offset:1px`",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-ring-inset-sep",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "`box-shadow:inset 0 0 0 1px ${p.background},",
+  "replace": "`box-shadow:inset 0 0 0 1px ${p.attention},",
+  "tests": [
+   "tests/renderer/world/worldChrome.test.tsx",
+   "tests/renderer/world/contrast.test.ts",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-card-class",
+  "file": "src/renderer/src/components/World/WorldCard.tsx",
+  "find": "className=\"world-card world-panel\"",
+  "replace": "className=\"world-card\"",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-legend-class",
+  "file": "src/renderer/src/components/World/WorldLegend.tsx",
+  "find": "data-testid=\"world-legend\" className=\"world-panel\"",
+  "replace": "data-testid=\"world-legend\"",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-legend-solid",
+  "file": "src/renderer/src/components/World/WorldLegend.tsx",
+  "find": "className=\"world-panel\" data-solid={solid ? '' : undefined}",
+  "replace": "className=\"world-panel\" data-solid={undefined}",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-legend-overline",
+  "file": "src/renderer/src/components/World/WorldLegend.tsx",
+  "find": "<b className=\"world-overline\" style={HEAD}>Lines</b>",
+  "replace": "<b style={HEAD}>Lines</b>",
+  "tests": [
+   "tests/renderer/world/WorldView.test.tsx",
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldLegend.test.tsx"
+  ]
+ },
+ {
+  "id": "t15-floor-num",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "num.textContent = floorNumber(k)",
+  "replace": "num.textContent = String(k)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-floor-count",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "count.textContent = String(files[k] ?? 0)",
+  "replace": "count.textContent = '0'",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-floor-name",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "el.dataset.name = caption\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-paint-attn",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    style.setProperty('--lw-attn', p.attention)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-paint-plate",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    style.setProperty('--lw-plate', p.background)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-paint-ink",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    style.setProperty('--lw-ink', p.ink)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-orb-class",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "el.classList.add('lw-orb'); ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t15-floor-number-pad",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "String(k + 1).padStart(2, '0')",
+  "replace": "String(k + 1)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.labels.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "tests/renderer/world/contrast.test.ts"
+  ]
+ },
+ {
+  "id": "t14-orbstate-fround",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "Math.fround(orbState(focusIds",
+  "replace": "(orbState(focusIds",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ }
+]
