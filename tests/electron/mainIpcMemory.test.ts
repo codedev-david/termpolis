@@ -408,7 +408,11 @@ vi.mock('../../src/main/memoryIndexer', () => ({ startIndexer: mockStartIndexer,
 vi.mock('../../src/main/conversationIngest', () => ({
   runConversationIngest: mneme.runConversationIngest, setExtraTranscriptRoots: vi.fn(), isInTranscriptRoot: vi.fn(() => false),
 }))
-vi.mock('../../src/main/codeIngest', () => ({ runCodeIngest: mneme.runCodeIngest, discoverRepoFiles: mneme.discoverRepoFiles, repoListingNotes: mneme.repoListingNotes }))
+// The rest of codeIngest is the real one: the real code graph (WP6 W4-4's end-to-end test) reads files through it.
+vi.mock('../../src/main/codeIngest', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/codeIngest')>()),
+  runCodeIngest: mneme.runCodeIngest, discoverRepoFiles: mneme.discoverRepoFiles, repoListingNotes: mneme.repoListingNotes,
+}))
 vi.mock('../../src/main/codeWatch', () => ({
   ensureRepoWatch: mneme.ensureRepoWatch, stopRepoWatches: mneme.stopRepoWatches, fsBackedWatchDeps: mneme.fsBackedWatchDeps,
 }))
@@ -4488,6 +4492,57 @@ describe('Lumopolis world wiring in index.ts', () => {
     } finally {
       cg.graphStale.mockImplementation(() => false)
       cg.graphSnapshot.mockImplementation((_key: string, _root: string) => ({ files: ['a.ts'] as string[], symbols: [], edges: [] }) as any)
+    }
+  })
+
+  // WP6 fix round 4, W4-4: end to end, with the real code graph behind the world's snapshot (graphStale not mocked). A
+  // graph saved in a newer format, of a shape the snapshot would trip on, builds nothing at load: the project has no
+  // graph, so the world lists the folder, and the background build that follows saves this format.
+  it('W4-4: a newer graph of the wrong shape on disk still gives a world, and the build after it saves this format', async () => {
+    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
+    const root = '/repo/v3'
+    const key = actual.graphKeyForRoot(root)
+    const graphDir = '/ud/code-graph'
+    const saved = `code-graph-${key}.json`
+    const v3 = JSON.stringify({ version: actual.CODE_GRAPH_VERSION + 1, symbols: { a: 1 }, imports: [['/repo/v3/a.ts', { from: './b' }]] })
+    const real = { graphKeyForRoot: cg.graphKeyForRoot.getMockImplementation(), graphStale: cg.graphStale.getMockImplementation(), graphSweeping: cg.graphSweeping.getMockImplementation(), graphSnapshot: cg.graphSnapshot.getMockImplementation() }
+    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
+    cg.graphStale.mockImplementation(actual.graphStale)
+    cg.graphSweeping.mockImplementation(actual.graphSweeping)
+    cg.graphSnapshot.mockImplementation(actual.graphSnapshot as any)
+    fsMock.readdirSync.mockImplementation(((d: string) => (d === graphDir ? [saved] : [])) as any)
+    fsMock.readFileSync.mockImplementation(((f: string) => (String(f).endsWith(saved) ? v3 : '{}')) as any)
+    const src = 'export function alpha() { return 1 }\n'
+    cg.buildCodeGraph.mockImplementationOnce(((deps: any, k: string) => actual.buildCodeGraph({ ...deps, listFiles: async () => ['/repo/v3/a.ts'], readFile: async () => src, pause: async () => {} }, k)) as any)
+    try {
+      actual._resetCodeGraphForTests()
+      actual.initCodeGraph(graphDir)
+      await actual.codeGraphReady()
+      expect({ stale: actual.graphStale(key), files: actual.graphSnapshot(key, root).files }).toEqual({ stale: false, files: [] })
+      world.client.snapshotFromFiles.mockClear()
+      fsMock.promises.writeFile.mockClear()
+      const snap = await world.opts.snapshot(root)
+      expect(world.client.snapshotFromFiles).toHaveBeenCalledWith(root)
+      expect(snap.files).toEqual(['h.ts'])
+      // The background build after the compile saves the graph in this format, with the folder it was built from.
+      const savedGraph = (): any => {
+        const call = fsMock.promises.writeFile.mock.calls.find((c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('"symbols"'))
+        return call ? JSON.parse(call[1] as string) : null
+      }
+      await vi.waitFor(() => expect(savedGraph()).toMatchObject({ version: actual.CODE_GRAPH_VERSION, root }), { timeout: 10000 })
+      expect(savedGraph().symbols.map((r: { name: string }) => r.name)).toEqual(['alpha'])
+      // And the next compile takes the graph, with no listing.
+      world.client.snapshotFromFiles.mockClear()
+      expect((await world.opts.snapshot(root)).files).toEqual(['a.ts'])
+      expect(world.client.snapshotFromFiles).not.toHaveBeenCalled()
+    } finally {
+      actual._resetCodeGraphForTests()
+      cg.graphKeyForRoot.mockImplementation(real.graphKeyForRoot!)
+      cg.graphStale.mockImplementation(real.graphStale!)
+      cg.graphSweeping.mockImplementation(real.graphSweeping!)
+      cg.graphSnapshot.mockImplementation(real.graphSnapshot!)
+      fsMock.readdirSync.mockImplementation(() => [] as string[])
+      fsMock.readFileSync.mockImplementation(() => '{}')
     }
   })
 

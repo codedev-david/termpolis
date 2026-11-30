@@ -7,8 +7,8 @@
  * nothing else of lane G is in them, and a stray second hook fails this file.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { readFileSync } from 'fs'
-import { join } from 'path'
+import { readFileSync, readdirSync } from 'fs'
+import { join, relative } from 'path'
 import ts from 'typescript'
 
 vi.mock('electron', () => ({ app: { getVersion: vi.fn(() => '9.9.9') } }))
@@ -24,6 +24,86 @@ function callsTo(text: string, name: string): ts.CallExpression[] {
     ts.forEachChild(n, visit)
   }
   visit(sf)
+  return out
+}
+
+/** The two calls that start a full code-graph sweep. */
+const SWEEPS = new Set(['buildCodeGraph', 'reindexRepoGraph'])
+/** Where each may be called (WP6 W4-5): `<file under src>:<the function holding the call>`. A buildCodeGraph call is
+ *  handed `pause: () => sweepPause()`; reindexRepoGraph is one such call, so a call to it pauses. */
+const SWEEP_CALLERS: Record<string, string[]> = {
+  buildCodeGraph: ['main/index.ts:buildGraphFor', 'main/codeGraph.ts:reindexRepoGraph'],
+  reindexRepoGraph: ['main/codeGraph.ts:reindexWatchedChange'],
+}
+const PAUSE = 'pause: () => sweepPause()'
+const isCodeGraph = (spec: string): boolean => /(^|\/)codeGraph$/.test(spec)
+
+/** The name of the function declaration that holds `n`, or null. */
+function enclosingFunction(n: ts.Node): string | null {
+  for (let p: ts.Node | undefined = n.parent; p; p = p.parent) if (ts.isFunctionDeclaration(p) && p.name) return p.name.text
+  return null
+}
+/** Whether a call's first argument is an object literal with one `pause` property, `pause: () => sweepPause()`, and
+ *  no spread that could put another over it. */
+function pausedWithSweepPause(call: ts.CallExpression): boolean {
+  const arg = call.arguments[0]
+  if (!arg || !ts.isObjectLiteralExpression(arg) || arg.properties.some(ts.isSpreadAssignment)) return false
+  const pauses = arg.properties.filter((p) => p.name?.getText() === 'pause')
+  return pauses.length === 1 && pauses[0].getText() === PAUSE
+}
+/** Why the reference `id` to a sweep is not one allowed, or null when it is: the two declarations in codeGraph.ts, the
+ *  one plain import of buildCodeGraph into index.ts, and a direct call from a function in SWEEP_CALLERS (a
+ *  buildCodeGraph call there handed the pause). Anything else (an alias, a namespace or property access, a callback, a
+ *  re-export, a call from elsewhere) is a sweep this test cannot see pause. */
+function sweepFault(rel: string, id: ts.Identifier): string | null {
+  const p = id.parent
+  if (rel === 'main/codeGraph.ts' && ts.isFunctionDeclaration(p) && p.name === id) return null
+  if (rel === 'main/index.ts' && id.text === 'buildCodeGraph' && ts.isImportSpecifier(p) && p.name === id && !p.propertyName) {
+    const decl = p.parent.parent.parent
+    if (ts.isImportDeclaration(decl) && (decl.moduleSpecifier as ts.StringLiteral).text === './codeGraph') return null
+  }
+  if (ts.isCallExpression(p) && p.expression === id) {
+    const owner = `${rel}:${enclosingFunction(id)}`
+    if (!SWEEP_CALLERS[id.text].includes(owner)) return `called from ${owner}, which is not a sweep caller`
+    if (id.text === 'buildCodeGraph' && !pausedWithSweepPause(p)) return `called without ${PAUSE}`
+    return null
+  }
+  return 'referenced other than by an allowed call (an alias, a property, a callback or a re-export)'
+}
+/** Every reference to a sweep in `files` (path under src, text): the faults, and the allowed ones by place. */
+function sweepReferences(files: Array<{ rel: string; text: string }>): { faults: string[]; allowed: string[] } {
+  const faults: string[] = []
+  const allowed: string[] = []
+  for (const { rel, text } of files) {
+    const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+    const at = (n: ts.Node): string => `${rel}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && SWEEPS.has(n.text)) {
+        const why = sweepFault(rel, n)
+        if (why === null) allowed.push(`${rel}:${enclosingFunction(n) ?? ts.SyntaxKind[n.parent.kind]}:${n.text}`)
+        else faults.push(`${at(n)} ${n.text}: ${why}`)
+      } else if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && SWEEPS.has(n.text)) {
+        faults.push(`${at(n)} '${n.text}': named in a string, so it can be looked up`)
+      } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && isCodeGraph((n.moduleSpecifier as ts.StringLiteral).text) &&
+        (!n.exportClause || ts.isNamespaceExport(n.exportClause))) {
+        faults.push(`${at(n)}: re-exports all of codeGraph`)
+      } else if (ts.isImportDeclaration(n) && isCodeGraph((n.moduleSpecifier as ts.StringLiteral).text) &&
+        n.importClause?.namedBindings && ts.isNamespaceImport(n.importClause.namedBindings)) {
+        faults.push(`${at(n)}: imports codeGraph as a namespace`)
+      }
+      ts.forEachChild(n, visit)
+    }
+    visit(sf)
+  }
+  return { faults, allowed }
+}
+/** Every .ts and .tsx file under `dir`, by path under `src`. */
+function sourceFiles(dir: string, src: string, out: Array<{ rel: string; text: string }> = []): Array<{ rel: string; text: string }> {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const at = join(dir, e.name)
+    if (e.isDirectory()) sourceFiles(at, src, out)
+    else if (/\.tsx?$/.test(e.name)) out.push({ rel: relative(src, at).replace(/\\/g, '/'), text: readFileSync(at, 'utf8') })
+  }
   return out
 }
 
@@ -79,6 +159,50 @@ describe('src/main/index.ts footprint', () => {
     expect(callsTo(text, 'sweepPause').map(ownerOf)).toEqual(['buildGraphFor'])
     // ...and the ingest handler reaches that pause by building its graph through buildGraphFor, as code-graph:build does.
     expect(callsTo(text, 'buildGraphFor').map(ownerOf).sort()).toEqual(['code-graph:build', 'indexInBackground', 'memory:ingest-code'])
+  })
+
+  // WP6 fix round 4, W4-5: the call counter above sees only a call by the bare name. Here every reference to either
+  // sweep anywhere under src is read off the syntax tree, so an alias, a namespace call, a callback or a re-export is
+  // seen too, and each must be one allowed: a sweep that is not handed the pause fails this test.
+  it('control: the sweep scan faults an alias, a namespace call, a callback, a re-export and an unpaused call', () => {
+    const ok = "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ listFiles, pause: () => sweepPause() }) }"
+    expect(sweepReferences([{ rel: 'main/index.ts', text: ok }])).toEqual({
+      faults: [], allowed: ['main/index.ts:ImportSpecifier:buildCodeGraph', 'main/index.ts:buildGraphFor:buildCodeGraph'],
+    })
+    const bad: Record<string, string> = {
+      alias: "import { buildCodeGraph as build } from './codeGraph'\nfunction buildGraphFor() { return build({ listFiles }) }",
+      bound: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { const b = buildCodeGraph; return b({}) }",
+      namespace: "import * as cg from './codeGraph'\nfunction buildGraphFor() { return cg.buildCodeGraph({ pause: () => sweepPause() }) }",
+      lookup: "import * as cg from '../codeGraph'\nconst f = cg['reindexRepoGraph']",
+      callback: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return roots.map(buildCodeGraph) }",
+      reexport: "export { buildCodeGraph } from './codeGraph'",
+      exportAll: "export * from './world/../codeGraph'",
+      unpaused: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ listFiles }) }",
+      overridden: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: () => sweepPause(), ...rest }) }",
+      otherPause: "import { buildCodeGraph } from './codeGraph'\nfunction buildGraphFor() { return buildCodeGraph({ pause: async () => {} }) }",
+      elsewhere: "import { buildCodeGraph } from './codeGraph'\nfunction other() { return buildCodeGraph({ pause: () => sweepPause() }) }",
+      watcher: 'function reindexWatchedChange() { return reindexRepoGraph(root) }',
+    }
+    for (const [name, text] of Object.entries(bad)) {
+      expect({ name, faulted: sweepReferences([{ rel: 'main/index.ts', text }]).faults.length > 0 }).toEqual({ name, faulted: true })
+    }
+    // The same watcher call is allowed in codeGraph.ts, where reindexRepoGraph is declared.
+    expect(sweepReferences([{ rel: 'main/codeGraph.ts', text: bad.watcher }]).faults).toEqual([])
+  })
+
+  it('every reference to a full sweep under src is an allowed one, and every sweep is handed the pause', () => {
+    const src = join(__dirname, '..', '..', 'src')
+    const { faults, allowed } = sweepReferences(sourceFiles(src, src))
+    expect(faults).toEqual([])
+    expect(allowed.sort()).toEqual([
+      'main/codeGraph.ts:buildCodeGraph:buildCodeGraph', // its declaration
+      'main/codeGraph.ts:reindexRepoGraph:buildCodeGraph', // the watcher's full sweep, paused
+      'main/codeGraph.ts:reindexRepoGraph:reindexRepoGraph', // its declaration
+      'main/codeGraph.ts:reindexWatchedChange:reindexRepoGraph', // an empty change set
+      'main/codeGraph.ts:reindexWatchedChange:reindexRepoGraph', // the incremental pass threw
+      'main/index.ts:ImportSpecifier:buildCodeGraph',
+      'main/index.ts:buildGraphFor:buildCodeGraph',
+    ])
   })
 
   it('registers the other lanes’ pausables once, right after the governor is installed (shedRegistrations.ts)', () => {
