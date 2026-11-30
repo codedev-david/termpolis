@@ -26,6 +26,9 @@ import path from 'path'
 import fs from 'fs'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { bigFiles, createTerminal, expectPaneOpens, launchWorldApp, makeRepo, paletteType, removeDirs } from './helpers/world'
+import { attachRendererLogOnFailure } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 /**
  * The CI guards below are regression guards for GPU-less hosted runners. They are not the spec's targets (look spec

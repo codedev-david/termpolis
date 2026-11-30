@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { exposesWorldProbe, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
+import { exposesWorldProbe, hangsWorldLoad, resolveAgentCommand, testDelay, tracesPromptParses } from '../../src/renderer/src/lib/testAgents'
 
 describe('resolveAgentCommand', () => {
   const origEnv = process.env.TERMPOLIS_TEST_AGENTS
@@ -89,6 +89,30 @@ describe('preload bridge (renderer has no process.env of its own)', () => {
     expect(tracesPromptParses()).toBe(false)
     ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true }
     expect(exposesWorldProbe()).toBe(false)
+  })
+})
+
+describe('hangsWorldLoad', () => {
+  const origEnv = process.env.TERMPOLIS_TEST_WORLD_HANG
+  afterEach(() => {
+    delete (globalThis as any).termpolisTestFlags
+    if (origEnv === undefined) delete process.env.TERMPOLIS_TEST_WORLD_HANG
+    else process.env.TERMPOLIS_TEST_WORLD_HANG = origEnv
+  })
+
+  it('reads the world-hang switch off the bridge, and only that one', () => {
+    ;(globalThis as any).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, worldHang: true }
+    expect(hangsWorldLoad()).toBe(true)
+    expect(exposesWorldProbe()).toBe(false)
+    ;(globalThis as any).termpolisTestFlags = { agents: true, timing: true, promptTrace: true, worldProbe: true }
+    expect(hangsWorldLoad()).toBe(false)
+  })
+
+  it('is off unless TERMPOLIS_TEST_WORLD_HANG=1', () => {
+    delete process.env.TERMPOLIS_TEST_WORLD_HANG
+    expect(hangsWorldLoad()).toBe(false)
+    process.env.TERMPOLIS_TEST_WORLD_HANG = '1'
+    expect(hangsWorldLoad()).toBe(true)
   })
 })
 
