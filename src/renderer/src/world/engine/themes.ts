@@ -110,6 +110,22 @@ export const focusRing = (p: HoloPalette): string =>
 export const focusRingInset = (p: HoloPalette): string =>
   `box-shadow:inset 0 0 0 1px ${p.background},inset 0 0 0 3px ${p.attention},inset 0 0 0 4px ${p.background}`
 
+/**
+ * A panel over the map (look spec §3.7), the app's pane and the exported page alike: a dark gradient the map shows
+ * through, blurred, only over a city a GPU draws at High (ASKFLAKE).
+ */
+export const PANEL_FILL = 'linear-gradient(180deg,rgba(6,26,42,.72),rgba(2,10,18,.6))'
+/** A panel's 1px edge, in the holo cyan. */
+export const PANEL_BORDER = 'rgba(80,200,255,.25)'
+export const PANEL_BLUR = 'blur(10px)'
+/**
+ * The fill of a panel over a map drawn in software, at Low or Flat, or with no city at all: the panel's gradient,
+ * opaque, with no backdrop blur. worldPane's SOLID_PANEL is the same string, kept equal by a test (that module
+ * imports nothing from the engine, so it stays in App's main chunk). In software the compositor draws the blur again
+ * on every frame in which anything on the page changes, and that blur alone kept a 4-core machine at 100%.
+ */
+export const PANEL_SOLID = 'linear-gradient(180deg,rgb(6,26,42),rgb(2,10,18))'
+
 // ======== 2. Themes =====================================================================================================
 // Lumopolis themes: plain colour data. The renderer turns these strings into materials. Holotable (look
 // spec §3.1) replaced Neon (D2); Blueprint and Glass keep the prototype's palettes. Background, glow and text come

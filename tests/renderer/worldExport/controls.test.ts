@@ -209,7 +209,7 @@ describe('buildPage: every screen size', () => {
     expect(rule).toContain('border-bottom:var(--wx-low) solid var(--world-bg,#010409)')
     // the theme's background, as behind the city: the map is in the same palette (look spec 5.3)
     expect(rule).toContain('background:var(--world-bg,#010409)')
-    expect(PAGE_CSS).not.toContain('#0b1220;')
+    expect(rule).not.toContain('#0b1220')
   })
 
   it('draws its panels as the app does: glass over a city a GPU draws at High, opaque with no blur in software, at Low or Flat, and with no city (look spec 3.7)', () => {

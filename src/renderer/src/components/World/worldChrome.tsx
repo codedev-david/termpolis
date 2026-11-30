@@ -1,14 +1,11 @@
 // The Lumopolis pane's chrome (look spec §3.7): the card's and the legend's panel look and their mono overlines, and
 // the focus ring every control in the pane shows (look spec §7). One stylesheet for the pane, in its theme's colours,
 // so the card, the legend and the toolbar never each carry a ring or a panel of their own.
-import { focusRing, focusRingInset, MONO_FONT, PALETTES, type ThemeName } from '../../world/engine/themes'
+import { focusRing, focusRingInset, MONO_FONT, PALETTES, PANEL_BLUR, PANEL_BORDER, PANEL_FILL, type ThemeName } from '../../world/engine/themes'
 import { SOLID_PANEL } from './worldPane'
 
-/** A panel over the map: a dark gradient the map shows through, blurred (only at High on a GPU; ASKFLAKE). */
-export const PANEL_FILL = 'linear-gradient(180deg,rgba(6,26,42,.72),rgba(2,10,18,.6))'
-/** A panel's 1px edge, in the holo cyan. */
-export const PANEL_BORDER = 'rgba(80,200,255,.25)'
-export const PANEL_BLUR = 'blur(10px)'
+// The panel's look is the engine's (themes.ts §1), so the exported page draws the same panel (export parity).
+export { PANEL_BLUR, PANEL_BORDER, PANEL_FILL }
 
 /**
  * The pane's chrome stylesheet. `.world-panel` is a panel over the map (the card, the legend), `[data-solid]` on one
