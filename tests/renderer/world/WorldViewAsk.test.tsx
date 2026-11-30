@@ -61,6 +61,9 @@ function bridge(over: Record<string, unknown> = {}) {
     worldAttach: vi.fn(async (_root: string): Promise<Res<number | null>> => ok(null)),
     worldCompile: vi.fn(async (): Promise<Res<WorldDoc>> => ok(minimal())),
     worldRelayout: vi.fn(async (): Promise<Res<WorldDoc>> => ok(minimal())),
+    // Preload always has it: a pane opened as its terminal's project lists it once its own compile ends (FLAKES R10: its
+    // compile's answer no longer runs under a catch that hid this call missing as the pane's own failure).
+    worldMapProject: vi.fn(async (root: string) => ok({ key: root, source: { kind: 'project', root }, title: root, lastOpened: 1 } as WorldEntry)),
     onWorldProgress: vi.fn(() => () => undefined),
     onWorldUpdated: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { updated.add(cb); return () => { updated.delete(cb) } }),
     worldAsk: vi.fn(async (req: AskRequest): Promise<Res<AskResult>> => answered(req.askId)),
