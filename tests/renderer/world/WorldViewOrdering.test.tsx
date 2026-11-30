@@ -126,81 +126,97 @@ const OPENINGS = {
 
 describe('WorldView: every order of the replies (FLAKES R10)', () => {
   for (const [variant, answer] of Object.entries(OPENINGS)) {
-    it(`the opening answering ${variant}: in all 120 orders of the opening, run 2's first map, a watcher's world, run 3's first map and run 2's failure, the pane keeps I1-I4 and is never blank (FLAKES R10)`, async () => {
+    it(`the opening answering ${variant}: in all 120 orders of the opening, run 2's first map, a watcher's world, run 3's first map and run 2's failure, the pane keeps I1-I5 (FLAKES R10)`, async () => {
+      const started = Date.now()
+      /** Each order that breaks an invariant, with every invariant it breaks (the first time, at its step). */
+      const broken = new Map<string, Map<string, string>>()
       for (const order of permutations<Event>(['O', 'P', 'W', 'Q', 'F'])) {
-        const label = `${variant} ${order.join('')}`
-        cleanup()
-        h.viewers.length = 0
-        const opening = deferred<Res<WorldDoc | null>>()
-        const replies = { P: deferred<Res<WorldDoc | null>>(), W: deferred<Res<WorldDoc | null>>(), Q: deferred<Res<WorldDoc | null>>() }
-        const worldGet = vi.fn()
-          .mockImplementationOnce(() => opening.promise)
-          .mockImplementationOnce(() => replies.P.promise)
-          .mockImplementationOnce(() => replies.W.promise)
-          .mockImplementationOnce(() => replies.Q.promise)
-          .mockResolvedValue(ok(null))
-        const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(2)) })
-        render(<WorldView root="/repo" onClose={() => undefined} />)
-        await settle()
-        const event = { root: '/repo', projectKey: 'k' }
-        await b.updated({ ...event, run: 2 })
-        await b.updated(event)
-        await b.updated({ ...event, run: 3 })
-        await settle()
-        expect(worldGet, label).toHaveBeenCalledTimes(4)
-        let opened = false
-        /** The newest request whose reply the pane is seen to apply: a load, or a failure said. */
-        let high = 0
-        for (const [step, e] of order.entries()) {
-          const at = `${label}, step ${step + 1} (${e})`
-          const before = loads().length
-          const said = screen.queryByText(FAILED) !== null ? 5 : screen.queryByText(STOPPED) !== null ? 1 : null
-          const shownBefore = loads().at(-1)
-          if (e === 'O') {
-            opened = true
-            if (answer === null) await act(async () => { opening.reject(new Error(STOPPED)) })
-            else await act(async () => { opening.resolve(answer()) })
-          } else if (e === 'F') {
-            await b.updated({ ...event, run: 2, error: FAILED })
-          } else {
-            const doc = e === 'P' ? firstMap(2, 42) : e === 'W' ? world(43) : firstMap(3, 44)
-            await act(async () => { replies[e].resolve(ok(doc)) })
-          }
+        const label = order.join('')
+        const found = new Map<string, string>()
+        const check = (holds: boolean, inv: string, what: string): void => { if (!holds && !found.has(inv)) found.set(inv, what) }
+        try {
+          cleanup()
+          h.viewers.length = 0
+          const opening = deferred<Res<WorldDoc | null>>()
+          const replies = { P: deferred<Res<WorldDoc | null>>(), W: deferred<Res<WorldDoc | null>>(), Q: deferred<Res<WorldDoc | null>>() }
+          const worldGet = vi.fn()
+            .mockImplementationOnce(() => opening.promise)
+            .mockImplementationOnce(() => replies.P.promise)
+            .mockImplementationOnce(() => replies.W.promise)
+            .mockImplementationOnce(() => replies.Q.promise)
+            .mockResolvedValue(ok(null))
+          const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(2)) })
+          render(<WorldView root="/repo" onClose={() => undefined} />)
           await settle()
-          const fresh = loads().slice(before)
-          let prev = shownBefore
-          for (const doc of fresh) {
-            const seq = SENT[doc.generatedAt]
-            expect(seq, `${at}: a doc no request answered`).toBeDefined()
-            const map = doc.provisional === true
-            // The same doc given again (a viewer made anew) is no reply applied.
-            if (prev !== undefined && prev.generatedAt === doc.generatedAt && prev.provisional === doc.provisional) continue
-            // I2: no first map of a run the pane heard end.
-            if (map) expect(going().ended.has((doc as WorldDoc & { mapRun: number }).mapRun), `${at}: I2, a dead run's first map loaded`).toBe(false)
-            // I3: a full world is replaced only by a newer full world.
-            if (prev !== undefined && prev.provisional !== true) {
-              expect(map, `${at}: I3, a full world replaced by a first map`).toBe(false)
-              expect(seq, `${at}: I3, a full world replaced by an older one`).toBeGreaterThan(SENT[prev.generatedAt])
+          const event = { root: '/repo', projectKey: 'k' }
+          await b.updated({ ...event, run: 2 })
+          await b.updated(event)
+          await b.updated({ ...event, run: 3 })
+          await settle()
+          check(worldGet.mock.calls.length === 4, 'setup', `${worldGet.mock.calls.length} fetches sent, not 4`)
+          let opened = false
+          /** The newest request whose reply the pane is seen to apply: a load, or a failure said. */
+          let high = 0
+          for (const [step, e] of order.entries()) {
+            const at = `step ${step + 1} (${e})`
+            const before = loads().length
+            const said = screen.queryByText(FAILED) !== null ? 5 : screen.queryByText(STOPPED) !== null ? 1 : null
+            const shownBefore = loads().at(-1)
+            if (e === 'O') {
+              opened = true
+              if (answer === null) await act(async () => { opening.reject(new Error(STOPPED)) })
+              else await act(async () => { opening.resolve(answer()) })
+            } else if (e === 'F') {
+              await b.updated({ ...event, run: 2, error: FAILED })
+            } else {
+              const doc = e === 'P' ? firstMap(2, 42) : e === 'W' ? world(43) : firstMap(3, 44)
+              await act(async () => { replies[e].resolve(ok(doc)) })
             }
-            // I1: nothing older than what was applied, but F9-3's exception.
-            if (seq < high) {
-              const exception = seq === 1 && !map && prev?.provisional === true && said === null
-              expect(exception, `${at}: I1, a reply older than one applied loaded`).toBe(true)
+            await settle()
+            const fresh = loads().slice(before)
+            let prev = shownBefore
+            for (const doc of fresh) {
+              const seq = SENT[doc.generatedAt]
+              check(seq !== undefined, 'other', `${at}: a doc no request answered (${doc.generatedAt})`)
+              const map = doc.provisional === true
+              // The same doc given again (a viewer made anew) is no reply applied.
+              if (prev !== undefined && prev.generatedAt === doc.generatedAt && prev.provisional === doc.provisional) continue
+              // I2: no first map of a run the pane heard end.
+              if (map) check(!going().ended.has((doc as WorldDoc & { mapRun: number }).mapRun), 'I2', `${at}: a dead run's first map (${doc.generatedAt}) loaded`)
+              // I3: a full world is replaced only by a newer full world.
+              if (prev !== undefined && prev.provisional !== true) {
+                check(!map && seq > SENT[prev.generatedAt], 'I3', `${at}: the full world ${prev.generatedAt} replaced by ${doc.generatedAt}`)
+              }
+              // I1: nothing older than what was applied, but F9-3's exception.
+              if (seq < high) {
+                const exception = seq === 1 && !map && prev?.provisional === true && said === null
+                check(exception, 'I1', `${at}: ${doc.generatedAt} loaded, older than a reply applied`)
+              }
+              high = Math.max(high, seq ?? 0)
+              prev = doc
             }
-            high = Math.max(high, seq)
-            prev = doc
+            const saysNow = screen.queryByText(FAILED) !== null ? 5 : screen.queryByText(STOPPED) !== null ? 1 : null
+            // I4: a failure said is taken off only by a reply sent after it.
+            if (said !== null && saysNow !== said) {
+              check(fresh.some((d) => SENT[d.generatedAt] > said), 'I4', `${at}: the failure said taken off by an older reply`)
+            }
+            if (saysNow !== null) high = Math.max(high, saysNow)
+            // I5: never blank, nor left on what is over, once the opening is answered.
+            if (opened) {
+              try { neverBlank() } catch (err) { check(false, 'I5', `${at}: ${(err as Error).message.split('\n')[0]}`) }
+            }
           }
-          const saysNow = screen.queryByText(FAILED) !== null ? 5 : screen.queryByText(STOPPED) !== null ? 1 : null
-          // I4: a failure said is taken off only by a reply sent after it.
-          if (said !== null && saysNow !== said) {
-            expect(fresh.some((d) => SENT[d.generatedAt] > said), `${at}: I4, a failure taken off by an older reply`).toBe(true)
-          }
-          if (saysNow !== null) high = Math.max(high, saysNow)
-          if (opened) {
-            try { neverBlank() } catch (err) { throw new Error(`${at}: ${(err as Error).message}`) }
-          }
+        } catch (err) {
+          check(false, 'other', `threw: ${(err as Error).message.split('\n')[0]}`)
         }
+        if (found.size > 0) broken.set(label, found)
       }
+      const count = (inv: string): number => [...broken.values()].filter((f) => f.has(inv)).length
+      const tally = ['I1', 'I2', 'I3', 'I4', 'I5', 'setup', 'other'].map((inv) => `${inv} ${count(inv)}`).join(', ')
+      const firsts = [...broken.entries()].slice(0, 8).map(([o, f]) => `${o}: ${[...f.entries()].map(([k, v]) => `${k} ${v}`).join('; ')}`)
+      // The count of each, read off the run's log at red: the line is printed whether or not any order breaks.
+      console.log(`[ordering] ${variant}: ${broken.size} of 120 orders break an invariant (${tally}) in ${Date.now() - started} ms`)
+      expect(broken.size, `${variant}: ${broken.size} of 120 orders break an invariant (${tally})\n${firsts.join('\n')}`).toBe(0)
     }, 300_000)
   }
 
