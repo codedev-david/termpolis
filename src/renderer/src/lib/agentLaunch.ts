@@ -233,15 +233,21 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   // Send a no-op newline to flush shell init, then the real command. A shell that is still starting
   // where typeahead loses its Enter gets both once it has shown its first prompt (waitsForPrompt):
   // until then its terminal stays pending, so the primer's launch gate stays shut too.
+  // On Windows the flush waits on the baseline as well (HOLD-C R8 H8-7, the Windows soak of 46357186073): a flush typed ahead of the
+  // shell's first prompt has that prompt counted as the one after it, its reading is taken as the line's, and the prompt the flush
+  // draws, with the line in it as typeahead, comes after the line.
   const flushThenType = (ready: AgentLaunchTarget[]): void => {
     if (ready.length === 0) return
-    for (const t of ready) write(t.id, '\r')
-    setTimeout(() => {
-      for (const t of ready) {
-        if (!baselineReady) type(t)
-        else void Promise.resolve().then(() => baselineReady(t.id)).catch(() => null).then(() => type(t))
-      }
-    }, COMMAND_DELAY_MS)
+    const atBaseline = (t: AgentLaunchTarget, then: () => void): void => {
+      if (!baselineReady) then()
+      else void Promise.resolve().then(() => baselineReady(t.id)).catch(() => null).then(then)
+    }
+    for (const t of ready) {
+      atBaseline(t, () => {
+        write(t.id, '\r')
+        setTimeout(() => atBaseline(t, () => type(t)), COMMAND_DELAY_MS)
+      })
+    }
   }
   setTimeout(() => {
     flushThenType(agents.filter((t) => !waitsForPrompt(t)))
