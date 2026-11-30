@@ -80,6 +80,8 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
     expect(onDisk).toEqual(set.map((f) => ({ dir: dirname(path), content: f.content })))
     expect(s.env.ZDOTDIR).toBeTruthy()
     expect(s.env.ZDOTDIR).toBe(integrationEnv('zsh', {}, path).ZDOTDIR)
+    // Ubuntu's global compinit question is the runner's, not Termpolis's (real-pty 46371806036).
+    expect(s.env.skip_global_compinit).toBe('1')
     expect(s.env[PROMPT_NONCE_ENV]).toMatch(/^[0-9a-f]{32}$/)
   })
 

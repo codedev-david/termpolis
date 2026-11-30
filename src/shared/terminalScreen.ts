@@ -92,9 +92,9 @@ interface ScreenBuffer {
 }
 
 /** A row of cells. `wrapped`, as xterm's isWrapped: the row was reached by an autowrap from the one above, and no line feed has come
- *  into it since, nor an erase from its first cell. `reached`, the gate's join (HOLD-C R8 ruling 3): reached by an autowrap and no line
- *  feed into it since; an erase leaves it, as zsh's margin redraw (a space that wraps, a carriage return, an erase from the first cell)
- *  keeps the line one. Both travel with the row as the screen scrolls. */
+ *  into it since, nor an erase from its first cell. `reached`: reached by an autowrap, the row above filled to its last column by
+ *  printing, and no line feed into it since; an erase leaves it (promptLine's `soft`, HOLD-C R8 ruling 3). Both travel with the row
+ *  as the screen scrolls. */
 type Row = string[] & { wrapped?: boolean; reached?: boolean }
 
 /** Where the shell's verified prompt mark was drawn (HOLD-C R6): the row counted from the start of the main screen's output (rows
@@ -116,6 +116,12 @@ export interface PromptLine {
   text: string
   /** One logical line: the cursor at or after the mark, and every row break between them a wrap. */
   oneLine: boolean
+  /** The line with a soft wrap taken as a wrap: a row break after a row filled to its last column, where the cursor passed that
+   *  column by printing (an autowrap reached the next row) and no line feed has come into the next row since. Every break from the line's
+   *  start to the cursor is a wrap or a soft wrap, and the cells from the cursor to the end of the line so joined are blank. zsh's margin
+   *  redraw (a space that wraps, a carriage return, an erase from the first cell) clears xterm's wrap flag and leaves a soft wrap; the
+   *  gate takes it for its draft alone, the joined text exactly the draft (HOLD-C R8 ruling 3). */
+  soft: boolean
   /** The cells from the cursor to the end of its logical line (rows joined across wraps only), trailing blanks trimmed: text right of the
    *  cursor (HOLD-C R7 H7-1 (c)). */
   after: string
@@ -227,18 +233,22 @@ export class TerminalScreen {
     if (!mark) return null
     const top = mark.row - this.scrolled
     if (top < 0) return null
-    const none: PromptLine = { text: '', oneLine: false, after: '' }
+    const none: PromptLine = { text: '', oneLine: false, soft: false, after: '' }
     const endX = this.wrapPending ? this.cols : this.x
     if (this.y < top || (this.y === top && endX < mark.x)) return none
     const grid = this.main.grid
     const from = (row: number, x: number): PromptLine => {
       let text = ''
       let oneLine = true
+      let soft = true
       for (let r = row; r <= this.y; r++) {
-        if (r > row && !this.wraps(r)) oneLine = false
+        if (r > row && !this.wraps(r)) {
+          oneLine = false
+          if (!this.softWraps(r)) soft = false
+        }
         text += grid[r].slice(r === row ? x : 0, r === this.y ? endX : this.cols).join('')
       }
-      return { text, oneLine, after: this.afterCursor() }
+      return { text, oneLine, soft: soft && this.afterCursor((r) => this.wraps(r) || this.softWraps(r)) === '', after: this.afterCursor((r) => this.wraps(r)) }
     }
     const atMark = from(top, mark.x)
     if (head === '' || atMark.text.startsWith(head)) return atMark
@@ -250,20 +260,25 @@ export class TerminalScreen {
     return none
   }
 
-  /** The cells from the cursor to the end of its logical line, rows joined across wraps, trailing blanks trimmed. */
-  private afterCursor(): string {
+  /** The cells from the cursor to the end of its logical line, rows joined where `joins` says a row continues the one above, trailing
+   *  blanks trimmed. */
+  private afterCursor(joins: (r: number) => boolean): string {
     const grid = this.main.grid
     let after = grid[this.y].slice(this.wrapPending ? this.cols : this.x).join('')
-    for (let r = this.y + 1; r < this.rows && this.wraps(r); r++) after += grid[r].join('')
+    for (let r = this.y + 1; r < this.rows && joins(r); r++) after += grid[r].join('')
     return after.trimEnd()
   }
 
   /** Whether row `r` continues the one above: reached by a real autowrap, with no line feed into it since (HOLD-C R7 H7-1 (d), Opus R6
    *  L3). A row above that is merely full does not join them: a hard line break after a full row is a new line (readline 5's line feed
-   *  where a row fills breaks the line here, and the switch refuses). An erase in the row does not part it from the one above (HOLD-C R8
-   *  ruling 3): zsh redraws a row it filled to the last column with a space that wraps, a carriage return and an erase from the first
-   *  cell, which clears xterm's isWrapped (wrappedRows) but enters no line. */
+   *  where a row fills breaks the line here, and the switch refuses). */
   private wraps(r: number): boolean {
+    return this.main.grid[r].wrapped === true
+  }
+
+  /** Whether the break above row `r` is a soft wrap (HOLD-C R8 ruling 3): the row above filled to its last column, the cursor passed it
+   *  by printing (an autowrap reached row `r`), and no line feed has come into row `r` since; an erase in it leaves that so. */
+  private softWraps(r: number): boolean {
     return this.main.grid[r].reached === true
   }
 
@@ -304,7 +319,7 @@ export class TerminalScreen {
       case 0x0b:
       case 0x0c:
         this.lineFeed()
-        // As xterm: a line feed into a row clears its wrap flag (a scroll's new row has none), and the gate's join with it.
+        // As xterm: a line feed into a row clears its wrap flag (a scroll's new row has none); and its reached flag (a soft wrap).
         this.grid()[this.y].wrapped = false
         this.grid()[this.y].reached = false
         break
@@ -343,7 +358,7 @@ export class TerminalScreen {
       case '8':
         this.moveTo(this.buf.saved.x, this.buf.saved.y)
         break
-      // An index or next line is a line feed into the row: the gate no longer joins it to the one above (xterm's flag is its own).
+      // An index or next line is a line feed into the row: it clears the reached flag (a soft wrap; xterm's flag is its own).
       case 'D':
         this.lineFeed()
         this.grid()[this.y].reached = false
