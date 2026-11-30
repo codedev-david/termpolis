@@ -98,8 +98,10 @@ export function neverBlankFor(lastLoad: () => unknown): void {
   }
   const shown = lastLoad() as (WorldDoc & { mapRun?: number }) | undefined
   expect(shown, 'no world shown').toBeDefined()
-  // A first map says so; the viewer keeps one and its complete world as one load when they share generatedAt.
-  if (screen.queryByText(/Still reading the files/) !== null || shown?.provisional === true) {
+  // A first map says so, and only its notice tells: the viewer keeps one doc and the next as one load when they share
+  // generatedAt, so its last load may be a first map under the complete world shown (R9's addfde19, undone by f7bd4cc8
+  // and restored in R10), and the run it names is that load's.
+  if (screen.queryByText(/Still reading the files/) !== null) {
     const run = shown?.mapRun
     const answering = typeof run === 'number' && g.ended.has(run) && [...g.out].some((id) => id > (g.endedAt.get(run) ?? Infinity))
     expect(g.compiles > 0 || (typeof run === 'number' && g.live.has(run)) || answering, 'a first map shows with no run going and no failure said').toBe(true)

@@ -4821,7 +4821,9 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       .mockResolvedValueOnce(ok(firstMap(2)))
       .mockImplementationOnce(() => complete.promise)
       .mockResolvedValueOnce(ok(null))
-      .mockResolvedValue(ok(firstMap(3)))
+      // The new visit's map is another run's, drawn later: its own generatedAt, so the viewer loads it (one with run 2's
+      // would be kept as run 2's load, the run neverBlank then reads).
+      .mockResolvedValue(ok(firstMap(3, { generatedAt: 43 })))
     const worldAttach = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValue(ok(3))
     const b = bridge({ worldGet, worldAttach })
     await mount({ askSlot: askSlot as never })

@@ -195,8 +195,12 @@ describe('WorldView: every order of the replies (FLAKES R10)', () => {
               if (answer === null) await act(async () => { opening.reject(new Error(STOPPED)) })
               else await act(async () => { opening.resolve(answer()) })
             } else if (e === 'F') {
+              const sentBefore = worldGet.mock.calls.length
               await b.updated({ ...event, run: 2, error: FAILED })
-              check(worldGet.mock.calls.length === 5, 'setup', `${at}: ${worldGet.mock.calls.length} fetches sent, not 5`)
+              // Once the opening answered null the pane waits on its own compile, and run 2's failure, of no run it waits on
+              // nor of a map it took, is dropped unheard (FR4-1): no fetch, and G then answers nothing.
+              const unheard = variant === 'null' && order.indexOf('O') < step && worldGet.mock.calls.length === sentBefore
+              check(sentBefore === 4 && (worldGet.mock.calls.length === 5 || unheard), 'setup', `${at}: ${worldGet.mock.calls.length} fetches sent, not 5`)
             } else if (e === 'G') {
               await act(async () => { failing.resolve(ok(null)) })
             } else {
