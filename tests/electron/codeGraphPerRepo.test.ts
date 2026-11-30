@@ -205,6 +205,8 @@ describe('per-repo code graph (C1)', () => {
       { version: CODE_GRAPH_VERSION, symbols: [good, { ...good, endLine: 3 }], imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: { alpha: good }, imports: [] },
       { version: CODE_GRAPH_VERSION, symbols: [good], imports: { 'a.ts': [] } },
+      // Text where the symbols go: it holds no record, yet it is not the list a build writes.
+      { version: CODE_GRAPH_VERSION, symbols: '', imports: [[f, []]] },
       // A list missing: a build writes both.
       { version: CODE_GRAPH_VERSION, symbols: [good] },
       { version: CODE_GRAPH_VERSION, imports: [[f, []]] },
@@ -322,6 +324,24 @@ describe('per-repo code graph (C1)', () => {
     initCodeGraph(dir)
     await codeGraphReady()
     expect({ stale: graphStale(p.key), hidden: await codeExplore('hidden', undefined, ALL_REPOS) }).toEqual({ stale: false, hidden: null })
+  })
+
+  // W4-1: a build started while a saved graph is being confined waits for it, so a listing that finds nothing gives
+  // what is left of it, with the calls inside the project rebuilt, and not the empty graph the confinement replaces.
+  it('W4-1: a build whose listing finds nothing while a saved graph is confined gives what is left of it', async () => {
+    const p = linkedProject()
+    fs.writeFileSync(path.join(dir, `code-graph-${p.key}.json`), JSON.stringify({
+      symbols: [rec(p.inFile, 'inside', ['helper', 'hidden']), rec(p.inFile, 'helper', [], 2), rec(p.outFile, 'hidden', ['inside'])],
+      imports: [[p.inFile, []], [p.outFile, []]],
+    }))
+    initCodeGraph(dir)
+    const stats = await buildCodeGraph({ listFiles: async () => [], readFile: async () => '', root: p.proj }, p.key)
+    expect(stats).toEqual({ files: 1, symbols: 2, edges: 1 })
+    expect({
+      stale: graphStale(p.key),
+      callers: codeCallers('helper', p.key).map((s) => s.name),
+      callees: codeCallees('inside', p.key).map((s) => s.name),
+    }).toEqual({ stale: true, callers: ['inside'], callees: ['helper'] })
   })
 
   // W4-1: a load that a later one replaces installs nothing, and a graph built while one is confined is not replaced.
