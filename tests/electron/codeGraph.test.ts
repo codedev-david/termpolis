@@ -19,8 +19,10 @@ import {
   reindexPaths,
   reindexWatchedChange,
   graphKeyForRoot,
+  codeGraphSweepCounters,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
+import { execFileSync } from 'child_process'
 
 let dir: string
 beforeEach(() => {
@@ -197,6 +199,20 @@ describe('reindexRepoGraph (file-watch freshness path)', () => {
     const stats = await reindexRepoGraph(path.join(dir, 'not-a-repo'))
     expect(stats).toHaveProperty('symbols')
     expect(typeof stats.symbols).toBe('number')
+  })
+
+  // WP6 W4-5: a re-index is a full sweep, so it pauses as a build does, once every YIELD_EVERY (16) listed files.
+  it('pauses as a full build does once it has listed enough files', async () => {
+    const root = path.join(dir, 'repo')
+    fs.mkdirSync(root)
+    for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(root, `f${i}.ts`), `export function f${i}() { return ${i} }
+`)
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '-A'], { cwd: root })
+    initCodeGraph(dir)
+    const before = codeGraphSweepCounters().pauses
+    const stats = await reindexRepoGraph(root)
+    expect({ files: stats.files, paused: codeGraphSweepCounters().pauses - before }).toEqual({ files: 20, paused: 1 })
   })
 })
 
