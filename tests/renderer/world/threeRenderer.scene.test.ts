@@ -800,6 +800,40 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
+  it('a hidden district (test only) leaves picking alone where two same-look slabs meet a ray at the same distance', () => {
+    // b and c are the same empty district in the same place: every ray meets their slabs at the same distance, and the
+    // pick is the one first in instance order (b). a stands apart in the same look.
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12), district('c', [70, 0, 10], 12)]
+    const picks = (hideDistricts?: string[]): unknown[] => {
+      const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, ...(hideDistricts ? { hideDistricts } : {}) })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw({ districts, buildings: [], conduits: [], orbs: [] }, emptyText(), false)
+      frames.step()
+      atRatio(r, frames, 3)
+      frames.run(3)
+      expect(r.drawnCounts().tier).toBe('districts')
+      expect(r.drawnCounts().slabLooks.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+      // Over the whole view, and at points on each slab's top (its middle and a ring at half its radius): from this far
+      // the slabs are small, and the grid alone may miss them.
+      const onSlabs = districts.flatMap((d) => Array.from({ length: 9 }, (_, k) => {
+        const reach = k === 0 ? 0 : d.radius / 2
+        const p = new THREE.Vector3(d.pos[0] + reach * Math.cos(k * Math.PI / 4), 1, d.pos[2] + reach * Math.sin(k * Math.PI / 4)).project(cameraOf())
+        return r.pick(((p.x + 1) / 2) * 800, ((1 - p.y) / 2) * 600)
+      }))
+      const out = [...Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40)), ...onSlabs]
+      r.dispose()
+      return out
+    }
+    const all = picks()
+    // The tie is there: b is picked on the slab b and c share, and c never is.
+    expect(all).toContainEqual({ kind: 'district', id: 'b' })
+    expect(all).not.toContainEqual({ kind: 'district', id: 'c' })
+    expect(all).toContainEqual({ kind: 'district', id: 'a' })
+    expect(picks(['b'])).toEqual(all)
+    expect(picks(['c'])).toEqual(all)
+    expect(picks(['a', 'b'])).toEqual(all)
+  })
+
   it('a hidden district (test only) loses its plate and its slab and nothing else: the others, the buildings, the floors, the stage, the lines, the labels, picking and the framing are as they were', () => {
     const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
     // y is a planned part: its slab wears the proposed-colour ring, which is the slab's too.
