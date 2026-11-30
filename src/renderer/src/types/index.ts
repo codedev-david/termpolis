@@ -502,10 +502,11 @@ export interface TermpolisAPI {
    *  was running there has exited, false while something still runs, null where main cannot tell
    *  (WSL, a shell it does not know, a failed query). The model switcher polls it. */
   terminalShellAlone: (id: string) => Promise<IpcResponse<boolean | null>>
-  /** Windows: resolves once the terminal sits at a prompt whose console reading showed its shell alone, with nothing typed or
-   *  accepted since (true), or after a 10 s cap or the terminal's end (false); true at once elsewhere. A launch waits on it before
-   *  it types its agent, so the agent's announce has the baseline it is weighed against (HOLD-C R8 H8-7 (e)). */
-  terminalBaselineReady?: (id: string) => Promise<IpcResponse<boolean>>
+  /** Windows: resolves 'ready' once the terminal sits at a prompt whose console reading showed its shell alone, with nothing typed
+   *  or accepted since, 'timeout' after a 10 s cap, and 'gone' at the terminal's end; 'ready' at once elsewhere. A launch types its
+   *  agent only on 'ready', so the agent's announce has the baseline it is weighed against (HOLD-C R8 H8-7 (e)); on 'timeout' it
+   *  types nothing and shows its card (launchStall.ts). */
+  terminalBaselineReady?: (id: string) => Promise<IpcResponse<'ready' | 'timeout' | 'gone'>>
   /** Both stores in one call — global workflows first, then this project's. */
   listWorkflows: (cwd: string) => Promise<IpcResponse<WorkflowListItem[]>>
   readWorkflow: (cwd: string, id: string, scope?: WorkflowScope) => Promise<IpcResponse<Workflow>>

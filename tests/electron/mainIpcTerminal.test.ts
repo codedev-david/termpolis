@@ -772,15 +772,15 @@ describe('terminal:shell-alone', () => {
 
 // HOLD-C R8 H8-7 (e): a Windows launch asks this before it types its agent, so the agent's announce has its console baseline.
 describe('terminal:baseline-ready', () => {
-  it.each([true, false])('hands the wait answer (%s) back', async (answer) => {
+  it.each(['ready', 'timeout', 'gone'])('hands the wait answer (%s) back', async (answer) => {
     mockTerminalBaselineReady.mockResolvedValueOnce(answer)
     expect(await invoke('terminal:baseline-ready', { id: 'bl-1' })).toEqual({ success: true, data: answer })
     expect(mockTerminalBaselineReady).toHaveBeenCalledWith('bl-1')
   })
 
-  it('reads a failing wait as not ready, not as an error', async () => {
+  it('reads a failing wait as its cap (no reading, so the launch types nothing), not as an error', async () => {
     mockTerminalBaselineReady.mockRejectedValueOnce(new Error('gone'))
-    expect(await invoke('terminal:baseline-ready', { id: 'bl-2' })).toEqual({ success: true, data: false })
+    expect(await invoke('terminal:baseline-ready', { id: 'bl-2' })).toEqual({ success: true, data: 'timeout' })
   })
 
   it('refuses an id that is not a string, without waiting', async () => {
