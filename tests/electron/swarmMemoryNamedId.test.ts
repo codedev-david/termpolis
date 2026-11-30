@@ -110,6 +110,13 @@ describe('memorySearch finds a memory by its id (1.63.3)', () => {
     expect(missing).toHaveLength(2)
   })
 
+  it('pin: a search that names no id is served from the cache as it was, the same rows', async () => {
+    await memoryWrite({ agentId: 'term-1', kind: 'note', content: 'deploy staging checklist', project: 'termpolis' })
+    const first = await memorySearch({ query: 'deploy staging', limit: 10 })
+    expect(first).toHaveLength(1)
+    expect(await memorySearch({ query: 'deploy staging', limit: 10 })).toBe(first)
+  })
+
   it('a malformed id is not matched, even when a stored row carries it', async () => {
     _resetForTests()
     const rows = [
