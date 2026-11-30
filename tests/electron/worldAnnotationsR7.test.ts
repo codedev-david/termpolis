@@ -10,13 +10,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, pendingAdoptionKeys, withAnnotations } from '../../src/main/world/annotations'
+import { adoptAnnotationAliases, answerAnnotationIntent, createAnnotationStore, nextAnnotationOp, pendingAdoptionKeys, withAnnotations } from '../../src/main/world/annotations'
 import { layoutPlacer } from '../../src/main/world/designer'
 import { createWorldStore, type StoreTx } from '../../src/main/world/worldStore'
 import { applyDesignPatch, emptyDesignDoc } from '../../src/shared/world/designPatch'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
 import { runtimeText } from '../../src/shared/world/runtimeNames'
 
+/** DSN R12 (D12-4): a write that can replay carries an id main issued (nextAnnotationOp), one per use below. */
+const ID = { cp1: nextAnnotationOp(), full: nextAnnotationOp(), cp: nextAnnotationOp(), dupReplay: nextAnnotationOp(), cpReplay: nextAnnotationOp(), opRetry: nextAnnotationOp() }
 const note = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'person', ref: 'probe' }] })
 const gate = (): { open: () => void; wait: Promise<void> } => {
   let open!: () => void
@@ -103,12 +105,12 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     await a.add(k, 'b1', note('n1'))
     const record = `${notesFile(dir, k)}.moved`
     // The notes file with the change staged, then the record, then the commit, which fails: both files as they were.
-    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: 'cp1' })).rejects.toThrow('disk full')
+    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: ID.cp1 })).rejects.toThrow('disk full')
     expect((await raw(dir, k))['#staged']).toBeUndefined()
     expect((await raw(dir, k)).c1).toBeUndefined()
     expect(existsSync(record)).toBe(false)
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
-    expect(await a.settleOp(k, 'cp1')).toBe('refused')
+    expect(await a.settleOp(k, ID.cp1)).toBe('refused')
     await a.copyRenamed(k, { b1: 'c1' })
     expect(await a.list(k)).toEqual({ c1: [note('n1')] })
     // D9-4: a record that cannot be read (not a missing one) is an error, so a reader shows nothing rather than a note it hides.
@@ -217,10 +219,10 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     const a = createAnnotationStore(dir)
     for (let i = 0; i < 20; i++) await a.add(k, 'c1', note(String(i)))
     await a.add(k, 'b1', note('source'))
-    await a.copyRenamed(k, { b1: 'c1' }, { op: 'full' })
+    await a.copyRenamed(k, { b1: 'c1' }, { op: ID.full })
     expect((await a.list(k)).b1).toBeUndefined()
-    expect((await raw(dir, k))['#applied']).toEqual(['full'])
-    expect(await a.settleOp(k, 'full')).toBe('applied')
+    expect((await raw(dir, k))['#applied']).toEqual([ID.full])
+    expect(await a.settleOp(k, ID.full)).toBe('applied')
   }))
 
   it('an intent copy taken back after its record failed is not marked applied, so main never answers it saved', () => sandbox(async (dir) => {
@@ -229,7 +231,7 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     await a.add(k, 'b1', note('n1'))
     const record = `${notesFile(dir, k)}.moved`
     await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
-    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: 'cp' })).rejects.toThrow()
+    await expect(a.copyRenamed(k, { b1: 'c1' }, { op: ID.cp })).rejects.toThrow()
     const after = await raw(dir, k)
     expect(after['#pending']).toBeUndefined()
     expect(after['#applied']).toBeUndefined()
@@ -237,10 +239,10 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     expect(await a.list(k)).toEqual({})
     await rm(record, { recursive: true, force: true })
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
-    expect(await a.settleOp(k, 'cp')).toBe('refused')
+    expect(await a.settleOp(k, ID.cp)).toBe('refused')
     // Asked again, the refusal already stored: the same answer, and nothing written.
     const once = await readFile(notesFile(dir, k), 'utf8')
-    expect(await a.settleOp(k, 'cp')).toBe('refused')
+    expect(await a.settleOp(k, ID.cp)).toBe('refused')
     expect(await readFile(notesFile(dir, k), 'utf8')).toBe(once)
   }))
 
@@ -271,16 +273,16 @@ describe('DSN R7 (D7-3, D7-5): the rename copy and replay edges', () => {
     const k = 'project'
     const a = createAnnotationStore(dir)
     await a.add(k, 'b1', note('n1'))
-    await a.add(k, 'b1', note('n1'), { op: 'dup-replay' })
-    expect((await raw(dir, k))['#applied']).toEqual(['dup-replay'])
+    await a.add(k, 'b1', note('n1'), { op: ID.dupReplay })
+    expect((await raw(dir, k))['#applied']).toEqual([ID.dupReplay])
     expect(await a.list(k)).toEqual({ b1: [note('n1')] })
     const before = await readFile(notesFile(dir, k), 'utf8')
     await a.copyRenamed(k, { b1: 'b1' })
     expect(await readFile(notesFile(dir, k), 'utf8')).toBe(before)
     expect(existsSync(`${notesFile(dir, k)}.moved`)).toBe(false)
-    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp-replay' })
+    await a.copyRenamed(k, { b1: 'c1' }, { op: ID.cpReplay })
     await a.add(k, 'b1', note('n2'))
-    await a.copyRenamed(k, { b1: 'c1' }, { op: 'cp-replay' })
+    await a.copyRenamed(k, { b1: 'c1' }, { op: ID.cpReplay })
     expect(await a.list(k)).toEqual({ c1: [note('n1')], b1: [note('n2')] })
   }))
 })
@@ -363,7 +365,7 @@ describe('DSN R7: Codex round 4 probes', () => {
 
   it('R4-4 (D7-5): a repeated intent is answered from its first result and never applied again, even after eviction', () => sandbox(async (dir) => {
     const a = createAnnotationStore(dir)
-    const intent = { op: 'add', id: 'op-retry', key: 'project', itemId: 'api', claim: note('retry') }
+    const intent = { op: 'add', id: ID.opRetry, key: 'project', itemId: 'api', claim: note('retry') }
     expect(await answerAnnotationIntent(a, intent)).toEqual({ ok: true })
     for (let i = 0; i < 20; i++) await a.add('project', 'api', note(String(i)))
     expect(await answerAnnotationIntent(a, intent)).toEqual({ ok: true })

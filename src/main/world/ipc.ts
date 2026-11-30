@@ -45,7 +45,7 @@
 // `ipc` and `win` are parameters, so this module never imports Electron and tests pass fakes.
 import { win32 } from 'path'
 import { err, ok } from '../ipcResult'
-import { NO_PART } from './annotations'
+import { cleanNote, NO_PART } from './annotations'
 import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError } from './worldStore'
 import { isExecAgent } from '../headlessExec'
 import { isSafeModelId } from '../modelCatalog'
@@ -334,9 +334,10 @@ export function registerWorldIpc(
     const key = field(args, 'key')
     const itemId = field(args, 'itemId')
     const text = field(args, 'text')
-    if (!nonEmpty(key) || typeof itemId !== 'string' || typeof text !== 'string' || text.trim() === '') return err('key, itemId and text required')
+    // DSN R12 (D12-3): a note goes through the store's one validator (cleanNote) here too: a blank text is none.
+    const claim = typeof text === 'string' ? cleanNote({ text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }) : null
+    if (!nonEmpty(key) || typeof itemId !== 'string' || claim === null) return err('key, itemId and text required')
     try {
-      const claim: Claim = { text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }
       // A design is written in main only, by the designer under its lock, so a refine's save never drops it (D1).
       if (designer && key.startsWith('design:')) {
         try {

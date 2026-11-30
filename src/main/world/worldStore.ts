@@ -55,7 +55,14 @@ export interface WorldSaveOptions {
   /** DSN R7 (D7-2): the transaction the save runs in, when it runs inside one (withAnnotations). A save inside a transaction
    *  passes its handle: without it the save queues behind that transaction, which waits for the save. */
   tx?: StoreTx
+  /** DSN R12 (D12-2, Codex R11 MED): whether the save may replace the world on disk, asked of that world as it is once the
+   *  temp copy is written, just before the rename (null when there is none or it does not read). Answered false, nothing is
+   *  written and the save rejects with code SNAPSHOT_CHANGED. Given, the file is always read there, unchanged or not. */
+  replaces?: (onDisk: WorldDoc | null) => boolean
 }
+
+/** DSN R12 (D12-2): the code a save refused by its `replaces` rejects with: the world on disk is not the one it may replace. */
+export const SNAPSHOT_CHANGED = 'SNAPSHOT_CHANGED'
 
 /** DSN R7 (D7-2): how a world is loaded: inside a transaction (`tx`, its handle), when the load runs in one. */
 export interface WorldLoadOptions {
@@ -386,17 +393,28 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
       return false
     }
     const tx = opts?.tx
+    const replaces = opts?.replaces
+    let changed = false
     const write = (): Promise<void> => writeAtomic(file, JSON.stringify(clean), async (tmp) => {
       // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
       wrote = await look(tmp)
-      if (same(await look(file), seen.get(name))) return true
+      if (replaces === undefined && same(await look(file), seen.get(name))) return true
       let text: string | null = null
       try {
         text = await readText(file)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read before a save: ${String(err)}`)
       }
-      if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
+      const parsed = text === null ? undefined : parseOrUndefined(text)
+      if (text !== null && isNewerWorld(parsed)) return refused()
+      // DSN R12 (D12-2): the world on disk as a load reads it, asked whether this save may replace it.
+      const view = text === null ? null : checked(migrateWorld(parsed))
+      if (replaces !== undefined && !replaces(view ? upgradeSavedWords(view.doc) : null)) {
+        changed = true
+        wrote = null
+        return false
+      }
+      changed = false
       return true
     }, () => {
       // DSN R9 (D9-3a): the handle is asked last, with no wait before the rename.
@@ -407,6 +425,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     await write()
     if (wrote) seen.set(name, wrote)
     else seen.delete(name)
+    if (changed) throw Object.assign(new Error(`the stored world ${name} changed since it was read, so it was not saved over`), { code: SNAPSHOT_CHANGED })
   }
 
   return {

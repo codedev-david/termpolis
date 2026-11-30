@@ -19,11 +19,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { Claim, ClaimState, Evidence, EvidenceKind, WorldDoc } from '../../shared/world/types'
+import { NOTES_NOT_MOVED_MESSAGE, type Claim, type ClaimState, type Evidence, type EvidenceKind, type WorldDoc } from '../../shared/world/types'
 import { isRuntimeText, namesOfRuntimeText, runtimeText } from '../../shared/world/runtimeNames'
 import { annotationWritesArmed, armAnnotationWrites } from './annotationWrites'
 import { copyAside, moveAside, retryLocked, type BackupDeps, type Sleep } from './storeFiles'
-import { WORLD_SAVE_FAILED, WorldReadError, worldFileName, type StoreTx, type WorldLoadOptions, type WorldStore } from './worldStore'
+import { SNAPSHOT_CHANGED, WORLD_SAVE_FAILED, WorldReadError, worldFileName, type StoreTx, type WorldLoadOptions, type WorldStore } from './worldStore'
 
 export const MAX_ANNOTATION_TEXT = 400
 export const MAX_ANNOTATION_EVIDENCE = 8
@@ -68,7 +68,9 @@ export interface AnnotationStore {
    * DSN R4 (D4-4): the same write marks the key as moved (listStrict's `migrated`), so a design's notes move once, across
    * restarts. DSN R5 (T2): a key marked already is skipped, writing nothing; it rejects, writing nothing and marking
    * nothing, when the stored annotations cannot be read. A runtime-names claim is added only to a part that holds none.
-   * DSN R7 (D7-2): inside a transaction, it is handed the handle (`tx`).
+   * DSN R7 (D7-2): inside a transaction, it is handed the handle (`tx`). DSN R12: only notes are added (cleanNote): a
+   * project world's import holding a compiled claim's shape is refused whole, marking nothing (D12-3); a project key marked
+   * already still takes the notes it lacks, writing nothing when there are none (D12-2: a snapshot can come back).
    */
   addMissing(key: string, byItem: Record<string, Claim[]>, tx?: StoreTx): Promise<void>
   /**
@@ -131,10 +133,21 @@ export function cleanClaim(v: unknown): Claim | null {
 
 /** DSN R11 (Codex R8 HIGH :1768, Opus R11 B2): a note as given, cleaned (cleanClaim), or null when it is not one: malformed,
  *  or exactly what the compiler writes (isCompiledClaim). A snapshot keeps compiled claims, so a note of that shape would
- *  show from the snapshot after the store dropped it. Every add takes a note through this. */
+ *  show from the snapshot after the store dropped it. DSN R12 (D12-3, Codex R11 MED, Opus R12 nit 2): the one validator of
+ *  a note, at every door (the store's add and import, the designer, the gateway, IPC): a blank text is no note, and the
+ *  shape is judged on the text trimmed, as the gateway and IPC store it, and on the evidence as the store keeps it (a test's
+ *  excerpt dropped), so every door refuses the same notes. Lookalikes (another Unicode space, a homoglyph) are not the
+ *  compiler's text, so they never pass for a compiled claim and need no refusing. */
 export function cleanNote(v: unknown): Claim | null {
   const clean = cleanClaim(v)
-  return clean === null || isCompiledClaim(clean) ? null : clean
+  if (clean === null || clean.text.trim() === '' || isCompiledClaim({ ...clean, text: clean.text.trim() })) return null
+  return clean
+}
+
+/** DSN R12 (D12-3): why `v` is no note (cleanNote), in the words the store's add and import refuse it with. */
+export function noteRefusal(v: unknown): string {
+  const clean = cleanClaim(v)
+  return clean === null || clean.text.trim() === '' ? 'annotation needs text, a state and evidence' : COMPILED_NOTE_MESSAGE
 }
 
 const isRuntime = (c: Claim): boolean => isRuntimeText(c.text)
@@ -164,9 +177,10 @@ export const APPLIED_KEY = '#applied'
 /** DSN R9 (D9-1): a change of more than one write that has not committed yet (Staged); never an item id. */
 export const STAGED_KEY = '#staged'
 /** DSN R11 (Codex R8 MED :1586, Opus R11 N2): an op whose note a claim still carries answers applied however old its mark
- *  (madeBy). The one answer this cap can still change is that of an op that added nothing (the same note already shown,
- *  so only its mark went in): after MAX_OP_MARKS later intents on the file it answers refused. That is the D9 cap: no
- *  note it names shows by that op, and refusals never expire. */
+ *  (madeBy). DSN R12 (Codex R11 LOW, Opus R12 nit 3): the answer this cap can still change is that of any op no claim
+ *  carries any more, whatever the reason: an add of a note shown already (only its mark went in), a note the per-part cap
+ *  evicted since, a rename copy that copied nothing or whose copies are gone. After MAX_OP_MARKS later intents on the file
+ *  it answers refused: nothing it wrote shows by that op then, and a replay of it adds the note at most once again. */
 export const MAX_OP_MARKS = 512
 /** DSN R10 (D10-1): the start of an adoption's marker in the applied list: `adopt:` and the sha256 of the older key whose
  *  notes the merge brought in. An intent's op id never starts with it (intentOf). */
@@ -315,22 +329,20 @@ const noop = (): void => undefined
 /** Each annotations folder's queue in this process: the tail of the work queued on it, by the folder's canonical name. */
 const queues = new Map<string, Promise<void>>()
 
-/** DSN R10 (D10-6): whether this platform's file system ignores a name's case by default. */
-const CASE_FOLDS = process.platform === 'win32' || process.platform === 'darwin'
-const foldCase = (p: string): string => (CASE_FOLDS ? p.toLowerCase() : p)
-
 /** DSN R10 (D10-6): the canonical name of a folder (resolved), the one key of its queue whatever spelling reached it: the real
  *  path of the folder, or of its nearest parent there is (an annotations folder is made by its first write) with the rest
- *  after it, its case folded where the file system ignores case. It never rejects: with no part to resolve, the resolved
- *  name, folded. */
+ *  after it as given. DSN R12 (D12-1, Codex R11 HIGH): no case is folded here. The disk says which spellings are one folder
+ *  (the native real path names a folder as it is stored, on a file system that ignores case), so two folders whose names
+ *  differ only in case, on one that keeps case (Linux, a case-sensitive APFS volume or Windows folder), stay two. It never
+ *  rejects: with no part to resolve, the resolved name. */
 async function canonicalOf(lexical: string): Promise<string> {
   const rest: string[] = []
   for (let at = lexical; ; ) {
     try {
-      return foldCase(join(await realpath(at), ...rest))
+      return join(await realpath(at), ...rest)
     } catch {
       const up = dirname(at)
-      if (up === at) return foldCase(lexical)
+      if (up === at) return lexical
       rest.unshift(basename(at))
       at = up
     }
@@ -397,7 +409,6 @@ const selfWait = (): Error => {
 
 /** This main session's id: the first part of every op id it issues (nextAnnotationOp). */
 const SESSION = randomUUID()
-const SEQUENCED = /^([0-9a-f-]{36}):(0|[1-9][0-9]{0,15})$/
 /** The sequence number of the next op id this session issues. */
 let issued = 0
 /** DSN R11 (Codex R8 MED :459): the op ids this session issued and has not settled. Every other id of this session is
@@ -420,11 +431,22 @@ const holdDoubt = (op: string, file: string): void => {
     unsettledOps.delete(old)
   }
 }
-/** The op ids of no session's sequence (a test's) that settleOp refused. Production issues none (nextAnnotationOp). */
-const refusedOther = new Set<string>()
 /** DSN R10 (D10-4): the ops of a design's adds written pending (a hint, never an answer): the transaction's end, or the next
  *  one on the file, settles each applied or refused by what the design recorded. settleOp reads the file for them. */
 const pendingOps = new Set<string>()
+/** DSN R12 (Opus R12 nit 4): the most pending ops held. Past it the oldest is no longer held: from then on it is refused
+ *  unless its file says applied (its claim carries it, which every add and settleOp ask first), as for a doubt past
+ *  MAX_DOUBT_OPS, so one long design transaction holds no more than this. */
+export const MAX_PENDING_OPS = 256
+const holdPending = (op: string): void => {
+  pendingOps.delete(op)
+  pendingOps.add(op)
+  for (const old of pendingOps) {
+    if (pendingOps.size <= MAX_PENDING_OPS) break
+    pendingOps.delete(old)
+    unsettledOps.delete(old)
+  }
+}
 
 /** DSN R9 (D9-2): a new op id for an intent: this main session's id and the next number of its sequence. */
 export function nextAnnotationOp(): string {
@@ -435,7 +457,7 @@ export function nextAnnotationOp(): string {
 
 /** DSN R9 (D9-2): how many op ids the session holds a status for (bounded by those not settled: a test reads it). */
 export function trackedAnnotationOps(): number {
-  return new Set([...unsettledOps, ...doubtOps.keys(), ...refusedOther, ...pendingOps]).size
+  return new Set([...unsettledOps, ...doubtOps.keys(), ...pendingOps]).size
 }
 
 /**
@@ -453,32 +475,25 @@ export async function withAnnotationOp<T>(work: (op: string) => Promise<T>): Pro
   }
 }
 
-/** The op's number in this session's sequence; null for an id of another session's sequence; undefined for one of none. */
-const seqOf = (op: string): number | null | undefined => {
-  const m = SEQUENCED.exec(op)
-  if (m === null) return undefined
-  return m[1] === SESSION ? Number(m[2]) : null
-}
 
 /**
- * What this session knows of an op: in doubt; open (one it issued and has not settled, or one of no session never seen); or
- * refused (any other: settled, another session's, or one this session never issued). A refused one is refused unless its
- * file says applied, which is asked first: an applied op's answer is its file's (D10-4).
+ * What this session knows of an op: in doubt; open (one it issued and has not settled); or refused (any other: settled,
+ * another session's, one this session never issued, or one of no session's sequence). A refused one is refused unless its
+ * file says applied, which is asked first: an applied op's answer is its file's (D10-4). DSN R12 (D12-4, Codex R11 MED): an
+ * id of no session's sequence is never open, so a write that can replay runs only as an id this session issued
+ * (nextAnnotationOp), and what the session holds of the others is nothing: a write that failed before landing, its id
+ * pushed out of the doubts held, never replays as a new one.
  */
 const trackedStatus = (op: string): 'refused' | 'doubt' | 'open' => {
   if (doubtOps.has(op)) return 'doubt'
-  const seq = seqOf(op)
-  if (seq === undefined) return refusedOther.has(op) ? 'refused' : 'open'
   return unsettledOps.has(op) ? 'open' : 'refused'
 }
 
-/** Settles an op: this session holds nothing of it from then on (D9-2: bounded, no expiry), except a refusal of an id of
- *  no session. */
-const settleTracked = (op: string, status: 'applied' | 'refused'): void => {
+/** Settles an op: this session holds nothing of it from then on (D9-2: bounded, no expiry). */
+const settleTracked = (op: string, _status: 'applied' | 'refused'): void => {
   doubtOps.delete(op)
   pendingOps.delete(op)
   unsettledOps.delete(op)
-  if (seqOf(op) === undefined && status === 'refused') refusedOther.add(op)
 }
 
 /**
@@ -1028,8 +1043,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       return serialized(folderId as string, work)
     })
   }
-  /** Whether a transaction is on this folder, by any spelling (before the canonical name is known: by its own, folded). */
-  const onFolder = (tx: Tx): boolean => tx.folder === (folderId ?? foldCase(lexical))
+  /** Whether a transaction is on this folder, by any spelling (before the canonical name is known: by its own). */
+  const onFolder = (tx: Tx): boolean => tx.folder === (folderId ?? lexical)
   const fileOf = (key: string): string => annotationsFileOf(dir, key)
   const movedOf = (key: string): string => `${fileOf(key)}${MOVED_SUFFIX}`
   const designOf = (key: string): string | null => (key.startsWith('design:') ? join(dir, 'world', worldFileName(key)) : null)
@@ -1049,8 +1064,8 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     return scope !== undefined && onFolder(scope.tx) ? scope : undefined
   }
   /** DSN R11 (Opus R11 N1): a notes file's one name, whatever spelling reached it: the folder's canonical name (known in any
-   *  transaction) and the file's name, its case folded as the queue's is. */
-  const fileIdOf = (folderOfTx: string, file: string): string => join(folderOfTx, foldCase(basename(file)))
+   *  transaction) and the file's own name (DSN R12, D12-1: as this store names it, never folded). */
+  const fileIdOf = (folderOfTx: string, file: string): string => join(folderOfTx, basename(file))
   /** Whether the transaction is on the key's file (by its one name: fileIdOf). */
   const onFile = (tx: Tx, key: string): boolean => onFolder(tx) && fileIdOf(tx.folder, tx.file) === fileIdOf(tx.folder, fileOf(key))
   /** DSN R11 (Codex R8 MED :1002): a call handed a transaction's handle before this folder's canonical name is known waits
@@ -1292,7 +1307,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
    *  final only once its save records it): then it is only a hint, and the transaction's end settles it (settlePending). */
   const landed = (c: Change): void => {
     if (c.asked === undefined) return
-    if (c.notes.pending.some((p) => p.op === c.asked)) pendingOps.add(c.asked)
+    if (c.notes.pending.some((p) => p.op === c.asked)) holdPending(c.asked)
     else settleTracked(c.asked, 'applied')
   }
 
@@ -1473,7 +1488,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
       const held = new Set(hidden)
       let named = have.visible().some(isRuntime)
       const more: Claim[] = []
-      for (const claim of list.map(cleanClaim)) {
+      for (const claim of list.map(cleanNote)) {
         if (claim === null || have.holds(claim) || held.has(claimKey(claim))) continue
         if (isRuntime(claim)) {
           if (named) continue
@@ -1523,7 +1538,7 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
     }),
     add: (key, itemId, claim, opts = {}) => known(opts.tx, async () => {
       const clean = cleanNote(claim)
-      if (clean === null) throw new Error(cleanClaim(claim) === null ? 'annotation needs text, a state and evidence' : COMPILED_NOTE_MESSAGE)
+      if (clean === null) throw new Error(noteRefusal(claim))
       const asked = opts.op
       // D6-3, D7-2: an add handed the running transaction of a design (the designer's annotate) is pending until its save
       // records it.
@@ -1565,16 +1580,26 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         if (pends) scope.tx.ops.push(op)
       }, opts.tx)
     }),
-    addMissing: (key, byItem, handle) =>
-      transact(key, async (h) => {
+    addMissing: async (key, byItem, handle) => {
+      const design = key.startsWith('design:')
+      // DSN R12 (D12-3, Codex R11 MED): a project world's import (a host's intent) carrying a note of a compiled claim's shape
+      // is refused whole, before anything is written, so the key is not marked; a design file's own such note is not moved
+      // (addInto takes notes through cleanNote) and the rest are.
+      const refused = design ? undefined : Object.values(byItem).flat().find((c) => cleanClaim(c) !== null && cleanNote(c) === null)
+      if (refused !== undefined) throw new Error(noteRefusal(refused))
+      return transact(key, async (h) => {
         const w = scopeWriter(scopeOf(h))
         const { stored, moved, movedText } = await readForWrite(w, key)
-        // DSN R5 (T2): computed in the transaction, from the store as it is now, and skipped once the key is marked.
-        if (stored.migrated) return
+        // DSN R5 (T2): computed in the transaction, from the store as it is now, and skipped once a design's key is marked.
+        // DSN R12 (D12-2): a project world's are added whenever a snapshot holds notes the store has not (a snapshot of the
+        // same version can come back after the key was marked); the key is written only when that adds one or marks it.
+        if (stored.migrated && design) return
         const all = stored.all
-        addInto(all, moved, byItem, randomUUID(), !key.startsWith('design:'))
+        const added = addInto(all, moved, byItem, randomUUID(), !design)
+        if (stored.migrated && !added) return
         await commit(w, key, { op: randomUUID(), backup: stored.backup, notes: { all, migrated: true, pending: stored.pending, applied: stored.applied }, prior: { notes: stored.text, moved: movedText } })
-      }, handle),
+      }, handle)
+    },
     copyRenamed: async (key, renames, opts = {}) => {
       const map = new Map(Object.entries(renames))
       // Nothing renamed: nothing to copy or record, nothing queued (every compile calls it).
@@ -1611,25 +1636,18 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
         // write took (not settled, not in doubt, not pending) is refused from now on, with no read. Any other (in doubt,
         // settled, another session's, or of no session) is answered by what its file holds, read as a transaction reads it
         // (a change a failure left is put back first), and refused from then on unless applied.
-        // DSN R10 (D10-4): applied is answered only from the file, read now.
-        const status = trackedStatus(op)
-        const seq = seqOf(op)
-        if (unsettledOps.has(op) && status === 'open' && !pendingOps.has(op)) {
+        // DSN R10 (D10-4): applied is answered only from the file, read now. DSN R12 (D12-4): an op of no session's sequence
+        // is answered from its file too, and nothing of it is kept: it is refused for every write whatever is answered.
+        if (trackedStatus(op) === 'open' && !pendingOps.has(op)) {
           settleTracked(op, 'refused')
           return 'refused'
         }
-        try {
-          return await run(key, async (handle) => {
-            const { stored } = await readForWrite(scopeWriter(scopeOf(handle)), key)
-            const answer = appliedIn(stored, op) ? 'applied' as const : 'refused' as const
-            settleTracked(op, answer)
-            return answer
-          })
-        } catch (err) {
-          // Unknown: an op of no session is refused from now on unless its file says applied (every add asks the file first).
-          if (seq === undefined) refusedOther.add(op)
-          throw err
-        }
+        return run(key, async (handle) => {
+          const { stored } = await readForWrite(scopeWriter(scopeOf(handle)), key)
+          const answer = appliedIn(stored, op) ? 'applied' as const : 'refused' as const
+          settleTracked(op, answer)
+          return answer
+        })
       })
     },
     recover: async () => {
@@ -1791,6 +1809,11 @@ function buildStore(dir: string, deps: AnnotationStoreDeps): { store: Annotation
 /** DSN R11 (Codex R8 HIGH :1768): why a note of a compiled claim's shape is refused. */
 export const COMPILED_NOTE_MESSAGE = 'A note cannot be what the compiler writes ("Seen in code" citing files alone, or a test status): say what was seen.'
 
+/** DSN R12 (D12-2): how many moved snapshots' notes a project world's store remembers (withAnnotations), and how many times
+ *  a project save over a snapshot that changed under it moves its notes and tries again before it rejects. */
+const MAX_MOVED_SNAPSHOTS = 8
+const MAX_SAVE_TRIES = 3
+
 /** True when a claim was added by a person (only annotations carry person evidence). */
 const isPerson = (c: Claim): boolean => c.evidence.some((e) => e.kind === 'person')
 
@@ -1801,9 +1824,9 @@ const TEST_CLAIM_TEXT = /^(?:(Its \d+ linked tests passed)|\d+ of \d+ linked tes
  * DSN R10 (D10-2): whether a claim on a project snapshot is one the compiler made, the only claims a snapshot holds of its
  * own: a line's "Seen in code" (observed, citing files only, no excerpt; compile.ts seenIn) or a building's test status
  * (testStatus.ts testClaims: verified when passed, observed when failed, citing tests each with where its result came
- * from). A note never passes for the test status: its test evidence keeps no excerpt (cleanClaim). Every other claim on a
- * snapshot is a note, and notes show from the annotation store alone. A note with exactly a compiled claim's value (a
- * "Seen in code" citing files, no excerpt) cannot be told apart: it shows once, and a compile makes the claim again.
+ * from). Every other claim on a snapshot is a note, and notes show from the annotation store alone. DSN R12 (Opus R12 nit
+ * 3): no note can have a compiled claim's shape. A note's test evidence keeps no excerpt (cleanClaim), so it never passes
+ * for the test status, and every door refuses a note that would pass for either, its text trimmed (cleanNote).
  */
 export function isCompiledClaim(c: Claim): boolean {
   if (c.evidence.length === 0) return false
@@ -1979,7 +2002,8 @@ function snapshotNotes(doc: WorldDoc): Record<string, Claim[]> {
   const all: Record<string, Claim[]> = Object.create(null)
   for (const item of [...doc.buildings, ...doc.edges]) {
     const notes: Claim[] = []
-    for (const c of item.claims) if (!isCompiledClaim(c) && !isPerson(c) && !isRuntime(c) && !notes.some((n) => isDeepStrictEqual(n, c))) notes.push(c)
+    // DSN R12 (D12-3): only what the store takes as a note (cleanNote), so a snapshot's import is never refused for it.
+    for (const c of item.claims) if (!isCompiledClaim(c) && cleanNote(c) !== null && !isPerson(c) && !isRuntime(c) && !notes.some((n) => isDeepStrictEqual(n, c))) notes.push(c)
     if (notes.length > 0) all[item.id] = notes.slice(-MAX_ANNOTATIONS_PER_ITEM)
   }
   return all
@@ -2024,39 +2048,65 @@ export function withAnnotations(store: WorldStore, annotations: Pick<AnnotationS
       return out
     }, opts?.tx)
   }
-  /** DSN R10 (D10-2): the keys of project worlds whose snapshot notes this store moved or found moved already. */
-  const imported = new Set<string>()
-  /** DSN R10 (D10-2): a project snapshot saved before D10-2 holds its notes; they move into the store once (addMissing,
-   *  older than its own, the key marked in the same write) and a save leaves them out. A move that fails is logged and
-   *  tried at the next load or save: the notes shown are the store's either way. `strict` (a save's) rethrows it. */
-  const importLegacy = async (key: string, doc: WorldDoc, tx?: StoreTx, strict = false): Promise<void> => {
-    if (imported.has(key) || doc.savedByNewer) return
-    const legacy = snapshotNotes(doc)
-    if (Object.keys(legacy).length === 0) {
-      imported.add(key)
-      return
+  /** DSN R12 (D12-2, Codex R11 MED): per project world, the notes of the snapshots this store moved into the annotation store
+   *  (snapshotNotes, as text), its newest MAX_MOVED_SNAPSHOTS: a save replaces a snapshot only when its notes are among them
+   *  or it holds none, so a snapshot that came back after the move read the one before (the same version or not, after a
+   *  load that found no notes or not) is moved too, never written over. */
+  const moved = new Map<string, Set<string>>()
+  const notesText = (notes: Record<string, Claim[]>): string => JSON.stringify(notes)
+  const covered = (key: string, notes: Record<string, Claim[]>): boolean =>
+    Object.keys(notes).length === 0 || (moved.get(key)?.has(notesText(notes)) ?? false)
+  const markMoved = (key: string, notes: Record<string, Claim[]>): void => {
+    const set = moved.get(key) ?? new Set<string>()
+    const text = notesText(notes)
+    set.delete(text)
+    set.add(text)
+    for (const old of set) {
+      if (set.size <= MAX_MOVED_SNAPSHOTS) break
+      set.delete(old)
     }
+    moved.set(key, set)
+  }
+  /** DSN R12 (Opus R12 nit 1): the project worlds whose last move failed and was logged; logged again once one succeeds. */
+  const warned = new Set<string>()
+  /** DSN R10 (D10-2): a project snapshot saved before D10-2 holds its notes; they move into the store (addMissing, older
+   *  than its own) and a save leaves them out. A move that fails is logged (once until one succeeds) and tried at the next
+   *  load or save: the notes shown are the store's either way. `strict` (a save's) rejects then with code NOTES_NOT_MOVED
+   *  and words a person can read (NOTES_NOT_MOVED_MESSAGE), which the host shows (DSN R12, Opus R12 nit 1). */
+  const importLegacy = async (key: string, doc: WorldDoc, tx?: StoreTx, strict = false): Promise<void> => {
+    if (doc.savedByNewer) return
+    const legacy = snapshotNotes(doc)
+    if (covered(key, legacy)) return
     try {
       await annotations.addMissing(key, legacy, tx)
-      imported.add(key)
+      markMoved(key, legacy)
+      warned.delete(key)
     } catch (err) {
-      console.warn(`[annotations] a world's notes from before could not be moved into the store; they are tried again: ${String(err)}`)
-      if (strict) throw err
+      if (!warned.has(key)) console.warn(`[annotations] a world's notes from before could not be moved into the store; they are tried again: ${String(err)}`)
+      warned.add(key)
+      if (strict) throw Object.assign(new Error(NOTES_NOT_MOVED_MESSAGE), { code: 'NOTES_NOT_MOVED' })
     }
   }
   /** DSN R10 (D10-2): a project snapshot as saved: its compiled claims only (isCompiledClaim), so no note is ever read back
-   *  from it. DSN R11 (Codex R8 HIGH :1998, Opus R11 B1): until the key's notes from before have moved, the file this save
-   *  replaces is read first and its notes moved; a save that cannot move them is refused, so the file keeps them and the
-   *  next load or save tries again. Once moved (or found none), a save asks nothing of the store. */
+   *  from it. DSN R11 (Codex R8 HIGH :1998, Opus R11 B1), R12 (D12-2): it replaces the snapshot on disk only when that one's
+   *  notes moved (or it holds none), checked just before the rename (WorldSaveOptions.replaces). One whose notes have not
+   *  moved has them moved first, and the save is tried again; a save that cannot move them is refused (NOTES_NOT_MOVED),
+   *  so the file keeps them and the next load or save tries again. */
   const saveProject = async (doc: WorldDoc, opts?: Parameters<WorldStore['save']>[1]): Promise<void> => {
     const key = doc.projectKey
-    if (!imported.has(key)) {
-      const old = await store.load(key, opts?.tx ? { tx: opts.tx } : undefined)
-      if (old) await importLegacy(key, old, opts?.tx, true)
-    }
     const keep = <T extends { claims: Claim[] }>(item: T): T => ({ ...item, claims: item.claims.filter(isCompiledClaim) })
     const out = { ...doc, buildings: doc.buildings.map(keep), edges: doc.edges.map(keep) }
-    await store.save(out, opts)
+    const replaces = (onDisk: WorldDoc | null): boolean => onDisk === null || covered(key, snapshotNotes(onDisk))
+    for (let tries = 1; ; tries++) {
+      try {
+        await store.save(out, { ...opts, replaces })
+        break
+      } catch (err) {
+        if (codeOf(err) !== SNAPSHOT_CHANGED || tries === MAX_SAVE_TRIES) throw err
+        const old = await store.load(key, opts?.tx ? { tx: opts.tx } : undefined)
+        if (old) await importLegacy(key, old, opts?.tx, true)
+      }
+    }
     // The store marks a newer version's world on the doc it saves: the caller's doc is that world too.
     if (out.savedByNewer) doc.savedByNewer = true
   }
