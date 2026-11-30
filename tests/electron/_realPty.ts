@@ -6,13 +6,13 @@
 import { createRequire } from 'module'
 import { randomBytes } from 'crypto'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { delimiter, join } from 'path'
+import { delimiter, dirname, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { killProcessTree } from '../../src/main/processTree'
-import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationEnv, integrationFile, integrationLaunch } from '../../src/main/shellIntegration'
+import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
 import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
@@ -40,7 +40,7 @@ export function loadPty(): PtyModule | null {
 
 export interface ShellSpec {
   /** The name Termpolis gives this shell's terminal type (familyOf reads it). */
-  shellType: 'gitbash' | 'bash' | 'powershell' | 'cmd'
+  shellType: 'gitbash' | 'bash' | 'zsh' | 'powershell' | 'cmd'
   family: ShellFamily
   file: string
   args: string[]
@@ -60,17 +60,27 @@ export function shellsHere(): ShellSpec[] {
     if (existsSync(cmd)) out.push({ shellType: 'cmd', family: 'cmd', file: cmd, args: [] })
     return out
   }
-  // A bash that says when it takes a line (4.4 and later): the switch types nothing into an older one (HOLD-C R8 HC-8), and macOS's own
-  // /bin/bash is 3.2, so Homebrew's bash comes first there. With none such, the first bash found (its switch cases then fail, as the
-  // app's switch refuses there).
+  // macOS's terminals of Termpolis's are zsh (HOLD-C R8 HC-8/HC-9: its built-in profiles start zsh), started as terminalManager.ts
+  // starts it (--login), and its own /bin/bash is 3.2, into which the switch types nothing: the harness runs zsh there, and a bash only
+  // when one that says when it takes a line (4.4 and later, Homebrew's) is installed. Linux runs its bash.
+  if (process.platform === 'darwin') {
+    if (existsSync('/bin/zsh')) out.push({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
+    out.push(...bashesHere().filter((s) => bashHooked(s.file)))
+    return out
+  }
+  return bashesHere()
+}
+
+/** This machine's bash, for the tests about bash itself: one that says when it takes a line (4.4 and later) when there is one, else the
+ *  first found (macOS's 3.2). Off Windows. */
+export function bashesHere(): ShellSpec[] {
   const found = ['/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'].filter((f) => existsSync(f))
   const file = found.find(bashHooked) ?? found[0]
-  if (file) out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '-i'] })
-  return out
+  return file ? [{ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '-i'] }] : []
 }
 
 /** Whether the bash at `file` is 4.4 or later (it has PS0, so Termpolis's integration prints its accepted mark). */
-function bashHooked(file: string): boolean {
+export function bashHooked(file: string): boolean {
   try {
     const [major, minor] = execFileSync(file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
     return major > 4 || (major === 4 && minor >= 4)
@@ -156,11 +166,15 @@ export class RealTerminal {
       // Each shell gets its integration file and its start as terminalManager.ts gives them (integrationLaunch): bash its rcfile, which
       // takes the nonce out of the environment before any startup file runs (HOLD-C R8 H8-5) and reads ~/.bashrc of the HOME the test
       // set. No --norc: it would keep bash from reading the rcfile too, and its marks would carry no nonce.
-      const kind: ShellKind = shell.family === 'posix' ? 'bash' : shell.family === 'cmd' ? 'cmd' : 'powershell'
+      // zsh gets its folder of start-up files (ZDOTDIR), all of them written as terminalManager.ts writes them (integrationFileSet).
+      const kind: ShellKind = shell.shellType === 'zsh' ? 'zsh' : shell.family === 'posix' ? 'bash' : shell.family === 'cmd' ? 'cmd' : 'powershell'
       const file = integrationFile(kind)!
       this.dir = mkdtempSync(join(tmpdir(), 'termpolis-realpty-'))
       const path = join(this.dir, file.name)
-      writeFileSync(path, file.content)
+      for (const f of integrationFileSet(file, path)) {
+        mkdirSync(dirname(f.path), { recursive: true })
+        writeFileSync(f.path, f.content)
+      }
       const base = { ...env }
       if (kind === 'bash') delete base.PROMPT_COMMAND
       const launch = integrationLaunch(kind, shell.args, path)
