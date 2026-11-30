@@ -20,6 +20,7 @@ import {
   reindexWatchedChange,
   graphKeyForRoot,
   codeGraphSweepCounters,
+  codeGraphReady,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
 import { execFileSync } from 'child_process'
@@ -161,18 +162,22 @@ describe('codeGraph store', () => {
     expect(stats.symbols).toBe(1) // only ok.ts indexed
   })
 
+  // WP6 W5: a project's graph, built from its folder (the unkeyed graph names no project, so a load keeps none of it).
   it('persists and reloads the graph (edges rebuilt from disk)', async () => {
+    const root = path.join(dir, 'repo')
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(root, A), aSrc)
+    fs.writeFileSync(path.join(root, B), bSrc)
+    const key = graphKeyForRoot(root)
     initCodeGraph(dir)
-    indexFileContent(A, aSrc)
-    indexFileContent(B, bSrc)
-    rebuildEdges()
-    await persistCodeGraph()
-    expect(fs.existsSync(path.join(dir, 'code-graph.json'))).toBe(true)
+    await buildCodeGraph({ listFiles: async () => [path.join(root, A), path.join(root, B)], readFile: (f) => fs.promises.readFile(f, 'utf8'), root }, key)
+    expect(fs.existsSync(path.join(dir, `code-graph-${key}.json`))).toBe(true)
 
     _resetCodeGraphForTests()
     initCodeGraph(dir) // reload
-    expect(codeGraphStats().symbols).toBe(3)
-    expect(codeCallers('beta').map((s) => s.name)).toContain('alpha') // edges rebuilt on load
+    await codeGraphReady() // the saved paths are confined to the saved folder first (W5)
+    expect(codeGraphStats(key).symbols).toBe(3)
+    expect(codeCallers('beta', key).map((s) => s.name)).toContain('alpha') // edges rebuilt on load
   })
 
   // The one synchronous tail left behind when the rest of this file was moved onto setImmediate
@@ -261,15 +266,20 @@ describe('reindexWatchedChange (watch action: incremental + full-sweep fallback)
   it('incrementally indexes the changed files, resolving relative paths against root', async () => {
     const root = path.join(dir, 'repo')
     const key = graphKeyForRoot(root)
+    // The project has a graph: an edit with none starts the full build instead (W5-1, codeGraphW5.test.ts).
+    await buildCodeGraph({ listFiles: async () => [path.join(root, B)], readFile: async () => bSrc, root }, key)
     await reindexWatchedChange(root, ['src/a.ts'], async () => aSrc)
     expect(codeSymbols('alpha', 50, key).map((s) => s.file)).toContain(path.join(root, 'src/a.ts'))
   })
 
-  // WP6 W4-3: the watched folder is the project's root, so Explore reads a watched file's source with no full build.
+  // WP6 W4-3: the watched folder is the project's root, so Explore reads a watched file's source. With no graph yet the
+  // change starts the full build of that folder (W5-1). A regression pin for the root: it held before W5 too.
   it('a watched change makes its folder the project root that Explore reads inside', async () => {
     const root = path.join(dir, 'watched')
     fs.mkdirSync(path.join(root, 'src'), { recursive: true })
     fs.writeFileSync(path.join(root, 'src/a.ts'), aSrc)
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '-A'], { cwd: root })
     const key = graphKeyForRoot(root)
     await reindexWatchedChange(root, ['src/a.ts'], async (f) => fs.promises.readFile(f, 'utf8'))
     expect((await codeExplore('alpha', undefined, key))?.source).toContain('function alpha')

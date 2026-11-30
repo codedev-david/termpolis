@@ -333,7 +333,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -2781,14 +2781,16 @@ function buildGraphFor(root: string) {
 }
 /** Background indexes started for a first world, one per graph key at a time. */
 const worldGraphBuilds = new Map<string, Promise<void>>()
-function indexInBackground(root: string): void {
+function indexInBackground(root: string): Promise<void> {
   const key = graphKeyForRoot(root)
-  if (worldGraphBuilds.has(key)) return
+  const running = worldGraphBuilds.get(key)
+  if (running) return running
   const run = buildGraphFor(root)
     .then(() => undefined)
     .catch((e: unknown) => console.error('[world] background index failed:', (e as Error)?.message ?? e))
     .finally(() => worldGraphBuilds.delete(key))
   worldGraphBuilds.set(key, run)
+  return run
 }
 
 // Native code-graph IPC (for the app UI / on-demand build + structural queries).
@@ -2800,7 +2802,7 @@ ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
 })
 ipcMain.handle('memory:anomalies', async (_, opts?: { limit?: number }) => { try { return ok({ anomalies: getAnomalies(opts?.limit ?? 100), total: anomalyCount() }) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:stats', async () => { try { return ok(codeGraphStats()) } catch (e: any) { return err(e.message) } })
-ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(await codeExplore(opts?.query || '')) } catch (e: any) { return err(e.message) } })
+ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(await exploreOrWaiting(opts?.query || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:search', async (_, opts: { query?: string; limit?: number }) => { try { return ok(codeSymbols(opts?.query, opts?.limit ?? 50)) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:callers', async (_, opts: { name: string }) => { try { return ok(codeCallers(opts?.name || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:impact', async (_, opts: { name: string }) => { try { return ok(codeImpact(opts?.name || '')) } catch (e: any) { return err(e.message) } })
@@ -2952,6 +2954,12 @@ const worldClient = createWorldClient(undefined, {
   // nothing to map (WP4b F-R9: empty, no language Lumopolis maps, or it cannot be read).
   snapshot: async (root): Promise<GraphSnapshot> => {
     const key = graphKeyForRoot(root)
+    // The folder the pane opened is the project's (WP6 W5-3): another folder of the same key that claimed it first is
+    // set aside, and its graph is built again below from this one. A saved graph still being confined is waited for,
+    // for GRAPH_LOAD_WAIT_MS at most (a realpath on a hung mount must not hold the world): after that it reads as stale.
+    const until = Date.now() + GRAPH_LOAD_WAIT_MS
+    await openedInPane(root, GRAPH_LOAD_WAIT_MS)
+    await graphLoaded(key, Math.max(0, until - Date.now()))
     // graphSnapshot reads the in-memory graph only: no file or database access on this path. While a sweep of
     // the project is under way the graph holds only the files read so far (a terminal opened in the folder
     // starts one), and a world compiled from that would map part of the project: the world lists it itself. A graph
@@ -3297,7 +3305,7 @@ ipcMain.handle('brain:import', async () => {
     try { initCompetence(ud) } catch { /* best effort */ }
     try { initIdentity(ud) } catch { /* best effort */ }
     try { initMetrics(ud) } catch { /* best effort */ }
-    try { initCodeGraph(ud) } catch { /* best effort */ }
+    try { initCodeGraph(ud, { rebuild: indexInBackground }) } catch { /* best effort */ }
     return ok({ canceled: false, memoriesImported: res.memoriesImported, edgesImported: res.edgesImported, restored: res.restored })
   } catch (e: any) { return err(e.message) }
 })
@@ -5049,7 +5057,7 @@ async function semanticPoolOptions(
       },
       // Native code graph — structural "what/where" over the repo (complements the semantic
       // "roughly where is X" of memory_search). Read-only queries over the pre-indexed graph.
-      codeExplore: (opts) => codeExplore(opts.query),
+      codeExplore: (opts) => exploreOrWaiting(opts.query),
       codeCallers: (opts) => codeCallers(opts.name),
       codeCallees: (opts) => codeCallees(opts.name),
       codeImpact: (opts) => codeImpact(opts.name),
@@ -5428,7 +5436,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData')) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { rebuild: indexInBackground }) // native code graph: load any persisted structural graph
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;

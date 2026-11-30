@@ -22,7 +22,7 @@ import {
   graphSnapshot,
   codeGraphSweepCounters,
   reindexPaths,
-  indexFileContent,
+  reindexWatchedChange,
   CODE_GRAPH_VERSION,
   ALL_REPOS,
   _resetCodeGraphForTests,
@@ -109,17 +109,27 @@ describe('per-repo code graph (C1)', () => {
   })
 
   it('persists and reloads per-repo graphs independently', async () => {
+    // Real folders: a load confines every saved path to the folder saved with it (W5), and a path not on disk goes.
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-reload-')))
+    made.push({ base, links: [] })
+    const repos = [['alpha', 'a.ts', aSrc], ['beta', 'b.ts', bSrc]].map(([name, file, src]) => {
+      const root = path.join(base, name)
+      fs.mkdirSync(root)
+      fs.writeFileSync(path.join(root, file), src)
+      return { root, key: graphKeyForRoot(root), file: path.join(root, file) }
+    })
     initCodeGraph(dir)
-    await buildRepo(keyA, '/repos/alpha/a.ts', aSrc)
-    await buildRepo(keyB, '/repos/beta/b.ts', bSrc)
+    for (const r of repos) await buildCodeGraph({ listFiles: async () => [r.file], readFile: (f) => fs.promises.readFile(f, 'utf8'), root: r.root }, r.key)
 
     _resetCodeGraphForTests()
     initCodeGraph(dir) // reload from disk
+    await codeGraphReady()
 
-    expect(codeGraphStats(keyA).symbols).toBe(2)
-    expect(codeGraphStats(keyB).symbols).toBe(2)
-    expect(codeCallers('shared', keyA).map((s) => s.name)).toEqual(['alpha']) // A's edges
-    expect(codeCallers('shared', keyB).map((s) => s.name)).toEqual(['beta']) // B's edges — not clobbered
+    const [a, b] = repos
+    expect(codeGraphStats(a.key).symbols).toBe(2)
+    expect(codeGraphStats(b.key).symbols).toBe(2)
+    expect(codeCallers('shared', a.key).map((s) => s.name)).toEqual(['alpha']) // A's edges
+    expect(codeCallers('shared', b.key).map((s) => s.name)).toEqual(['beta']) // B's edges — not clobbered
   })
 
   // WP6 fix round 2, W2-3 (P19/F09 upgrade): a graph saved before WP6 left an oversized file out and kept a file
@@ -154,6 +164,7 @@ describe('per-repo code graph (C1)', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ version: CODE_GRAPH_VERSION, root: p.proj })
     _resetCodeGraphForTests()
     initCodeGraph(dir)
+    await codeGraphReady() // confined to the folder saved with it (W5) first
     expect(graphStale(p.key)).toBe(false)
     expect(codeGraphStats(p.key).symbols).toBe(1)
     // The folder saved with it bounds Explore's reads (W4-3), so Explore reads the source after a restart.
@@ -232,10 +243,12 @@ describe('per-repo code graph (C1)', () => {
       expect(held()).toEqual(nothing)
       expect(graphSnapshot(p.key, p.proj, { structureOnly: true }).files).toEqual([])
     }
-    // A well-formed graph of this format is current, from the moment it loads.
+    // A well-formed graph of this format is current once it is confined to its project (W5: stale until then).
     _resetCodeGraphForTests()
     fs.writeFileSync(file, JSON.stringify({ version: CODE_GRAPH_VERSION, symbols: [good], imports: [[f, ['./b']]] }))
     initCodeGraph(dir)
+    expect(graphStale(p.key)).toBe(true)
+    await codeGraphReady()
     expect(graphStale(p.key)).toBe(false)
     expect(graphSnapshot(p.key, p.proj, { structureOnly: true }).fileImports).toEqual({ 'in.ts': ['./b'] })
     // A newer graph of the wrong shape: one full build saves this format.
@@ -371,11 +384,13 @@ describe('per-repo code graph (C1)', () => {
     expect(atRead).toEqual(['inside'])
     expect(codeSymbols('', 50, p.key).map((s) => s.name).sort()).toEqual(['bee', 'inside'])
     expect(graphStale(p.key)).toBe(true)
-    // A graph indexed while one is being confined stands: the confined one is not put over it.
+    // A graph built while one is being confined stands: the confined one is not put over it. (W5-1: it is a full build;
+    // an edit alone never makes a graph.)
     initCodeGraph(dir)
-    indexFileContent(path.join(p.proj, 'c.ts'), 'export function sea() { return 1 }', p.key)
+    const sea = path.join(p.proj, 'c.ts')
+    await buildCodeGraph({ listFiles: async () => [sea], readFile: async () => 'export function sea() { return 1 }', root: p.proj }, p.key)
     await codeGraphReady()
-    expect(codeSymbols('', 50, p.key).map((s) => s.name)).toEqual(['sea'])
+    expect({ names: codeSymbols('', 50, p.key).map((s) => s.name), stale: graphStale(p.key) }).toEqual({ names: ['sea'], stale: false })
   })
 
   // R3-2 with a saved graph being confined when the build starts: the build is under way from its call, through its wait
@@ -424,6 +439,9 @@ describe('per-repo code graph (C1)', () => {
   // WP6 fix round 4, W4-3: Explore reads inside the folder the project was built from, never one worked out from a
   // graph path. On a volume that tells case apart, `repo` and `Repo` are two folders, and where names fold case (as
   // macOS's do) they share a key: a path under `Repo` in `repo`'s graph is not read as `repo`'s.
+  // Linux only: of the three runners, only Linux's volume tells case apart by default (APFS on macOS and NTFS on
+  // Windows fold it, so `repo` and `Repo` would be one folder there and the test would prove nothing). The platform is
+  // faked as darwin so that the key folds case as it does on a Mac, the one platform where both can meet.
   it.runIf(process.platform === 'linux')('W4-3: Explore never reads a sibling folder that shares the project key and differs only in case', async () => {
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-case-')))
     made.push({ base, links: [] })
@@ -440,6 +458,11 @@ describe('per-repo code graph (C1)', () => {
       expect(graphKeyForRoot(upper)).toBe(key) // control: the two folders share a key
       const read = (f: string) => fs.promises.readFile(f, 'utf8')
       await buildCodeGraph({ listFiles: async () => [path.join(lower, 'a.ts')], readFile: read, root: lower }, key)
+      // Through the production paths, the sibling's watcher event and its build are refused (W5-3: codeGraphW5.test.ts).
+      await reindexWatchedChange(upper, ['secret.ts'], read)
+      await buildCodeGraph({ listFiles: async () => [path.join(upper, 'secret.ts')], readFile: read, root: upper }, key)
+      expect(await codeExplore('secretFn', undefined, key)).toBeNull()
+      // Indexed past those gates (reindexPaths names no folder), the sibling's file is still never read for Explore.
       await reindexPaths([path.join(upper, 'secret.ts')], read, key)
       const secret = await codeExplore('secretFn', undefined, key)
       expect({ name: secret?.symbol.name, source: secret?.source }).toEqual({ name: 'secretFn', source: '' })

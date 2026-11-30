@@ -94,6 +94,7 @@ describe('W4-2: the swap never takes in what the fill read of a path the watcher
     expect({ names: names(), files: files() }).toEqual({ names: [], files: [] })
   })
 
+  // A regression pin (R4 NIT): it passed before R3-2 too, where the fill also overwrote the edit.
   it('an edit made before the fill reads a file is overwritten by the fill, which read it later', async () => {
     const g = holdParse('/repo/first.ts')
     const build = buildCodeGraph({
@@ -173,6 +174,7 @@ describe('W4-2: full builds of one project can overlap, and share the revisions 
   })
 })
 
+// A regression pin (R4 NIT): the build won before W4-1 too; at ffbce543 it is red only because codeGraphReady is new.
 describe('W4-1: a build that installs its graph while a saved one is still being confined keeps it', () => {
   it('the confined graph is thrown away, and the graph stays the build\'s', async () => {
     const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-race-')))
