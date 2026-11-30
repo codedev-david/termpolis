@@ -312,6 +312,8 @@ Anything listening on a TCP port is never marked stuck — it may be a server yo
 
 Scanning happens only when you press **Scan** or **Refresh** — never when the tab opens, and never on a timer. A scan reads every process's command line and the TCP port table, which endpoint-security software logs as discovery (v1.54.3). Termpolis itself, the programs that launched it, and its own windows and terminal shells are never listed. Processes in other Windows sessions (other users' processes on macOS and Linux) are not listed; elevated ones can only be killed from an elevated Termpolis.
 
+From 1.63.3 a scan on Windows no longer gives up after 120 seconds. On some managed PCs Windows' process details service (WMI) takes minutes to answer, so the scan now gives it up to 3 minutes, counted from when PowerShell is running. While a scan runs the tab counts the wait (*Waiting on Windows… N s*; *Scanning… N s* on macOS and Linux) and has a **Cancel** button, which stops the scan's commands and keeps the last list on screen. If WMI still has not answered, the tab shows a basic list instead, read from the process list alone: Git and AI agent programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command lines and parent processes nothing in it can be checked, so nothing is marked stuck and nothing can be ended from it; press **Refresh** to try again. A scan whose PowerShell gives no answer at all fails after 5 minutes.
+
 ---
 
 ## Voice Dictation
