@@ -2504,6 +2504,23 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(script).toContain('}).AddArgument(0); ')
   })
 
+  it('writes nothing in FullLanguage before switching its output to UTF-8, since PowerShell keeps the encoding of its first write', () => {
+    // Windows PowerShell 5.1 fixes a redirected stdout's encoding at the first thing written. After any output the
+    // UTF-8 line has no effect, and names come out in the console's code page (a hosted runner wrote é as 0x82 and 表
+    // as ?). So the script opens with the language-mode guard, and FullLanguage only assigns until the UTF-8 line.
+    const UTF8 = 'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; '
+    const ASSIGNS = /^(try \{ )?(\$\w+|\[[\w.]+\]::\w+(\(\))?(\.\w+)*) ?= ?'[^';]*'( \} catch \{\})?$/
+    const script = windowsScanScript(0, 4242)
+    expect(script.startsWith(GUARD)).toBe(true)
+    const full = fullLanguage(script)
+    expect(full.split(UTF8).length).toBe(2)
+    const before = full.slice(0, full.indexOf(UTF8)).split(';').map((t) => t.trim()).filter((t) => t)
+    expect(before).toEqual(["$ErrorActionPreference='SilentlyContinue'", "try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}"])
+    for (const t of before) expect(t, t).toMatch(ASSIGNS)
+    // A statement that writes (a string, a cmdlet's output) is not an assignment.
+    for (const t of ["'TERMPOLIS-MODE x'", 'Get-Date', '$x', "$x = 'a'; 'b'"]) expect(t, t).not.toMatch(ASSIGNS)
+  })
+
   it('puts only a whole number of seconds into the script for the test delay', () => {
     expect(windowsScanScript(130)).toContain('}).AddArgument(130); ')
     expect(windowsScanScript(2.9)).toContain('}).AddArgument(2); ')
