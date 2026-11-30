@@ -390,8 +390,6 @@ export interface MotionState {
   discAngle: number; sweep: number; dustDrift: number
   /** The lines each ribbon draws (look spec §3.2), and the pulse head's line and how far along it the head is (past 1, its tail runs out). */
   ribbons: { solid: string[]; dashed: string[] }
-  /** How many ribbon meshes are drawn: one per ribbon that holds a line, so never more than two, however many lines. */
-  ribbonDraws: number
   pulseHead: { edge: string; t: number } | null
 }
 /**
@@ -3586,7 +3584,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         sweep: stageMotion.sweep,
         dustDrift: stageMotion.dustDrift,
         ribbons: { solid: ribbonIds(0), dashed: ribbonIds(1) },
-        ribbonDraws: ribbons.filter((rb) => rb.mesh.visible).length,
         pulseHead: pulseAnim ? { edge: pulseAnim.edge, t: pulseAnim.t } : null,
       }
     },
