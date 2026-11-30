@@ -48,6 +48,7 @@ export const LOOK_SHOT_MS = 16
  * on a runner three times slower; the unit-cap test logs each OS's step times (its "step wall ms" line). A step goes
  * past the cap only by the one piece it begins with, which cannot be split: a ray at one object (a line's pick tube,
  * 728 units), an end's probe points (432 at the 12 floors a building has at most), a chain of matrices. The sort of a
- * ray's hits is no such piece: it is charged a unit a hit and spread over steps (Round 14).
+ * ray's hits and the pick's two scans of them are no such piece: each is charged a unit a hit it looks at and spread over
+ * steps (Rounds 14 and 15).
  */
 export const LOOK_UNITS = 16000

@@ -2678,15 +2678,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // with nothing searched. A new framing or layout (the rig needs its shot at once) searches in its own task for up to
     // LOOK_SHOT_MS (Round 12, LR-4), and the rest of its search goes on the same way, a slice a frame.
     // A check is one from the start (`state`), its first step still to come: a resize's settle drops it, and checks the
-    // look re-aimed to the size that held, as it does one under way (Round 14). (So no check ever goes on at a view other
-    // than its own: a view changes only by a resize, whose settle drops it, or a panel's change, which asks for the shot
-    // again and drops it there.)
-    const held = kept && shot ? { kept, shot } : null
+    // look re-aimed to the size that held, as it does one under way (Round 14). A check that failed goes on as a search,
+    // which a settle resumes (not a check by then), and begun over (onePose: a view or pose changed since) it is a check
+    // again: of the kept look re-aimed to the view then, never of the shot re-aimed to the view it began at (Opus R14-1).
+    const held = kept ?? null
     const best: { shot: Shot | null } = { shot: null }
     const state = { held: held !== null }
     const run = onePose(() => {
       state.held = held !== null
-      return held ? lineLook(held.kept, e, held.shot, from, state) : lineSearch(e, from, best)
+      if (!held) return lineSearch(e, from, best)
+      const { pos, target } = reaim(held, fitAspect(), fitFov(), fit)
+      return lineLook(held, e, { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) }, from, state)
     })
     const out = sliceOf(run, t0 + (recheck ? lookSliceMs : lookShotMs), 0)
     if (out) return out.held ? { pos: out.pos, target: out.target } : keepLine(key, out)
@@ -2936,12 +2938,30 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * except that a node just behind an edge's fat pick tube (within PICK_NODE_EPS) still wins: a conduit runs into the
    * building it ends at, and its tube must not swallow clicks on that building's face. Each line tested is charged its
    * points (touches), the point's place on the line its matrices, and the end a click snaps to its search (nodeNear).
+   * Each hit looked at is a unit, in each of the two scans (the nearest building, then the line in front of it), so a
+   * crowded ray's scans are spread over steps as its sort is (Round 15).
    */
   function* pickOf(hits: THREE.Intersection[], aim: () => void): Generator<void, RenderPick | null, void> {
-    const node = hits.find((h) => typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds))
+    let node: THREE.Intersection | undefined
+    for (const h of hits) {
+      if (full(1)) {
+        yield
+        aim()
+      }
+      units++
+      if (typeof h.object.userData.nodeId === 'string' || Array.isArray(h.object.userData.slabIds)) {
+        node = h
+        break
+      }
+    }
     // In front of a building, only a line the ray really touches counts (LINE_REACH).
     let edge: THREE.Intersection | undefined
     for (const h of hits) {
+      if (full(1)) {
+        yield
+        aim()
+      }
+      units++
       if (typeof h.object.userData.edgeId !== 'string') continue
       if (!node || node.distance <= h.distance) { edge = h; break }
       const rec = edges.get(h.object.userData.edgeId as string) as EdgeRec // a pick tube is always its line's (both are rebuilt together)
@@ -3257,6 +3277,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * or fitted (the observer not yet told of a change, Round 10 and 11, Codex: a fit at a stale size leaves the canvas
    * blank until a redraw), nothing is fitted or searched and the settle is armed again, the check still owed. It is
    * named on the page's timeline (LOOK_CHECK_MEASURE), its own and wall time logged apart by the drag check.
+   * So a search under way never lands while a divider is dragged without pause: each resize pauses it and arms the
+   * settle afresh, and it goes on, begun again at the size that held (onePose), only once the size has held for
+   * BUFFER_SETTLE_MS. That is by design (Codex R15, the lead's ruling): a look fitted to a size the drag passes through
+   * would be wrong a frame later, and each frame of the drag re-aims the camera's look to its size meanwhile.
    */
   const armSettle = (): void => {
     arm('settle', () => {

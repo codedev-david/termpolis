@@ -3,10 +3,14 @@
 // lands in (Codex R14 High, Opus R13-1), a check queued before its first step included (Codex R14 Medium). The sort of
 // a ray's hits is work like any other, a unit a hit spread over steps (Codex R14 Medium, Opus R13-5), and after each of
 // its yields the shared ray is aimed again before a hit is judged on it (Codex R14 Medium, Opus R13-2).
+// Round 15: a check that failed and went on searching, begun over at a new view, checks the kept look re-aimed to that
+// view (Opus R14-1); the pick's scans of a ray's hits are spread over steps as their sort is (Codex R15 Medium, Opus
+// R14-3); the merge's order of tied hits is read as the pick reads them (Codex R15 Low, Opus R14-4); and a search waits
+// out a divider's drag (Codex R15 Medium and Opus R14-2, as designed by the lead's ruling).
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
+import { BUFFER_SETTLE_MS, LOOK_UNITS } from '../../../src/renderer/src/world/engine/bufferFit'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, conduit, DEFAULT_OPTS, district, resizeHost, sceneOf, smallText, withData, withHarness } from './threeHarness'
 
@@ -282,40 +286,198 @@ describe('Round 14, Codex R14 Medium and Opus R13-5: the sort of a crowded ray i
     }
   })
 
-  it("hits at one distance in different batches keep the order they were cast in: a cap of a unit lands where the search in one go does", () => {
-    // Every object a ray is cast at is hit, at its distance from the ray's start rounded to 40 (many ties, which way
-    // they fall changing from look to look), a batch's hits sorted as three's are, with one more hit past them all: so
-    // a cap of one unit, a batch an object, leaves ties across batches for the merge to order.
-    const land = (over: Partial<Opts>): Cam => {
-      fakeTimers()
-      const { r } = setup(800, Infinity, Infinity, over, lines())
-      const cast = THREE.Raycaster.prototype.intersectObjects
-      const box = new THREE.Box3()
-      const c = new THREE.Vector3()
-      const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
-        cast.apply(this, a)
-        const out = (a[0] as THREE.Object3D[]).map((o) => {
-          box.setFromObject(o).getCenter(c)
-          return { distance: Math.round(this.ray.origin.distanceTo(c) / 40) * 40, point: c.clone(), object: o } as THREE.Intersection
-        }).sort((p, q) => p.distance - q.distance)
-        out.push({ distance: 1e6, point: new THREE.Vector3(), object: new THREE.Object3D() } as THREE.Intersection)
-        return out
-      } as typeof cast)
-      try {
-        r.setCardReserve(380, 100)
-        r.stopChanges() // a new pose: the world measured again
-        void r.frame(['e'], false)
-        settleAll()
-        h.frames.run(400)
-        return r.getCamera()
-      } finally {
-        spy.mockRestore()
-        r.dispose()
-        vi.useRealTimers()
-      }
+  it('hits at one distance cast in two batches, [2a, 3] then [1, 2b], the merge paused between its steps: the pick reads them 1, 2a, 2b, 3 (Codex R15 Low)', () => {
+    fakeTimers()
+    let n = 0
+    const { r } = setup(800, Infinity, Infinity, { lookUnits: 1, lookStep: () => { n++ } })
+    const order: string[] = []
+    const sorted: number[] = [] // the step each of their distances was read in
+    const hit = (name: string, d: number): THREE.Intersection => {
+      const o = new THREE.Object3D()
+      const out = { point: new THREE.Vector3() } as THREE.Intersection
+      Object.defineProperty(out, 'distance', { get: () => { sorted.push(n); return d } })
+      Object.defineProperty(out, 'object', { get: () => { if (!order.includes(name)) order.push(name); return o } })
+      return out
     }
-    const whole = land({})
-    const one = land({ lookUnits: 1 })
-    expect(one).toEqual(whole)
+    // The search's first ray (a cap of a unit: a batch an object) is served the two batches, its other batches nothing.
+    const batches = [[hit('2a', 2), hit('3', 3)], [hit('1', 1), hit('2b', 2)]]
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    let first: string | null = null
+    let served = 0
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      const key = [...this.ray.origin.toArray(), ...this.ray.direction.toArray()].join()
+      if (first === null) first = key
+      return key === first ? batches[served++] ?? [] : real
+    } as typeof cast)
+    try {
+      void r.frame(['e'], true) // the search whole in the framing's own task
+      expect(served).toBeGreaterThanOrEqual(2) // both batches cast
+      expect(new Set(sorted).size).toBeGreaterThan(2) // the sort spread over steps (a yield between each two of its units)
+      expect(order).toEqual(['1', '2a', '2b', '3'])
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('Round 15, Opus R14-1: a check that failed and went on searching, begun over at a new view, checks the kept look re-aimed to that view', () => {
+  /**
+   * The line framed and kept at 800 by 600, then a card opened, its look's check made to fail (every probe ray meets a
+   * building that is no end first, until the search the check goes on to begins) and the view, the search under way,
+   * resized to 1200 (`first` false); or the view resized to 1200 first and the card opened then, its check not made to
+   * fail (`first`): where the camera ends.
+   */
+  const land = (first: boolean): Cam => {
+    fakeTimers()
+    let searched = 0
+    let blocking = false
+    const block = new THREE.Object3D()
+    block.userData.nodeId = 'nowhere'
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      return blocking ? [{ distance: 1e-6, point: new THREE.Vector3(), object: block } as THREE.Intersection, ...real] : real
+    } as typeof cast)
+    const { r, resize } = setup(800, Infinity, 0, { lookUnits: 1, lookSearch: () => { searched++; blocking = false } })
+    try {
+      void r.frame(['e'], true)
+      settleAll()
+      if (first) {
+        resize(1200)
+        settleAll()
+      }
+      const n = searched
+      blocking = !first
+      r.setCardReserve(380, 100)
+      if (!first) {
+        for (let i = 0; i < 3000 && searched === n; i++) cycle(1)
+        expect(searched).toBe(n + 1) // the check failed and its search began
+        cycle(2)
+        const k = searched
+        resize(1200) // the search under way
+        expect(searched).toBe(k)
+      }
+      settleAll()
+      h.frames.run(400)
+      return r.getCamera()
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+
+  it('the look it lands on is the one the card opened at 1200 lands on, not the 800 look re-aimed', () => {
+    const fresh = land(true)
+    const resumed = land(false)
+    for (let k = 0; k < 3; k++) {
+      expect(resumed.pos[k]).toBeCloseTo(fresh.pos[k], 4)
+      expect(resumed.target[k]).toBeCloseTo(fresh.target[k], 4)
+    }
+  })
+})
+
+describe("Round 15, Codex R15 Medium and Opus R14-3: the pick's scans of a crowded ray's hits are spread over steps as its sort is", () => {
+  it('20000 hits in front of every building a probe ray meets: no step reads a hit it has not spent a unit on, and a step at LOOK_UNITS reads no more', () => {
+    const steps: { units: number; read: number }[] = []
+    const read = new Set<number>()
+    const { r } = setup(800, Infinity, Infinity, { lookStep: (u) => { steps.push({ units: u, read: read.size }); read.clear() } })
+    fakeTimers()
+    // No building or line: both scans (the nearest building, then a line in front of it) look at every one of them.
+    const thing = new THREE.Object3D()
+    const crowd = Array.from({ length: 20000 }, (_, i) => {
+      const out = { distance: 1e-9 * (i + 1), point: new THREE.Vector3() } as THREE.Intersection
+      Object.defineProperty(out, 'object', { get: () => { read.add(i); return thing } })
+      return out
+    })
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    let crowded = 0
+    let on = false
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      const real = cast.apply(this, a)
+      if (!on || crowded >= 3) return real
+      crowded++
+      return [...real, ...crowd]
+    } as typeof cast)
+    try {
+      steps.length = 0
+      on = true
+      void r.frame(['e'], true) // the search whole in the framing's own task
+      on = false
+      expect(crowded).toBeGreaterThan(0)
+      expect(steps.filter((s) => s.read > s.units)).toEqual([])
+      expect(steps.some((s) => s.units === LOOK_UNITS && s.read > 0)).toBe(true) // a step the scans filled to the cap
+      expect(Math.max(...steps.map((s) => s.units))).toBeLessThanOrEqual(LOOK_UNITS)
+      h.frames.run(400)
+      expect(r.getCamera().target[0]).toBeCloseTo(0, 1) // the crowd changed no pick
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("Round 15, Codex R15 Medium and Opus R14-2 (as designed, the lead's ruling): a search waits out a divider's drag and lands fitted to the size that held", () => {
+  /**
+   * The line framed at 1200 by 600 and its search under way (just after its first ray), then either dragged down to 600
+   * a frame (16 ms) at a time, 20 wide a frame (`drag`), or made 600 wide at once before any step (a search begun at
+   * the size that held): where the camera ends. Dragged, no step is taken while the drag goes on, nor until the size
+   * has held for BUFFER_SETTLE_MS.
+   */
+  const land = (drag: boolean): Cam => {
+    fakeTimers()
+    let n = 0
+    let rays = 0
+    const cast = THREE.Raycaster.prototype.intersectObjects
+    const spy = vi.spyOn(THREE.Raycaster.prototype, 'intersectObjects').mockImplementation(function (this: THREE.Raycaster, ...a: Parameters<typeof cast>) {
+      rays++
+      return cast.apply(this, a)
+    } as typeof cast)
+    const { r, resize } = setup(1200, 0, 0, { lookUnits: 64, lookStep: () => { n++ } })
+    try {
+      void r.frame(['e'], true)
+      if (drag) {
+        for (let i = 0; i < 3000 && rays < 1; i++) cycle(1)
+        const k = n
+        cycle(1)
+        expect(n).toBeGreaterThan(k) // under way
+        const was = n
+        for (let w = 1180; w >= 600; w -= 20) {
+          resize(w)
+          h.frames.step()
+          vi.advanceTimersByTime(16)
+        }
+        expect(n).toBe(was) // 30 frames, 480 ms of drag: not a step, so no landing
+        h.frames.step()
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS - 17)
+        h.frames.step()
+        expect(n).toBe(was) // 149 ms held: still waiting
+        vi.advanceTimersByTime(1)
+        settleAll()
+        expect(n).toBeGreaterThan(was) // held for BUFFER_SETTLE_MS: it goes on
+      } else {
+        resize(600)
+      }
+      settleAll()
+      h.frames.run(400)
+      return r.getCamera()
+    } finally {
+      spy.mockRestore()
+      r.dispose()
+      vi.useRealTimers()
+    }
+  }
+
+  it('dragged for 30 frames: no step until the size has held for BUFFER_SETTLE_MS, then the look a search begun at the final size finds', () => {
+    const fresh = land(false)
+    const dragged = land(true)
+    for (let k = 0; k < 3; k++) {
+      expect(dragged.pos[k]).toBeCloseTo(fresh.pos[k], 4)
+      expect(dragged.target[k]).toBeCloseTo(fresh.target[k], 4)
+    }
   })
 })
