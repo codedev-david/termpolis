@@ -37,15 +37,18 @@ if (!Array.isArray(all)) throw new Error('mutants file must hold an array')
 const mine = all.filter((_, i) => i % shards === shard)
 const TIMEOUT_MS = 20 * 60 * 1000
 
+const VITEST = path.resolve('node_modules', 'vitest', 'vitest.mjs')
 let runNo = 0
 // passed: how many tests passed, read from vitest's json report; null when no report was written.
 function vitest(args) {
   const report = path.join(osMod.tmpdir(), `mutant-run-${process.pid}-${runNo++}.json`)
   try { fs.unlinkSync(report) } catch {}
-  const r = spawnSync('npx', ['vitest', 'run', ...args, '--retry=0', '--reporter=dot', '--reporter=json',
+  // vitest's own entry under node, with no shell: on Windows `npx` needs cmd.exe, which re-splits every
+  // argument at its spaces, so a `-t "two words"` pattern reached vitest as two arguments and the batch
+  // read as a red baseline.
+  const r = spawnSync(process.execPath, [VITEST, 'run', ...args, '--retry=0', '--reporter=dot', '--reporter=json',
     `--outputFile.json=${report}`], {
     encoding: 'utf8',
-    shell: process.platform === 'win32',
     timeout: TIMEOUT_MS,
     maxBuffer: 64 * 1024 * 1024,
   })
