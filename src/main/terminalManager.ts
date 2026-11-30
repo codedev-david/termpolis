@@ -37,6 +37,7 @@ import {
   announceClaim,
   clearAgentProof,
   launchClaim,
+  baselineReady,
   observeHolder,
   promptSeen,
   proofToken,
@@ -103,8 +104,10 @@ export function getTerminalSize(id: string): { cols: number; rows: number } | nu
 
 const processes = new Map<string, PtyProcess>()
 /** Each terminal's prompt mark filter (shellIntegration.ts), and whether its shell was given a nonce: what the account switch's gate
- *  reads the latest verified prompt's state from (HOLD-C R5 H5-1W/U (b)), which the output window may no longer hold. */
-const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean }>()
+ *  reads the latest verified prompt's state from (HOLD-C R5 H5-1W/U (b)), which the output window may no longer hold. `typed` counts
+ *  the writes main made to it and `promptTyped` is that count at its latest verified prompt: a prompt printed before the last write
+ *  may not be where that write lands (terminalBaselineReady). */
+const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number }>()
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -349,10 +352,12 @@ export function spawnTerminal(
     if (!spawnMatches(id, spawnValue)) return
     if (kind === 'prompt') {
       promptSeen(id)
+      marking.promptTyped = marking.typed
       if (process.platform === 'win32') askBaseline(id)
     } else if (kind === 'accepted') acceptedSeen(id)
   })
-  promptFilters.set(id, { filter: marks, marked: promptNonce !== null })
+  const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
+  promptFilters.set(id, marking)
   const args = [
     ...(rcLogin ? shellArgs.filter((a) => a !== '--login') : shellArgs),
     ...(integrate ? integrationArgs(shellKind, scriptPath) : []),
@@ -547,6 +552,8 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 }
 
 export function writeToTerminal(id: string, data: string): void {
+  const marking = processes.has(id) ? promptFilters.get(id) : undefined
+  if (marking) marking.typed++
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
@@ -709,6 +716,29 @@ function askBaseline(id: string): void {
     baselineAsks.delete(id)
     if (baselineAgain.delete(id) && processes.has(id)) askBaseline(id)
   })
+}
+
+/** How long a launch waits for terminal's baseline before it types anyway (the agent is then refused, as it would have been). */
+export const BASELINE_WAIT_MS = 10_000
+const BASELINE_POLL_MS = 50
+
+/** Windows (HOLD-C R8 H8-7 (e), Windows soak 46323573837): true once terminal `id` sits at a verified prompt printed after main's
+ *  last write to it, whose console reading (askBaseline) showed the shell alone, with no line accepted there yet. A launch types its
+ *  agent only then, so the agent's announce has the baseline it is weighed against; typed earlier, as typeahead or before that one
+ *  reading came back, the reading shows the agent and every announce is refused. Asks the OS nothing itself. True at once off Windows
+ *  and for a shell given no nonce; false for no such terminal, for one ended or replaced meanwhile, and after `capMs`. */
+export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS): Promise<boolean> {
+  const proc = processes.get(id)
+  const marking = proc ? promptFilters.get(id) : undefined
+  if (!marking) return false
+  if (process.platform !== 'win32' || !marking.marked) return true
+  const until = Date.now() + capMs
+  for (;;) {
+    if (processes.get(id) !== proc) return false
+    if (marking.promptTyped === marking.typed && baselineReady(id)) return true
+    if (Date.now() >= until) return false
+    await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
+  }
 }
 
 /** An MCP adapter in terminal `id` says `pid` is its agent (HOLD-C R8 H8-3): kept only where `spawn` is the value this spawn of the
