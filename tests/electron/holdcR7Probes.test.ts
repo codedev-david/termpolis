@@ -111,17 +111,17 @@ describe('Codex R5 probes (hold-c-round5.test.ts), each refused by the one rule 
 
   it(':52 a hard line feed after a full row, at bash\'s PS2: the continuation mark says the line is not entered (H7-2, Opus R6 L3)', () => {
     // bash now ends PS2 with its continuation mark: not entered, whatever the rows look like.
-    const cont = probe(REPORT + '$ ' + PROMPT_MARK + '123456\r\n> ' + CONT_MARK, { cols: 8 })
+    const cont = probe(REPORT + '$ ' + HOOKED_MARK + '123456\r\n> ' + CONT_MARK, { cols: 8 })
     expect(lineEntered(cont.io, 'probe')).toBe(false)
     // With no continuation mark (no shell Termpolis starts prints PS2 without one), a line feed after a full row is a new line, never a
     // wrap (L3): the prompt's line is no longer one logical line, so it reads as entered, which only an agent key's veto ever asks.
-    const plain = probe(REPORT + '$ ' + PROMPT_MARK + '123456\r\nPS2> ', { cols: 8 })
+    const plain = probe(REPORT + '$ ' + HOOKED_MARK + '123456\r\nPS2> ', { cols: 8 })
     expect(lineEntered(plain.io, 'probe')).toBe(true)
   })
 
   it(':58 the same screen: a shell key is refused, continuation with the mark and screen-mismatch without it', async () => {
     for (const [tail, why] of [['> ' + CONT_MARK, 'continuation'], ['PS2> ', 'screen-mismatch']] as const) {
-      const p = probe(REPORT + '$ ' + PROMPT_MARK + '123456\r\n' + tail, { cols: 8 })
+      const p = probe(REPORT + '$ ' + HOOKED_MARK + '123456\r\n' + tail, { cols: 8 })
       const gate = gateOf(p.io)
       expect(await gate.write('shell', '\x05\x15')).toBe(false)
       expect(p.keys).toEqual([])
@@ -230,7 +230,7 @@ describe('Opus R6 M1 and L1-L5', () => {
   })
 
   it('L1: the line equals the draft exactly: a character more or less on either side is no match', () => {
-    const rule = (line: string, draft: string): string | null => promptRule(probe(REPORT + '$ ' + PROMPT_MARK + line).io, 'probe', 0, draft)
+    const rule = (line: string, draft: string): string | null => promptRule(probe(REPORT + '$ ' + HOOKED_MARK + line).io, 'probe', 0, draft)
     expect(rule('claude', 'claude')).toBeNull()
     for (const line of ['xclaude', 'claudex', 'claud', 'laude', ' claude', 'claude ']) expect(rule(line, 'claude'), line).toBe('screen-mismatch')
     expect(rule('', '')).toBeNull()
@@ -253,9 +253,9 @@ describe('Opus R6 M1 and L1-L5', () => {
 
   it('L3: rows join only through a real autowrap: a full row then CR LF is two lines; a full row then more text is one', () => {
     const rule = (raw: string, draft: string): string | null => promptRule(probe(raw, { cols: 8 }).io, 'probe', 0, draft)
-    expect(rule(REPORT + '$ ' + PROMPT_MARK + '1234567890', '1234567890')).toBeNull()
-    expect(rule(REPORT + '$ ' + PROMPT_MARK + '123456\r\n7890', '1234567890')).toBe('screen-mismatch')
-    expect(rule(REPORT + '$ ' + PROMPT_MARK + '123456\r\n7890', '123456')).toBe('screen-mismatch')
+    expect(rule(REPORT + '$ ' + HOOKED_MARK + '1234567890', '1234567890')).toBeNull()
+    expect(rule(REPORT + '$ ' + HOOKED_MARK + '123456\r\n7890', '1234567890')).toBe('screen-mismatch')
+    expect(rule(REPORT + '$ ' + HOOKED_MARK + '123456\r\n7890', '123456')).toBe('screen-mismatch')
   })
 
   // The real-PTY runs (a32de506) on macOS and Ubuntu: zsh's ZLE, a line filling its row to the last column, draws its margin as a space
@@ -277,24 +277,32 @@ describe('Opus R6 M1 and L1-L5', () => {
 
   // bash 3.2 on macOS (the real-PTY run's bytes): readline breaks a prompt wider than the pane with a line feed of its own and moves
   // the cursor on over the mark's bytes, so the screen is not one logical line ending at the cursor and the gate types nothing there.
+  // Since HOLD-C R8 HC-8 bash before 4.4 prints its plain mark ahead of the prompt instead (shellIntegration.ts): no-hook, whatever the
+  // screen; the screen's own veto still holds for any shell whose mark is hooked.
   it('L3: bash 3.2\'s long prompt broken by readline\'s own line feed: the gate types nothing', async () => {
-    const p = probe(REPORT + `${E}[?1034h${'p'.repeat(40)}\r\n\r${'p'.repeat(17)} $ ` + PROMPT_MARK + `${E}[C`.repeat(40), { cols: 40 })
-    expect(promptRule(p.io, 'probe', 0, '')).toBe('screen-mismatch')
-    const gate = gateOf(p.io)
-    expect(await gate.write('shell', 'echo R7')).toBe(false)
-    expect(gate.lastRefusal).toBe('screen-mismatch')
-    expect(p.keys).toEqual([])
+    const PROMPT = `${E}[?1034h${'p'.repeat(40)}\r\n\r${'p'.repeat(17)} $ `
+    for (const [raw, why] of [
+      [REPORT + PROMPT + HOOKED_MARK + `${E}[C`.repeat(40), 'screen-mismatch'],
+      [REPORT + PROMPT_MARK + PROMPT, 'no-hook'],
+    ] as const) {
+      const p = probe(raw, { cols: 40 })
+      expect(promptRule(p.io, 'probe', 0, '')).toBe(why)
+      const gate = gateOf(p.io)
+      expect(await gate.write('shell', 'echo R7')).toBe(false)
+      expect(gate.lastRefusal).toBe(why)
+      expect(p.keys).toEqual([])
+    }
   })
 
   it('L4: a refusal is the gate\'s lastRefusal, said with each refused key; a key written clears it', async () => {
     const lines: string[] = []
-    const p = probe(REPORT + '$ ' + PROMPT_MARK + 'typed by the person')
+    const p = probe(REPORT + '$ ' + HOOKED_MARK + 'typed by the person')
     const gate = gateOf({ ...p.io, log: (l: string) => lines.push(l) } as SwitchIO)
     expect(await gate.write('shell', 'x')).toBe(false)
     expect(gate.lastRefusal).toBe('screen-mismatch')
     expect(lines).toEqual(['[switch gate] probe: shell key refused: screen-mismatch'])
     // The card's sentence for it is accountSwitch.test.ts 'The card says why' and agySwitch.test.ts REFUSAL_SAYS (H7-6).
-    const q = probe(REPORT + '$ ' + PROMPT_MARK)
+    const q = probe(REPORT + '$ ' + HOOKED_MARK)
     const g2 = gateOf(q.io)
     expect(await g2.write('agent', '\x1b')).toBe(false)
     expect(g2.lastRefusal).not.toBeNull()
@@ -434,7 +442,7 @@ describe('the proof of who holds the input (H7-5, H8-1, H8-2)', () => {
 
 describe('the quiet spell and the deadline (H7-1 (e))', () => {
   it('output on every poll: the quiet spell never comes, refused unsettled after SETTLE_MAX_MS, the OS never asked', async () => {
-    const p = probe(REPORT + '$ ' + PROMPT_MARK, { onSleep: (raw) => raw + `${E}[0m` })
+    const p = probe(REPORT + '$ ' + HOOKED_MARK, { onSleep: (raw) => raw + `${E}[0m` })
     const gate = gateOf(p.io)
     expect(await gate.write('shell', 'x')).toBe(false)
     expect(gate.lastRefusal).toBe('unsettled')
@@ -444,20 +452,20 @@ describe('the quiet spell and the deadline (H7-1 (e))', () => {
   })
 
   it('a quiet spell is QUIET_MS from the last output, and no more', async () => {
-    const p = probe(REPORT + '$ ' + PROMPT_MARK, { onSleep: (raw, now) => (now <= 100 ? raw + `${E}[0m` : raw) })
+    const p = probe(REPORT + '$ ' + HOOKED_MARK, { onSleep: (raw, now) => (now <= 100 ? raw + `${E}[0m` : raw) })
     const gate = gateOf(p.io)
     expect(await gate.write('shell', 'x')).toBe(true)
     expect(p.io.now()).toBe(100 + QUIET_MS)
   })
 
   it('no wait outlasts the lease: the mark\'s wait and the quiet spell end at its deadline, the key refused with what it waited on', async () => {
-    const stale = probe(REPORT + '$ ' + PROMPT_MARK + 'other text')
+    const stale = probe(REPORT + '$ ' + HOOKED_MARK + 'other text')
     const g1 = gateOf(stale.io, { lease: heldLease(120) })
     expect(await g1.write('shell', 'x')).toBe(false)
     expect(g1.lastRefusal).toBe('screen-mismatch')
     expect(stale.io.now()).toBe(120)
     expect(MARK_WAIT_MS).toBeGreaterThan(120)
-    const noisy = probe(REPORT + '$ ' + PROMPT_MARK, { onSleep: (raw) => raw + `${E}[0m` })
+    const noisy = probe(REPORT + '$ ' + HOOKED_MARK, { onSleep: (raw) => raw + `${E}[0m` })
     const g2 = gateOf(noisy.io, { lease: heldLease(120) })
     expect(await g2.write('shell', 'x')).toBe(false)
     expect(g2.lastRefusal).toBe('deadline')
