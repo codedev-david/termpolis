@@ -1,0 +1,38 @@
+[
+ {
+  "id": "ac-every-line-detailed",
+  "file": "src/main/world/askContext.ts",
+  "find": "[...input.selection, ...input.matches.items.map((i) => i.id), ...input.cameraRegion]",
+  "replace": "[...input.selection, ...input.matches.items.map((i) => i.id), ...input.cameraRegion, ...doc.edges.map((e) => e.id)]",
+  "tests": [
+   "tests/electron/worldAskContext.test.ts"
+  ]
+ },
+ {
+  "id": "ac-every-line-named",
+  "file": "src/main/world/askContext.ts",
+  "find": "doc.buildings.filter((b) => !seen.has(b.id)).map((b) => `${b.id}: ${b.name}`)",
+  "replace": "doc.buildings.filter((b) => !seen.has(b.id)).map((b) => `${b.id}: ${b.name}`).concat(doc.edges.filter((e) => !seen.has(e.id)).map((e) => `${e.id}: ${e.from} -> ${e.to}`))",
+  "tests": [
+   "tests/electron/worldAskContext.test.ts"
+  ]
+ },
+ {
+  "id": "ac-region-before-selection",
+  "file": "src/main/world/askContext.ts",
+  "find": "[...input.selection, ...input.matches.items.map((i) => i.id), ...input.cameraRegion]",
+  "replace": "[...input.cameraRegion, ...input.selection, ...input.matches.items.map((i) => i.id)]",
+  "tests": [
+   "tests/electron/worldAskContext.test.ts"
+  ]
+ },
+ {
+  "id": "ac-region-before-matches",
+  "file": "src/main/world/askContext.ts",
+  "find": "[...input.selection, ...input.matches.items.map((i) => i.id), ...input.cameraRegion]",
+  "replace": "[...input.selection, ...input.cameraRegion, ...input.matches.items.map((i) => i.id)]",
+  "tests": [
+   "tests/electron/worldAskContext.test.ts"
+  ]
+ }
+]
