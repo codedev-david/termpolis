@@ -181,6 +181,10 @@ export class RealTerminal {
       }
       const base = { ...env }
       if (kind === 'bash') delete base.PROMPT_COMMAND
+      // Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when a folder in the runner's fpath is group-writable
+      // (real-pty 46371806036; shellIntegrationSpawn.test.ts logs compaudit's list): the runner's, not Termpolis's. Ubuntu's own switch,
+      // skip_global_compinit, which zsh reads from the environment as a parameter. macOS's /etc/zshrc runs no compinit.
+      if (kind === 'zsh') base.skip_global_compinit = '1'
       const launch = integrationLaunch(kind, shell.args, path)
       env = {
         ...base, ...integrationEnv(kind, base, path, nonce),
