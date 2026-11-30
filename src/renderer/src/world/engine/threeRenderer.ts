@@ -12,7 +12,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, buildRibbons, RIBBON_STATE, writeRibbonState, type RibbonLine, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
+import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, buildRibbons, RIBBON_STATE, SELECT_ORDER, writeRibbonState, type RibbonLine, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
 import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSignals'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
@@ -28,6 +28,8 @@ import {
   plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
   slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, type Plates,
   createHoloStage, ribbonMaterial, ribbonUniforms, type RibbonUniforms,
+  ORB_GLYPHS, orbGain, orbGeometry, orbMaterial, orbUniforms, writeOrbStates, type OrbUniforms,
+  SELECT_COLUMN_OVER, SELECT_RING, selectColors, selectColumnMaterial, selectColumnUniforms, selectPulse,
 } from './themes'
 import { screenRect } from './screenRect'
 
@@ -1079,6 +1081,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let lineRecs: EdgeRec[] = []
   let ribbons: RibbonRec[] = []
   let selRing: THREE.Mesh | null = null
+  /** The outside orbs: one instanced pool per glyph (look spec §3.2), its orbs' ids in instance order. */
+  let orbPools: Array<{ mesh: THREE.InstancedMesh; ids: string[]; state: THREE.InstancedBufferAttribute; u: OrbUniforms }> = []
   let lastModel: SceneModel | null = null
   let lastText: SceneText | null = null
   let allLabels = false
@@ -1139,6 +1143,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     ribbonLines = { tall: [], low: [] }; lineRecs = []; ribbons = []
     shellCount = 0
     selRing = null
+    orbPools = []
     platformSides.clear()
     platformLights = 0
   }
@@ -1295,7 +1300,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       g.add(shell)
     }
     if (b.ring) {
-      const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: extras.seal, transparent: true }))
+      const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: palette.seal, transparent: true }))
       n.mats.push(ringMat)
       const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.1, 8, 40), ringMat)
       ring.rotation.x = Math.PI / 2
@@ -1333,16 +1338,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const g = new THREE.Group()
     g.position.set(o.pos[0], o.pos[1], o.pos[2])
     world.add(g)
-    const col = new THREE.Color(o.fog ? extras.fogTint : theme.glow)
     const n: NodeRec = {
       id: o.id, group: g, floors: [], floorLabels: [], mats: [], labels: [], height: ORB_R * 2,
       anchor: new THREE.Vector3(o.pos[0], o.pos[1] + ORB_R * 2, o.pos[2]), orb: true, exploded: false,
     }
-    const mat = trackBase(new THREE.MeshStandardMaterial({
-      color: col.clone().multiplyScalar(0.35), emissive: col, emissiveIntensity: 0.12, metalness: 0.5, roughness: 0.3, transparent: true, opacity: 0.75,
-    }))
-    n.mats.push(mat)
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(ORB_R, 32, 16), mat)
+    // Its glyph's pool draws it (buildOrbPools): this sphere only catches the pick and the hover, as a line's tube does.
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(ORB_R, 16, 8), new THREE.MeshBasicMaterial({ visible: false }))
     mesh.position.y = ORB_R
     mesh.userData.nodeId = o.id
     pickables.push(mesh)
@@ -1350,6 +1351,51 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (o.fog) fogCloud(n, ORB_R * 2, true)
     n.labels.push(addLabel(g, 'bldg', [0, ORB_R * 2 + 3, 0], (el) => { el.textContent = text.labels[o.id] ?? o.id }))
     nodes.set(o.id, n)
+  }
+
+  /**
+   * The outside orbs (look spec §3.2): one instanced pool per glyph, a draw call each, every orb's light, heat and fog
+   * in its instance's attributes. An orb's place follows its group (syncOrbs), so a rising orb rises.
+   */
+  function buildOrbPools(orbs: SceneOrb[]): void {
+    for (const glyph of ORB_GLYPHS) {
+      const mine = orbs.filter((o) => o.glyph === glyph)
+      if (mine.length === 0) continue
+      const geo = orbGeometry(glyph, ORB_R)
+      const state = new THREE.InstancedBufferAttribute(new Float32Array(mine.length), 1)
+      state.setUsage(THREE.DynamicDrawUsage)
+      geo.setAttribute('aState', state)
+      geo.setAttribute('aHeat', new THREE.InstancedBufferAttribute(Float32Array.from(mine, (o) => o.heat), 1))
+      geo.setAttribute('aFog', new THREE.InstancedBufferAttribute(Float32Array.from(mine, (o) => (o.fog ? 1 : 0)), 1))
+      const u = orbUniforms(glyph, look, { orb: palette.orb, heat: palette.heat, fogTint: hex(extras.fogTint) })
+      const mesh = new THREE.InstancedMesh(geo, orbMaterial(glyph, u), mine.length)
+      mesh.frustumCulled = false // its instances stand all round the table
+      mesh.userData.orbs = glyph
+      const ids = mine.map((o) => o.id)
+      mesh.userData.orbIds = ids
+      world.add(mesh)
+      orbPools.push({ mesh, ids, state, u })
+    }
+    syncOrbs()
+  }
+
+  const orbLift = new THREE.Matrix4().makeTranslation(0, ORB_R, 0)
+  /** Each orb's instance where its group stands: the orb's centre ORB_R over it, scaled with it (a change rising it). */
+  function syncOrbs(): void {
+    const m = new THREE.Matrix4()
+    for (const p of orbPools) {
+      p.ids.forEach((id, i) => {
+        const g = (nodes.get(id) as NodeRec).group
+        g.updateMatrix()
+        p.mesh.setMatrixAt(i, m.multiplyMatrices(g.matrix, orbLift))
+      })
+      p.mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+
+  /** Each orb's light (orbState): dimmed outside the focus, brighter when selected; uploaded only when one changed. */
+  function lightOrbs(): void {
+    for (const p of orbPools) if (writeOrbStates(p.ids, focus ? focus.ids : null, selectedId, p.state.array as Float32Array)) p.state.needsUpdate = true
   }
 
   /**
@@ -1583,6 +1629,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fitOverview(model)
     for (const b of model.buildings) buildBuilding(b, hueColor(hueAt(model, b.pos)), text)
     for (const o of model.orbs) buildOrb(o, text)
+    buildOrbPools(model.orbs)
     districtOf = districtsOf(model.buildings, model.districts)
     buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
     // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
@@ -1604,11 +1651,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     ranked = [...nodes.values()].sort((a, b) => lines(b) - lines(a) || b.height - a.height || (a.id < b.id ? -1 : 1))
     placed = new Map()
 
-    // The selection: a bright ring in the theme's glow colour, which the bloom picks up.
-    selRing = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.2, 10, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color(theme.glow).multiplyScalar(1.6) }))
-    selRing.rotation.x = Math.PI / 2
-    selRing.visible = false
-    world.add(selRing)
+    buildSelectionMark()
     if (explodedId !== null && (nodes.get(explodedId)?.orb ?? true)) explodedId = null
     for (const n of nodes.values()) n.exploded = n.id === explodedId && !n.orb
     // After the open building is settled: a building gone from the new world no longer thickens it.
@@ -1784,6 +1827,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     // The ribbons' state, written in place: a hover or a focus builds nothing again.
     for (const r of ribbons) if (writeRibbonState(r.lines, (i) => lineRecs[i].state, r.state.array as Float32Array)) r.state.needsUpdate = true
+    lightOrbs()
     regroup = true // the slab states the batches carry
     aimPlates()
   }
@@ -1798,7 +1842,41 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     plates.setTargets((id) => plateFocusTarget(focus !== null, lit.has(id), sel === id))
   }
 
+  /**
+   * The selection mark (look spec §3.5): the base ring, which turns and pulses, and in it the hex ring round it and the
+   * light column up the part, in D1's ice-white. Each ring lies in a stroke of the theme's background, drawn before it
+   * and after the column (SELECT_ORDER), so the mark keeps 3:1 against the brightest lit slab behind it (§7).
+   */
+  function buildSelectionMark(): void {
+    const c = selectColors(palette)
+    const R = SELECT_RING
+    const ring = (radius: number, tube: number, radial: number, sides: number, role: 'core' | 'separator'): THREE.Mesh => {
+      const m = new THREE.Mesh(
+        new THREE.TorusGeometry(radius, tube, radial, sides),
+        // The stroke is the background as it is, not tone mapped; the core is tone mapped, so it never burns white.
+        // Neither fogs: the mark reads the same however far off the part stands.
+        new THREE.MeshBasicMaterial({ color: role === 'core' ? c.core : c.separator, transparent: true, depthWrite: false, fog: false, toneMapped: role === 'core' }),
+      )
+      m.renderOrder = SELECT_ORDER[role]
+      m.userData.select = role
+      return m
+    }
+    selRing = ring(R.radius, R.tube, 10, 64, 'core')
+    selRing.add(ring(R.radius, R.tube + R.stroke, 10, 64, 'separator'))
+    selRing.add(ring(R.hexRadius, R.hexTube, 4, 6, 'core'), ring(R.hexRadius, R.hexTube + R.stroke, 4, 6, 'separator'))
+    // The column stands up from the ring (which lies flat: rotation.x a quarter turn), its foot at 0 and its top at 1.
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 32, 1, true).translate(0, 0.5, 0), selectColumnMaterial(selectColumnUniforms(c.core)))
+    column.rotation.x = -Math.PI / 2
+    column.renderOrder = SELECT_ORDER.column
+    column.userData.select = 'column'
+    selRing.add(column)
+    selRing.rotation.x = Math.PI / 2
+    selRing.visible = false
+    world.add(selRing)
+  }
+
   function placeRing(): void {
+    lightOrbs()
     if (!selRing) return
     const n = selectedId === null ? undefined : nodes.get(selectedId)
     // A building hidden under its district's slab (the districts tier) shows no ring.
@@ -1806,6 +1884,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (n) {
       selRing.position.copy(n.group.position)
       selRing.position.y += n.orb ? -0.2 : 0.15
+      // The column is as tall as the part and SELECT_COLUMN_OVER over it, as wide as an orb or a floor.
+      const w = n.orb ? ORB_R * 1.2 : FLOOR_W * 0.75
+      ;(selRing.children[3] as THREE.Mesh).scale.set(w, n.height + SELECT_COLUMN_OVER, w)
     }
   }
 
@@ -3199,8 +3280,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * frame it lands included (solidBoxes is keyed on the camera; a stopped change is redrawn).
    */
   function tickChanges(): void {
-    if (changes.active() > 0) solids = null
+    const running = changes.active() > 0
+    if (running) solids = null
     changes.tick(performance.now())
+    if (running) syncOrbs() // a rising orb rises with its group, the frame it lands included
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
@@ -3345,11 +3428,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // lines' time where the tier's move (look spec §5), held at 0 at Flat and under reduced motion.
     const fadeShare = fade / (FADE_MID + FADE_AMP)
     hologram.tick(TIER_LOOK[look].scanLinesMoving ? t : 0, gp, fadeShare)
+    for (const p of orbPools) p.u.uTime.value = TIER_LOOK[look].scanLinesMoving ? t : 0 // the orbs' grid scrolls as the scan lines do
     if (plates) {
       plates.pulse(gp, fadeShare)
       if (plates.tick(dt, reduced)) moving = true
     }
-    if (selRing && selRing.visible) selRing.rotation.z += mdt * 0.5
+    if (selRing && selRing.visible) {
+      selRing.rotation.z += mdt * 0.5
+      selRing.scale.setScalar(selectPulse(t)) // t is 0 under reduced motion: the ring rests at its own size
+    }
     if (pulseAnim) {
       const pa = pulseAnim
       pa.t = Math.min(PULSE_END, pa.t + dt * 0.65)
@@ -3613,11 +3700,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
       changes.start(groups, mats, performance.now())
+      syncOrbs() // a rising orb starts flat
       plates?.wave(rise.map((id) => districtOf.get(id) ?? id))
       refill = true
       wake()
     },
-    stopChanges: () => { changes.stop(); refill = true; wake() },
+    stopChanges: () => { changes.stop(); syncOrbs(); refill = true; wake() },
     setReducedMotion(r) {
       if (disposed || r === reduced) return
       reduced = r
@@ -3639,6 +3727,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       look = t
       hologram.setTier(t)
       plates?.setTier(t)
+      for (const p of orbPools) p.u.uGain.value = orbGain(t)
       if (TIER_LOOK[t].composer && !composer) buildComposer()
       else if (!TIER_LOOK[t].composer && composer) freeComposer()
       fitStage()

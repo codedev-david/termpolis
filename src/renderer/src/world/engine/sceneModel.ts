@@ -36,7 +36,9 @@ export interface SceneBuilding {
 export interface SceneConduit {
   id: string; from: Vec3; to: Vec3; ctrl: Vec3; dashed: boolean; width: number; color: string; cargo: string
 }
-export interface SceneOrb { id: string; pos: Vec3; fog: boolean }
+/** An outside orb's glyph (look spec §3.2): an agent draws a ringed glyph, every other outside thing the latitude/longitude sphere. */
+export type OrbGlyph = 'agent' | 'service'
+export interface SceneOrb { id: string; pos: Vec3; fog: boolean; glyph: OrbGlyph; heat: number }
 export interface SceneModel {
   districts: SceneDistrict[]; buildings: SceneBuilding[]; conduits: SceneConduit[]; orbs: SceneOrb[]
 }
@@ -172,7 +174,7 @@ export function buildSceneModel(doc: WorldDoc, layers: LayerState, opts?: { reve
     if (notInDesign.has(b.id)) sb.tag = NOT_IN_DESIGN
     return sb
   })
-  const orbs: SceneOrb[] = doc.externals.map((x) => ({ id: x.id, pos: place(x.id), fog: x.fog }))
+  const orbs: SceneOrb[] = doc.externals.map((x) => ({ id: x.id, pos: place(x.id), fog: x.fog, glyph: x.kind === 'agent' ? 'agent' : 'service', heat: heatOf(live, x.id) }))
 
   const districts: SceneDistrict[] = []
   for (const d of doc.districts) {
