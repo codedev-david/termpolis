@@ -1537,7 +1537,7 @@ describe('TerminalPane', () => {
       expect(sent[0]).toContain('handoff')
       expect(sent[1]).toBe('\r')
       expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step."\r`)
+      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
       expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(`Fresh session started from handoff ${ID}.`)
       delete (window as any).termpolis.onAgentFirstPrompt
       vi.useRealTimers()
@@ -1607,7 +1607,7 @@ describe('TerminalPane', () => {
       const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
       expect(sent[0]).toContain('handoff')
       expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step."\r`)
+      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
       ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
       delete (window as any).termpolis.onAgentDepthOffer
       vi.useRealTimers()
