@@ -73,16 +73,20 @@ test.afterEach(async ({}, testInfo) => {
 
 // ── The app and its scratch world ─────────────────────────────────────────────────────────
 
-/** The app on a fresh scratch home and registry. `prepare` changes the world before it opens. On macOS the terminals run zsh unless
- *  `bash` is asked for: macOS's own /bin/bash is 3.2, which says nothing when it takes a line, so the switch refuses there (HOLD-C R8
- *  HC-8, the last group below). */
-async function openWorld(label: string, prepare: (home: ChooserHome) => void = () => undefined, opts: { bash?: boolean } = {}): Promise<World> {
+/** A profile the user saved with bash as its shell, which keeps bash on macOS too (HOLD-C R8 HC-9): the last group below. */
+const BASH_PROFILE = { id: 'claude-bash', name: 'Claude Code (bash)', icon: 'fa-solid fa-robot', command: 'claude', shell: 'bash', color: '#D97706' }
+
+/** The app on a fresh scratch home and registry. `prepare` changes the world before it opens. The agents launch the way a user's do,
+ *  through the built-in profiles, so on macOS they run in the shell those resolve to, zsh (HOLD-C R8 HC-9). `bashProfile` adds a
+ *  profile saved with bash: on macOS that is /bin/bash 3.2, which says nothing when it takes a line, so the switch refuses there
+ *  (HC-8, the last group below). */
+async function openWorld(label: string, prepare: (home: ChooserHome) => void = () => undefined, opts: { bashProfile?: boolean } = {}): Promise<World> {
   const home = makeChooserHome()
   prepare(home)
   const userData = e2eUserDataDir(label)
   seedRegistry(userData, home)
   if (process.platform === 'darwin') {
-    fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], defaultShell: opts.bash ? 'bash' : 'zsh', viewMode: 'tabs' }))
+    fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], defaultShell: 'zsh', viewMode: 'tabs', ...(opts.bashProfile ? { aiProfiles: [BASH_PROFILE] } : {}) }))
   }
   const env: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
@@ -122,13 +126,14 @@ async function closeWorld(w: World | undefined): Promise<void> {
 
 // ── Reading the app ───────────────────────────────────────────────────────────────────────
 
-interface TermInfo { id: string; name: string; agentCommand: string; agentAccountId: string }
+interface TermInfo { id: string; name: string; agentCommand: string; agentAccountId: string; shellType: string }
 
 async function terminalsOf(page: Page): Promise<TermInfo[]> {
   return await page.evaluate(() => {
     const hook = (window as unknown as { __termpolis_test_state?: () => { terminals: Array<Record<string, unknown>> } }).__termpolis_test_state
     return (hook?.().terminals ?? []).map((t) => ({
       id: String(t.id), name: String(t.name ?? ''), agentCommand: String(t.agentCommand ?? ''), agentAccountId: String(t.agentAccountId ?? ''),
+      shellType: String(t.shellType ?? ''),
     }))
   })
 }
@@ -150,11 +155,12 @@ const paneOf = (w: World, id: string) => w.page.locator(`[data-terminal-id="${id
 
 // ── Doing things in the app ───────────────────────────────────────────────────────────────
 
-/** Launches an agent from the sidebar (the folder picker answers itself) and waits for its box. */
-async function launchAgent(w: World, agent: Agent): Promise<string> {
+/** Launches an agent from the sidebar (the folder picker answers itself) and waits for its box. By default through its built-in
+ *  profile, which on macOS starts it in zsh (HOLD-C R8 HC-9); `profile` names another profile's launch button and the shell it runs. */
+async function launchAgent(w: World, agent: Agent, profile: { title: string; macShell: string } = { title: LAUNCH_TITLE[agent], macShell: 'zsh' }): Promise<string> {
   const before = new Set((await terminalsOf(w.page)).map((t) => t.id))
   const starts = eventsOf(w, agent, 'start').length
-  await w.page.locator(`button[title^="${LAUNCH_TITLE[agent]}"]`).first().click()
+  await w.page.locator(`button[title^="${profile.title}"]`).first().click()
   let id = ''
   await expect.poll(async () => {
     // A preferred account that ran out of usage is asked about before the terminal opens (the launch ask).
@@ -164,6 +170,8 @@ async function launchAgent(w: World, agent: Agent): Promise<string> {
     id = (await terminalsOf(w.page)).find((t) => !before.has(t.id) && t.agentCommand !== '')?.id ?? ''
     return id
   }, { timeout: 60_000, message: `a new ${agent} terminal` }).not.toBe('')
+  // On macOS, the shell the profile resolved to, as the app launched it: zsh for a built-in profile, never /bin/bash 3.2 (HC-9).
+  if (process.platform === 'darwin') expect((await terminalsOf(w.page)).find((t) => t.id === id)?.shellType, `${agent}'s shell`).toBe(profile.macShell)
   await expect.poll(() => eventsOf(w, agent, 'start').length, { timeout: 60_000, message: `the mock ${agent} to start` }).toBe(starts + 1)
   // Its Termpolis MCP server has told the app which pid it runs as (H7-5), as a real agent's does as it starts.
   await expect.poll(() => eventsOf(w, agent, 'announce').slice(-1)[0]?.status, { timeout: 30_000, message: `the mock ${agent}'s announce` }).toBe(200)
@@ -645,13 +653,13 @@ test.describe.serial('Gemini CLI at its usage limit', () => {
 /** What the card says where the shell says nothing when it takes a line (src/shared/accountSwitch.ts NO_HOOK_WHY). */
 const NO_HOOK_WORDS = "Termpolis didn't switch: this terminal's shell doesn't tell Termpolis when it takes a line (bash older than 4.4, like macOS's own /bin/bash"
 
-test.describe.serial("Claude Code in macOS's own /bin/bash 3.2", () => {
+test.describe.serial("Claude Code in macOS's own /bin/bash 3.2, from a profile saved with bash", () => {
   test.skip(process.platform !== 'darwin', "macOS only: /bin/bash 3.2 is macOS's own")
   let w: World
 
   test.beforeAll(async () => {
     test.setTimeout(180_000)
-    w = await openWorld('account-chooser-bash32', undefined, { bash: true })
+    w = await openWorld('account-chooser-bash32', undefined, { bashProfile: true })
   })
 
   test.afterAll(async () => {
@@ -659,8 +667,8 @@ test.describe.serial("Claude Code in macOS's own /bin/bash 3.2", () => {
   })
 
   test('1. a switch is refused at once, the reason on its card, and not one key reaches the agent or the shell', async () => {
-    const term = await launchAgent(w, 'claude')
-    // The agent runs, watched, in bash 3.2.
+    // A profile saved with bash keeps bash on macOS (HC-9): the agent runs, watched, in bash 3.2.
+    const term = await launchAgent(w, 'claude', { title: `Launch ${BASH_PROFILE.name}: `, macShell: 'bash' })
     await expect(chipOf(w, term)).toBeVisible({ timeout: 30_000 })
     const linesBefore = eventsOf(w, 'claude', 'line').length
     await pickFromChip(w, term, 'side')

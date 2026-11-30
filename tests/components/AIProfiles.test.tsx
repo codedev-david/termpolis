@@ -597,6 +597,24 @@ describe('AIProfiles', () => {
       const sel = openModal([])
       expect(optionsOf(sel)).toEqual(['Detecting shells…'])
     })
+
+    it('starts a new profile on macOS in zsh, the built-in agents\' shell, shown in the control and saved unless changed (HOLD-C R8 HC-9)', () => {
+      const original = navigator.platform
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+      try {
+        const sel = openModal([
+          { type: 'bash' as const, label: 'Bash', executable: '/bin/bash' },
+          { type: 'zsh' as const, label: 'Zsh', executable: '/bin/zsh' },
+        ])
+        expect(sel.value).toBe('zsh')
+        fireEvent.change(screen.getByPlaceholderText(/name/i), { target: { value: 'Mac Agent' } })
+        fireEvent.change(screen.getByPlaceholderText(/command/i), { target: { value: 'my-agent' } })
+        fireEvent.click(screen.getByText('Add'))
+        expect(mockAddAIProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'Mac Agent', shell: 'zsh' }))
+      } finally {
+        Object.defineProperty(navigator, 'platform', { value: original, configurable: true })
+      }
+    })
   })
 
   describe('additional branch coverage', () => {
