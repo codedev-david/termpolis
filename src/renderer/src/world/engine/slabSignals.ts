@@ -30,7 +30,7 @@ export function slabSignals(slabIds: readonly string[], buildings: readonly Sign
   return slabIds.map((id) => {
     const ms = members.get(id) ?? []
     const heat = ms.reduce((h, b) => Math.max(h, b.heat), 0)
-    const all = (look: Look): boolean => ms.length > 0 && ms.every((b) => b.look === look)
+    const all = (look: Look): boolean => buildings.some((b) => b.look === look)
     return { id, heat, hot: heat > 0, outline: ms.some((b) => b.outline || b.look === 'wire'), fading: all('fading'), fog: all('fog') }
   })
 }
