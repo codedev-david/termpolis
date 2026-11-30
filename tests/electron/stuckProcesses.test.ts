@@ -2802,6 +2802,36 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(scan.basic?.map((b) => b.pid)).toEqual([201])
   })
 
+  // A start time Windows would not give is 0: the age is unknown, so nothing is called frozen, and the P1 rule holds.
+  it('lists a process whose start time is unknown with no age and never as frozen, and a kill of it is refused', async () => {
+    const procs = [
+      proc(SELF, { name: 'Termpolis', created: NOW - 500 * MIN }),
+      proc(201, { name: 'claude', created: 0 }),
+      proc(202, { name: 'bash', created: 0, suspended: true }),
+      proc(203, { name: 'git', created: 0, suspended: true }),
+    ]
+    const deps = {
+      platform: 'win32' as const,
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin: string) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    }
+    const scan = await scanStuckProcesses(deps)
+    expect(scan.basic).toEqual([
+      { pid: 201, created: 0, name: 'claude', kind: 'agent', agent: 'claude', frozen: false, ageMs: 0, cpuSec: 0, memBytes: 0 },
+      { pid: 203, created: 0, name: 'git', kind: 'git', frozen: false, ageMs: 0, cpuSec: 0, memBytes: 0 },
+    ])
+    const kill = vi.fn()
+    const result = await killStuckProcesses([{ pid: 201, created: 0 }], {
+      classify: async () => (await classifyStuckProcesses(deps)).cls,
+      kill,
+      platform: 'win32',
+    })
+    expect(result).toEqual({ killed: [], failed: [], skipped: [{ pid: 201, reason: BASIC_KILL_REFUSED }] })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
   it('lists nothing from a basic list that does not hold Termpolis itself, and says so', async () => {
     const scan = await scanStuckProcesses({
       platform: 'win32',
