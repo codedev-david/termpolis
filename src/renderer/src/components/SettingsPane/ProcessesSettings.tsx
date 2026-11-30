@@ -416,9 +416,19 @@ export function ProcessesSettings(): JSX.Element {
               listed for being orphaned or long-running. Every headless agent is still listed, though, including
               one whose tree holds something in use.
             </p>
-            <p>
+            <p className="mb-2">
               Termpolis itself, the programs that launched it, and its own windows and terminal shells are never
-              listed. Processes in other Windows sessions (other users&apos; processes on macOS and Linux) are not
+              listed in a full scan.
+            </p>
+            <p className="mb-2">
+              On Windows, when Windows&apos; process details service (WMI) does not answer in time, the tab shows a
+              basic list instead, and none of the above can be checked. It lists Git and AI agent programs in your
+              Windows session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd
+              and PowerShell count as tools here), which can include one of Termpolis&apos;s own terminal shells.
+              Nothing in it is marked stuck, and nothing can be ended from it.
+            </p>
+            <p>
+              Processes in other Windows sessions (other users&apos; processes on macOS and Linux) are not
               listed; elevated ones can only be killed from an elevated Termpolis.
             </p>
           </InfoTip>
