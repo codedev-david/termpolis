@@ -1406,19 +1406,29 @@ describe('ProcessesSettings', () => {
       expect(screen.queryByTestId('processes-error')).toBeNull()
     })
 
-    it('pin: Cancel still lets go of the scan when main refuses the cancel', async () => {
-      const first = deferred<unknown>()
-      const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
-      openTab()
-      fireEvent.click(screen.getByTestId('processes-cancel'))
-      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
-      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
-      expect(screen.queryByTestId('processes-loading')).toBeNull()
-      await act(async () => {
-        first.resolve(ok(scan()))
-      })
-      expect(screen.queryByTestId('processes-error')).toBeNull()
-      expect(screen.queryByTestId('processes-summary')).toBeNull()
+    it('pin: Cancel still lets go of the scan when main refuses the cancel, and the refusal is never left unhandled', async () => {
+      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself.
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        const first = deferred<unknown>()
+        const api = mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan: vi.fn().mockRejectedValue(new Error('main gone')) })
+        openTab()
+        fireEvent.click(screen.getByTestId('processes-cancel'))
+        expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+        expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+        expect(screen.queryByTestId('processes-loading')).toBeNull()
+        await act(async () => {
+          first.resolve(ok(scan()))
+        })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(screen.queryByTestId('processes-error')).toBeNull()
+        expect(screen.queryByTestId('processes-summary')).toBeNull()
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
     })
 
     const BASIC_NOTE =
