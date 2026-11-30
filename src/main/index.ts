@@ -2593,6 +2593,7 @@ ipcMain.handle('memory:search', async (_, opts: { query: string; limit?: number;
       agentId: opts.agentId,
       kind: opts.kind as MemoryEntry['kind'] | undefined,
       taskId: opts.taskId,
+      namedIds: true, // 1.63.3: a person typed this query, so a memory id in it finds that memory (swarmMemory.ts)
       lane: 'interactive', // WPA fix I5: a person is waiting on this, so it goes ahead of the host's background work
     })
     // Reliability/receipt SLIs: a UI recall is a real recall — record it so the
@@ -4884,6 +4885,7 @@ async function semanticPoolOptions(
           project: opts.project,
           diversify: opts.diversify, // agent-facing recall is gated + diversified (executeTool defaults it on)
           fuseGraph: opts.fuseGraph, // …and fuses graph-connected neighbours one hop out
+          namedIds: true, // 1.63.3: an agent typed this query (the relay's "call memory_search for that id"), so an id in it finds that memory
           lane: 'interactive', // WPA: an agent is waiting on this, so it goes ahead of the host's background work
         }), (rows) => visibleNotes(rows, opts.project), SEARCH_READ)
         // Capture latency BEFORE the readiness probe (a second memory-process RPC) so the probe's
