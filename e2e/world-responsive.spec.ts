@@ -210,12 +210,11 @@ async function emulate(v: Viewport): Promise<void> {
   // The window's size follows the override at once; the map's renderer hears of it only from its ResizeObserver, at the
   // page's next rendering step, which a 5K frame drawn in software holds off for ~400 ms. Until then a rest read is the
   // old size's (CI-1 46483029173: a rest read before the resize, ended by the resize's re-aim during the still check).
-  await expect.poll(viewTaken, { message: `the map's renderer takes the ${v.name} size`, timeout: limit }).toBe('ok')
+  // SABOTAGE: no wait for the renderer to take the size
   // A new pixel ratio at the same CSS size reaches the renderer by its media query's change (onRatio, which wakes the
   // loop), and nothing on the page reads back the ratio it applied (the buffer is cut to the tier's pixel budget): a
   // rendering step reports media query changes before its animation frame callbacks, so two frames' callbacks mean it
   // has been heard.
-  if (current && current.dpr !== v.dpr) await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 }
 
 /**
@@ -223,7 +222,7 @@ async function emulate(v: Viewport): Promise<void> {
  * having woken the loop first, so a rest read after it is found by a frame drawn at this size), or when no map is up;
  * otherwise both sizes.
  */
-const viewTaken = (): Promise<string> =>
+export const viewTaken = (): Promise<string> =>
   page.evaluate(() => {
     const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
     const c = host?.querySelector('canvas')
@@ -1205,6 +1204,18 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const names = process.env.RESPONSIVE_REDUCED === '1' ? ['3840x2160'] : ['3840x2160', '5120x2880']
     const sizes = VIEWPORTS.filter((v) => names.includes(v.name))
     expect(sizes).toHaveLength(names.length)
+    // SABOTAGE (wip only): the page's ResizeObservers hand their calls on 8 s late once __sabHold is set, so the map's
+    // renderer takes the 5120x2880 size only well after settled() has read its rest. Installed before the map is built.
+    await page.evaluate(() => {
+      const w = window as unknown as { ResizeObserver: typeof ResizeObserver; __sabHold?: boolean }
+      const RO = w.ResizeObserver
+      w.ResizeObserver = class extends RO {
+        constructor(cb: ResizeObserverCallback) {
+          super((entries, obs) => { if (w.__sabHold) setTimeout(() => cb(entries, obs), 8000); else cb(entries, obs) })
+        }
+      }
+    })
+    if (await page.locator(PANE).isVisible()) throw new Error('SABOTAGE: run the painted test alone (-g painted), so the map is built after the patch')
     if (!(await page.locator(PANE).isVisible())) {
       // Run on its own (the world test before it opens the world, and leaves it open).
       await setViewport(sizes[0])
@@ -1213,6 +1224,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     await settled(180_000)
     for (const v of sizes) {
+      if (v.name === '5120x2880') await page.evaluate(() => { (window as unknown as { __sabHold?: boolean }).__sabHold = true })
       await setViewport(v)
       await settled()
       const host = page.locator('[data-testid="world-canvas-host"]')
