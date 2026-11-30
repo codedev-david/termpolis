@@ -39,10 +39,10 @@ describe('stuckProcessIpc', () => {
     engine.killStuckProcesses.mockReset()
   })
 
-  it('registers the scan and the kill channel', () => {
+  it('registers the scan, cancel and kill channels', () => {
     const f = fakeIpc()
     registerStuckProcessIpc(f.ipc)
-    expect(f.channels().sort()).toEqual(['processes:kill-stuck', 'processes:scan-stuck'])
+    expect(f.channels().sort()).toEqual(['processes:cancel-scan', 'processes:kill-stuck', 'processes:scan-stuck'])
   })
 
   it('scans with the real engine by default', async () => {
@@ -51,6 +51,8 @@ describe('stuckProcessIpc', () => {
     registerStuckProcessIpc(f.ipc)
     expect(await f.call('processes:scan-stuck')).toEqual({ success: true, data: SCAN })
     expect(engine.scanStuckProcesses).toHaveBeenCalledTimes(1)
+    // With a signal of its own, so Cancel can stop it.
+    expect(engine.scanStuckProcesses.mock.calls[0]).toEqual([{ signal: expect.any(AbortSignal) }])
   })
 
   it('kills with the real engine by default, passing the targets through untouched', async () => {
@@ -143,5 +145,43 @@ describe('stuckProcessIpc', () => {
       error: 'Each process to end needs a pid and a start time',
     })
     expect(await f.call('processes:kill-stuck', { targets: [] })).toEqual({ success: false, error: '42' })
+  })
+
+  describe('cancel (1.63.3)', () => {
+    function pausedScan(): { scan: ReturnType<typeof vi.fn>; release: (i: number, s: StuckScan) => void; signals: AbortSignal[] } {
+      const releases: ((s: StuckScan) => void)[] = []
+      const signals: AbortSignal[] = []
+      const scan = vi.fn((opts: { signal: AbortSignal }) => {
+        signals.push(opts.signal)
+        return new Promise<StuckScan>((resolve) => releases.push(resolve))
+      })
+      return { scan, release: (i, s) => releases[i](s), signals }
+    }
+
+    it('aborts the scan in flight, and the next Scan starts a fresh one', async () => {
+      const { scan, release, signals } = pausedScan()
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan })
+      const a = f.call('processes:scan-stuck')
+      expect(await f.call('processes:cancel-scan')).toEqual({ success: true, data: true })
+      expect(signals[0].aborted).toBe(true)
+      const b = f.call('processes:scan-stuck')
+      expect(scan).toHaveBeenCalledTimes(2)
+      expect(signals[1].aborted).toBe(false)
+      // The cancelled run settling late must not drop the new one: a third request still shares it.
+      release(0, SCAN)
+      await a
+      const c = f.call('processes:scan-stuck')
+      expect(scan).toHaveBeenCalledTimes(2)
+      release(1, { ...SCAN, totalProcesses: 9 })
+      expect(await b).toEqual({ success: true, data: { ...SCAN, totalProcesses: 9 } })
+      expect(await c).toEqual({ success: true, data: { ...SCAN, totalProcesses: 9 } })
+    })
+
+    it('says false when there is no scan to cancel', async () => {
+      const f = fakeIpc()
+      registerStuckProcessIpc(f.ipc, { scan: vi.fn() })
+      expect(await f.call('processes:cancel-scan')).toEqual({ success: true, data: false })
+    })
   })
 })
