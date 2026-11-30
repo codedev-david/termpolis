@@ -147,6 +147,16 @@ jobs:
         run: |
           # eval keeps quoted args such as -t "a name" together; only someone with write access can dispatch.
           eval "npx vitest run $FILES $ARGS --reporter=verbose --reporter=json --outputFile.json=test-output.json"
+      # The runner script comes from this workflow's own commit, not from the ref under test, so a
+      # package branch cut before a runner fix still gets the fixed rules (e.g. a zero-test run is invalid).
+      - name: Fetch the mutant runner
+        if: inputs.mutants != ''
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: _mutant_runner
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
       - name: Mutants
         if: inputs.mutants != ''
         shell: bash
@@ -155,7 +165,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ inputs.shards }}
           OUT: mutants-result-${{ matrix.os }}-${{ matrix.shard }}.json
-        run: node .github/scripts/run-mutants.cjs "$MUTANTS" "$SHARD" "$SHARDS" "$OUT"
+        run: node _mutant_runner/.github/scripts/run-mutants.cjs "$MUTANTS" "$SHARD" "$SHARDS" "$OUT"
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
