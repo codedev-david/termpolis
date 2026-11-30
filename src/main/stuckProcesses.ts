@@ -688,6 +688,18 @@ function num(v: unknown): number {
 }
 
 /**
+ * A start time as Windows PowerShell's ConvertTo-Json writes a date, `/Date(<ms since 1970, UTC>)/`, or as an ISO
+ * string (PowerShell 7). Anything else reads as 0, as a missing start time did in v1.63.2.
+ */
+function wmiDate(v: unknown): number {
+  if (typeof v !== 'string') return 0
+  const ms = /^\/Date\((\d+)\)\/$/.exec(v)
+  if (ms) return Number(ms[1])
+  const iso = Date.parse(v)
+  return Number.isFinite(iso) ? iso : 0
+}
+
+/**
  * Parse the PowerShell scanner's JSON. It is sliced from the first `[` to the last `]`
  * because a UTF-8 console can prefix a BOM and a host can print a stray line around it.
  */
@@ -708,9 +720,9 @@ export function parseWindowsProcesses(stdout: string): ProcRecord[] {
       pid: e.i,
       ppid: num(e.p),
       name: (typeof e.n === 'string' ? e.n : '').toLowerCase().replace(/\.exe$/, ''),
-      cmd: typeof e.c === 'string' ? e.c : '',
-      created: Math.max(0, num(e.t)),
-      cpuSec: num(e.u) / 1e7,
+      cmd: typeof e.c === 'string' ? e.c.slice(0, MAX_CMDLINE_CHARS) : '',
+      created: Math.max(0, e.t === undefined ? wmiDate(e.d) : num(e.t)),
+      cpuSec: (num(e.u) + num(e.k)) / 1e7,
       memBytes: num(e.m),
       suspended: e.s === true,
       scope: num(e.x),
@@ -820,20 +832,20 @@ export const SCAN_CANCELLED = 'Scan cancelled.'
 export const BASIC_KILL_REFUSED = "Windows' process details service did not answer, so it could not be checked"
 
 /**
- * v1.63.2's whole scan: Get-Process for the suspended flags, then WMI for everything else, in one pass with no limit
- * but the 300 s backstop. It is what runs where PowerShell is not in FullLanguage (see windowsScanScript).
+ * The scan where PowerShell is not in FullLanguage (see windowsScanScript): Get-Process for the suspended flags, then
+ * WMI for everything else, in one pass with no limit but the 300 s backstop. Constrained Language Mode refuses most
+ * of .NET, so this uses cmdlets, hashtables and operators only: no type names, no casts, no method calls. v1.63.2's
+ * pass built each row with `[pscustomobject]`, which Constrained Language Mode refuses, so on such a PC 1.63.2 listed
+ * nothing. The row is the raw WMI fields (the start time `d`, user `u` and kernel `k` CPU, the whole command line), and
+ * parseWindowsProcesses does the arithmetic and the cut.
  */
-const V1_63_2_SCAN =
+const CLM_SCAN =
   '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
-  "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
-  'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ' +
-  "$e = [datetime]'1970-01-01'; " +
+  "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
+  "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
   '$r = foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-  `$c = [string]$w.CommandLine; if ($c.Length -gt ${MAX_CMDLINE_CHARS}) { $c = $c.Substring(0, ${MAX_CMDLINE_CHARS}) }; ` +
-  '$t = 0; if ($w.CreationDate) { $t = [long](($w.CreationDate.ToUniversalTime() - $e).TotalMilliseconds) }; ' +
-  '[pscustomobject]@{ i = [int]$w.ProcessId; p = [int]$w.ParentProcessId; n = [string]$w.Name; c = $c; t = $t; ' +
-  'u = [long]$w.UserModeTime + [long]$w.KernelModeTime; m = [long]$w.WorkingSetSize; x = [int]$w.SessionId; ' +
-  's = [bool]$s.ContainsKey([string]$w.ProcessId) } }; ' +
+  '@{ i = $w.ProcessId; p = $w.ParentProcessId; n = $w.Name; c = $w.CommandLine; d = $w.CreationDate; ' +
+  "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }; " +
   'ConvertTo-Json -InputObject @($r) -Compress'
 
 /** The agents' own program names, as agentByName knows them. */
@@ -848,9 +860,10 @@ const AGENT_NAMES = ['claude', 'gemini', 'agy', 'codex']
  * out after 35000ms", 1.61.1) while someone sat waiting on Scan. Same reasoning and same rule as the console-list
  * helper: the process raises only itself, back to normal, never above it, and never anyone else.
  *
- * Constrained Language Mode first (a WDAC or AppLocker PC). It refuses the runspace, the stopwatch and the direct
- * console write, so anything but FullLanguage runs v1.63.2's single pass exactly: no fallback there, only the 300 s
- * backstop.
+ * Constrained Language Mode first (a WDAC or AppLocker PC). It refuses the runspace, the stopwatch, the priority and
+ * encoding calls and the direct console write, so anything but FullLanguage runs CLM_SCAN, a single pass in cmdlets
+ * only: no fallback there, only the 300 s backstop. It cannot raise its own priority or set the console to UTF-8;
+ * the console stays on its code page.
  *
  * In FullLanguage it starts the WMI query (pids, parents, command lines, start times) in a runspace of its own, and
  * meanwhile reads `Get-Process` for the suspended flag. That reads only what v1.63.2 read, the ids and the thread
@@ -872,10 +885,8 @@ export function windowsScanScript(cimDelaySec = 0, selfPid = -1): string {
   const self = Number.isSafeInteger(selfPid) && selfPid > 0 ? selfPid : -1
   const list = (names: Iterable<string>): string => `@(${[...names].map((n) => `'${n}'`).join(',')})`
   return (
-    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { " +
-    "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
-    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
-    V1_63_2_SCAN +
+    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { $ErrorActionPreference='SilentlyContinue'; " +
+    CLM_SCAN +
     ' } else { ' +
     "$ErrorActionPreference='SilentlyContinue'; try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}; " +
     'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ' +
