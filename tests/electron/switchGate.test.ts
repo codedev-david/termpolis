@@ -1142,7 +1142,8 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
 describe('static: no byte reaches a user\'s terminal except through the gate', () => {
   const MAIN = join(__dirname, '../../src/main')
   /** Source with its comments taken out. */
-  const code = (file: string): string => readFileSync(join(MAIN, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  // Line ends as LF: a Windows checkout may hold the file with CRLF ends, and the patterns below span lines.
+  const code = (file: string): string => readFileSync(join(MAIN, file), 'utf8').replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
   const modules = readdirSync(MAIN).filter((f) => f.endsWith('.ts') && /\bSwitchIO\b/.test(readFileSync(join(MAIN, f), 'utf8'))).sort()
 
   it('the switch modules are the ones this test knows', () => {
