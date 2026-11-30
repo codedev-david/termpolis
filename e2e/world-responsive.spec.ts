@@ -83,7 +83,7 @@ let shimDir: string
 let shims: Record<string, string>
 let current: Viewport | null = null
 
-interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number } }
+interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null } } }
 
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -240,9 +240,9 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  window each sample of the layout waits for a frame, and the label pass and the steady samples after a move take
  *  frames, not time. One wait takes at most a share of the test's time left (settleBudget), so a pane that never
  *  settles still leaves the test its other states. */
-async function still(state: string): Promise<void> {
+async function still(state: string, beforeSample?: () => Promise<void>): Promise<void> {
   const log: string[] = []
-  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
+  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log, beforeSample)
   expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
 }
 
@@ -350,7 +350,37 @@ async function settled(compileMs = 120_000): Promise<void> {
     test.info().annotations.push({ type: 'world changes', description: summary })
     console.log(`[world changes] ${test.info().title}: ${summary}`) // the soak's list reporter prints a test's output, not its annotations
   }
-  await still('the world')
+  // Round 15: the framing at rest, as the renderer reads it (motionState's framedAt): no flight, re-aim or search under
+  // way, the names placed, no change running, and a frame presented since that found it so. A change's end above is not
+  // enough: the framing it began (a newer world re-aims the camera) can still be under way. Then the pane still, and the
+  // rest the same one throughout (nothing moved the camera or a name after it began: a late re-aim is a rest of its own).
+  type Rest = { at: number | null; held: string | null; frames: number }
+  const rest = async (): Promise<Rest | null> => page.evaluate(() => {
+    const d = (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn()
+    return d ? { at: d.visual.framedAt, held: d.visual.restHeld, frames: d.frames } : null
+  })
+  const f0 = Date.now()
+  let at = null as Rest | null
+  const rested = await expect
+    .poll(async () => (at = await rest())?.at ?? null, { timeout: compileMs })
+    .not.toBeNull()
+    .then(() => true, () => false)
+  // At the limit, what held the rest off as the renderer reads it (motionState's restHeld): a flight, a search or check
+  // (looking), a resize's settle, a change, the names, or a frame still to come; never a bare timeout.
+  if (!rested) at = await rest()
+  expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
+  console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
+  // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
+  let broke = null as Rest | null
+  const holds = async (): Promise<void> => {
+    if (broke) return
+    const now = await rest()
+    if (now?.at !== at?.at) broke = now
+  }
+  await still('the world', holds)
+  await holds()
+  const why = broke ? (broke.held ? `held off by ${broke.held}` : `a rest of its own began at frame ${broke.at}`) : ''
+  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest)`).toBeNull()
 }
 
 /** Whether the stored world of `root` is still the first map drawn from the file listing (or no world yet): a

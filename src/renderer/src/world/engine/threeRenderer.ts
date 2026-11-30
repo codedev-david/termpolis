@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -378,7 +378,26 @@ export interface MotionState {
   exploded: string | null; explodeGap: number
   flight: FlightState
   lineLabels: number
+  /**
+   * The framing is at rest: no flight, re-aim or search under way (a slice or a settle's check still to come), the names
+   * placed, no change (rise, pulse, fade) running, and a frame presented since that found it so, with nothing asking for
+   * a frame after it (a glide, a resize, a new world, a hover). It is that frame's number (frames), kept for as long as
+   * the rest lasts, so a rest ended and begun again between two looks reads as another; null while it is not at rest.
+   * The looping motions (rings, packets, fog, the opening turn) never count: they are drawn on, at rest. Read from the
+   * renderer's own state, never from a timer (Round 15). For tests only: no product code reads it (a static test holds
+   * that), so the rest check is a test's window on the renderer and never steers what it draws.
+   */
+  framedAt: number | null
+  /**
+   * While the framing is not at rest, what holds it off, first that applies: a flight (`flight`), a search or check
+   * (`looking`), a resize's settle still to come (`settle`), a change running (`changes`), the names still finding their
+   * places (`names`: the last frame moved them), or a frame still to come (`frame`: one is asked for, or the last was
+   * moving for another reason, a glide or an ease). Null at rest. For tests only, as framedAt: a settle that never comes
+   * names its cause.
+   */
+  restHeld: RestHeld | null
 }
+export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
 /**
  * dim: the focus dimming (1 or 0.2); lit: its part is hovered or selected, so the label shows at any
  * distance. key: its name in the label placement (placeLabels).
@@ -696,6 +715,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function poseSet(): void {
     setPose = [camera.position.x, camera.position.y, camera.position.z, controls.target.x, controls.target.y, controls.target.z]
   }
+  /** Whether the camera moved from where the frame loop last found it moving (viewMath's stillWatch, poseMoved). */
+  const cameraMoved = stillWatch()
   /** A camera moved since it was last put (setPose) is the hand's: the rig's flight and framing end there (taken). */
   function ownerCheck(): void {
     const p = setPose
@@ -769,9 +790,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // click leaves the camera, its flight and the picture as they are).
   /** Between the controls' start and end: a hand is on them (a drag), and a wheel then does nothing, as OrbitControls has it. */
   let handHeld = false
-  // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end.
+  /** The frame loop's own controls update is under way (drawFrame): its change wakes nothing, the loop finds the camera's motion itself (cameraMoved). */
+  let loopUpdate = false
+  // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end. The change
+  // the loop's own update fires does not: OrbitControls fires it at a camera standing still (viewMath's POSE_STILL), and a wake
+  // inside a frame asks for the next one, so the loop never slept; the loop draws the glide while cameraMoved finds it.
   const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake() }
-  const onControlChange = (): void => { rig.move(); wake() }
+  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake() }
   const onControlEnd = (): void => { handHeld = false; rig.release(); wake() }
   controls.addEventListener('start', onControlStart)
   controls.addEventListener('change', onControlChange)
@@ -993,6 +1018,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * firstFrameMs is timed at the same point, so it is the time to a frame drawn, not shown.
    */
   let presented = 0
+  /**
+   * The frame that found the framing at rest (framingQuiet), the rest lasting since: every frame after it found the same,
+   * and nothing outside a frame woke the loop (null otherwise).
+   */
+  let restAt: number | null = null
+  /** The last frame moved a name (showNames), for restHeld. */
+  let namesMoved = false
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -1955,19 +1987,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Whether `n` more units would take the step under way past the cap (a step that has spent none never is). */
   const full = (n: number): boolean => units > 0 && units + n > unitCap
   /**
-   * Runs `run` to its end at once, for a caller that needs the answer now (a click's pick): its steps are not counted
-   * against the search's (the units of a step under way are kept for it).
+   * Runs `run` to its end at once, for a caller that needs the answer now (a click's pick), each of its steps counted
+   * from 0. The search's units need no saving round it: pick() is never reached inside a generator step, as a step
+   * calls no host code but the test hooks (lookMeasure, lookSearch; pinned by the static test in threeRenderer.r13),
+   * and every step, the search's (sliceOf) or a drain's, sets units to 0 before it runs.
    */
   function drain<T>(run: Generator<void, T, void>): T {
-    const was = units
-    try {
-      for (;;) {
-        units = 0
-        const r = run.next()
-        if (r.done) return r.value
-      }
-    } finally {
-      units = was
+    for (;;) {
+      units = 0
+      const r = run.next()
+      if (r.done) return r.value
     }
   }
 
@@ -2081,7 +2110,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /**
    * The world as a line's search measures it (Round 13, LR13-1 and LR13-2), once per pose of the world and tier
-   * (`key`: poseVersion, appliedTier) and shared by every search and check on that pose: the pick objects (`objs`, the
+   * (`key`: poseVersion alone, which a tier changed always moves too: appliedTier is written only inside movePose, in
+   * tierWorld and clearWorld, and movePose bumps poseVersion; the static test "every write to pick geometry is a
+   * movePose call" in threeRenderer.r13.test.ts pins it) and shared by every search and check on that pose: the pick objects (`objs`, the
    * pick list as it stood), their matrices worked out, their shapes' balls in the world (`balls`: pick object i's from
    * `from[i]` up to `from[i + 1]`), the objects of each building, orb and line gathered in a ball round all of theirs
    * (`groups`: a sight line that passes wide of a tower is not tested against each of its floors), and a ball round
@@ -2090,7 +2121,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * search takes the world again.
    */
   interface Measure {
-    key: string
+    key: number
     objs: THREE.Object3D[]
     run: Generator<void, void, void> | null
     balls: Float64Array
@@ -2101,7 +2132,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let worldMeasure: Measure | null = null
   /** The world's measure for its pose and tier now (Measure): the one kept, finished first if it is still being taken, or a new one. */
   function* measured(): Generator<void, Measure, void> {
-    const key = `${poseVersion}:${appliedTier}`
+    const key = poseVersion
     if (!worldMeasure || worldMeasure.key !== key) {
       const m: Measure = { key, objs: pickables.slice(), run: null, balls: new Float64Array(0), from: new Int32Array(1), groups: [], spheres: new Map() }
       m.run = measureWorld(m)
@@ -2610,17 +2641,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lineShots.clear()
     worldMeasure = null
   }
-  /** The view a search fits its looks to: its size and the free area beside the card (fitAspect, fitFov, endsHidden's area). */
-  const viewKey = (): string => {
-    const a = areaFor(true)
-    return `${width}:${height}:${a.left}:${a.top}:${a.right}:${a.bottom}`
-  }
+  /**
+   * The view a search fits its looks to: its size. The free area beside the card (fitAspect, fitFov, endsHidden's area)
+   * is the size's and the reserves': a reserve or the card's box is written only in setRightReserve, setBottomReserve and
+   * setCardReserve, each of which then calls reframe, whose first act drops the search under way (dropLook), so no run
+   * is stepped again once the area has changed but the size has not.
+   */
+  const viewKey = (): string => `${width}:${height}`
   /**
    * `start`'s steps, all on one pose of the world (Round 12, LR-1) and one view (Round 14): before each step the pose
    * version and the view it began on are checked, and a pose changed since starts it over from its first step, measuring
    * the world again, so the bounds, the probe points and the rays' matrices of the look it lands on all come from one
-   * pose; a view changed since (a resize that held, a panel's change) starts it over the same way, the measure kept, so
-   * its fits and the free area its probes fall in are all of the view it lands in.
+   * pose; a view resized since (a size that held) starts it over the same way, the measure kept, and a panel's change
+   * ends it (reframe), so its fits and the free area its probes fall in are all of the view it lands in.
    */
   function* onePose(start: () => LineSearch): LineSearch {
     for (;;) {
@@ -3891,7 +3924,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function wake(): void {
     idleLeft = SETTLE_FRAMES
-    if (!drawing) changed = true
+    if (!drawing) {
+      changed = true
+      restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so
+    }
     if (raf !== 0 || !started || disposed || paused || lost) return
     // The loop slept: the next gap is the sleep, not a frame. (A wake from inside a frame only asks for the next one.)
     if (!drawing) breakChain()
@@ -4138,8 +4174,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // since the last update's (timedUpdate; CONTROLS_DAMPING_RATE, 0.05 at 60 fps). A share fixed per frame made a
     // glide last as many frames at any rate, so drawn in software (about 5 frames a second) each one ran in slow motion
     // for half a minute, every frame of it a whole draw of the city; and it was spent again on every input event.
+    // The camera is moving when its pose is (cameraMoved), not when the update says so (viewMath's POSE_STILL), and
+    // while what is left of the glide would still move it: the update just made spent the share f of it that timedUpdate
+    // set, so (1 - f) / f times that step is still to come (none with damping off, nor from an update that spent nothing).
     const turning = controls.autoRotate
-    if (controls.update(dt) && !turning) moving = true
+    loopUpdate = true
+    try {
+      controls.update(dt)
+    } finally {
+      loopUpdate = false
+    }
+    const spent = controls.enableDamping ? controls.dampingFactor : 0
+    const glide = spent > 0 ? (1 - spent) / spent : 0
+    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true
     poseSet()
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()
@@ -4147,7 +4194,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // names read from the overview of any size of world (their fade starts past it); building names
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
-    if (showNames()) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
+    namesMoved = showNames()
+    if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     batchFrame()
     renderer.info.reset()
     if (composer) composer.render()
@@ -4159,7 +4207,34 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
+    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
+  }
+  /**
+   * Nothing of the framing is under way (motionState's `framedAt`): no flight (a framing's, a glide to a search's look, a
+   * re-aim's), no search or check (`looking`, paused or not: a slice is queued only for it, and dropLook cancels it), no
+   * settle's check to come, and no change running. The names are placed when the frame that finds this moved none of
+   * them (showNames: that frame is `moving` otherwise), and whatever marks them stale (a panel's box, a resize) wakes the
+   * loop, which ends the rest until a frame drawn after it.
+   * At the end of drawFrame its flight and change terms add nothing to `moving` (kept as the rest's definition, the lead's
+   * ruling): `moving` read the flight before rig.step and the changes after tickChanges, which only end them, and nothing
+   * later in the frame starts either. In motionState they add nothing to restAt, as every start of one wakes the loop in
+   * its own task (restAt null), pinned by r14's table of entry points.
+   */
+  function framingQuiet(): boolean {
+    return !rig.flying() && looking === null && timers.settle === null && changes.active() === 0
+  }
+  /**
+   * What holds the rest off (motionState's `restHeld`): read only when asked, never per frame. A search or check under
+   * way comes first, as it re-aims whatever flight there is; a flight after it.
+   */
+  function restHeld(): RestHeld | null {
+    if (looking !== null) return 'looking'
+    if (rig.flying()) return 'flight'
+    if (timers.settle !== null) return 'settle'
+    if (changes.active() > 0) return 'changes'
+    if (restAt !== null) return null
+    return namesMoved ? 'names' : 'frame'
   }
   /**
    * Drawn in software, the first frame compiles every shader, which takes seconds there (3.5 s on a macOS runner). It
@@ -4287,6 +4362,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (disposed) return
       dropLook() // a search under way never lands, glides or keeps a look after the flight stopped
       rig.stop()
+      // What it ended held the rest off: a frame drawn after it finds the rest (motionState's framedAt). The loop may be
+      // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.
+      wake()
     },
     pick,
     setCursor(pointer) { renderer.domElement.style.cursor = pointer ? 'pointer' : 'default' },
@@ -4339,6 +4417,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         exploded: explodedId,
         explodeGap: top ? top.position.y - (top.userData.baseY as number) : 0,
         flight: rig.flight(),
+        // restAt is set only by a frame that found the framing quiet, and whatever ends the quiet wakes the loop in its
+        // own task (restAt null: r14's table of entry points): the check is the definition's, kept as a guard.
+        framedAt: framingQuiet() ? restAt : null,
+        restHeld: restHeld(),
         lineLabels,
       }
     },
