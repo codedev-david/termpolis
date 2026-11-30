@@ -1,0 +1,3 @@
+# Throwaway mutants commit only: LF on every OS, so multi-line find text matches on Windows too.
+*.ts text eol=lf
+*.tsx text eol=lf
