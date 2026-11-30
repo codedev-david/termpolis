@@ -35,7 +35,7 @@ import { sameParts } from '../../../../shared/world/diff'
 import { worldTitle } from '../../../../shared/world/worldTitle'
 import { isRuntimeText, runtimeText } from '../../../../shared/world/runtimeNames'
 import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech, DEFAULT_THEME, normalizeTheme, PALETTES } from '../../world/engine'
-import type { Bookmark, CameraState, LayerState, ThemeName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
+import type { Bookmark, CameraState, LayerState, ThemeName, TierName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
 import { exposesWorldProbe } from '../../lib/testAgents'
 import { TOOLBAR_FOLD_PX, WorldToolbar } from './WorldToolbar'
 import { WorldCard } from './WorldCard'
@@ -56,6 +56,7 @@ import type { ExportKind } from './ExportMenu'
 import { LEGEND_CHIP_RESERVE, LEGEND_RESERVE, legendDefaultOpen, legendReserveFrom, legendReserveScaled, WorldLegend } from './WorldLegend'
 import { ASK_BOTTOM_PX, ASK_SLOT_MAX_HEIGHT, ASK_SLOT_WIDTH, askReserve, cardMaxHeight, cardMeetsLegend, cardReserve, noticeBox, UiScaleContext, useUiScale, worldPaneStyle } from './worldPane'
 import type { WorldPaneOverlay } from './worldPane'
+import { WorldChromeStyle } from './worldChrome'
 import { rightInset } from '../../world/engine/viewMath'
 import { tourStopText, type TourStop } from '../../world/engine/cards'
 import type { AskPlayer } from './useWorldAsk'
@@ -211,9 +212,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const webgl = webglFound && !glGone
   /** The 3D map is drawn in software (WorldDrawn.software): the card and the legend over it are opaque, not blurred glass. */
   const [software, setSoftware] = useState(false)
-  // With no WebGL at all (a blocklisted GPU, hardware acceleration off) the page is composited in software too, so the
-  // card over the 2D map is opaque as well. A GPU user who picks the 2D map keeps the glass.
-  const solid = software || !webgl
+  /** The tier the 3D map draws at (WorldViewerOptions.onTier): below High the panels over it are opaque too (look spec §3.7). */
+  const [tier, setTier] = useState<TierName>('high')
   // WebGL missing at the start (a GPU blocked for a while, a driver update) is looked for again when the window comes
   // back to the front, so the 3D map appears without reopening the pane. Only while it is missing: a live map's own
   // context is never crowded by a test context, and a map that loses its graphics says so itself (onGraphics).
@@ -242,6 +242,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const shows2d = map2d || glPaused
   /** The flat map shows: no WebGL, or the 2D map in place of the 3D one. */
   const flat = !webgl || shows2d
+  // With no WebGL at all (a blocklisted GPU, hardware acceleration off) the page is composited in software too, so the
+  // card over the 2D map is opaque as well. A GPU user who picks the 2D map keeps the glass, whatever the 3D map's tier;
+  // over the 3D map the panels blur it only at High (look spec §3.7, ASKFLAKE).
+  const solid = software || !webgl || (!flat && tier !== 'high')
   const [viewer, setViewer] = useState<WorldViewer | null>(null)
   const [resolvedRoot, setResolvedRoot] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -725,6 +729,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         setClickThrough(fromClick === true)
       },
       onTourStop: setTourStop3d,
+      onTier: setTier,
       // A lost WebGL context: the first is waited out on the 2D map, the second leaves the 2D map for good, as a map that never drew a frame does (watchdog).
       onGraphics: (g) => {
         if (g === 'lost') {
@@ -1276,10 +1281,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       aria-label="Lumopolis"
       tabIndex={-1}
       data-testid="world-view"
+      data-world-pane=""
       className="outline-none"
       style={worldPaneStyle(THEMES[theme].background, width, overlay)}
       onFocusCapture={() => { hadFocusRef.current = true }}
     >
+      <WorldChromeStyle theme={theme} />
       <WorldToolbar
         projectName={projectName}
         layers={{ ...layers, proposal }}
@@ -1321,8 +1328,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           <div
             ref={hostRef}
             data-testid="world-canvas-host"
-            // A ring inside its edge when the keyboard reaches the map (the stage clips anything outside) (A11Y Y6).
-            className="focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4fc1ff]"
+            // The pane's ring inside its edge when the keyboard reaches the map (the stage clips anything outside) (A11Y Y6).
+            data-world-ring="inset"
             // Its own stacking context beneath the panels: the label layer numbers each label's
             // z-index up from zero, which would otherwise draw names over the card and legend.
             // The theme's background (the renderer sets --world-bg) shows before the first frame paints (look spec §5.3).
@@ -1352,7 +1359,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             ref={fallbackRef}
             // A lit part (a tour stop's, an answer's, a technology's uses) is drawn amber: a bar beside its list item
             // and an outline on the map's picture, in its own units (a building is 3 across) (A11Y Y2).
-            className="overflow-auto p-6 text-sm [overflow-wrap:anywhere] [&_button[data-lit]]:shadow-[inset_3px_0_0_#fbbf24] [&_[data-lit]]:stroke-[#fbbf24] [&_rect[data-lit]]:[stroke-width:0.6] [&_polygon[data-lit]]:[stroke-width:0.6] [&_line[data-lit]]:[stroke-width:1.2] [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:font-semibold [&_button]:cursor-pointer [&_button]:text-left [&_button]:rounded-sm [&_button:focus-visible]:outline [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-2 [&_button:focus-visible]:outline-[#4fc1ff] [&_ul]:pl-4 [&_p]:text-[#9ca3af]"
+            className="overflow-auto p-6 text-sm [overflow-wrap:anywhere] [&_button[data-lit]]:shadow-[inset_3px_0_0_#fbbf24] [&_[data-lit]]:stroke-[#fbbf24] [&_rect[data-lit]]:[stroke-width:0.6] [&_polygon[data-lit]]:[stroke-width:0.6] [&_line[data-lit]]:[stroke-width:1.2] [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:font-semibold [&_button]:cursor-pointer [&_button]:text-left [&_button]:rounded-sm [&_ul]:pl-4 [&_p]:text-[#9ca3af]"
             style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: below / scale, colorScheme: 'dark', ...zoom }}
             onClick={onFallbackClick}
             onKeyDown={onFallbackKey}

@@ -1008,6 +1008,48 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     expect(await page.evaluate(() => getSelection()?.toString() ?? '')).toBe('')
   })
 
+  test('the exploded floors carry "NN name count" tags on an opaque plate, every label is in local fonts, and the toolbar shows the amber ring (look spec 3.6, 3.7, 7)', async () => {
+    expect((await visual()).exploded).not.toBeNull()
+    type Tag = { text: string; plate: string; opacity: number }
+    const tags = (): Promise<Tag[]> =>
+      page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.lw-labels > .lw-floor')].map((el) => {
+        const c = getComputedStyle(el)
+        return { text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(), plate: c.backgroundColor, opacity: Number(c.opacity) }
+      }).filter((t) => t.opacity > 0.5))
+    await expect.poll(async () => (await tags()).length, { timeout: 5000 }).toBeGreaterThan(0)
+    for (const t of await tags()) {
+      // the floor's number (two digits), its name and its files
+      expect(t.text).toMatch(/^\d{2} \S.* \d+$/)
+      // the plate is opaque: nothing of the lit slab behind shows through the tag
+      expect(t.plate).toMatch(/^rgb\(/)
+    }
+    // Every label on show is set in the system stacks (DISPLAY_FONT, MONO_FONT): no web font is loaded for them.
+    const fonts = await page.evaluate(() => {
+      const families = new Set([...document.querySelectorAll<HTMLElement>('.lw-labels > *')].map((el) => getComputedStyle(el).fontFamily))
+      const loaded = [...(document as unknown as { fonts: Iterable<{ family: string }> }).fonts].map((f) => f.family.replace(/["']/g, ''))
+      return { families: [...families], loaded }
+    })
+    expect(fonts.families.length).toBeGreaterThan(0)
+    for (const f of fonts.families) {
+      expect(f).not.toMatch(/url\(/)
+      expect(f).toMatch(/^(Bahnschrift|"Cascadia Mono")/)
+      for (const name of fonts.loaded) expect(f.split(',').map((s) => s.trim().replace(/["']/g, ''))).not.toContain(name)
+    }
+    // The keyboard on a toolbar control: the 2px amber ring with the theme's background round it (holotable here).
+    const first = page.getByRole('toolbar', { name: 'Lumopolis controls' }).locator('button:visible').first()
+    await first.focus()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    const ring = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement
+      const c = getComputedStyle(el)
+      return { inToolbar: !!el.closest('[role="toolbar"]'), visible: el.matches(':focus-visible'), style: c.outlineStyle, width: c.outlineWidth, color: c.outlineColor, shadow: c.boxShadow }
+    })
+    expect(ring).toEqual({ inToolbar: true, visible: true, style: 'solid', width: '2px', color: 'rgb(255, 174, 66)', shadow: 'rgb(1, 4, 9) 0px 0px 0px 4px' })
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    expect((await visual()).exploded).not.toBeNull()
+  })
+
   test('an exploded building stays exploded through a live change, and the change toast is in plain view at 1920x1080 and in a small window', async () => {
     const exploded = (await visual()).exploded
     expect(exploded).not.toBeNull()
