@@ -277,7 +277,7 @@ const RUNTIME_INSTALL_RES = [
   /\/fnm\/node-versions\/v\d[^/]*\/installation\/node\.exe$/, // fnm
   /\/volta\/tools\/image\/node\/\d[^/]*\/node\.exe$/, // Volta
   /\/scoop\/apps\/(?:nodejs[^/]*\/[^/]+\/node|python[^/]*\/[^/]+\/pythonw?)\.exe$/, // Scoop
-  /^[a-z]:\/program files(?: \(x86\))?\/python\d*\/pythonw?\.exe$/, // python.org, for all users
+  /^[a-z]:\/program files(?: \(x86\))?\/python\d*(?:-32|-arm64)?\/pythonw?\.exe$/, // python.org, for all users
   /\/appdata\/local\/programs\/python\/python\d+(?:-32|-arm64)?\/pythonw?\.exe$/, // python.org, per user
   /\/windowsapps\/pythonsoftwarefoundation\.python\.[^/]+\/pythonw?(?:\d+(?:\.\d+)*)?\.exe$/, // Microsoft Store
   /\/uv\/python\/cpython-[^/]+\/pythonw?\.exe$/, // a Python uv installed
