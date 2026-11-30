@@ -13,6 +13,7 @@ import { autoLaunchArgs, carriesModelOrEffort, rememberUnavailable, skippedNotic
 import { providerForCommand } from './modelCatalog'
 import { setRouteHome } from './messageRoute'
 import { markAgentLaunch } from './agentLaunch'
+import { hostPlatform } from './platform'
 import { isShellSafeInstruction, type CodexLaunchContext } from '../../../shared/agentIntegration'
 import {
   waitForShellReady, afterCommandDelay, SHELL_READY_CEILING_MS, SHELL_QUIET_MS,
@@ -383,8 +384,17 @@ async function launchAgentProfileSteps(
     return
   }
   if (built.sessionId) useTerminalStore.getState().updateTerminal(id, { agentSessionId: built.sessionId })
+  // Windows proves an agent against the console read at its shell's prompt with the shell alone there (HOLD-C R8 H8-7). A quiet spell
+  // is no prompt: a PowerShell still starting took the flush Enter and the line ahead of its first prompt, as typeahead (the Windows
+  // soak of 46357186073), so no reading was taken at a prompt before the line went, and every announce of the agent was refused. On
+  // Windows each of the two writes waits on main's reading too (terminalBaselineReady): the Enter goes at the shell's first prompt,
+  // the line at the prompt that Enter drew. Main caps each wait; whatever it answers, the launch goes on.
+  const baseline = (): Promise<unknown> => (hostPlatform() === 'win32'
+    ? Promise.resolve().then(() => window.termpolis.terminalBaselineReady?.(id)).catch(() => null)
+    : Promise.resolve())
   await shellReady
   await claudeTrusted
+  await baseline()
   writeIfAlive('\r')
   await waitForShellReady({
     terminalId: id,
@@ -392,6 +402,7 @@ async function launchAgentProfileSteps(
     quietMs: testDelay(SHELL_QUIET_MS),
     ceilingMs: testDelay(PROMPT_ECHO_CEILING_MS),
   })
+  await baseline()
   writeIfAlive(built.line + '\r')
   launch.typed = true
   markAgentLaunch(id, 'typed')
