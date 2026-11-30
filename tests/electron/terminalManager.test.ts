@@ -64,6 +64,7 @@ const {
   terminalShellKind,
   terminalInputHolder,
   terminalBaselineReady,
+  noteTerminalWritten,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
 const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
@@ -958,6 +959,26 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-4', 150)).toBe(true)
         killTerminal('bl-4')
+      })
+
+      // Windows soak 46326630435 (agy announce 409): on Windows the launch's Enter goes down the direct typing line, written by the pty host
+      // and only told to main after (index.ts handleTerminalWrite, written). Uncounted, the wait took the prompt before that Enter for the
+      // one the agent's line lands at, and the Enter's own prompt then reset the agent proof.
+      it('a write the pty host made itself counts like one main made: it waits past it for the next prompt and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-5')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-5', 150)).toBe(true)
+        const writes = mockPty.write.mock.calls.length
+        noteTerminalWritten('bl-5')
+        expect(mockPty.write.mock.calls.length).toBe(writes)
+        expect(await terminalBaselineReady('bl-5', 150)).toBe(false)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-5', 150)).toBe(true)
+        noteTerminalWritten('no-such-terminal')
+        killTerminal('bl-5')
       })
 
       it('false for no such terminal and for one that ends while it waits; true at once for a shell given no nonce (cmd)', async () => {

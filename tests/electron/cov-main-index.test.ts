@@ -49,6 +49,7 @@ const M = vi.hoisted(() => ({
   // terminal
   spawnTerminal: vi.fn(),
   writeToTerminal: vi.fn(),
+  noteTerminalWritten: vi.fn(),
   // The direct typing line (1.61.0): what the pty host hands main, and what main tells it back.
   hostInput: null as null | ((i: { kind: 'typed' | 'via-main'; key: number | null; id: string; data: string }) => void),
   ptyHostRouted: vi.fn(),
@@ -334,6 +335,7 @@ vi.mock('../../src/main/terminalManager', () => ({
   spawnTerminal: M.spawnTerminal,
   killTerminal: M.killTerminal,
   writeToTerminal: M.writeToTerminal,
+  noteTerminalWritten: M.noteTerminalWritten,
   resizeTerminal: vi.fn(),
   killAll: M.killAll, whenTerminalsExit: vi.fn(() => Promise.resolve()), runningShellCount: vi.fn(() => 0),
   getTerminalCwd: vi.fn(() => '/repo'),
@@ -2668,14 +2670,19 @@ describe('the direct typing line, main side', () => {
   it('watches what the host wrote, writes what it handed back, and passes marks on', async () => {
     expect(M.hostInput).toBeTypeOf('function')
     M.writeToTerminal.mockClear()
+    M.noteTerminalWritten.mockClear()
     M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'claude ' })
     M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'review this' })
     expect(M.writeToTerminal).not.toHaveBeenCalled()
+    // Each is counted as typed all the same (HOLD-C R8, Windows soak 46326630435): a launch's wait for its prompt reads the count.
+    expect(M.noteTerminalWritten.mock.calls).toEqual([['dt-1'], ['dt-1']])
     // The watchers ran: the agent session was noticed and the draft is staged.
     expect(await invoke('aiSecurity:input-pending', { id: 'dt-1' })).toEqual({ success: true, data: true })
     M.hostInput!({ kind: 'via-main', key: 4, id: 'dt-1', data: '\r' })
     expect(M.writeToTerminal).toHaveBeenCalledWith('dt-1', '\r')
     expect(M.ptyHostRouted).toHaveBeenCalledWith(4)
+    // Handed back and written by main: counted there (writeToTerminal), never twice.
+    expect(M.noteTerminalWritten).toHaveBeenCalledTimes(2)
     expect(await invoke('aiSecurity:input-pending', { id: 'dt-1' })).toEqual({ success: true, data: false })
     const mark = await ipcOn('terminal:direct-sync')
     mark({}, { id: 'dt-1', n: 3 })
