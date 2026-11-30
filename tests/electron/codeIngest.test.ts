@@ -364,6 +364,38 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
     }
   })
 
+  // WP6 fix round 3, R3-4: a worktree's own `.git` is a file pointing into its main repository's `.git/worktrees`, outside
+  // the folder. W2-1 reads a nested repository's `.git` file only inside the folder; the folder's own `.git` file is git's
+  // to read, so a worktree opened as the folder (beside its repository, or inside it) maps the files git lists there.
+  it('R3-4: a git worktree opened as the folder maps the files git lists there, for the code index and the world alike', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'discover-worktree-')))
+    try {
+      const main = path.join(base, 'main')
+      fs.mkdirSync(main)
+      git(main, 'init', '-q')
+      write(main, 'src/app.ts')
+      write(main, 'lib/b.ts')
+      write(main, '.gitignore', 'dist/\n')
+      git(main, 'add', '-A')
+      git(main, 'commit', '-qm', 'init')
+      for (const [wt, branch] of [[path.join(base, 'beside'), 'beside'], [path.join(main, '.wt', 'inside'), 'inside']] as const) {
+        git(main, 'worktree', 'add', '-q', '-b', branch, wt)
+        write(wt, 'src/new.ts') // untracked, allowed
+        write(wt, 'dist/out.ts') // untracked, ignored
+        const dotGit = fs.readFileSync(path.join(wt, '.git'), 'utf8')
+        expect(dotGit).toMatch(/^gitdir: .*[\\/]\.git[\\/]worktrees[\\/]/)
+        const expected = ['.gitignore', 'lib/b.ts', 'src/app.ts', 'src/new.ts']
+        expect(relTo(wt, await discoverRepoFiles(wt))).toEqual(expected)
+        const world = await snapshotFromFiles(wt, { read: (p) => fs.promises.readFile(p, 'utf8') })
+        expect(world.files).toEqual(['lib/b.ts', 'src/app.ts', 'src/new.ts'])
+      }
+      // The repository itself still leaves its nested worktree out.
+      expect(relTo(main, await discoverRepoFiles(main))).toEqual(['.gitignore', 'lib/b.ts', 'src/app.ts'])
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('lists a nested repository that is not a submodule with its own git, under the same rules', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-nested-'))
     try {
