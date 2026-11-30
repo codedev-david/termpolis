@@ -20,7 +20,7 @@ import { isAbsolute } from 'path'
 import type { Transport, UpstreamTool } from '../mcpGateway'
 import { MAX_DESIGN_OPS } from '../../shared/world/designPatch'
 import type { Claim, Evidence, EvidenceKind, WorldQuery, WorldReadResult } from '../../shared/world/types'
-import { COMPILED_NOTE_MESSAGE, EVIDENCE_KINDS, isCompiledClaim, MAX_ANNOTATION_EVIDENCE, MAX_ANNOTATION_TEXT, MAX_EVIDENCE_EXCERPT, MAX_EVIDENCE_REF } from './annotations'
+import { cleanNote, EVIDENCE_KINDS, MAX_ANNOTATION_EVIDENCE, MAX_ANNOTATION_TEXT, MAX_EVIDENCE_EXCERPT, MAX_EVIDENCE_REF, noteRefusal } from './annotations'
 import { evidenceRef } from './evidencePath'
 import { DESIGN_KEY_RE, DESIGN_NOT_FOUND, DESIGN_SAVE_FAILED, DesignFailure, type Designer } from './designer'
 import { createKeyedLock } from './keyedLock'
@@ -301,8 +301,9 @@ export function createWorldGatewayTransport(
     }
     const claim: Claim = { text: p.text.trim().slice(0, MAX_ANNOTATION_TEXT), state: 'observed', evidence: evidence.length > 0 ? evidence : [AGENT_EVIDENCE] }
     // DSN R11 (Codex R8 HIGH :1768, Opus R11 B2): a note of a compiled claim's shape would show from the snapshot once the
-    // store dropped it, so it is refused, in its own words (the store refuses it too: cleanNote).
-    if (isCompiledClaim(claim)) fail(COMPILED_NOTE_MESSAGE)
+    // store dropped it, so it is refused, in its own words. DSN R12 (D12-3): by the store's own validator (cleanNote), so the
+    // two refuse the same notes, spaced or not, a failed test's with excerpts included.
+    if (cleanNote(claim) === null) fail(noteRefusal(claim))
     try {
       if (p.designKey !== undefined && design) {
         // The designer's "no such design" reads as the host's "no such world", so one mapping below answers both.

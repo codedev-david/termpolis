@@ -633,6 +633,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (!mine(e) || at === null) return
       // A saved world ends the run that made it; a run that goes on reports its progress again.
       setProgress(null)
+      // DSN R12 (Opus R12 nit 1): a save refused to keep the world's notes from before saved nothing: the pane says so, and
+      // the world shown stays.
+      if (typeof e.notice === 'string') {
+        setNotice(e.notice)
+        return
+      }
       // The run that drew the first map ended without a world (it failed, or the world process stopped).
       const failed = typeof e.error === 'string' ? e.error : null
       const gen = runGenRef.current

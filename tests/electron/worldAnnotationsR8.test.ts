@@ -72,11 +72,12 @@ describe('DSN R8: Codex round 5 probes', () => {
         createAnnotations: () => a
       })
       await host.handle({ kind: 'init', userDataPath: dir })
-      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, doc.buildings[0].id, note('durable'), 'op'] })
+      const op = nextAnnotationOp()
+      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, doc.buildings[0].id, note('durable'), op] })
       const answer = messages.find((m) => (m as { id?: number }).id === 1) as { ok: boolean; result: { buildings: Array<{ id: string; claims: Claim[] }> } }
       expect(answer).toMatchObject({ kind: 'result', id: 1, ok: true })
       expect(texts(answer.result.buildings[0].claims)).toContain('durable')
-      expect(await a.settleOp(doc.projectKey, 'op')).toBe('applied')
+      expect(await a.settleOp(doc.projectKey, op)).toBe('applied')
       expect((await a.list(doc.projectKey))[doc.buildings[0].id]).toEqual([note('durable')])
       expect(warn.mock.calls.some((c) => String(c.join(' ')).includes('save failed'))).toBe(true)
     } finally {
@@ -148,7 +149,7 @@ describe('DSN R8: Opus R8 findings', () => {
       const host = createWorldHost((m) => messages.push(m), { createStore: () => raw, createAnnotations: () => a })
       await host.handle({ kind: 'init', userDataPath: dir })
       const id = doc.buildings[0].id
-      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, id, note('listed'), 'op2'] })
+      await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, id, note('listed'), nextAnnotationOp()] })
       const answer = messages.find((m) => (m as { id?: number }).id === 1) as { ok: boolean; result: { generatedAt: number; buildings: Array<{ id: string; claims: Claim[] }> } }
       expect(answer).toMatchObject({ kind: 'result', id: 1, ok: true })
       expect(texts(answer.result.buildings[0].claims)).toContain('listed')

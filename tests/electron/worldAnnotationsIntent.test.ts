@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { minimal } from '../renderer/world/helpers'
 import {
-  annotationClient, answerAnnotationIntent, createAnnotationStore, PENDING_KEY, withAnnotations, type AnnotationAnswer, type AnnotationIntent,
+  annotationClient, answerAnnotationIntent, createAnnotationStore, nextAnnotationOp, PENDING_KEY, withAnnotations, type AnnotationAnswer, type AnnotationIntent,
   type AnnotationStore,
 } from '../../src/main/world/annotations'
 import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVE_FAILED, WorldReadError } from '../../src/main/world/worldStore'
@@ -69,8 +69,9 @@ describe('answerAnnotationIntent: main makes a host\'s write and answers', () =>
 
   it('makes an add and a copy, then answers ok', async () => {
     const store = createAnnotationStore(dir)
-    expect(await answerAnnotationIntent(store, { op: 'add', id: 'o1', key: 'k', itemId: 'a', claim: person('x') })).toEqual({ ok: true })
-    expect(await answerAnnotationIntent(store, { op: 'copyRenamed', id: 'o2', key: 'k', renames: { a: 'b' } })).toEqual({ ok: true })
+    // DSN R12 (D12-4): a write that can replay carries an id main issued (nextAnnotationOp).
+    expect(await answerAnnotationIntent(store, { op: 'add', id: nextAnnotationOp(), key: 'k', itemId: 'a', claim: person('x') })).toEqual({ ok: true })
+    expect(await answerAnnotationIntent(store, { op: 'copyRenamed', id: nextAnnotationOp(), key: 'k', renames: { a: 'b' } })).toEqual({ ok: true })
     expect(await store.list('k')).toEqual({ b: [person('x')] })
   })
 

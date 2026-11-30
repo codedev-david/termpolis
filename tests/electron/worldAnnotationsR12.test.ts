@@ -167,6 +167,49 @@ describe('DSN R12 (D12-2, Codex R11 MED): a project save replaces only the snaps
       warn.mockRestore()
     }
   }))
+
+  it('a snapshot note of a compiled claim's shape, spaced, is no note: it never blocks the move of the others, nor the save', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('legacy'), { ...seen, text: ' Seen in code ' }]))
+    const notes = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), notes)
+    const loaded = (await store.load(doc.projectKey)) as WorldDoc
+    await store.save(loaded)
+    expect(await keptOf(dir, notes, doc.projectKey, id)).toEqual({ held: ['legacy'], file: [] })
+  }))
+})
+
+describe('DSN R12 (Opus R12 nit 1): a move of a snapshot's notes that keeps failing', () => {
+  it('is logged once until one succeeds, and again when a later one fails', () => sandbox(async (dir) => {
+    const doc = world()
+    const id = doc.buildings[0].id
+    await createWorldStore(dir).save(withNotes(doc, id, [agent('legacy')]))
+    const notes = createAnnotationStore(dir)
+    let fail = true
+    const flaky = { ...notes, addMissing: async (key: string, byItem: Record<string, Claim[]>, tx?: StoreTx): Promise<void> => {
+      if (fail) throw new Error('disk full')
+      await notes.addMissing(key, byItem, tx)
+    } }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const logged = (): number => warn.mock.calls.filter((c) => String(c[0]).includes('could not be moved into the store')).length
+    try {
+      const store = withAnnotations(createWorldStore(dir), flaky)
+      await store.load(doc.projectKey)
+      const loaded = (await store.load(doc.projectKey)) as WorldDoc
+      await expect(store.save(loaded)).rejects.toMatchObject({ code: 'NOTES_NOT_MOVED' })
+      expect(logged()).toBe(1)
+      fail = false
+      await store.load(doc.projectKey)
+      expect(texts((await notes.listStrict(doc.projectKey)).byItem[id])).toEqual(['legacy'])
+      await createWorldStore(dir).save(withNotes(doc, id, [agent('late')]))
+      fail = true
+      await store.load(doc.projectKey)
+      expect(logged()).toBe(2)
+    } finally {
+      warn.mockRestore()
+    }
+  }))
 })
 
 describe('DSN R12 (D12-3, Codex R11 MED, Opus R12 nit 2): one note validator at every door', () => {

@@ -150,6 +150,9 @@ export interface WorldUpdatedMsg {
   kind: 'updated'; projectKey: string; error?: string
   /** Only test status changed (the late CI recompile, WP4b fix round 1, M6): the pane restyles the parts in place. */
   statusOnly?: true
+  /** DSN R12 (Opus R12 nit 1): words for the pane's status line (a save refused to keep a world's notes from before:
+   *  NOTES_NOT_MOVED_MESSAGE); the map shown stays as it is. */
+  notice?: string
 }
 export interface WorldLlmMsg { kind: 'llm'; id: number; projectKey: string; prompt: string }
 /** The host stopped waiting for a labelling request (its limit passed): main drops it, and never starts it if it still waits. */
@@ -955,7 +958,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    *  world changed test status only). */
   const saveCompiled = async (st: HostState, key: string, out: { doc: WorldDoc; cache: StageCache | null }, from: Latest, statusOnly = false): Promise<void> => {
     // A compile's world: over a newer version's file it is kept in memory, so the world is compiled once per run (#16).
-    await st.store.save(out.doc, { compiled: true })
+    try {
+      await st.store.save(out.doc, { compiled: true })
+    } catch (e) {
+      // DSN R12 (Opus R12 nit 1): a save refused to keep a world's notes from before is said in the pane, not only logged.
+      if ((e as { code?: unknown } | null)?.code === 'NOTES_NOT_MOVED' && e instanceof Error) post({ kind: 'updated', projectKey: key, notice: e.message })
+      throw e
+    }
     await keepStages(st, key, out.cache)
     bump(key)
     compiledFrom.set(key, from)

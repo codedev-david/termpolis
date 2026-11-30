@@ -395,7 +395,8 @@ export function createWorldClient(
           root: roots.get(m.projectKey) ?? '',
           projectKey: m.projectKey,
           ...(typeof m.error === 'string' ? { error: m.error } : {}),
-          ...(m.statusOnly === true ? { statusOnly: true as const } : {})
+          ...(m.statusOnly === true ? { statusOnly: true as const } : {}),
+          ...(typeof m.notice === 'string' ? { notice: m.notice } : {})
         })
         return
       case 'llm':

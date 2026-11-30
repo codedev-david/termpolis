@@ -184,7 +184,7 @@ describe('DSN R9 (D9-1): a fault at each write boundary', () => {
     const before = { from: full, to: ['note'] }
     for (let k = 1; k <= 2; k++) {
       for (const mode of ['before', 'after'] as const) {
-        const op = `fence-op-${k}-${mode}`
+        const op = nextAnnotationOp()
         await sandbox(async (dir) => {
           await leave(dir, op)
           expect(texts(await createAnnotationStore(dir).list('project'))).toEqual(before)

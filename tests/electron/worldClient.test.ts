@@ -20,7 +20,7 @@ import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS, LABEL_PREP_ALLOWANCE_MS }
 import { LLM_TIMEOUT_MS } from '../../src/main/world/worldHost'
 import type { WorldHostRequest, WorldHostResponse } from '../../src/main/world/worldHost'
 import { WORLD_READ_FAILED, WORLD_SAVE_FAILED, worldFileName } from '../../src/main/world/worldStore'
-import { createAnnotationStore } from '../../src/main/world/annotations'
+import { createAnnotationStore, nextAnnotationOp } from '../../src/main/world/annotations'
 import type { CiAnswer } from '../../src/main/world/worldRuns'
 import { WORLD_CALL_FAILED, windowMessage } from '../../src/main/world/windowError'
 import { captureConsole, clearAppLog, readAppLog, type ConsoleLike } from '../../src/main/appLog'
@@ -1817,7 +1817,7 @@ describe("DSN R6 (D6-1a): main makes a host's notes write in its one store and a
     const { client, spawned } = setup({ annotations })
     await client.compile(ROOT)
     const t = spawned[0]
-    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: nextAnnotationOp(), key: KEY, itemId: 'b1', claim } })
     t.emit({ kind: 'annotations', id: 2, intent: { op: 'add', id: 'o2', key: 'design:d1', itemId: 'b1', claim } })
     await vi.waitFor(() => expect(answers(t)).toHaveLength(2))
     expect(answers(t)).toEqual(expect.arrayContaining([
@@ -1840,7 +1840,7 @@ describe("DSN R6 (D6-1a): main makes a host's notes write in its one store and a
     await client.compile(ROOT)
     const t = spawned[0]
     t.throwOnPost = true
-    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: nextAnnotationOp(), key: KEY, itemId: 'b1', claim } })
     await vi.waitFor(async () => expect(await annotations.list(KEY)).toEqual({ b1: [claim] }))
     expect(answers(t)).toEqual([])
   })
@@ -1853,7 +1853,7 @@ describe("DSN R6 (D6-1a): main makes a host's notes write in its one store and a
     const { client, spawned } = setup({ annotations })
     await client.compile(ROOT)
     const t = spawned[0]
-    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: nextAnnotationOp(), key: KEY, itemId: 'b1', claim } })
     t.exit(1)
     release()
     await vi.waitFor(async () => expect(await real.list(KEY)).toEqual({ b1: [claim] }))

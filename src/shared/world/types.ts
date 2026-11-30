@@ -140,7 +140,13 @@ export interface WorldUpdatedEvent {
   root: string; projectKey: string; error?: string
   /** The world changed test status only (CI's late answer, WP4b fix round 1, M6): the pane restyles the parts in place. */
   statusOnly?: true
+  /** DSN R12 (Opus R12 nit 1): words for the pane's status line about this world (NOTES_NOT_MOVED_MESSAGE); the map shown
+   *  stays as it is. */
+  notice?: string
 }
+/** PENDING SIGN-OFF (DSN R12, Opus R12 nit 1): what the pane says when a new map was not saved because the world's notes
+ *  from an earlier version could not be moved into the notes store yet (the map on disk keeps them). */
+export const NOTES_NOT_MOVED_MESSAGE = "This world's notes from an earlier version could not be moved, so the new map was not saved, to keep them. Lumopolis tries again at the next change."
 /** PENDING SIGN-OFF (WP4b F-R6): what a mapping the person stopped (world:compile-cancel) answers. */
 export const COMPILE_STOPPED_MESSAGE = 'Lumopolis stopped mapping this project.'
 

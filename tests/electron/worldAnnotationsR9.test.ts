@@ -42,7 +42,7 @@ describe('DSN R9: Codex round 6 probes', () => {
         await write(path, text)
       }
     })
-    const intent = { op: 'add', id: 're-add', key: 'project', itemId: 'from', claim: claim('note') }
+    const intent = { op: 'add', id: nextAnnotationOp(), key: 'project', itemId: 'from', claim: claim('note') }
     const answer = await answerAnnotationIntent(fault, intent)
     const status = await a.settleOp('project', intent.id)
     const visible = (await a.list('project')).from?.map((c) => c.text)
@@ -154,7 +154,7 @@ describe('DSN R9: Codex round 6 probes', () => {
       createAnnotations: () => createAnnotationStore(dir)
     })
     await host.handle({ kind: 'init', userDataPath: dir })
-    await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, doc.buildings[0].id, claim('durable'), 'op'] })
+    await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: [doc.projectKey, doc.buildings[0].id, claim('durable'), nextAnnotationOp()] })
     expect(messages.find((message) => message.id === 1)?.ok).toBe(true)
     await host.handle({ kind: 'call', id: 2, fn: 'get', args: [doc.projectKey] })
     const reloaded = messages.find((message) => message.id === 2)?.result
