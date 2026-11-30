@@ -15,12 +15,15 @@ const noop = { onTech: vi.fn(), onConfirm: vi.fn(), onEvidence: vi.fn() }
 const nextFrame = (): Promise<void> => new Promise((done) => { requestAnimationFrame(() => done()) })
 
 describe('WorldCard', () => {
-  it('is glass over a map a GPU draws, and solid with no backdrop blur over one drawn in software', () => {
+  it('is a panel of the pane: its glass, its solid fill, its overlines and its focus ring are the pane stylesheet\'s (worldChrome)', () => {
     const { rerender } = render(<WorldCard html="<h3>Store</h3>" onClose={() => {}} onOpen={() => {}} {...noop} />)
     const card = screen.getByTestId('world-card')
+    expect(card).toHaveClass('world-card', 'world-panel')
     const css = (card.querySelector('style') as HTMLStyleElement).textContent as string
-    expect(css).toMatch(/\.world-card\{[^}]*backdrop-filter:blur\(10px\)/)
-    expect(css).toContain(`.world-card[data-solid]{background:${SOLID_PANEL};backdrop-filter:none}`)
+    // nothing of the panel look is the card's own: no blur, fill or edge, no ring, no overline of its own
+    expect(css).not.toMatch(/backdrop-filter|focus-visible|\.world-card-body h4/)
+    expect(css).not.toMatch(/\.world-card\{[^}]*(background|border):/)
+    expect(css).not.toContain(SOLID_PANEL)
     expect(card).not.toHaveAttribute('data-solid')
     rerender(<WorldCard html="<h3>Store</h3>" onClose={() => {}} onOpen={() => {}} solid {...noop} />)
     expect(card).toHaveAttribute('data-solid', '')
