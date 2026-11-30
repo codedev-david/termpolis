@@ -193,8 +193,11 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
               `killed ${sum.killed} / survived ${sum.survived} / invalid ${sum.invalid} of ${sum.total}\n\n` + md.join("\n") + "\n");
             console.log(JSON.stringify({ ...sum, rows: undefined }));
+            // A batch that ran no mutants proves nothing: fail it so it never reads as a pass.
+            if (sum.total === 0) { console.error("No mutant results: no shard ran or uploaded a result."); process.exitCode = 1; }
           '
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: mutants-summary
           path: mutants-summary.json
