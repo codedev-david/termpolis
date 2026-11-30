@@ -114,6 +114,23 @@ describe('the real-shell harness starts bash as terminalManager does (HOLD-C R8)
     expect(main).toMatch(/const args = launch\.args\n/)
     expect(harness).toMatch(/args = launch\.args\n/)
   })
+
+  // HOLD-C R8 (the lead's ruling on the cmd case): the harness's io says the shell's kind as main's does (index.ts: terminalShellKind,
+  // detectShellKind of the executable), so a cmd pane is refused as cmd-unsupported before any wait, never as mark-stale after one.
+  it('the harness\'s io names the shell as main does: cmd is cmd, Git Bash and sh are bash, zsh zsh, PowerShell its own', () => {
+    // Exited at once, so the terminal's kill asks nothing of the OS (it only removes its folder).
+    const fake: PtyModule = { spawn: () => ({ pid: 0, onData: () => {}, onExit: (cb) => cb({ exitCode: 0 }), write: () => {}, kill: () => {} }) }
+    const kindOf = (spec: ShellSpec): unknown => {
+      const t = new RealTerminal(fake, spec, { cwd: process.cwd(), env: { PATH: '/nowhere' }, bare: true })
+      try { return t.io().shell?.('t') } finally { t.kill() }
+    }
+    expect(kindOf({ shellType: 'cmd', family: 'cmd', file: 'C:\\Windows\\System32\\cmd.exe', args: [] })).toBe('cmd')
+    expect(kindOf({ shellType: 'gitbash', family: 'posix', file: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['--login'] })).toBe('bash')
+    expect(kindOf({ shellType: 'bash', family: 'posix', file: '/bin/bash', args: [] })).toBe('bash')
+    expect(kindOf({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })).toBe('zsh')
+    expect(kindOf({ shellType: 'powershell', family: 'powershell', file: 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: [] })).toBe('powershell')
+    expect(kindOf({ shellType: 'powershell', family: 'powershell', file: 'pwsh.exe', args: [] })).toBe('pwsh')
+  })
 })
 
 // The tests above read what the harness hands node-pty and compare it with integrationLaunch's own output, so they cannot tell when
