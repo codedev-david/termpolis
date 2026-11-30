@@ -52,7 +52,6 @@
       // Every shader program that fails to link is counted (drawn().shaderErrors) and logged as an error.
       countShaderErrors: true,
       // ?slabgain=k: every slab drawn at k times its gain (SLAB_DIM: as dim as a dimmed one), the plates as they are.
-      ...(query.has('slabgain') ? { slabGainScale: Number(query.get('slabgain')) } : {}),
       // ?hidedistrict=<id> (repeatable): those districts drawn with no plate and no slab, everything else as it is.
       ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),
       renderCard: (html) => {
