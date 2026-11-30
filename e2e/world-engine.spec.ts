@@ -8,7 +8,9 @@ import { _electron as electron } from 'playwright'
 import fs from 'fs'
 import path from 'path'
 import { e2eUserDataDir, quitApp } from './helpers/launch'
-import { ensureWorldViewerBundle, WORLD_VIEWER_BUNDLE } from './helpers/world'
+import { PNG } from 'pngjs'
+import { denseWorld, ensureWorldViewerBundle, WORLD_VIEWER_BUNDLE } from './helpers/world'
+import { boxChange, pngMetrics, type BoxChange, type PixelBox } from './worldPixels'
 
 let app: ElectronApplication
 let page: Page
@@ -257,6 +259,193 @@ test('every Holotable shader compiles', async () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().frames), { timeout: 30_000 }).toBeGreaterThan(before)
     expect(await page.evaluate(() => (window as unknown as HarnessWindow).__worldTest.drawn().shaderErrors), `shader errors at ${tier}`).toBe(0)
   }
+})
+
+/**
+ * The signoff's condition on the Flat MAX blend (WP-LOOK-B Task 12, fix round 1): at Flat each slab keeps the brightest
+ * layer under it, so a dimmed slab over its brighter plate is lost to the plate, and a fogged or a fading district must
+ * still read differently from a lit one through its plate or its slab's outline. On this harness (software GL, reduced
+ * motion, the camera locked to one view), the district of world.min at Flat lit, fogged (every claim of its buildings
+ * guessed at) and fading (a shown proposal takes its buildings away), each against the lit one:
+ * - with the slabs as they are, and with every slab drawn as dim as a dimmed one (?slabgain=SLAB_DIM), the case the
+ *   ruling is about, where the plate outshines the slab;
+ * - inside the district's box on screen (drawn().districtBoxes: its plate's halo up to its slab's outline) each look
+ *   changes at least FLAT_MIN_INSIDE of the pixels visibly, and the fading one is dimmer there;
+ * - outside it at most FLAT_MAX_OUTSIDE change, and two shots of the same lit district do not differ inside it;
+ * - the slabs blend by MAX (drawn().slabBlend), not the screened fallback.
+ * The unit check of the drawn state is threeRenderer.scene's "at Flat a fogged and a fading district still read
+ * differently".
+ */
+/** A dimmed slab's fill (themes.ts SLAB_DIM), read from the source: the spec runs in Node and does not load Three. */
+const SLAB_DIM = Number(/export const SLAB_DIM = ([\d.]+)/.exec(fs.readFileSync(path.resolve('src/renderer/src/world/engine/themes.ts'), 'utf8'))?.[1])
+const FLAT_MIN_INSIDE = 0.02
+const FLAT_MAX_OUTSIDE = 0.001
+/**
+ * The white-out budget of the Flat slabs (look spec §3.3): with MAX, the worst case over every world, theme and tier is
+ * 0.197% white, and the screened fallback (a WebGL 1 context with no EXT_blend_minmax) is held to the same.
+ */
+const FLAT_WHITE_BUDGET = 0.00197
+const FLAT_SHOTS = path.resolve('test-results/world-engine')
+
+type Cam = { pos: [number, number, number]; target: [number, number, number] }
+interface FlatHarness {
+  load(doc: unknown): void
+  setQuality(q: 'flat'): void
+  setLayers(l: { proposal: string | null }): void
+  requestFrame(): void
+  cameraState(): Cam | null
+  setCamera(s: Cam): Promise<void> | void
+  drawn(): {
+    tier: string; presented: number; changing: number; shaderErrors: number; perf: { tier: string }; layers: { proposal: string | null }
+    slabBlend: string[]; districtBoxes: Array<{ id: string; box: [number, number, number, number] | null }>
+    slabLooks: Array<{ id: string; fog: boolean; fading: boolean }>
+  }
+}
+type FlatWindow = { __worldTest: FlatHarness; __errors: string[] }
+type FlatShot = { buf: Buffer; tier: string; blend: string[]; box: PixelBox | null; looks: Array<{ id: string; fog: boolean; fading: boolean }> }
+
+/** Opens the harness with `query`, its first frame shown. */
+async function openFlat(query: string): Promise<void> {
+  await page.goto(page.url().split('?')[0] + query)
+  await page.waitForSelector('body[data-ready="1"]', { timeout: 30_000 })
+  await expect.poll(() => page.evaluate(() => (window as unknown as FlatWindow).__worldTest.drawn().presented), { timeout: 30_000 }).toBeGreaterThan(0)
+}
+
+/**
+ * The canvas at Flat with `doc` loaded, `proposal` shown and the camera at `cam` (or where the load leaves it), the
+ * overlays hidden: once nothing moves, a frame is asked for and the shot is taken after it is presented (`presented`,
+ * read before the ask, advances only once a frame is drawn without throwing). No error and no failed shader since.
+ */
+async function flatShot(file: string, doc: unknown, proposal: string | null, cam: Cam | null): Promise<FlatShot> {
+  const t0 = await page.evaluate(() => {
+    const w = window as unknown as FlatWindow
+    return { errors: w.__errors.length, shader: w.__worldTest.drawn().shaderErrors }
+  })
+  await page.evaluate(async ([d, p, c]) => {
+    const t = (window as unknown as FlatWindow).__worldTest
+    t.setQuality('flat')
+    t.load(d)
+    t.setLayers({ proposal: p })
+    if (c) await t.setCamera(c)
+  }, [doc, proposal, cam] as const)
+  await expect.poll(() => page.evaluate(() => {
+    const d = (window as unknown as FlatWindow).__worldTest.drawn()
+    return `${d.perf.tier} ${d.layers.proposal} ${d.changing}`
+  }), { timeout: 30_000 }).toBe(`flat ${proposal} 0`)
+  if (cam) expect(await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState()), `${file}: the camera is locked`).toEqual(cam)
+  const style = await page.addStyleTag({ content: '#view *:not(canvas) { visibility: hidden !important } #view canvas { visibility: visible !important }' })
+  const before = await page.evaluate(() => {
+    const t = (window as unknown as FlatWindow).__worldTest
+    const n = t.drawn().presented
+    t.requestFrame()
+    return n
+  })
+  await expect.poll(() => page.evaluate(() => (window as unknown as FlatWindow).__worldTest.drawn().presented), { message: `${file}: the frame asked for is presented`, timeout: 30_000 }).toBeGreaterThan(before)
+  const buf = await page.locator('#view canvas').screenshot({ path: path.join(FLAT_SHOTS, file) })
+  await style.evaluate((el) => el.remove())
+  const after = await page.evaluate(() => {
+    const w = window as unknown as FlatWindow
+    const d = w.__worldTest.drawn()
+    const c = (document.querySelector('#view canvas') as HTMLCanvasElement).getBoundingClientRect()
+    return { errors: w.__errors.length, shader: d.shaderErrors, tier: d.tier, blend: d.slabBlend, boxes: d.districtBoxes, looks: d.slabLooks, cssW: c.width }
+  })
+  expect({ errors: after.errors, shader: after.shader }, `${file}: no error and no failed shader since`).toEqual(t0)
+  // The box is in the canvas's CSS pixels: scaled to the shot's, and padded by 2 px for the outline's antialiasing.
+  const k = PNG.sync.read(buf).width / after.cssW
+  const raw = after.boxes[0]?.box ?? null
+  const box: PixelBox | null = raw === null ? null : [raw[0] * k - 2, raw[1] * k - 2, raw[2] * k + 2, raw[3] * k + 2]
+  return { buf, tier: after.tier, blend: after.blend, box, looks: after.looks }
+}
+
+test.describe.serial("at Flat a district's look reads through its plate and outline", () => {
+  const measured: Record<string, unknown> = {}
+  const note = (key: string, value: unknown): void => {
+    measured[key] = value
+    test.info().annotations.push({ type: key, description: JSON.stringify(value) })
+  }
+  test.afterAll(() => {
+    fs.mkdirSync(FLAT_SHOTS, { recursive: true })
+    fs.writeFileSync(path.join(FLAT_SHOTS, 'flat-measured.json'), JSON.stringify(measured, null, 2))
+    console.log('[flat-measured]', JSON.stringify(measured))
+  })
+
+  test('a fogged and a fading district read differently from a lit one inside its box, with the slabs full or dimmed', async () => {
+    type Doc = { buildings: Array<{ id: string; how: Array<{ state: string }>; why: Array<{ state: string }> }>; layers: { plan: unknown[] } }
+    const lit = structuredClone(WORLD_A) as unknown as Doc
+    const fogged = structuredClone(lit)
+    for (const b of fogged.buildings) for (const c of [...b.how, ...b.why]) c.state = 'inferred'
+    const fading = structuredClone(lit)
+    fading.layers.plan = [{ id: 'trim', title: 'Trim the core', summary: [], buildings: [], edges: [], removes: fading.buildings.map((b) => b.id) }]
+    const r4 = (c: BoxChange): BoxChange => ({ inside: +c.inside.toFixed(4), outside: +c.outside.toFixed(5), meanA: +c.meanA.toFixed(2), meanB: +c.meanB.toFixed(2) })
+
+    let cam: Cam | null = null
+    const results: Array<{ mode: string; fogged: BoxChange; fading: BoxChange; again: BoxChange }> = []
+    expect(SLAB_DIM, 'SLAB_DIM is read from themes.ts').toBeGreaterThan(0)
+    for (const mode of [{ name: 'full', query: '' }, { name: 'dimmed', query: `?slabgain=${SLAB_DIM}` }]) {
+      await openFlat(mode.query)
+      if (cam === null) {
+        await flatShot('flat-settle.png', lit, null, null)
+        cam = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState())
+        expect(cam, 'the home view has a camera').not.toBeNull()
+      }
+      const shots = {
+        lit: await flatShot(`flat-${mode.name}-lit.png`, lit, null, cam),
+        fogged: await flatShot(`flat-${mode.name}-fogged.png`, fogged, null, cam),
+        fading: await flatShot(`flat-${mode.name}-fading.png`, fading, 'trim', cam),
+        again: await flatShot(`flat-${mode.name}-lit-again.png`, lit, null, cam),
+      }
+      for (const [k, v] of Object.entries(shots)) {
+        expect(v.tier, `${mode.name} ${k}: from far away`).toBe('districts')
+        expect(v.blend, `${mode.name} ${k}: the slabs blend by MAX`).toEqual(['max'])
+        expect(v.box, `${mode.name} ${k}: the district's box is on screen`).not.toBeNull()
+        expect(v.box, `${mode.name} ${k}: the same box as lit`).toEqual(shots.lit.box)
+      }
+      expect([shots.lit.looks, shots.fogged.looks, shots.fading.looks].map((l) => l.map((x) => ({ fog: x.fog, fading: x.fading }))))
+        .toEqual([[{ fog: false, fading: false }], [{ fog: true, fading: false }], [{ fog: false, fading: true }]])
+      const box = shots.lit.box as PixelBox
+      const row = {
+        mode: mode.name,
+        fogged: r4(boxChange(shots.lit.buf, shots.fogged.buf, box)),
+        fading: r4(boxChange(shots.lit.buf, shots.fading.buf, box)),
+        again: r4(boxChange(shots.lit.buf, shots.again.buf, box)),
+      }
+      note(`flat-${mode.name}`, { box: box.map((v) => Math.round(v)), ...row })
+      results.push(row)
+    }
+    for (const r of results) {
+      expect.soft(r.fogged.inside, `${r.mode}: fogged against lit, changed share inside the district's box`).toBeGreaterThanOrEqual(FLAT_MIN_INSIDE)
+      expect.soft(r.fading.inside, `${r.mode}: fading against lit, changed share inside the district's box`).toBeGreaterThanOrEqual(FLAT_MIN_INSIDE)
+      expect.soft(r.fading.meanB, `${r.mode}: the fading district is dimmer than the lit one`).toBeLessThan(r.fading.meanA)
+      for (const k of ['fogged', 'fading', 'again'] as const) expect.soft(r[k].outside, `${r.mode}: ${k} against lit, changed share outside the box`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
+      expect.soft(r.again.inside, `${r.mode}: the same lit district twice, changed share inside`).toBe(0)
+    }
+  })
+
+  test('on a GPU with no MAX blend the Flat slabs add, and a dense district stays under the white-out budget', async () => {
+    const dense = denseWorld()
+    const rows: Array<{ blend: string; view: string; tier: string; white: number; mean: number }> = []
+    for (const mode of [{ name: 'max', query: '', blend: ['max'] }, { name: 'screen', query: '?nomax=1', blend: ['screen'] }]) {
+      await openFlat(mode.query)
+      const home = await flatShot(`dense-${mode.name}-home.png`, dense, null, null)
+      const cam = await page.evaluate(() => (window as unknown as FlatWindow).__worldTest.cameraState()) as Cam
+      const at = (k: number, lift: number): Cam => {
+        const d = cam.pos.map((v, i) => (v - cam.target[i]) * k) as [number, number, number]
+        d[1] *= lift
+        return { pos: [cam.target[0] + d[0], cam.target[1] + d[1], cam.target[2] + d[2]], target: cam.target }
+      }
+      const views: Array<{ view: string; cam: Cam }> = [{ view: 'home', cam }]
+      for (const [k, lift] of [[0.6, 1], [0.35, 1], [0.6, 0.45], [0.35, 0.3]] as const) views.push({ view: `x${k}-lift${lift}`, cam: at(k, lift) })
+      for (const v of views) {
+        const s = v.view === 'home' ? home : await flatShot(`dense-${mode.name}-${v.view}.png`, dense, null, v.cam)
+        expect(s.blend, `${mode.name} ${v.view}: the slab blend`).toEqual(mode.blend)
+        const m = pngMetrics(s.buf)
+        rows.push({ blend: mode.name, view: v.view, tier: s.tier, white: +m.white.toFixed(5), mean: +m.mean.toFixed(2) })
+      }
+    }
+    note('dense-white', rows)
+    await openFlat('')
+    for (const r of rows) expect.soft(r.white, `${r.blend} ${r.view} (${r.tier}): white share`).toBeLessThanOrEqual(FLAT_WHITE_BUDGET)
+  })
 })
 
 test('logs no console errors', async () => {

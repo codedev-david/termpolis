@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
-  addSlabAttributes, createPlates, createSlabLook, pulseOf, SLAB_ATTRS, slabsWritten, writeSlab, easePlate,
-  PLATE_FOCUS, PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, PLATE_WAVE_S, SLAB_FRAG, SLAB_GAIN, SLAB_VERT,
+  addSlabAttributes, createPlates, createSlabLook, pulseOf, SLAB_ATTRS, slabBlendOf, slabsWritten, writeSlab, easePlate,
+  PLATE_FOCUS, PLATE_FRAG, PLATE_GAIN, PLATE_REACH, PLATE_VERT, PLATE_WAVE_S, SLAB_FRAG, SLAB_GAIN, SLAB_VERT, STAGE_MAX,
 } from '../../../src/renderer/src/world/engine/themes'
 import { PLATFORM_ORDER } from '../../../src/renderer/src/world/engine/batching'
 
 const COLORS = { heat: '#ff8a3d', ghost: '#88a0b8', fogTint: '#203040' }
+/** The level e2e counts as white (worldPixels WHITE_MIN, 235 of 255), as a share. */
+const WHITE_LEVEL = 235 / 255
 
-describe('holoSlab', () => {
+describe('themes, section 5: Slabs and plates', () => {
   it('a floor pulses brighter only over its resting glow', () => {
     expect(pulseOf(0.16, 0.16)).toBe(1)
     expect(pulseOf(0.1, 0.16)).toBe(1)
@@ -41,8 +43,10 @@ describe('holoSlab', () => {
     const blend = (m: THREE.Material): unknown[] => [m.blending, m.blendEquation, m.blendSrc, m.blendDst]
     const max = [THREE.CustomBlending, THREE.MaxEquation, THREE.OneFactor, THREE.OneFactor]
     for (const m of mats) expect(blend(m)).toEqual(max)
+    expect(look.blend()).toEqual(['max'])
     look.setTier('low')
     for (const m of mats) expect(m.blending).toBe(THREE.AdditiveBlending)
+    expect(look.blend()).toEqual(['add'])
     look.setTier('flat')
     for (const m of mats) expect(blend(m)).toEqual(max)
     look.setTier('high')
@@ -53,6 +57,39 @@ describe('holoSlab', () => {
     mats[0].dispose()
     look.setTier('flat')
     expect(mats.map((m) => m.blending)).toEqual([THREE.AdditiveBlending, THREE.CustomBlending])
+    expect(look.blend()).toEqual(['max']) // the disposed one is not counted
+  })
+
+  it('a material blends by MAX only on the custom blend with the MAX equation, screens only on the custom one-and-one-minus-source add; a look reports each way its live materials blend, once', () => {
+    const m = new THREE.ShaderMaterial()
+    m.blending = THREE.CustomBlending
+    m.blendEquation = THREE.MaxEquation
+    expect(slabBlendOf(m)).toBe('max')
+    m.blendEquation = THREE.AddEquation
+    m.blendSrc = THREE.OneFactor
+    m.blendDst = THREE.OneMinusSrcColorFactor
+    expect(slabBlendOf(m)).toBe('screen')
+    m.blendSrc = THREE.SrcAlphaFactor
+    expect(slabBlendOf(m)).toBe('add')
+    m.blendSrc = THREE.OneFactor
+    m.blendDst = THREE.OneFactor
+    expect(slabBlendOf(m)).toBe('add')
+    m.blendDst = THREE.OneMinusSrcColorFactor
+    m.blendEquation = THREE.SubtractEquation
+    expect(slabBlendOf(m)).toBe('add')
+    m.blending = THREE.AdditiveBlending
+    m.blendEquation = THREE.MaxEquation
+    expect(slabBlendOf(m)).toBe('add')
+    m.blendEquation = THREE.AddEquation
+    expect(slabBlendOf(m)).toBe('add')
+    const look = createSlabLook('flat', '#ff8a3d')
+    expect(look.blend()).toEqual([]) // no material made yet
+    const [a, b] = [look.material(true), look.material(false)]
+    expect(look.blend()).toEqual(['max'])
+    b.blendEquation = THREE.AddEquation
+    expect(look.blend()).toEqual(['max', 'add'])
+    a.dispose()
+    expect(look.blend()).toEqual(['add'])
   })
 
   it('every slab material adds at High and Low and keeps the brightest layer at Flat, live on setTier; the plates add at every tier', () => {
@@ -77,20 +114,46 @@ describe('holoSlab', () => {
     }
   })
 
-  it('without a MAX blend equation (WebGL 1 with no EXT_blend_minmax) the Flat slabs add, on the cut gain', () => {
+  it('without a MAX blend equation (WebGL 1 with no EXT_blend_minmax) the Flat slabs screen, on the cut gain, and add at High and Low', () => {
+    const blend = (m: THREE.Material): unknown[] => [m.blending, m.blendEquation, m.blendSrc, m.blendDst]
+    const screen = [THREE.CustomBlending, THREE.AddEquation, THREE.OneFactor, THREE.OneMinusSrcColorFactor]
     const look = createSlabLook('flat', '#ff8a3d', false)
     const mats = [look.material(true), look.material(false)]
-    expect(mats.map((m) => m.blending)).toEqual([THREE.AdditiveBlending, THREE.AdditiveBlending])
-    expect(look.uniforms.uGain.value).toBe(SLAB_GAIN.flatAdded)
-    expect(SLAB_GAIN.flatAdded).toBeLessThan(SLAB_GAIN.flat)
+    for (const m of mats) expect(blend(m)).toEqual(screen)
+    expect(look.blend()).toEqual(['screen'])
+    expect(look.uniforms.uGain.value).toBe(SLAB_GAIN.flatScreen)
+    expect(SLAB_GAIN.flatScreen).toBeLessThan(SLAB_GAIN.flat)
     look.setTier('high')
+    expect(mats.map((m) => m.blending)).toEqual([THREE.AdditiveBlending, THREE.AdditiveBlending])
+    expect(look.blend()).toEqual(['add'])
     expect(look.uniforms.uGain.value).toBe(SLAB_GAIN.bloomed)
     look.setTier('flat')
-    expect([...mats, look.material(true)].map((m) => m.blending)).toEqual([THREE.AdditiveBlending, THREE.AdditiveBlending, THREE.AdditiveBlending])
-    expect(look.uniforms.uGain.value).toBe(SLAB_GAIN.flatAdded)
+    for (const m of [...mats, look.material(true)]) expect(blend(m)).toEqual(screen)
+    expect(look.uniforms.uGain.value).toBe(SLAB_GAIN.flatScreen)
+    // Screened, a layer adds its light times what is left below white (GL's ONE, ONE_MINUS_SRC_COLOR over FUNC_ADD), so
+    // a pile of floors closes on white and never passes it: ten layers at the brightest a slab draws (STAGE_MAX).
+    const screened = (layers: number, s: number): number => Array.from({ length: layers }).reduce<number>((d) => s + d * (1 - s), 0)
+    expect(screened(1, 0.3)).toBeCloseTo(0.3)
+    expect(screened(2, 0.3)).toBeCloseTo(0.51)
+    expect(screened(10, STAGE_MAX * SLAB_GAIN.flatScreen)).toBeLessThan(WHITE_LEVEL)
+    expect(10 * STAGE_MAX * SLAB_GAIN.flatScreen).toBeGreaterThan(WHITE_LEVEL) // added, the same ten pass it
     // With the equation (the default) the same look at Flat is max, on the full Flat gain.
     const withMax = createSlabLook('flat', '#ff8a3d', true)
     expect([withMax.material(true).blending, withMax.uniforms.uGain.value]).toEqual([THREE.CustomBlending, SLAB_GAIN.flat])
+  })
+
+  it('a scale multiplies the slab gain at every tier, on either blend (the e2e harness draws dimmed slabs with it)', () => {
+    for (const max of [true, false]) {
+      const one = createSlabLook('flat', '#ff8a3d', max)
+      const dim = createSlabLook('flat', '#ff8a3d', max, 0.14)
+      expect(dim.uniforms.uGain.value).toBeCloseTo(one.uniforms.uGain.value * 0.14, 9)
+      for (const t of ['high', 'low', 'flat'] as const) {
+        one.setTier(t)
+        dim.setTier(t)
+        expect(dim.uniforms.uGain.value, `${t}, max ${max}`).toBeCloseTo(one.uniforms.uGain.value * 0.14, 9)
+        expect(dim.uniforms.uGain.value).toBeGreaterThan(0)
+      }
+    }
   })
 
   it('a slab instance carries its state, heat, stack, look and edge colour', () => {

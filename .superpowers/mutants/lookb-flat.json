@@ -1,0 +1,333 @@
+[
+ {
+  "id": "flat-fog-outline-unwashed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const line = look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col",
+  "replace": "const line = col",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fog-outline-lerp-0",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "lerp(new THREE.Color(extras.fogTint), 0.4) : col",
+  "replace": "lerp(new THREE.Color(extras.fogTint), 0) : col",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "flat-fading-line-opaque",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "vertexColors: true, transparent: fading, depthWrite: !fading",
+  "replace": "vertexColors: true, transparent: false, depthWrite: !fading",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fading-line-writes-depth",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "vertexColors: true, transparent: fading, depthWrite: !fading",
+  "replace": "vertexColors: true, transparent: fading, depthWrite: true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fading-line-not-pulsed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (fading) fadeMats.push(lm)",
+  "replace": "if (false) fadeMats.push(lm)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-fade-opacity-unscaled",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "m.opacity = fade * m.userData.f",
+  "replace": "m.opacity = m.userData.f",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-plate-look-solid",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "look: LOOK_CODE[slabLook(sg)]",
+  "replace": "look: LOOK_CODE.solid",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "flat-plate-not-far",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "plates?.setFar(far)",
+  "replace": "plates?.setFar(false)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-alook-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "attr.aLook.setX(i, sg ? sg.look : 0)",
+  "replace": "attr.aLook.setX(i, 0)",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-fade-unset",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "u.uFade.value = fade",
+  "replace": "u.uFade.value = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "plate-far-inverted",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "setFar: (far) => { u.uFar.value = far ? 1 : 0 }",
+  "replace": "setFar: (far) => { u.uFar.value = far ? 0 : 1 }",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-order-over-slabs",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "mesh.renderOrder = PLATFORM_ORDER",
+  "replace": "mesh.renderOrder = 1",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "holo-normal-blend",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "blending: THREE.AdditiveBlending, side: THREE.DoubleSide,",
+  "replace": "blending: THREE.NormalBlending, side: THREE.DoubleSide,",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "at Flat a fogged and a fading district still read differently"
+  ]
+ },
+ {
+  "id": "plate-frag-fade-dropped",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  col *= mix(1.0, uFade, fading);\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ],
+  "occurrence": 2
+ },
+ {
+  "id": "plate-frag-fog-tint-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "mix(vColor, uFogTint, fog * 0.4)",
+  "replace": "mix(vColor, uFogTint, fog * 0.0)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-blend-additive",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  m.blending = THREE.CustomBlending\n  m.blendEquation",
+  "replace": "  m.blending = THREE.AdditiveBlending\n  m.blendEquation",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-src-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendSrc = THREE.OneFactor",
+  "replace": "m.blendSrc = THREE.SrcAlphaFactor",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-dst-zero",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendDst = THREE.OneFactor",
+  "replace": "m.blendDst = THREE.OneMinusSrcAlphaFactor",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-flat-eq-add",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blendEquation = THREE.MaxEquation\n",
+  "replace": "m.blendEquation = THREE.AddEquation\n",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blendof-ignores-equation",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blending === THREE.CustomBlending && m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "replace": "m.blending === THREE.CustomBlending ? 'max' : 'add'",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blendof-ignores-blending",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "m.blending === THREE.CustomBlending && m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "replace": "m.blendEquation === THREE.MaxEquation ? 'max' : 'add'",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-scale-ignored-start",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "  u.uGain.value *= scale\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "slab-scale-ignored-tier",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "u.uGain.value = slabTierGain(t, max) * scale",
+  "replace": "u.uGain.value = slabTierGain(t, max)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "renderer-scale-not-passed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)",
+  "replace": "renderer.extensions.has('EXT_blend_minmax'))",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "viewer-scale-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-halo",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "screenBox(p.radius * PLATE_REACH,",
+  "replace": "screenBox(p.radius,",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-outline-height",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "(slabHeight.get(p.id) ?? 0) * OUTLINE_SCALE,",
+  "replace": "(slabHeight.get(p.id) ?? 0),",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "boxes-no-translation",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])",
+  "replace": "slabToWorld.makeTranslation(0, 0, 0)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "blend-not-deduped",
+  "file": "src/renderer/src/world/engine/themes.ts",
+  "find": "blend: () => [...new Set([...made].map(slabBlendOf))]",
+  "replace": "blend: () => [...made].map(slabBlendOf)",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ },
+ {
+  "id": "drawn-boxes-any-tier",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "districtBoxes: tier === 'districts' ? districtBoxes() : []",
+  "replace": "districtBoxes: districtBoxes()",
+  "tests": [
+   "tests/renderer/world/themes.shaders.test.ts",
+   "tests/renderer/world/themes.slabs.test.ts",
+   "tests/renderer/world/threeRenderer.scene.test.ts"
+  ]
+ }
+]

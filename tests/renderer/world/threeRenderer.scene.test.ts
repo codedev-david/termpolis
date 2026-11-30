@@ -3,16 +3,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { createThreeRenderer, EXTRAS } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { batchCapacity, LINE_ORDER, PLATFORM_ORDER } from '../../../src/renderer/src/world/engine/batching'
+import { batchCapacity, LINE_ORDER, PLATFORM_ORDER, slabsFor } from '../../../src/renderer/src/world/engine/batching'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import {
   DISC_MIN_RADIUS, DISC_SCALE, holoMarks, layoutExtent, TRACK_SEGMENTS, memberGain, PALETTES, plateColor, DISC_GAIN,
   DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
-  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES,
+  SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH,
 } from '../../../src/renderer/src/world/engine/themes'
-import { atRatio, bldg, boxBatches, boxCanvas, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
+import { atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -515,6 +515,19 @@ describe('threeRenderer hologram slabs and plates', () => {
     r.dispose()
   })
 
+  it("a slab gain scale (test only) scales every pool's gain, at each tier", () => {
+    const r = createThreeRenderer(host, { ...DEFAULT_OPTS, slabGainScale: 0.25 })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(looks(), emptyText(), false)
+    holdBuildings(r)
+    const pools = boxBatches(sceneOf())
+    expect(pools).toHaveLength(LOOKS.length)
+    for (const im of pools) expect(slabMat(im).uniforms.uGain.value).toBe(SLAB_GAIN.bloomed * 0.25)
+    r.setTier('flat')
+    for (const im of pools) expect(slabMat(im).uniforms.uGain.value).toBe(SLAB_GAIN.flat * 0.25)
+    r.dispose()
+  })
+
   it('a slab carries its state, its stack, its heat and its edge colour per instance', () => {
     const r = createThreeRenderer(host, DEFAULT_OPTS)
     boxCanvas(r.canvas, 800, 600)
@@ -745,7 +758,45 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     for (const q of TIERS) expect(drawsAt(q, 1, 400).total).toBeLessThanOrEqual(BUDGET[q])
   })
 
-  it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {
+  it("from far away each district's box on screen runs from its plate's halo to the top of its slab's outline, and nearer in there is none", () => {
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    const buildings = [bldg('x', [0, 0, 0], { floors: 6, height: 18 }), bldg('y', [70, 0, 10])]
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw({ districts, buildings, conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    frames.run(3)
+    const far = r.drawnCounts()
+    expect(far.tier).toBe('districts')
+    const cam = cameraOf()
+    cam.updateMatrixWorld()
+    const v = new THREE.Vector3()
+    // The eight corners of the plate's quad (PLATE_REACH of the radius) up to the outline's top (1.08 of the slab's height).
+    const expected = slabsFor(districts, buildings).map((sl, i) => {
+      const reach = districts[i].radius * PLATE_REACH
+      const xs: number[] = []
+      const ys: number[] = []
+      for (let k = 0; k < 8; k++) {
+        v.set(sl.x + (k & 1 ? reach : -reach), sl.y + (k & 2 ? sl.height * 1.08 : 0), sl.z + (k & 4 ? reach : -reach)).project(cam)
+        xs.push(((v.x + 1) / 2) * 800)
+        ys.push(((1 - v.y) / 2) * 600)
+      }
+      return { id: sl.id, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] }
+    })
+    expect(far.districtBoxes.map((d) => d.id)).toEqual(['a', 'b'])
+    far.districtBoxes.forEach((d, i) => {
+      expect(d.box).not.toBeNull()
+      d.box?.forEach((n, k) => expect(n).toBeCloseTo(expected[i].box[k], 3))
+    })
+    atRatio(r, frames, 0.5)
+    expect(r.drawnCounts().tier).toBe('buildings')
+    expect(r.drawnCounts().districtBoxes).toEqual([])
+    r.dispose()
+  })
+
+  it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and screen on the cut gain where it has not', () => {
+    const reported: unknown[] = []
     const flatSlabs = (): THREE.ShaderMaterial[] => {
       const r = createThreeRenderer(host, { ...DEFAULT_OPTS, quality: 'flat' })
       boxCanvas(r.canvas, 800, 600)
@@ -754,26 +805,29 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       atRatio(r, frames, 0.5)
       const scene = lastScene()
       const mats = [...boxBatches(scene), ...worldOf(scene).children.filter((c) => Array.isArray(c.userData.slabIds))].map((m) => (m as THREE.Mesh).material as THREE.ShaderMaterial)
+      reported.push(r.drawnCounts().slabBlend)
       r.dispose()
       expect(mats.length).toBeGreaterThan(4)
       return mats
     }
     const blends = (ms: THREE.ShaderMaterial[]): unknown[] => [...new Set(ms.map((m) => `${m.blending}/${m.blendEquation}/${m.uniforms.uGain.value}`))]
     const max = `${THREE.CustomBlending}/${THREE.MaxEquation}/${SLAB_GAIN.flat}`
-    const added = `${THREE.AdditiveBlending}/${THREE.AddEquation}/${SLAB_GAIN.flatAdded}`
+    const screened = `${THREE.CustomBlending}/${THREE.AddEquation}/${SLAB_GAIN.flatScreen}`
     expect(blends(flatSlabs())).toEqual([max]) // WebGL 2: MAX is core
     gpu.webgl2 = false
-    expect(blends(flatSlabs())).toEqual([added]) // WebGL 1 without EXT_blend_minmax
+    expect(blends(flatSlabs())).toEqual([screened]) // WebGL 1 without EXT_blend_minmax
     gpu.glExtensions.add('EXT_blend_minmax')
     expect(blends(flatSlabs())).toEqual([max])
+    // drawn() reports the path the slabs are on (what e2e reads to know it measures MAX, not the fallback).
+    expect(reported).toEqual([['max'], ['screen'], ['max']])
   })
 
   it('at Flat a fogged and a fading district still read differently from a lit one, through their plates and outlines', () => {
     // Signoff ruling, WP-LOOK-B Task 12: at Flat the slabs blend by MAX, so a dimmed slab over its brighter plate is lost
     // to the plate. The look must then show where MAX takes nothing away: on the plate under the slab (added, drawn
-    // before it, and lit by the look from far away) and on the slab's outline (normal blending, over both). world-visual's
-    // 'at Flat a fogged and a fading district still read differently from a lit one' measures the same in pixels.
-    const FOG_TINT = 0xcbd5e1 // Holotable's (threeRenderer.themesLod's table)
+    // before it, and lit by the look from far away) and on the slab's outline (normal blending, over both). world-engine's
+    // 'a fogged and a fading district read differently from a lit one inside its box' measures the same in pixels.
+    const FOG_TINT = EXTRAS[DEFAULT_THEME].fogTint // the theme the renderer opens on
     const buildings = [
       bldg('a', [-6, 0, 0]), bldg('b', [6, 0, 4]),
       bldg('c', [60, 0, 0], { look: 'fog' }), bldg('d', [64, 0, 6], { look: 'fog' }),
@@ -794,7 +848,10 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     // The case the ruling names: the slabs keep the brightest layer.
     const slabs = world.children.filter((c) => Array.isArray(c.userData.slabIds)) as THREE.InstancedMesh[]
     expect(slabs).toHaveLength(3)
-    for (const s of slabs) expect((s.material as THREE.ShaderMaterial).blendEquation).toBe(THREE.MaxEquation)
+    for (const s of slabs) {
+      const m = s.material as THREE.ShaderMaterial
+      expect([m.blending, m.blendEquation, m.blendSrc, m.blendDst]).toEqual([THREE.CustomBlending, THREE.MaxEquation, THREE.OneFactor, THREE.OneFactor])
+    }
     // The plate: added under the slabs (drawn first), lit by each district's look from far away, the fading one dimmed.
     const plate = world.children.find((c) => Array.isArray(c.userData.plateIds)) as THREE.InstancedMesh
     const pm = plate.material as THREE.ShaderMaterial

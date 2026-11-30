@@ -29,11 +29,30 @@
     const view = document.getElementById('view')
     // Reduced motion (instant camera jumps, no change animations) unless the page is opened with
     // ?motion=1, which the "watch it grow" spec uses to see the rise play.
-    const motion = new URLSearchParams(location.search).get('motion') === '1'
+    const query = new URLSearchParams(location.search)
+    const motion = query.get('motion') === '1'
+    // ?nomax=1: a GPU with no MAX blend equation (WebGL 1 without EXT_blend_minmax), which software GL is not. No WebGL 2
+    // context is given, and the WebGL 1 one hides the extension, so the Flat slabs take the screened fallback (slabBlend).
+    if (query.get('nomax') === '1') {
+      const real = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (kind, attrs) {
+        if (kind === 'webgl2') return null
+        const gl = real.call(this, kind, attrs)
+        if (gl && (kind === 'webgl' || kind === 'experimental-webgl')) {
+          const ext = gl.getExtension.bind(gl)
+          const list = gl.getSupportedExtensions.bind(gl)
+          gl.getExtension = (name) => (name === 'EXT_blend_minmax' ? null : ext(name))
+          gl.getSupportedExtensions = () => (list() || []).filter((name) => name !== 'EXT_blend_minmax')
+        }
+        return gl
+      }
+    }
     const viewer = createWorldViewer(view, {
       reducedMotion: !motion,
       // Every shader program that fails to link is counted (drawn().shaderErrors) and logged as an error.
       countShaderErrors: true,
+      // ?slabgain=k: every slab drawn at k times its gain (SLAB_DIM: as dim as a dimmed one), the plates as they are.
+      ...(query.has('slabgain') ? { slabGainScale: Number(query.get('slabgain')) } : {}),
       renderCard: (html) => {
         card.innerHTML = html === null ? '' : html
         card.hidden = html === null
@@ -68,6 +87,9 @@
       setWorking: (on) => viewer.setWorking(on),
       requestFrame: () => viewer.requestFrame(),
       screenPoint: (id) => viewer.screenPoint(id),
+      /** Where the camera stands, and a jump there (instant): what a spec locks the view with between shots. */
+      cameraState: () => viewer.cameraState(),
+      setCamera: (s) => viewer.setCamera(s, true),
     }
     document.body.dataset.ready = '1'
   </script>

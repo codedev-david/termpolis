@@ -18,7 +18,7 @@ import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPic
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
-import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, PALETTES } from './themes'
+import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, type SlabBlend, PALETTES } from './themes'
 import type { ZoomTier } from './viewMath'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
@@ -210,6 +210,10 @@ export interface WorldDrawn {
    * outline for a planned or changed part, fading or fog when all of them are); empty nearer in and in 2D.
    */
   slabLooks: SlabSignals[]
+  /** How the slabs blend now, each way once (slabBlendOf: 'max' at Flat where the GPU has MAX, 'screen' at Flat where it has not, else 'add'; empty in 2D). */
+  slabBlend: SlabBlend[]
+  /** At the districts tier, each district's box on screen, its plate, slab and outline inside it (client pixels; empty nearer in and in 2D). */
+  districtBoxes: Array<{ id: string; box: [number, number, number, number] | null }>
   /** Ids of the buildings drawn as wireframes: planned parts not built yet (always empty in 2D). */
   wireframes: string[]
   /** The wireframes on screen at the tier drawn: drawn themselves, or under a district slab that stands for them (always empty in 2D). */
@@ -259,6 +263,8 @@ export interface WorldViewerOptions {
   firstFrameSlowdown?: () => number
   /** Test only: passed to the renderer (RendererOptions.countShaderErrors). */
   countShaderErrors?: boolean
+  /** Test only: passed to the renderer (RendererOptions.slabGainScale). */
+  slabGainScale?: number
 }
 
 /**
@@ -404,6 +410,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.bottomReserve !== undefined ? { bottomReserve: opts.bottomReserve } : {}),
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
         ...(opts.countShaderErrors ? { countShaderErrors: true } : {}),
+        ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
@@ -1145,7 +1152,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     pickAt: (x, y) => (r3 ? r3.pick(x, y) : null),
     cameraState: () => (r3 ? r3.getCamera() : null),
     setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
-    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], perf: noPerf(), shaderErrors: 0 }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
+    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], districtBoxes: [], perf: noPerf(), shaderErrors: 0 }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {
       cancelActions()
       deselect()

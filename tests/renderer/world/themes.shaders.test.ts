@@ -1,4 +1,4 @@
-// holoShaders: the Holotable stage's GLSL and the uniforms each one is made with (look spec §3.2-3.4, §7).
+// themes.ts, section 4 (Shaders; first holoShaders.ts): the Holotable stage's GLSL and the uniforms each one is made with (look spec §3.2-3.4, §7).
 import { describe, expect, it } from 'vitest'
 import {
   BEAM_FRAG, BEAM_K, BEAM_VERT, beamParts, beamUniforms, DISC_FRAG, DISC_GAIN, DISC_VERT, DISC_Y, discUniforms, glf,
@@ -8,7 +8,7 @@ import {
   SLAB_FILL, SLAB_FRAG, SLAB_GAIN, SLAB_STATE, SLAB_VERT, slabGain, slabState, slabTierGain, slabUniforms, stackFill,
   STACK_FALL, gradeOf, type StageMark,
 } from '../../../src/renderer/src/world/engine/themes'
-import * as holoShaders from '../../../src/renderer/src/world/engine/themes'
+import * as themes from '../../../src/renderer/src/world/engine/themes'
 
 const SHADERS = { DISC_VERT, DISC_FRAG, SHAFT_VERT, SHAFT_FRAG, BEAM_VERT, BEAM_FRAG, GRADE_VERT, GRADE_FRAG, SLAB_VERT, SLAB_FRAG, PLATE_VERT, PLATE_FRAG }
 /** The fragments that light the world: each tone mapped, in the output's colour space, and clamped below white. */
@@ -37,13 +37,45 @@ function plateCorners(frag: string): Array<{ deg: number; r: number }> {
   return out.sort((a, b) => ((a.deg - 90 + 360) % 360) - ((b.deg - 90 + 360) % 360))
 }
 
+/** The plate's inputs at one pixel: its shape terms (from the distance field), the instance's and the uniforms (one channel). */
+interface PlatePixel {
+  rim: number; inner: number; grid: number; wall: number; halo: number; wave: number; d: number; aa: number
+  vColor: number; vLook: number; vHeat: number; vFocus: number; vOutline: number
+  uFar: number; uFade: number; uWire: number; uGain: number; uFogTint: number; uHeatColor: number; uGhost: number
+}
+
+/**
+ * The plate's colour math run in JS: PLATE_FRAG's own statements from `float far` to its gl_FragColor, read from the
+ * GLSL and run one channel at a time (every vec3 operation there is per channel), with lookIs read from the shader too.
+ * So a test of what a look does to a plate's pixel fails when any of those lines changes, not only when a pin's text does.
+ */
+function plateColour(frag: string): (px: PlatePixel) => number {
+  const look = /float lookIs\(float l, float c\) \{ return ([^;]+); \}/.exec(frag)
+  const body = /\n {2}(float far = [\s\S]*?)\n {2}if \(d > 8\.0\) discard;\n {2}gl_FragColor = vec4\(([^\n]+), 1\.0\);/.exec(frag)
+  if (!look || !body) throw new Error('the plate shader has no lookIs or no colour math where the twin reads it')
+  const holoMax = Number(/#define HOLO_MAX ([\d.]+)/.exec(frag)?.[1])
+  const js = (glsl: string): string => glsl.replace(/\b(?:float|vec3) (\w+) =/g, 'let $1 =').replace(/\bvec3\(/g, '(').replace(/HOLO_MAX/g, String(holoMax))
+  const lib = {
+    step: (e: number, x: number): number => (x < e ? 0 : 1),
+    mix: (a: number, b: number, t: number): number => a * (1 - t) + b * t,
+    clamp: (x: number, a: number, b: number): number => Math.min(Math.max(x, a), b),
+    smoothstep: (a: number, b: number, x: number): number => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) },
+    max: Math.max, min: Math.min, abs: Math.abs, exp: Math.exp,
+  }
+  const names = Object.keys(lib)
+  const lookIs = new Function(...names, `return (l, c) => ${look[1]}`)(...Object.values(lib)) as (l: number, c: number) => number
+  const inputs = ['rim', 'inner', 'grid', 'wall', 'halo', 'wave', 'd', 'aa', 'vColor', 'vLook', 'vHeat', 'vFocus', 'vOutline', 'uFar', 'uFade', 'uWire', 'uGain', 'uFogTint', 'uHeatColor', 'uGhost']
+  const run = new Function(...names, 'lookIs', `return ({ ${inputs.join(', ')} }) => { ${js(body[1])}; return ${js(body[2])} }`)(...Object.values(lib), lookIs) as (px: PlatePixel) => number
+  return run
+}
+
 /** The uniforms a GLSL string declares, by name. */
 const declared = (src: string): string[] => Array.from(src.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g), (m) => m[1]).sort()
 
-describe('holoShaders', () => {
+describe('themes, section 4: Shaders', () => {
   it('no exported shader raises a base that can be negative to a power: each pow base is in abs, max or clamp', () => {
     // GLSL ES leaves pow(x, y) undefined for x < 0 (NaN on some drivers, which bloom spreads); a square is written out.
-    const glsl = Object.values(holoShaders).filter((v): v is string => typeof v === 'string' && v.includes('void main'))
+    const glsl = Object.values(themes).filter((v): v is string => typeof v === 'string' && v.includes('void main'))
     expect(glsl.length).toBe(Object.keys(SHADERS).length)
     const pows = glsl.flatMap((src) => Array.from(src.matchAll(/\bpow\(\s*(\w*)\(?/g), (m) => m[1]))
     expect(pows.length).toBeGreaterThan(0)
@@ -252,9 +284,9 @@ describe('holoShaders', () => {
     expect([slabTierGain('high'), slabTierGain('low'), slabTierGain('flat')]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.bloomed, SLAB_GAIN.flat])
     expect(SLAB_GAIN.flat).toBeGreaterThan(SLAB_GAIN.bloomed)
     expect(slabUniforms('flat', '#000000', true).uGain.value).toBe(SLAB_GAIN.flat)
-    // A context with no MAX blend: the Flat slabs add (slabBlend), on the cut gain; the bloomed tiers are as they were.
-    expect([slabTierGain('high', false), slabTierGain('flat', false)]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.flatAdded])
-    expect(slabUniforms('flat', '#000000', true, false).uGain.value).toBe(SLAB_GAIN.flatAdded)
+    // A context with no MAX blend: the Flat slabs screen (slabBlend), on the cut gain; the bloomed tiers are as they were.
+    expect([slabTierGain('high', false), slabTierGain('flat', false)]).toEqual([SLAB_GAIN.bloomed, SLAB_GAIN.flatScreen])
+    expect(slabUniforms('flat', '#000000', true, false).uGain.value).toBe(SLAB_GAIN.flatScreen)
     const p = plateUniforms('low', { heat: '#ff8a3d', ghost: '#88a0b8', fogTint: '#203040' })
     expect([p.uFar.value, p.uWire.value, p.uFade.value, p.uGain.value]).toEqual([0, 1, 1, PLATE_GAIN.bloomed])
     expect([p.uHeatColor.value, p.uGhost.value, p.uFogTint.value]).toEqual([linearRgb('#ff8a3d'), linearRgb('#88a0b8'), linearRgb('#203040')])
@@ -267,7 +299,7 @@ describe('holoShaders', () => {
     // was 2.6% white at High; at fill 0.3 and gain 0.8 it is under 0.2% in every palette and tier. Flat keeps its
     // raised gain: there the slabs keep their brightest layer (slabBlend), so overlaps never sum to white.
     expect(SLAB_FILL).toBe(0.3)
-    expect(SLAB_GAIN).toEqual({ bloomed: 0.8, flat: 1.3, flatAdded: 0.12 })
+    expect(SLAB_GAIN).toEqual({ bloomed: 0.8, flat: 1.3, flatScreen: 0.12 })
   })
 
   it('a plate focus eases by time, not per frame', () => {
@@ -305,6 +337,35 @@ describe('holoShaders', () => {
     // The slab signals show on the plate only at the districts tier.
     expect(PLATE_FRAG).toContain('step(0.5, uFar)')
     expect(PLATE_FRAG).toMatch(/vOutline \* far/)
+  })
+
+  it("the plate shows a district's look from far away: the fog veils its colour toward the fog tint and drops its grid, the fading look dims it by uFade", () => {
+    // The pins: each look's mask, lit only at the districts tier, and what it does to the colour.
+    expect(PLATE_FRAG).toContain(`float fog = lookIs(vLook, ${glf(LOOK_CODE.fog)}) * far;`)
+    expect(PLATE_FRAG).toContain(`float fading = lookIs(vLook, ${glf(LOOK_CODE.fading)}) * far;`)
+    expect(PLATE_FRAG).toContain('vec3 base = mix(vColor, uFogTint, fog * 0.4);')
+    expect(PLATE_FRAG).toContain('grid * 0.12 * (1.0 - fog)')
+    expect(PLATE_FRAG).toContain('col *= mix(1.0, uFade, fading);')
+    // The twin: the shader's own statements, run on one pixel of the rim and one of the grid.
+    const plate = plateColour(PLATE_FRAG)
+    const none = { rim: 0, inner: 0, grid: 0, wall: 0, halo: 0, wave: 0, d: -2, aa: 0.05, vHeat: 0, vFocus: 0, vOutline: 0, uWire: 1, uHeatColor: 0.9, uGhost: 0.6 }
+    const px = (over: Partial<PlatePixel>): PlatePixel => ({ ...none, vColor: 0.5, vLook: LOOK_CODE.solid, uFar: 1, uFade: 2 / 3, uGain: PLATE_GAIN.flat, uFogTint: 0.8, ...over })
+    const rim = { rim: 1 }
+    const grid = { grid: 1 }
+    const lit = plate(px(rim))
+    expect(lit).toBeCloseTo(0.5 * 0.9 * PLATE_GAIN.flat, 9)
+    expect(plate(px({ ...rim, vLook: LOOK_CODE.fog }))).toBeCloseTo((0.5 + (0.8 - 0.5) * 0.4) * 0.9 * PLATE_GAIN.flat, 9)
+    expect(plate(px({ ...rim, vLook: LOOK_CODE.fading }))).toBeCloseTo(lit * (2 / 3), 9)
+    expect(plate(px(grid))).toBeCloseTo(0.5 * 0.12 * PLATE_GAIN.flat, 9)
+    expect(plate(px({ ...grid, vLook: LOOK_CODE.fog }))).toBe(0)
+    // Near (uFar 0) no look shows on the plate: the buildings carry it there.
+    for (const vLook of [LOOK_CODE.fog, LOOK_CODE.fading]) {
+      expect(plate(px({ ...rim, vLook, uFar: 0 }))).toBeCloseTo(lit, 9)
+      expect(plate(px({ ...grid, vLook, uFar: 0 }))).toBeCloseTo(plate(px(grid)), 9)
+    }
+    // The other looks leave the plate as lit, and the clamp holds a bright one below white.
+    for (const vLook of [LOOK_CODE.wire, LOOK_CODE.amber]) expect(plate(px({ ...rim, vLook }))).toBeCloseTo(lit, 9)
+    expect(plate(px({ ...rim, vColor: 50 }))).toBe(STAGE_MAX)
   })
 
   it('a plate halo fades out before the edge of its quad, so no square edge shows', () => {

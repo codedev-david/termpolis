@@ -27,7 +27,7 @@ import { HEAT_COLOR, heatMix, type Look, type SceneBuilding, SceneConduit, Scene
 import {
   DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName, hexNumber, labelHalo, memberGain, PALETTES,
   plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
-  slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, type Plates,
+  slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, PLATE_REACH, type Plates, type SlabBlend, type SlabInstance,
   createHoloStage,
 } from './themes'
 import { screenRect } from './screenRect'
@@ -105,6 +105,11 @@ export interface RendererOptions {
    * Holotable shader compiles on the GPU it runs on.
    */
   countShaderErrors?: boolean
+  /**
+   * Test only (the e2e harness): scales the slab look's gain (createSlabLook's `scale`), so a spec can draw every slab
+   * as dim as a dimmed one (SLAB_DIM) and check what the plate and outline alone show under it at Flat.
+   */
+  slabGainScale?: number
 }
 
 export interface ThreeRenderer {
@@ -175,9 +180,11 @@ export interface ThreeRenderer {
    * How many process shells and conduits the last draw put up, and how many changes are still animating (as of
    * now: the changes run on the wall clock, so a count read between frames is not a frame old). `frames`: how many
    * frames have been drawn since the renderer was built (nothing is drawn while nothing changes). `software`: the
-   * context is drawn in software (softwareRenderer), as read when it was made or last came back.
+   * context is drawn in software (softwareRenderer), as read when it was made or last came back. `slabBlend`: how the
+   * slab materials blend now (slabBlendOf), each way once. `districtBoxes`: at the districts tier, each district's box
+   * on screen (districtBoxes), in client pixels.
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -224,12 +231,12 @@ export interface ThreeRenderer {
   dispose(): void
 }
 
-// Rendering constants per theme that the plain theme data does not carry (prototype values).
-interface Extras {
+// Rendering constants per theme that the plain theme data does not carry (prototype values), exported for the tests.
+export interface Extras {
   fill: number; fillOpacity: number; fillGlow: number; ghost: number
   seal: number; amber: number; grid: number; gridOpacity: number; bloom: number; fogTint: number
 }
-const EXTRAS: Record<ThemeName, Extras> = {
+export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
   holotable: { fill: 0x0b1220, fillOpacity: 0.88, fillGlow: 0.16, ghost: 0x93c5fd, seal: hexNumber(PALETTES.holotable.seal), amber: hexNumber(PALETTES.holotable.attention), grid: 0x1e3a5f, gridOpacity: 0.35, bloom: 0.6, fogTint: 0xcbd5e1 },
   blueprint: { fill: 0x0b2a4a, fillOpacity: 0.22, fillGlow: 0.06, ghost: 0xbfdbfe, seal: 0x99f6e4, amber: 0xfde68a, grid: 0x60a5fa, gridOpacity: 0.35, bloom: 0.43, fogTint: 0xe0f2fe },
   glass: { fill: 0xcbd5e1, fillOpacity: 0.32, fillGlow: 0.28, ghost: 0xbfdbfe, seal: 0x6ee7b7, amber: 0xfcd34d, grid: 0x374151, gridOpacity: 0.4, bloom: 0.29, fogTint: 0xf1f5f9 },
@@ -1035,9 +1042,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * The hologram slab look every floor, block and district slab draws with (look spec §3.2): one set of uniforms. Its
    * Flat slabs blend by MAX, which WebGL 2 has and WebGL 1 (the context createWorldViewer falls back to) only with
-   * EXT_blend_minmax: without it they add, on a cut gain (slabBlend).
+   * EXT_blend_minmax: without it they screen, on a cut gain (slabBlend).
    */
-  const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'))
+  const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
   /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */
   let plates: Plates | null = null
   let plateSpecs: Array<{ id: string; pos: Vec3; radius: number; color: string; gain: number }> = []
@@ -2871,6 +2878,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     solids = out
     return out
   }
+  /**
+   * Each district's box on screen from far away (left, top, right, bottom; null partly behind the camera): its plate's
+   * quad with the halo (PLATE_REACH of its radius) up to its slab's outline (OUTLINE_SCALE of the slab's height), so
+   * everything drawn for the district lies inside it. What drawnCounts gives e2e to tell the district's pixels from the rest.
+   */
+  function districtBoxes(): Array<{ id: string; box: Rect | null }> {
+    camera.updateMatrixWorld()
+    return plateSpecs.map((p) => ({
+      id: p.id,
+      box: screenBox(p.radius * PLATE_REACH, (slabHeight.get(p.id) ?? 0) * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])),
+    }))
+  }
   function layLabels(): Map<string, Nudge> {
     camera.updateMatrixWorld()
     const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec }[] = []
@@ -2964,6 +2983,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const bs = new THREE.Matrix4()
   const bc = new THREE.Color()
   const bv = new THREE.Vector3()
+  /** The slab record each floor's refill writes through (writeSlab copies it out): one for every floor, every frame. */
+  const bslab: SlabInstance = { state: 0, heat: 0, stack: 0, look: 0 }
   const bq = new THREE.Quaternion()
   const bsc = new THREE.Vector3()
   interface BoxBatch { im: THREE.InstancedMesh; parts: BatchPart[] }
@@ -3082,8 +3103,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // Its district's hue, brighter while a change pulses its glow (changeAnimation lights the emissive).
         b.im.setColorAt(k, bc.copy(sl.hue).multiplyScalar(pulseOf((p.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity, sl.glow)))
         const id = p.node.id
-        const state = slabState(focus !== null, id === selectedId, id === hoveredId, focus?.ids.has(id) === true)
-        writeSlab(g, k, { state, heat: sl.heat, stack: sl.stack, look: sl.look, line: (p.line.material as THREE.LineBasicMaterial).color })
+        bslab.state = slabState(focus !== null, id === selectedId, id === hoveredId, focus?.ids.has(id) === true)
+        bslab.heat = sl.heat
+        bslab.stack = sl.stack
+        bslab.look = sl.look
+        bslab.line = (p.line.material as THREE.LineBasicMaterial).color
+        writeSlab(g, k, bslab)
       })
       b.im.instanceMatrix.needsUpdate = true
       ;(b.im.instanceColor as THREE.InstancedBufferAttribute).needsUpdate = true
@@ -3508,6 +3533,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       districts: lastModel ? lastModel.districts.length : 0,
         slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),
         slabLooks: tier === 'districts' ? slabLooks.map((sg) => ({ ...sg })) : [],
+        slabBlend: hologram.blend(),
+        districtBoxes: tier === 'districts' ? districtBoxes() : [],
       }
     },
     motionState: () => {
