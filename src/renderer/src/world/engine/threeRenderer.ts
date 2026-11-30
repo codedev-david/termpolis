@@ -4352,7 +4352,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     overview(instant) {
       endTurn() // a flight ends the idle turn
       const flight = rig.overview(instant)
-      wake()
       return flight
     },
     getCamera: () => ({ pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }),
