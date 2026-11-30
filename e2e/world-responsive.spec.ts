@@ -39,6 +39,9 @@ import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports
 import { uiScale } from '../src/shared/world/uiScale'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
+import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 const SHOTS = path.resolve(process.env.RESPONSIVE_SHOTS ?? 'test-results/responsive-shots')
 const PANE = '[data-testid="world-view"]'
@@ -158,6 +161,7 @@ exit $LASTEXITCODE
       TERMPOLIS_TEST_MEMORY_LOCK_FILE: memoryLockFile,
     },
   })
+  recordRenderer(app)
   page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
   // The session stays attached: Chromium drops a session's emulation when it detaches.

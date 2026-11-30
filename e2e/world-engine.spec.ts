@@ -9,6 +9,9 @@ import { execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { e2eUserDataDir, quitApp } from './helpers/launch'
+import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
+
+attachRendererLogOnFailure()
 
 let app: ElectronApplication
 let page: Page
@@ -48,6 +51,7 @@ test.beforeAll(async () => {
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
   })
+  recordRenderer(app)
   page = await app.firstWindow()
   page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
   page.on('pageerror', (err) => { consoleErrors.push(String(err)) })
