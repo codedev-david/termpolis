@@ -20,6 +20,7 @@ import {
   type WinJobAddon, type WinJobDeps,
 } from '../../src/main/winJob'
 import { captureConsole, clearAppLog, readAppLog } from '../../src/main/appLog'
+import { winjobNativeTestsRequired } from './_winjobGate'
 
 // As index.ts does when it loads, before anything calls loadWinJob: main's console goes to the main log, which is
 // where a refused load must land (mainIpcAppLog.test.ts pins that index.ts does it).
@@ -60,7 +61,6 @@ function deps(over: WinJobDeps = {}): WinJobDeps & { loaded: string[] } {
 
 const realPlatform = process.platform
 const realResources = (process as { resourcesPath?: string }).resourcesPath
-const ON_GITHUB_ACTIONS = process.env.GITHUB_ACTIONS === 'true'
 
 /** The first component of a Windows `path` that is an 8.3 short name, as "SHORT~1 -> long name", or null. A short
  *  name holds "~digit", is no link, and its real path is another name in the same folder; a case difference or a
@@ -81,11 +81,12 @@ function shortNameComponent(path: string, real: (p: string) => string = realpath
   return null
 }
 
-/** A test whose precondition this machine lacks: under GitHub Actions it fails, since the runners always have it;
- *  elsewhere it logs why and skips. */
-function missingPrecondition(test: string, why: string, onGithubActions: boolean, skip: () => void): void {
-  if (onGithubActions) throw new Error(`the ${test} cannot run under GitHub Actions: ${why}`)
-  console.log(`[winjob] skipped the ${test} on ${realPlatform}: ${why}`)
+/** A test whose precondition this machine lacks: on Windows under GitHub Actions it fails, since the Windows runners
+ *  always have it; anywhere else (macOS or Linux runners included) it logs why and skips. */
+function missingPrecondition(test: string, why: string, skip: () => void,
+  platform: NodeJS.Platform = realPlatform, env: NodeJS.ProcessEnv = process.env): void {
+  if (winjobNativeTestsRequired(platform, env)) throw new Error(`the ${test} cannot run on Windows under GitHub Actions: ${why}`)
+  console.log(`[winjob] skipped the ${test} on ${platform}: ${why}`)
   skip()
 }
 
@@ -384,7 +385,7 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
     const short = shortNameComponent(shortTemp)
     if (short === null) {
       missingPrecondition('8.3 root test', `no component of TEMP (${shortTemp}) is an 8.3 short name that expands in its own folder`,
-        ON_GITHUB_ACTIONS, () => ctx.skip())
+        () => ctx.skip())
       return
     }
     const shortBase = mkdtempSync(join(shortTemp, 'tp-winjob-short-'))
@@ -438,7 +439,7 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   // A case-variant link BELOW the root (P4-5): native/ is a link to the NATIVE/ folder beside it. The compare is
   // exact, so the real path (NATIVE) is refused where a case-folding compare would load it. A Linux volume holds both
   // names by default. A Windows folder holds both only once it is made case-sensitive (fsutil file
-  // setCaseSensitiveInfo). Under GitHub Actions the test fails when either runner cannot give such a root; elsewhere
+  // setCaseSensitiveInfo). On Windows under GitHub Actions the test fails when it cannot have such a root; elsewhere
   // it skips and logs why (F4a-3).
   /** A fresh root that holds a NATIVE/ folder and no native/ yet, or why this machine cannot give one. */
   function caseSensitiveRoot(): { base: string } | { why: string } {
@@ -460,7 +461,7 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   it.runIf(realPlatform === 'win32' || realPlatform === 'linux')('a native/ link to a NATIVE/ folder beside it, below the root, is refused', (ctx) => {
     const root = caseSensitiveRoot()
     if ('why' in root) {
-      missingPrecondition('case-variant link test', root.why, ON_GITHUB_ACTIONS, () => ctx.skip())
+      missingPrecondition('case-variant link test', root.why, () => ctx.skip())
       return
     }
     const { base } = root
@@ -477,9 +478,9 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   })
 })
 
-// F4a-3: the two Windows tests above skip only for a real reason, and never under GitHub Actions. Any OS: the
+// F4a-3: the two Windows tests above skip only for a real reason, and never on Windows under GitHub Actions. Any OS: the
 // real-path look-up is a fake, a table of the paths it is asked for (any other path is its own real path).
-describe('the Windows path tests skip only for a real reason, and never under GitHub Actions (F4a-3, self-check)', () => {
+describe('the Windows path tests skip only for a real reason, and never on Windows under GitHub Actions (F4a-3, self-check)', () => {
   const fake = (table: Record<string, string>) => (p: string): string => table[p] ?? p
   it('finds the 8.3 component of a runner\'s TEMP, which expands to its long name in its own folder', () => {
     const runner = fake({
@@ -507,12 +508,25 @@ describe('the Windows path tests skip only for a real reason, and never under Gi
   ] as Array<[string, string, Record<string, string>, string[]?]>)('%s has no 8.3 component', (_what, path, table, links = []) => {
     expect(shortNameComponent(path, fake(table), (p) => links.includes(p))).toBeNull()
   })
-  it('under GitHub Actions a missing precondition fails the test, and elsewhere it skips', () => {
+  it('on Windows under GitHub Actions a missing precondition fails the test', () => {
     const skip = vi.fn()
-    expect(() => missingPrecondition('self-check', 'no short name', true, skip)).toThrow(/self-check cannot run under GitHub Actions: no short name/)
+    expect(() => missingPrecondition('self-check', 'no short name', skip, 'win32', { GITHUB_ACTIONS: 'true' }))
+      .toThrow(/self-check cannot run on Windows under GitHub Actions: no short name/)
     expect(skip).not.toHaveBeenCalled()
-    missingPrecondition('self-check', 'no short name', false, skip)
-    expect(skip).toHaveBeenCalledTimes(1)
+  })
+  // The macOS and Linux runners skip with the reason logged, as the case-variant test does on macOS (lead, R4a fix).
+  it.each([
+    ['darwin', { GITHUB_ACTIONS: 'true' }], ['linux', { GITHUB_ACTIONS: 'true' }], ['win32', {}], ['win32', { GITHUB_ACTIONS: 'false' }],
+  ] as Array<[NodeJS.Platform, NodeJS.ProcessEnv]>)('on %s with %j a missing precondition skips, and logs why', (platform, env) => {
+    const skip = vi.fn()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      missingPrecondition('self-check', 'no short name', skip, platform, env)
+      expect(skip).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(`[winjob] skipped the self-check on ${platform}: no short name`)
+    } finally {
+      log.mockRestore()
+    }
   })
 })
 
