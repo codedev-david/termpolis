@@ -4872,6 +4872,28 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     neverBlank()
   })
 
+  // FLAKES R10 (lead on 18943782): the viewer keys on the run, so a complete world with the generatedAt of the first map it
+  // follows (one millisecond in main; any fixture built on minimal()) is a new load, never kept under the map.
+  it("mapThenWorld: run 2's complete world, with its first map's generatedAt, loads once more over that map in the same viewer, never blank between (FLAKES R10)", async () => {
+    const worldGet = vi.fn().mockResolvedValueOnce(ok(firstMap(2))).mockResolvedValue(ok(minimal()))
+    const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(2)) })
+    await mount()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    neverBlank()
+    const before = viewer().load.mock.calls.length
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2 })
+    neverBlank()
+    await settle()
+    expect(h.viewers).toHaveLength(1)
+    const shown = viewer().load.mock.calls
+    expect(shown).toHaveLength(before + 1)
+    expect(shown.at(-1)?.[0]).toMatchObject({ generatedAt: minimal().generatedAt })
+    expect((shown.at(-1)?.[0] as { mapRun?: number }).mapRun).toBeUndefined()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByTestId('world-export')).toBeInTheDocument()
+    neverBlank()
+  })
+
   // FLAKES R10 (lead note 4): a reply held while an answer plays carries its visit. Try again opens the world anew while the
   // answer still plays; let go then, the held world of the visit before is dropped.
   it("heldAcrossRetry: a world held while an answer plays, then Try again opening the world anew: let go, the held world of the visit before never loads (FLAKES R10)", async () => {
