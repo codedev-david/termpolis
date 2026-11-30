@@ -19,6 +19,11 @@
 // R3: a locked-down console stays on its code page, and on a double-byte one (Japanese CP932) a character's second
 // byte can be a backslash, which broke the JSON. So locked-down PowerShell prints ASCII only, a `?` for anything else:
 // a process whose name is not ASCII is listed as such here, once on the runner's own code page and once under CP932.
+//
+// R4: each list must be whole: it ends with its own count of rows and WMI errors (END_MARKER), every row read. The
+// name also holds K (U+212A) and İ (U+0130), which a case-insensitive -replace let through as ASCII letters. The start
+// time is `Get-Date -Format o`, an invariant ASCII string. And the policy counts as gone only when reg query says, in
+// its own words, that there is no such value (regPolicyState).
 
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, rmSync } from 'node:fs'
@@ -26,8 +31,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, describe, it, expect } from 'vitest'
-import { BASIC_LIST_MARKER, parseWindowsList, windowsScanScript } from '../../src/main/stuckProcesses'
-import { LOCKDOWN_OPT_IN, lockdownProofGate, lockdownSkipNote } from './lockdownProofGate'
+import { BASIC_LIST_MARKER, END_MARKER, parseWindowsList, windowsScanScript } from '../../src/main/stuckProcesses'
+import { LOCKDOWN_OPT_IN, lockdownProofGate, lockdownSkipNote, regPolicyState } from './lockdownProofGate'
 
 const gate = lockdownProofGate(process.env, process.platform)
 const skipNote = lockdownSkipNote(process.env, process.platform)
@@ -40,9 +45,16 @@ const MODE_LINE = /TERMPOLIS-MODE (\w+)\r?\n/
 const CMD_MAX = 8191
 
 const reg = (args: string[]) => promisify(execFile)('reg.exe', args, { windowsHide: true })
+/** Is the lockdown policy set? 'absent' only on reg's own "not found"; any other failure is 'unknown'. */
+const policyState = () =>
+  reg(['query', POLICY_KEY, '/v', '__PSLockdownPolicy']).then(
+    (r) => regPolicyState({ failed: false, stdout: String(r.stdout), stderr: String(r.stderr) }),
+    (e: { message?: string; stdout?: unknown; stderr?: unknown }) =>
+      regPolicyState({ failed: true, stdout: String(e.stdout ?? ''), stderr: String(e.stderr ?? e.message ?? '') }),
+  )
 /**
  * Take the lockdown policy away, and make sure it is gone. A value that is already gone is fine; any error from the
- * delete is logged, and a value still there afterwards fails the test.
+ * delete is logged, and a value still there afterwards, or a query that cannot say, fails the test.
  */
 async function unlock(): Promise<void> {
   try {
@@ -50,8 +62,19 @@ async function unlock(): Promise<void> {
   } catch (e) {
     console.error(`[windows-proof] reg delete of the lockdown policy failed (fine when it was already gone): ${(e as Error).message.trim()}`)
   }
-  const still = await reg(['query', POLICY_KEY, '/v', '__PSLockdownPolicy']).then(() => true, () => false)
-  if (still) throw new Error('[windows-proof] the lockdown policy is still set after reg delete')
+  const state = await policyState()
+  if (state !== 'absent') throw new Error(`[windows-proof] the lockdown policy is not confirmed gone after reg delete (${state})`)
+}
+
+/** Every non-blank line after ROW_LIST_MARKER is a JSON row or, last, the count: a `?` never broke an escape. */
+function everyLineReads(stdout: string): void {
+  const lines = stdout.split(/\r?\n/).map((l) => l.trim())
+  const at = lines.indexOf('TERMPOLIS-ROWS')
+  expect(at).toBeGreaterThanOrEqual(0)
+  const rest = lines.slice(at + 1).filter((l) => l)
+  expect(rest[rest.length - 1].startsWith(`${END_MARKER} `)).toBe(true)
+  for (const l of rest.slice(0, -1)) expect(() => JSON.parse(l), l).not.toThrow()
+  expect(() => JSON.parse(rest[rest.length - 1].slice(END_MARKER.length + 1))).not.toThrow()
 }
 
 type Scanned = { mode: string; head: string; stdout: string; ms: number }
@@ -111,14 +134,16 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
   afterAll(unlock)
 
   it('in Constrained Language Mode, locked down by Windows itself, the scan lists the same processes as FullLanguage', async () => {
-    // A process whose name and command line are not ASCII (a copy of node under a Japanese and an accented name):
-    // FullLanguage writes UTF-8 and keeps both exactly; locked-down PowerShell writes a `?` for each such character.
-    const exe = path.join(os.tmpdir(), `termpolis-proof-\u8868-\u00e9-${process.pid}.exe`)
+    // A process whose name and command line are not ASCII (a copy of node under a Japanese, an accented, a dotted
+    // capital I and a Kelvin sign name): FullLanguage writes UTF-8 and keeps both exactly; locked-down PowerShell
+    // writes a `?` for each such character.
+    const exe = path.join(os.tmpdir(), `termpolis-proof-\u8868-\u00e9-\u0130-\u212a-${process.pid}.exe`)
     const tag = 'termpolis-proof-caf\u00e9-\u00fc-\u4e2d'
     copyFileSync(process.execPath, exe)
     const child = spawn(exe, ['-e', 'setTimeout(() => {}, 300000)', tag], { windowsHide: true, stdio: 'ignore' })
-    const name = `termpolis-proof-\u8868-\u00e9-${process.pid}`
-    const asAscii = `termpolis-proof-?-?-${process.pid}`
+    // Names are compared lowercased (windowsRecord), and the Kelvin sign lowercases to an ASCII k.
+    const name = `termpolis-proof-\u8868-\u00e9-\u0130-\u212a-${process.pid}`.toLowerCase()
+    const asAscii = `termpolis-proof-?-?-?-?-${process.pid}`
     try {
       await new Promise((r) => setTimeout(r, 1_000))
       const full = await scanScript(windowsScanScript(0, process.pid), false)
@@ -128,6 +153,7 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const fullList = parseWindowsList(full.stdout)
       const fullProcs = fullList.procs
       expect(fullList.dropped).toBe(0)
+      expect(fullList.complete).toBe(true)
       expect(fullProcs.find((p) => p.pid === child.pid)).toMatchObject({ name, cmd: expect.stringContaining(tag) })
 
       const clm = await scanScript(windowsScanScript(0, process.pid), true)
@@ -137,6 +163,8 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const procs = list.procs
       console.log(`[windows-proof] Constrained Language Mode (__PSLockdownPolicy 4): full list of ${procs.length} processes in ${(clm.ms / 1000).toFixed(1)} s, ${list.dropped} unread; FullLanguage ${fullProcs.length} in ${(full.ms / 1000).toFixed(1)} s`)
       expect(list.dropped).toBe(0)
+      expect(list.complete).toBe(true)
+      everyLineReads(clm.stdout)
       // Every byte locked-down PowerShell wrote is printable ASCII (or a line break), whatever the code page.
       expect(clm.stdout).toMatch(/^[\x20-\x7E\r\n]*$/)
       expect(procs.length).toBeGreaterThan(10)
@@ -147,15 +175,19 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       expect(self?.cmd).toMatch(/node/i)
       expect(self?.ppid).toBeGreaterThan(0)
       expect(self?.ppid).toBe(fullSelf?.ppid)
-      // FullLanguage rounds the start to the millisecond, ConvertTo-Json's date cuts it: at most 1 ms apart.
+      // The start time from `Get-Date -Format o` (an ISO string) against FullLanguage's milliseconds: well inside the
+      // 2 s a kill allows (CREATED_TOLERANCE).
       expect(self?.created).toBeGreaterThan(0)
-      expect(Math.abs((self?.created ?? 0) - (fullSelf?.created ?? 0))).toBeLessThanOrEqual(1)
+      const apart = Math.abs((self?.created ?? 0) - (fullSelf?.created ?? 0))
+      console.log(`[windows-proof] start time in Constrained Language Mode vs FullLanguage: ${apart} ms apart`)
+      expect(apart).toBeLessThanOrEqual(2_000)
       expect(self?.cpuSec).toBeGreaterThan(0)
       // The non-ASCII process is listed, under its own pid, with a `?` for each character outside ASCII.
       const mine = procs.find((p) => p.pid === child.pid)
       console.log(`[windows-proof] the non-ASCII process in Constrained Language Mode: ${JSON.stringify({ name: mine?.name, cmd: mine?.cmd.slice(-70) })}`)
       expect(mine?.name).toBe(asAscii)
       expect(mine?.cmd).toContain('termpolis-proof-caf?-?-?')
+      expect(mine?.cmd).not.toMatch(/termpolis-proof-\?-\?-[ik]/i)
       expect(mine?.cmd).toContain(`${asAscii}.exe`)
       // The same processes. Tolerance: a process may exit between the two scans (at most 5% of the first list), and
       // one may start (only those started after the first scan began). Anything older that the second scan lists
@@ -176,6 +208,8 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
       const jp = parseWindowsList(cp932.stdout)
       console.log(`[windows-proof] Constrained Language Mode on code page 932 (${cp932.head.trim()}): ${jp.procs.length} processes in ${(cp932.ms / 1000).toFixed(1)} s, ${jp.dropped} unread`)
       expect(jp.dropped).toBe(0)
+      expect(jp.complete).toBe(true)
+      everyLineReads(cp932.stdout)
       expect(jp.procs.length).toBeGreaterThan(10)
       expect(cp932.stdout).toMatch(/^[\x20-\x7E\r\n]*$/)
       expect(jp.procs.find((p) => p.pid === child.pid)?.name).toBe(asAscii)
@@ -189,7 +223,7 @@ describe.runIf(gate === 'run')('Settings ▸ Processes under Windows lockdown on
   }, 600_000)
 
   it('leaves the machine as it found it: the policy is gone and a fresh PowerShell starts in FullLanguage', async () => {
-    await expect(reg(['query', POLICY_KEY, '/v', '__PSLockdownPolicy'])).rejects.toThrow()
+    expect(await policyState()).toBe('absent')
     const { stdout } = await promisify(execFile)(PS, ['-NoProfile', '-NonInteractive', '-Command', '$ExecutionContext.SessionState.LanguageMode'], { windowsHide: true })
     expect(stdout.trim()).toBe('FullLanguage')
   }, 60_000)
