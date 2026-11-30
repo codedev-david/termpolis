@@ -3681,6 +3681,20 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
       expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
     })
 
+    it("a first map of a run heard ending, with no fetch sent after its end out (killed by \"a first map shows with no run going\": only a fetch sent after the end lets it stay, FLAKES R10)", async () => {
+      const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(firstMap(2))), worldAttach: vi.fn(async () => ok<number | null>(2)) })
+      await mount()
+      neverBlank() // run 2, which drew it, is live
+      b.api.worldGet.mockImplementationOnce(() => new Promise<Res<WorldDoc | null>>(() => undefined))
+      await b.updated({ root: '/repo', projectKey: 'k', run: 2 }) // a fetch sent before the end, never answered
+      const g = going()
+      expect(g.out.size).toBeGreaterThan(0)
+      g.live.delete(2) // ...and now run 2's end is heard with no fetch sent after it
+      g.ended.add(2)
+      g.endedAt.set(2, g.sent)
+      expect(() => neverBlank()).toThrow('a first map shows with no run going and no failure said')
+    })
+
     it('an empty pane with no bar, while a run goes (killed by "an empty pane with no bar")', () => {
       render(<div data-testid="world-empty" />)
       expect(() => neverBlank()).toThrow('an empty pane with no bar')
