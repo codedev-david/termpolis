@@ -2087,6 +2087,7 @@ export interface SearchOptions {
                                   // nodes, not answers: left out of search unless asked for (memory_graph seeds ask)
   crossProject?: boolean          // v1.23 C6: unified-brain recall — include OTHER repos' memories,
                                   // ranked BELOW same-project (relevance-scoped) instead of excluded
+  namedIds?: boolean              // 1.63.3: a memory id named in the query comes first (the MCP and Memory panel doors only)
 }
 
 // v1.23 C6: how much to damp an out-of-project hit under crossProject recall, so same-project
@@ -2274,20 +2275,32 @@ function searchCacheKey(o: SearchOptions, limit: number): string {
 
 // 1.63.3: a memory is found by its own id. The relay ("Fresh session") starts the new session with "call memory_search for
 // that id first", and neither index reads ids (the embedding and BM25 see content only): the search answered with transcript
-// lines that QUOTE the id, never the note. A well-formed id named in the query now comes first, in the order named, ahead of
-// the ranked rows, whatever project, kind, agent or task the search is scoped to: naming it is the scope. Every row a normal
-// read leaves out stays out (a deleted or locked row is not in `entries`; an entity stub, a downvoted or superseded memory and
-// a held-back lesson are skipped here), and an imported Claude note never crosses into another project's search this way.
-// A retraction is the read path's (applyCorrections in index.ts): it drops the row; the score of 1 keeps a named note on top
-// of that path's re-sort by score.
+// lines that QUOTE the id, never the note. A search that asks for it (`namedIds`: only the MCP memory_search door and the
+// Memory panel's search, where an agent or a person types the query) puts a well-formed id it names first, in the order
+// named, ahead of the ranked rows; at most MAX_NAMED_IDS ids are taken from one query. Every other caller (labels, related
+// memories, primers, the recall bench) ranks an id like any other text. A named note obeys the scope the caller set, as a
+// ranked row does (entity stubs, agent, kind, task, project and a strict project), and never crosses the project, not even
+// under crossProject. A note filed under no project belongs to none, so it is not another project's: it is found under any
+// project scope but a strict one, because the relay's old session may have written its handoff without one. Every row a
+// normal read leaves out stays out (a deleted or locked row is not in `entries`; a downvoted or superseded memory and a
+// held-back lesson are skipped here). A retraction is the read path's (applyCorrections in index.ts): it drops the row; the
+// score of 1 keeps a named note on top of that path's re-sort by score. Named rows are worked out fresh on every call and
+// never cached, so `namedIds` is not part of the search cache key: the cached ranked part never reads it.
 const MEMORY_ID_TOKEN = /^mem-\d{10,}-\d+-[0-9a-f]{6}$/
+
+const MAX_NAMED_IDS = 10
 
 function namedMemoryIds(query: string): string[] {
   const ids: string[] = []
   for (const token of query.split(/[^A-Za-z0-9-]+/)) {
+    if (ids.length === MAX_NAMED_IDS) break
     if (MEMORY_ID_TOKEN.test(token) && !ids.includes(token)) ids.push(token)
   }
   return ids
+}
+
+function namedInScope(e: MemoryEntry, opts: SearchOptions): boolean {
+  return passesFilter(e, e.project || opts.strictProject ? { ...opts, crossProject: false } : { ...opts, project: undefined })
 }
 
 function namedMemories(ids: string[], opts: SearchOptions): MemorySearchResult[] {
@@ -2297,10 +2310,8 @@ function namedMemories(ids: string[], opts: SearchOptions): MemorySearchResult[]
   const out: MemorySearchResult[] = []
   for (const id of ids) {
     const e = found.get(id)
-    if (!e) continue
-    if (!opts.includeEntities && e.memoryType === 'entity') continue
+    if (!e || !namedInScope(e, opts)) continue
     if ((usageMap.get(id) ?? 0) <= SUPPRESS_THRESHOLD || isSuperseded(id) || isCandidate(e)) continue
-    if (isClaudeNote(e) && !matchesProject(e, opts)) continue
     out.push({ ...e, score: 1 })
   }
   return out
@@ -2322,7 +2333,7 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   const projectKeys = opts.project ? await liveProjectKeyAliases(opts.project, process.platform, asked) : []
   if (projectSlug) opts = { ...opts, project: projectSlug, projectKey, ...(projectKeys.length > 1 ? { projectKeys } : {}) }
   const ranked = await rankedSearch(opts, limit)
-  const ids = namedMemoryIds(opts.query)
+  const ids = opts.namedIds ? namedMemoryIds(opts.query) : []
   if (ids.length === 0) return ranked
   const named = namedMemories(ids, opts)
   const have = new Set(named.map((r) => r.id))
