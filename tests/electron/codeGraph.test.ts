@@ -249,6 +249,16 @@ describe('reindexWatchedChange (watch action: incremental + full-sweep fallback)
     expect(codeSymbols('alpha', 50, key).map((s) => s.file)).toContain(path.join(root, 'src/a.ts'))
   })
 
+  // WP6 W4-3: the watched folder is the project's root, so Explore reads a watched file's source with no full build.
+  it('a watched change makes its folder the project root that Explore reads inside', async () => {
+    const root = path.join(dir, 'watched')
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'src/a.ts'), aSrc)
+    const key = graphKeyForRoot(root)
+    await reindexWatchedChange(root, ['src/a.ts'], async (f) => fs.promises.readFile(f, 'utf8'))
+    expect((await codeExplore('alpha', undefined, key))?.source).toContain('function alpha')
+  })
+
   it('falls back to a full repo re-sweep when the change set is empty (no throw on a non-repo)', async () => {
     initCodeGraph(dir)
     await expect(

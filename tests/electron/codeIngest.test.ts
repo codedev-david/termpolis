@@ -6,6 +6,7 @@ import { execFile, execFileSync } from 'child_process'
 import { promisify } from 'node:util'
 import { graphKeyForRoot, graphSnapshot, reindexRepoGraph } from '../../src/main/codeGraph'
 import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
+import { confinedReader } from '../../src/main/world/folderSafety'
 import {
   isIndexableCodeFile,
   chunkCode,
@@ -386,7 +387,8 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
         expect(dotGit).toMatch(/^gitdir: .*[\\/]\.git[\\/]worktrees[\\/]/)
         const expected = ['.gitignore', 'lib/b.ts', 'src/app.ts', 'src/new.ts']
         expect(relTo(wt, await discoverRepoFiles(wt))).toEqual(expected)
-        const world = await snapshotFromFiles(wt, { read: (p) => fs.promises.readFile(p, 'utf8') })
+        // The world reads as its default reader does (fileSnapshot.ts): through confinedReader, bound by the worktree.
+        const world = await snapshotFromFiles(wt, { read: confinedReader(wt, (p) => fs.promises.readFile(p, 'utf8')) })
         expect(world.files).toEqual(['lib/b.ts', 'src/app.ts', 'src/new.ts'])
       }
       // The repository itself still leaves its nested worktree out.
