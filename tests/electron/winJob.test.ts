@@ -81,6 +81,20 @@ function shortNameComponent(path: string, real: (p: string) => string = realpath
   return null
 }
 
+/** Makes `dir` case-sensitive where the platform needs it (Windows: fsutil file setCaseSensitiveInfo), or says why
+ *  it could not; null when the folder is ready. */
+function makeCaseSensitive(dir: string, platform: NodeJS.Platform = realPlatform, env: NodeJS.ProcessEnv = process.env,
+  run: (file: string, args: string[]) => unknown = (file, args) => execFileSync(file, args, { stdio: 'pipe', windowsHide: true })): string | null {
+  if (platform !== 'win32') return null
+  try {
+    run('fsutil', ['file', 'setCaseSensitiveInfo', dir, 'enable'])
+  } catch (e) {
+    const out = (e as { stdout?: Buffer; stderr?: Buffer })
+    return `fsutil file setCaseSensitiveInfo failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.trim() || String(e)}`
+  }
+  return null
+}
+
 /** A test whose precondition this machine lacks: on Windows under GitHub Actions it fails, since the Windows runners
  *  always have it; anywhere else (macOS or Linux runners included) it logs why and skips. */
 function missingPrecondition(test: string, why: string, skip: () => void,
@@ -445,14 +459,8 @@ describe('loadWinJob: the exact file and nothing else (P1)', () => {
   function caseSensitiveRoot(): { base: string } | { why: string } {
     const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'tp-winjob-case-')))
     bases.push(base)
-    if (realPlatform === 'win32') {
-      try {
-        execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', base, 'enable'], { stdio: 'pipe', windowsHide: true })
-      } catch (e) {
-        const out = (e as { stdout?: Buffer; stderr?: Buffer })
-        return { why: `fsutil file setCaseSensitiveInfo failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.trim() || String(e)}` }
-      }
-    }
+    const why = makeCaseSensitive(base)
+    if (why !== null) return { why }
     mkdirSync(join(base, 'NATIVE'))
     if (existsSync(join(base, 'native'))) return { why: `${base} folds case (native/ finds NATIVE/)` }
     return { base }
@@ -507,6 +515,19 @@ describe('the Windows path tests skip only for a real reason, and never on Windo
     }, ['C:\\Users\\me\\LINK~1']],
   ] as Array<[string, string, Record<string, string>, string[]?]>)('%s has no 8.3 component', (_what, path, table, links = []) => {
     expect(shortNameComponent(path, fake(table), (p) => links.includes(p))).toBeNull()
+  })
+  // N-1: fsutil runs only on Windows under GitHub Actions; on a local Windows machine (a monitored laptop) it never
+  // runs, and the test skips with the reason. Other platforms need no command.
+  it('runs fsutil only on Windows under GitHub Actions', () => {
+    const run = vi.fn()
+    expect(makeCaseSensitive('C:\r', 'win32', { GITHUB_ACTIONS: 'true' }, run)).toBeNull()
+    expect(run.mock.calls).toEqual([['fsutil', ['file', 'setCaseSensitiveInfo', 'C:\r', 'enable']]])
+    run.mockClear()
+    expect(makeCaseSensitive('C:\r', 'win32', {}, run)).toMatch(/fsutil runs only on Windows under GitHub Actions/)
+    expect(makeCaseSensitive('/r', 'linux', { GITHUB_ACTIONS: 'true' }, run)).toBeNull()
+    expect(run).not.toHaveBeenCalled()
+    const failing = vi.fn(() => { throw Object.assign(new Error('x'), { stderr: Buffer.from('Access is denied.') }) })
+    expect(makeCaseSensitive('C:\r', 'win32', { GITHUB_ACTIONS: 'true' }, failing)).toBe('fsutil file setCaseSensitiveInfo failed: Access is denied.')
   })
   it('on Windows under GitHub Actions a missing precondition fails the test', () => {
     const skip = vi.fn()

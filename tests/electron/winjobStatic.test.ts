@@ -696,6 +696,28 @@ describe('the allow-list catches each way round it (self-check)', () => {
     ['a direct call to a method (Codex R4a)', IN_CLOSE, `js_assign(env, info); ${IN_CLOSE}`, /js_assign named 3 times/],
     ['a second declaration of a method', TAG, `static napi_value js_close(napi_env env, napi_callback_info info);\n${TAG}`, /js_close named 3 times/],
     ['a method defined without static', 'static napi_value js_close(', 'napi_value js_close(', /js_close named 2 times \(0 definitions\)/],
+    // Round 4a, fix 2 (B-1): a local function's name declared other than as its own file-scope definition. A
+    // parameter declared as a function is a function pointer (C17 6.7.6.3p8), so calling it reaches any address.
+    ['a parameter that redeclares a local function, a function pointer (Opus R4a B-1)', 'static void close_job(RunJob* job) {',
+      'static void close_job(RunJob* job, void number_of(void)) {', /number_of declared other than as its own definition/],
+    ['a K&R parameter declaration that redeclares a local function', 'static void close_job(RunJob* job) {',
+      'static void close_job(job, number_of) RunJob* job; void number_of(void); {', /number_of declared other than as its own definition/],
+    ['a block-scope declaration of a local function', IN_CLOSE, `void number_of(void); ${IN_CLOSE}`, /number_of declared other than as its own definition/],
+    ['a struct member named like a local function', IN_CLOSE, `struct RunJob { void number_of(void); } *tagged = NULL; ${IN_CLOSE}`,
+      /number_of declared other than as its own definition/],
+    ['a file-scope prototype of a local function', TAG, `static napi_value number_of(napi_env env, double value);
+${TAG}`,
+      /number_of declared other than as its own definition/],
+    ['a local function defined with another signature', 'static void close_job(RunJob* job) {', 'static void close_job(RunJob* job, DWORD pid) {',
+      /close_job must be defined once, at file scope, as: static void close_job \( RunJob \* job \) \{/],
+    // Round 4a, fix 2 (I-1): no label at all, so none can start a statement that hides a declarator after a comma.
+    ['a label in front of a declaration (Opus R4a I-1)', '  DWORD pid;', '  code: DWORD pid, JobObjectBasicAccountingInformation = 3;',
+      /a ":" that closes no "\?" in its statement/],
+    ['a bit-field', IN_CLOSE, `struct RunJob { DWORD pid : 3; } *tagged = NULL; ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
+    ['a label after a "?" left open in an earlier statement', IN_CLOSE, `job ? 1; code: ${IN_CLOSE}`, /a "\?" with no ":" in its statement/],
+    // ...while a ?: in an initializer is read as part of the declaration, so a declarator after it is still seen.
+    ['a shadow declared after a comma that follows a ?: in an initializer', '  DWORD pid;',
+      '  DWORD pid = 1 ? 2 : 3, JobObjectBasicAccountingInformation = 3;', /shadow\): JobObjectBasicAccountingInformation/],
   ]
 
   it.each(cases)('%s', (_what, find, replace, says) => {
