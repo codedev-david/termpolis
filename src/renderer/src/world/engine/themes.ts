@@ -11,7 +11,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { BACKDROP_ORDER, PLATFORM_ORDER } from './batching'
-import { HEAT_COLOR, type Look, type SceneModel, type Vec3 } from './sceneModel'
+import { HEAT_COLOR, type Look, type OrbGlyph, type SceneModel, type Vec3 } from './sceneModel'
 import { TIER_LOOK, type TierName } from './tierBudget'
 import { easeShare } from './viewMath'
 
@@ -299,6 +299,10 @@ export const MOTION_HZ = {
   beam: 0.95,
   /** How often the grain changes. */
   grain: 2.5,
+  /** A service orb's latitude/longitude grid, scrolling round it (a turn in 50 s). */
+  orbGrid: 0.02,
+  /** The selection mark's base ring, pulsing its scale (look spec §7: 0.5 Hz at 4%). */
+  selectPulse: 0.5,
 } as const
 
 /** A number as a GLSL float literal. */
@@ -561,6 +565,158 @@ export function shaftParts(r: number, count: number): Array<{ radius: number; he
 export function beamParts(to: ReadonlyArray<readonly [number, number]>, radii: readonly number[]): Array<{ x: number; z: number; radius: number; y0: number; y1: number }> {
   return to.map(([x, z], i) => ({ x, z, radius: radii[i] * BEAM_SHARE, y0: DISC_Y, y1: PLATE_FOOT }))
 }
+
+// ---------------- the outside orbs and the selection mark (look spec §3.2, §3.5) ----------------
+
+/** The selected orb's light over its resting light (look spec §3.2). */
+export const ORB_SELECTED = 2.2
+/** A dimmed orb's light, as a share of its lit light (a dimmed part's 0.12). */
+export const ORB_DIM = 0.12
+/** An orb's gain where bloom adds its glow (High and Low), and at Flat, where nothing does. */
+export const ORB_GAIN = { bloomed: 0.8, flat: 1.1 } as const
+/** How many longitude and latitude lines a service orb's grid draws. */
+export const ORB_GRID = { lon: 12, lat: 6 } as const
+/** The glyphs, one instanced pool each, in drawing order. */
+export const ORB_GLYPHS: readonly OrbGlyph[] = ['agent', 'service']
+
+/** An orb's light (its aState): dimmed outside a focus, ORB_SELECTED times brighter when it is the selection. */
+export const orbState = (inFocus: boolean, selected: boolean): number => (inFocus ? 1 : ORB_DIM) * (selected ? ORB_SELECTED : 1)
+
+/** An orb's gain at `tier`: lower where bloom adds its glow than at Flat. */
+export const orbGain = (tier: TierName): number => (TIER_LOOK[tier].bloom ? ORB_GAIN.bloomed : ORB_GAIN.flat)
+
+/**
+ * An outside orb (look spec §3.2), one instance of its glyph's pool: aState its light (orbState), aHeat its heat
+ * (0 to 1, toward uHeat) and aFog whether a guess placed it (washed toward uFogTint, and fainter).
+ */
+export const ORB_VERT = `${HEAD}attribute float aState;
+attribute float aHeat;
+attribute float aFog;
+varying vec3 vN;
+varying vec3 vView;
+varying vec2 vUv;
+varying float vState;
+varying float vHeat;
+varying float vFog;
+void main() {
+  mat4 inst = mat4(1.0);
+  #ifdef USE_INSTANCING
+  inst = instanceMatrix;
+  #endif
+  vec4 wp = modelMatrix * inst * vec4(position, 1.0);
+  vN = normalize(mat3(modelMatrix * inst) * normal);
+  vView = cameraPosition - wp.xyz;
+  vUv = uv;
+  vState = aState;
+  vHeat = aHeat;
+  vFog = aFog;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/** The orb's light: a fresnel rim, the scrolling latitude/longitude grid where uGrid is 1 (a service), clamped to HOLO_MAX. */
+export const ORB_FRAG = `${HEAD}uniform float uTime;
+uniform float uGain;
+uniform float uGrid;
+uniform vec3 uColor;
+uniform vec3 uHeat;
+uniform vec3 uFogTint;
+varying vec3 vN;
+varying vec3 vView;
+varying vec2 vUv;
+varying float vState;
+varying float vHeat;
+varying float vFog;
+float gridLine(float x) {
+  float d = abs(fract(x - 0.5) - 0.5);
+  return 1.0 - smoothstep(0.0, fwidth(x) * 1.5, d);
+}
+void main() {
+  float rim = 1.0 - abs(dot(normalize(vN), normalize(vView)));
+  float fres = rim * rim;
+  float lon = gridLine(vUv.x * ${glf(ORB_GRID.lon)} + uTime * ${glf(MOTION_HZ.orbGrid * ORB_GRID.lon)});
+  float grid = uGrid * max(lon, gridLine(vUv.y * ${glf(ORB_GRID.lat)}));
+  vec3 base = mix(mix(uColor, uHeat, vHeat), uFogTint, vFog * 0.6);
+  float k = (0.14 + 0.8 * fres + 0.5 * grid) * vState * uGain * (1.0 - 0.45 * vFog);
+  gl_FragColor = vec4(min(base * k, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface OrbUniforms {
+  uTime: Uniform<number>; uGain: Uniform<number>; uGrid: Uniform<number>
+  uColor: Uniform<number[]>; uHeat: Uniform<number[]>; uFogTint: Uniform<number[]>
+}
+
+/** A glyph's pool uniforms at `tier`: only a service draws the grid. Colours are `#rrggbb`. */
+export function orbUniforms(glyph: OrbGlyph, tier: TierName, colors: { orb: string; heat: string; fogTint: string }): OrbUniforms {
+  return {
+    uTime: { value: 0 }, uGain: { value: orbGain(tier) }, uGrid: { value: glyph === 'service' ? 1 : 0 },
+    uColor: { value: linearRgb(colors.orb) }, uHeat: { value: linearRgb(colors.heat) }, uFogTint: { value: linearRgb(colors.fogTint) },
+  }
+}
+
+/** Writes each orb's light (orbState) into `out`; true when one changed, so the attribute uploads only then. */
+export function writeOrbStates(ids: readonly string[], focusIds: ReadonlySet<string> | null, selectedId: string | null, out: Float32Array): boolean {
+  let changed = false
+  ids.forEach((id, i) => {
+    const v = orbState(focusIds === null || focusIds.has(id), id === selectedId)
+    if (out[i] !== v) {
+      out[i] = v
+      changed = true
+    }
+  })
+  return changed
+}
+
+/** The selection column's light: never above this, so a selected tower never burns white (look spec §3.3). */
+export const SELECT_COLUMN_ALPHA = 0.35
+/**
+ * The selection mark's rings (look spec §3.5): the base ring, the hex ring round it, and the width of the stroke in the
+ * theme's background round each, which keeps the mark 3:1 against the brightest lit slab behind it (§7).
+ */
+export const SELECT_RING = { radius: 4.8, tube: 0.2, hexRadius: 6.2, hexTube: 0.14, stroke: 0.32 } as const
+/** How far the column rises over its part's top. */
+export const SELECT_COLUMN_OVER = 6
+/** How much the base ring's scale pulses (look spec §7: 4%). */
+export const SELECT_PULSE_SCALE = 0.04
+
+/** The base ring's scale at `t` seconds: 4% at 0.5 Hz; 1 at t = 0, where reduced motion holds it. */
+export const selectPulse = (t: number): number => 1 + SELECT_PULSE_SCALE * Math.sin(2 * Math.PI * MOTION_HZ.selectPulse * t)
+
+/** The selection mark's colours: its core (D1's ice-white) and the stroke round it (the theme's background). */
+export const selectColors = (p: HoloPalette): { core: string; separator: string } => ({ core: p.select, separator: p.background })
+
+/** The selection column: a light up the part (vH 0 at its foot, 1 at its top), brighter at its edges, fading upward. */
+export const SELECT_COLUMN_VERT = `${HEAD}varying float vH;
+varying vec3 vN;
+varying vec3 vView;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vH = position.y;
+  vN = normalize(mat3(modelMatrix) * normal);
+  vView = cameraPosition - wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`
+
+/** Its light, at most SELECT_COLUMN_ALPHA of its colour whatever uAlpha is set to. */
+export const SELECT_COLUMN_FRAG = `${HEAD}uniform vec3 uColor;
+uniform float uAlpha;
+varying float vH;
+varying vec3 vN;
+varying vec3 vView;
+void main() {
+  float rim = 1.0 - abs(dot(normalize(vN), normalize(vView)));
+  float edge = rim * rim;
+  float a = min(uAlpha, ${glf(SELECT_COLUMN_ALPHA)}) * clamp(1.0 - vH, 0.0, 1.0) * (0.35 + 0.65 * edge);
+  gl_FragColor = vec4(min(uColor * a, vec3(HOLO_MAX)), 1.0);
+${TAIL}}
+`
+
+export interface SelectColumnUniforms { uColor: Uniform<number[]>; uAlpha: Uniform<number> }
+
+/** The column's uniforms in `color` (`#rrggbb`), at its full SELECT_COLUMN_ALPHA. */
+export const selectColumnUniforms = (color: string): SelectColumnUniforms => ({ uColor: { value: linearRgb(color) }, uAlpha: { value: SELECT_COLUMN_ALPHA } })
 
 // ---------------- the hologram slab and the district plate (look spec §3.2, §3.3) ----------------
 
@@ -876,6 +1032,24 @@ function holoMaterial(key: string, uniforms: Record<string, THREE.IUniform>, ver
 /** A conduit ribbon's material (look spec §3.2): RIBBON_VERT and RIBBON_FRAG over these uniforms, additive and writing no depth. */
 export function ribbonMaterial(u: RibbonUniforms): THREE.ShaderMaterial {
   return holoMaterial('lw-ribbon', { ...u }, RIBBON_VERT, RIBBON_FRAG)
+}
+
+/** An orb pool's material (look spec §3.2): ORB_VERT and ORB_FRAG, additive, its front faces only (a sphere's back would add twice). */
+export function orbMaterial(glyph: OrbGlyph, u: OrbUniforms): THREE.ShaderMaterial {
+  const m = holoMaterial(`lw-orb-${glyph}`, { ...u }, ORB_VERT, ORB_FRAG)
+  m.side = THREE.FrontSide
+  return m
+}
+
+/** A glyph's shape at radius `r`: a service is the latitude/longitude sphere; an agent, a smaller core inside a ring round it. */
+export function orbGeometry(glyph: OrbGlyph, r: number): THREE.BufferGeometry {
+  if (glyph === 'service') return new THREE.SphereGeometry(r, 32, 16)
+  return mergeGeometries([new THREE.SphereGeometry(r * 0.55, 24, 12), new THREE.TorusGeometry(r, r * 0.08, 8, 48).rotateX(Math.PI / 2)])
+}
+
+/** The selection column's material: SELECT_COLUMN_VERT and SELECT_COLUMN_FRAG, additive and writing no depth. */
+export function selectColumnMaterial(u: SelectColumnUniforms): THREE.ShaderMaterial {
+  return holoMaterial('lw-select-column', { ...u }, SELECT_COLUMN_VERT, SELECT_COLUMN_FRAG)
 }
 
 export interface SlabLook {
