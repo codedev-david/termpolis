@@ -5,6 +5,7 @@
 // real profile.
 import { createRequire } from 'module'
 import { randomBytes } from 'crypto'
+import { execFileSync } from 'child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { delimiter, join } from 'path'
@@ -59,13 +60,21 @@ export function shellsHere(): ShellSpec[] {
     if (existsSync(cmd)) out.push({ shellType: 'cmd', family: 'cmd', file: cmd, args: [] })
     return out
   }
-  for (const file of ['/bin/bash', '/usr/bin/bash']) {
-    if (existsSync(file)) {
-      out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '--norc', '-i'] })
-      break
-    }
-  }
+  // A bash that says when it takes a line (4.4 and later): the switch types nothing into an older one (HOLD-C R8 HC-8), and macOS's own
+  // /bin/bash is 3.2, so Homebrew's bash comes first there. With none such, the first bash found (its switch cases then fail, as the
+  // app's switch refuses there).
+  const found = ['/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'].filter((f) => existsSync(f))
+  const file = found.find(bashHooked) ?? found[0]
+  if (file) out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '--norc', '-i'] })
   return out
+}
+
+/** Whether the bash at `file` is 4.4 or later (it has PS0, so Termpolis's integration prints its accepted mark). */
+function bashHooked(file: string): boolean {
+  try {
+    const [major, minor] = execFileSync(file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
+    return major > 4 || (major === 4 && minor >= 4)
+  } catch { return false }
 }
 
 /** `env` without anything that would point an agent at a real profile or sign-in. */
