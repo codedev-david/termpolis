@@ -70,6 +70,10 @@ let shimDir: string
 let pickFile: string
 let video: string | undefined
 const consoleErrors: string[] = []
+/** The pane's own console lines ("[lumopolis] still opening after …"), taken by the next open's record. */
+const lumopolisLines: string[] = []
+/** One JSON line per open (OF-3): the first open after launch against later ones, with the World chunk's timing. */
+const OPENS = path.resolve(FORCED_2D ? 'test-results/world-open-timing-2d' : 'test-results/world-open-timing')
 /** WebGL ('webgl') or the 2D list ('2d'), set by test 1. */
 let mode: 'webgl' | '2d' = 'webgl'
 
@@ -136,7 +140,10 @@ test.beforeAll(async () => {
       MOCK_CLAUDE_WORLD_ANSWER: '1',
     },
     onPage: (p) => {
-      p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
+      p.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text())
+        if (m.text().startsWith('[lumopolis]')) lumopolisLines.push(`${m.type()}: ${m.text()}`)
+      })
       p.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`))
     },
   })
@@ -201,6 +208,34 @@ function note(line: string): void {
 }
 
 /**
+ * Waits for an open and records it, whether the pane came or not (OF-3: the pane stuck on "Opening Lumopolis…" on
+ * a fresh macOS app's first open). The record holds the World chunk's resource entry in the page's clock against
+ * the click (`clickedAt`): an entry whose end lands long after its start is a file read held up (a scan of a newly
+ * written file); no entry at all is an import that never finished. `first` is the first open since the app launched.
+ */
+async function timedOpen(label: string, first: boolean, wait: () => Promise<void>, since = Date.now(), clickedAt: number | null = null): Promise<number> {
+  let opened = false
+  try {
+    await wait()
+    opened = true
+    return Date.now() - since
+  } finally {
+    const ms = Date.now() - since
+    const chunk = await page.evaluate(() => ({
+      now: Math.round(performance.now()),
+      entries: (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+        .filter((e) => e.name.includes('lumopolis-world.js'))
+        .map((e) => ({ name: e.name.replace(/^.*\/assets\//, ''), start: Math.round(e.startTime), responseStart: Math.round(e.responseStart), end: Math.round(e.responseEnd), bytes: e.decodedBodySize })),
+      resources: performance.getEntriesByType('resource').length,
+    })).catch((err: unknown) => ({ error: String(err) }))
+    const record = { platform: PLATFORM, forced2d: FORCED_2D, retry: test.info().retry, test: test.info().title, label, first, opened, ms, clickedAt, chunk, said: lumopolisLines.splice(0) }
+    fs.mkdirSync(OPENS, { recursive: true })
+    fs.appendFileSync(path.join(OPENS, 'opens.jsonl'), `${JSON.stringify(record)}\n`)
+    console.log(`[world-open] ${JSON.stringify(record)}`)
+  }
+}
+
+/**
  * A building a person could click: its aim point is on the bare canvas (nothing over it), the renderer picks
  * that building there and a few pixels round it, and it stands as far as can be from the next building's.
  */
@@ -260,15 +295,18 @@ test.describe.serial('Lumopolis on this platform', () => {
     await paletteType(page, 'Open Lumopolis')
     const result = page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ })
     await expect(result).toBeVisible()
+    const clickedAt = await page.evaluate(() => Math.round(performance.now()))
     const clicked = Date.now()
     await result.click()
+    let shown = 0
     // Something shows at once: the pane, or its frame saying "Opening Lumopolis…" while the pane's
     // code (the engine and Three.js) loads on first use. On a cold macOS runner that load took over
     // 5 s, with the frame and its words on screen the whole time and the app answering.
-    await expect(pane().or(opening())).toBeVisible()
-    const shown = Date.now() - clicked
-    await expect(pane()).toBeVisible({ timeout: 60_000 })
-    const paneAt = Date.now() - clicked
+    const paneAt = await timedOpen('palette', true, async () => {
+      await expect(pane().or(opening())).toBeVisible()
+      shown = Date.now() - clicked
+      await expect(pane()).toBeVisible({ timeout: 60_000 })
+    }, clicked, clickedAt)
     await expect(projectName()).toHaveText(PROJECT_NAME, { timeout: 30_000 })
     const namedAt = Date.now() - clicked
     await expect(canvas().or(fallback())).toBeVisible({ timeout: 120_000 })
@@ -489,14 +527,14 @@ test.describe.serial('Lumopolis on this platform', () => {
 
       // Plain lumopolis from a subfolder maps the whole project (its git root, under a path with spaces).
       await typeIn(id, 'lumopolis')
-      await expect(pane()).toBeVisible({ timeout: 20_000 })
+      await timedOpen(`${shell}: lumopolis`, false, () => expect(pane()).toBeVisible({ timeout: 20_000 }))
       await expect(projectName()).toHaveText(PROJECT_NAME, { timeout: 30_000 })
       await closePane()
 
       // Another project's folder, quoted, from another folder: the spaces reach the pane whole, and the pane
       // maps the folder given, not the project it showed last.
       await typeIn(id, `cd / && lumopolis '${other}'`)
-      await expect(pane()).toBeVisible({ timeout: 20_000 })
+      await timedOpen(`${shell}: lumopolis '<other>'`, false, () => expect(pane()).toBeVisible({ timeout: 20_000 }))
       await expect(projectName()).toHaveText(OTHER_NAME, { timeout: 30_000 })
       const shown = await text(id)
       // The sequence's own start (7377 then its separator): a bare 7377 is in a macOS runner's host name, which the
@@ -512,10 +550,11 @@ test.describe.serial('Lumopolis on this platform', () => {
     test.setTimeout(120_000)
     if (!(await pane().count())) {
       await paletteType(page, 'Open Lumopolis')
+      const clickedAt = await page.evaluate(() => Math.round(performance.now()))
       await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
       // The same wait as test 8's opens: each open makes a new WebGL context, and on a slow macOS runner (SwiftShader)
       // that held the page about 6 s (test 8's traces: 5.9 s and 6.0 s from Enter to the pane), past the default 5 s.
-      await expect(pane()).toBeVisible({ timeout: 20_000 })
+      await timedOpen('palette, test 9', false, () => expect(pane()).toBeVisible({ timeout: 20_000 }), Date.now(), clickedAt)
     }
     const home = page.locator('[data-testid="world-home"]')
     await page.getByRole('combobox', { name: 'Worlds' }).selectOption('__home')
