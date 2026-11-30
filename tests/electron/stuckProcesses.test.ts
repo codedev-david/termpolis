@@ -6,7 +6,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   classifyProcesses,
+  cutCommandLine,
   displayCommand,
+  gitNamesPattern,
   killStuckProcesses,
   normalizeKillTargets,
   parseClock,
@@ -15,12 +17,16 @@ import {
   parseNetstat,
   parsePosixProcesses,
   parseSs,
+  parseWindowsList,
   parseWindowsProcesses,
   scanStuckProcesses,
   takeProcessSnapshot,
   tokenizeCommand,
+  unreadRowsWarning,
   windowsScanScript,
   BASIC_KILL_REFUSED,
+  GIT_NAMES,
+  ROW_LIST_MARKER,
   SCAN_CANCELLED,
   type ProcRecord,
   type ProcSnapshot,
@@ -474,8 +480,8 @@ describe('parseWindowsProcesses', () => {
     expect(rows.map((r) => [r.pid, r.created])).toEqual([[40, 1796008463335], [41, Date.UTC(2026, 10, 30, 3, 18, 2)], [42, 0], [43, 0], [44, 0], [45, 0], [46, 9]])
   })
 
-  // The Constrained Language Mode console stays on its code page, so a character outside it arrives as U+FFFD: the
-  // row still counts, under the name and command line it has.
+  // A character the console's code page could not write arrives as U+FFFD: the row still counts, under the name and
+  // command line it has. (Constrained Language Mode now prints ASCII only, a `?` for anything else.)
   it('keeps a process whose name or command line came through as replacement characters', () => {
     const out = '[{"i":50,"n":"caf\uFFFD.exe","c":"C:\\\\Users\\\\J\uFFFDrgen\\\\x.exe --\uFFFD","d":"/Date(10)/","s":false}]'
     expect(parseWindowsProcesses(out)).toEqual([
@@ -485,6 +491,80 @@ describe('parseWindowsProcesses', () => {
     // proc host reads every stdout.
     const bytes = Buffer.concat([Buffer.from('[{"i":51,"n":"caf'), Buffer.from([0x82]), Buffer.from('","c":"x'), Buffer.from([0x82, 0xe9]), Buffer.from('"}]')])
     expect(parseWindowsProcesses(bytes.toString('utf8')).map((r) => [r.pid, r.name, r.cmd])).toEqual([[51, 'caf\uFFFD', 'x\uFFFD\uFFFD']])
+  })
+
+  // R3 (Codex): the Constrained Language Mode console writes its own code page and the proc host reads UTF-8. In
+  // Japanese CP932, 表 is 0x95 0x5C: the 0x5C is a backslash, which escaped the next character, so in one JSON array a
+  // single such name broke the whole list. So each row is a line of its own after the marker, and a row that cannot be
+  // read costs that row alone.
+  it('reads one row per line after the marker, and a row a double-byte code page broke costs only that row', () => {
+    const bytes = Buffer.concat([
+      Buffer.from('TERMPOLIS-ROWS\r\n{"i":60,"n":"a.exe","c":"a","d":"/Date(10)/"}\r\n{"i":61,"n":"'),
+      Buffer.from([0x95, 0x5c]),
+      Buffer.from('.exe","c":"x"}\r\n\r\n{"i":62,"n":"b.exe","s":true}\r\n'),
+    ])
+    const out = bytes.toString('utf8')
+    expect(ROW_LIST_MARKER).toBe('TERMPOLIS-ROWS')
+    expect(parseWindowsList(out)).toEqual({
+      procs: [
+        { pid: 60, ppid: 0, name: 'a', cmd: 'a', created: 10, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
+        { pid: 62, ppid: 0, name: 'b', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: true, scope: 0 },
+      ],
+      dropped: 1,
+    })
+    expect(parseWindowsProcesses(out).map((p) => p.pid)).toEqual([60, 62])
+    // The same rows as one JSON array, as 1.63.3's earlier rounds printed them: the one name breaks the whole list.
+    const array = Buffer.concat([Buffer.from('[{"i":60},{"i":61,"n":"'), Buffer.from([0x95, 0x5c]), Buffer.from('.exe"},{"i":62}]')])
+    expect(() => parseWindowsList(array.toString('utf8'))).toThrow('Could not list processes: PowerShell returned a list that could not be read')
+  })
+
+  it('finds the marker after a BOM or a stray line, counts every row it cannot use, and needs one it can', () => {
+    expect(parseWindowsList('\uFEFFTERMPOLIS-ROWS \n{"i":7}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0 })
+    expect(parseWindowsList('WARNING: x\nTERMPOLIS-ROWS\n{"i":7}\nnull\n{"i":-1}\n[]\n{"i":"8"}\n{bad').dropped).toBe(5)
+    expect(() => parseWindowsList('TERMPOLIS-ROWS\r\n\r\n')).toThrow('Could not list processes: PowerShell returned nothing')
+    expect(() => parseWindowsList('TERMPOLIS-ROWS\n{bad\n{"i":"1"}')).toThrow('Could not list processes: PowerShell returned a list that could not be read')
+    // The marker counts only as a line of its own, never inside a full list's process name or command line.
+    expect(parseWindowsList('[{"i":4,"c":"TERMPOLIS-ROWS"}]')).toEqual({ procs: [expect.objectContaining({ pid: 4, cmd: 'TERMPOLIS-ROWS' })], dropped: 0 })
+    expect(parseWindowsList('x TERMPOLIS-ROWS\n[{"i":4}]').procs.map((p) => p.pid)).toEqual([4])
+  })
+
+  it('says how many processes could not be read', () => {
+    expect(unreadRowsWarning(1)).toBe('One process could not be read and is not listed.')
+    expect(unreadRowsWarning(3)).toBe('3 processes could not be read and are not listed.')
+  })
+
+  // R3 (Codex): ConvertTo-Json writes a local DateTime as /Date(<ms>+hhmm)/, whose ms are UTC already. Opus I-1: a date
+  // that carries notes of its own comes out as an object around the same string.
+  it('reads a start time with a zone offset, or wrapped in an object, and nothing else', () => {
+    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
+    expect(created('/Date(5+0530)/')).toBe(5)
+    expect(created('/Date(5-0800)/')).toBe(5)
+    expect(created('/Date(1796008463335+0000)/')).toBe(1796008463335)
+    for (const bad of ['/Date(5+05)/', '/Date(5+05300)/', '/Date(5*0530)/', '/Date(+0530)/', '/Date(-5)/']) expect(created(bad), bad).toBe(0)
+    expect(created({ value: '/Date(7)/', DisplayHint: 2, DateTime: 'Sunday, November 29, 2026 3:18:02 AM' })).toBe(7)
+    expect(created({ value: '/Date(7-0500)/' })).toBe(7)
+    expect(created({ value: 7 })).toBe(0)
+    expect(created({ DateTime: 'Sunday, November 29, 2026 3:18:02 AM' })).toBe(0)
+    expect(created(null)).toBe(0)
+    expect(created(['/Date(7)/'])).toBe(0)
+  })
+
+  // R3 (Codex): the cut never keeps half a surrogate pair, on any path.
+  it('cuts a command line at 4,000 UTF-16 units, one fewer rather than split a surrogate pair', () => {
+    const face = '\u{1F600}'
+    expect(cutCommandLine('a'.repeat(3999) + face + 'b')).toBe('a'.repeat(3999))
+    expect(cutCommandLine('a'.repeat(3998) + face + 'b')).toBe('a'.repeat(3998) + face)
+    expect(cutCommandLine('a'.repeat(5000))).toBe('a'.repeat(4000))
+    expect(cutCommandLine('a'.repeat(3998) + face)).toBe('a'.repeat(3998) + face)
+    expect(cutCommandLine('')).toBe('')
+    const [w] = parseWindowsProcesses(JSON.stringify([{ i: 1, c: 'a'.repeat(3999) + face }]))
+    expect(w.cmd).toBe('a'.repeat(3999))
+    const [p] = parsePosixProcesses('  7 1 0 S 01:00 00:00 1 node', `  7 ${'a'.repeat(3999)}${face}`, NOW, 'linux')
+    expect(p.cmd).toBe('a'.repeat(3999))
+    // FullLanguage cuts in PowerShell, by the same rule.
+    expect(windowsScanScript()).toContain(
+      '$c = [string]$w.CommandLine; if ($c.Length -gt 4000) { $c = $c.Substring(0, 4000); if ([char]::IsHighSurrogate($c, 3999)) { $c = $c.Substring(0, 3999) } }; ',
+    )
   })
 
   it('says what went wrong when there is no list to read', () => {
@@ -771,6 +851,17 @@ describe('takeProcessSnapshot — Windows', () => {
       runner: async (bin) => (isList(bin) ? { stdout: LIST, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: '', stderr: '' }),
     })
     expect(out.procs).toEqual([SYSTEM])
+  })
+
+  it('lists the rows it could read from Constrained Language Mode, says how many it could not, even after an error', async () => {
+    const rows = 'TERMPOLIS-ROWS\r\n{"i":4,"p":0,"n":"System","d":"/Date(0)/","x":0}\r\n{"i":5,"n":"\uFFFD\\.exe"}\r\n'
+    const out = await takeProcessSnapshot({
+      platform: 'win32',
+      env: {},
+      runner: async (bin) => (isList(bin) ? { stdout: rows, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: NETSTAT, stderr: '' }),
+    })
+    expect(out.procs).toEqual([SYSTEM])
+    expect(out.warnings).toEqual(['One process could not be read and is not listed.'])
   })
 
   it('marks the port table unknown, rather than empty, when netstat fails outright', async () => {
@@ -2332,13 +2423,14 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
   /** The whole Constrained Language Mode branch: cmdlets, hashtables and operators, nothing Constrained Language Mode refuses. */
   const CLM_PASS =
     "$ErrorActionPreference='SilentlyContinue'; " +
+    "'TERMPOLIS-ROWS'; " +
     '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
     "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
     "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
-    '$r = foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
-    '@{ i = $w.ProcessId; p = $w.ParentProcessId; n = $w.Name; c = $w.CommandLine; d = $w.CreationDate; ' +
-    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }; " +
-    'ConvertTo-Json -InputObject @($r) -Compress'
+    'foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId) { ' +
+    "ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = ('' + $w.Name) -replace '[^\\x20-\\x7E]','?'; " +
+    "c = ('' + $w.CommandLine) -replace '[^\\x20-\\x7E]','?'; d = $w.CreationDate; " +
+    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 } }"
   /** The script's two branches: the cmdlets-only pass for Constrained Language Mode, and the FullLanguage one. */
   const branches = (script: string): { clm: string; full: string } => {
     expect(script.startsWith(GUARD)).toBe(true)
@@ -2424,6 +2516,42 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(windowsScanScript().startsWith(GUARD + CLM_PASS + ' } else { ')).toBe(true)
   })
 
+  // R3 (Codex): everything the Constrained Language Mode branch prints is printable ASCII, the same bytes on every code
+  // page, so a double-byte code page can never put a backslash into the JSON.
+  it('keeps the Constrained Language Mode output to printable ASCII: the name and command line, and the marker', () => {
+    const { clm } = branches(windowsScanScript())
+    const ascii = "-replace '[^\\x20-\\x7E]','?'"
+    expect(clm).toContain(`n = ('' + $w.Name) ${ascii}; `)
+    expect(clm).toContain(`c = ('' + $w.CommandLine) ${ascii}; `)
+    expect(clm.split(ascii)).toHaveLength(3)
+    // Every other field is a number, a date or a flag, which ConvertTo-Json writes in ASCII.
+    expect(clm).toContain("d = $w.CreationDate; u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }")
+    // One JSON line per row, after the marker, printed first.
+    expect(clm.indexOf("'TERMPOLIS-ROWS'; ")).toBe("$ErrorActionPreference='SilentlyContinue'; ".length)
+    expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ ')
+    expect(clm).not.toContain('$r')
+    expect(windowsScanScript()).toMatch(/^[\x20-\x7E]*$/)
+  })
+
+  // R3 (Codex): the basic list opens a Git process only for the exact names the page lists as Git, from one place.
+  it('names Git in the basic list by exactly the names the page lists as Git, and spells none of the helpers', () => {
+    expect([...GIT_NAMES].sort()).toEqual(
+      ['git', 'git-credential-manager', 'git-credential-manager-core', 'git-lfs', 'git-receive-pack', 'git-remote-http', 'git-remote-https', 'git-upload-pack'],
+    )
+    const pattern = gitNamesPattern()
+    expect(pattern).toBe(
+      '^(git|git-[r]emote-https|git-[r]emote-http|git-[l]fs|git-[c]redential-manager|git-[c]redential-manager-core|git-[u]pload-pack|git-[r]eceive-pack)$',
+    )
+    expect(fullLanguage(windowsScanScript())).toContain(`$n -match '${pattern}'`)
+    const re = new RegExp(pattern, 'i')
+    for (const n of GIT_NAMES) expect(re.test(n), n).toBe(true)
+    for (const n of ['git-foo', 'xgit', 'gitk', 'git-bash', 'git-lfs-x', 'git-remote-ftp', 'git-remote-httpsx', 'git-', 'git-[c]redential-manager', 'sh']) {
+      expect(re.test(n), n).toBe(false)
+    }
+    expect(gitNamesPattern(['git', 'git-x', 'git-'])).toBe('^(git|git-[x]|git-)$')
+    expect(windowsScanScript()).not.toMatch(/git-\*|credential|git-remote|git-lfs|upload-pack|receive-pack|password|secret|token|oauth/i)
+  })
+
   it('keeps FullLanguage on UTF-8, set before anything is written', () => {
     const full = fullLanguage(windowsScanScript())
     const utf8 = full.indexOf('try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ')
@@ -2443,8 +2571,8 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
       expect(clm).not.toContain(h)
     }
     expect(clm.match(/ConvertTo-Json/g)).toEqual(['ConvertTo-Json'])
-    expect(clm).toContain('ConvertTo-Json -InputObject @($r) -Compress')
-    expect(clm).toContain('$r = foreach ($w in Get-CimInstance Win32_Process ')
+    expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; ')
+    expect(clm).toContain('foreach ($w in Get-CimInstance Win32_Process ')
     // Up to the wait for WMI: exactly what v1.63.2 read, so no handle to any process (lsass included).
     expect(props(full.slice(0, wait))).toEqual(['Id', 'Threads'])
     expect(full.slice(0, wait)).toContain(
@@ -2460,7 +2588,7 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     // Its own session first, then the name, and only then anything that opens the process.
     const session = fallback.indexOf('foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ')
     const filter = fallback.indexOf(
-      "if (-not ($p.Id -eq 100 -or $n -eq 'git' -or $n -like 'git-*' -or $g -contains $n -or $n -match '^codex-(x86_64|aarch64|arm64|i686)-' " +
+      "if (-not ($p.Id -eq 100 -or $n -match '^(git|git-[r]emote-https|git-[r]emote-http|git-[l]fs|git-[c]redential-manager|git-[c]redential-manager-core|git-[u]pload-pack|git-[r]eceive-pack)$' -or $g -contains $n -or $n -match '^codex-(x86_64|aarch64|arm64|i686)-' " +
         "-or ($f -and ($z -contains $n -or $n -match '^python(\\d+(\\.\\d+)*)?w?$')))) { continue }; ",
     )
     expect(session).toBeGreaterThan(0)
@@ -2481,7 +2609,7 @@ describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
     expect(fallback).toContain('$f = $s.ContainsKey([string]$p.Id); ')
     expect(fallback).toContain("'TERMPOLIS-BASIC-LIST ' + $a.Count + ' ' + ")
     expect(fallback).toContain('$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = $n; t = $t; u = $u; m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ')
-    // Git is matched as git and git-*, so no git helper's own name is ever on the command line.
+    // Git is matched by its exact names, a letter of each helper's in a class, so no helper's own name is on the command line.
     expect(windowsScanScript()).not.toMatch(/git-credential|git-remote|git-lfs|upload-pack/)
   })
 
