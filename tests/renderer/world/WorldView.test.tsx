@@ -106,9 +106,9 @@ const neverBlank = (running = false): void => {
     expect(running, 'the bar shows with no run going').toBe(true)
     return
   }
-  const shown = viewer()?.load.mock.calls.at(-1)?.[0] as WorldDoc | undefined
-  expect(shown, 'no world shown').toBeDefined()
-  if (shown?.provisional === true) expect(running, 'a first map shows with no run going and no failure said').toBe(true)
+  expect(viewer()?.load.mock.calls.at(-1)?.[0] as WorldDoc | undefined, 'no world shown').toBeDefined()
+  // A first map says so; the viewer keeps one and its complete world as one load when they share generatedAt.
+  if (screen.queryByText(/Still reading the files/) !== null) expect(running, 'a first map shows with no run going and no failure said').toBe(true)
 }
 const dialog = () => screen.getByRole('region', { name: 'Lumopolis' })
 const esc = (target: Element = dialog()) => fireEvent.keyDown(target, { key: 'Escape' })
