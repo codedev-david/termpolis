@@ -50,6 +50,12 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       sleep: (ms) => term.io().sleep(ms),
       now: () => term.clock,
       restarted: (id) => restartedIds.delete(id),
+      shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
+      inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
+      promptState: (id) => term.io().promptState?.(id) ?? null,
+      shell: (id) => term.io().shell?.(id) ?? null,
+      agentProof: (id) => term.io().agentProof?.(id) ?? { claims: [], baseline: null },
+      noteLaunch: (id, h) => term.io().noteLaunch?.(id, h),
     },
     ...over,
   })
@@ -160,8 +166,10 @@ describe('accounts:switch, the run', () => {
     writeFileSync(join(bDir, 'projects', 'C--repo', `${ID}.jsonl`), '{"a much longer copy":true}\n')
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     expect(await switchTo(b)).toEqual({ kind: 'switched', resumed: true, sessionId: ID, carried: true, kept: `${ID}.jsonl.bak-42`, unseenStart: true })
-    // Back to main, asking for a new session: an id of main's own making.
+    // Back to main, asking for a new session: an id of main's own making. The terminal is a new script, so its launch is recorded anew
+    // (the record of the first switch's relaunch is an offset in the old one's output).
     term = new FakeTerminal(claude())
+    noteAgentStart('t1', { at: term.launchedAt, commands: [term.launchLine()] })
     const fresh = await switchTo(main, { fresh: true })
     expect(fresh).toEqual({ kind: 'fresh', why: 'asked' })
     expect(terminalSessionId('t1')).toMatch(/^[0-9a-f-]{36}$/)
@@ -818,7 +826,13 @@ describe('accounts:switch, after a relaunch that did not settle (round 1)', () =
     const first = await switchTo(b)
     expect(first.kind).toBe('no-outcome')
     expect(terminalAccountId('t1')).toBe(b)
-    // Tried again, with the user's word that the agent is gone.
+    // Tried again at once, with the user's word that the agent is gone: the agent launched was never seen running, so the OS's "only
+    // the shell" may be the moment before it starts, and nothing is typed (HOLD-C R4, F4). Still no "already runs on".
+    const writes = term.writes.length
+    expect((await switchTo(b, { assumeExited: true })).kind).toBe('unknown-exit')
+    expect(term.writes.length).toBe(writes)
+    // Once the shell draws its own prompt again (its verified mark, H4-3), the same Try again switches.
+    term.out += term.prompt()
     const again = await switchTo(b, { assumeExited: true })
     expect(again.kind).toBe('switched')
   })
@@ -980,5 +994,84 @@ describe('accounts:switch after a line the shell ran that the keys do not say (S
     expect(term.ran.join('\n')).not.toContain(`--resume ${ID}`)
     expect(term.ran.join('\n')).not.toContain('--dangerously-skip-permissions')
     expect(term.ran.join('\n')).toContain('--session-id')
+  })
+})
+
+// HOLD-C R1 F2: the same after a launch typed in a terminal that never shows an exit (Git Bash whose rc sets a PROMPT_COMMAND of its own, on
+// Windows: no prompt report, no foreground read). Nothing says the agent before is gone, so the record of the line typed after it is one of an
+// agent started with unknown options over a record never seen ended: the switch from it types nothing (unknown-exit), and on the user's word
+// that it exited carries none of the earlier launch's flags and resumes none of its conversation.
+describe('accounts:switch after a launch typed in a terminal that never shows an exit (SAFETY-R3-1, HOLD-C R1)', () => {
+  const OLD_FLAGS = '--dangerously-skip-permissions --model opus'
+
+  async function silentAfterClaude(line: string): Promise<{ b: string; cb: string }> {
+    const ids = await twoClaude()
+    mkdirSync(join(sb.paths.codexHome, 'sessions'), { recursive: true })
+    const cb = (await ok<AddAccountResult>(ACCOUNTS_IPC.add, { agent: 'codex', label: 'cb', folder: 'new', copy: false })).account.id
+    term = new FakeTerminal(claude({ start: 'gone-quiet', exit: 'no-hint', reports: false }))
+    register({ outputEnd: () => term.out.length })
+    // Termpolis's launch of Claude Code on its own session, which has a transcript; the account it runs on is not known.
+    noteAgentStart('t1', { at: term.launchedAt, commands: [`claude ${OLD_FLAGS} --session-id ${ID}`], agent: 'claude' })
+    noteTerminalSession('t1', ID)
+    mkdirSync(join(sb.paths.claudeDir, 'projects', 'C--repo'), { recursive: true })
+    writeFileSync(join(sb.paths.claudeDir, 'projects', 'C--repo', `${ID}.jsonl`), '{}\n')
+    noteTypedInput('t1', `${line}\r`, 40)
+    return { b: ids.b, cb }
+  }
+
+  it('a Codex launch after Claude Code: the record is Codex\'s, unsure; the switch types nothing, and on the user\'s word resumes and carries nothing of Claude\'s', async () => {
+    const { cb } = await silentAfterClaude('codex -m gpt-5.6-sol')
+    expect(terminalAgentStart('t1')).toMatchObject({ agent: 'codex', commands: ['codex'], unsure: true, overUnended: true })
+    expect(terminalSessionId('t1')).toBeUndefined()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    expect(await switchTo(cb)).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    // Never seen running, and no prompt mark in this terminal: the OS's "only the shell" may be the moment before Codex starts, and the
+    // user's word types nothing either (HOLD-C R4, F4).
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
+    expect(term.writes).toEqual([])
+    // Seen running by the usage-limit look before it exited (limitLook.ts LiveStart.seenUpAt): since HOLD-C R5 (H5-1W/U) the OS's word
+    // alone still types nothing; a shell key needs this shell's mark, latest.
+    terminalAgentStart('t1')!.seenUpAt = term.launchedAt
+    expect(await switchTo(cb, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
+    expect(term.writes).toEqual([])
+    // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
+    term.s.reports = true
+    term.out += term.prompt()
+    await switchTo(cb, { assumeExited: true })
+    const ran = term.ran.join('\n')
+    expect(ran).toContain('codex')
+    expect(ran).not.toContain(ID)
+    expect(ran).not.toMatch(/--resume|\bresume\b/)
+    expect(ran).not.toContain('--dangerously-skip-permissions')
+    expect(ran).not.toContain('--model opus')
+    expect(ran).not.toContain('gpt-5.6-sol')
+    log.mockRestore()
+  })
+
+  it('a Claude Code launch after Claude Code: the switch types nothing, and on the user\'s word starts a new session, bare, saying so', async () => {
+    const { b } = await silentAfterClaude('claude --model sonnet --session-id 9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f')
+    expect(terminalAgentStart('t1')).toMatchObject({ agent: 'claude', commands: ['claude'], unsure: true, overUnended: true })
+    expect(terminalSessionId('t1')).toBeUndefined()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    expect(await switchTo(b)).toEqual({ kind: 'unknown-exit' })
+    expect(term.writes).toEqual([])
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
+    expect(term.writes).toEqual([])
+    // Seen running by the usage-limit look before it exited (limitLook.ts): the OS's word alone still types nothing since HOLD-C R5 (H5-1W/U).
+    terminalAgentStart('t1')!.seenUpAt = term.launchedAt
+    expect(await switchTo(b, { assumeExited: true })).toEqual({ kind: 'unknown-exit', refusal: 'mark-stale' })
+    expect(term.writes).toEqual([])
+    // The shell's integration back, its marked prompt the latest thing: the user's word goes on.
+    term.s.reports = true
+    term.out += term.prompt()
+    const r = await switchTo(b, { assumeExited: true })
+    expect(r).toMatchObject({ kind: 'fresh', unseenStart: true })
+    const ran = term.ran.join('\n')
+    expect(ran).not.toContain(`--resume ${ID}`)
+    expect(ran).not.toContain('9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f')
+    expect(ran).not.toContain('--dangerously-skip-permissions')
+    expect(ran).not.toContain('--model')
+    log.mockRestore()
   })
 })

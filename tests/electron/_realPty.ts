@@ -4,17 +4,25 @@
 // shell isn't on the machine, and give every process they start a temp home, so none can reach a
 // real profile.
 import { createRequire } from 'module'
-import { existsSync } from 'fs'
-import { delimiter } from 'path'
+import { randomBytes } from 'crypto'
+import { execFileSync } from 'child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { delimiter, dirname, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { killProcessTree } from '../../src/main/processTree'
+import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, detectShellKind, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
+import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
+import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
 const nodeRequire = createRequire(import.meta.url)
 
 interface PtyProcess {
   pid: number
+  /** The pseudo-terminal's device on macOS and Linux (node-pty's UnixTerminal): what the OS is asked who holds (shellAlone.ts inputHolder). */
+  readonly ptsName?: string
   onData(cb: (d: string) => void): void
   onExit(cb: (e: { exitCode: number }) => void): void
   write(d: string): void
@@ -32,7 +40,7 @@ export function loadPty(): PtyModule | null {
 
 export interface ShellSpec {
   /** The name Termpolis gives this shell's terminal type (familyOf reads it). */
-  shellType: 'gitbash' | 'bash' | 'powershell' | 'cmd'
+  shellType: 'gitbash' | 'bash' | 'zsh' | 'powershell' | 'cmd'
   family: ShellFamily
   file: string
   args: string[]
@@ -45,20 +53,42 @@ export function shellsHere(): ShellSpec[] {
   const out: ShellSpec[] = []
   if (process.platform === 'win32') {
     const bash = GIT_BASH.find((p) => existsSync(p))
-    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '--norc', '-i'] })
+    if (bash) out.push({ shellType: 'gitbash', family: 'posix', file: bash, args: ['--noprofile', '-i'] })
     const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
     if (existsSync(ps)) out.push({ shellType: 'powershell', family: 'powershell', file: ps, args: ['-NoLogo', '-NoProfile'] })
     const cmd = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe'
     if (existsSync(cmd)) out.push({ shellType: 'cmd', family: 'cmd', file: cmd, args: [] })
     return out
   }
-  for (const file of ['/bin/bash', '/usr/bin/bash']) {
-    if (existsSync(file)) {
-      out.push({ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '--norc', '-i'] })
-      break
-    }
+  // macOS's terminals of Termpolis's are zsh (HOLD-C R8 HC-8/HC-9: its built-in profiles start zsh), started as terminalManager.ts
+  // starts it (--login), and its own /bin/bash is 3.2, into which the switch types nothing: the harness runs zsh there, and a bash only
+  // when one that says when it takes a line (4.4 and later, Homebrew's) is installed. Linux runs its bash, and its zsh where one is
+  // installed (HOLD-C R8 ruling 3: zsh's margin redraw is ZLE's on every OS).
+  if (process.platform === 'darwin') {
+    if (existsSync('/bin/zsh')) out.push({ shellType: 'zsh', family: 'posix', file: '/bin/zsh', args: ['--login'] })
+    out.push(...bashesHere().filter((s) => bashHooked(s.file)))
+    return out
   }
+  out.push(...bashesHere())
+  const zsh = ['/usr/bin/zsh', '/bin/zsh'].find((f) => existsSync(f))
+  if (zsh) out.push({ shellType: 'zsh', family: 'posix', file: zsh, args: ['--login'] })
   return out
+}
+
+/** This machine's bash, for the tests about bash itself: one that says when it takes a line (4.4 and later) when there is one, else the
+ *  first found (macOS's 3.2). Off Windows. */
+export function bashesHere(): ShellSpec[] {
+  const found = ['/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'].filter((f) => existsSync(f))
+  const file = found.find(bashHooked) ?? found[0]
+  return file ? [{ shellType: 'bash', family: 'posix', file, args: ['--noprofile', '-i'] }] : []
+}
+
+/** Whether the bash at `file` is 4.4 or later (it has PS0, so Termpolis's integration prints its accepted mark). */
+export function bashHooked(file: string): boolean {
+  try {
+    const [major, minor] = execFileSync(file, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).trim().split(' ').map(Number)
+    return major > 4 || (major === 4 && minor >= 4)
+  } catch { return false }
 }
 
 /** `env` without anything that would point an agent at a real profile or sign-in. */
@@ -116,17 +146,57 @@ export class RealTerminal {
   private t0 = Date.now()
   private proc: PtyProcess
   private dead = false
+  /** Where the shell's integration file was written, removed with the terminal. */
+  private dir: string | null = null
+  /** The output's prompt marks, checked against this shell's nonce as main checks them (terminalManager.ts); null for a `bare` shell. */
+  private marks: PromptMarkFilter | null = null
 
-  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }) {
+  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean }) {
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
     // that report where its terminal's shell sends one, instead of reading a quiet spell as "the prompt is back". The harness's bash,
-    // started with --noprofile --norc, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
+    // once started with no integration, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
     // PROMPT_COMMAND (David's rc has one) is replaced, not chained: a test's shell is the same on every machine.
-    const env = shell.family === 'posix' ? { ...opts.env, PROMPT_COMMAND: POSIX_PROMPT_REPORT } : opts.env
-    this.proc = pty.spawn(shell.file, shell.args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
-    this.proc.onData((d) => {
+    // PowerShell and cmd get Termpolis's own integration as well (shellIntegration.ts: the dot-sourced prompt wrapper, the PROMPT
+    // string), so their prompts report too: the switch types only on the shell's word that the agent is gone (HOLD-C), and a
+    // terminal of Termpolis's always has it. `bare` starts the shell without, as a terminal whose integration did not load.
+    // Each shell is given a prompt mark nonce as main gives one (terminalManager.ts, HOLD-C R5 H5-2), and its output is read through the
+    // same mark filter, so the gate sees the verified prompt marks a terminal of Termpolis's has (H5-1W/U (b)).
+    let env = opts.env
+    let args = shell.args
+    const nonce = opts.bare ? null : randomBytes(16).toString('hex')
+    if (nonce !== null) {
+      // Each shell gets its integration file and its start as terminalManager.ts gives them (integrationLaunch): bash its rcfile, which
+      // takes the nonce out of the environment before any startup file runs (HOLD-C R8 H8-5) and reads ~/.bashrc of the HOME the test
+      // set. No --norc: it would keep bash from reading the rcfile too, and its marks would carry no nonce.
+      // zsh gets its folder of start-up files (ZDOTDIR), all of them written as terminalManager.ts writes them (integrationFileSet).
+      const kind: ShellKind = shell.shellType === 'zsh' ? 'zsh' : shell.family === 'posix' ? 'bash' : shell.family === 'cmd' ? 'cmd' : 'powershell'
+      const file = integrationFile(kind)!
+      this.dir = mkdtempSync(join(tmpdir(), 'termpolis-realpty-'))
+      const path = join(this.dir, file.name)
+      for (const f of integrationFileSet(file, path)) {
+        mkdirSync(dirname(f.path), { recursive: true })
+        writeFileSync(f.path, f.content)
+      }
+      const base = { ...env }
+      if (kind === 'bash') delete base.PROMPT_COMMAND
+      // Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when a folder in the runner's fpath is group-writable
+      // (real-pty 46371806036; shellIntegrationSpawn.test.ts logs compaudit's list): the runner's, not Termpolis's. Ubuntu's own switch,
+      // skip_global_compinit, which zsh reads from the environment as a parameter. macOS's /etc/zshrc runs no compinit.
+      if (kind === 'zsh') base.skip_global_compinit = '1'
+      const launch = integrationLaunch(kind, shell.args, path)
+      env = {
+        ...base, ...integrationEnv(kind, base, path, nonce),
+        ...(kind === 'cmd' ? {} : { [PROMPT_NONCE_ENV]: nonce }),
+        ...(launch.login ? { [BASH_LOGIN_ENV]: '1' } : {}),
+      }
+      args = launch.args
+    }
+    this.marks = nonce === null ? null : createPromptMarkFilter(nonce)
+    this.proc = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    this.proc.onData((chunk) => {
+      const d = this.marks ? this.marks.push(chunk) : chunk
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
@@ -160,6 +230,12 @@ export class RealTerminal {
       write: (_id, data) => { writes.push(data); this.write(data) },
       sleep,
       now: () => Date.now(),
+      promptState: () => this.marks?.state() ?? null,
+      conpty: process.platform === 'win32',
+      // The shell's kind as main gives it (index.ts: terminalManager.ts terminalShellKind, detectShellKind of the executable): Git Bash's
+      // bash.exe is bash, cmd.exe cmd (HOLD-C R8, the lead's ruling: a harness that said no kind let a cmd pane reach the mark wait).
+      shell: () => detectShellKind(this.shell.file),
+      inputHolder: () => inputHolder(this.proc.pid, this.shell.file, this.proc.ptsName ?? null, process.platform),
     }
   }
 
@@ -178,6 +254,8 @@ export class RealTerminal {
   kill(): void {
     if (this.dead) return
     this.dead = true
+    // Each shell read its file once, at its start.
+    if (this.dir) rmSync(this.dir, { recursive: true, force: true })
     // A shell that exited needs nothing: node-pty's own kill() asks Windows for its console's
     // process list and prints a stack trace when the console is gone.
     if (this.exitCode !== null) return

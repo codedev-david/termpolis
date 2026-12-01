@@ -6,6 +6,7 @@ import { useTerminalStore } from '../store/terminalStore'
 import { providerForCommand, type ModelCatalog } from './modelCatalog'
 import { hostPlatform } from './platform'
 import { promptReported, terminalOutput } from './promptReport'
+import { agentLabel, untilBaseline } from './launchStall'
 
 /**
  * Launching an agent in a terminal is a timed sequence, not a single write: the
@@ -63,6 +64,9 @@ export interface AgentLaunchOptions {
   onRefused?: (id: string, why: string) => void
   /** Shows a one-line notice. Defaults to the app's notice bar. */
   notify?: (message: string) => void
+  /** What a timed launch waits on before it types a target's agent: main's word that the console was read with the shell alone at
+   *  the prompt the line lands at (HOLD-C R8 H8-7 (e)). Defaults to the preload's on Windows, and to none elsewhere. */
+  baselineReady?: ((id: string) => Promise<unknown>) | null
 }
 
 /**
@@ -183,6 +187,12 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   let catalog: ModelCatalog | null = null
   void catalogForLaunch().then((c) => { catalog = c })
   const notify = options.notify ?? ((message: string) => useTerminalStore.getState().setMemoryNotice(message))
+  // Windows proves an agent against the console read at its prompt, with the shell alone there (HOLD-C R8 H8-7): typed before
+  // that one reading came back, or ahead of the prompt as typeahead, the reading shows the agent, and its announce is refused (the
+  // Windows soak of 46323573837). The wait has a cap in main, which is no reading: nothing is typed then, and the terminal's pane
+  // shows a card whose Try again asks again (launchStall.ts). Only 'ready' types.
+  const baselineReady = options.baselineReady !== undefined ? options.baselineReady
+    : hostPlatform() === 'win32' ? (id: string) => Promise.resolve(window.termpolis?.terminalBaselineReady?.(id)) : null
 
   /** Types a target's agent: its command as is, or main's line on its account. However it ends,
    *  its terminal's launch is marked typed or failed (markAgentLaunch), a throw included. */
@@ -225,12 +235,24 @@ export function launchAgents(targets: AgentLaunchTarget[], options: AgentLaunchO
   // Send a no-op newline to flush shell init, then the real command. A shell that is still starting
   // where typeahead loses its Enter gets both once it has shown its first prompt (waitsForPrompt):
   // until then its terminal stays pending, so the primer's launch gate stays shut too.
+  // On Windows the flush waits on the baseline as well (HOLD-C R8 H8-7, the Windows soak of 46357186073): a flush typed ahead of the
+  // shell's first prompt has that prompt counted as the one after it, its reading is taken as the line's, and the prompt the flush
+  // draws, with the line in it as typeahead, comes after the line.
   const flushThenType = (ready: AgentLaunchTarget[]): void => {
     if (ready.length === 0) return
-    for (const t of ready) write(t.id, '\r')
-    setTimeout(() => {
-      for (const t of ready) type(t)
-    }, COMMAND_DELAY_MS)
+    const atBaseline = (t: AgentLaunchTarget, then: () => void): void => {
+      if (!baselineReady) then()
+      else void untilBaseline(t.id, agentLabel(t.agentCommand), baselineReady).then((ready) => {
+        if (ready) then()
+        else markAgentLaunch(t.id, 'failed')
+      })
+    }
+    for (const t of ready) {
+      atBaseline(t, () => {
+        write(t.id, '\r')
+        setTimeout(() => atBaseline(t, () => type(t)), COMMAND_DELAY_MS)
+      })
+    }
   }
   setTimeout(() => {
     flushThenType(agents.filter((t) => !waitsForPrompt(t)))

@@ -19,12 +19,12 @@ import { RealTerminal, cleanEnv, loadPty, prependPath, shellsHere, sleep } from 
 import type { PtyModule, ShellSpec } from './_realPty'
 import { accountEnv, accountLine } from '../../src/shared/agentAccounts'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
-import { atIdleBox, relaunchLockReason, runAccountSwitch } from '../../src/main/accountSwitch'
+import { atIdleBox, relaunchLockReason, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
-import type { AgentStartRecord } from '../../src/main/accountSwitch'
+import type { AgentStartRecord, SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
-import { runAgyStep } from '../../src/main/agySwitch'
+import { runAgyStep as runAgyStepRaw } from '../../src/main/agySwitch'
 import { carryTranscript, findTranscript } from '../../src/main/accountCarry'
 import { parseAccountsDoc } from '../../src/main/agentAccounts'
 import { stopKind } from '../../src/shared/agentStatusDetector'
@@ -32,7 +32,15 @@ import { _resetSignInSessionsForTest, endSignIns, signInInput, startSignInSessio
 import type { PtyLike, SessionDeps } from '../../src/main/signInSession'
 import { endProcessTree, killProcessTree } from '../../src/main/processTree'
 import { shellAlone } from '../../src/main/shellAlone'
+import type { InputHolder } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
+import { AGENT_CLAIM, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
+import { lineEntered, promptRule } from '../../src/main/switchGate'
+import { TerminalScreen } from '../../src/shared/terminalScreen'
+import { PROMPT_MARK_HEAD } from '../../src/main/shellIntegration'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
+const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const pty = loadPty()
 const shells = pty ? shellsHere() : []
@@ -64,11 +72,12 @@ function world(): { h: ChooserHome; accounts: Record<keyof typeof ACCOUNT_IDS, A
   return { h, accounts: Object.fromEntries(Object.entries(ACCOUNT_IDS).map(([k, id]) => [k, byId(id)])) as Record<keyof typeof ACCOUNT_IDS, AgentAccount> }
 }
 
-/** A shell with the mock agents first on PATH and a test home, ready at its prompt. */
-async function openShell(shell: ShellSpec, h: ChooserHome): Promise<RealTerminal> {
+/** A shell with the mock agents first on PATH and a test home, ready at its prompt: with Termpolis's shell integration, as a
+ *  terminal of Termpolis's has it, unless `bare`. */
+async function openShell(shell: ShellSpec, h: ChooserHome, bare = false): Promise<RealTerminal> {
   const shim = chooserShimEnv()
   const env = prependPath(shim.TERMPOLIS_TEST_SHIM_DIR, cleanEnv({ TERMPOLIS_TEST_AGENT_HOME: h.home, HOME: h.home, USERPROFILE: h.home, TERMPOLIS_LIMIT_CHOOSER: '1' }))
-  const t = new RealTerminal(pty as PtyModule, shell, { cwd: h.project, env })
+  const t = new RealTerminal(pty as PtyModule, shell, { cwd: h.project, env, bare })
   terminals.push(t)
   // Ready: it has drawn something and has been quiet for a moment.
   await t.until(() => t.total > 0, 30_000, 'the shell to start')
@@ -111,6 +120,21 @@ async function untilLimit(t: RealTerminal, start: LiveStart): Promise<ReturnType
 const debug = (t: RealTerminal): string => `${t.screen()}\n---- raw tail ----\n${JSON.stringify(t.raw.slice(-600))}\n---- trace ----\n${t.trace.slice(-40).join('\n')}`
 
 const eventsOf = (h: ChooserHome, agent: MockEvent['agent']): MockEvent[] => readMockLog(h).filter((e) => e.agent === agent)
+
+/** Whether the process `pid` still runs: a signal 0 to that one process, no listing of any other. */
+const running = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
+/** The switch engine's view of the terminal, with the OS's word on it (shellAlone.ts) given from the mock agents' own process
+ *  ids: the shell is alone once no mock agent started in this home still runs. The engine types /exit into a live agent only
+ *  when the OS sees it running (H3-1), and the console helper the product asks cannot run under vitest (it needs the app's own
+ *  Node), so it answers "cannot tell" here: the SW2-10 case below keeps that real answer. */
+function ioOf(t: RealTerminal, h: ChooserHome, writes: string[] = []): SwitchIO {
+  const alone = (): boolean => !readMockLog(h).some((e) => e.event === 'start' && typeof e.pid === 'number' && running(e.pid))
+  // Asked both ways main asks it (HOLD-C R5 H5-1W/U): a mock agent is a script run by node, the name inputHolder gives it.
+  return { ...t.io(writes), shellAlone: async () => alone(), inputHolder: async () => holderOf(alone()), agentProof: () => proofViewOf([AGENT_CLAIM]) }
+}
 
 describe('the e2e fixture', () => {
   it('seeds a registry the real parser reads whole, and every profile it names exists', () => {
@@ -191,7 +215,89 @@ describe('the e2e fixture', () => {
 describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, read and switched by the real engine', { retry: 2 }, () => {
   for (const shell of shells) {
     describe(shell.shellType, () => {
-      it('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
+      // cmd gets no shell keys and no agent keys, ever (HOLD-C R7 H7-3): its switch stops before its first key with cmd-unsupported on the
+      // card, so the cases that switch run in the other shells, and cmd's own case below shows the refusal on the real engine.
+      const cmd = shell.family === 'cmd'
+
+      it.runIf(cmd)('cmd: the switch types nothing into the agent or the shell, and says cmd-unsupported (H7-3)', async () => {
+        const { h, accounts } = world()
+        const t = await openShell(shell, h)
+        const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'claude')
+        await untilBox(t, 'the mock Claude Code box')
+        const writes: string[] = []
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+        })
+        expect(outcome, debug(t)).toMatchObject({ kind: 'unknown-exit', refusal: 'cmd-unsupported' })
+        // The harness names the shell as main does (the lead's HOLD-C R8 ruling): cmd, so the refusal is cmd's at once, never mark-stale.
+        expect(ioOf(t, h).shell?.(ID)).toBe('cmd')
+        expect(writes, debug(t)).toEqual([])
+        const log = eventsOf(h, 'claude')
+        expect(log.filter((e) => e.event === 'line' || e.event === 'key')).toEqual([])
+        expect(log.filter((e) => e.event === 'start')).toHaveLength(1)
+        expect(t.screen()).not.toContain('.claude-b')
+      }, 120_000)
+
+      // HOLD-C R8 ruling 3: on macOS's zsh every switch whose account line ran past the pane's right edge stopped at screen-mismatch
+      // (harness 46360680720): ZLE redraws a row that filled to its last column with a space, a carriage return and an erase from the first
+      // cell, and xterm's wrap flag (the gate's reading of a wrapped row) is cleared by that erase. The gate takes that break as a soft wrap
+      // for exactly its draft, the cursor at its end (the lead's rule). The rows, their wrap flags and the gate's reading go in the message.
+      // Off Windows: ConPTY paints the line itself.
+      it.skipIf(cmd || process.platform === 'win32')('a line typed past the right margin is exactly the draft to the gate; a differing draft is refused', async () => {
+        const { h } = world()
+        const t = await openShell(shell, h)
+        const line = `echo ${'abcdefghij'.repeat(25)} margin-end`
+        t.write(line)
+        await t.until(() => t.screen().replace(/\n/g, '').includes('margin-end'), 30_000, 'the line echoed')
+        let last = -1
+        while (last !== t.total) {
+          last = t.total
+          await sleep(700)
+        }
+        const io = t.io()
+        const { cols, rows } = t
+        const plain = new TerminalScreen({ cols, rows })
+        plain.write(t.raw)
+        const flags = plain.wrappedRows()
+        const shown = (): string => `${plain.lines().map((r, i) => `${flags[i] ? 'W' : '-'} ${r}`).join('\n')}\ngate: ${String(promptRule(io, ID, 0, line))}\n${debug(t)}`
+        expect(promptRule(io, ID, 0, line), shown()).toBeNull()
+        // The line as the gate joins it: every break a wrap or, zsh's, a soft wrap. With no draft only xterm's one logical line is taken
+        // (markLatest: a soft wrap is the draft's alone, the lead's R8 ruling), so zsh's redraw is refused there; bash's wrap is not.
+        // And no line entered, by either reading (the lead's R8 ruling on lineEntered).
+        const gated = new TerminalScreen({ cols, rows }, { mark: PROMPT_MARK_HEAD.slice(2) })
+        gated.write(io.output(ID)?.raw ?? '')
+        const read = gated.promptLine()
+        expect(read, shown()).toMatchObject({ soft: true, joined: true, after: '' })
+        expect(promptRule(io, ID, 0, null), shown()).toBe(read?.oneLine ? null : 'screen-mismatch')
+        expect(lineEntered(io, ID), shown()).toBe(false)
+        expect(promptRule(io, ID, 0, line.slice(0, -1)), shown()).toBe('screen-mismatch')
+        expect(promptRule(io, ID, 0, line + 'x'), shown()).toBe('screen-mismatch')
+        expect(promptRule(io, ID, 0, line.replace('abcdefghij', 'abcdefghiJ')), shown()).toBe('screen-mismatch')
+        // Entered: a line taken, never one to type at. Read from the REAL output (the lead's HOLD-C R8 ruling, the margin wait): cut just
+        // before the first prompt mark printed after the Enter, the line taken and the next prompt not yet drawn, it is a line entered;
+        // the whole output, the new prompt drawn, reads false, as it should: its latest prompt's line is a new, empty one. (Waiting for
+        // lineEntered on the live output, as this did, raced the next prompt and lost on a quick shell: a test bug, not the gate's.)
+        const enterAt = t.total
+        t.write('\r')
+        const markAfter = (): number => t.raw.indexOf(PROMPT_MARK_HEAD, Math.max(0, t.raw.length - (t.total - enterAt)))
+        await t.until(() => markAfter() >= 0, 30_000, 'the next prompt mark')
+        last = -1
+        while (last !== t.total) {
+          last = t.total
+          await sleep(700)
+        }
+        const full = t.raw
+        const cut = full.slice(0, markAfter())
+        const over = (raw: string): SwitchIO => ({ ...t.io(), output: () => ({ raw, end: raw.length }), promptState: () => promptStateOf(raw) })
+        expect(cut.length, shown()).toBeGreaterThan(full.length - (t.total - enterAt))
+        expect(lineEntered(over(cut), ID), shown()).toBe(true)
+        expect(lineEntered(over(full), ID), shown()).toBe(false)
+        expect(lineEntered(t.io(), ID), shown()).toBe(false)
+      }, 120_000)
+
+      it.skipIf(cmd)('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const A = accounts.claudeMain
@@ -214,7 +320,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const projectsB = join(h.claudeSide, 'projects')
         let recorded: { accountId: string; start: AgentStartRecord; sessionId: string | null } | null = null
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: B.id, shellType: shell.shellType }, {
-          io: t.io(writes),
+          io: ioOf(t, h, writes),
           target: B,
           agent: 'claude',
           source: A,
@@ -250,8 +356,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
       }, 120_000)
 
       // SW2-10: no committed real-PTY test wired the OS's own word on whether the agent is gone (shellAlone.ts, node-pty's console list
-      // on Windows), which is the production switch's primary exit evidence: the cases here and above run on the screen's word alone.
-      // The same switch, with that word wired in as main wires it, and every answer it gave kept for a failure to be read by.
+      // on Windows), which is the production switch's primary exit evidence: the cases here and above run on the shell's prompt report
+      // alone. The same switch, with that word wired in as main wires it, and every answer it gave kept for a failure to be read by.
       it.skipIf(process.platform !== 'win32')('Claude Code: the switch exits and resumes the session with the OS\'s own word on the exit wired in', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
@@ -266,13 +372,21 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         await t.until(() => t.screen().includes('Done.'), 20_000, 'the mock\'s reply to the first turn')
         await untilBox(t, 'the mock Claude Code box after the turn')
         const answers: Array<boolean | null> = []
+        const holders: Array<InputHolder | null> = []
         const writes: string[] = []
+        const base = t.io(writes)
         const io = {
-          ...t.io(writes),
+          ...base,
           shellAlone: async () => {
             const alone = await shellAlone(t.pid, shell.file)
             answers.push(alone)
             return alone
+          },
+          // Who holds the input, as main asks it before each key (HOLD-C R5 H5-1W/U): the same console list.
+          inputHolder: async (id: string) => {
+            const holder = await base.inputHolder!(id)
+            holders.push(holder)
+            return holder
           },
         }
         const projectsA = join(h.home, '.claude', 'projects')
@@ -292,15 +406,22 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
           newSessionId: () => randomUUID(),
           record: () => undefined,
         })
-        expect(outcome, `${debug(t)}\nOS answers: ${JSON.stringify(answers)}`).toMatchObject({ kind: 'switched', resumed: true, sessionId: SESSION })
-        // The OS was asked at the exit. What it answered (still running, gone, or that it cannot tell, on a runner with no console to
-        // list) is the machine's: the switch ends the same whichever it was, and the answers are in the message of a failure above.
+        // The OS was asked before anything was typed. What it answered is the machine's: a console it can list (still running, then
+        // gone), or that it cannot tell (a runner with no console to list, or vitest, where the helper cannot load). The switch types
+        // /exit into the live agent only on the OS's word that it runs (H3-1); with none it types nothing and says it couldn't tell.
         expect(answers.length).toBeGreaterThan(0)
+        const why = `${debug(t)}\nOS answers: ${JSON.stringify(answers)}; holders: ${JSON.stringify(holders)}`
+        if (answers[0] === null || (holders[0] ?? null) === null) {
+          expect(outcome, why).toEqual({ kind: 'unknown-exit' })
+          expect(writes, why).toEqual([])
+          return
+        }
+        expect(outcome, why).toMatchObject({ kind: 'switched', resumed: true, sessionId: SESSION })
         expect(eventsOf(h, 'claude').find((e) => e.event === 'resume')).toMatchObject({ session: SESSION, profile: '.claude-b' })
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Claude Code: its rate-limit menu is read as a limit, and the switch closes the menu with Esc before it types the exit command', async () => {
+      it.skipIf(cmd)('Claude Code: its rate-limit menu is read as a limit, and the switch closes the menu with Esc before it types the exit command', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -316,7 +437,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const projectsB = join(h.claudeSide, 'projects')
         const writes: string[] = []
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
-          io: t.io(writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
           hasTranscript: (id) => findTranscript([projectsA, projectsB], id) !== null,
           carry: (id) => ({ carried: carryTranscript([projectsA], projectsB, id, Date.now()).kind === 'carried' }),
         })
@@ -327,7 +448,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('a swarm worker\'s restart: the flags run_command started it with come back, the exact session resumes, and the lock says it is a worker\'s', async () => {
+      it.skipIf(cmd)('a swarm worker\'s restart: the flags run_command started it with come back, the exact session resumes, and the lock says it is a worker\'s', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         // The worker as the conductor starts it (run_command's line): bypass mode, no session id of its own.
@@ -345,7 +466,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         let outcome
         try {
           outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
-            io: t.io(), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, lockKind: 'worker', newSessionId: () => randomUUID(), record: () => undefined,
+            io: ioOf(t, h), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, lockKind: 'worker', newSessionId: () => randomUUID(), record: () => undefined,
             hasTranscript: (id) => findTranscript([projectsA, projectsB], id) !== null,
             carry: (id) => ({ carried: carryTranscript([projectsA], projectsB, id, Date.now()).kind === 'carried' }),
           })
@@ -363,7 +484,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(relaunchLockReason(ID)).toBeNull()
       }, 120_000)
 
-      it('Claude Code: an agent that ignores its exit command stays up, and nothing more is typed', async () => {
+      it.skipIf(cmd)('Claude Code: an agent that ignores its exit command stays up, and nothing more is typed', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -373,7 +494,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         setMockControl(h, { ignoreExit: true })
         const writes: string[] = []
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
-          io: t.io(writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
         })
         expect(outcome.kind, debug(t)).toBe('exit-unconfirmed')
         const log = eventsOf(h, 'claude')
@@ -384,7 +505,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Claude Code: an agent that already exited gets no key, and the shell goes on to the resume', async () => {
+      it.skipIf(cmd)('Claude Code: an agent that already exited gets no key, and the shell goes on to the resume', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
@@ -400,7 +521,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const projectsA = join(h.home, '.claude', 'projects')
         const projectsB = join(h.claudeSide, 'projects')
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
-          io: t.io(writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
           hasTranscript: (id) => findTranscript([projectsA, projectsB], id) !== null,
           carry: (id) => ({ carried: carryTranscript([projectsA], projectsB, id, Date.now()).kind === 'carried' }),
         })
@@ -409,6 +530,29 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toContain('/exit')
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
         expect(eventsOf(h, 'claude').filter((e) => e.event === 'exit')).toHaveLength(1)
+      }, 120_000)
+
+      // HOLD-C: the screen is no word that the agent is gone. In a shell whose prompt does not report (Termpolis's integration did not
+      // load) and with the OS not asked, an exited agent's hint and the prompt under it leave the switch unsure, and it types nothing.
+      it('Claude Code: in a shell without Termpolis\'s integration, an agent that already exited gets nothing typed, as nothing says it is gone', async () => {
+        const { h, accounts } = world()
+        const t = await openShell(shell, h, true)
+        const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'claude')
+        await untilBox(t, 'the mock Claude Code box')
+        prompt(t, start, 'a first turn')
+        await sleep(2500)
+        t.write('/exit\r')
+        await t.until(() => /Resume this session with:/.test(t.screen()) && t.screen().trimEnd().split('\n').length > 3, 20_000, 'the exit hint')
+        await sleep(1500)
+        const writes: string[] = []
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
+          io: t.io(writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+          hasTranscript: () => true, carry: () => ({ carried: true }),
+        })
+        expect(outcome, debug(t)).toMatchObject({ kind: 'unknown-exit' })
+        expect(writes, debug(t)).toEqual([])
       }, 120_000)
 
       it('R5: a limit screen printed in the shell after the agent exited is no stop', async () => {
@@ -434,7 +578,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(seen.live).toBe(false)
       }, 120_000)
 
-      it('Codex: a limit is read as one, and the switch exits it with /quit and resumes the rollout through the linked sessions folder', async () => {
+      it.skipIf(cmd)('Codex: a limit is read as one, and the switch exits it with /quit and resumes the rollout through the linked sessions folder', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
         const X = accounts.codexMain
@@ -452,7 +596,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
 
         const writes: string[] = []
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: Y.id, shellType: shell.shellType }, {
-          io: t.io(writes), target: Y, agent: 'codex', source: X, start, newSessionId: () => randomUUID(), record: () => undefined,
+          io: ioOf(t, h, writes), target: Y, agent: 'codex', source: X, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
         expect(outcome, debug(t)).toMatchObject({ kind: 'switched', resumed: true })
         const log = eventsOf(h, 'codex')
@@ -467,7 +611,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
+      it.skipIf(cmd)('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
         const { h, accounts } = world()
         // The second profile has no link: it can't see the first one's rollouts.
         const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
@@ -480,13 +624,13 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         prompt(t, start, 'a first turn')
         await sleep(2500)
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
-          io: t.io(), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
+          io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
         expect(outcome.kind, debug(t)).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 
-      it('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
+      it.skipIf(cmd)('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
         const { h } = world()
         const t = await openShell(shell, h)
         const start = launch(t, 'agy', 'agy')
@@ -498,7 +642,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(seen).toMatchObject({ agent: 'agy', live: true, turned: true })
         expect(seen.words).toMatch(/exhausted your quota on this model/)
 
-        const ctx = { io: t.io(), start, env: {}, record: () => undefined }
+        const ctx = { io: ioOf(t, h), start, env: {}, record: () => undefined }
         const exited = await runAgyStep({ terminalId: ID, targetId: ACCOUNT_IDS.agyTwo, shellType: shell.shellType, step: 'exit' }, ctx)
         expect(exited).toMatchObject({ kind: 'exited' })
         const conversation = exited.kind === 'exited' ? exited.conversationId : null
@@ -561,7 +705,8 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
     // The one Google sign-in is the new account's now, for every agy that starts.
     expect(JSON.parse(readFileSync(join(h.home, '.mock-agy.json'), 'utf8'))).toEqual({ signedIn: true, email: EMAILS.agyTwo })
     const spec: ShellSpec = { shellType: 'bash', family: 'posix', file: process.execPath, args: [mock, 'agy'] }
-    const next = new RealTerminal(pty as PtyModule, spec, { cwd: h.project, env })
+    // agy itself on the PTY, no shell: bare, as no shell integration applies to it (the harness gave node bash's rcfile, "bad option: --rcfile").
+    const next = new RealTerminal(pty as PtyModule, spec, { cwd: h.project, env, bare: true })
     terminals.push(next)
     await next.until(() => next.screen().includes(`${EMAILS.agyTwo} (Google AI Pro)`), 30_000, 'the new email in agy\'s header')
   }, 120_000)

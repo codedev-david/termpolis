@@ -13,6 +13,8 @@ import { autoLaunchArgs, carriesModelOrEffort, rememberUnavailable, skippedNotic
 import { providerForCommand } from './modelCatalog'
 import { setRouteHome } from './messageRoute'
 import { markAgentLaunch } from './agentLaunch'
+import { untilBaseline } from './launchStall'
+import { hostPlatform } from './platform'
 import { isShellSafeInstruction, type CodexLaunchContext } from '../../../shared/agentIntegration'
 import {
   waitForShellReady, afterCommandDelay, SHELL_READY_CEILING_MS, SHELL_QUIET_MS,
@@ -28,15 +30,19 @@ export const AGENT_ICON_IMAGES: Readonly<Record<'codex' | 'gemini', string>> = {
   gemini: antigravityIcon,
 }
 
+/** The shell of a built-in profile: the agent's default shell for this system (agentShellType), not one named shell (HOLD-C R8 HC-9).
+ *  A profile the user saves names its own shell, and keeps it. */
+export const AGENT_SHELL = 'agent-default'
+
 /**
  * The three built-in AI agents. Always rendered first in the sidebar and always
  * mapped to launch shortcuts 1..3, so this order is load-bearing. Gemini launches the
  * Antigravity CLI (`agy`), Gemini's current command-line entry point, hence its name.
  */
 export const DEFAULT_AI_PROFILES: AIProfile[] = [
-  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: 'bash', color: '#D97706' },
-  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: 'bash', color: '#10B981' },
-  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: 'bash', color: '#4285F4' },
+  { id: 'claude', name: 'Claude Code', icon: 'fa-solid fa-robot', command: 'claude', shell: AGENT_SHELL, color: '#D97706' },
+  { id: 'codex', name: 'OpenAI Codex', icon: 'fa-solid fa-microchip', iconImage: AGENT_ICON_IMAGES.codex, command: 'codex', shell: AGENT_SHELL, color: '#10B981' },
+  { id: 'gemini', name: 'Gemini / Antigravity CLI', icon: 'fa-brands fa-google', iconImage: AGENT_ICON_IMAGES.gemini, command: 'agy', shell: AGENT_SHELL, color: '#4285F4' },
 ]
 
 /** What the Welcome screen and the launch shortcuts start for a built-in agent id: the sidebar
@@ -47,7 +53,25 @@ export function agentLaunchConfig(id: string): { name: string; command: string; 
   return p ? { name: p.name, command: p.command, color: p.color } : null
 }
 
+/**
+ * The shell an agent of a built-in profile starts in (HOLD-C R8 HC-9). On macOS, zsh: macOS's login shell since Catalina, and its
+ * "bash" is /bin/bash 3.2, which never says when it takes a line, so the account switch would refuse every switch of an agent in it.
+ * zsh is on every macOS Termpolis runs on, so it is zsh too before the shell list has landed; bash only where zsh is missing.
+ * Elsewhere bash, as before: Git Bash on Windows where it is installed.
+ */
+export function agentShellType(availableShells: ShellInfo[]): ShellType {
+  if (navigator.platform.startsWith('Mac') && (availableShells.length === 0 || availableShells.some(s => s.type === 'zsh'))) return 'zsh'
+  return resolveShellType('bash', availableShells)
+}
+
+/** The shell the Welcome screen's agent buttons and the launch shortcuts start their agent in: PowerShell on Windows, as before, and
+ *  the built-in profiles' shell everywhere else (agentShellType), so macOS gets zsh there too (HOLD-C R8 HC-9). */
+export function welcomeShellType(availableShells: ShellInfo[]): ShellType {
+  return navigator.platform.startsWith('Win') ? 'powershell' : agentShellType(availableShells)
+}
+
 export function resolveShellType(profileShell: string, availableShells: ShellInfo[]): ShellType {
+  if (profileShell === AGENT_SHELL) return agentShellType(availableShells)
   const available = availableShells.map(s => s.type)
   if (profileShell === 'bash') {
     // On Windows, prefer gitbash if available
@@ -361,8 +385,21 @@ async function launchAgentProfileSteps(
     return
   }
   if (built.sessionId) useTerminalStore.getState().updateTerminal(id, { agentSessionId: built.sessionId })
+  // Windows proves an agent against the console read at its shell's prompt with the shell alone there (HOLD-C R8 H8-7). A quiet spell
+  // is no prompt: a PowerShell still starting took the flush Enter and the line ahead of its first prompt, as typeahead (the Windows
+  // soak of 46357186073), so no reading was taken at a prompt before the line went, and every announce of the agent was refused. On
+  // Windows each of the two writes waits on main's reading too (terminalBaselineReady): the Enter goes at the shell's first prompt,
+  // the line at the prompt that Enter drew. Main caps each wait; its cap is no reading, so nothing is typed then: the pane shows a
+  // card whose Try again asks again (launchStall.ts), and a launch the card ends, or whose terminal goes, is marked failed above.
+  const baseline = (): Promise<boolean> => (hostPlatform() === 'win32'
+    ? untilBaseline(id, profile.name, (t) => window.termpolis.terminalBaselineReady?.(t), () => setLaunchingAgent(null))
+    : Promise.resolve(true))
   await shellReady
   await claudeTrusted
+  if (!(await baseline())) {
+    setLaunchingAgent(null)
+    return
+  }
   writeIfAlive('\r')
   await waitForShellReady({
     terminalId: id,
@@ -370,6 +407,10 @@ async function launchAgentProfileSteps(
     quietMs: testDelay(SHELL_QUIET_MS),
     ceilingMs: testDelay(PROMPT_ECHO_CEILING_MS),
   })
+  if (!(await baseline())) {
+    setLaunchingAgent(null)
+    return
+  }
   writeIfAlive(built.line + '\r')
   launch.typed = true
   markAgentLaunch(id, 'typed')

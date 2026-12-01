@@ -53,6 +53,13 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       write: (id, data) => term.io().write(id, data),
       sleep: (ms) => term.io().sleep(ms),
       now: () => term.clock,
+      shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
+      inputHolder: async (id) => (await term.io().inputHolder?.(id)) ?? null,
+      promptState: (id) => term.io().promptState?.(id) ?? null,
+      // Which shell it is, and who the agent is proven to be, as main gives them (index.ts; HOLD-C R7 H7-3, R8 H8-1).
+      shell: (id) => term.io().shell?.(id) ?? null,
+      agentProof: (id) => term.io().agentProof?.(id) ?? { claims: [], baseline: null },
+      noteLaunch: (id, h) => term.io().noteLaunch?.(id, h),
     },
     ...over,
   })

@@ -30,8 +30,8 @@ import { consoleListInProc, forkConsoleList } from './consoleListInProc'
  * console; Unix: ps and pgrep), and a process creation on the thread that echoes keystrokes has been measured at
  * 0.1-0.3 s on a busy Windows laptop. They go to the proc host (procClient.ts), and the caller waits for the answer.
  */
-export async function shellAlone(pid: number, executable: string, platform: NodeJS.Platform = process.platform): Promise<boolean | null> {
-  return platform === 'win32' ? aloneOnConsole(pid, executable) : aloneInForeground(pid, executable)
+export async function shellAlone(pid: number, executable: string, platform: NodeJS.Platform = process.platform, fresh = false): Promise<boolean | null> {
+  return platform === 'win32' ? aloneOnConsole(pid, executable, fresh) : aloneInForeground(pid, executable)
 }
 
 /** How long the console helper gets to list a console: it is Termpolis started again as Node, which
@@ -59,11 +59,13 @@ export function ownConsoleProcesses(executable: string): number | null {
  *  a terminal, through a helper script that ships with the app (resources/mcp-adapter/termpolis-console-list.cjs,
  *  see consoleListHelper.ts; never written at run time) and that the proc host runs. It attaches to the
  *  console to read it, so it is in the list itself. */
-async function aloneOnConsole(pid: number, executable: string): Promise<boolean | null> {
+/** `fresh`: a read of the console made for this question, never one shared from the last CONSOLE_LIST_SHARE_MS. A key the switch
+ *  types is authorized only by an answer taken after the terminal's last output (switchGate.ts, HOLD-C R4 H4-2). */
+async function aloneOnConsole(pid: number, executable: string, fresh: boolean): Promise<boolean | null> {
   const own = ownConsoleProcesses(executable)
   if (own === null) return null
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 (consoleListInProc.ts): the 1.54.4 read, node-pty's helper forked from main.
-  const attached = consoleListInProc() ? await forkConsoleList(pid, CONSOLE_LIST_TIMEOUT_MS) : await consoleProcesses(pid, own)
+  const attached = consoleListInProc() ? await forkConsoleList(pid, CONSOLE_LIST_TIMEOUT_MS) : await (fresh ? readConsole(pid) : consoleProcesses(pid, own))
   return attached === null || !attached.includes(pid) ? null : attached.length <= own
 }
 
@@ -195,6 +197,79 @@ async function aloneInForeground(pid: number, executable: string): Promise<boole
     const group = await execCaptureOffThread('pgrep', ['-g', String(pid)], { timeout: 3000 })
     const pids = group.stdout.split('\n').map((s) => s.trim()).filter((s) => s !== '').map(Number)
     return pids.includes(pid) ? pids.length === 1 : null
+  } catch {
+    return null
+  }
+}
+
+/** Who holds a terminal's input, as the OS tells (HOLD-C R5 H5-1W/U): its own shell, or a program. Unix: the foreground process
+ *  group's leader, `leader` its pid, `comm` the base name of its program, `child` whether the shell started it (missing all three
+ *  where the group's leader has gone), `group` every pid in that group, `fg` the foreground group's id, and `rows` the whole answer for
+ *  the terminal's tty, each process's start time with it (HOLD-C R8 H8-1, H8-3: agentProof.ts proves a pid by its row). Windows has no
+ *  foreground: `pids` are every process on the console, the shell's among them, and `own` how many processes the shell keeps there
+ *  itself (ownConsoleProcesses). */
+export type InputHolder = (
+  | { shell: true; pids?: number[]; own?: number; fg?: number; rows?: PsRow[] }
+  | { shell: false; leader?: number; comm?: string; child?: boolean; group?: number[]; pids?: number[]; own?: number; fg?: number; rows?: PsRow[] }
+) & {
+  /** The terminal's proof epoch as the ask began (agentProof.ts ProofToken), which terminalManager.ts stamps on its answers: a claim
+   *  made from an answer asked before the shell's latest prompt is not kept. */
+  epoch?: number
+}
+
+/** Asked fresh each time, never shared with another ask: Windows reads the console with the helper the shell's answer above uses (no
+ *  names, no parents); Unix runs one `ps` for this terminal's own tty alone (`-t`), nothing else on the machine. Null where it can't
+ *  tell: a shell not known here, WSL, a Unix shell without job control (its programs share its group), no tty, a query that failed. */
+export async function inputHolder(pid: number, executable: string, tty: string | null, platform: NodeJS.Platform = process.platform): Promise<InputHolder | null> {
+  return platform === 'win32' ? holderOnConsole(pid, executable) : holderInForeground(pid, executable, tty)
+}
+
+async function holderOnConsole(pid: number, executable: string): Promise<InputHolder | null> {
+  const own = ownConsoleProcesses(executable)
+  if (own === null) return null
+  const pids = await readConsole(pid)
+  if (pids === null || !pids.includes(pid)) return null
+  return pids.length <= own ? { shell: true, pids, own } : { shell: false, pids, own }
+}
+
+/** One row of `ps -o pid=,ppid=,pgid=,tpgid=,lstart=,comm=`: `start` is when the process started, as the OS says (C locale), which tells a
+ *  pid from a later process given the same pid (HOLD-C R8 H8-3 (b)); missing where the row has none. */
+export interface PsRow { pid: number; ppid: number; pgid: number; tpgid: number; start?: string; comm: string }
+
+/** lstart in the C locale: "Sun Nov 29 10:04:05 2026", the day padded with a space. */
+const LSTART = String.raw`[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}`
+const PS_ROW = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(?:(${LSTART})\s+)?(.+?)\s*$`)
+
+export function parsePsRows(stdout: string): PsRow[] {
+  const rows: PsRow[] = []
+  for (const line of stdout.split('\n')) {
+    const m = PS_ROW.exec(line)
+    if (!m) continue
+    const row: PsRow = { pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), comm: m[6] }
+    if (m[5] !== undefined) row.start = m[5].replace(/\s+/g, ' ')
+    rows.push(row)
+  }
+  return rows
+}
+
+async function holderInForeground(pid: number, executable: string, tty: string | null): Promise<InputHolder | null> {
+  if (!hasJobControl(executable) || !tty) return null
+  const name = basename(executable)
+  try {
+    // Six -o: macOS's ps reads the header text after "=" up to the end of the argument, commas too. The C locale, so lstart reads one way.
+    const ps = await execCaptureOffThread('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'lstart=', '-o', 'comm=', '-t', tty.replace(/^\/dev\//, '')], {
+      timeout: 3000,
+      env: { ...process.env, LC_ALL: 'C' },
+    })
+    const rows = parsePsRows(ps.stdout)
+    const shell = rows.find((r) => r.pid === pid)
+    // macOS shows the path the shell was started by, "-zsh" for a login shell's; `exec claude` made the agent the terminal's process.
+    if (!shell || basename(shell.comm).replace(/^-/, '') !== name || shell.tpgid <= 0) return null
+    const fg = shell.tpgid
+    if (fg === shell.pgid) return { shell: true, fg, rows }
+    const leader = rows.find((r) => r.pid === fg)
+    const group = rows.filter((r) => r.pgid === fg).map((r) => r.pid)
+    return leader ? { shell: false, leader: leader.pid, comm: basename(leader.comm), child: leader.ppid === pid, group, fg, rows } : { shell: false, group, fg, rows }
   } catch {
     return null
   }

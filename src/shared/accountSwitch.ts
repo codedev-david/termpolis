@@ -355,6 +355,97 @@ export interface SwitchRequest {
   reason?: string
 }
 
+/** Why the switch's gate typed nothing into a terminal (main's switchGate.ts, HOLD-C R6 H6-5, R7 H7-6): the card says what to do. */
+export type SwitchRefusal =
+  /** The OS could not tell who holds the input. */
+  | 'no-os'
+  /** The OS sees a program holding it where a shell key needs the shell. */
+  | 'os-program'
+  /** The OS says the shell holds it, where an agent key needs the agent. */
+  | 'os-shell'
+  /** No verified prompt mark since the agent's start (or this gate's launch), or none at all. */
+  | 'mark-stale'
+  /** The shell took a line after its latest prompt mark (an accepted mark after it). */
+  | 'accepted-after-prompt'
+  /** The prompt's line is not exactly what the switch typed there (text typed by someone else, text right of the cursor, a line the
+   *  prompt broke). */
+  | 'screen-mismatch'
+  /** The prompt's line is exactly what the switch typed, with text drawn after the cursor that nothing says is or isn't part of the line
+   *  (a suggestion from the history, a right prompt, text typed there): no buffer mark from the shell (HOLD-C R8, option (b)). One code
+   *  for each shell the card's way out differs by (switchGate.ts afterCursorFor): this one for a shell of no kind below (bash, ssh's,
+   *  one not known). */
+  | 'after-cursor'
+  /** As 'after-cursor', in zsh: one with no buffer mark (before 5.3). */
+  | 'after-cursor-zsh'
+  /** As 'after-cursor', in fish (its autosuggestions). */
+  | 'after-cursor-fish'
+  /** As 'after-cursor', in PowerShell (PSReadLine's predictions). */
+  | 'after-cursor-pwsh'
+  /** A shell that prints no accepted mark (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). */
+  | 'no-hook'
+  /** The shell's screen never stayed quiet long enough to be read. */
+  | 'unsettled'
+  /** Output arrived each time the OS was asked. */
+  | 'output-during-ask'
+  /** No line was entered at the shell's latest prompt: the agent key would go to the shell. */
+  | 'not-entered'
+  /** The shell reported a prompt, or printed a mark, since the step began. */
+  | 'prompt-since'
+  /** The agent's own UI is not at the screen's foot. */
+  | 'not-at-foot'
+  /** The switch's hold on the terminal is gone. */
+  | 'lease'
+  /** The switch's deadline has passed. */
+  | 'deadline'
+  /** No terminal state to judge by: a shell given no nonce, or an IO with no writer. */
+  | 'no-marks'
+  /** cmd: the switch types nothing into it, ever (R7 H7-3). */
+  | 'cmd-unsupported'
+  /** Nothing proves the program holding the input is the agent (R7 H7-5). */
+  | 'agent-unproven'
+  /** The shell is at its continuation prompt: the line typed at its prompt is not done (R7 H7-2). */
+  | 'continuation'
+
+/** A shell the switch types nothing into, in a card's words (HOLD-C R8 HC-8): it never says when it takes a line. The copy is the
+ *  lead's (signoff-decisions.md, HC-9 copy). */
+const NO_HOOK_SHELL = 'doesn\'t tell Termpolis when it takes a line (bash before 4.4, such as macOS\'s /bin/bash, or PowerShell without PSReadLine)'
+/** What to do about it: switch by hand, or run the agent where Termpolis can switch it (HC-9: macOS's built-in agents already do). */
+const NO_HOOK_WAY = 'To switch now, quit the agent and start it again on the other account. To let Termpolis switch it for you, run the agent in zsh, '
+  + 'bash 4.4 or later, or PowerShell with PSReadLine. On macOS the built-in agents already use zsh; for a profile you saved with Bash, '
+  + 'remove it and add it again with Zsh'
+
+/** Why a switch refuses before it starts in such a shell (main's accountSwitch.ts and agySwitch.ts, by switchGate.ts shellUnhooked):
+ *  the card reads "Termpolis didn't switch: <this>." It says itself that nothing was typed, so the card says it only there. */
+export const NO_HOOK_WHY = `this shell ${NO_HOOK_SHELL}, so nothing was typed. ${NO_HOOK_WAY}`
+
+/** Text after the cursor no buffer mark accounts for (HOLD-C R8 option (b)): what every shell's card says, before its own way out. */
+const AFTER_CURSOR = 'Termpolis can\'t switch this agent: the shell is showing text after the cursor, such as a suggestion from your history, '
+  + 'and Termpolis can\'t tell whether it is part of the line. If you typed it, clear the line and press Try again. If it\'s a suggestion, '
+  + 'quit the agent and start it again on the other account.'
+
+/** What a card says for a refusal the user can act on (HOLD-C R7 H7-6): what happened and what to do. The other reasons are moments
+ *  (output arriving, the OS slow to answer) that Try again covers. */
+export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
+  // The cards these go in say already that Termpolis typed nothing.
+  'no-hook': `This shell ${NO_HOOK_SHELL}. ${NO_HOOK_WAY}.`,
+  'cmd-unsupported': 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.',
+  'agent-unproven': 'Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.',
+  'continuation': 'The shell is waiting for the rest of a line (an open quote, loop or heredoc). Finish that line or press Ctrl+C, then press Try again.',
+  'screen-mismatch': 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again.',
+  // HOLD-C R8 option (b), condition 4: the lead's copy (signoff-decisions.md): one body, and the way out for the shell the gate knows.
+  'after-cursor': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off suggestions in this shell.`,
+  'after-cursor-zsh': `${AFTER_CURSOR} To let Termpolis switch it for you, use zsh 5.3 or later on this computer.`,
+  'after-cursor-fish': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off autosuggestions (set -g fish_autosuggestion_enabled 0).`,
+  'after-cursor-pwsh': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off PSReadLine predictions (Set-PSReadLineOption -PredictionSource None).`,
+}
+
+/** The sentences a card adds for a gate's refusal and for what its keys left typed (H7-6); '' for neither. */
+export function refusalWords(o: { refusal?: SwitchRefusal; left?: string }): string {
+  const says = o.refusal ? REFUSAL_SAYS[o.refusal] : undefined
+  const left = o.left ? `Termpolis left this typed and not entered: "${o.left}". Remove it before you type there.` : ''
+  return [says, left].filter((w) => !!w).join(' ')
+}
+
 /** How a switch ended. Every kind but `switched` and `fresh` typed no account line, or typed one
  *  that was never entered. */
 export type SwitchOutcome =
@@ -368,16 +459,21 @@ export type SwitchOutcome =
   | { kind: 'busy' }
   /** Termpolis can't tell whether the agent still runs: has it exited? Nothing was typed. `osSees`: the operating system
    *  itself still showed a program running in the terminal (not merely nothing readable on the screen). */
-  | { kind: 'unknown-exit'; osSees?: true }
-  /** The exit command went in, but no exit showed within 8 s: nothing more was typed. `osSees` as above. */
-  | { kind: 'exit-unconfirmed'; osSees?: true }
+  | { kind: 'unknown-exit'; osSees?: true; refusal?: SwitchRefusal; left?: string }
+  /** The exit command went in, but no exit showed within 8 s; or the resume line went in, the target couldn't see the
+   *  conversation, and nothing proves the program that said so exited: nothing more was typed. `osSees` as above. Or a draft
+   *  in the agent's box that the clear sent did not remove (HOLD-C R2, Codex MINOR 5). `relaunched`: the relaunch on the target
+   *  went out (the terminal is recorded on the target's account), so what may still be running is on the target (HOLD-C R2-1). */
+  | { kind: 'exit-unconfirmed'; osSees?: true; relaunched?: true; refusal?: SwitchRefusal; left?: string }
   /** The line landed in the agent's own box (it never exited): it was cleared, and not entered. */
   | { kind: 'agent-alive' }
   /** The line never showed: nothing was entered. `line` is what to type by hand. `otherShell`: the
    *  terminal's shell is of another kind than the one the line was built for (one was started inside
    *  it), so there is no line to type; the agent has exited. */
   | { kind: 'didnt-start'; line: string; otherShell?: true }
-  /** Claude Code couldn't find the conversation on the target. */
+  /** The target couldn't see the conversation, and the shell is proven back at its prompt: Claude Code, which exits on it,
+   *  or Codex whose fallback could not start its new session. An agent that said so with nothing proving it exited is
+   *  exit-unconfirmed, its resume line typed and nothing more after it (HOLD-C R1 F1 and its residual). */
   | { kind: 'resume-not-found' }
   /** The target shows its sign-in screen, which Termpolis never answers. */
   /** `sessionId`: the conversation that was being relaunched, which a new terminal on the account can
@@ -414,8 +510,8 @@ export type AgyStepOutcome =
   | { kind: 'exited'; conversationId: string | null; alreadyGone?: true }
   /** agy is at work, or asks something: its turn is waited for. Nothing was typed. */
   | { kind: 'busy' }
-  /** Termpolis can't tell whether agy still runs here. Nothing was typed. */
-  | { kind: 'unknown-exit' }
+  /** Termpolis can't tell whether agy still runs here. Nothing was typed. `refusal`, `left`: the gate's (H7-6). */
+  | { kind: 'unknown-exit'; refusal?: SwitchRefusal; left?: string }
   | { kind: 'not-exited'; why: string }
   /** On the new sign-in, with the conversation (or a new one agy started, `fresh`). `shownEmail` is
    *  the address agy's own header shows, for the user to read; never what decided anything. */
@@ -447,6 +543,9 @@ export const RELAUNCH_HELD = {
   account: 'Termpolis is switching this agent\'s account; try again in a few seconds',
   model: 'Termpolis is changing this agent\'s model; try again in a few seconds',
   worker: 'Termpolis is restarting this worker; wait for system\'s next message',
+  /** A prompt Termpolis is sending (submit_prompt, the phone's): its text, the wait for its echo and its Enter hold the terminal as one
+   *  (HOLD-C R5 H5-4). */
+  submit: 'Termpolis is sending a prompt to this terminal. Try again in a moment.',
 } as const
 
 export type RelaunchHold = keyof typeof RELAUNCH_HELD
@@ -455,6 +554,19 @@ export type RelaunchHold = keyof typeof RELAUNCH_HELD
 export interface SwitchProgress {
   terminalId: string
   step: 'exiting' | 'confirming' | 'carrying' | 'typing' | 'waiting'
+}
+
+/** A shell's report that it shows its prompt, of any kind: Termpolis's own (shellIntegration.ts: OSC 7 from bash, zsh and fish,
+ *  OSC 9;9 from PowerShell and cmd), and the semantic prompt marks a shell's own integration writes (OSC 133, and VS Code's OSC 633):
+ *  the prompt's start (A), its end (B) and the last command's end (D). Not C or E, which a shell writes as a command starts. The one
+ *  matcher the switch, the limit look, submit and the renderer read prompts with (HOLD-C R3, H3-4). */
+export const PROMPT_REPORT = /\x1b\](?:9;9;|7;|(?:133|633);[ABD](?=[;\x07\x1b]))/g
+
+/** Where the last prompt report in `text` starts, or -1. */
+export function lastPromptReport(text: string): number {
+  let last = -1
+  for (const m of text.matchAll(PROMPT_REPORT)) last = m.index!
+  return last
 }
 
 /** The prompt reports Termpolis's shells write (shellIntegration.ts): OSC 7 from bash, zsh and fish,

@@ -5,6 +5,8 @@
  * Used by the swarm monitoring loop to update dashboard status indicators.
  */
 
+import { cellsOf } from './terminalScreen'
+
 // 'blocked' = agent process has exited or is stalled and needs manual restart
 // (e.g. Codex printed "Please restart Codex" after a self-update, the CLI
 // segfaulted silently, or the shell is back at a plain prompt with no agent
@@ -303,20 +305,6 @@ function composerEnd(rows: readonly string[], top: number): number {
   return codexFooter(rows, top) ? n - 1 : n
 }
 
-/** Whether the input box at row `top` is drawn to its end: its closing rule under it (Claude Code, agy), or, under Codex's
- *  composer, its footer below a blank row. An agent's box caught before that was drawn has neither, and nor has a prompt of
- *  the person's own drawn like a box (powerlevel10k's ruler over its ❯), whatever else is under it: the line typed at it,
- *  wrapped, a command's output, a status row. `rows` end at the last one drawn. */
-export function boxClosed(rows: readonly string[], top: number): boolean {
-  return /^›/.test(rows[top]) ? composerEnd(rows, top) < rows.length : closingRule(rows, top) > top
-}
-
-/** A row drawn like part of an agent's screen: a rule, a box's corner or side, an input box's glyph at its start, or the
- *  banner of one of the three agents. */
-const AGENT_SHAPED = /^[─━]{20,}$|^\s*[╭╰│]|^[❯>›](?:\s|$)|▐▛|Claude Code|OpenAI Codex|Antigravity/
-/** Whether any of `rows` is drawn like part of an agent's screen (AGENT_SHAPED). */
-export const agentShaped = (rows: readonly string[]): boolean => rows.some((row) => AGENT_SHAPED.test(row))
-
 /** The rows an agent's input box takes: from its first row (the screen's top for one taller than
  *  the screen) to its closing rule (Claude Code, agy) or, for a box with none (Codex's composer), to
  *  the screen's end, less Codex's footer; null with no input box. */
@@ -333,6 +321,41 @@ function footerOf(rows: readonly string[], box: number): readonly string[] {
   const close = closingRule(rows, box)
   if (close > box) return rows.slice(close + 1)
   return rows.slice(composerEnd(rows, box))
+}
+
+/** Whether the agent's input box is the screen's foot, where what is typed next goes: under it only its footer, every row of which
+ *  the CLIs indent (Claude Code's, Codex's) or start with the mode row or the busy line (agy's "? for shortcuts", "esc to cancel"). Claude Code leaves its last frame,
+ *  box and all, above the shell's prompt when it exits, and the prompt is drawn at the start of a row ("user@host:~$", "host%",
+ *  "PS C:\repo>"): a box with a row like that under it is a frame left behind, not a live agent's (HOLD-C R2, Codex C2). In a pane
+ *  `cols` wide, a footer row the pane wraps goes on at the start of the next: a row under one that fills the pane is its tail. */
+export function boxAtFoot(rows: readonly string[], cols?: number): boolean {
+  const box = inputBoxRow(rows)
+  if (box < 0) return false
+  const footer = footerOf(rows, box)
+  return footer.every((row, i) => row.trim() === '' || /^\s/.test(row) || MODE_ROW.test(row) || BUSY_FOOTER.test(row) ||
+    (i > 0 && cols !== undefined && cellsOf(footer[i - 1]) >= cols))
+}
+
+/** A select list's cursor row (Claude Code's /resume picker, a menu): its glyph, then an entry, with rows of the list under it. */
+const SELECT_CURSOR = /^\s*(?:│\s)?[❯›]\s+\S/
+
+/**
+ * Whether the screen's foot is the agent's own: its input box there (boxAtFoot), or, with none, a dialog, a menu or a busy line the
+ * agent draws in its place (detectAgentStatus's waiting_for_input or blocked, isBusyOnScreen, a select list's cursor with entries under
+ * it) with no shell row under it. A shell row is a last row drawn at its start that none of the agents draw (not a rule or a box's
+ * edge, an option, a menu's keys, a busy footer or Claude Code's mode row): the prompt an exited agent's last frame is left above.
+ * What it says is a veto only, never a word that a key may go anywhere (HOLD-C R3: H3-3, H3-5, Opus R3-1 and R3-2).
+ */
+export function agentUiAtFoot(lines: readonly string[], agentName: string, title: string, cols?: number): boolean {
+  const rows = lines.slice()
+  while (rows.length > 0 && rows[rows.length - 1].trim() === '') rows.pop()
+  if (inputBoxRow(rows) >= 0) return boxAtFoot(rows, cols)
+  const last = rows[rows.length - 1] ?? ''
+  const shellRow = /^\S/.test(last) && !/^[─━╭╰│┌└]/.test(last) && !OPTION_ROW.test(last) && !MENU_KEYS.test(last) && !BUSY_FOOTER.test(last) && !MODE_ROW.test(last)
+  if (shellRow) return false
+  const status = detectAgentStatus(rows.join('\n'), agentName, 'idle', { screen: true, title }).status
+  const picker = rows.slice(bottomStart(rows), -1).some((row) => SELECT_CURSOR.test(row))
+  return status === 'blocked' || status === 'waiting_for_input' || isBusyOnScreen(rows, title) || picker
 }
 
 /** Whether the agent's input box is empty, ready for a prompt: its glyph alone, or with the

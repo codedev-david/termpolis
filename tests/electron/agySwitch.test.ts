@@ -8,13 +8,17 @@
 //     turn) or Ctrl+D; a turn at work is waited for, never stopped;
 //   - the same conversation resumes by its exact id, the exit's;
 //   - a step Termpolis can't drive says why and types nothing more: no command handed to the user.
-import { describe, it, expect, beforeEach } from 'vitest'
-import { AGY_ENV_AUTH, agyEnvAuth, runAgyStep, shownEmail } from '../../src/main/agySwitch'
-import { LOCK_MS, _resetSwitchLocksForTest, locks, relaunchLockReason } from '../../src/main/accountSwitch'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { AGY_ENV_AUTH, agyEnvAuth, runAgyStep as runAgyStepRaw, shownEmail } from '../../src/main/agySwitch'
+import { LOCK_MS, POLL_MS, _resetSwitchLocksForTest, locks, relaunchLockReason } from '../../src/main/accountSwitch'
+import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import type { AgyStepRequest } from '../../src/shared/accountSwitch'
-import { FakeTerminal, ID, keys } from './_switchTerminal'
+import { HOOKED_MARK } from '../../src/main/shellIntegration'
+import { FakeTerminal, ID, keys, arm } from './_switchTerminal'
 import type { TermScript } from './_switchTerminal'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const agy = (over: Partial<TermScript> = {}): TermScript => ({ agent: 'agy', family: 'posix', start: 'idle', exit: 'hint', ...over })
 
@@ -22,12 +26,18 @@ function step(t: FakeTerminal, req: Partial<AgyStepRequest>, env: Record<string,
   const recorded: unknown[] = []
   const p = runAgyStep(
     { terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit', ...req },
-    { io: t.io(), start: { at: t.launchedAt, commands: [t.launchLine()] }, env, record: (r) => recorded.push(r) },
+    // seenUpAt: main's record of the start once agy was seen running (limitLook), what lets the OS's "only the shell" count (F4).
+    { io: t.io(), start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, env, record: (r) => recorded.push(r) },
   )
   return { p, recorded }
 }
 
 beforeEach(() => _resetSwitchLocksForTest())
+
+
+// The card's sentences for the gate's refusal (REFUSAL_SAYS, HOLD-C R7 H7-6), after a step's why.
+const SCREEN_MISMATCH = 'The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again'
+const CMD_UNSUPPORTED = 'Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash'
 
 describe('exit: agy out of the terminal, by its own /exit', () => {
   it('exits the live agy with /exit, entered once its box shows it, and reads its conversation\'s id', async () => {
@@ -63,11 +73,12 @@ describe('exit: agy out of the terminal, by its own /exit', () => {
   })
 
   it('asks the user when it can\'t tell whether agy runs, and takes their word with its hint', async () => {
-    const t = new FakeTerminal(agy({ start: 'blank' }))
+    // No word from the OS (HOLD-C R3: with it, the OS's word decides, not the user's).
+    const t = new FakeTerminal(agy({ start: 'blank', os: 'none' }))
     expect(await step(t, {}).p).toEqual({ kind: 'unknown-exit' })
     expect(t.writes).toEqual([])
     expect(await step(t, { assumeExited: true }).p).toEqual({ kind: 'exited', conversationId: null })
-    const hinted = new FakeTerminal(agy({ start: 'gone-hint' }))
+    const hinted = new FakeTerminal(agy({ start: 'gone-hint', os: 'none' }))
     expect(await step(hinted, { assumeExited: true }).p).toEqual({ kind: 'exited', conversationId: ID })
   })
 
@@ -144,7 +155,7 @@ describe('resume: the conversation by its exact id', () => {
 
   it('says why it didn\'t resume: the line never showed, agy still signed out, nothing came back, another shell', async () => {
     const dead = await exited({ shellDead: true })
-    expect(await step(dead, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'the line never showed in the terminal, so nothing was entered' })
+    expect(await step(dead, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: `the line never showed in the terminal, so nothing was entered. ${SCREEN_MISMATCH}. Termpolis left this typed and not entered: "agy --conversati". Remove it before you type there` })
     const signedOut = await exited({ relaunch: ['sign-in'] })
     expect(await step(signedOut, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'agy shows its sign-in in the terminal: it isn\'t signed in' })
     const quiet = await exited({ relaunch: ['nothing'] })
@@ -162,18 +173,20 @@ describe('resume: the conversation by its exact id', () => {
 // start of its teardown or only at the end.
 describe('exit: the OS has the last word on whether agy is gone', () => {
   it('waits out agy\'s teardown before it calls the exit done, and still reads the conversation', async () => {
-    const t = new FakeTerminal(agy({ reports: false, os: 'tells', teardownMs: 7000 }))
+    // The shell marks its prompts: agy's /exit needs its line entered at one (HOLD-C R5 H5-1W/U (b)).
+    const t = new FakeTerminal(agy({ reports: true, os: 'tells', teardownMs: 7000 }))
     expect(await step(t, {}).p).toEqual({ kind: 'exited', conversationId: ID })
     expect(t.clock).toBeGreaterThanOrEqual(7000)
     expect(t.writes).toEqual(['/exit', '\r'])
   })
 
   it('waits on past the screen\'s 8 s for a goodbye that comes only at the end of a slow teardown', async () => {
-    const t = new FakeTerminal(agy({ reports: false, os: 'tells', teardownMs: 12_000, hintAfterTeardown: true }))
+    const t = new FakeTerminal(agy({ reports: true, os: 'tells', teardownMs: 12_000, hintAfterTeardown: true }))
     expect(await step(t, {}).p).toEqual({ kind: 'exited', conversationId: ID })
-    // ...where without the OS the same screen confirms nothing.
-    const blind = new FakeTerminal(agy({ reports: false, teardownMs: 12_000, hintAfterTeardown: true }))
-    expect(await step(blind, {}).p).toMatchObject({ kind: 'not-exited' })
+    // ...where without the OS nothing is typed at all: agy's box on the screen authorizes no /exit (HOLD-C R3, H3-1).
+    const blind = new FakeTerminal(agy({ reports: false, os: 'none', teardownMs: 12_000, hintAfterTeardown: true }))
+    expect(await step(blind, {}).p).toEqual({ kind: 'unknown-exit' })
+    expect(blind.writes).toEqual([])
   })
 
   it('types no /exit to an agy the OS says is gone, though its last frame is still on the screen', async () => {
@@ -182,10 +195,10 @@ describe('exit: the OS has the last word on whether agy is gone', () => {
     expect(t.writes).toEqual([])
   })
 
-  it('does not take the user\'s word to the OS: assumeExited asks nothing', async () => {
+  it('asks the OS before it takes the user\'s word: a program the OS sees vetoes assumeExited (HOLD-C R3, H3-3)', async () => {
     const t = new FakeTerminal(agy({ start: 'gone-hint', os: 'tells' }))
     expect(await step(t, { assumeExited: true }).p).toEqual({ kind: 'exited', conversationId: ID })
-    expect(t.osAsked).toBe(0)
+    expect(t.osAsked).toBeGreaterThan(0)
   })
 })
 describe('shownEmail: what agy\'s header shows, for display only', () => {
@@ -272,6 +285,67 @@ describe('agy: the terminal is held for every key a step types', () => {
     expect(out).toEqual({ kind: 'refused', why: 'a switch is already running in this terminal' })
     expect(t.writes).toEqual([])
   })
+
+  it('waits for a prompt being sent, and refuses with its words once it outlives its time, typing nothing (H5-4)', async () => {
+    const t = new FakeTerminal(agy())
+    const send = Symbol('submit')
+    locks.set('t1', { until: t.clock + 2 * POLL_MS, kind: 'submit', owner: send })
+    const out = await step(t, {}).p
+    expect(out).toEqual({ kind: 'refused', why: RELAUNCH_HELD.submit })
+    expect(t.writes).toEqual([])
+    expect(locks.get('t1')!.owner).toBe(send)
+  })
+})
+
+describe('agy: the step\'s deadline (H5-4, H5-6)', () => {
+  afterEach(() => vi.useRealTimers())
+
+  async function exited(): Promise<FakeTerminal> {
+    const t = new FakeTerminal(agy())
+    await step(t, {}).p
+    t.writes.length = 0
+    return t
+  }
+
+  it('an OS answer that outlives the lock: no key typed, so the outcome is unknown, and the lease is let go', async () => {
+    const t = await exited()
+    vi.useFakeTimers()
+    const io = t.io()
+    io.inputHolder = () => new Promise(() => {})
+    const run = runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'resume', conversationId: ID },
+      { io, start: { at: t.launchedAt, commands: [t.launchLine()] }, env: {}, record: () => undefined })
+    await vi.advanceTimersByTimeAsync(LOCK_MS)
+    expect(await run).toEqual({ kind: 'unknown-exit' })
+    expect(t.writes).toEqual([])
+    expect(locks.get('t1')).toBeUndefined()
+  })
+
+  it('a key typed, then the deadline: the step\'s own outcome, never "as you left it"', async () => {
+    const t = new FakeTerminal(agy())
+    vi.useFakeTimers()
+    const io = t.io()
+    const holder = io.inputHolder!
+    let asks = 0
+    // The OS answers for the first key (its bracketed pair), then never again.
+    io.inputHolder = (id) => (++asks <= 2 ? holder(id) : new Promise(() => {}))
+    const run = runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit' },
+      { io, start: { at: t.launchedAt, commands: [t.launchLine()], seenUpAt: 0 }, env: {}, record: () => undefined })
+    await vi.advanceTimersByTimeAsync(LOCK_MS)
+    const out = await run
+    expect(t.writes.length).toBeGreaterThan(0)
+    expect(out).toEqual({ kind: 'not-exited', why: 'agy didn\'t confirm it exited, so Termpolis typed nothing more' })
+    expect(locks.get('t1')).toBeUndefined()
+  })
+
+  it('a resume the gate refuses with no key typed, the OS unable to answer after: unknown, not "agy is running"', async () => {
+    const t = await exited()
+    const io = t.io()
+    io.inputHolder = () => Promise.reject(new Error('the OS could not be asked'))
+    const out = await runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'resume', conversationId: ID },
+      { io, start: { at: t.launchedAt, commands: [t.launchLine()] }, env: {}, record: () => undefined })
+    expect(out).toEqual({ kind: 'unknown-exit', refusal: 'no-os' })
+    expect(t.writes).toEqual([])
+  })
 })
 
 // SW3-2, MODELS-R3-2: the resume step types the conversation's line after minutes of sign-in, in a terminal anything may have happened to.
@@ -281,15 +355,21 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
   const DRAFT = 'delete the build folder and push'
 
   describe.each([['powershell'], ['cmd'], ['posix']] as const)('(%s)', (family) => {
-    it('submits no draft of a live agy, and takes the first part of the line back out of its box', async () => {
+    // HOLD-C R4 (H4-1): the first part of the line is a shell key too, and the OS, asked right before it, sees agy running: nothing
+    // at all is typed into its box.
+    it('submits no draft of a live agy, and types nothing into its box', async () => {
       const t = new FakeTerminal(agy({ family }))
       t.box = DRAFT
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
-      expect(out).toEqual({ kind: 'not-resumed', why: 'agy is running in this terminal again' })
+      expect(out).toEqual({ kind: 'not-resumed', why: family === 'cmd' ? `agy is running in this terminal again. ${CMD_UNSUPPORTED}` : 'agy is running in this terminal again' })
       expect(t.sentPrompts).toEqual([])
-      expect(t.writes).not.toContain('\r')
-      expect(t.writes).not.toContain('\x1b')
-      expect(t.writes[0]).toHaveLength(16)
+      expect(t.writes).toEqual([])
+      expect(t.box).toBe(DRAFT)
+      // With no OS to ask either, nothing tells who holds the terminal (unknown-exit), and still nothing is typed.
+      const blind = new FakeTerminal(agy({ family, os: 'none' }))
+      blind.box = DRAFT
+      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual({ kind: 'unknown-exit', refusal: family === 'cmd' ? 'cmd-unsupported' : 'mark-stale' })
+      expect(blind.writes).toEqual([])
     })
 
     it('declines no dialog of a live agy with Esc: a question it asks stays unanswered', async () => {
@@ -307,6 +387,12 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
       await step(t, { shellType: family === 'posix' ? 'gitbash' : family }).p
       t.writes.length = 0
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
+      // cmd gets no key at all (HOLD-C R7 H7-3), and the card says so.
+      if (family === 'cmd') {
+        expect(out).toMatchObject({ kind: 'not-resumed', why: expect.stringContaining(CMD_UNSUPPORTED) })
+        expect(t.writes).toEqual([])
+        return
+      }
       expect(out).toMatchObject({ kind: 'resumed', fresh: false, conversationId: ID })
       expect(t.ran).toContain(`agy --conversation=${ID}`)
       expect(t.writes[0]).toHaveLength(16)
@@ -321,21 +407,29 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
   const PROBE = LINE.slice(0, 16)
   const REST = LINE.slice(16)
 
-  /** A shell that reports nothing, reads at once and draws what it was sent late, printing a dot every 4 s meanwhile: the first part
+  /** A shell that reports nothing, reads at once and draws what it was sent late, setting its title every 4 s meanwhile (output that draws
+   *  nothing on the line, which must end with what was typed, HOLD-C R6 H6-3): the first part
    *  `probeMs[0]` after it was typed (the probe-first look at where it lands) and `probeMs[1]` the second time (the ordinary steps), and
    *  the rest `restMs` after that (never, when it is Infinity). agy itself never comes back. */
   function slowest(probeMs: [number, number], restMs: number) {
     let now = 0
-    let raw = 'me@host MINGW64 /c/repo\r\n$ '
+    // The shell's own verified prompt mark (HOLD-C R4, H4-3), and an OS that sees only the shell: the gate's word for each key.
+    let raw = `me@host MINGW64 /c/repo\r\n$ ${HOOKED_MARK}`
     let probes = 0
-    const later: Array<{ at: number; text: string }> = []
+    // What the line shows of what was typed since its prompt: the line clear (^E^U) Backspaces over it and erases to the end, as readline.
+    let shown = 0
+    const later: Array<{ at: number; text: string; typed?: true }> = []
     const settle = (): void => {
       later.sort((a, b) => a.at - b.at)
-      while (later.length > 0 && later[0].at <= now) raw += later.shift()!.text
+      while (later.length > 0 && later[0].at <= now) {
+        const l = later.shift()!
+        raw += l.text
+        shown = l.typed ? shown + l.text.length : l.text.includes(HOOKED_MARK) ? 0 : shown
+      }
     }
     const echo = (d: string, after: number): void => {
-      for (let t = 4000; t < after && t < 200_000; t += 4000) later.push({ at: now + t, text: '.' })
-      if (after !== Infinity) later.push({ at: now + after, text: d })
+      for (let t = 4000; t < after && t < 200_000; t += 4000) later.push({ at: now + t, text: '\x1b]0;.\x07' })
+      if (after !== Infinity) later.push({ at: now + after, text: d, typed: true })
     }
     const io: SwitchIO = {
       output: () => { settle(); return { raw, end: raw.length } },
@@ -344,12 +438,18 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       size: () => ({ cols: 120, rows: 30 }),
       write: (_id, d) => {
         settle()
-        if (d === '\r') later.push({ at: now + 30, text: '\r\n$ ' })
+        if (d === '\r') later.push({ at: now + 30, text: `\r\n$ ${HOOKED_MARK}` })
+        else if (d === '\u0005\u0015') {
+          raw += '\b'.repeat(shown) + '\x1b[K'
+          shown = 0
+        }
         else if (d === PROBE) echo(d, probeMs[Math.min(probes++, 1)])
         else if (d === REST) echo(d, restMs)
       },
       sleep: async (ms) => { now += ms },
       now: () => now,
+      shellAlone: async () => true,
+      inputHolder: async () => ({ shell: true }),
     }
     return { io, clock: () => now }
   }
@@ -361,7 +461,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
 
   it('ends the typing at the lock, not after it, and lets the terminal go', async () => {
     const s = slowest([5000, 29_000], Infinity)
-    expect(await resume(s)).toEqual({ kind: 'not-resumed', why: 'the line never showed in the terminal, so nothing was entered' })
+    expect(await resume(s)).toEqual({ kind: 'not-resumed', why: `the line never showed in the terminal, so nothing was entered. ${SCREEN_MISMATCH}. Termpolis left this typed and not entered: "${LINE}". Remove it before you type there` })
     expect(s.clock()).toBeLessThanOrEqual(LOCK_MS)
     expect(relaunchLockReason('t1', s.clock())).toBeNull()
   })
@@ -374,5 +474,18 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
     expect(s.clock()).toBeGreaterThan(97_000)
     expect(s.clock()).toBeLessThanOrEqual(LOCK_MS)
     expect(relaunchLockReason('t1', s.clock())).toBeNull()
+  })
+})
+
+// HOLD-C R1 F2: a record of agy typed over an agent never seen ended (limitLook.ts noteEnteredLine): the line may have gone into the agent
+// before, so the exit step types nothing without the user's word, and with it names no conversation, not even a hint's on screen.
+describe('exit: a record typed over one never seen ended (HOLD-C R1 F2)', () => {
+  it('types nothing without the user\'s word, and with it names no conversation', async () => {
+    const t = new FakeTerminal(agy({ start: 'gone-hint' }))
+    const over = { at: t.launchedAt, commands: ['agy'], unsure: true as const, overUnended: true as const }
+    const run = (req: Partial<AgyStepRequest>) => runAgyStep({ terminalId: 't1', targetId: 'g2', shellType: 'gitbash', step: 'exit', ...req }, { io: t.io(), start: over, env: {}, record: () => {} })
+    expect(await run({})).toEqual({ kind: 'unknown-exit' })
+    expect(t.writes).toEqual([])
+    expect(await run({ assumeExited: true })).toEqual({ kind: 'exited', conversationId: null })
   })
 })

@@ -226,7 +226,72 @@ const resumeId = agent === 'claude' ? flag(['--resume', '-r'])
     : (argv.find((a) => a.startsWith('--conversation=')) || '').slice('--conversation='.length) || undefined
 const sessionId = resumeId || (agent === 'claude' ? flag(['--session-id']) : undefined) || randomUUID()
 
-log({ event: 'start', profile: profileName, profileDir, args: argv, session: sessionId, resume: resumeId || null, limitChooser: process.env.TERMPOLIS_LIMIT_CHOOSER || null, cwd: process.cwd() })
+log({ event: 'start', pid: process.pid, profile: profileName, profileDir, args: argv, session: sessionId, resume: resumeId || null, limitChooser: process.env.TERMPOLIS_LIMIT_CHOOSER || null, cwd: process.cwd() })
+
+// What a real agent's Termpolis MCP server does as it starts (stdio-adapter.cjs announceAgent, HOLD-C R7 H7-5, R8 H8-3): a child of the
+// agent, as the MCP server is, posts the terminal it inherited (TERMPOLIS_TERMINAL_ID), that spawn's value (TERMPOLIS_TERMINAL_SPAWN)
+// and its parent's pid, the agent's, to POST /mcp/agent, asking again a few times while the app answers 409, and stays up for as long as
+// the agent does. The real adapter finds the app's key in the default data folder; the spec's app keeps its own (--user-data-dir), which
+// MOCK_AGENTS_USERDATA names. Without either, nothing is posted, and the account switch refuses its keys as agent-unproven, as it does
+// for a real agent run without Termpolis's MCP server.
+const MCP_CHILD = `
+const http = require('http')
+const [key, port] = process.argv.slice(1)
+const data = JSON.stringify({ terminal: process.env.TERMPOLIS_TERMINAL_ID, spawn: process.env.TERMPOLIS_TERMINAL_SPAWN, pid: process.ppid })
+let tries = 0
+const post = () => {
+  const req = http.request({
+    hostname: '127.0.0.1', port: Number(port), path: '/mcp/agent', method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'Content-Length': Buffer.byteLength(data) },
+  }, (res) => {
+    res.resume()
+    res.on('end', () => {
+      process.stdout.write(JSON.stringify({ status: res.statusCode, pid: process.ppid, child: process.pid, tries }) + '\\n')
+      if (res.statusCode === 409 && tries < 5) { tries++; setTimeout(post, 1000 * tries) }
+    })
+  })
+  req.on('error', () => process.stdout.write(JSON.stringify({ status: -1 }) + '\\n'))
+  req.end(data)
+}
+post()
+process.stdin.resume()
+process.stdin.on('end', () => process.exit(0))
+process.stdin.on('error', () => process.exit(0))
+`
+function announce() {
+  const terminal = process.env.TERMPOLIS_TERMINAL_ID
+  const dir = process.env.MOCK_AGENTS_USERDATA
+  if (printOnly || !terminal || !dir) return
+  let key = ''
+  let port = 0
+  try {
+    key = fs.readFileSync(path.join(dir, 'mcp-token'), 'utf8').trim()
+    port = parseInt(fs.readFileSync(path.join(dir, 'mcp-port'), 'utf8').trim(), 10)
+  } catch { /* no server: nothing to tell */ }
+  if (!key || !(port > 0) || !process.env.TERMPOLIS_TERMINAL_SPAWN) return log({ event: 'announce', status: 0 })
+  let child
+  try {
+    child = require('child_process').spawn(process.execPath, ['-e', MCP_CHILD, key, String(port)], { stdio: ['pipe', 'pipe', 'ignore'] })
+  } catch { return log({ event: 'announce', status: -2 }) }
+  child.on('error', () => log({ event: 'announce', status: -2 }))
+  let out = ''
+  child.stdout.on('data', (b) => {
+    out += b
+    let nl
+    while ((nl = out.indexOf('\n')) >= 0) {
+      const line = out.slice(0, nl)
+      out = out.slice(nl + 1)
+      try { log({ event: 'announce', ...JSON.parse(line) }) } catch { /* not a result */ }
+    }
+  })
+  child.stdout.on('error', () => {})
+  child.stdin.on('error', () => {})
+  // The MCP server is the agent's child: it goes when the agent goes, and never keeps the agent up.
+  child.unref()
+  child.stdout.unref?.()
+  child.stdin.unref?.()
+}
+announce()
 
 // agy keeps ONE Google sign-in for the computer user. Signed out (or signing in, in Termpolis's
 // hidden session), it is the sign-in mock the session tests drive.

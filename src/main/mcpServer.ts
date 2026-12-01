@@ -11,7 +11,7 @@ import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
 import { detectAgentStatus, emptyInputBox, inputBoxRow, inputBoxRows, isBusyOnScreen, stopKind, type AgentStatusResult } from '../shared/agentStatusDetector'
 import { screenOf, type ScreenSize } from '../shared/terminalScreen'
 import { traceMcpTool } from './typingTrace'
-import { RELAUNCH_HELD } from '../shared/accountSwitch'
+import { PROMPT_REPORT, RELAUNCH_HELD } from '../shared/accountSwitch'
 import { LINKED_WINDOW_REFUSAL, LINKED_WINDOW_TOOLS, callerOf, issueMcpSession, limitedNow } from './mcpLinkedWindow'
 
 const MCP_PORT_DEFAULT = 9315 // "TERM" on phone keypad
@@ -674,6 +674,11 @@ export interface RemoteOrigin {
 
 export interface McpToolHandlers {
   listTerminals: () => { id: string; name: string; shellType: string; cwd: string }[]
+  /** An adapter's word on the agent that started it (POST /mcp/agent, HOLD-C R7 H7-5, R8 H8-3): the terminal it runs in, the per-spawn
+   *  value it inherited there, and its parent's pid, kept only where the value is that terminal's and the OS shows the pid as the
+   *  terminal's (terminalManager.ts announceAgent). 'no-terminal' for no such terminal or another value; 'unproven' where the OS does
+   *  not show it so. */
+  noteAgent?: (terminalId: string, spawn: string, pid: number) => Promise<'ok' | 'no-terminal' | 'unproven'>
   /** `remote` is passed only for a phone's request. Its terminal is the user's own, shown in
    *  the sidebar; an agent's is a swarm worker, which the renderer keeps hidden. */
   createTerminal: (name: string, shell: string, cwd: string, remote?: RemoteOrigin) => Promise<string>
@@ -691,6 +696,9 @@ export interface McpToolHandlers {
   /** Why nothing may be typed into the terminal now, or null: Termpolis is switching its agent's
    *  account and types into it itself (accountSwitch.ts, R7). */
   relaunchLock?: (terminalId: string) => string | null
+  /** The terminal's lease for `ms` (accountSwitch.ts takeLease, HOLD-C R5 H5-4), which a prompt holds from its first key to its Enter;
+   *  or why it is not to be had (the lock's words). */
+  takeTerminal?: (terminalId: string, ms: number) => TerminalHold | string
   /** Whether the terminal's agent was relaunched by Termpolis (an account switch, a swarm worker's restart)
    *  and has taken no turn since (R4): a usage limit its screen shows is the one it stopped at before, which
    *  the resumed session draws again above its empty box, and no stop of the new run. */
@@ -804,6 +812,19 @@ export interface SubmitClock {
 }
 const realClock: SubmitClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
 
+/** A prompt's lease on its terminal (HOLD-C R5 H5-4): checked right before each of its keys, and let go once its Enter is pressed. */
+export interface TerminalHold {
+  held(): boolean
+  release(): void
+}
+
+/** How long a prompt holds its terminal at most: every clear, the wait for its echo, its settle and both Enters, and some to spare. An
+ *  account switch asked for meanwhile waits this long for it, then refuses. */
+export const SUBMIT_HOLD_MS = SUBMIT_CLEAR_WRITES * SUBMIT_CLEAR_MS + SUBMIT_ECHO_MS + 2000 + 2 * SUBMIT_CONFIRM_MS + 5000
+
+/** How long the phone's text and its Enter hold the terminal at most (writeThenEnter). */
+const ENTER_HOLD_MS = 5000
+
 export interface SubmitResult {
   submitted: boolean
   /** How long the agent took to be ready for the text. */
@@ -829,10 +850,9 @@ interface Seen {
   shell: boolean
 }
 
-/** What every Termpolis shell writes at each prompt it prints, its folder (shellIntegration.ts: OSC
- *  9;9 from PowerShell and cmd, OSC 7 from bash, zsh and fish); an agent's own output has none (its
- *  OSC 7501 query is another code). */
-export const PROMPT_REPORT = /\x1b\](?:9;9;|7;)/g
+/** What a shell writes at each prompt it prints (shared/accountSwitch.ts, the one matcher): Termpolis's folder report, or a semantic
+ *  prompt mark; an agent's own output has none (its OSC 7501 query is another code). */
+export { PROMPT_REPORT }
 /** Where ConPTY paints the whole screen again when the PTY is resized: from its top left, with or
  *  without its report of the new size before (terminalScreen.ts resizeReportOf; on the live runs only
  *  a PTY's first resize had one). It paints an exited agent's last frame, box and all, again. */
@@ -868,12 +888,15 @@ export function drawn(text: string, size: ScreenSize | null): { lines: string[];
 /** Where the prompts a shell printed start in `text`: at their first report. A prompt of the
  *  user's own can write one of its own (oh-my-posh does, and Windows Terminal's docs show how), on
  *  the same line: a report starts a prompt only with a line break since the one before. */
-function promptsIn(text: string): number[] {
+export function promptsIn(text: string): number[] {
   const starts: number[] = []
   let last = -1
   for (const m of text.matchAll(PROMPT_REPORT)) {
     const at = m.index!
-    if (last < 0 || text.slice(last, at).includes('\n')) starts.push(at)
+    // A semantic B (133 or 633) ends the prompt its A started, a multi-line one too: never a prompt of its own after the first report
+    // (HOLD-C R4 F1, H4-4). Nothing drawn after it, or only what is typed there, keeps that prompt the latest thing.
+    const end = m[0].endsWith('B')
+    if (last < 0 || (!end && text.slice(last, at).includes('\n'))) starts.push(at)
     last = at
   }
   return starts
@@ -935,15 +958,16 @@ function echoing(rows: readonly string[], commands: readonly string[]): boolean 
  *  still running stays on: an agent in its fullscreen view, started again by hand. A box with the
  *  command on a row under it is the screen of before the agent started, the shell's line under the
  *  last frame an agent left, painted again by a resize. Under the box is from the rule that closes
- *  it, though the repaint joined the row under it onto that rule (JOINED_RULE). */
-export function sinceStarted(raw: string, from: number, whole: boolean, size: ScreenSize | null, commands: readonly string[]): { shell: boolean; started: boolean } {
+ *  it, though the repaint joined the row under it onto that rule (JOINED_RULE). `reported`: the last
+ *  prompt reported since is one after the command, whatever is drawn after it (HOLD-C R2, C2). */
+export function sinceStarted(raw: string, from: number, whole: boolean, size: ScreenSize | null, commands: readonly string[]): { shell: boolean; started: boolean; reported: boolean } {
   const since = drawn(raw.slice(from), size).lines
   const box = inputBoxRow(since)
   const rows = box < 0 ? [] : inputBoxRows(since)!
   const joined = rows.findIndex((row) => JOINED_RULE.test(row))
   const started = box >= 0 && !showsCommand(since.slice(box + (joined < 0 ? rows.length : joined)), commands)
   const prompts = promptsIn(raw.slice(from)).slice(whole && raw.slice(0, from).search(PROMPT_REPORT) < 0 ? 1 : 0)
-  if (prompts.length === 0) return { shell: false, started }
+  if (prompts.length === 0) return { shell: false, started, reported: false }
   const after = raw.slice(from + prompts[prompts.length - 1])
   const upTo = (end: RegExp): string[] => {
     const at = after.search(end)
@@ -952,7 +976,37 @@ export function sinceStarted(raw: string, from: number, whole: boolean, size: Sc
   const switches = [...after.matchAll(ALT_SCREEN)]
   const onAlt = switches.length > 0 && switches[switches.length - 1][1] === 'h'
   const shown = upTo(WIPE)
-  return { shell: !onAlt && inputBoxRow(upTo(REPAINT)) < 0 && !showsCommand(shown, commands) && !echoing(shown, commands), started }
+  const reported = !showsCommand(shown, commands) && !echoing(shown, commands)
+  return { shell: reported && !onAlt && inputBoxRow(upTo(REPAINT)) < 0, started, reported }
+}
+
+/** How many rows a prompt the shell draws after its report can take: a two-line one (Git Bash's), with a row to spare. */
+const PROMPT_ROWS = 3
+
+/**
+ * Whether the shell's last prompt report in `raw` from `from` on is the latest thing there (HOLD-C R3, H3-1): a prompt drawn after it
+ * (a bare report is none, C1) that leaves the cursor on its row (no line break at its end), on PROMPT_ROWS rows at most, and nothing an
+ * agent draws after it: no input box, no busy line, no switch to the alternate screen. A cwd report followed by an agent's output
+ * ("Still working…", a frame) is void: something runs after the prompt it reported.
+ */
+export function promptLatest(raw: string, from: number, size: ScreenSize | null): boolean {
+  const since = raw.slice(from)
+  const prompts = promptsIn(since)
+  if (prompts.length === 0) return false
+  return promptDrawnLast(since.slice(prompts[prompts.length - 1]), size)
+}
+
+/** Whether `after`, the output from a prompt's report (or its mark, switchGate.ts) on, is that prompt and nothing more: drawn, not ended by a
+ *  line break, on the main screen, in at most PROMPT_ROWS rows and `typedRows` more for what was typed at it, with no input box and no
+ *  busy line in them (promptLatest's reading, HOLD-C R4 H4-4). */
+export function promptDrawnLast(after: string, size: ScreenSize | null, typedRows = 0): boolean {
+  const text = after.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]/g, '')
+  if (text.trim() === '' || /\n[ \t\r]*$/.test(text)) return false
+  const switches = [...after.matchAll(ALT_SCREEN)]
+  if (switches.length > 0 && switches[switches.length - 1][1] === 'h') return false
+  const { lines, title } = drawn(after, size)
+  const shown = lines.filter((row) => row.trim() !== '')
+  return shown.length <= PROMPT_ROWS + typedRows && inputBoxRow(shown) < 0 && !isBusyOnScreen(shown, title)
 }
 
 /** What a terminal shows, and what the agent in it is doing; null for a terminal with no output.
@@ -1178,7 +1232,14 @@ export function submitToTerminal(
   abandoned?: AbortSignal,
 ): Promise<SubmitResult> {
   const before = submitQueues.get(terminalId) ?? Promise.resolve()
-  const result = before.then(() => submitNow(heldOff(handlers), terminalId, text, clock, abandoned))
+  const result = before.then(async () => {
+    const hold = holding(handlers, SUBMIT_HOLD_MS)
+    try {
+      return await submitNow(hold.handlers, terminalId, text, clock, abandoned)
+    } finally {
+      hold.release()
+    }
+  })
   const done = result.then(() => undefined, () => undefined)
   submitQueues.set(terminalId, done)
   void done.then(() => {
@@ -1187,21 +1248,55 @@ export function submitToTerminal(
   return result
 }
 
-/** The handlers a submit types through: once a relaunch takes the terminal (an account switch, a
- *  swarm worker's restart: R7), no key of the submit's reaches it, and the call ends with the lock's
- *  words. A submit waits up to minutes for the agent, and the lock is taken in between: what it typed
- *  then would sit on the shell's line for the switch's Enter to run, or reach the agent started there. */
-function heldOff(handlers: McpToolHandlers): McpToolHandlers {
+/** The handlers a prompt types through, and what lets its hold go. Its first key takes the terminal's lease (HOLD-C R5 H5-4), held to
+ *  its Enter: an account switch asked for meanwhile waits for it, and a relaunch that took the terminal first (an account switch, a swarm
+ *  worker's restart: R7) gets no key of the prompt's, the call ending with the lock's words. Each key checks, in the turn it is written,
+ *  that the lease is still its own. A submit waits up to minutes for the agent, and the lock is taken in between: what it typed then would
+ *  sit on the shell's line for the switch's Enter to run, or reach the agent started there. */
+function holding(handlers: McpToolHandlers, ms: number): { handlers: McpToolHandlers; release(): void } {
+  const take = handlers.takeTerminal
   const locked = handlers.relaunchLock
-  if (!locked) return handlers
+  if (!take && !locked) return { handlers, release: () => {} }
+  let hold: TerminalHold | null = null
   return {
-    ...handlers,
-    writeToTerminal: (terminalId, text) => {
-      const why = locked(terminalId)
-      if (why) throw new Error(why)
-      handlers.writeToTerminal(terminalId, text)
+    handlers: {
+      ...handlers,
+      writeToTerminal: (terminalId, text) => {
+        if (take) {
+          if (hold === null) {
+            const got = take(terminalId, ms)
+            if (typeof got === 'string') throw new Error(got)
+            hold = got
+          }
+          if (!hold.held()) throw new Error(locked?.(terminalId) ?? RELAUNCH_HELD.submit)
+        } else {
+          const why = locked!(terminalId)
+          if (why) throw new Error(why)
+        }
+        handlers.writeToTerminal(terminalId, text)
+      },
     },
+    release: () => hold?.release(),
   }
+}
+
+/** The phone's message (remoteBridge/dispatcher.ts writeThenSubmit): its text, then after `ms` the Enter that ends it, as two writes
+ *  under one hold of the terminal (HOLD-C R5 H5-4), so nothing types between them. Text with no Enter at its end is one write. */
+export async function writeThenEnter(handlers: McpToolHandlers, terminalId: string, text: string, ms: number, clock: SubmitClock = realClock): Promise<{ success: true }> {
+  const enter = /[\r\n]+$/.exec(text)
+  if (enter === null || enter.index === 0) {
+    handlers.writeToTerminal(terminalId, text)
+    return { success: true }
+  }
+  const hold = holding(handlers, ENTER_HOLD_MS)
+  try {
+    hold.handlers.writeToTerminal(terminalId, text.slice(0, enter.index))
+    await clock.sleep(Math.min(2000, Math.max(0, ms)))
+    hold.handlers.writeToTerminal(terminalId, text.slice(enter.index))
+  } finally {
+    hold.release()
+  }
+  return { success: true }
 }
 
 async function submitNow(handlers: McpToolHandlers, terminalId: string, text: string, clock: SubmitClock, abandoned?: AbortSignal): Promise<SubmitResult> {
@@ -1455,9 +1550,12 @@ export async function executeTool(
     case 'write_to_terminal': {
       // Raw unless asked: scripts rely on every byte arriving as sent, at once (remoteBridge/
       // dispatcher.ts writeThenSubmit says why the Enter split isn't the default).
+      // A prompt being sent there: a submit waits behind it (submitToTerminal), anything else is refused.
       const locked = handlers.relaunchLock?.(args.terminalId)
-      if (locked) throw new Error(locked)
+      if (locked && !(args.submit === true && locked === RELAUNCH_HELD.submit)) throw new Error(locked)
       if (args.submit === true) return submitToTerminal(handlers, args.terminalId, String(args.text ?? ''), realClock, abandoned)
+      // The phone's message, its Enter after a pause, under one hold (writeThenEnter).
+      if (typeof args.enterAfterMs === 'number') return writeThenEnter(handlers, args.terminalId, String(args.text ?? ''), args.enterAfterMs)
       handlers.writeToTerminal(args.terminalId, args.text)
       return { success: true }
     }
@@ -1889,6 +1987,50 @@ export function startMcpServer(handlers: McpToolHandlers): http.Server {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ session: issueMcpSession() }))
+      return
+    }
+
+    // An adapter's word on its agent (HOLD-C R7 H7-5, R8 H8-3): the terminal the agent runs in (the TERMPOLIS_TERMINAL_ID it inherited),
+    // that spawn's random value (TERMPOLIS_TERMINAL_SPAWN) and its pid, the adapter's parent. A local adapter's key only (the file's, or
+    // a session's): the bridge speaks for a phone. It is kept only where the value is the terminal's and the OS shows the pid as the
+    // terminal's, and proves nothing alone: the switch counts it only where the OS shows that pid holding the terminal's input.
+    if (req.method === 'POST' && req.url === '/mcp/agent') {
+      const deny = (status: number, error: string, why: string): void => {
+        logMcpRequest('POST', null, status === 429 ? 'rate_limited' : 'denied', why, device)
+        res.writeHead(status, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error }))
+      }
+      if (caller === 'bridge') return deny(403, 'Forbidden', 'agent note needs a local key')
+      if (!checkRateLimit('_global')) return deny(429, 'Rate limit exceeded', 'global limit exceeded')
+      if (!handlers.noteAgent) return deny(404, 'Not found', 'no agent notes here')
+      let body = ''
+      let overflow = false
+      req.on('data', (chunk) => {
+        body += chunk
+        if (body.length > 1024 * 1024 && !overflow) {
+          overflow = true
+          deny(413, 'Payload too large', 'agent note too large')
+          req.destroy()
+        }
+      })
+      req.on('end', () => {
+        if (overflow) return
+        let note: { terminal?: unknown; spawn?: unknown; pid?: unknown } = {}
+        try { note = JSON.parse(body) } catch { /* answered below */ }
+        const { terminal, spawn, pid } = note ?? {}
+        if (typeof terminal !== 'string' || terminal === '' || typeof spawn !== 'string' || spawn === '' ||
+          typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+          return deny(400, 'Bad request', 'agent note malformed')
+        }
+        // 404 for no such terminal (or not this spawn of it), 409 where the OS does not show the pid as the terminal's: the adapter may
+        // ask again once its agent is up.
+        handlers.noteAgent!(terminal, spawn, pid).then((said) => {
+          if (said === 'no-terminal') return deny(404, 'Not found', 'agent note for no terminal')
+          if (said === 'unproven') return deny(409, 'Conflict', 'agent note not shown by the OS')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true }))
+        }, () => deny(500, 'Internal error', 'agent note failed'))
+      })
       return
     }
 

@@ -45,6 +45,246 @@
 
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
 
+/**
+ * The prompt mark (HOLD-C R4, H4-3): what tells the account switch that the line at the terminal's foot is this terminal's own shell at
+ * its prompt, and not a program in it that prints a prompt report (a nested shell, an agent, `cat` of a captured log). Each integrated
+ * shell is started with a nonce in PROMPT_NONCE_ENV, which its integration reads once and takes out of its environment, so no program it
+ * starts after that inherits it, and prints back after its cwd report at every prompt as `ESC ] 7378 ; <nonce> BEL`. Main rewrites that
+ * mark, as the output arrives, to PROMPT_MARK, of the same length (the renderer's offsets match main's), and every other 7378 sequence to
+ * 7379, so a mark in the output buffer is one this terminal's shell printed: nothing else knows the nonce, and nothing can print
+ * PROMPT_MARK itself (its letters are no nonce's).
+ *
+ * HOLD-C R6, R7: after the nonce a mark may carry a suffix. `;H` is a prompt mark from a shell that prints accepted marks, and `;H;<tail>`
+ * the same with the last line of the prompt it ends, as drawn (PowerShell, Git Bash: under ConPTY the mark passes ahead of the text it
+ * paints, so the switch reads the prompt's line off the screen against it, H7-1). `;C` is an accepted mark, printed as the shell takes a
+ * line; `;2` a continuation mark, printed at the end of the shell's continuation prompt (bash's PS2, zsh's PROMPT2, fish's open line,
+ * H7-2). Whether a line was entered is read from these marks or from the drawn screen, never from line feeds: readline wraps long lines.
+ * bash before 4.4 (macOS's own /bin/bash) prints only a plain prompt mark, ahead of its prompt (R8 HC-8): the switch types nothing into it.
+ *
+ * HOLD-C R8 (zsh-autosuggestions, the lead's option (b)): `;B;<cursor>;<length>` is a buffer mark, which zsh's line-pre-redraw hook
+ * prints before each redraw of the line being edited: ZLE's own CURSOR and ${#BUFFER}, in characters. It is what tells the switch that
+ * text drawn after the cursor (a suggestion's POSTDISPLAY, a right prompt) is none of the line. Its nonce is exposed exactly as the
+ * accepted mark's is: printed to the terminal by a builtin printf from the unexported shell variable, read by main's filter alone, which
+ * rewrites it before any of it is kept or drawn (BUF_MARK_HEAD); never on the screen, in the history or in a child's environment (the
+ * hook's text names the variable, not its value). It changes no state and is heard by no onMark.
+ *
+ * cmd has none (H7-3): it gets no shell keys, ever, and its integration keeps the folder report and the git dot alone. Its PROMPT is in
+ * the environment of every program it runs, so a nonce in it would be no secret.
+ */
+export const PROMPT_NONCE_ENV = 'TERMPOLIS_PROMPT_NONCE'
+/** The OSC number the mark is printed under, and the one any other use of it is rewritten to. */
+const MARK_OSC = '\x1b]7378;'
+const VOID_OSC = '\x1b]7379;'
+/** The nonce's length: 16 random bytes, in hex. */
+export const PROMPT_NONCE_CHARS = 32
+/** A verified prompt mark's text up to its end, which both of its endings share: what a mark is looked for by. */
+export const PROMPT_MARK_HEAD = MARK_OSC + 'v'.repeat(PROMPT_NONCE_CHARS)
+/** A verified prompt mark, as main's buffer holds it. */
+export const PROMPT_MARK = PROMPT_MARK_HEAD + '\x07'
+/** The same, ended by ST, as cmd's PROMPT prints it (a cmd prompt has no BEL), kept the length it came in (HOLD-C R5 H5-2). */
+export const PROMPT_MARK_ST = PROMPT_MARK_HEAD + '\x1b\\'
+/** A verified accepted mark's text up to its suffix (HOLD-C R6 H6-1, H6-3): the shell printed `<nonce>;C` as it took a line the user
+ *  entered (PowerShell's PSConsoleHostReadLine returning, bash's PS0, zsh's preexec, fish's fish_preexec). Its letters are no nonce's
+ *  and differ from a prompt mark's. */
+export const ACCEPT_MARK_HEAD = MARK_OSC + 'c'.repeat(PROMPT_NONCE_CHARS)
+/** A verified accepted mark, as main's buffer holds it. */
+export const ACCEPT_MARK = ACCEPT_MARK_HEAD + ';C\x07'
+/** A verified prompt mark from a shell whose integration prints an accepted mark for each line it takes (`<nonce>;H`). */
+export const HOOKED_MARK = PROMPT_MARK_HEAD + ';H\x07'
+/** A verified continuation mark's text up to its suffix (HOLD-C R7 H7-2): the shell printed `<nonce>;2` at the end of its continuation
+ *  prompt (an open loop, quote or heredoc), so the line typed at its prompt is not done. Its letters are no nonce's. */
+export const CONT_MARK_HEAD = MARK_OSC + 'q'.repeat(PROMPT_NONCE_CHARS)
+/** A verified continuation mark, as main's buffer holds it. */
+export const CONT_MARK = CONT_MARK_HEAD + ';2\x07'
+/** A verified buffer mark's text up to its suffix (HOLD-C R8): zsh printed `<nonce>;B;<cursor>;<length>` before a redraw of its line.
+ *  Its letters are no nonce's. */
+export const BUF_MARK_HEAD = MARK_OSC + 'b'.repeat(PROMPT_NONCE_CHARS)
+/** A buffer mark's suffix: the cursor and the line's length, each up to six digits. */
+const BUF_SUFFIX = /^;B;\d{1,6};\d{1,6}$/
+/** The start of one, cut short. */
+const BUF_SUFFIX_OPEN = /^;B(;\d{0,6}(;\d{0,6})?)?$/
+/** The shells whose integration prints the mark at the end of each prompt (HOLD-C R5 H5-2): an unknown shell has no integration, and cmd
+ *  none that counts (R7 H7-3). */
+export const nonceShell = (kind: ShellKind): boolean => kind !== 'unknown' && kind !== 'cmd'
+
+/** A control character: none is in a mark's tail. */
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/
+
+/** The longest mark held across chunks while it may still be one (a mark can carry the last line of its prompt). */
+const MARK_HOLD_MAX = 4096
+
+/** A verified prompt mark found in the output: where, its length, whether its shell prints accepted marks (`;H`), and the last line of
+ *  the prompt it ends, as the shell drew it (`;H;<tail>`, HOLD-C R7 H7-1), null where the mark carries none. */
+export interface FoundMark {
+  at: number
+  len: number
+  hooked: boolean
+  tail: string | null
+}
+
+/** Where the latest verified prompt mark in `raw` is, its length and what it says; null for none. */
+export function lastPromptMark(raw: string): FoundMark | null {
+  const at = raw.lastIndexOf(PROMPT_MARK_HEAD)
+  if (at < 0) return null
+  let i = at + PROMPT_MARK_HEAD.length
+  let hooked = false
+  let tail: string | null = null
+  if (raw.startsWith(';H', i)) {
+    hooked = true
+    i += 2
+    if (raw[i] === ';') {
+      const bel = raw.indexOf('\x07', i)
+      const st = raw.indexOf('\x1b\\', i)
+      const end = bel < 0 ? st : st < 0 ? bel : Math.min(bel, st)
+      if (end >= 0) {
+        tail = raw.slice(i + 1, end)
+        i = end
+      }
+    }
+  }
+  const len = i - at + (raw[i] === '\x07' ? 1 : raw.startsWith('\x1b\\', i) ? 2 : 0)
+  return { at, len, hooked, tail }
+}
+
+/** The latest verified buffer mark in `raw` (HOLD-C R8): where, and the cursor and the line's length it says; null for none. */
+export interface BufferMark { at: number; cursor: number; length: number }
+export function lastBufferMark(raw: string): BufferMark | null {
+  const at = raw.lastIndexOf(BUF_MARK_HEAD)
+  if (at < 0) return null
+  const from = at + BUF_MARK_HEAD.length
+  const m = /^;B;(\d{1,6});(\d{1,6})(?:\x07|\x1b\\)/.exec(raw.slice(from, from + 18))
+  return m ? { at, cursor: Number(m[1]), length: Number(m[2]) } : null
+}
+
+/** Whether `raw` holds a verified prompt mark. */
+export const hasPromptMark = (raw: string): boolean => raw.includes(PROMPT_MARK_HEAD)
+
+/** Whether `raw` holds a verified accepted mark at or after `from`: a line the shell took after the prompt there (H6-1, H6-3). */
+export const acceptedAfter = (raw: string, from: number): boolean => raw.includes(ACCEPT_MARK_HEAD, from)
+
+/** Whether the latest of the verified accepted and continuation marks at or after `from` is a continuation mark: the shell is at its
+ *  continuation prompt, the line typed at the prompt there not done (HOLD-C R7 H7-2). */
+export function continuationAfter(raw: string, from: number): boolean {
+  const cont = raw.lastIndexOf(CONT_MARK_HEAD)
+  return cont >= from && cont > raw.lastIndexOf(ACCEPT_MARK_HEAD)
+}
+
+export interface PromptMarkFilter {
+  /** The chunk with each mark checked, all but a tail that may be the start of one, which is held for the next chunk. */
+  push(chunk: string): string
+  /** What is held, with a 7378 in it voided: the output's end. */
+  flush(): string
+  /** How many verified prompt marks the shell has printed, whether it took a line after the latest (an accepted mark after it, HOLD-C
+   *  R6: never a line feed), whether that prompt's shell prints accepted marks, and whether the shell is at its continuation prompt (a
+   *  continuation mark after the latest prompt mark and after any accepted mark, R7 H7-2). */
+  state(): PromptState
+}
+
+export interface PromptState { marks: number; entered: boolean; hooked: boolean; continuation: boolean }
+
+type MarkKind = { kind: 'prompt'; hooked: boolean } | { kind: 'accepted' } | { kind: 'continuation' } | { kind: 'buffer' }
+
+/** Which verified mark the shell printed, as createPromptMarkFilter's onMark hears it (never a buffer mark). */
+export type PromptMarkKind = Exclude<MarkKind['kind'], 'buffer'>
+
+/** What a mark's body (between `ESC ] 7378 ;` and its end) is under `nonce`: a prompt mark (plain, hooked, or hooked with its prompt's
+ *  last line), an accepted mark, a continuation mark, or nothing (void). */
+function markKind(body: string, nonce: string | null): MarkKind | null {
+  if (nonce === null || !body.startsWith(nonce)) return null
+  const s = body.slice(nonce.length)
+  if (s === '') return { kind: 'prompt', hooked: false }
+  if (s === ';H' || (s.startsWith(';H;') && !CONTROL.test(s.slice(3)))) return { kind: 'prompt', hooked: true }
+  if (s === ';C') return { kind: 'accepted' }
+  if (s === ';2') return { kind: 'continuation' }
+  if (BUF_SUFFIX.test(s)) return { kind: 'buffer' }
+  return null
+}
+
+/** Whether an unended body may still become a mark's: a start of the nonce, or the nonce and a start of a suffix. */
+function mayBeMark(body: string, nonce: string): boolean {
+  if (body.length <= nonce.length) return nonce.startsWith(body)
+  if (!body.startsWith(nonce)) return false
+  const s = body.slice(nonce.length)
+  if (s.length <= 2) return ';H'.startsWith(s) || ';C'.startsWith(s) || ';2'.startsWith(s) || ';B'.startsWith(s)
+  return (s.startsWith(';H;') && !CONTROL.test(s.slice(3))) || BUF_SUFFIX_OPEN.test(s)
+}
+
+/** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). Each
+ *  verified mark is rewritten to the same length (PROMPT_MARK_HEAD, ACCEPT_MARK_HEAD or CONT_MARK_HEAD and its suffix), every other
+ *  7378 to 7379. `onMark` hears each verified prompt mark, and each accepted or continuation mark after the first prompt mark, as it
+ *  is read (HOLD-C R8: the agent proof's prompts and accepted lines, agentProof.ts). */
+export function createPromptMarkFilter(nonce: string | null, onMark?: (kind: PromptMarkKind) => void): PromptMarkFilter {
+  let held = ''
+  const state: PromptState = { marks: 0, entered: false, hooked: false, continuation: false }
+  const check = (text: string, end: boolean): string => {
+    let out = ''
+    let from = 0
+    for (;;) {
+      const at = text.indexOf(MARK_OSC, from)
+      if (at < 0) break
+      out += text.slice(from, at)
+      const bodyAt = at + MARK_OSC.length
+      // The mark's end: BEL, or ST (ESC \). Any other ESC abandons it.
+      let stop = bodyAt
+      while (stop < text.length && text[stop] !== '\x07' && text[stop] !== '\x1b') stop++
+      const body = text.slice(bodyAt, stop)
+      const open = stop >= text.length - (text[stop] === '\x1b' ? 1 : 0)
+      // A mark cut at the chunk's end: held whole, to be read with what follows.
+      if (open && !end && nonce !== null && text.length - at <= MARK_HOLD_MAX && mayBeMark(body, nonce)) {
+        held = text.slice(at)
+        return out
+      }
+      const term = open ? null : text[stop] === '\x07' ? '\x07' : text[stop + 1] === '\\' ? '\x1b\\' : null
+      const mark = term === null ? null : markKind(body, nonce)
+      if (term === null || mark === null) {
+        out += VOID_OSC
+        from = bodyAt
+        continue
+      }
+      if (mark.kind === 'accepted') {
+        out += ACCEPT_MARK_HEAD + ';C' + term
+        if (state.marks > 0) {
+          state.entered = true
+          state.continuation = false
+          onMark?.('accepted')
+        }
+      } else if (mark.kind === 'buffer') {
+        // The line's cursor and length (HOLD-C R8): kept for the gate to read, no state changed, heard by no onMark.
+        out += BUF_MARK_HEAD + body.slice(PROMPT_NONCE_CHARS) + term
+      } else if (mark.kind === 'continuation') {
+        out += CONT_MARK_HEAD + ';2' + term
+        if (state.marks > 0) {
+          state.continuation = true
+          onMark?.('continuation')
+        }
+      } else {
+        out += PROMPT_MARK_HEAD + body.slice(PROMPT_NONCE_CHARS) + term
+        state.marks++
+        state.entered = false
+        state.continuation = false
+        state.hooked = mark.hooked
+        onMark?.('prompt')
+      }
+      from = stop + term.length
+    }
+    // The start of the mark's opening itself, cut at the end ("ESC ] 73"): held as well.
+    const tail = end ? 0 : openingTail(text.slice(from))
+    held = text.slice(text.length - tail)
+    return out + text.slice(from, text.length - tail)
+  }
+  return {
+    push: (chunk) => check(held + chunk, false),
+    flush: () => check(held, true),
+    state: () => ({ ...state }),
+  }
+}
+
+/** How many of `text`'s last characters are the start of MARK_OSC, cut short. */
+function openingTail(text: string): number {
+  for (let n = Math.min(MARK_OSC.length - 1, text.length); n > 0; n--) if (MARK_OSC.startsWith(text.slice(text.length - n))) return n
+  return 0
+}
+
 export type ShellKind = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'zsh' | 'fish' | 'unknown'
 
 /** Set inside every integrated shell: lets a nested shell skip re-wrapping. */
@@ -79,8 +319,8 @@ export function detectShellKind(executable: string): ShellKind {
 /**
  * The PowerShell prompt wrapper, dot-sourced at startup.
  *
- * Runs AFTER the user's $PROFILE (because -Command runs after profile load), so it
- * wraps whatever prompt they ended up with rather than fighting it. Re-entrant by
+ * PowerShell is started with -NoProfile, and this runs the user's four $PROFILE files itself once it has taken the prompt mark's
+ * nonce out of the environment (HOLD-C R8 H8-5), then wraps whatever prompt they ended up with rather than fighting it. Re-entrant by
  * design: a nested PowerShell inside an integrated one must not wrap twice, or every
  * prompt would emit the sequence N times.
  *
@@ -90,9 +330,20 @@ export function detectShellKind(executable: string): ShellKind {
  * path at all it comes back empty and we simply say nothing that prompt.
  */
 export const POWERSHELL_INTEGRATION_SCRIPT = `# Termpolis shell integration — reports the working directory to the app.
-# Loaded with -NoExit -Command; safe to dot-source twice.
+# Loaded with -NoProfile -NoExit -Command, and runs the profiles itself; safe to dot-source twice.
 if (-not $global:__termpolis_wrapped) {
   $global:__termpolis_wrapped = $true
+  # The prompt mark's nonce in script scope (HOLD-C R7 H7-4): a variable no program PowerShell starts can read, out of the environment.
+  $script:__termpolis_pn = $env:${PROMPT_NONCE_ENV}
+  Remove-Item Env:${PROMPT_NONCE_ENV} -ErrorAction SilentlyContinue
+  # The person's four profiles, in PowerShell's own order (HOLD-C R8 H8-5): it was started with -NoProfile, so none ran with the nonce
+  # in the environment. Dot-sourced here, in the global scope, each error printed as PowerShell prints a profile's.
+  foreach ($__termpolis_profile in @($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost)) {
+    if ($__termpolis_profile -and (Test-Path -LiteralPath $__termpolis_profile -PathType Leaf)) {
+      try { . $__termpolis_profile } catch { [Console]::Error.WriteLine("$_") }
+    }
+  }
+  Remove-Variable __termpolis_profile -ErrorAction SilentlyContinue
   $global:__termpolis_inner_prompt = $function:prompt
   function global:prompt {
     $rendered = ''
@@ -104,7 +355,29 @@ if (-not $global:__termpolis_wrapped) {
       $tp = (Get-Location).ProviderPath
       if ($tp) { [Console]::Write("$([char]27)]9;9;$tp$([char]7)") }
     } catch { }
-    return $rendered
+    # The prompt mark ends the prompt (HOLD-C R5): after it only the line being typed. ";H" while the line reader below is ours, so each
+    # line it takes prints an accepted mark (HOLD-C R6 H6-1), and after it the prompt's last line as it is drawn (R7 H7-1), its escape
+    # sequences and control characters taken out: ConPTY passes the mark ahead of the text it paints, so the switch reads the line off
+    # the screen against it. None when that is longer than 1000 characters.
+    $h = ''
+    if ("\${function:PSConsoleHostReadLine}".Contains('__termpolis_inner_readline')) {
+      $h = ';H'
+      try {
+        $t = "$rendered".Split([char]10)[-1] -replace '\\x1b\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\)', '' -replace '\\x1b\\[[0-?]*[ -/]*[@-~]', '' -replace '[\\x00-\\x1f\\x7f-\\x9f]', ''
+        if ($t.Length -le 1000) { $h = ";H;$t" }
+      } catch { }
+    }
+    return "$rendered$([char]27)]7378;$script:__termpolis_pn$h$([char]7)"
+  }
+  # The accepted mark (HOLD-C R6 H6-1), as VS Code's integration does: PSReadLine's line reader wrapped, so a line it returns is announced
+  # before PowerShell runs it. Without PSReadLine there is none, and the prompt mark carries no ";H".
+  if (Test-Path Function:\\PSConsoleHostReadLine) {
+    $global:__termpolis_inner_readline = \${function:PSConsoleHostReadLine}
+    function global:PSConsoleHostReadLine {
+      $line = & $global:__termpolis_inner_readline
+      [Console]::Write("$([char]27)]7378;$script:__termpolis_pn;C$([char]7)")
+      $line
+    }
   }
   # lumopolis [folder]: opens the Lumopolis pane on a folder (this one by default). A lumopolis of the
   # person's own, from their profile, is left alone.
@@ -122,6 +395,31 @@ if (-not $global:__termpolis_wrapped) {
     }
   }
 }
+`
+
+/** Set by terminalManager beside bash's rcfile where bash would have been started with --login, which ignores an rcfile: the rcfile
+ *  then reads the login files itself (HOLD-C R8 H8-5). */
+export const BASH_LOGIN_ENV = 'TERMPOLIS_BASH_LOGIN'
+
+/**
+ * bash's rcfile (--rcfile), which bash reads in place of ~/.bashrc (HOLD-C R8 H8-5): it takes the prompt mark's nonce out of the
+ * environment into a variable that is never exported before any file of the person's runs, so nothing their startup files start can
+ * read it, then reads the files bash would have: as a login shell (BASH_LOGIN_ENV) /etc/profile and the first of ~/.bash_profile,
+ * ~/.bash_login and ~/.profile, otherwise ~/.bashrc. Everything else (the folder report, the marks) is still PROMPT_COMMAND's.
+ */
+export const BASH_RCFILE = `# Termpolis shell integration for bash, written by Termpolis on each run.
+__termpolis_pn="\${${PROMPT_NONCE_ENV}-}"; builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null
+if [ -n "\${${BASH_LOGIN_ENV}-}" ]; then
+  builtin unset ${BASH_LOGIN_ENV}
+  if [ -r /etc/profile ]; then builtin source /etc/profile; fi
+  if [ -r ~/.bash_profile ]; then builtin source ~/.bash_profile
+  elif [ -r ~/.bash_login ]; then builtin source ~/.bash_login
+  elif [ -r ~/.profile ]; then builtin source ~/.profile
+  fi
+elif [ -r ~/.bashrc ]; then
+  builtin source ~/.bashrc
+fi
+builtin true
 `
 
 /**
@@ -202,6 +500,8 @@ const ZSH_HEADER = '# Termpolis shell integration for zsh, written by Termpolis 
  */
 const ZSH_OWN_FOLDER = '__termpolis_zdotdir="${${(%):-%x}:h}"'
 export const ZSH_ZSHENV = ZSH_HEADER +
+  // The prompt mark's nonce, out of the environment before the person's files start anything (H4-3).
+  `__termpolis_pn="\${${PROMPT_NONCE_ENV}-}"; builtin unset ${PROMPT_NONCE_ENV}; builtin typeset +x __termpolis_pn\n` +
   `if [[ -o printeightbit ]]; then ${ZSH_OWN_FOLDER}; else builtin setopt printeightbit; ${ZSH_OWN_FOLDER}; builtin unsetopt printeightbit; fi\n` +
   `__termpolis_user_zdotdir="\${${ZSH_USER_ZDOTDIR_ENV}-}"\n` +
   `builtin unset ${ZSH_USER_ZDOTDIR_ENV}\n` +
@@ -226,9 +526,30 @@ export const ZSH_ZSHRC = ZSH_HEADER +
   `if [[ -o login ]]; then ${ZSH_HANDBACK}; else ${ZSH_DONE}; fi\n` +
   // With the report, the ready mark (LUMOPOLIS_READY_SEQUENCE): this file ran, so lumopolis is defined (#29). At every
   // prompt, so a mark cut between two chunks of output is seen at the next one.
-  `function __termpolis_report_cwd { builtin printf '\\033]7;file://%s%s\\007\\033]7377;ready\\007' "\${HOST-}" "$PWD"; }\n` +
+  // The prompt mark (HOLD-C R5) ends the prompt itself: put back at the end of PS1 at every prompt, after a theme's own hook set it. The
+  // continuation mark (R7 H7-2) ends PS2 (PROMPT2) the same way. Each names the nonce's variable, never its value, which prompt_subst
+  // reads as the prompt is drawn (H7-4): a PS1 the person exports carries no nonce.
+  `function __termpolis_report_cwd { builtin printf '\\033]7;file://%s%s\\007\\033]7377;ready\\007' "\${HOST-}" "$PWD"; builtin setopt prompt_subst; ` +
+  `builtin local __termpolis_m=$'%{\\e]7378;''\${__termpolis_pn-}'$';H\\a%}'; PS1="\${PS1%"$__termpolis_m"}$__termpolis_m"; ` +
+  `builtin local __termpolis_m2=$'%{\\e]7378;''\${__termpolis_pn-}'$';2\\a%}'; PS2="\${PS2%"$__termpolis_m2"}$__termpolis_m2"; }\n` +
+  // The accepted mark (HOLD-C R6 H6-3): preexec runs as zsh takes a line to run it, so the prompt mark above says ";H".
+  `function __termpolis_accepted { builtin printf '\\033]7378;%s;C\\007' "\${__termpolis_pn-}"; }\n` +
   'builtin autoload -Uz add-zsh-hook\n' +
   'if ! add-zsh-hook precmd __termpolis_report_cwd 2>/dev/null; then precmd_functions+=(__termpolis_report_cwd); fi\n' +
+  'if ! add-zsh-hook preexec __termpolis_accepted 2>/dev/null; then preexec_functions+=(__termpolis_accepted); fi\n' +
+  // The buffer mark (HOLD-C R8, option (b)): before each redraw of the line, ZLE's cursor and the line's length, so text drawn after the
+  // cursor that is no part of the line (zsh-autosuggestions' POSTDISPLAY, a right prompt) is told from text that is. A builtin printf
+  // only: no fork, no command substitution. Added with add-zle-hook-widget (zsh 5.3 and later), so a line-pre-redraw widget of the
+  // person's or a plugin's still runs; its name starts zle- so zsh-autosuggestions wraps no widget around it. Where any of that is
+  // missing there is no buffer mark, and the switch refuses text after the cursor as before.
+  `function __termpolis_buffer { builtin printf '\\033]7378;%s;B;%d;%d\\007' "\${__termpolis_pn-}" "$CURSOR" "\${#BUFFER}"; }\n` +
+  // HOLD-C R8 P1 (the lead's ruling): precmd prints the same mark saying the line is empty, `;B;0;0`, before each new prompt, so the
+  // switch reads zsh's own word on the line even where a theme draws the prompt again after the last key (powerlevel10k's async
+  // reset-prompt) and no redraw mark follows. Added only where the buffer mark's widget was, so a zsh without it prints neither.
+  `function __termpolis_line_empty { builtin printf '\\033]7378;%s;B;0;0\\007' "\${__termpolis_pn-}"; }\n` +
+  'if [[ -n ${__termpolis_pn-} ]] && builtin autoload -Uz add-zle-hook-widget 2>/dev/null; then ' +
+  'builtin zle -N zle-termpolis-buffer __termpolis_buffer 2>/dev/null && add-zle-hook-widget line-pre-redraw zle-termpolis-buffer 2>/dev/null' +
+  ' && { add-zsh-hook precmd __termpolis_line_empty 2>/dev/null || precmd_functions+=(__termpolis_line_empty); }; fi\n' +
   `if ! builtin typeset -f lumopolis >/dev/null 2>&1; then ${ZSH_LUMOPOLIS_FUNCTION}; fi\n` +
   'builtin true\n'
 
@@ -244,8 +565,47 @@ export const ZSH_ZLOGIN = ZSH_HEADER + `${ZSH_RESTORE}\n${zshSource('.zlogin')}\
 export const FISH_INTEGRATION_SCRIPT = `# Termpolis shell integration for fish, written by Termpolis on each run.
 if not builtin set -q __termpolis_wrapped
     builtin set -g __termpolis_wrapped 1
+    # The prompt mark's nonce was taken out of the environment, into a global that is never exported, by FISH_VENDOR_SCRIPT before
+    # config.fish ran (HOLD-C R8 H8-5). A fish that never ran that file has none: its marks are void, and the environment's copy goes.
+    if not builtin set -q __termpolis_pn
+        builtin set -gu __termpolis_pn ''
+    end
+    builtin set -e ${PROMPT_NONCE_ENV}
     function __termpolis_report_cwd --on-event fish_prompt
         builtin printf '\\e]7;file://%s%s\\a' "$hostname" "$PWD"
+    end
+    # The continuation mark (HOLD-C R7 H7-2): fish has no PS2, so Enter goes through __termpolis_execute, which prints the mark when the
+    # line is not done (an open block or quote: commandline --is-valid says 2) before fish takes Enter as it would. Bound again at each
+    # prompt in the default and insert modes, where Enter is still fish's own execute or not bound yet (the first prompt can come before
+    # fish's own bindings), never over a binding of the person's.
+    function __termpolis_execute
+        builtin commandline --is-valid 2>/dev/null
+        if builtin test $status -eq 2
+            builtin printf '\\e]7378;%s;2\\a' "$__termpolis_pn"
+        end
+        builtin commandline -f execute
+    end
+    function __termpolis_bind_enter --on-event fish_prompt
+        for m in default insert
+            builtin set -l b (builtin bind -M $m \\r 2>/dev/null)
+            if builtin test -z "$b"; or builtin string match -qr -- '\\sexecute$' "$b"
+                builtin bind -M $m \\r __termpolis_execute
+            end
+        end
+    end
+    # The prompt mark (HOLD-C R5) ends the prompt: the person's prompt, then the mark.
+    if builtin functions -q fish_prompt
+        builtin functions -c fish_prompt __termpolis_user_prompt
+    end
+    function fish_prompt
+        if builtin functions -q __termpolis_user_prompt
+            __termpolis_user_prompt
+        end
+        builtin printf '\\e]7378;%s;H\\a' "$__termpolis_pn"
+    end
+    # The accepted mark (HOLD-C R6 H6-3): fish_preexec fires as fish takes a line to run it.
+    function __termpolis_accepted --on-event fish_preexec
+        builtin printf '\\e]7378;%s;C\\a' "$__termpolis_pn"
     end
     if not builtin functions -q lumopolis
         function lumopolis --description 'Map a folder in Lumopolis'
@@ -271,6 +631,36 @@ if not builtin set -q __termpolis_wrapped
 end
 `
 
+/** Where fish finds FISH_VENDOR_SCRIPT, beside its integration file: XDG_DATA_DIRS names FISH_DATA_DIR, whose fish/vendor_conf.d
+ *  fish reads before config.fish. */
+export const FISH_DATA_DIR = 'termpolis-fish'
+export const FISH_VENDOR_FILE = `${FISH_DATA_DIR}/fish/vendor_conf.d/termpolis-prompt-nonce.fish`
+
+/** The XDG_DATA_DIRS fish was to inherit, put back by FISH_VENDOR_SCRIPT; absent where it had none. */
+export const FISH_XDG_ENV = 'TERMPOLIS_FISH_XDG_DATA_DIRS'
+
+/** What XDG_DATA_DIRS means where it is not set (the XDG base directory spec), kept after Termpolis's folder so fish still reads the
+ *  vendor_conf.d of what is installed. */
+export const XDG_DATA_DIRS_DEFAULT = '/usr/local/share:/usr/share'
+
+/**
+ * fish's vendor_conf.d file (HOLD-C R8 H8-5): fish reads it before config.fish (after the conf.d snippets of the person's and the
+ * system's own), so the prompt mark's nonce leaves the environment, into a global that is never exported, before config.fish starts
+ * anything. It also puts back the XDG_DATA_DIRS that brought fish here, so no program the terminal runs sees Termpolis's folder in it.
+ */
+export const FISH_VENDOR_SCRIPT = `# Termpolis shell integration for fish, written by Termpolis on each run.
+if not builtin set -q __termpolis_pn
+    builtin set -gu __termpolis_pn "$${PROMPT_NONCE_ENV}"
+end
+builtin set -e ${PROMPT_NONCE_ENV}
+if builtin set -q ${FISH_XDG_ENV}
+    builtin set -gx XDG_DATA_DIRS "$${FISH_XDG_ENV}"
+    builtin set -e ${FISH_XDG_ENV}
+else
+    builtin set -e XDG_DATA_DIRS
+end
+`
+
 /** A file a shell's integration reads at start-up, kept in Termpolis's own data folder; siblings go beside it. */
 export interface IntegrationFile { name: string; content: string; siblings?: IntegrationFile[] }
 
@@ -286,7 +676,12 @@ export const INTEGRATION_FILES = {
       { name: '.zlogin', content: ZSH_ZLOGIN },
     ],
   },
-  fish: { name: 'termpolis-integration.fish', content: FISH_INTEGRATION_SCRIPT },
+  fish: {
+    name: 'termpolis-integration.fish',
+    content: FISH_INTEGRATION_SCRIPT,
+    siblings: [{ name: FISH_VENDOR_FILE, content: FISH_VENDOR_SCRIPT }],
+  },
+  bash: { name: 'termpolis-bash.rc', content: BASH_RCFILE },
 } satisfies Record<string, IntegrationFile>
 
 /** Every file to put on disk for `file` once its own path is known: itself, then each sibling in the same folder. */
@@ -301,6 +696,7 @@ export function integrationFile(kind: ShellKind): IntegrationFile | null {
   if (kind === 'cmd') return INTEGRATION_FILES.cmd
   if (kind === 'zsh') return INTEGRATION_FILES.zsh
   if (kind === 'fish') return INTEGRATION_FILES.fish
+  if (kind === 'bash') return INTEGRATION_FILES.bash
   return null
 }
 
@@ -320,14 +716,19 @@ const unixish = (p: string): string => (/^[A-Za-z]:\\/.test(p) ? p.replace(/\\/g
  * quotes a path with spaces needs if they were in argv.
  *
  * fish sources its file with --init-command, which fish runs after config.fish, so the person's own setup
- * comes first. (A vendor_conf.d folder on XDG_DATA_DIRS would also work, but that variable would then reach
- * every program the terminal runs and change where each looks for its data.)
+ * comes first. (Its nonce is taken earlier, by a vendor_conf.d file that XDG_DATA_DIRS leads it to and that puts
+ * XDG_DATA_DIRS back: integrationEnv.)
+ *
+ * bash reads its rcfile (BASH_RCFILE) in place of ~/.bashrc, and the PowerShell family is started with -NoProfile
+ * and reads the profiles from its file (HOLD-C R8 H8-5), so each takes its nonce before any startup file of the
+ * person's runs.
  *
  * Returns [] for every other shell, so the caller can concatenate unconditionally.
  */
 export function integrationArgs(kind: ShellKind, scriptPath: string | null): string[] {
   if (!scriptPath) return []
   if (kind === 'cmd') return ['/k', 'doskey', `/macrofile=%${CMD_MACROS_ENV}%`]
+  if (kind === 'bash') return ['--rcfile', unixish(scriptPath)]
   if (kind === 'fish') {
     // A fish single-quoted string: backslash and quote are the only escapes.
     const quoted = unixish(scriptPath).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
@@ -337,7 +738,22 @@ export function integrationArgs(kind: ShellKind, scriptPath: string | null): str
   // Single quotes are PowerShell's literal string; a quote inside a path is escaped by
   // doubling it. Paths under a user profile can contain almost anything.
   const quoted = scriptPath.replace(/'/g, "''")
-  return ['-NoExit', '-Command', `. '${quoted}'`]
+  return ['-NoProfile', '-NoExit', '-Command', `. '${quoted}'`]
+}
+
+/**
+ * How a shell of `kind` started with its own arguments `shellArgs` is given its integration file at `scriptPath` (null: none): the
+ * arguments it is spawned with, and whether bash's rcfile reads the login files itself (`login`: BASH_LOGIN_ENV goes in its
+ * environment). bash reads an rcfile only when it is no login shell, so where it would have been one, --login comes out. The one
+ * place a shell's start is built: Termpolis's terminals (terminalManager.ts) and the real-shell tests' harness both call it.
+ */
+export function integrationLaunch(kind: ShellKind, shellArgs: string[], scriptPath: string | null): { args: string[]; login: boolean } {
+  const login = kind === 'bash' && scriptPath !== null && shellArgs.includes('--login')
+  const own = login ? shellArgs.filter((a) => a !== '--login') : shellArgs
+  const added = integrationArgs(kind, scriptPath)
+  // bash reads its long options only ahead of its first short one (`--noprofile -i --rcfile f` stops at "--: invalid option"), so its
+  // rcfile goes first. Every other shell's integration goes last: PowerShell's -Command and cmd's /k take the rest of the line.
+  return { args: kind === 'bash' ? [...added, ...own] : [...own, ...added], login }
 }
 
 /**
@@ -348,12 +764,15 @@ export function integrationArgs(kind: ShellKind, scriptPath: string | null): str
  * than clobbered. Losing someone's customised prompt to gain a git mark is not a
  * trade this app gets to make on their behalf.
  *
- * `scriptPath` is the shell's integration file (integrationFile), where it has one.
+ * `scriptPath` is the shell's integration file (integrationFile), where it has one. The nonce is not used here: no shell's environment
+ * carries it but in PROMPT_NONCE_ENV, which terminalManager sets beside these and the shell reads once and takes out (HOLD-C R7 H7-4);
+ * cmd gets none (H7-3). The parameter stays so callers keep one call shape.
  */
 export function integrationEnv(
   kind: ShellKind,
   existing: Record<string, string | undefined> = {},
   scriptPath: string | null = null,
+  _nonce: string | null = null,
 ): Record<string, string> {
   const out: Record<string, string> = {}
 
@@ -368,11 +787,41 @@ export function integrationEnv(
       // reaches printf through a JS string and an env var.
       // `builtin printf`: an alias or function of the person's named printf (a .bashrc can have either) is never run in
       // its place, which would stop the report and leave the globe, the git dot and the file tree on an old folder.
-      const report = `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
+      // The prompt mark's nonce (H4-3) is taken by the rcfile (BASH_RCFILE) before any startup file of the person's runs (R8 H8-5),
+      // never here: a bash started without the rcfile has none to print. At every prompt it is out of the environment again and its
+      // variable unexported (allexport would export it).
+      const report = `builtin unset ${PROMPT_NONCE_ENV}; builtin export -n __termpolis_pn 2>/dev/null; ` +
+        `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
+      // The prompt mark (HOLD-C R5) ends PS1, which names the nonce's variable and not the nonce: put back at every prompt, after the
+      // person's own command, which may set PS1 (a prompt theme). What follows the nonce is in __termpolis_ht, worked out at each prompt.
+      // bash 4.4 and later print PS0 as they take a line to run it: the accepted mark (HOLD-C R6 H6-3), put back at the end of PS0 at
+      // every prompt like the prompt mark, which then says ";H". PS0 is no readline prompt, so it has no \[ \]. bash before 4.4 has no
+      // PS0, and gets none of these marks (see the mark below).
+      // The continuation mark (R7 H7-2) ends PS2 the same way: bash prints PS2 for a line that is not done (an open loop, quote or
+      // heredoc). Under ConPTY (Git Bash, MSYS2, Cygwin) the prompt mark also carries the prompt's last line as drawn (R7 H7-1):
+      // ConPTY passes the mark ahead of the text it paints, so the switch reads the line off the screen against it. That is PS1's last
+      // line through ${..@P} with its \[ \] parts taken out (eval, so bash 3.2 never parses @P); none when a control character is left
+      // in it or it is longer than 1000 characters.
+      const tail = `__termpolis_t="\${PS1%"$__termpolis_ps"}"; __termpolis_t="\${__termpolis_t##*$'\\n'}"; __termpolis_t="\${__termpolis_t##*\\\\n}"; ` +
+        `eval '__termpolis_t="\${__termpolis_t@P}"'; ` +
+        `while [[ $__termpolis_t == *$'\\001'*$'\\002'* ]]; do __termpolis_r="\${__termpolis_t#*$'\\001'}"; ` +
+        `__termpolis_t="\${__termpolis_t%%$'\\001'*}\${__termpolis_r#*$'\\002'}"; done; ` +
+        `if [[ $__termpolis_t != *[[:cntrl:]]* ]] && (( \${#__termpolis_t} <= 1000 )); then __termpolis_ht=";H;$__termpolis_t"; fi`
+      // bash before 4.4 (macOS's own /bin/bash is 3.2) gets none of these marks in its prompts (HOLD-C R8 HC-8): its readline miscounts
+      // a prompt's invisible characters past the first row of a wrapped prompt and draws the cursor too far right. It prints a plain
+      // prompt mark from PROMPT_COMMAND instead, before the prompt is drawn, which says no ";H": the switch types nothing into it.
+      const mark = `__termpolis_ht=''; if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then __termpolis_ht=';H'; ` +
+        `__termpolis_ps='\\[\\e]7378;\${__termpolis_pn}\${__termpolis_ht}\\a\\]'; __termpolis_p2='\\[\\e]7378;\${__termpolis_pn};2\\a\\]'; ` +
+        `__termpolis_p0='\\e]7378;\${__termpolis_pn};C\\a'; ` +
+        `case "\${PS0-}" in *"$__termpolis_p0") ;; *) PS0="\${PS0-}$__termpolis_p0";; esac; ` +
+        `case "$PS1" in *"$__termpolis_ps") ;; *) PS1="$PS1$__termpolis_ps";; esac; ` +
+        `case "\${PS2-}" in *"$__termpolis_p2") ;; *) PS2="\${PS2-}$__termpolis_p2";; esac; ` +
+        `case "\${OSTYPE-}" in msys*|cygwin*) ${tail};; esac; ` +
+        `else builtin printf '\\033]7378;%s\\007' "\${__termpolis_pn-}"; fi`
       const prior = existing.PROMPT_COMMAND
       // Ours first: if the user's own command errors or exits non-zero, the report has
       // already been written.
-      out.PROMPT_COMMAND = prior ? `${report}; ${prior}` : report
+      out.PROMPT_COMMAND = prior ? `${report}; ${prior}; ${mark}` : `${report}; ${mark}`
       out[BASH_FUNCTION_ENV] = BASH_LUMOPOLIS_FUNCTION
       break
     }
@@ -381,7 +830,10 @@ export function integrationEnv(
       // drawn: $e is ESC, $p the current directory, $g '>'. So the sequence can simply
       // be prefixed to whatever prompt string they already use.
       const prior = existing.PROMPT && existing.PROMPT.trim() ? existing.PROMPT : '$p$g'
-      out.PROMPT = `$e]9;9;$p$e\\${prior}`
+      // The prompt's start and end (OSC 133 A and B) around it, ended by ST: a cmd prompt has no BEL. No prompt mark (HOLD-C R7 H7-3):
+      // PROMPT is in the environment of every program cmd runs, so a nonce in it would be theirs to read, and cmd has no hook for a line
+      // taken. cmd gets no shell keys; this keeps the folder report and the git dot.
+      out.PROMPT = `$e]133;A$e\\$e]9;9;$p$e\\${prior}$e]133;B$e\\`
       if (scriptPath) out[CMD_MACROS_ENV] = `"${scriptPath}"`
       break
     }
@@ -397,7 +849,17 @@ export function integrationEnv(
       if (theirs && theirs !== dir) out[ZSH_USER_ZDOTDIR_ENV] = theirs
       break
     }
-    // fish's file travels in argv (integrationArgs), so it needs nothing here.
+    case 'fish': {
+      // fish's own file travels in argv (integrationArgs). XDG_DATA_DIRS leads fish to its vendor_conf.d file (FISH_VENDOR_SCRIPT), which
+      // takes the nonce and puts XDG_DATA_DIRS back as it was (FISH_XDG_ENV). Not for a Windows path: MSYS2's and Cygwin's fish would not
+      // read it in a list, and terminalManager gives such a fish no nonce.
+      if (!scriptPath || /^[A-Za-z]:[\\/]/.test(scriptPath)) break
+      const dir = scriptPath.slice(0, scriptPath.lastIndexOf('/') + 1) + FISH_DATA_DIR
+      const theirs = existing.XDG_DATA_DIRS
+      out.XDG_DATA_DIRS = `${dir}:${theirs || XDG_DATA_DIRS_DEFAULT}`
+      if (theirs !== undefined) out[FISH_XDG_ENV] = theirs
+      break
+    }
     default:
       break
   }
@@ -427,8 +889,8 @@ export function integrationDisabled(env: Record<string, string | undefined> = pr
 
 /**
  * Does this shell need a file on disk before it can be integrated?
- * The PowerShell family (its prompt wrapper), cmd (its doskey macro), zsh (its ZDOTDIR) and fish (its sourced file);
- * bash and unknown shells are env-only.
+ * The PowerShell family (its prompt wrapper), cmd (its doskey macro), zsh (its ZDOTDIR), fish (its sourced file) and bash
+ * (its rcfile, HOLD-C R8 H8-5); unknown shells have none.
  */
 export function needsScriptFile(kind: ShellKind): boolean {
   return integrationFile(kind) !== null

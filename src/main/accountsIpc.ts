@@ -16,9 +16,10 @@ import { ptyHostReady, spawnInPtyHost } from './ptyHostClient'
 import { endProcessTree, killProcessTree } from './processTree'
 import type { SignInInput, SignInState } from '../shared/signInScreens'
 import { carryTranscript, findTranscript } from './accountCarry'
-import { holdForModel, holdsModelKey, look, releaseModelHold, runAccountSwitch } from './accountSwitch'
-import type { Look, SwitchIO } from './accountSwitch'
-import { agentGone, agentOfLaunch, lookForLimit, noteEnteredLine } from './limitLook'
+import { agentAtFoot, holdForModel, holdsModelKey, look, releaseModelHold, runAccountSwitch } from './accountSwitch'
+import type { Look, SwitchIO, SwitchWiring } from './accountSwitch'
+import { armSwitchIO } from './switchGate'
+import { agentGone, agentOfLaunch, lookForLimit, noteEnteredLine, showsExit } from './limitLook'
 import { setExtraTranscriptRoots } from './conversationIngest'
 import type { ConversationSource } from './conversationIngest'
 import type { LiveStart } from './limitLook'
@@ -78,7 +79,9 @@ export interface AccountsIpcDeps {
    *  started begins. */
   outputEnd?: (terminalId: string) => number
   /** The terminals' buffers and PTYs, for a switch (accountSwitch.ts); none, no switch. */
-  switchIO?: Omit<SwitchIO, 'progress'>
+  /** The switch's IO and the terminals' writer, which the IO is armed with here (switchGate.ts armSwitchIO): only a switch's gate can
+   *  write with it (HOLD-C R5 H5-5). */
+  switchIO?: Omit<SwitchWiring, 'progress'>
   /** For tests: the status commands. */
   signedInNow?: (agent: ProfileAgent, profile: string | null, deps: CheckDeps) => Promise<IdentityCheck>
   setInterval?: (fn: () => void, ms: number) => unknown
@@ -137,8 +140,8 @@ function noteRestarted(terminalId: string): void {
   let restarted = false
   try { restarted = wiring.io?.restarted?.(terminalId) === true } catch { /* no sign read */ }
   if (restarted && !byHand.has(terminalId)) markByHand(terminalId)
-  // The banner is the wrapper's word that Claude Code started again here: a new run, which no typed line starts, while the old run's
-  // exit hint has ended its record. Watched from here like a launch whose options are unknown (CH4-3). The banner says it starts
+  // The banner is the wrapper's word that Claude Code started again here: a new run, which no typed line starts, after the old run's
+  // exit hint, which is no exit (HOLD-C). Watched from here like a launch whose options are unknown (CH4-3). The banner says it starts
   // Claude, so it is a sign seen, not a guess: the record is not `unseen`.
   if (restarted && agentStarts.get(terminalId)?.agent === 'claude') {
     const end = wiring.outputEnd?.(terminalId)
@@ -224,6 +227,9 @@ function startRecord(start: AgentStart, now: number): AgentStart {
  *  of the 32 KB window it retains loses the input box of an agent that has worked a while (F-R2-2). A
  *  terminal that cannot keep one still has its start recorded, and its window is replayed. */
 function setStart(terminalId: string, start: AgentStart): void {
+  // A shell that has reported a prompt before the line: its next report is the shell back, not its first prompt (promptSince).
+  const reported = wiring.io?.reported?.(terminalId)
+  if (reported && (reported.posix || reported.windows)) start.prompted = true
   agentStarts.set(terminalId, start)
   screenReleased.delete(terminalId)
   try { wiring.io?.watch?.(terminalId) } catch { /* replayed from the window then */ }
@@ -454,8 +460,10 @@ function noteLife(terminalId: string, typed: string, now: number, lookNow: () =>
     if (started) {
       setStart(terminalId, started)
       // The conversation of the line just typed is the terminal's now, and the one an earlier launch named is not: a switch before
-      // this session has a turn (no exit hint) must not resume the old one (SAFETY-R3-1). A line the shell edited names none.
-      if (started.agent === 'claude') noteTerminalSession(terminalId, started.unsure ? null : claudeSessionOf(typed).id)
+      // this session has a turn (no exit hint) must not resume the old one (SAFETY-R3-1). A line the shell edited names none, and nor
+      // does one typed over an agent never seen gone, whatever agent it names: it may have gone into that agent (HOLD-C R1).
+      if (started.overUnended) noteTerminalSession(terminalId, null)
+      else if (started.agent === 'claude') noteTerminalSession(terminalId, started.unsure ? null : claudeSessionOf(typed).id)
     } else if (edited) noteUnseenLaunch(terminalId, end, now, lookNow)
   } catch { /* the next look reads it */ }
 }
@@ -472,7 +480,17 @@ function noteUnseenLaunch(terminalId: string, end: number, now: number, lookNow:
   const io = wiring.io
   const prev = agentStarts.get(terminalId)
   if (!io || !prev?.agent) return
-  if (!agentGone(io, terminalId, prev, now, lookNow())) return
+  const l = lookNow()
+  if (!agentGone(io, terminalId, prev, now, l)) {
+    // In a terminal that can't show the agent's exit, an edited line (Up and Enter) not into its live box at the screen's foot may have
+    // run it again, or gone into it: recorded as round 1's typed launch over a record never seen ended, whose switch types nothing
+    // (HOLD-C R2-4). The record before is not read as ended: nothing said so. Nor is any line the agent's own UI at the foot took: a
+    // dialog answered with Down and Enter, a picker's entry chosen, a busy line's Esc, its box (HOLD-C R3, H3-5).
+    if (showsExit(io, terminalId, prev, l) || agentAtFoot(l, prev.agent)) return
+    setStart(terminalId, { at: end, commands: [prev.agent], agent: prev.agent, time: now, unsure: true, overUnended: true })
+    noteTerminalSession(terminalId, null)
+    return
+  }
   prev.ended = true
   setStart(terminalId, { at: end, commands: [prev.agent], agent: prev.agent, time: now, unsure: true, unseen: true })
   if (prev.agent === 'claude') noteTerminalSession(terminalId, null)
@@ -972,7 +990,8 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   const picked = new Map<AccountAgent, string>()
   wiring.send = deps.send
   wiring.outputEnd = deps.outputEnd
-  wiring.io = deps.switchIO
+  const switchIO: Omit<SwitchIO, 'progress'> | undefined = deps.switchIO ? armSwitchIO(deps.switchIO) : undefined
+  wiring.io = switchIO
   wiring.paths = deps.paths
   wiring.env = env
   wiring.fsx = fsx
@@ -1494,7 +1513,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   // The usage-limit chooser's look at a terminal whose screen changed (§8.1): judged here, next to
   // the buffer, with main's record of the agent started there and of the terminal's account.
   handle(ACCOUNTS_IPC.limitLook, (input): LimitLook => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('main has no terminals to look at')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')
@@ -1516,7 +1535,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   })
 
   handle(ACCOUNTS_IPC.switchAccount, async (input): Promise<SwitchOutcome> => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('switching accounts isn\'t available')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')
@@ -1607,7 +1626,7 @@ export function registerAccountsIpc(ipc: AccountsIpcLike, deps: AccountsIpcDeps)
   })
 
   handle(ACCOUNTS_IPC.agySwitch, async (input): Promise<AgyStepOutcome> => {
-    const io = deps.switchIO
+    const io = switchIO
     if (!io) throw new Error('switching accounts isn\'t available')
     const terminalId = typeof input.terminalId === 'string' ? input.terminalId : ''
     if (!terminalId) throw new Error('which terminal?')

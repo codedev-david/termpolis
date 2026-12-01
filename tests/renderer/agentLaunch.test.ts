@@ -12,6 +12,7 @@ import {
   PROMPT_WAIT_MS,
 } from '../../src/renderer/src/lib/agentLaunch'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
+import { dismissLaunch, retryLaunch, useLaunchStalls } from '../../src/renderer/src/lib/launchStall'
 
 describe('agentLaunch', () => {
   beforeEach(() => {
@@ -270,6 +271,158 @@ describe('agentLaunch', () => {
       vi.advanceTimersByTime(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
 
       expect(writeToTerminal).toHaveBeenCalledWith('t1', 'claude\r')
+    })
+  })
+
+  // HOLD-C R8 H8-7 (e), Windows soak 46323573837: an agent typed before the console's reading at its prompt came back (or ahead of the
+  // prompt, as typeahead) had no baseline, and every announce got 409. A Windows launch now types it only once main says the reading is in.
+  describe('a Windows launch waits for the console baseline before it types its agent', () => {
+    const pendingOf = (id: string) => useTerminalStore.getState().terminals.find((t) => t.id === id)?.agentLaunchPending
+    beforeEach(() => {
+      useTerminalStore.setState({ terminals: [{ id: 'w1', name: 'a', color: '', shellType: 'powershell', cwd: 'C:/', fontSize: 1, theme: '', fontFamily: '', agentCommand: 'claude' }] })
+    })
+    const stallOf = (id: string) => useLaunchStalls.getState().stalls[id]
+    const failedOf = (id: string) => useTerminalStore.getState().terminals.find((t) => t.id === id)?.agentLaunchFailed
+    afterEach(() => {
+      __setPlatformForTests(null)
+      delete (window as never as { termpolis?: unknown }).termpolis
+      dismissLaunch('w1')
+      useLaunchStalls.setState({ stalls: {} })
+      useTerminalStore.setState({ terminals: [] })
+    })
+
+    it('typing ahead of the prompt: the flush waits for the baseline at the shell\'s first prompt, and the agent for the one at the prompt the flush drew, pending meanwhile (the Windows soak of 46357186073)', async () => {
+      const answers: Array<(v: unknown) => void> = []
+      const baselineReady = vi.fn(() => new Promise((r) => { answers.push(r) }))
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + 5000)
+      expect(write.mock.calls).toEqual([])
+      expect(baselineReady).toHaveBeenCalledExactlyOnceWith('w1')
+      expect(pendingOf('w1')).toBe(true)
+      answers[0]({ success: true, data: 'ready' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      await vi.advanceTimersByTimeAsync(COMMAND_DELAY_MS + 5000)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(baselineReady).toHaveBeenCalledTimes(2)
+      expect(baselineReady).toHaveBeenLastCalledWith('w1')
+      expect(pendingOf('w1')).toBe(true)
+      answers[1]({ success: true, data: 'ready' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'claude\r']])
+      expect(pendingOf('w1')).toBe(false)
+    })
+
+    // The lead's ruling of 2026-11-30, inverting the test that pinned "still types the agent when the wait answers not ready": main's
+    // cap is no reading, and typing then is the typing-ahead bug on a slow machine. Nothing is typed; the pane's card offers Try again.
+    it.each([
+      ['answers its cap', () => Promise.resolve({ success: true, data: 'timeout' })],
+      ['answers a boolean, not one of main\'s answers', () => Promise.resolve({ success: true, data: true })],
+      ['fails', () => Promise.resolve({ success: false, error: 'x' })],
+      ['rejects', () => Promise.reject(new Error('ipc gone'))],
+      ['throws', () => { throw new Error('no bridge') }],
+    ])('types NOTHING when the wait %s: the card shows, the launch stays pending, and Dismiss leaves it a plain shell marked failed', async (_why, baselineReady) => {
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null, baselineReady })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS + 60_000)
+      expect(write.mock.calls).toEqual([])
+      expect(stallOf('w1')).toEqual({ agent: 'Claude Code', waiting: false })
+      expect(pendingOf('w1')).toBe(true)
+      dismissLaunch('w1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stallOf('w1')).toBeUndefined()
+      expect(failedOf('w1')).toBe(true)
+      expect(pendingOf('w1')).toBe(false)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(write.mock.calls).toEqual([])
+    })
+
+    it('Try again after the cap: a second cap shows the card again with nothing typed, and main\'s ready types the flush, then the line', async () => {
+      const baselineReady = vi.fn()
+        .mockResolvedValueOnce({ success: true, data: 'timeout' })
+        .mockResolvedValueOnce({ success: true, data: 'timeout' })
+        .mockResolvedValueOnce({ success: true, data: 'ready' })
+        .mockResolvedValueOnce({ success: true, data: 'timeout' })
+        .mockResolvedValueOnce({ success: true, data: 'ready' })
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'codex --yolo', shellType: 'powershell' }], { write, accounts: null, baselineReady })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS)
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+      retryLaunch('w1')
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: true })
+      retryLaunch('w1') // pressed again while it waits: no second ask
+      await vi.advanceTimersByTimeAsync(0)
+      expect(baselineReady).toHaveBeenCalledTimes(2)
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(baselineReady).toHaveBeenCalledTimes(2) // no loop: only Try again asks again
+      expect(write.mock.calls).toEqual([])
+      retryLaunch('w1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(stallOf('w1')).toBeUndefined()
+      // The line's own wait hits the cap too: the card again, the line not typed, until Try again finds the flush's prompt read.
+      await vi.advanceTimersByTimeAsync(COMMAND_DELAY_MS)
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+      expect(write.mock.calls).toEqual([['w1', '\r']])
+      expect(pendingOf('w1')).toBe(true)
+      retryLaunch('w1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write.mock.calls).toEqual([['w1', '\r'], ['w1', 'codex --yolo\r']])
+      expect(stallOf('w1')).toBeUndefined()
+      expect(pendingOf('w1')).toBe(false)
+      expect(failedOf('w1')).toBe(false)
+    })
+
+    it('main\'s word that the terminal is gone ends the launch with no card; a terminal closed while the card shows ends it too', async () => {
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'agy', shellType: 'powershell' }], { write, accounts: null, baselineReady: () => Promise.resolve({ success: true, data: 'gone' }) })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(write.mock.calls).toEqual([])
+      expect(useLaunchStalls.getState().stalls).toEqual({})
+      expect(failedOf('w1')).toBe(true)
+      useTerminalStore.setState({ terminals: [{ id: 'w1', name: 'a', color: '', shellType: 'powershell', cwd: 'C:/', fontSize: 1, theme: '', fontFamily: '', agentCommand: 'agy' }] })
+      const ask = vi.fn().mockResolvedValue({ success: true, data: 'timeout' })
+      launchAgents([{ id: 'w1', agentCommand: 'agy', shellType: 'powershell' }], { write, accounts: null, baselineReady: ask })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS)
+      expect(stallOf('w1')).toEqual({ agent: 'Gemini / Antigravity CLI', waiting: false })
+      useTerminalStore.setState({ terminals: [] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stallOf('w1')).toBeUndefined()
+      retryLaunch('w1') // nothing held any more
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(write.mock.calls).toEqual([])
+    })
+
+    it('waits on the preload by default on Windows, and on nothing elsewhere', async () => {
+      const terminalBaselineReady = vi.fn(async () => ({ success: true, data: 'ready' }))
+      ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn(), terminalBaselineReady }
+      __setPlatformForTests('win32')
+      const write = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(terminalBaselineReady.mock.calls).toEqual([['w1'], ['w1']])
+      expect(write).toHaveBeenLastCalledWith('w1', 'claude\r')
+      // A preload without it: no reading can come, so nothing is typed and the card shows.
+      ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn() }
+      const bare = vi.fn()
+      launchAgents([{ id: 'w1', agentCommand: 'codex', shellType: 'powershell' }], { write: bare, accounts: null })
+      await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+      expect(bare).not.toHaveBeenCalled()
+      expect(stallOf('w1')).toEqual({ agent: 'OpenAI Codex', waiting: false })
+      dismissLaunch('w1')
+      terminalBaselineReady.mockClear()
+      for (const platform of ['linux', 'darwin', '']) {
+        __setPlatformForTests(platform)
+        ;(window as never as { termpolis: unknown }).termpolis = { writeToTerminal: vi.fn(), claudeTrustWorkspace: vi.fn(), terminalBaselineReady }
+        const w = vi.fn()
+        launchAgents([{ id: 'w1', agentCommand: 'codex', shellType: 'bash' }], { write: w, accounts: null })
+        vi.advanceTimersByTime(SHELL_SETTLE_MS + COMMAND_DELAY_MS)
+        expect(w).toHaveBeenLastCalledWith('w1', 'codex\r')
+      }
+      expect(terminalBaselineReady).not.toHaveBeenCalled()
     })
   })
 
@@ -595,12 +748,14 @@ describe('agentLaunch', () => {
       expect(read.mock.calls.every((c) => c[0] === 'p1')).toBe(true)
     })
 
-    // Windows' console keeps what is typed before PowerShell reads it, with its Enter, so its
-    // launch stays on the timer.
+    // Windows' console keeps what is typed before PowerShell reads it, with its Enter, so its launch does not read for the prompt; on
+    // Windows it waits only on main's console baseline (HOLD-C R8 H8-7), here answering ready at once.
     it.each([['win32'], ['']])('does not wait on platform %j', async (platform) => {
       __setPlatformForTests(platform)
       const read = reads('')
       bridge(read)
+      const bridged = (window as never as { termpolis: Record<string, unknown> }).termpolis
+      bridged.terminalBaselineReady = vi.fn(async () => ({ success: true, data: 'ready' }))
       const write = vi.fn()
       launchAgents([{ id: 'p1', agentCommand: 'claude', shellType: 'powershell' }], { write, accounts: null })
       await vi.advanceTimersByTimeAsync(SHELL_SETTLE_MS + COMMAND_DELAY_MS)

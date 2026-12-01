@@ -143,7 +143,8 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { proofView } from './agentProof'
+import { spawnTerminal, killTerminal, writeToTerminal, noteTerminalWritten, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -782,7 +783,7 @@ import {
   accountSettingsEnv, codexHomeFor, connectedProfileTargets, endAccountSignIns, forgetTerminalAccount, isTerminalAccountConnected,
   firstPromptTerminal, noteSwarmWorker, noteTypedInput, noteWorkerCommand, noteWorkerInput, registerAccountsIpc, resolveAccountTarget, resolveLaunchTarget, withLimitChooser, workerStopCarried,
 } from './accountsIpc'
-import { relaunchLockReason, locks as relaunchLocks } from './accountSwitch'
+import { relaunchLockReason, locks as relaunchLocks, releaseLease, takeLease } from './accountSwitch'
 import { onFirstPrompt } from './primerSessionGuard'
 import { isTerminalAnswer } from '../shared/terminalAnswers'
 import { AGENT_INTEGRATION_IPC, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
@@ -1187,6 +1188,14 @@ ipcMain.handle('terminal:shell-alone', async (_, { id }: { id?: unknown } = {}) 
   return ok(await terminalShellAlone(id).catch(() => null))
 })
 
+// HOLD-C R8 H8-7 (e): a Windows launch waits on this before it types its agent, so the console was read with the shell alone at the
+// prompt the agent's line lands at, the baseline its announce is weighed against. It reads what main already holds; it asks the OS nothing.
+// A failed wait is no reading: 'timeout', on which the launch types nothing.
+ipcMain.handle('terminal:baseline-ready', async (_, { id }: { id?: unknown } = {}) => {
+  if (typeof id !== 'string' || !id) return err('Invalid terminal id')
+  return ok(await terminalBaselineReady(id).catch(() => 'timeout' as const))
+})
+
 ipcMain.handle('terminal:kill', async (_, { id }) => {
   try {
     killTerminal(id)
@@ -1310,6 +1319,8 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // picker's own writes carry the key of its hold (§7.5). xterm's answers to a query (the cursor
   // position, device attributes, a colour) are no keys: the agent starting under the lock asked for
   // them and may wait on them (SW5-2).
+  // A prompt Termpolis is sending there (submit_prompt, the phone's) holds it as one, from its first key to its Enter: nothing else types
+  // between them meanwhile (HOLD-C R5 H5-4).
   if (!written && !isTerminalAnswer(data) && relaunchLockReason(id, Date.now(), key)) return
   // The launch patterns below read what was typed or pasted, so a paste's bracketed-paste
   // markers come off first (see stripPasteMarkers). `data` itself still goes to the PTY as is.
@@ -1441,7 +1452,9 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   } catch { /* watching must never break the terminal */ }
 
   // ALWAYS. Unmodified. Never withheld. This is the "don't touch" half of the contract.
+  // A write the host made is counted all the same (terminalManager.ts noteTerminalWritten): the launch's wait for its prompt reads it.
   if (!written) writeToTerminal(id, data)
+  else noteTerminalWritten(id)
   // Which account the terminal's agents run on, as typed: Termpolis's own launch line, or a line
   // typed by hand that changes it (accountsIpc.ts).
   // The raw data, not `typed`: a paste's markers say its line breaks are text, not Enters (accountsIpc.ts gatherLines).
@@ -3897,7 +3910,20 @@ registerAccountsIpc(ipcMain, {
     atShell: (terminalId) => isShellInForeground(terminalId),
     // The OS's full word on whether the agent is gone, asked at the moments that need it (a switch's
     // exit), never polled: the same read as the model switch's and write_to_terminal's submit's.
-    shellAlone: (terminalId) => terminalShellAlone(terminalId),
+    shellAlone: (terminalId, fresh) => terminalShellAlone(terminalId, fresh),
+    // The last of those answers, which the usage-limit look reads and never asks for (HOLD-C R1).
+    aloneSince: (terminalId, since) => shellAloneSince(terminalId, since),
+    // Who holds the terminal's input, asked fresh, and the state of its verified prompt marks: what the switch's gate authorizes each key
+    // on (HOLD-C R5 H5-1W/U).
+    inputHolder: (terminalId) => terminalInputHolder(terminalId),
+    promptState: (terminalId) => terminalPromptState(terminalId),
+    conpty: process.platform === 'win32',
+    // Why the gate refused a key, in app.log, which the account-chooser e2e prints when a switch fails (HOLD-C R6 H6-5).
+    log: (line) => { console.warn(line) },
+    // cmd gets no key (HOLD-C R7 H7-3), and an agent key needs a pid proven to be the agent's (H7-5, agentProof.ts).
+    shell: (terminalId) => terminalShellKind(terminalId),
+    agentProof: (terminalId) => proofView(terminalId),
+    noteLaunch: (terminalId, holder) => noteLaunch(terminalId, holder),
   },
   checkCwd: () => {
     const dir = join(app.getPath('userData'), 'account-checks')
@@ -4673,6 +4699,10 @@ async function semanticPoolOptions(
 
     // Start MCP server for AI agent integration
     const mcpHandlers: McpToolHandlers = {
+      // The agent's Termpolis MCP adapter says which terminal it runs in, that spawn's value and its parent's pid: proof (i) of who holds
+      // the input there (HOLD-C R7 H7-5, R8 H8-3), kept only where the OS shows the pid as that terminal's; the switch's gate still needs
+      // the OS to show that pid holding the input.
+      noteAgent: (terminalId, spawn, pid) => announceAgent(terminalId, spawn, pid),
       listTerminals: () => {
         const session = loadSession()
         return remoteTerminals.merge(session.terminals.map(t => ({ id: t.id, name: t.name, shellType: t.shellType, cwd: t.cwd })))
@@ -4749,6 +4779,12 @@ async function semanticPoolOptions(
       terminalSize: (terminalId) => getTerminalSize(terminalId),
       outputOffset: (terminalId) => readOutputFrom(terminalOutputBuffers, terminalId, 0).nextOffset,
       relaunchLock: (terminalId) => relaunchLockReason(terminalId),
+      // A prompt's lease on its terminal, from its first key to its Enter (HOLD-C R5 H5-4).
+      takeTerminal: (terminalId, ms) => {
+        const now = Date.now()
+        const lease = takeLease(terminalId, 'submit', now, now + ms)
+        return lease ? { held: () => lease.held(), release: () => releaseLease(lease) } : (relaunchLockReason(terminalId, now) ?? 'a switch is already running in this terminal')
+      },
       carriedStop: (terminalId) => workerStopCarried(terminalId),
       shellAlone: (terminalId) => terminalShellAlone(terminalId),
       runAndWait: async ({ command, cwd, shell, timeoutMs }) => {
@@ -5784,7 +5820,7 @@ async function semanticPoolOptions(
       // `prepare`: what opening a terminal looks up (the folder, the shell integration script, the bundled tools) is asked
       // on the thread pool before the spawn, as terminal:create does for a click: a workflow step, an agent step and an
       // agent's run_and_wait each open a terminal, and none of them may stall the thread that echoes the user's typing.
-      const wfSpawn = { spawnTerminal, writeToTerminal, killTerminal, prepare: (exe: string, cwd: string) => prepareSpawn(cwd, exe) }
+      const wfSpawn = { spawnTerminal, writeToTerminal, killTerminal, prepare: (exe: string, cwd: string) => prepareSpawn(cwd, exe), relaunchLock: (id: string) => relaunchLockReason(id) }
       // Command steps store a logical shell TYPE ('bash'|'powershell'|...).
       // node-pty needs a concrete executable — bare 'bash' throws "File not
       // found" on Windows — so resolve the type to a real path before spawning.

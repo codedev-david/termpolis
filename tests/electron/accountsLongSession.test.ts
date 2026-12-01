@@ -5,23 +5,25 @@
 // A terminal Termpolis watches now keeps its screen as the output draws it (watchScreen), and the reads
 // use it; the window stays for the offset reads.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { atIdleBox, liveness, look, runAccountSwitch } from '../../src/main/accountSwitch'
+import { atIdleBox, liveness, look, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import {
-  appendOutput, liveScreen, readOutputFrom, readOutputTail, resizeScreen, watchScreen,
+  appendOutput, liveScreen, readOutputFrom, readOutputTail, reportedFamilies, resizeScreen, watchScreen,
 } from '../../src/main/terminalOutputBuffer'
 import type { OutputBuffers } from '../../src/main/terminalOutputBuffer'
 import { stopKind } from '../../src/shared/agentStatusDetector'
 import { COLS, PAST_THE_WINDOW, ROWS, claudeTurn, limitReply, paintClaude, working } from './_longRun'
-import { FakeTerminal, keys } from './_switchTerminal'
+import { FakeTerminal, keys, arm } from './_switchTerminal'
 import { _resetTerminalAccountsForTest, noteTypedInput, registerAccountsIpc } from '../../src/main/accountsIpc'
 import { ACCOUNTS_IPC } from '../../src/shared/agentAccounts'
 import type { LimitLook } from '../../src/shared/accountLimits'
 import { createSandbox } from './_agentIntegrationManagerFixture'
 import type { Sandbox } from './_agentIntegrationManagerFixture'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
+// The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
+const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 
 const ID = 't1'
 
@@ -132,9 +134,11 @@ describe('switching an agent that has worked past the window (F-R2-2)', () => {
 
   async function switchIt(main: 'window' | 'kept') {
     const t = new FakeTerminal({ agent: 'claude', family: 'posix', start: 'idle', exit: 'hint', main, worked: 40_000 })
+    // Recorded as main records it (accountsIpc.ts setStart): the shell had reported its prompt when the line went in, so the marks count
+    // from the line though it has left the window (switchGate.ts markFloor, HOLD-C R5).
     const outcome = await runAccountSwitch(
       { terminalId: 't1', targetId: B.id, shellType: 'gitbash' },
-      { io: t.io(), target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()] }, newSessionId: () => NEW_ID, record: () => undefined },
+      { io: t.io(), target: B, agent: 'claude', start: { at: t.launchedAt, commands: [t.launchLine()], prompted: true }, newSessionId: () => NEW_ID, record: () => undefined },
     )
     return { t, outcome }
   }
@@ -216,6 +220,7 @@ describe('accounts:limit-look on a terminal whose agent worked past the window (
         size: () => size,
         screen: (id) => liveScreen(buffers, id),
         watch: (id) => { watchScreen(buffers, id, size) },
+        reported: (id) => reportedFamilies(buffers, id),
         write: () => undefined,
         sleep: async () => undefined,
         now: () => clock,
@@ -259,11 +264,16 @@ describe('accounts:limit-look on a terminal whose agent worked past the window (
     expect(stopKind(seen.status)).toBeNull()
   })
 
-  it('reads the agent as gone once it has exited and its shell is back', async () => {
+  // The shell's own prompt report after the agent's start is the word that it is back; a prompt that reports nothing is only
+  // drawn, and the screen alone never ends the agent (HOLD-C, signoff-decisions.md 2026-11-28).
+  it('reads the agent as gone once it has exited and its shell reports its prompt, and not on a prompt only drawn', async () => {
+    const REPORT = '\x1b]7;file://host/tmp/project\x07'
+    const HINT = `\x1b[${ROWS};1H\r\nResume this session with:\r\nclaude --resume 3f2a9c1e-5b7d-4e8f-a012-3456789abcde\r\n`
+    appendOutput(buffers, 't1', REPORT)
     aTurn()
-    // It exits below its box: the hint is at the screen's foot with the box above it, and the shell's prompt after.
-    appendOutput(buffers, 't1', `\x1b[${ROWS};1H\r\nResume this session with:\r\nclaude --resume 3f2a9c1e-5b7d-4e8f-a012-3456789abcde\r\n$ `)
-    const seen = await lookAt()
-    expect(seen.live).toBe(false)
+    appendOutput(buffers, 't1', HINT + '$ ')
+    expect((await lookAt()).live).toBe(true)
+    appendOutput(buffers, 't1', `\r\n${REPORT}$ `)
+    expect((await lookAt()).live).toBe(false)
   })
 })

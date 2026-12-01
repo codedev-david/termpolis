@@ -28,6 +28,7 @@ import type { AccountRowView, AccountsView, ProfileAgent } from '../../../shared
 import { limitKindOf, limitTargets, parseResetsAt, resetTextOf, unofferedLoginOwner } from '../../../shared/accountLimits'
 import type { LimitKind, LimitTarget, TargetCheck } from '../../../shared/accountLimits'
 import type { AgentStatusResult } from '../../../shared/agentStatusDetector'
+import { refusalWords } from '../../../shared/accountSwitch'
 import type { SwitchOutcome } from '../../../shared/accountSwitch'
 import { checkSignIn, runSwitch } from './accountSwitchFlow'
 import { workerBlocker } from './accountsView'
@@ -35,6 +36,7 @@ import type { SwitchDeps } from './accountSwitchFlow'
 import { recentCheck } from './limitChooser'
 import { osNotify, setSwarmStopOffer } from './limitWatch'
 import { carryIfStopped, carryWorkerStop, reportWorkerStop, setSwarmWorkingAgain, stopMark } from './swarmStopReports'
+import type { AfterExit } from './swarmStopReports'
 import type { SwarmWorker } from './swarmStopReports'
 import type { AccountsAPI, SwarmAPI, TerminalSession } from '../types'
 import { isAutoPrimerEnabled } from '../hooks/useAutoPrimer'
@@ -205,7 +207,7 @@ async function tell(deps: RestartDeps, content: string): Promise<void> {
 /** v1.54.0's close-and-reassign, for a worker whose offer ended without a restart. Never while a
  *  relaunch holds the worker (R16): it looks again when the lock lets go. And not at all for a
  *  worker the conductor closed meanwhile: there is nothing left to close. */
-async function reassign(w: RestartWorker, deps: RestartDeps, afterExit?: string): Promise<void> {
+async function reassign(w: RestartWorker, deps: RestartDeps, afterExit?: AfterExit): Promise<void> {
   const s = deps.store()
   if (!s.terminals.some((t) => t.id === w.terminalId)) {
     await closedBefore(w, deps)
@@ -220,15 +222,18 @@ async function reassign(w: RestartWorker, deps: RestartDeps, afterExit?: string)
   await reportWorkerStop(w, { status: 'blocked', summary: w.summary }, afterExit)
 }
 
-/** Why a restart that failed ended with the worker's agent already exited, in a few words for the conductor; undefined for an outcome
- *  that left the agent where it was (busy, still running, not confirmed gone, refused), whose screen still shows the limit. */
-function exitedWhy(o: SwitchOutcome): string | undefined {
+/** Why a restart that failed ended with the worker's limit off its screen, in a few words for the conductor: its agent exited, or the
+ *  relaunch went out and answered "not found" with nothing proving the agent exited (mayRun, HOLD-C R2-3); undefined for an outcome
+ *  that left the agent where it was (busy, still running, not confirmed gone before the relaunch, refused), whose screen still shows
+ *  the limit. */
+function exitedWhy(o: SwitchOutcome): AfterExit | undefined {
   switch (o.kind) {
-    case 'didnt-start': return o.otherShell ? 'a shell of another kind took the terminal\'s place' : 'the account line never showed, so nothing was entered'
-    case 'sign-in': return 'the other account\'s sign-in has expired'
-    case 'asks-user': return 'it stopped at a question only a person can answer'
-    case 'no-outcome': return 'nothing showed within 30 seconds'
-    case 'resume-not-found': return 'the other account could not start it'
+    case 'didnt-start': return { why: o.otherShell ? 'a shell of another kind took the terminal\'s place' : 'the account line never showed, so nothing was entered' }
+    case 'sign-in': return { why: 'the other account\'s sign-in has expired' }
+    case 'asks-user': return { why: 'it stopped at a question only a person can answer' }
+    case 'no-outcome': return { why: 'nothing showed within 30 seconds' }
+    case 'resume-not-found': return { why: 'the other account could not start it' }
+    case 'exit-unconfirmed': return o.relaunched ? { why: 'not found: the other account found no saved session for it', mayRun: true } : undefined
     default: return undefined
   }
 }
@@ -632,6 +637,12 @@ export async function restartOn(groupId: string, targetId: string, deps: Restart
   }
 }
 
+/** A worker's line with the gate's reason and what it left typed after it (HOLD-C R7 H7-6). */
+function withRefusal(text: string, o: Parameters<typeof refusalWords>[0]): string {
+  const words = refusalWords(o)
+  return words ? `${text} ${words}` : text
+}
+
 /** What a restart that didn't happen says of a worker, for the offer's line. A worker has no pane of
  *  its own (it is hidden) and the offer has no buttons for it: so this is a statement of what happened
  *  and where the worker is now, never a question or something for the user to do in a terminal. */
@@ -639,8 +650,8 @@ export function failureText(o: SwitchOutcome, agent: ProfileAgent, target: Accou
   const name = ACCOUNT_AGENT_LABEL[agent]
   switch (o.kind) {
     case 'busy': return `${name} was working, so Termpolis typed nothing and left it as it was.`
-    case 'unknown-exit': return o.osSees ? 'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`
-    case 'exit-unconfirmed': return o.osSees ? `${name} didn't confirm it exited, and the operating system still shows a program running in this worker's terminal, so Termpolis typed nothing more.` : `${name} didn't confirm it exited, so Termpolis typed nothing more.`
+    case 'unknown-exit': return withRefusal(o.osSees ? 'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing.' : `Termpolis couldn't tell whether ${name} is still running, so it typed nothing.`, o)
+    case 'exit-unconfirmed': return withRefusal(o.osSees ? `${name} didn't confirm it exited, and the operating system still shows a program running in this worker's terminal, so Termpolis typed nothing more.` : `${name} didn't confirm it exited, so Termpolis typed nothing more.`, o)
     case 'agent-alive': return `${name} didn't exit: the account line showed in its own input, so Termpolis took it back out and entered nothing.`
     case 'didnt-start': return o.otherShell ? 'This worker\'s shell is of another kind than the one Termpolis types for, so nothing was entered.' : 'The account line never showed, so nothing was entered.'
     case 'resume-not-found': return `${target.label} can't see that conversation.`
@@ -686,7 +697,8 @@ async function restartWorker(w: RestartWorker, agent: ProfileAgent, target: Acco
   let outcome: SwitchOutcome
   try {
     outcome = await runSwitch(term, agent, target, confirmed ? { confirmedCarry: true } : {}, deps, 'usage limit, swarm worker')
-    // The target can't see the conversation: a new session in place, as Codex's path (c).
+    // The target can't see the conversation and the shell is proven back at its prompt (main says resume-not-found only then;
+    // an agent that may still be up is exit-unconfirmed, HOLD-C R1 F1 and its residual): a new session in place, as Codex's path (c).
     if (outcome.kind === 'resume-not-found') outcome = await runSwitch(term, agent, target, { assumeExited: true, fresh: true, ...(confirmed ? { confirmedCarry: true } : {}) }, deps, 'usage limit, swarm worker')
   } finally {
     deps.store().endRelaunch(w.terminalId)

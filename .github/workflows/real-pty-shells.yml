@@ -1,0 +1,108 @@
+name: Real-PTY shells
+
+# The shells Termpolis integrates, started for real on a node-pty exactly as terminalManager starts them, and the account switch's gate
+# typing into them (HOLD-C R7 H7-7): tests/electron/shellIntegrationSpawn.test.ts (bash, zsh and fish: the prompt, accepted and
+# continuation marks, the long prompt, the nonce in no child's environment) and shellIntegrationSpawn.win.test.ts (Windows PowerShell,
+# Git Bash and cmd), and realPtyHarness.test.ts (the real-shell tests' harness: each bash it runs, started with its exact argv, is alive
+# and prints verified prompt marks, HOLD-C R8), and zshAutosuggest.test.ts (zsh-autosuggestions at a pinned commit, the account switch
+# typed under its suggestion through zsh's buffer mark, HOLD-C R8 option (b); Linux and macOS). Each file skips the shells of the other OS. Every OS runs them five times over, with no retry, so a test that only
+# passes on a second try fails the run. zsh and fish are installed (macOS ships zsh), and a missing one fails the run, never skips it.
+#
+# Dispatch: gh workflow run real-pty-shells.yml --ref <branch> [-f runs=5]. It also runs on a push to a batch/ branch that touches the
+# shell integration, the switch gate or these tests, since a workflow_dispatch only shows up once the file is on main.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: How many times to run the suites on each OS
+        required: false
+        default: '5'
+  push:
+    branches: ['batch/**']
+    paths:
+      - src/main/shellIntegration.ts
+      - src/main/switchGate.ts
+      - src/shared/terminalScreen.ts
+      - tests/electron/shellIntegrationSpawn*.ts
+      - tests/electron/realPtyHarness.test.ts
+      - tests/electron/_realPty.ts
+      - tests/electron/_promptMarkRoundTrip.ts
+      - tests/electron/zshAutosuggest.test.ts
+      - .github/workflows/real-pty-shells.yml
+
+jobs:
+  shells:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npm install && break
+            echo "npm install failed (attempt $i), cleaning cache and retrying..."
+            npm cache clean --force || true
+            sleep 10
+          done
+      # node-pty forks through its prebuilt spawn-helper on macOS, which npm can extract without +x (test.yml's unit job has the same step).
+      - name: Fix spawn-helper permissions (macOS)
+        if: matrix.os == 'macos-latest'
+        run: find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
+      - name: Install zsh and fish (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh fish
+          zsh --version && fish --version
+      - name: Install fish (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew install fish
+          zsh --version && fish --version
+      # zsh-autosuggestions v0.7.1 at its commit, for zshAutosuggest.test.ts, which fails (never skips) where this says it is there.
+      - name: zsh-autosuggestions at a pinned commit (Linux and macOS)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/zsh-autosuggestions"
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth 1 https://github.com/zsh-users/zsh-autosuggestions e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
+          git -C "$dir" checkout -q FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
+          echo "TERMPOLIS_ZSH_AUTOSUGGEST=$dir" >> "$GITHUB_ENV"
+          echo "TERMPOLIS_ZSH_AUTOSUGGEST_REQUIRED=1" >> "$GITHUB_ENV"
+      - name: Real-PTY suites, each run with no retry
+        shell: bash
+        env:
+          RUNS: ${{ inputs.runs || '5' }}
+        run: |
+          fails=0
+          for i in $(seq 1 "$RUNS"); do
+            echo "::group::run $i of $RUNS"
+            if npx vitest run tests/electron/shellIntegrationSpawn.test.ts tests/electron/shellIntegrationSpawn.win.test.ts tests/electron/realPtyHarness.test.ts tests/electron/zshAutosuggest.test.ts \
+                --retry=0 --reporter=verbose --reporter=json --outputFile.json="real-pty-$i.json"; then
+              echo "run $i passed"
+            else
+              echo "::error::run $i of $RUNS failed"
+              fails=$((fails + 1))
+            fi
+            echo "::endgroup::"
+          done
+          echo "$fails of $RUNS runs failed"
+          test "$fails" -eq 0
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-pty-${{ matrix.os }}
+          path: real-pty-*.json
+          retention-days: 7

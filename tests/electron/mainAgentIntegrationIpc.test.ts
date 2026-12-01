@@ -119,6 +119,11 @@ const H = vi.hoisted(() => {
     getTerminalSize: vi.fn((_id: string): { cols: number; rows: number } | null => null),
     isShellInForeground: vi.fn((_id: string): boolean | null => null),
     terminalShellAlone: vi.fn(async (_id: string): Promise<boolean | null> => null),
+    shellAloneSince: vi.fn((_id: string, _since: number): boolean | null => null),
+    terminalInputHolder: vi.fn(async (_id: string): Promise<{ shell: boolean } | null> => null),
+    terminalPromptState: vi.fn((_id: string): { marks: number; entered: boolean; hooked: boolean; path: string | null } | null => null),
+    takeLease: vi.fn((_id: string, _kind: string, _now?: number, _until?: number): null | { held: () => boolean } => null),
+    releaseLease: vi.fn(),
     mcpHandlers: null as null | Record<string, (...a: any[]) => any>,
     getProxyEnv: vi.fn((_env: unknown, _settingsEnv?: unknown): Record<string, string> | null => null),
     mkdirSync: vi.fn(),
@@ -281,6 +286,9 @@ vi.mock('../../src/main/terminalManager', () => ({
   getTerminalSize: H.getTerminalSize,
   isShellInForeground: H.isShellInForeground,
   terminalShellAlone: H.terminalShellAlone,
+  shellAloneSince: H.shellAloneSince,
+  terminalInputHolder: H.terminalInputHolder,
+  terminalPromptState: H.terminalPromptState,
 }))
 vi.mock('../../src/main/shellDetector', () => ({ detectAvailableShells: mockDetectAvailableShells }))
 vi.mock('../../src/main/sessionStore', () => ({ loadSession: mockLoadSession, loadRestoreSession: mockLoadRestoreSession, saveSession: mockSaveSession }))
@@ -461,7 +469,7 @@ vi.mock('../../src/main/accountsIpc', () => ({
   endAccountSignIns: vi.fn(),
 }))
 // The switch's lock, so a test can hold a terminal as a switch would.
-vi.mock('../../src/main/accountSwitch', () => ({ relaunchLockReason: H.relaunchLockReason, locks: Object.assign(new Map(), { onChange: () => {} }) }))
+vi.mock('../../src/main/accountSwitch', () => ({ relaunchLockReason: H.relaunchLockReason, takeLease: H.takeLease, releaseLease: H.releaseLease, locks: Object.assign(new Map(), { onChange: () => {} }) }))
 // The git-root probe, so a test can say what `git rev-parse --show-toplevel` answered.
 vi.mock('../../src/main/gitCommand', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/gitCommand')>()),
@@ -977,6 +985,30 @@ describe('Settings ▸ Accounts wiring', () => {
     H.relaunchLockReason.mockImplementation(() => null)
   })
 
+  it('gives a prompt being sent the terminal\'s lease for its time, or the reason it is held (HOLD-C R5 H5-4)', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(9000)
+    try {
+      const lease = { held: vi.fn(() => true) }
+      H.takeLease.mockReturnValueOnce(lease)
+      const hold = H.mcpHandlers!.takeTerminal('t-send', 5000)
+      expect(H.takeLease).toHaveBeenLastCalledWith('t-send', 'submit', 9000, 14000)
+      expect(hold.held()).toBe(true)
+      expect(lease.held).toHaveBeenCalled()
+      hold.release()
+      expect(H.releaseLease).toHaveBeenLastCalledWith(lease)
+      // Held by a switch: its words; held with no reason left by the time it is asked, the switch's.
+      H.takeLease.mockReturnValueOnce(null)
+      H.relaunchLockReason.mockReturnValueOnce('held')
+      expect(H.mcpHandlers!.takeTerminal('t-send', 5000)).toBe('held')
+      expect(H.relaunchLockReason).toHaveBeenLastCalledWith('t-send', 9000)
+      H.takeLease.mockReturnValueOnce(null)
+      expect(H.mcpHandlers!.takeTerminal('t-send', 5000)).toBe('a switch is already running in this terminal')
+    } finally {
+      now.mockRestore()
+      H.relaunchLockReason.mockImplementation(() => null)
+    }
+  })
+
   it('lets xterm\'s answers to the starting agent\'s queries through a switch\'s hold, and nothing typed (SW5-2)', () => {
     const write = (data: string) => { for (const h of ipcOnHandlers.get('terminal:write') ?? []) h({}, { id: 't-held', data }) }
     H.relaunchLockReason.mockImplementation((id: string) => (id === 't-held' ? 'held' : null))
@@ -1050,9 +1082,30 @@ describe('Settings ▸ Accounts wiring', () => {
     // its exit and the model switch and submit ask at theirs; main hands it the terminal's own.
     H.terminalShellAlone.mockResolvedValueOnce(true)
     expect(await io.shellAlone!('t-sw')).toBe(true)
-    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw')
+    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', undefined)
+    // The switch's gate asks for a fresh answer, never the Windows helper's cached one (HOLD-C R4, H4-2).
+    H.terminalShellAlone.mockResolvedValueOnce(false)
+    expect(await io.shellAlone!('t-sw', true)).toBe(false)
+    expect(H.terminalShellAlone).toHaveBeenLastCalledWith('t-sw', true)
     H.terminalShellAlone.mockResolvedValueOnce(null)
     expect(await io.shellAlone!('t-sw')).toBeNull()
+    // The last of those answers, kept with when it was asked, which the usage-limit look reads and never asks for (HOLD-C R1).
+    H.shellAloneSince.mockReturnValueOnce(true)
+    expect(io.aloneSince!('t-sw', 4000)).toBe(true)
+    expect(H.shellAloneSince).toHaveBeenLastCalledWith('t-sw', 4000)
+    // Who holds the input, asked fresh of the OS, and the verified prompt marks' state: what the gate authorizes a key on (HOLD-C R5 H5-1W/U).
+    H.terminalInputHolder.mockResolvedValueOnce({ shell: false })
+    expect(await io.inputHolder!('t-sw')).toEqual({ shell: false })
+    expect(H.terminalInputHolder).toHaveBeenLastCalledWith('t-sw')
+    H.terminalPromptState.mockReturnValueOnce({ marks: 2, entered: true, hooked: true, path: null })
+    expect(io.promptState!('t-sw')).toEqual({ marks: 2, entered: true, hooked: true, path: null })
+    expect(H.terminalPromptState).toHaveBeenLastCalledWith('t-sw')
+    expect(io.conpty).toBe(process.platform === 'win32')
+    // Why the gate refused a key goes to main's log, which app.log keeps (HOLD-C R6 H6-5).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    io.log!('[switch gate] t-sw: shell key refused: no-hook')
+    expect(warn).toHaveBeenCalledWith('[switch gate] t-sw: shell key refused: no-hook')
+    warn.mockRestore()
     vi.useFakeTimers()
     const slept = io.sleep(250)
     vi.advanceTimersByTime(250)

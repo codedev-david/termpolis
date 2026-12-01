@@ -352,6 +352,36 @@ describe('cloneRepo', () => {
     expect(rename).not.toHaveBeenCalled()
   })
 
+  // A slow sign-in failure inside the deadline is told as the sign-in it is, as soon as git says so: git's answer at 11 s, of a
+  // 60 s deadline, surfaces within a second of it, and only git still running at the deadline is the timeout (Codex R3 MINOR,
+  // the bound worldGitHttps.test.ts had on the real git, kept here on a clock the test moves).
+  it.each([
+    [11_000, AUTH_MESSAGE],
+    [60_000, TIMEOUT_MESSAGE],
+  ])('git that answers a sign-in failure at %i ms of a 60 s deadline gives its message within a second', async (elapsed, expected) => {
+    // The clock is the fake timers' own: whatever the clone waits on before it answers (a timer, its sleep) moves it on, so an
+    // answer held back past git's shows as time gone by (HOLD-C R1 F4: the bound could not fail while nothing moved the clock).
+    // The clock only moves forward: git's clone answers at `elapsed`, and a later git call (the login-helper check) takes no time.
+    vi.useFakeTimers({ now: 0 })
+    try {
+      const { deps } = mkDeps({
+        now: () => Date.now(),
+        sleep: async (ms) => { vi.setSystemTime(Date.now() + ms) },
+        timeoutMs: 60_000,
+        execFile: async () => {
+          vi.setSystemTime(Math.max(Date.now(), elapsed))
+          return { code: 1, stderr: "fatal: could not read Username for 'https://github.com': terminal prompts disabled" }
+        }
+      })
+      const answer = cloneRepo(URL1, undefined, deps)
+      await vi.runAllTimersAsync()
+      expect(await answer).toMatchObject({ ok: false, error: expected })
+      expect(Date.now() - elapsed).toBeLessThanOrEqual(1000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a shorter timeoutMs from the caller sets the deadline; without one it is the full 5 minutes', async () => {
     let t = 0
     const timeouts: number[] = []

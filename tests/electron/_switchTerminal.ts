@@ -5,8 +5,16 @@
 // or none, as David's Git Bash. It answers what the switch types the way each program would, and
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
-import type { SwitchIO } from '../../src/main/accountSwitch'
+import { typeAtPrompt } from '../../src/main/accountSwitch'
+import type { SwitchIO, SwitchWiring, Typed } from '../../src/main/accountSwitch'
+import { armSwitchIO, nextDraft } from '../../src/main/switchGate'
+import type { SwitchGate } from '../../src/main/switchGate'
+import type { InputHolder, PsRow } from '../../src/main/shellAlone'
+import type { AgentClaim, ProofView } from '../../src/main/agentProof'
+import type { PromptState } from '../../src/main/shellIntegration'
+import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
+import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
 
 const E = '\x1b'
@@ -28,6 +36,13 @@ export interface TermScript {
   family: Family
   /** The shell reports its prompts. Default true. */
   reports?: boolean
+  /** The shell's integration prints its verified prompt mark after its report (shellIntegration.ts PROMPT_MARK, HOLD-C R4), as bash and
+   *  PowerShell do; cmd has none. Default true wherever it reports, but cmd. */
+  marks?: boolean
+  /** The shell's integration has its accepted-line hook (HOLD-C R6 H6-1, H6-3): bash and PowerShell print `;H` in their prompt mark and an
+   *  accepted mark as they take each line; cmd with Termpolis's own PROMPT prints its folder in the mark (`;P;C:\repo`). False: a shell
+   *  without it (PowerShell with no PSReadLine, bash 3.2, cmd with a PROMPT of its own), whose mark is plain. Default true. */
+  hooked?: boolean
   start: Start
   /** What the agent does with its exit command: exits with its hint, exits with none, ignores it,
    *  or never shows what is typed into its box. */
@@ -93,6 +108,8 @@ export interface TermScript {
   email?: string
   /** agy, started bare: draws neither its box nor its sign-in (it hangs). */
   agyHangs?: boolean
+  /** The agent's Termpolis MCP server reported its pid (agentProof.ts, HOLD-C R7 H7-5). Default true; false: no proof but a launch's. */
+  proof?: boolean
   /** macOS and Linux: the PTY's foreground process can be read (isShellInForeground), and is the
    *  shell once the agent exited. Otherwise the switch has no such read, as on Windows. */
   foreground?: boolean
@@ -109,9 +126,10 @@ export interface TermScript {
   /** With `teardownMs`, the hint is printed only when the process is gone (after the hooks). */
   hintAfterTeardown?: boolean
   /** What the OS says about the terminal (shellAlone.ts): `tells` (true once only the shell is
-   *  left), `blind` (it cannot tell), `flaky` (cannot tell once in a while). Absent: the switch has
-   *  no such read. */
-  os?: 'tells' | 'blind' | 'flaky'
+   *  left), `blind` (it cannot tell), `flaky` (cannot tell at every third ask), `none` (the switch has
+   *  no such read). Absent: `tells`, as main wires it on every platform; the switch types /exit into a
+   *  live agent only on the OS's word that it runs (HOLD-C R3, H3-1). */
+  os?: 'tells' | 'blind' | 'flaky' | 'none'
   /** The shell reads what is typed this slowly, a character at a time, and draws what it has read
    *  only once its input is empty: Git Bash on a ConPTY took 39 ms a character on David's laptop
    *  when it was idle and over 100 ms when it was busy (measured with a real one), so a
@@ -183,7 +201,7 @@ export class FakeTerminal {
     this.email = s.email ?? 'home.user@example.test'
     this.mode = s.start === 'gone-hint' || s.start === 'gone-quiet' ? 'shell' : 'agent'
     this.agentState = s.start
-    this.out = this.prompt() + this.launchLine() + '\r\n'
+    this.out = this.prompt() + this.launchLine() + '\r\n' + this.accepted()
     this.launchedAt = this.prompt().length
     if (this.mode === 'shell') this.goneAt = s.teardownMs ?? 0
     if (s.start === 'gone-hint' || s.start === 'gone-quiet') {
@@ -207,6 +225,13 @@ export class FakeTerminal {
     return out + `${E}[2;1H${E}[K`
   }
 
+  /** What this terminal's own shell prints as it takes a line (HOLD-C R6): its accepted mark, where its integration has the hook (not
+   *  cmd's, and not a nested shell's, which was given no nonce). */
+  accepted(): string {
+    const nested = this.s.nestedReport !== undefined && this.mode === 'shell' && this.exits > 0
+    return this.s.marks !== false && this.s.hooked !== false && this.s.family !== 'cmd' && this.s.reports !== false && !nested ? ACCEPT_MARK : ''
+  }
+
   /** Where the launch line was typed, and the line: what main records as the agent's start. */
   launchedAt: number
 
@@ -222,9 +247,15 @@ export class FakeTerminal {
     // A prompt that also writes the other family's report: Windows Terminal's cwd marker from a bash prompt, OSC 7 from PowerShell's.
     const alsoFamily = only ?? (reports && this.s.alsoReports && !asked && family === this.s.family ? this.s.alsoReports : undefined)
     const also = alsoFamily ? (alsoFamily === 'posix' ? `${E}]7;file://host/c/repo\x07` : `${E}]9;9;C:\\repo\x07`) : ''
-    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ `
-    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> `
-    return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>`
+    // The verified mark: only this terminal's own shell prints it (a nested one was never given the nonce), at the end of its prompt
+    // (shellIntegration.ts, HOLD-C R5). cmd prints none that counts (R7 H7-3): it was given no nonce.
+    // A theme that writes only another family's report (reportsOnly) leaves Termpolis's own hook, which prints the mark, in place.
+    const own = (reports || only) && !asked && family === this.s.family && this.s.marks !== false && family !== 'cmd'
+    const hooked = this.s.hooked !== false
+    const mark = !own ? '' : hooked ? HOOKED_MARK : PROMPT_MARK
+    if (family === 'posix') return `${reports ? `${E}]7;file://host/c/repo\x07` : ''}${also}me@host MINGW64 /c/repo\r\n$ ${mark}`
+    if (family === 'powershell') return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}PS C:\\repo> ${mark}`
+    return `${reports ? `${E}]9;9;C:\\repo\x07` : ''}${also}C:\\repo>${mark}`
   }
 
   private rows(): string[] {
@@ -399,7 +430,7 @@ export class FakeTerminal {
           this.flushSlowEcho()
           const line = this.line
           this.line = ''
-          this.out += '\r\n'
+          this.out += '\r\n' + this.accepted()
           this.runLine(line)
         } else if (c === '\u0015' || c === E) {
           // The slow shell reads the Ctrl+U after what came before it: nothing of that was drawn.
@@ -488,11 +519,31 @@ export class FakeTerminal {
   private alone(): boolean | null {
     this.osAsked++
     if (this.s.os === 'blind') return null
-    if (this.s.os === 'flaky' && this.osAsked % 2 === 0) return null
+    if (this.s.os === 'flaky' && this.osAsked % 3 === 0) return null
     return this.mode === 'shell' && this.clock >= this.goneAt
   }
 
-  io(): SwitchIO {
+  /** Who holds the terminal's input, as the OS tells it (shellAlone.ts inputHolder): the shell once the agent's process is gone; else,
+   *  on macOS and Linux (`foreground`), the agent as the foreground group's leader, the shell's child; on Windows, a process on the
+   *  console beside the shell's own. Each ask counts in osAsked with shellAlone's. The agent's pid is AGENT_PID. */
+  holder(): InputHolder | null {
+    if (this.alone() === null) return null
+    if (this.mode === 'shell' && this.clock >= this.goneAt) return { shell: true, ...(this.s.foreground ? {} : { pids: [100] }) }
+    return this.s.foreground
+      ? agentInForeground(this.s.agent)
+      : { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 }
+  }
+
+  /** The claims proven to be the agent's here (agentProof.ts, HOLD-C R7 H7-5, R8 H8-3): its MCP server's announce, unless the script
+   *  says it has none (`proof: false`), and whatever a launch proved since. */
+  proofs: AgentClaim[] = []
+
+  /** The state of the shell's verified marks, as the filter keeps it (shellIntegration.ts PromptState). */
+  promptState(): PromptState {
+    return promptStateOf(this.out)
+  }
+
+  io(): SwitchWiring {
     const retained = (): string => (this.s.main ? this.out.slice(-MAX_TERMINAL_BUFFER_CHARS) : this.out)
     const size = (): { cols: number; rows: number } => ({ cols: this.s.cols ?? 80, rows: this.s.rows ?? 24 })
     return {
@@ -518,10 +569,96 @@ export class FakeTerminal {
       },
       now: () => this.clock,
       ...(this.s.foreground ? { atShell: () => this.mode === 'shell' } : {}),
-      ...(this.s.os ? { shellAlone: async () => this.alone() } : {}),
+      ...(this.s.os !== 'none' ? { shellAlone: async () => this.alone(), inputHolder: async () => this.holder() } : {}),
+      ...(this.s.marks !== false ? { promptState: () => this.promptState() } : {}),
+      shell: () => (this.s.family === 'cmd' ? 'cmd' : this.s.family === 'powershell' ? 'powershell' : 'bash'),
+      agentProof: () => proofViewOf(this.s.proof === false ? this.proofs : [AGENT_CLAIM, ...this.proofs]),
+      noteLaunch: (_id, h) => {
+        const row = h.shell ? undefined : h.rows?.find((r) => r.pid === h.leader)
+        if (row) this.proofs.push({ pid: row.pid, start: row.start })
+      },
     }
   }
 }
 
+/** The agent's pid, as the OS shows it holding the input and its MCP server reports it (H7-5). */
+export const AGENT_PID = 4242
+/** The terminal's shell's pid, as the OS shows it (on Windows, the shell alone on its console: the baseline, H8-7). */
+export const SHELL_PID = 100
+/** When the agent started, as ps lstart shows it (H8-3 (b)). */
+export const AGENT_START = 'Sun Nov 29 10:04:05 2026'
+
+/** The OS's rows for a shell and the agent it started, the agent leading the foreground group (macOS and Linux, H8-1). */
+export function agentRows(comm = 'node', pid = AGENT_PID, start = AGENT_START): PsRow[] {
+  return [
+    { pid: SHELL_PID, ppid: 1, pgid: SHELL_PID, tpgid: pid, start: 'Sun Nov 29 09:00:00 2026', comm: 'bash' },
+    { pid, ppid: SHELL_PID, pgid: pid, tpgid: pid, start, comm },
+  ]
+}
+
+/** The OS's answer with the agent in the foreground (macOS and Linux): the group's leader, the shell's child, with its rows. */
+export function agentInForeground(comm = 'node'): InputHolder {
+  return { shell: false, leader: AGENT_PID, comm, child: true, group: [AGENT_PID], fg: AGENT_PID, rows: agentRows(comm) }
+}
+
+/** The agent's announce, as main keeps it (agentProof.ts AgentClaim): its start time for macOS and Linux, the console as it found it
+ *  for Windows. */
+export const AGENT_CLAIM: AgentClaim = { pid: AGENT_PID, start: AGENT_START, snapshot: [SHELL_PID, AGENT_PID] }
+
+/** What the gate weighs answers against (agentProof.ts ProofView): `claims`, and the shell alone on its console as the baseline. */
+export function proofViewOf(claims: AgentClaim[], baseline: number[] | null = [SHELL_PID]): ProofView {
+  return { claims, baseline }
+}
+
+/** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, whether an accepted
+ *  mark followed the latest (HOLD-C R6: never a line feed), and what the latest says. */
+export function promptStateOf(raw: string): PromptState {
+  const m = lastPromptMark(raw)
+  if (!m) return { marks: 0, entered: false, hooked: false, continuation: false }
+  const from = m.at + m.len
+  return { marks: raw.split(PROMPT_MARK_HEAD).length - 1, entered: acceptedAfter(raw, from), hooked: m.hooked, continuation: continuationAfter(raw, from) }
+}
+
+/** The OS's answer as inputHolder gives it (shellAlone.ts), from a shellAlone-style word: true the shell alone, false a program (the
+ *  foreground group's leader, the shell's child, under the name a script's interpreter runs as, which names any agent), null none. */
+export function holderOf(alone: boolean | null): InputHolder | null {
+  return alone === null ? null : alone ? { shell: true } : agentInForeground()
+}
+
+/** The IO a switch is given (accountsIpc.ts arms main's the same way): its writer only the gate can reach (HOLD-C R5 H5-5). An IO
+ *  without a writer is given as it is. */
+export function arm<T extends object>(io: T): SwitchIO {
+  return (typeof (io as { write?: unknown }).write === 'function' ? armSwitchIO(io as unknown as SwitchWiring) : io) as unknown as SwitchIO
+}
+
 /** Every key the switch sent, as one string. */
 export const keys = (t: FakeTerminal): string => t.writes.join('')
+
+/** A gate that lets every key through (switchGate.ts's shape): for the tests of how a line is typed and looked at, apart from what
+ *  authorizes each key, which tests/electron/switchGate.test.ts covers. `left` is what its keys left typed, as the real gate's
+ *  (H8-6: a take-back from the agent's box needs the box to hold exactly that); no prompt here empties it. */
+export function openGate(io: SwitchWiring, id: string): SwitchGate {
+  let wrote = 0
+  let lastAt = io.end(id)
+  let left = ''
+  return {
+    async write(_kind, data) {
+      lastAt = io.end(id)
+      io.write(id, data)
+      wrote++
+      left = nextDraft(left, data)
+      return true
+    },
+    async proveLaunch() {},
+    get wrote() { return wrote },
+    get lastAt() { return lastAt },
+    lastRefusal: null,
+    typed: '',
+    get left() { return left },
+  }
+}
+
+/** typeAtPrompt through an open gate, with its old defaults (no deadline, the sacrificial Enter). */
+export function typeAt(io: SwitchWiring, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
+  return typeAtPrompt(io, id, family, line, mark, until, sacrifice, openGate(io, id), {})
+}

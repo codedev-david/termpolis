@@ -8,12 +8,14 @@ import { join } from 'path'
 // list with a small helper script that the proc host runs (procClient, faked here: nothing is forked from main); Unix
 // asks ps and pgrep (procClient, faked) for the terminal's foreground process group.
 
-const h = vi.hoisted(() => ({ exec: vi.fn(), ensure: vi.fn() }))
+const h = vi.hoisted(() => ({ exec: vi.fn(), ensure: vi.fn(), fork: vi.fn() }))
 const HELPER_PATH = 'C:\data\termpolis-console-list.cjs'
 vi.mock('../../src/main/procClient', () => ({ execCaptureOffThread: h.exec }))
 vi.mock('../../src/main/consoleListHelper', () => ({ ensureConsoleListHelper: h.ensure }))
+// The 1.54.4 in-process read (TERMPOLIS_CONSOLE_LIST_INPROC=1): its fork faked, the switch read as it is.
+vi.mock('../../src/main/consoleListInProc', async (orig) => ({ ...(await orig<typeof import('../../src/main/consoleListInProc')>()), forkConsoleList: h.fork }))
 
-import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests } from '../../src/main/shellAlone'
+import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
 
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
@@ -167,6 +169,29 @@ describe('shellAlone shares one run of the helper between asks made together (ke
     expect(h.exec).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     await shellAlone(SHELL, POWERSHELL, 'win32')
+    expect(h.exec).toHaveBeenCalledTimes(2)
+  })
+
+  // HOLD-C R4 (H4-2): a key the account switch types is authorized only by an answer taken after the terminal's last output, so its
+  // ask is never served from the kept one; the kept one may only veto (the switch asks again before every key).
+  it('with the in-process read switched on, every ask (fresh or not) is that read\'s', async () => {
+    process.env.TERMPOLIS_CONSOLE_LIST_INPROC = '1'
+    try {
+      h.fork.mockResolvedValue([SHELL])
+      expect(await shellAlone(SHELL, POWERSHELL, 'win32', true)).toBe(true)
+      expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(true)
+      expect(h.fork).toHaveBeenCalledTimes(2)
+      expect(h.exec).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.TERMPOLIS_CONSOLE_LIST_INPROC
+    }
+  })
+
+  it('a fresh ask (the switch\'s gate) is a new look even inside the 1.5 s, and sees the agent gone', async () => {
+    h.exec.mockResolvedValueOnce(printed([HELPER, SHELL, 300]))
+    expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(false)
+    h.exec.mockResolvedValueOnce(printed([HELPER, SHELL]))
+    expect(await shellAlone(SHELL, POWERSHELL, 'win32', true)).toBe(true)
     expect(h.exec).toHaveBeenCalledTimes(2)
   })
 
@@ -344,5 +369,105 @@ describe('hasJobControl', () => {
 
   it('is false for PowerShell and Nushell on Unix, which keep what they run in their own group, and for any program that is not a shell', () => {
     for (const exe of ['/usr/bin/pwsh', 'pwsh', '/usr/bin/nu', '/usr/local/bin/claude', '/usr/bin/bashful', '']) expect(hasJobControl(exe)).toBe(false)
+  })
+})
+
+// HOLD-C R5 H5-1W/U: who holds the terminal's input, as the OS tells it. The gate's authorizer, asked fresh before every key.
+describe('inputHolder on Unix: one ps for this terminal\'s tty alone', () => {
+  const PS = (rows: string) => h.exec.mockResolvedValue({ stdout: rows, stderr: '' })
+  const TTY = '/dev/pts/7'
+
+  it('is the shell where the terminal\'s foreground group is the shell\'s; it asks ps for this tty alone, six columns in the C locale', async () => {
+    PS(`  ${SHELL}     1   ${SHELL}   ${SHELL} Sun Nov 29 10:04:05 2026 bash\n`)
+    // The foreground group and the whole answer go with it (HOLD-C R8 H8-1, H8-3): the agent's proof reads a pid's row and start.
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({
+      shell: true, fg: SHELL, rows: [{ pid: SHELL, ppid: 1, pgid: SHELL, tpgid: SHELL, start: 'Sun Nov 29 10:04:05 2026', comm: 'bash' }],
+    })
+    expect(h.exec).toHaveBeenCalledTimes(1)
+    expect(h.exec).toHaveBeenCalledWith('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'lstart=', '-o', 'comm=', '-t', 'pts/7'],
+      { timeout: 3000, env: expect.objectContaining({ LC_ALL: 'C' }) })
+  })
+
+  it('names the foreground leader: its pid, its program\'s base name, and whether the shell started it', async () => {
+    PS(`${SHELL} 1 ${SHELL} 250 -zsh\n250 ${SHELL} 250 250 /usr/local/bin/claude\n251 250 250 250 node\n`)
+    expect(await inputHolder(SHELL, '/bin/zsh', 'ttys004', 'darwin')).toMatchObject({ shell: false, leader: 250, comm: 'claude', child: true, group: [250, 251], fg: 250 })
+    // A leader the shell did not start (a grandchild's group): not its child.
+    PS(`${SHELL} 1 ${SHELL} 300 bash\n300 299 300 300 less\n`)
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toEqual({
+      shell: false, leader: 300, comm: 'less', child: false, group: [300], fg: 300,
+      rows: [{ pid: SHELL, ppid: 1, pgid: SHELL, tpgid: 300, comm: 'bash' }, { pid: 300, ppid: 299, pgid: 300, tpgid: 300, comm: 'less' }],
+    })
+    // The foreground group's leader has gone: a program, unnamed.
+    PS(`${SHELL} 1 ${SHELL} 400 bash\n401 400 400 400 sleep\n`)
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toMatchObject({ shell: false, group: [401], fg: 400 })
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).not.toHaveProperty('leader')
+  })
+
+  it.each([
+    ['no row for the shell', `250 ${SHELL} 250 250 claude\n`],
+    ['the terminal\'s process is another program now (exec)', `${SHELL} 1 ${SHELL} ${SHELL} claude\n`],
+    ['no foreground group', `${SHELL} 1 ${SHELL} -1 bash\n`],
+    ['a zero foreground group', `${SHELL} 1 ${SHELL} 0 bash\n`],
+    ['ps printed nothing', ''],
+  ])("can't tell where %s", async (_case, rows) => {
+    PS(rows)
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toBeNull()
+  })
+
+  it("can't tell where ps failed, with no tty, or for a shell without job control, and asks nothing for the last two", async () => {
+    h.exec.mockRejectedValue(new Error('no proc host'))
+    expect(await inputHolder(SHELL, '/bin/bash', TTY, 'linux')).toBeNull()
+    h.exec.mockReset()
+    expect(await inputHolder(SHELL, '/bin/bash', null, 'linux')).toBeNull()
+    expect(await inputHolder(SHELL, '/usr/bin/pwsh', TTY, 'linux')).toBeNull()
+    expect(h.exec).not.toHaveBeenCalled()
+  })
+})
+
+describe('inputHolder on Windows: the console\'s processes, fresh', () => {
+  it('is the shell with only its own processes on the console; a program with any other, every pid and the shell\'s count kept', async () => {
+    h.exec.mockResolvedValue(printed([HELPER, SHELL]))
+    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toEqual({ shell: true, pids: [SHELL], own: 1 })
+    _resetShellAloneForTests()
+    h.exec.mockResolvedValue(printed([HELPER, SHELL, 4242]))
+    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toEqual({ shell: false, pids: [SHELL, 4242], own: 1 })
+    // Git Bash keeps two of its own on the console: two is still only the shell.
+    _resetShellAloneForTests()
+    h.exec.mockResolvedValue(printed([HELPER, SHELL, 101]))
+    expect(await inputHolder(SHELL, GIT_BASH, null, 'win32')).toEqual({ shell: true, pids: [SHELL, 101], own: 2 })
+  })
+
+  it('never shares an answer: two asks, two reads', async () => {
+    h.exec.mockResolvedValue(printed([HELPER, SHELL, 4242]))
+    await inputHolder(SHELL, POWERSHELL, null, 'win32')
+    await inputHolder(SHELL, POWERSHELL, null, 'win32')
+    expect(h.exec).toHaveBeenCalledTimes(2)
+  })
+
+  it("can't tell for a shell not known here, a console without the shell, or a failed read", async () => {
+    expect(await inputHolder(SHELL, 'C:\\tools\\nu.exe', null, 'win32')).toBeNull()
+    expect(h.exec).not.toHaveBeenCalled()
+    h.exec.mockResolvedValue(printed([HELPER, 777]))
+    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toBeNull()
+    h.exec.mockRejectedValue(new Error('host down'))
+    expect(await inputHolder(SHELL, POWERSHELL, null, 'win32')).toBeNull()
+  })
+})
+
+describe('parsePsRows', () => {
+  it('reads each five-column row, a program name with spaces whole, and skips what is not a row', () => {
+    expect(parsePsRows('  10  1  10  -1 bash\nnot a row\n20 10 20 20 Google Chrome Helper \n\n')).toEqual([
+      { pid: 10, ppid: 1, pgid: 10, tpgid: -1, comm: 'bash' },
+      { pid: 20, ppid: 10, pgid: 20, tpgid: 20, comm: 'Google Chrome Helper' },
+    ])
+  })
+
+  it('reads the start time of a six-column row (HOLD-C R8 H8-3 (b)), its padded day made one space, the name after it whole', () => {
+    expect(parsePsRows('10 1 10 10 Sun Nov  1 09:04:05 2026 Google Chrome Helper\n11 10 10 10 Mon Nov 30 23:59:59 2026 -zsh\n')).toEqual([
+      { pid: 10, ppid: 1, pgid: 10, tpgid: 10, start: 'Sun Nov 1 09:04:05 2026', comm: 'Google Chrome Helper' },
+      { pid: 11, ppid: 10, pgid: 10, tpgid: 10, start: 'Mon Nov 30 23:59:59 2026', comm: '-zsh' },
+    ])
+    // A program whose name only looks like a date's start is a name: no start where the row has none.
+    expect(parsePsRows('12 1 12 12 Sun Nov\n')).toEqual([{ pid: 12, ppid: 1, pgid: 12, tpgid: 12, comm: 'Sun Nov' }])
   })
 })

@@ -14,8 +14,12 @@ import { _resetLimitWatchForTest, noteSwarmStop } from '../../src/renderer/src/l
 import { _resetStopReportsForTest, carryWorkerStop, isStopCarried, noteWorkerStatus, setSwarmWorkingAgain } from '../../src/renderer/src/lib/swarmStopReports'
 import { useTerminalStore } from '../../src/renderer/src/store/terminalStore'
 import type { AccountRowView, AccountsView } from '../../src/shared/agentAccounts'
-import type { SwitchOutcome } from '../../src/shared/accountSwitch'
+import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitch'
+import type { AgentAccount } from '../../src/shared/agentAccounts'
 import type { TerminalSession } from '../../src/renderer/src/types'
+import { _resetSwitchLocksForTest, runAccountSwitch } from '../../src/main/accountSwitch'
+import type { SwitchIO } from '../../src/main/accountSwitch'
+import { FakeTerminal, arm } from '../electron/_switchTerminal'
 
 const NOW = Date.UTC(2026, 9, 23, 12, 0, 0)
 const LIMIT = { status: 'blocked' as const, summary: 'usage limit reached (resets 3pm)' }
@@ -555,6 +559,62 @@ describe('restartOn: the restart', () => {
     expect(messages()[1]).toBe(freshMessage(W1))
   })
 
+  // HOLD-C R1 F1 (signoff-decisions.md): Codex that says "No saved session found" and nothing proves it exited is the switch's
+  // exit-unconfirmed (its resume line typed and nothing more: the R1 residual), not resume-not-found, so the restart makes no "it has exited" retry of its own: no key reaches the Codex that
+  // stayed up. Main's real switch runs here, behind the bridge, over a terminal whose Codex answers its resume line so and stays.
+  it('types nothing more into a Codex worker that says the target can\'t see its session and stays up, and reassigns its task', async () => {
+    const CX = row({ id: 'acx_m', agent: 'codex', label: 'personal', folder: '/h/.codex', lastEmail: 'a@example.test' })
+    const CX_B = row({ id: 'acx_b', agent: 'codex', label: 'work-b', profile: 'C:\\work', isDefault: false, order: 1, lastEmail: 'b@example.test' })
+    useTerminalStore.setState({ terminals: [worker('w1', { name: 'Codex (w1)', swarmAgent: 'codex', agentAccountId: 'acx_m' })], accountsView: view([CX, CX_B]) })
+    const target: AgentAccount = { id: 'acx_b', agent: 'codex', label: 'work-b', profile: 'C:\\work', autoOffer: true, order: 1, connect: true, origin: 'created', links: [] }
+    // It reports and marks its prompts: a key needs this shell's marks since HOLD-C R5 (H5-1W/U).
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', os: 'tells', start: 'idle', exit: 'hint', relaunch: ['box'] })
+    const base = t.io()
+    let said = false
+    const writesAfter: string[] = []
+    const io: SwitchIO = {
+      ...base,
+      write: (id, key) => {
+        if (said) writesAfter.push(key)
+        base.write(id, key)
+        if (key === '\r' && !said && t.ran.some((line) => line.includes(' resume '))) {
+          said = true
+          t.out += '\r\nNo saved session found with ID 123\r\n'
+        }
+      },
+    }
+    const start = { at: t.launchedAt, commands: [t.launchLine()] }
+    const switchAccount = vi.fn(async (req: SwitchRequest) => ({
+      success: true as const,
+      data: await runAccountSwitch(req, { io: arm(io), agent: 'codex', start, target, newSessionId: () => 'n', record: () => {} }),
+    }))
+    deps = makeDeps({ accounts: { ...makeDeps().accounts, switchAccount } })
+    ;(window as any).swarmAPI = deps.swarm
+    tasks = [{ ...TASK1, assignedTo: 'w1', status: 'in_progress' }]
+    const W = { terminalId: 'w1', agentName: 'Codex', role: 'Build UI' }
+    try {
+      await offerRestart(W, LIMIT, () => WORDS, deps)
+      await restartOn('g1', 'acx_b', deps)
+    } finally {
+      _resetSwitchLocksForTest()
+    }
+    expect(said).toBe(true)
+    expect(switchAccount).toHaveBeenCalledTimes(1)
+    expect(writesAfter).toEqual([])
+    // HOLD-C R2-3: its limit is gone from the screen, replaced by the relaunch's "not found": the conductor is told so, and not to look
+    // for the limit; nor that its agent is gone, as the Codex that answered may still be running.
+    expect(messages()[1]).toBe(
+      `Codex (Build UI, terminal w1) could not be restarted on another account (not found: the other account found no saved session for it), and its agent may still be running there. Its task is "${TASK1.title}" (taskId ${TASK1.id}). ` +
+      'Close its terminal and give its task to another installed agent: the limit is no longer on its screen, so there is nothing to look for.',
+    )
+    expect(messages()[1]).not.toMatch(/read_output|if the limit is there|no longer running/)
+    expect((groups()[0].phase as { lines: string[] }).lines[0]).toBe(
+      'Codex (Build UI): Codex didn\'t confirm it exited, and the operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing more. The conductor reassigns its task.',
+    )
+    // Its resume line was typed, so the line never says Termpolis typed nothing (HOLD-C R1 residual).
+    expect((groups()[0].phase as { lines: string[] }).lines[0]).not.toMatch(/typed nothing\./)
+  })
+
   it.each([
     [{ kind: 'busy' } as SwitchOutcome, 'Claude Code was working, so Termpolis typed nothing and left it as it was.'],
     [{ kind: 'agent-alive' } as SwitchOutcome, 'Claude Code didn\'t exit'],
@@ -597,6 +657,19 @@ describe('restartOn: the restart', () => {
       expect(told).not.toMatch(/read_output|if the limit is there/)
       // The card says the same thing to the user, as it did.
       expect((groups()[0].phase as { lines: string[] }).lines[0]).toMatch(/The conductor reassigns its task\.$/)
+    })
+
+    // HOLD-C R2-3: the relaunch typed and answered "not found", with nothing proving the agent exited: the conductor is told the result
+    // is not found and not to look for the limit; an exit-unconfirmed before the relaunch left the limit on screen, and is v1.54.0's report.
+    it('tells the conductor the result is not found, not to look for the limit, where the relaunch went out and its agent may still run', async () => {
+      await offered()
+      outcomes = [{ kind: 'exit-unconfirmed', relaunched: true }]
+      await restartOn('g1', 'acc_c', deps)
+      expect(messages()[1]).toBe(
+        `Claude (Build UI, terminal w1) could not be restarted on another account (not found: the other account found no saved session for it), and its agent may still be running there. Its task is "${TASK1.title}" (taskId ${TASK1.id}). ` +
+        'Close its terminal and give its task to another installed agent: the limit is no longer on its screen, so there is nothing to look for.',
+      )
+      expect((deps.accounts.switchAccount as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1)
     })
 
     it('says so when the fresh session it fell back on could not start either', async () => {
@@ -995,6 +1068,19 @@ describe('what a restart that did not happen says of a worker (UI addendum 1)', 
     expect(failureText({ kind: 'exit-unconfirmed', osSees: true }, 'codex', CODEDEV)).toBe('Codex didn\'t confirm it exited, and the operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing more.')
     expect(failureText({ kind: 'unknown-exit' }, 'claude', CODEDEV)).toBe('Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing.')
     expect(failureText({ kind: 'exit-unconfirmed' }, 'claude', CODEDEV)).toBe('Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.')
+  })
+
+  // HOLD-C R7 H7-6: the gate's reason for typing nothing reaches the worker's line in plain words, and so does what its keys left typed.
+  it('says the gate\'s reason and what its keys left typed after the line (H7-6)', () => {
+    expect(failureText({ kind: 'unknown-exit', refusal: 'cmd-unsupported' }, 'claude', CODEDEV)).toBe(
+      'Termpolis couldn\'t tell whether Claude Code is still running, so it typed nothing. Termpolis never types into Command Prompt. Quit the agent yourself, or open a new terminal in PowerShell or Git Bash.')
+    expect(failureText({ kind: 'unknown-exit', osSees: true, refusal: 'agent-unproven' }, 'claude', CODEDEV)).toBe(
+      'The operating system still shows a program running in this worker\'s terminal, so Termpolis typed nothing. Termpolis couldn\'t prove that the program holding this terminal is the agent, so it sent it nothing. Quit the agent yourself, then press Try again.')
+    expect(failureText({ kind: 'exit-unconfirmed', refusal: 'screen-mismatch', left: 'export CLAUDE_CO' }, 'claude', CODEDEV)).toBe(
+      'Claude Code didn\'t confirm it exited, so Termpolis typed nothing more. The shell\'s line doesn\'t show exactly what Termpolis typed (it holds other text, text after the cursor, or not all of it). Clear the line, then press Try again. ' +
+      'Termpolis left this typed and not entered: "export CLAUDE_CO". Remove it before you type there.')
+    // A refusal with no sentence of its own (the lease ran out) adds nothing.
+    expect(failureText({ kind: 'exit-unconfirmed', refusal: 'lease' }, 'claude', CODEDEV)).toBe('Claude Code didn\'t confirm it exited, so Termpolis typed nothing more.')
   })
 
   it.each(outcomes)('%j: a statement, no question, no command to type, no terminal to look at', (o) => {

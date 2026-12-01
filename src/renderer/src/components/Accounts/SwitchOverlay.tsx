@@ -79,7 +79,7 @@ function Card({ run }: { run: SwitchRun }) {
     <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/40" data-testid="switch-error">
       <div role="alert" className="w-[380px] max-w-[90%] bg-[#252526] border border-[#e06c75]/60 rounded-lg shadow-2xl p-4 flex flex-col gap-2">
         <p className="text-sm text-[#e0e0e0]">{card.what}</p>
-        <p className="text-xs text-[#9ca3af]">{card.now}</p>
+        {card.now && <p className="text-xs text-[#9ca3af]">{card.now}</p>}
         {steps && <Steps run={run} />}
         <div className="flex flex-wrap gap-2 pt-1">
           {card.actions.map((a, i) => (

@@ -7,19 +7,22 @@
 // screen a shell printed (`cat` of a capture), or the last frame an exited agent left above the
 // prompt.
 //
-// The agent is gone, and stays gone until the next start (a new agent typed there), at the first
-// of: its exit hint at the screen's foot with no box under it, printed since it started; its
-// shell's prompt report since, with no box drawn after it (sinceStarted, as submit reads it); on
-// macOS and Linux, the shell back in the PTY's foreground. Each is what the switch reads too.
-import { detectAgentStatus, limitWords, stopKind } from '../shared/agentStatusDetector'
+// The agent is gone, and stays gone until the next start (a new agent typed there), only on the
+// shell's own word, as the switch reads it (accountSwitch.ts promptSince): its prompt reported since
+// the start, with no box drawn after it; on macOS and Linux, the shell back in the PTY's foreground;
+// the OS's last answer that only the shell is left, from an ask something needed after the start.
+// An exit hint, a footer or a closing rule not drawn yet, a quiet screen are never an exit (HOLD-C).
+// In a terminal that shows none of these, an agent typed later is recorded over the one before,
+// never seen ended, with its options unknown (noteEnteredLine, HOLD-C R1).
+import { boxAtFoot, detectAgentStatus, inputBoxRow, inputBoxRows, limitWords, stopKind } from '../shared/agentStatusDetector'
 import { ACCOUNT_AGENT_LABEL } from '../shared/agentAccounts'
 import type { AccountAgent } from '../shared/agentAccounts'
 import type { LimitLook } from '../shared/accountLimits'
 import { agentOfLaunch } from '../shared/launchCarry'
-import { CODEX_STARTING } from '../shared/accountSwitch'
-import { HINT_HEAD, firstPromptRead, hintAtFoot, indexOf, look, plain, settledQuiet } from './accountSwitch'
-import type { Look, QuietLook, SwitchIO } from './accountSwitch'
-import { PROMPT_REPORT, sinceStarted } from './mcpServer'
+import { CODEX_STARTING, PROMPT_REPORT } from '../shared/accountSwitch'
+import { sinceStarted } from './mcpServer'
+import { agentAtFoot, indexOf, look, plain, shellBackSince } from './accountSwitch'
+import type { Look, SwitchIO } from './accountSwitch'
 
 /** Where a terminal's agent was started, as main recorded it (accountsIpc.ts AgentStart). */
 export interface LiveStart {
@@ -38,8 +41,19 @@ export interface LiveStart {
   unseen?: boolean
   /** Seen gone since: latched until the next start. */
   ended?: boolean
-  /** The first look that read the shell's first prompt since as quiet (accountSwitch.ts settledQuiet). */
-  quiet?: QuietLook
+  /** The shell had reported a prompt when the line was entered, a look has seen its first prompt since (accountSwitch.ts
+   *  notePrompted), or the agent's own /resume moved `at`: the first prompt report since `shellFrom` is the shell back
+   *  (accountSwitch.ts promptSince). */
+  prompted?: true
+  /** Where the shell's first prompt after the line, seen by a look, ended: kept for when the line has scrolled out of the window. */
+  shellFrom?: number
+  /** Typed while the agent before was never seen gone, in a terminal that can't show its exit (no prompt report, no foreground read):
+   *  the line may have gone into that agent. Recorded so the chip names the agent typed, with its options unknown (`unsure`); the
+   *  switch from it types nothing, and on the user's word carries nothing and resumes no conversation (HOLD-C R1). */
+  overUnended?: true
+  /** When a look first saw it running (epoch ms): its box drawn since the start, at the screen's foot, or a turn entered in it. The
+   *  OS's last answer that only the shell is left counts only if it was asked after this (HOLD-C R2-2). */
+  seenUpAt?: number
   /** Took a turn since: a prompt entered in its box, or seen at work. */
   turned?: boolean
   /** Where in its output that turn began (the Enter, or the first look that saw it at work). */
@@ -70,47 +84,34 @@ export const FOREGROUND_GRACE_MS = 3000
  *  as the launch audit reads one too, index.ts auditLaunchPattern). */
 export { agentOfLaunch }
 
-/** Has the agent `start` recorded exited (or never started)? The look `l` is the screen now. */
+/** Has the agent `start` recorded exited (or never started)? The look `l` is the screen now. Past the moment the shell takes to start
+ *  it, the OS's word counts too: the PTY's foreground (macOS, Linux), or the last answer the OS gave an ask that something needed (a
+ *  switch's exit, the model switch, a submit), asked after that moment. The OS is never asked from here (HOLD-C R1, v1.54.3). */
 export function agentGone(io: SwitchIO, id: string, start: LiveStart, now: number, l: Look = look(io, id)): boolean {
-  if (start.ended) return true
-  if (start.agent && hintAtFoot(l, start.agent) && HINT_HEAD[start.agent].test(plain(io.outputFrom(id, start.at)))) return true
-  const fresh = now - (start.time ?? 0) < FOREGROUND_GRACE_MS
-  const from = indexOf(l, start.at)
-  // The replay is read only once a shell reported a prompt since the start: David's Git Bash, zsh
-  // and fish report none.
-  const since = l.raw.slice(from)
-  if (since.search(PROMPT_REPORT) >= 0 && !(fresh && quietUpToPrompt(since)) && sinceStarted(l.raw, from, false, io.size(id), start.commands).shell) {
-    // At the shell's first prompt, a screen one look can't tell from an agent's first frame caught half drawn is gone only on a
-    // second look a moment on, nothing more printed (holdb-review R2-2): latched gone, the agent stayed gone for good.
-    const first = firstPromptRead(since, start.commands, io.size(id))
-    if (first !== 'ran' && (first !== 'quiet' || settledQuiet(start, l.end, now))) return true
-  }
-  return !fresh && io.atShell?.(id) === true
+  if (start.ended || shellBackSince(io, id, l, start)) return true
+  const ready = (start.time ?? 0) + FOREGROUND_GRACE_MS
+  if (now < ready) return false
+  if (io.atShell?.(id) === true) return true
+  // The OS's answer asked before the agent was seen running may be of the moment before it was up, the shell alone (HOLD-C R2-2).
+  return start.seenUpAt !== undefined && io.aloneSince?.(id, Math.max(ready, start.seenUpAt)) === true
 }
 
-/** Nothing printed between the start and the shell's last prompt report since: the shell printed one more prompt
- *  after the line was entered and before it echoed that line (Git Bash on Windows CI did), not an agent that ran and
- *  exited. A look in that moment latched the agent gone before it started; in the moment the shell takes to start
- *  the agent (FOREGROUND_GRACE_MS) it is no exit. */
-function quietUpToPrompt(since: string): boolean {
-  const reports = [...since.matchAll(PROMPT_REPORT)]
-  return plain(since.slice(0, reports[reports.length - 1].index)).trim() === ''
+/** Can this terminal show an agent's exit? Not where its shell has never reported a prompt (none kept, none in the window, none before
+ *  the line) and the PTY's foreground can't be read (Windows): Git Bash whose rc sets a PROMPT_COMMAND of its own, WSL, a shell with no
+ *  integration. */
+export function showsExit(io: SwitchIO, id: string, start: LiveStart, l: Look): boolean {
+  if (start.prompted || typeof io.atShell?.(id) === 'boolean') return true
+  const kept = io.reported?.(id)
+  return kept?.posix === true || kept?.windows === true || l.raw.search(PROMPT_REPORT) >= 0
 }
 
-/** Can this terminal ever show an agent's exit? A shell that reports its prompts, or a PTY whose foreground can be read
- *  (macOS, Linux). Git Bash on Windows with a PROMPT_COMMAND of its own shows neither: a guessed start there would stay
- *  live for the life of the terminal, so a `cat` of a limit screen, or another agent's limit, would read as its stop. */
-function exitVisible(io: SwitchIO, id: string): boolean {
-  const r = io.reported?.(id)
-  return !!(r && (r.posix || r.windows)) || io.atShell?.(id) != null
-}
 
 /** What a look reads off the terminal itself; accountsIpc.ts adds main's account record. */
 export type LimitLookResult = Omit<LimitLook, 'accountId' | 'byHand'>
 
 /**
  * Looks at a terminal for the chooser: the screen, judged once; the agent's lifecycle, latched gone
- * at the first sign of an exit; a turn, once it is seen at work. `start` is main's record of the
+ * at the shell's or the OS's word of its exit; a turn, once it is seen at work. `start` is main's record of the
  * agent started there, or undefined for none: then nothing counts.
  */
 export function lookForLimit(io: SwitchIO, id: string, start: LiveStart | undefined, now: number): LimitLookResult {
@@ -118,7 +119,11 @@ export function lookForLimit(io: SwitchIO, id: string, start: LiveStart | undefi
   const status = detectAgentStatus(l.lines.join('\n'), start?.agent ? ACCOUNT_AGENT_LABEL[start.agent] : '', 'idle', { screen: true, title: l.title })
   if (!start) return { agent: null, live: false, turned: false, startAt: null, status, words: null }
   if (agentGone(io, id, start, now, l)) start.ended = true
-  const live = !start.ended && !(start.unseen === true && !exitVisible(io, id))
+  const live = !start.ended
+  // Its box drawn since its start, at the screen's foot: it runs (the OS's answer counts from here, HOLD-C R2-2).
+  if (live && start.seenUpAt === undefined && boxAtFoot(l.lines, l.cols) && sinceStarted(l.raw, indexOf(l, start.at), false, io.size(id), start.commands).started) {
+    start.seenUpAt = now
+  }
   // Codex says "model: loading" in its header until it is up, with its box already drawn, and the detector reads
   // that as work (the real fresh-launch streams do, at 0.7 s): no prompt was taken, so it is no turn.
   const starting = start.agent === 'codex' && CODEX_STARTING.test(l.lines.join('\n'))
@@ -141,6 +146,11 @@ export function lookForLimit(io: SwitchIO, id: string, start: LiveStart | undefi
   }
 }
 
+/** Whether the screen's last row that holds anything shows the end of `line` (its echo, where a long one wraps). */
+function footShows(l: Look, line: string): boolean {
+  return l.lines.filter((row) => row.trim() !== '').slice(-1).join('').includes(line.trim().slice(-16))
+}
+
 /**
  * A line entered by hand (main's terminal:write watch, accountsIpc.ts noteLine): an agent typed at
  * the shell once the one before is gone, which starts a new record (R5: watched from now on); or,
@@ -160,18 +170,48 @@ export function noteEnteredLine(
     start.turnedAt = undefined
     start.at = at
     start.time = now
+    start.prompted = true
+    delete start.shellFrom
     return null
   }
   if (!launched && (!start || start.ended || start.turned || line.startsWith('/'))) return null
   const l = lookNow()
-  // A guessed start (unseen) gives way to a launch typed after it wherever its exit could never be seen, or no agent box is up.
-  const gone = !start || (start.unseen === true && (l.box < 0 || !exitVisible(io, id))) || agentGone(io, id, start, now, l)
+  // A guessed start (unseen) is made only where the agent before it was seen gone (accountsIpc.ts noteUnseenLaunch): its own
+  // exit is read as any start's, and in a terminal that never shows an exit no guess is made (HOLD-C).
+  const gone = !start || agentGone(io, id, start, now, l)
   if (start && gone) start.ended = true
   // A line the shell edited is an agent started, but not the one the keys say: its flags are left as unknown.
   if (launched && gone) return edited ? { at, commands: [launched], agent: launched, time: now, unsure: true } : { at, commands: [line], agent: launched, time: now }
-  if (start && !gone && l.box >= 0) {
+  if (!start || gone) return null
+  // An agent typed in a terminal that can't show the agent before it exited (no prompt report, no foreground read; the OS's last
+  // answer said nothing), not into that agent's box: the record must not stay that agent's for ever. Claude Code leaves its last
+  // frame, box and all, above the shell's prompt, so a box on screen says nothing there; the line drawn in it does (HOLD-C R1).
+  const over = launched !== null && !showsExit(io, id, start, l) && !inBox(l, line)
+  // Typed in the live agent's box, at the screen's foot: a prompt, a turn; and the agent seen running.
+  if (boxAtFoot(l.lines, l.cols) && !over) {
     start.turned = true
     start.turnedAt = at
+    if (start.seenUpAt === undefined) start.seenUpAt = now
+    return null
   }
+  // The record becomes the agent typed, with its options unknown, over a record never seen ended: the line may have gone into that
+  // agent, so the switch from it types nothing without the user's word, and with it carries nothing and resumes nothing.
+  // Unless the agent's own menu, dialog or picker holds the screen's foot, with no input box, and the line shows nowhere on its last row:
+  // the keys went into it (a menu takes keys and echoes none), and the record stays the agent's (HOLD-C R4, H4-6, Codex R3 :116). An
+  // input box at the foot may be the last frame of an agent gone, with the shell under it, and a line echoed at the foot is the shell's
+  // (Codex R2 :132): either is still the agent typed over a record never seen ended.
+  if (over && l.box < 0 && !footShows(l, line) && agentAtFoot(l, start.agent ?? agentOfLaunch(start.commands[0] ?? '') ?? launched)) return null
+  if (over) return { at, commands: [launched], agent: launched, time: now, unsure: true, overUnended: true }
   return null
+}
+
+/** Is `line` drawn in the agent's live box, at the screen's foot (its first 40 characters, as the switch reads a line it typed)? Never
+ *  in the last frame an exited agent left above the shell's prompt: a draft there is no line typed into an agent (HOLD-C R2, C3). */
+function inBox(l: Look, line: string): boolean {
+  const box = boxAtFoot(l.lines, l.cols) ? inputBoxRows(l.lines) : null
+  if (box === null) return false
+  // The same line echoed again under the box (a shell's prompt drawn below an exited agent's last frame) is the shell's, not the box's
+  // (HOLD-C R3, Codex R2 probe :132).
+  const key = bareText(line.slice(0, 40))
+  return bareText(box.join('')).includes(key) && !bareText(l.lines.slice(inputBoxRow(l.lines) + box.length).join('')).includes(key)
 }

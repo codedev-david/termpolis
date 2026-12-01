@@ -111,6 +111,54 @@ function rereadKeys() {
   MCP_PORT = findPort()
   SESSION = null
   sessionAsk = null
+  announced = false
+}
+
+// Whether the app has been told which terminal this adapter's agent runs in.
+let announced = false
+
+// How many times an announce the OS did not yet bear out (409) is made again, and the pause before each, a second longer each time.
+const ANNOUNCE_RETRIES = 5
+const ANNOUNCE_RETRY_MS = 1000
+let announceTries = 0
+
+/** Tells the app the terminal this adapter's agent runs in (TERMPOLIS_TERMINAL_ID, which the agent
+ *  inherited from the terminal's shell), the per-spawn value it inherited with it (TERMPOLIS_TERMINAL_SPAWN,
+ *  HOLD-C R8 H8-3) and the agent's pid, this adapter's parent: the proof the account switch needs before it
+ *  types a key to that agent (HOLD-C R7 H7-5). The app keeps it only where the value is that terminal's and
+ *  the OS shows the pid as the terminal's, and checks that the pid holds the input before it counts. Nothing
+ *  is sent outside a Termpolis terminal; a failure is retried after the next 401, and one the OS did not yet
+ *  bear out (409) a few times on its own. */
+async function announceAgent(env = process.env, parent = process.ppid) {
+  const terminal = env.TERMPOLIS_TERMINAL_ID
+  const spawn = env.TERMPOLIS_TERMINAL_SPAWN
+  if (announced || !terminal || !spawn || !TOKEN) return false
+  announced = true
+  const key = await currentKey()
+  const data = JSON.stringify({ terminal, spawn, pid: parent })
+  return new Promise((resolve) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: MCP_PORT,
+      path: '/mcp/agent',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key || ''}`, 'Content-Length': Buffer.byteLength(data) },
+    }, (res) => {
+      res.resume()
+      res.on('end', () => {
+        if (res.statusCode !== 200 && res.statusCode !== 404) announced = false
+        if (res.statusCode === 409 && announceTries < ANNOUNCE_RETRIES) {
+          announceTries++
+          const again = setTimeout(() => { void announceAgent(env, parent) }, ANNOUNCE_RETRY_MS * announceTries)
+          if (typeof again.unref === 'function') again.unref()
+        }
+        resolve(res.statusCode === 200)
+      })
+      res.on('error', () => { announced = false; resolve(false) })
+    })
+    req.on('error', () => { announced = false; resolve(false) })
+    req.end(data)
+  })
 }
 
 // Online state — toggled by the startup health check and by request
@@ -214,6 +262,7 @@ async function callServer(body) {
   if (answer.status === 401) {
     rereadKeys()
     answer = await sendToServer(body, await currentKey())
+    void announceAgent()
   }
   return answer.json
 }
@@ -369,7 +418,7 @@ function probeHealth() {
       if (SERVER_ONLINE) {
         process.stderr.write(`Termpolis MCP adapter connected: ${body}\n`)
         // Now, not at the first call: the key's standing is set by when it was issued.
-        void currentKey()
+        void currentKey().then(() => announceAgent())
       } else {
         process.stderr.write(`Termpolis MCP adapter: health endpoint returned ${res.statusCode} — degraded mode.\n`)
       }
@@ -394,5 +443,5 @@ if (require.main === module) startAdapter()
 
 module.exports = {
   applyDefaultProjectScope, nestedDelegationRefusal, delegatedJobRefusal, filterDelegatedToolList, DELEGATED_JOB_TOOLS,
-  callServer,
+  callServer, announceAgent, probeHealth, rereadKeys,
 }

@@ -8,10 +8,12 @@ import { describe, it, expect } from 'vitest'
 import { FOREGROUND_GRACE_MS, agentGone, agentOfLaunch, lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import type { SwitchIO } from '../../src/main/accountSwitch'
-import { firstPromptRead, liveness, livenessNow } from '../../src/main/accountSwitch'
+import { liveness, livenessNow } from '../../src/main/accountSwitch'
 import type { AccountAgent } from '../../src/shared/agentAccounts'
 import { stopKind } from '../../src/shared/agentStatusDetector'
 import { FakeTerminal, ID, RULE } from './_switchTerminal'
+import { HOOKED_MARK, PROMPT_MARK } from '../../src/main/shellIntegration'
+import { shellUnhooked } from '../../src/main/switchGate'
 import type { TermScript } from './_switchTerminal'
 
 const E = '\x1b'
@@ -397,10 +399,10 @@ describe('a long launch line Git Bash on Windows echoes late (the CI run of 2026
   }
   const start: LiveStart = { at: BEFORE.length, commands: [LINE], agent: 'codex', time: 0 }
 
-  it('is no exit at the prompt printed before the echo, in the moment the shell takes to start the agent', () => {
-    expect(agentGone(io(BEFORE + AFTER), 't', start, FOREGROUND_GRACE_MS - 1)).toBe(false)
-    // Past it, a prompt and nothing more is the shell back: the line never ran.
-    expect(agentGone(io(BEFORE + AFTER), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
+  // A prompt with nothing printed before it since the start is the shell's extra one, no word that the agent ran and exited, at any
+  // moment: the screen's timing is never evidence (HOLD-C, signoff-decisions.md 2026-11-28).
+  it('is no exit at the prompt printed before the echo, at any moment', () => {
+    for (const now of [FOREGROUND_GRACE_MS - 1, FOREGROUND_GRACE_MS, FOREGROUND_GRACE_MS * 100]) expect(agentGone(io(BEFORE + AFTER), 't', start, now)).toBe(false)
   })
 
   it('is no exit with the line half echoed, at any moment', () => {
@@ -414,12 +416,13 @@ describe('a long launch line Git Bash on Windows echoes late (the CI run of 2026
     expect(agentGone(io(`${BEFORE}${LINE}\r\nError: no such model${AFTER}`), 't', start, 0)).toBe(true)
   })
 
-  it('reads a prompt that only ends like the line, or like a line too short to tell, as the shell back', () => {
-    expect(agentGone(io(BEFORE + AFTER + LINE.slice(0, 20)), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
+  it('reads a prompt after the agent ran that only ends like the line, or like a line too short to tell, as the shell back', () => {
+    const ran = `${BEFORE}${LINE}\r\nError: no such model${AFTER}`
+    expect(agentGone(io(ran + LINE.slice(0, 20)), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
     const brief: LiveStart = { ...start, commands: ['codex -m o3'] }
-    expect(agentGone(io(BEFORE + AFTER + 'codex -m'), 't', brief, FOREGROUND_GRACE_MS)).toBe(true)
+    expect(agentGone(io(ran + 'codex -m'), 't', brief, FOREGROUND_GRACE_MS)).toBe(true)
     // The line's head twice, the second time not followed by the rest of it.
-    expect(agentGone(io(BEFORE + AFTER + LINE.slice(0, 40) + ' ' + LINE.slice(0, 30) + 'zzz'), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
+    expect(agentGone(io(ran + LINE.slice(0, 40) + ' ' + LINE.slice(0, 30) + 'zzz'), 't', start, FOREGROUND_GRACE_MS)).toBe(true)
   })
 })
 
@@ -429,10 +432,12 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
   const LINE = 'unset CLAUDE_CONFIG_DIR && claude --session-id 3f2a9c1e-5b7d-4e8f-a012-3456789abcde'
   const report = `${E}]7;file://host/tmp/project\x07`
   const BEFORE = `${E}[?9001h${E}[?1004h`
-  const FIRST = `${report}${E}[?25l${E}[2J${E}[m${E}[H${E}]0;C:\\Program Files\\Git\\bin\\bash.exe\x07${E}[?25h${E}[?2004hbash-5.3$ `
+  // The shell's verified prompt mark after each report (HOLD-C R4, H4-3): the switch reads the shell back only on it. bash 5.3 says
+  // when it takes a line, so its mark is the hooked one (HOLD-C R8 HC-8: a plain mark is a shell that never says, pinned below).
+  const FIRST = `${report}${HOOKED_MARK}${E}[?25l${E}[2J${E}[m${E}[H${E}]0;C:\\Program Files\\Git\\bin\\bash.exe\x07${E}[?25h${E}[?2004hbash-5.3$ `
   const ECHO = `${LINE}${E}[?2004l\r\n`
   const BOX = `${E}[?25l${E}[H${E}[?25h${E}[2J${E}[?25l▐▛███▜▌ Claude Code v2.1.309 (mock)${E}[K\r\n\r\n${RULE}\r\n❯${E}[K\r\n${RULE}\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)${E}[K\r\n`
-  const AGAIN = `${report}${E}[?2004hbash-5.3$ `
+  const AGAIN = `${report}${HOOKED_MARK}${E}[?2004hbash-5.3$ `
   function io(out: string, clock = { t: 0 }): SwitchIO {
     return {
       output: () => ({ raw: out, end: out.length }),
@@ -458,13 +463,49 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     expect(agentGone(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN), 't', start(), FOREGROUND_GRACE_MS * 10)).toBe(true)
   })
 
-  it('reads that first prompt with only part of the line, or another line, after it as the shell back once the moment is past', () => {
-    expect(agentGone(io(BEFORE + FIRST), 't', start(), FOREGROUND_GRACE_MS)).toBe(true)
-    expect(agentGone(io(BEFORE + FIRST + LINE.slice(0, 30)), 't', start(), FOREGROUND_GRACE_MS)).toBe(true)
-    expect(agentGone(io(BEFORE + FIRST + 'ls -la\r\n'), 't', start(), FOREGROUND_GRACE_MS)).toBe(true)
-    // All of the line but its last character, still at the prompt or entered: not the line (holdb-codex-review).
-    expect(agentGone(io(BEFORE + FIRST + LINE.slice(0, -1)), 't', start(), FOREGROUND_GRACE_MS)).toBe(true)
-    expect(agentGone(io(BEFORE + FIRST + LINE.slice(0, -1) + `${E}[?2004l\r\n`), 't', start(), FOREGROUND_GRACE_MS)).toBe(true)
+  // HOLD-C R1 F3: after a minute of the agent's output its launch, and the shell's first prompt after it, have scrolled out of the
+  // 32 KB window main keeps, and the first report left in it is the exit's. Once a look has seen that first prompt, it is kept as
+  // seen, so the exit's report still counts; a start no look saw it for can't tell, and stays live (no exit without evidence).
+  it('reads the shell\'s report after the agent as its exit once the launch has scrolled out of the window, the first prompt kept as seen', () => {
+    const WORK = ('Reading src/main/accountSwitch.ts and the tests beside it, one at a time.\r\n').repeat(500)
+    const all = BEFORE + FIRST + ECHO + BOX + WORK + '\r\n' + AGAIN
+    const SIZE = 32_000
+    const windowed: SwitchIO = { ...io(all), output: () => ({ raw: all.slice(-SIZE), end: all.length }), outputFrom: (_id, from) => all.slice(Math.max(from, all.length - SIZE)) }
+    const s = start()
+    const rec: { at: number; commands: string[]; prompted?: true } = { at: BEFORE.length, commands: [LINE] }
+    // The looks while the launch was in the window: the agent runs.
+    expect(agentGone(io(BEFORE + FIRST + ECHO + BOX), 't', s, FOREGROUND_GRACE_MS * 10)).toBe(false)
+    expect(liveness(io(BEFORE + FIRST + ECHO + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
+    expect(all.length - s.at).toBeGreaterThan(SIZE)
+    expect(agentGone(windowed, 't', s, FOREGROUND_GRACE_MS * 10)).toBe(true)
+    expect(lookForLimit(windowed, 't', start(), FOREGROUND_GRACE_MS * 10).live).toBe(true)
+    expect(liveness(windowed, 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
+    // No look saw the first prompt: nothing tells which report is the exit's, and nothing is read as one.
+    expect(agentGone(windowed, 't', start(), FOREGROUND_GRACE_MS * 10)).toBe(false)
+    expect(liveness(windowed, 't', 'claude', { at: BEFORE.length, commands: [LINE] }).state).not.toBe('gone')
+  })
+
+  it('keeps the first prompt as seen only once its row is entered, and never past a report the shell made before the line', () => {
+    // The first prompt's row not ended yet: a second report on it would be the same prompt's, so nothing is kept.
+    const s = start()
+    expect(agentGone(io(BEFORE + FIRST), 't', s, FOREGROUND_GRACE_MS * 10)).toBe(false)
+    expect(s.prompted).toBeUndefined()
+    // A second report on the same row is still that first prompt's, once its row is entered.
+    expect(agentGone(io(BEFORE + FIRST + `${E}]9;9;C:\\tmp\x07` + ECHO + BOX), 't', s, FOREGROUND_GRACE_MS * 10)).toBe(false)
+    expect(s.prompted).toBe(true)
+    expect(agentGone(io(BEFORE + FIRST + `${E}]9;9;C:\\tmp\x07` + ECHO + BOX + '\r\n' + AGAIN), 't', s, FOREGROUND_GRACE_MS * 10)).toBe(true)
+    // A shell that reported a prompt before the line: its first report since is the shell back, as before (#106 does not apply).
+    const before = { at: (report + 'bash-5.3$ ').length, commands: [LINE], agent: 'claude' as const, time: 0 }
+    const out = report + 'bash-5.3$ ' + ECHO + BOX + '\r\n' + AGAIN
+    expect(agentGone(io(out), 't', before, FOREGROUND_GRACE_MS * 10)).toBe(true)
+  })
+
+  // That first prompt is the shell's first, on its way when the line was typed, and the agent runs after it: whatever follows it
+  // (part of the line, another line, nothing), it is no exit at any moment, only the shell's next report is (HOLD-C).
+  it('reads that first prompt as no exit whatever follows it, at any moment', () => {
+    for (const after of ['', LINE.slice(0, 30), 'ls -la\r\n', LINE.slice(0, -1), LINE.slice(0, -1) + `${E}[?2004l\r\n`]) {
+      for (const now of [FOREGROUND_GRACE_MS, FOREGROUND_GRACE_MS * 100]) expect(agentGone(io(BEFORE + FIRST + after), 't', start(), now)).toBe(false)
+    }
   })
 
   // The switch reads the same output for its first step (liveness): read as the shell back, it pressed the shell's line clear
@@ -474,12 +515,14 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     const rec = { at: BEFORE.length, commands: [LINE] }
     expect(liveness(io(BEFORE + FIRST + ECHO + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
     expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
-    // And a repaint after that prompt (a resize) that draws the line again where it still shows is no echo at a first prompt.
+    // And a repaint after that prompt (a resize) that draws the line again where it still shows is no echo at a first prompt, never
+    // read as live; but with no mark after it, it is no word of the shell's either (HOLD-C R4,
+    // H4-3): the OS is asked then.
     const repaint = `${E}[H${E}[2Jbash-5.3$ ${LINE}\r\nbash-5.3$ `
-    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN + repaint), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
-    expect(liveness(io(BEFORE + FIRST + 'ls -la\r\n'), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
-    // The agent's name alone is no echo of a line: a prompt can show it, a folder's (a start Termpolis was not sure of).
-    expect(liveness(io(BEFORE + FIRST + 'claude\r\n'), 't', 'claude', { at: BEFORE.length, commands: ['claude'] })).toEqual({ state: 'gone', hint: null })
+    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN + repaint), 't', 'claude', rec)).toEqual({ state: 'unknown' })
+    // That first prompt, whatever follows it, is no exit: nothing on screen says the agent runs either.
+    expect(liveness(io(BEFORE + FIRST + 'ls -la\r\n'), 't', 'claude', rec)).toEqual({ state: 'unknown' })
+    expect(liveness(io(BEFORE + FIRST + 'claude\r\n'), 't', 'claude', { at: BEFORE.length, commands: ['claude'] })).toEqual({ state: 'unknown' })
   })
 
   // Two looks at the same output, `gap` ms apart, nothing printed between, as the limit look and the switch each take them: what
@@ -497,26 +540,44 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
   /** A prompt drawn like an agent's box: powerlevel10k's ruler over its ❯. */
   const RULED = `${report}${E}[2J${E}[H${RULE}\r\n❯ `
 
-  // A prompt drawn like an agent's box (powerlevel10k's ruler over its ❯, starship's ❯) at the first prompt, the line lost: one
-  // look can't tell it from an agent's box caught before its closing rule was drawn (holdb-review R2-2), so it is the shell back
-  // only once a second look, a moment on, finds nothing more printed and still no closing rule (holdb-review M1).
-  it('reads a first prompt drawn like a box, with nothing under it, as the shell back on a second look, and an agent box under it as live', () => {
+  // A prompt drawn like an agent's box (powerlevel10k's ruler over its ❯, starship's ❯) at the first prompt, the line lost, is no
+  // exit however long it stays, and nor is one with a wrapped line, output or a status row under it: a second look is no evidence
+  // (HOLD-C). Only the shell's next report, or the OS, tells the agent gone there.
+  it('reads a first prompt drawn like a box, whatever is under it, as no exit on any look', () => {
     const rec = { at: BEFORE.length, commands: [LINE] }
-    expect(agentGone(io(BEFORE + RULED), 't', start(), FOREGROUND_GRACE_MS)).toBe(false)
     expect(liveness(io(BEFORE + RULED), 't', 'claude', rec).state).toBe('live')
-    expect(twoLooks(RULED, 100)).toEqual({ gone: false, state: 'live' })
-    expect(twoLooks(RULED, 60_000)).toEqual({ gone: true, state: 'gone' })
-    expect(liveness(io(BEFORE + FIRST + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
-  })
-
-  // Under such a prompt, only an agent's closing structure tells a box: the line typed at it wrapped onto the next row, a command's
-  // output under it, a status row the prompt paints under it (the cursor put back) are the shell's, and read as a box with the line
-  // lost, the switch typed /exit into the shell (holdb-review R2-1, holdb-codex-review round 2).
-  it('reads such a prompt with a wrapped line, output or a status row under it as the shell back on a second look', () => {
     const wrapped = RULED + 'x'.repeat(130)
     const output = RULED + `ls${E}[?2004l\r\nfile1  file2\r\n`
     const status = RULED + `${E}7\r\n  main ✔ 12:04${E}8`
-    for (const out of [wrapped, output, status]) expect(twoLooks(out, 60_000)).toEqual({ gone: true, state: 'gone' })
+    for (const out of [RULED, wrapped, output, status]) {
+      for (const gap of [100, 60_000]) {
+        const second = twoLooks(out, gap)
+        expect(second.gone).toBe(false)
+        expect(second.state).not.toBe('gone')
+      }
+    }
+    expect(liveness(io(BEFORE + FIRST + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
+    expect(twoLooks(output + AGAIN, 0)).toEqual({ gone: true, state: 'gone' })
+  })
+
+  // A shell that prints only the plain mark (bash before 4.4, macOS's /bin/bash) never says when it takes a line: the switch reads no
+  // prompt of its as the shell back, the same launch line and the same report after the agent (HOLD-C R8 HC-8), and refuses up front
+  // in such a shell (accountSwitch.ts runAccountSwitch, shellUnhooked). The limit look, which reads no mark, still sees the exit.
+  it('reads the shell after the agent as no word of an exit to the switch where it prints only the plain mark', () => {
+    const PLAIN_FIRST = FIRST.replace(HOOKED_MARK, PROMPT_MARK)
+    const PLAIN_AGAIN = AGAIN.replace(HOOKED_MARK, PROMPT_MARK)
+    expect(PLAIN_FIRST).not.toBe(FIRST)
+    expect(PLAIN_AGAIN).not.toBe(AGAIN)
+    const rec = { at: BEFORE.length, commands: [LINE] }
+    const back = BEFORE + PLAIN_FIRST + ECHO + BOX + '\r\n' + PLAIN_AGAIN
+    expect(liveness(io(BEFORE + PLAIN_FIRST + ECHO + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
+    expect(liveness(io(back), 't', 'claude', rec)).toEqual({ state: 'unknown' })
+    expect(agentGone(io(back), 't', start(), FOREGROUND_GRACE_MS * 10)).toBe(true)
+    // The hooked marks, the same output otherwise: gone.
+    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
+    // Main's filter counts such a shell's marks as unhooked, and the switch says why before it types anything.
+    const unhooked: SwitchIO = { ...io(back), promptState: () => ({ marks: 2, entered: true, hooked: false, continuation: false }) }
+    expect(shellUnhooked(unhooked, 't')).toBe(true)
   })
 
   // An agent's first frame caught before it was all drawn, the launch echo gone from the window: Claude Code's box before its
@@ -545,19 +606,16 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     }
   })
 
-  it('looks again a moment on before the switch reads the agent gone at that first prompt, and finds it live once the frame is drawn', async () => {
-    for (const [agent, half, rest] of HALVES) {
-      let out = BEFORE + half
+  it('reads the agent at that first prompt on one look, never a second, to the switch', async () => {
+    for (const [agent, half] of HALVES) {
       const clock = { t: 0 }
-      const t: SwitchIO = { ...io('', clock), output: () => ({ raw: out, end: out.length }), outputFrom: (_id, from) => out.slice(from), end: () => out.length, sleep: async (ms) => { clock.t += ms; out = BEFORE + half + rest } }
-      expect((await livenessNow(t, 't', agent, { at: BEFORE.length, commands: [LINE] }, { known: false })).state).toBe('live')
+      expect((await livenessNow(io(BEFORE + half, clock), 't', agent, { at: BEFORE.length, commands: [LINE] }, { known: false })).state).not.toBe('gone')
+      expect(clock.t).toBe(0)
     }
-    // A box-like prompt still as it was, nothing more printed, is the shell back.
-    expect((await livenessNow(io(BEFORE + RULED), 't', 'claude', { at: BEFORE.length, commands: [LINE] }, { known: false })).state).toBe('gone')
-  })
-
-  it('firstPromptRead reads no first prompt in output with no prompt report in it', () => {
-    expect(firstPromptRead(`bash-5.3$ ${LINE}\r\n`, [LINE], null)).toBeNull()
+    // The drawn box is live only on the OS's word that a program runs; with no word it is unknown, as a key typed there needs the OS
+    // (HOLD-C R3, H3-1).
+    expect((await livenessNow(io(BEFORE + RULED), 't', 'claude', { at: BEFORE.length, commands: [LINE] }, { known: false })).state).toBe('unknown')
+    expect((await livenessNow({ ...io(BEFORE + RULED), shellAlone: async () => false }, 't', 'claude', { at: BEFORE.length, commands: [LINE] }, { known: false })).state).toBe('live')
   })
 
   // agy is started by its name alone, and no echo of a name can be told from a prompt that shows it: the box agy draws after that
@@ -571,10 +629,106 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     for (const now of [FOREGROUND_GRACE_MS, FOREGROUND_GRACE_MS * 10]) {
       expect(agentGone(io(BEFORE + FIRST + 'agy\r\n' + AGY), 't', agy, now)).toBe(false)
     }
-    // Gone once the shell reports a prompt after it, and gone where nothing agy drew follows that first prompt.
+    // Gone once the shell reports a prompt after it; where nothing agy drew follows that first prompt, unknown, and no exit.
     expect(liveness(io(BEFORE + FIRST + 'agy\r\n' + AGY + '\r\n' + AGAIN), 't', 'agy', rec)).toEqual({ state: 'gone', hint: null })
     expect(agentGone(io(BEFORE + FIRST + 'agy\r\n' + AGY + '\r\n' + AGAIN), 't', agy, FOREGROUND_GRACE_MS)).toBe(true)
-    expect(liveness(io(BEFORE + FIRST + 'agy\r\n'), 't', 'agy', rec)).toEqual({ state: 'gone', hint: null })
-    expect(agentGone(io(BEFORE + FIRST + 'agy\r\n'), 't', agy, FOREGROUND_GRACE_MS)).toBe(true)
+    expect(liveness(io(BEFORE + FIRST + 'agy\r\n'), 't', 'agy', rec)).toEqual({ state: 'unknown' })
+    expect(agentGone(io(BEFORE + FIRST + 'agy\r\n'), 't', agy, FOREGROUND_GRACE_MS)).toBe(false)
+  })
+})
+
+// HOLD-C R1 F2: a shell that never shows an agent's exit (Git Bash whose rc sets a PROMPT_COMMAND of its own, WSL, a shell with no
+// integration), on Windows, which reads no foreground. The record must not stay the first agent's for ever: the OS's last answer,
+// asked by something that needed it (a switch, the model switch, a submit), ends it where it says only the shell was left after the
+// agent's start; and where nothing can tell, an agent typed later replaces it as one started with unknown options, over a record
+// never seen ended, which the switch types nothing for (signoff-decisions.md, HOLD-C R1).
+describe('a terminal that never shows an exit (HOLD-C R1 F2)', () => {
+  /** Claude Code started at 1000, seen up by a look at `seenAt` (none for null), exited printing no hint at a shell that reports
+   *  nothing, on Windows. */
+  function silentExit(over: Partial<SwitchIO> = {}, seenAt: number | null = 1500): { t: FakeTerminal; io: SwitchIO; start: LiveStart } {
+    const { t, start } = setup({ exit: 'no-hint', reports: false })
+    start.time = 1000
+    const io: SwitchIO = { ...t.io(), atShell: () => null, ...over }
+    if (seenAt !== null) expect(lookForLimit({ ...io, aloneSince: () => null }, 't', start, seenAt).live).toBe(true)
+    t.type('/exit')
+    t.type('\r')
+    return { t, start, io }
+  }
+
+  // HOLD-C R2-2 (signoff-decisions.md): the OS's "only the shell is left" counts only if it was asked after the agent was seen running.
+  // Asked between the agent's start and its first frame (a slow start), the shell was alone because the agent was not up yet.
+  it('reads the OS\'s answer only where it was asked after a look saw the agent running', () => {
+    /** The OS's last answer, asked at `askedAt`: given for a `since` no later than that, as terminalManager.ts shellAloneSince. */
+    const askedAt = (at: number) => ({ aloneSince: (_id: string, since: number) => (at >= since ? true : null) })
+    const late = silentExit(askedAt(7000), 6000)
+    expect(late.start.seenUpAt).toBe(6000)
+    expect(agentGone(late.io, 't', late.start, 9000)).toBe(true)
+    const early = silentExit(askedAt(5000), 6000)
+    expect(agentGone(early.io, 't', early.start, 9000)).toBe(false)
+    // Never seen running: no answer counts, however late it was asked.
+    const unseen = silentExit(askedAt(8000), null)
+    expect(unseen.start.seenUpAt).toBeUndefined()
+    expect(agentGone(unseen.io, 't', unseen.start, 9000)).toBe(false)
+    expect(lookForLimit(unseen.io, 't', unseen.start, 9000).live).toBe(true)
+  })
+
+  it('reads the agent seen running at its first turn, the Enter of a prompt in its box', () => {
+    const { t, start } = setup({ reports: false })
+    const io = { ...t.io(), atShell: () => null }
+    t.type('fix the test')
+    expect(noteEnteredLine(io, 't', start, 'fix the test', 500, 2500)).toBeNull()
+    expect(start).toMatchObject({ turned: true, seenUpAt: 2500 })
+  })
+
+  it('reads the agent gone on the OS\'s last answer that only the shell was left, asked once the agent had started, and on no other', () => {
+    const asked: number[] = []
+    const seen = silentExit({ aloneSince: (_id, since) => { asked.push(since); return since <= 5000 ? true : null } })
+    expect(agentGone(seen.io, 't', seen.start, 9000)).toBe(true)
+    expect(asked).toEqual([1000 + FOREGROUND_GRACE_MS])
+    expect(lookForLimit(seen.io, 't', silentExit({ aloneSince: () => true }).start, 9000).live).toBe(false)
+    // An answer from before the agent was past its start (the cache gives none for it), or one that something still runs: no exit.
+    expect(agentGone(silentExit({ aloneSince: () => null }).io, 't', silentExit().start, 9000)).toBe(false)
+    const running = silentExit({ aloneSince: () => false })
+    expect(agentGone(running.io, 't', running.start, 9000)).toBe(false)
+    // Within the moment the shell takes to start the agent, no answer is read.
+    const early = silentExit({ aloneSince: () => true })
+    expect(agentGone(early.io, 't', early.start, 1000 + FOREGROUND_GRACE_MS - 1)).toBe(false)
+  })
+
+  it('replaces the record with one of an agent typed later, its options unknown, over a record never seen ended; the chip shows the new agent', () => {
+    const { io, start } = silentExit()
+    expect(agentGone(io, 't', start, 9000)).toBe(false)
+    const next = noteEnteredLine(io, 't', start, 'codex -m gpt-5.6-sol --dangerously-bypass-approvals-and-sandbox', 900, 9000)
+    expect(next).toEqual({ at: 900, commands: ['codex'], agent: 'codex', time: 9000, unsure: true, overUnended: true })
+    // The first is not read as ended: nothing said so.
+    expect(start.ended).toBeUndefined()
+    expect(lookForLimit(io, 't', next!, 9000)).toMatchObject({ agent: 'codex', live: true, startAt: 900 })
+    // A command that starts no agent changes nothing.
+    expect(noteEnteredLine(io, 't', start, 'git status', 900, 9000)).toBeNull()
+  })
+
+  it('keeps an agent named in the live agent\'s box a prompt, a turn, in such a terminal', () => {
+    const { t, start } = setup({ reports: false })
+    const io = { ...t.io(), atShell: () => null }
+    t.type('codex review the diff')
+    expect(noteEnteredLine(io, 't', start, 'codex review the diff', 500, 9000)).toBeNull()
+    expect(start).toMatchObject({ turned: true, turnedAt: 500 })
+    // Not yet drawn in it (pasted with its Enter), it can't be told from a line typed at the shell under the last frame an agent left:
+    // the record is the agent typed, over one never seen ended, which the switch types nothing for.
+    const pasted = setup({ reports: false })
+    expect(noteEnteredLine({ ...pasted.t.io(), atShell: () => null }, 't', pasted.start, 'codex review the diff', 500, 9000)).toMatchObject({ agent: 'codex', overUnended: true })
+  })
+
+  it('starts nothing over a record a shell that reports its prompts, or the PTY\'s foreground, still shows running', () => {
+    // An agent asking something of its own (no box): the line answers it.
+    const reporting = setup({ start: 'question' })
+    expect(noteEnteredLine(reporting.t.io(), 't', reporting.start, 'codex', 500, 9000)).toBeNull()
+    const foreground = setup({ start: 'question', reports: false, foreground: true })
+    expect(noteEnteredLine(foreground.t.io(), 't', foreground.start, 'codex', 500, 9000)).toBeNull()
+    // A shell that reported a prompt once (SW2-10), though not in the window: the same.
+    const once = setup({ start: 'question', reports: false })
+    expect(noteEnteredLine({ ...once.t.io(), reported: () => ({ posix: true, windows: false }) }, 't', once.start, 'codex', 500, 9000)).toBeNull()
+    const prompted = setup({ start: 'question', reports: false })
+    expect(noteEnteredLine(prompted.t.io(), 't', { ...prompted.start, prompted: true }, 'codex', 500, 9000)).toBeNull()
   })
 })
