@@ -1,0 +1,262 @@
+[
+  {
+    "id": "keep-empty-floor",
+    "file": "src/main/world/label.ts",
+    "find": "    if (left.length > 0) floors.push({",
+    "replace": "    if (left.length >= 0) floors.push({",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "keep-never-changed",
+    "file": "src/main/world/label.ts",
+    "find": "changed: left.length !== f.members.length })",
+    "replace": "changed: false })",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "cap-wider",
+    "file": "src/main/world/label.ts",
+    "find": "    const cap = Math.ceil(members.length / MAX_FLOORS) * 2",
+    "replace": "    const cap = Math.ceil(members.length / MAX_FLOORS) * 20",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "place-tie-highest",
+    "file": "src/main/world/label.ts",
+    "find": "const ranked = [...count].sort((a, z) => z[1] - a[1] || a[0] - z[0])",
+    "replace": "const ranked = [...count].sort((a, z) => z[1] - a[1] || z[0] - a[0])",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "new-top-one-early",
+    "file": "src/main/world/label.ts",
+    "find": "if (i === undefined && floors.length < MAX_FLOORS) {",
+    "replace": "if (i === undefined && floors.length < MAX_FLOORS - 1) {",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "smallest-tie-highest",
+    "file": "src/main/world/label.ts",
+    "find": "if (floors[k].members.length < floors[i].members.length) i = k",
+    "replace": "if (floors[k].members.length <= floors[i].members.length) i = k",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "place-ignores-reply",
+    "file": "src/main/world/label.ts",
+    "find": "for (const f of [...(reply ?? [])].reverse()) for (const m of f.members) ref.set(m, f.members)",
+    "replace": "for (const f of [] as Floor[]) for (const m of f.members) ref.set(m, f.members)",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "claim-tie-last",
+    "file": "src/main/world/label.ts",
+    "find": "if (best >= 0 && most > shared[best])",
+    "replace": "if (best >= 0 && most >= shared[best])",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "map-tie-highest",
+    "file": "src/main/world/label.ts",
+    "find": "if (c > most || (c === most && i < best)) [best, most] = [i, c]",
+    "replace": "if (c > most || (c === most && i > best)) [best, most] = [i, c]",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "changed-keeps-code-name",
+    "file": "src/main/world/label.ts",
+    "find": "return f.was && (!f.changed || !codeNamed(f.was)) ? { name: f.name, tech: f.tech } : null",
+    "replace": "return f.was ? { name: f.name, tech: f.tech } : null",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "no-held",
+    "file": "src/main/world/label.ts",
+    "find": "return previous && previous.floors.length > 0 ? heldFloors(members, previous, null) : scratchFloors(members)",
+    "replace": "return scratchFloors(members)",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "model-not-held",
+    "file": "src/main/world/label.ts",
+    "find": "if (was && was.floors.length > 0) labels.buildings[b.id] = { ...l, floors: heldFloors(b.members, was, l.floors) }",
+    "replace": "if (was && was.floors.length < 0) labels.buildings[b.id] = { ...l, floors: heldFloors(b.members, was, l.floors) }",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "control-sort-twice",
+    "file": "src/main/world/label.ts",
+    "find": "const fresh = members.filter((m) => !was.has(m)).sort(natural)",
+    "replace": "const fresh = members.filter((m) => !was.has(m)).sort(natural).sort(natural)",
+    "tests": [
+      "tests/electron/worldLabel.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "compile-no-previous-floors",
+    "file": "src/main/world/compile.ts",
+    "find": "const deps: LabelDeps = previous ? { ...given, previousFloors: previousFloorsOf(previous) } : given",
+    "replace": "const deps: LabelDeps = given",
+    "tests": [
+      "tests/electron/worldCompile.test.ts",
+      "-t",
+      "FLOORSTAB"
+    ]
+  },
+  {
+    "id": "compile-holds-legacy",
+    "file": "src/main/world/compile.ts",
+    "find": "return p && !isLegacyOtherFloors(p.floors, p.members) ? { floors: p.floors, members: p.members } : undefined",
+    "replace": "return p ? { floors: p.floors, members: p.members } : undefined",
+    "tests": [
+      "tests/electron/worldCompile.test.ts",
+      "-t",
+      "WP-LOOK Task 8"
+    ]
+  },
+  {
+    "id": "compile-no-relabel",
+    "file": "src/main/world/compile.ts",
+    "find": "|| !sameMembers(b) || relabel.has(b.id))",
+    "replace": "|| !sameMembers(b))",
+    "tests": [
+      "tests/electron/worldCompile.test.ts",
+      "-t",
+      "is labelled again"
+    ]
+  },
+  {
+    "id": "idm-half-enough",
+    "file": "src/main/world/idMigration.ts",
+    "find": "most * 2 > survived",
+    "replace": "most * 2 >= survived",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-takes-living",
+    "file": "src/main/world/idMigration.ts",
+    "find": " && !now.has(best) && !out.has(best)) claims.push",
+    "replace": " && !out.has(best)) claims.push",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-tie-highest-new",
+    "file": "src/main/world/idMigration.ts",
+    "find": "(a.to < b.to ? -1 : 1)",
+    "replace": "(a.to < b.to ? 1 : -1)",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-old-id-twice",
+    "file": "src/main/world/idMigration.ts",
+    "find": "    if (used.has(c.from)) continue\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-credit-shared-new",
+    "file": "src/main/world/idMigration.ts",
+    "find": "if (from !== undefined && nowHeld.get(f) === 1)",
+    "replace": "if (from !== undefined)",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-credit-shared-old",
+    "file": "src/main/world/idMigration.ts",
+    "find": "if (oldHeld.get(f) === 1) owner.set(f, id)",
+    "replace": "owner.set(f, id)",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-no-relabel",
+    "file": "src/main/world/idMigration.ts",
+    "find": "    relabel?.add(c.to)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldCompile.test.ts",
+      "-t",
+      "is labelled again"
+    ]
+  },
+  {
+    "id": "idm-no-districts",
+    "file": "src/main/world/idMigration.ts",
+    "find": "  pairParts(districtFiles(previous.districts, previous.buildings), districtFiles(g.districts, g.buildings))",
+    "replace": "  void districtFiles",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  },
+  {
+    "id": "idm-no-majority",
+    "file": "src/main/world/idMigration.ts",
+    "find": "    pairByMost(old, now, found, relabel)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts"
+    ]
+  }
+]
