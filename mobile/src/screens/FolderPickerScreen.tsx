@@ -6,6 +6,7 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from '
 import type { RootStackParamList } from '../navigation/routes'
 import { useRemoteStore } from '../state/remoteStore'
 import type { DirectoryEntry, RemoteAgent } from '../wire/protocol'
+import { MONO_FONT } from '../components/monoFont'
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'FolderPicker'>
 type Route = RouteProp<RootStackParamList, 'FolderPicker'>
@@ -155,7 +156,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#1e1e1e', padding: 16, gap: 12 },
   offline: { color: '#e5e510', fontSize: 13 },
   error: { color: '#f14c4c', fontSize: 13 },
-  path: { color: '#9ca3af', fontSize: 12, fontFamily: 'monospace' },
+  path: { color: '#9ca3af', fontSize: 12, fontFamily: MONO_FONT },
   listContent: { gap: 8, paddingBottom: 24 },
   empty: { color: '#9ca3af', fontSize: 14 },
   row: {

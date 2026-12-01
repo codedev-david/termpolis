@@ -18,6 +18,7 @@ import OutputView from '../components/OutputView'
 import type { RootStackParamList } from '../navigation/routes'
 import { useRemoteStore } from '../state/remoteStore'
 import { toTerminalSubmit } from '../terminal/submitText'
+import { MONO_FONT } from '../components/monoFont'
 
 /** How the desktop's agent states read on a phone. See TerminalListScreen: an
  *  unnamed state falls back to the raw word rather than to nothing, because a
@@ -256,7 +257,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 15,
-    fontFamily: 'monospace',
+    fontFamily: MONO_FONT,
   },
   primary: {
     backgroundColor: '#0e639c',

@@ -2,6 +2,7 @@ import React from 'react'
 import { ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import { renderAnsi, type Segment } from '../ansi/render'
+import { MONO_FONT } from './monoFont'
 
 /** One styled run, already cut to a single row of the desktop's grid. */
 interface Span {
@@ -107,7 +108,7 @@ const styles = StyleSheet.create({
   grid: { alignItems: 'flex-start' },
   row: {
     color: '#e0e0e0',
-    fontFamily: 'monospace',
+    fontFamily: MONO_FONT,
     fontSize: 13,
     lineHeight: 18,
   },

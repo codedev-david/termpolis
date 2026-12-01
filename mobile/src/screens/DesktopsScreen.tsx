@@ -7,6 +7,7 @@ import type { RootStackParamList } from '../navigation/routes'
 import { useRemoteStore } from '../state/remoteStore'
 import { MAX_PAIRINGS } from '../storage/identity'
 import { MAX_DEVICE_LABEL } from '../wire/deviceLabel'
+import { MONO_FONT } from '../components/monoFont'
 
 type Nav = NativeStackNavigationProp<RootStackParamList>
 
@@ -228,7 +229,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: 10 },
   name: { color: '#e0e0e0', fontSize: 17, fontWeight: '600' },
   badge: { color: '#0e9cd6', fontSize: 12, fontWeight: '600' },
-  mono: { color: '#e0e0e0', fontSize: 13, fontFamily: 'monospace', lineHeight: 20 },
+  mono: { color: '#e0e0e0', fontSize: 13, fontFamily: MONO_FONT, lineHeight: 20 },
   label: { color: '#9ca3af', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.6 },
   body: { color: '#9ca3af', fontSize: 14, lineHeight: 20 },
   hint: { color: '#6b7280', fontSize: 12, lineHeight: 18 },

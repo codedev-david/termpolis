@@ -9,6 +9,7 @@ import { formatBuildIdentity } from '../app/buildIdentity'
 import type { RootStackParamList } from '../navigation/routes'
 import { useRemoteStore } from '../state/remoteStore'
 import type { Capabilities } from '../wire/protocol'
+import { MONO_FONT } from '../components/monoFont'
 
 type Nav = NativeStackNavigationProp<RootStackParamList>
 
@@ -207,7 +208,7 @@ const styles = StyleSheet.create({
   },
   label: { color: '#9ca3af', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.6 },
   value: { color: '#e0e0e0', fontSize: 16, fontWeight: '600' },
-  mono: { color: '#e0e0e0', fontSize: 13, fontFamily: 'monospace', lineHeight: 20 },
+  mono: { color: '#e0e0e0', fontSize: 13, fontFamily: MONO_FONT, lineHeight: 20 },
   body: { color: '#9ca3af', fontSize: 14, lineHeight: 20 },
   hint: { color: '#6b7280', fontSize: 12, lineHeight: 18 },
   offline: { color: '#e5e510', fontSize: 13, lineHeight: 18 },
