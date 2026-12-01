@@ -16,6 +16,7 @@ import type {
 } from '../renderer/src/types'
 import { createTerminalDataRouter } from './terminalDataRouter'
 import { createDirectLine } from './directLine'
+import { TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
 
 const terminalData = createTerminalDataRouter(ipcRenderer)
 // The direct typing line (1.61.0): keystrokes and echo skip main's thread whenever the pty host has the terminal.
@@ -57,6 +58,10 @@ const api: TermpolisAPI = {
 
   resizeTerminal: (id, cols, rows) =>
     ipcRenderer.send('terminal:resize', { id, cols, rows }),
+  setTerminalAnswerPalette: (id, palette) =>
+    ipcRenderer.send(TERMINAL_ANSWERS_IPC.palette, { id, palette }),
+  setTerminalAnswerAppMouse: (allow) =>
+    ipcRenderer.send(TERMINAL_ANSWERS_IPC.appMouse, allow === true),
 
   // One shared listener for every pane (onTerminalDataFor), the all-terminal listener it always was (onTerminalData).
   onTerminalData: terminalData.onAll,

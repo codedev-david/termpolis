@@ -32,16 +32,22 @@
 //  * A write that went through main before the renderer switched a terminal to this line: the renderer's writes carry
 //    a mark (`sync`) and wait here until main says it has written everything up to that mark.
 //  * A write for a terminal this host does not hold (it ended, or opened in main) goes to main as well.
+//
+// Terminal answers (TERMQUERY). Each pty here has a model (terminalAnswerer.ts) fed every byte it writes, which answers
+// the queries the program asks (the cursor, DA, a mode, a colour) straight to the pty, whether or not a pane shows the
+// terminal; the pane answers nothing. Loaded after node-pty (constraint 1): output that comes before it waits for it.
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { raiseHostPriority } from './hostPriority'
 import { directWriteNeedsMain, type DirectFromHost, type DirectToHost } from '../shared/ptyDirect'
+import type { AnswerPalette } from '../shared/terminalQueries'
+import type { TerminalAnswerer, TerminalAnswererOptions } from './terminalAnswerer'
 
 /** What main asks. `key` is main's handle for one spawn, never reused: a terminal id can be (a workflow step that
  *  falls back to another shell starts again under the same id). */
 export type PtyHostRequest =
   /** args: node-pty's own two forms, a list, or (Windows) one command line. direct: the terminal as the renderer knows
    *  it, and how much output main's buffer already holds under that id (where this spawn's output starts). */
-  | { kind: 'spawn'; key: number; file: string; args: string[] | string; opts: PtyHostSpawnOptions; direct?: DirectSpawn }
+  | { kind: 'spawn'; key: number; file: string; args: string[] | string; opts: PtyHostSpawnOptions; direct?: DirectSpawn; answers?: SpawnAnswers }
   | { kind: 'write'; key: number; data: string }
   | { kind: 'resize'; key: number; cols: number; rows: number }
   /** consolePids: the programs on the shell's console (Windows), to end with it; null or absent ends the shell alone. */
@@ -52,6 +58,18 @@ export type PtyHostRequest =
   | { kind: 'routed'; key: number }
   /** Main has written every write the renderer sent it for `id` up to the renderer's mark `n`. */
   | { kind: 'sync'; id: string; n: number }
+  /** The terminal's colours, as its pane's theme gives them: what a colour query is answered with. */
+  | { kind: 'answers'; key: number; palette: AnswerPalette }
+  /** Whether programs may have the mouse (the app's setting, for every terminal): what a mode query is answered with. */
+  | { kind: 'app-mouse'; allow: boolean }
+
+/** What the terminal's model starts with, so its first answer is already right. */
+export interface SpawnAnswers {
+  palette?: AnswerPalette
+}
+
+/** Makes a terminal's model (terminalAnswerer.ts's createTerminalAnswerer, or a test's). */
+export type AnswererFactory = (opts: TerminalAnswererOptions) => TerminalAnswerer
 
 export interface DirectSpawn {
   id: string
@@ -130,6 +148,18 @@ export interface PtyHostHandlerOptions {
   /** Passed to each direct terminal's coalescer (tests drive its window with fake timers). */
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
+  /** The terminals' query answerer, or the promise of it while it loads; absent: nothing is answered here. */
+  answers?: AnswererFactory | PromiseLike<AnswererFactory>
+}
+
+/** One pty's model: made once the answerer has loaded; until then, what it must be fed, in order. */
+interface Answers {
+  model: TerminalAnswerer | null
+  /** Output and resizes from before the answerer loaded (null once it has, or once it never will). */
+  waiting: Array<string | { cols: number; rows: number }> | null
+  cols: number
+  rows: number
+  palette?: AnswerPalette
 }
 
 /**
@@ -142,6 +172,8 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
   fromRenderer(msg: DirectToHost): void
   /** The renderer's port: output and binds go to this one from now on. */
   attachRenderer(port: DirectPort): void
+  /** Resolves once every model has parsed (and answered) all it was fed. */
+  answersFlushed(): Promise<void>
   readonly size: number
 } {
   const now = options.now ?? Date.now
@@ -154,6 +186,66 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
   /** The highest mark main has confirmed, per terminal id. Kept across ports: the marks are the page's, and only grow. */
   const synced = new Map<string, number>()
   let port: DirectPort | null = null
+
+  // --- Answers ---
+  const answers = new Map<number, Answers>()
+  let factory: AnswererFactory | null = typeof options.answers === 'function' ? options.answers : null
+  let appMouse = false
+  /** The answerer would not load: nothing more is kept for it. */
+  let answersFailed = false
+
+  const makeModel = (key: number, a: Answers): void => {
+    if (!factory) return
+    const p = ptys.get(key)
+    try {
+      a.model = factory({
+        cols: a.cols,
+        rows: a.rows,
+        appMouse,
+        ...(a.palette ? { palette: a.palette } : {}),
+        // Straight to the pty: an answer is not typing, so it is neither gated nor copied to main.
+        write: (answer) => { try { p?.write(answer) } catch { /* closed */ } },
+      })
+    } catch (e) {
+      console.error('[pty host] the terminal answerer failed; this terminal goes unanswered:', e)
+      a.model = null
+    }
+  }
+
+  if (options.answers && typeof options.answers !== 'function') {
+    options.answers.then((f) => {
+      factory = f
+      for (const [key, a] of answers) {
+        const waiting = a.waiting ?? []
+        a.waiting = null
+        makeModel(key, a)
+        for (const w of waiting) {
+          if (typeof w === 'string') a.model?.feed(w)
+          else a.model?.resize(w.cols, w.rows)
+        }
+      }
+    }, (e) => {
+      console.error('[pty host] the terminal answerer did not load; terminals go unanswered:', e)
+      answersFailed = true
+      for (const a of answers.values()) a.waiting = null
+    })
+  }
+
+  const openAnswers = (key: number, opts: PtyHostSpawnOptions, spec: SpawnAnswers | undefined): void => {
+    if (!options.answers || answersFailed) return
+    const a: Answers = { model: null, waiting: factory ? null : [], cols: opts.cols, rows: opts.rows }
+    if (spec?.palette) a.palette = spec.palette
+    answers.set(key, a)
+    makeModel(key, a)
+  }
+
+  const closeAnswers = (key: number): void => {
+    const a = answers.get(key)
+    if (!a) return
+    answers.delete(key)
+    a.waiting = null
+    a.model?.dispose()
+  }
 
   const toRenderer = (msg: DirectFromHost): void => {
     if (!port) return
@@ -212,6 +304,16 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
     toRenderer({ t: 'unbind', id: d.id })
   }
 
+  /** The model takes the new size behind the output already fed it: a query is answered at the size it was asked at. */
+  const resizeAnswers = (key: number, cols: number, rows: number): void => {
+    const a = answers.get(key)
+    if (!a) return
+    a.cols = cols
+    a.rows = rows
+    if (a.model) a.model.resize(cols, rows)
+    else a.waiting?.push({ cols, rows })
+  }
+
   const handle = (msg: PtyHostRequest): void => {
     if (!msg || typeof msg !== 'object') return
     switch (msg.kind) {
@@ -224,6 +326,7 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
           return
         }
         ptys.set(msg.key, p)
+        openAnswers(msg.key, msg.opts, msg.answers)
         // Before the first byte can arrive: the pid is how main learns the terminal started.
         post({ kind: 'spawned', key: msg.key, pid: p.pid })
         // Set at once, not at kill: a kill main sends before it knows the list still must not fork.
@@ -231,6 +334,11 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
         const direct = isDirectSpawn(msg.direct) ? openDirect(msg.key, msg.direct) : null
         p.onData((data) => {
           post({ kind: 'data', key: msg.key, data })
+          const a = answers.get(msg.key)
+          if (a && data) {
+            if (a.model) a.model.feed(data)
+            else a.waiting?.push(data)
+          }
           if (!direct || !data) return
           direct.end += data.length
           if (port && subs.has(direct.id) && directById.get(direct.id) === direct) {
@@ -241,6 +349,7 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
         })
         p.onExit((e) => {
           ptys.delete(msg.key)
+          closeAnswers(msg.key)
           if (direct) closeDirect(direct)
           post({ kind: 'exit', key: msg.key, code: typeof e?.exitCode === 'number' ? e.exitCode : -1 })
         })
@@ -252,6 +361,7 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
       case 'resize':
         // Output from before the resize reaches the pane first, as main's coalescer does (ptyResizeFlush.ts).
         directByKey.get(msg.key)?.out.flush()
+        resizeAnswers(msg.key, msg.cols, msg.rows)
         try { ptys.get(msg.key)?.resize(msg.cols, msg.rows) } catch { /* closed */ }
         return
       case 'kill': {
@@ -283,6 +393,17 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
         if (d) drain(d)
         return
       }
+      case 'answers': {
+        const a = answers.get(msg.key)
+        if (!a || !msg.palette) return
+        a.palette = msg.palette
+        a.model?.setPalette(msg.palette)
+        return
+      }
+      case 'app-mouse':
+        appMouse = msg.allow === true
+        for (const a of answers.values()) a.model?.setAppMouse(appMouse)
+        return
     }
   }
 
@@ -320,7 +441,11 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
     for (const d of directById.values()) toRenderer({ t: 'bind', id: d.id })
   }
 
-  return { handle, fromRenderer, attachRenderer, get size() { return ptys.size } }
+  const answersFlushed = async (): Promise<void> => {
+    await Promise.all([...answers.values()].map((a) => a.model?.flushed()))
+  }
+
+  return { handle, fromRenderer, attachRenderer, answersFlushed, get size() { return ptys.size } }
 }
 
 /** Electron's MessagePortMain, the parts used here. */
@@ -349,7 +474,9 @@ if (parentPort) {
   })
   void import('node-pty').then((mod) => {
     const pty = ((mod as { default?: unknown }).default ?? mod) as { spawn: PtySpawn }
-    const host = createPtyHostHandler((file, args, opts) => pty.spawn(file, args, opts), (r) => parentPort.postMessage(r))
+    // The answerer loads behind node-pty, never in front of the first terminal: output that comes first waits for it.
+    const answers = import('./terminalAnswerer').then((m) => m.createTerminalAnswerer)
+    const host = createPtyHostHandler((file, args, opts) => pty.spawn(file, args, opts), (r) => parentPort.postMessage(r), { answers })
     parentPort.on('message', (e) => {
       const msg = e?.data
       if (msg && (msg as { kind?: string }).kind === 'renderer-port') {
