@@ -3773,7 +3773,9 @@ describe('detectorStart: each detector looks back for its own opener', () => {
   it('finds an opener that sits right at the edge of where it looks', () => {
     // a PRIVATE KEY string that starts exactly where the search for one ends (the cut + 64): the
     // BEGIN line before it is still found. (Dots, so no base64 run reaches back past the cut.)
-    const p1 = K.F.pkcs1_rsa
+    // FLAKES R12 red: K's key with the CI flip's pattern, a `kty` in its base64
+    const p1 = [...K.F.pkcs1_rsa]
+    p1[3] = 'ofVhChd/C7dOhAsyJVHoyaktykV8KG4RUOzlgD8jhwhtxHF9GHS6oYWtGgae6Qlg'
     const head = `${prose(20)}\n${p1.slice(0, 8).join('\n')}\n`
     const from = head.length + 10
     const text = head + '.'.repeat(from + 64 - head.length) + 'PRIVATE KEY' + '\n' + wrap(randomBytes(300).toString('base64')).join('\n')
