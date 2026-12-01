@@ -3,6 +3,9 @@ import { defineConfig } from 'vitest/config'
 import { createLogger } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// This repo's src folder as an absolute glob prefix (forward slashes on every OS), for coverage.include below.
+const rootSrc = fileURLToPath(new URL('./src/', import.meta.url)).replace(/\\/g, '/')
+
 // Suppress known deprecation warnings from @vitejs/plugin-react 4.x
 // (uses esbuild API deprecated in Vite 6 bundled by vitest 4.x)
 const logger = createLogger()
@@ -103,7 +106,10 @@ export default defineConfig({
       // 99.1 / 98.8 / 98.1 / 98.2 (lines / statements / branches / functions) against 97 / 96 / 95 / 96.
       // .cjs files are not here yet: in-process v8 coverage does not see the ones that run as child processes, so
       // they wait for the subprocess mechanism (item 4, .cjs).
-      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      // Anchored to this repo's own src: Vitest matches `include` with picomatch's `contains`, so a bare 'src/**' also
+      // took mobile/src and relay/src files that a root test imports. Those are separate apps with their own 100% gates
+      // (mobile/jest.config.js, relay/vitest.config.ts), and the root gate must not measure them by accident.
+      include: [`${rootSrc}**/*.ts`, `${rootSrc}**/*.tsx`],
       exclude: [
         '**/*.d.ts',
         '**/node_modules/**',
