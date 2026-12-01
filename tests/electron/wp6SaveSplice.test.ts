@@ -43,9 +43,13 @@ describe('two saves of one graph at once (1.63.x save path)', () => {
       const bytes = fs.readFileSync(target)
       counts.bytes = bytes.length
       let shifts: Set<number>
+      let text = ''
+      let per: number[] = []
       try {
-        const data = JSON.parse(bytes.toString('utf8')) as { symbols: Array<{ startLine: number }> }
-        shifts = new Set(data.symbols.map((s, j) => s.startLine - j))
+        text = bytes.toString('utf8')
+        const data = JSON.parse(text) as { symbols: Array<{ startLine: number }> }
+        per = data.symbols.map((s, j) => s.startLine - j)
+        shifts = new Set(per)
       } catch {
         counts.unparsable++
         continue
@@ -54,6 +58,18 @@ describe('two saves of one graph at once (1.63.x save path)', () => {
       else if (shifts.size === 1 && shifts.has(1003)) counts.second++
       else {
         counts.mixed++
+        // the interleaving: each run of symbols from one save, with the byte offset of its first symbol and the
+        // 512 KiB chunk it falls in (1002 = the first save's text, 1003 = the second's)
+        const runs: Array<{ from: number; to: number; save: number; byte: number; chunk: number }> = []
+        per.forEach((shift, j) => {
+          const last = runs[runs.length - 1]
+          if (last && last.save === shift) last.to = j
+          else {
+            const byte = Buffer.byteLength(text.slice(0, text.indexOf(`"f${String(j).padStart(4, '0')}"`)), 'utf8')
+            runs.push({ from: j, to: j, save: shift, byte, chunk: Math.floor(byte / (512 * 1024)) })
+          }
+        })
+        console.log('[wp6-splice-mix]', process.platform, 'round', i, JSON.stringify(runs))
         _resetCodeGraphForTests()
         initCodeGraph(dir) // what the app does at its next start
         if (codeGraphStats(key).symbols === N) counts.loadedMixed++
