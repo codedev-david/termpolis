@@ -1,0 +1,62 @@
+[
+  {
+    "id": "b-44",
+    "file": "src/main/accountSwitch.ts",
+    "find": "'screen-mismatch', 'after-cursor', 'after-cursor-zsh',",
+    "replace": "'screen-mismatch', 'after-cursor-zsh',",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/switchExitEvidence.test.ts",
+      "tests/electron/accountsSwitchIpc.test.ts",
+      "tests/electron/holdcR7Probes.test.ts",
+      "tests/electron/limitLook.test.ts",
+      "tests/lib/accountSwitchCopy.test.ts"
+    ]
+  },
+  {
+    "id": "b-44z",
+    "file": "src/main/accountSwitch.ts",
+    "find": "'after-cursor', 'after-cursor-zsh', 'after-cursor-fish',",
+    "replace": "'after-cursor', 'after-cursor-fish',",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/switchExitEvidence.test.ts",
+      "tests/electron/accountsSwitchIpc.test.ts",
+      "tests/electron/holdcR7Probes.test.ts",
+      "tests/electron/limitLook.test.ts",
+      "tests/lib/accountSwitchCopy.test.ts"
+    ]
+  },
+  {
+    "id": "b-44f",
+    "file": "src/main/accountSwitch.ts",
+    "find": "'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh',",
+    "replace": "'after-cursor-zsh', 'after-cursor-pwsh',",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/switchExitEvidence.test.ts",
+      "tests/electron/accountsSwitchIpc.test.ts",
+      "tests/electron/holdcR7Probes.test.ts",
+      "tests/electron/limitLook.test.ts",
+      "tests/lib/accountSwitchCopy.test.ts"
+    ]
+  },
+  {
+    "id": "b-44p",
+    "file": "src/main/accountSwitch.ts",
+    "find": "'after-cursor-fish', 'after-cursor-pwsh', 'mark-stale',",
+    "replace": "'after-cursor-fish', 'mark-stale',",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/switchExitEvidence.test.ts",
+      "tests/electron/accountsSwitchIpc.test.ts",
+      "tests/electron/holdcR7Probes.test.ts",
+      "tests/electron/limitLook.test.ts",
+      "tests/lib/accountSwitchCopy.test.ts"
+    ]
+  }
+]
