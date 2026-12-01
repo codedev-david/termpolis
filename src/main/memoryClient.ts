@@ -117,6 +117,10 @@ const CALL_TIMEOUT_OVERRIDES_MS = new Map<string, number>([['weaveNeighboursBatc
 // it. A slow call is almost always one stuck behind another, and the log is where that shows.
 const SLOW_CALL_MS = 2_000
 const MAX_RESTARTS = 3           // within RESTART_WINDOW_MS, then we stop flapping and go in-process
+/** OF-1b: how long a quit waits for the host to finish its calls and the writes they queued (its 'drained' answer) before
+ *  killing it anyway. A hung host never answers, and the quit must not hang with it. The 5 s force-exit will-quit arms
+ *  (index.ts) bounds a stalled quit; this stays well inside it, and far above a drain's measured time (flakes-report §21). */
+export const MEMORY_HOST_DRAIN_MS = 2_000
 const RESTART_WINDOW_MS = 60_000
 
 // 'unavailable' (v1.54.5): the host is not running, the store is too big to load on the main thread,
@@ -149,6 +153,10 @@ let secretsRedacted = 0
 // Set by stopMemoryHost (app shutdown) and never cleared: from then on nothing starts a host, and
 // nothing falls back to loading the store on the main thread, while the app is trying to exit.
 let stopped = false
+// OF-1b: the host a quit is draining, and what ends the wait for it (its 'drained' answer, its exit, or the bound).
+let draining: { from: MemoryHostTransport; end: (why: 'drained' | 'exited' | 'timeout') => void } | null = null
+// The stop in progress, for a second stopMemoryHost (the re-issued quit runs before-quit again) while `draining` is set.
+let stopping: Promise<void> | null = null
 
 // ── v1.54.5: the in-process fallback guard ───────────────────────────────────────────────────────
 type StoreSizeProbe = (userDataPath: string, syncDir: string | null) => Promise<number | null> | number | null
@@ -216,6 +224,7 @@ export function setMemoryStoreSizeProbe(fn: StoreSizeProbe | null): void {
 
 /** @internal test-only — tear the client back down to a virgin module. */
 export function _resetMemoryClientForTests(): void {
+  draining?.end('exited')
   try { transport?.kill() } catch { /* already gone */ }
   for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('memory client reset')) }
   pending.clear()
@@ -689,6 +698,7 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
         reject(rehydrate(msg.error, 'memory host init failed'))
         return
       }
+      if (msg?.kind === 'drained') { if (draining?.from === t) draining.end('drained'); return }
       onChildMessage(msg)
     })
     t.onExit((code) => {
@@ -698,6 +708,7 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
         reject(new Error(`memory host exited during startup (code ${code})`))
         return
       }
+      if (draining?.from === t) draining.end('exited') // it went on its own while a quit waited for it: nothing left to wait for
       onChildExit(code, t)
     })
 
@@ -768,17 +779,26 @@ export async function startMemoryHost(opts: StartMemoryHostOptions): Promise<Mod
 }
 
 /**
- * Stop the child (app shutdown). The store is already durable on disk. Final: the app is quitting,
- * so a host that is still starting, or one that exits after this, is never replaced.
+ * Stop the child (app shutdown). Final: the app is quitting, so a host that is still starting, or one that exits after
+ * this, is never replaced.
+ *
+ * OF-1b: the store's own lines are on disk before each write's RPC resolves, but the audit and correction lines a call
+ * queued on the host's thread pool (offMainFiles) are not, and they die with the process. So a host that is serving is
+ * asked to drain first and killed only once it answers 'drained', or once MEMORY_HOST_DRAIN_MS runs out (a hung host
+ * never answers). Returns what the quit waits for (index.ts holds will-quit on it), or null when there is nothing to wait
+ * for: no host, or one still starting, which no call has reached and is killed at once as before.
  */
-export function stopMemoryHost(): void {
+export function stopMemoryHost(): Promise<void> | null {
   stopped = true
   // v1.54.5: a pending retry must not start a child in the middle of the quit, and the panel's record
   // must not outlive the thing it describes.
   clearRetryTimer()
   retrying = false
   setMemoryUnavailableState(null)
-  try { transport?.kill() } catch { /* already gone */ }
+  const t = transport
+  if (t && mode === 'host') stopping = drainThenKill(t)
+  else { try { t?.kill() } catch { /* already gone */ } }
+  // Null at once, so the host's exit never reads as a crash to respawn (onChildExit), and no call is sent to it.
   transport = null
   readyPromise = null
   // Back to 'unstarted', NOT 'host'. Leaving mode==='host' with a dead transport would route every
@@ -787,6 +807,28 @@ export function stopMemoryHost(): void {
   // the precise lie this whole design exists to prevent. Unstarted makes those calls REJECT instead.
   mode = 'unstarted'
   failAllPending('memory host stopped')
+  return draining ? stopping : null
+}
+
+/** OF-1b: ask `t` to finish its calls and their queued writes, then kill it: on its 'drained' answer, or when the bound
+ *  runs out. An exit on its own ends the wait too. */
+function drainThenKill(t: MemoryHostTransport): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => draining?.end('timeout'), MEMORY_HOST_DRAIN_MS)
+    draining = {
+      from: t,
+      end: (why) => {
+        clearTimeout(timer)
+        draining = null
+        if (why === 'timeout') {
+          console.warn(`[termpolis][memory] the memory host did not finish its writes within ${MEMORY_HOST_DRAIN_MS} ms of the quit: stopping it anyway, and audit or correction lines it still held may be lost`)
+        }
+        try { t.kill() } catch { /* already gone */ }
+        resolve()
+      },
+    }
+    try { t.postMessage({ kind: 'drain' }) } catch { draining.end('exited') } // a host that cannot be reached has nothing to finish
+  })
 }
 
 // ── The call path ────────────────────────────────────────────────────────────────────────────────
