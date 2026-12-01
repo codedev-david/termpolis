@@ -1077,7 +1077,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dgScissor = null
     dgFull = 0
     dgFullH = 0
-    camera.clearViewOffset()
+    lens(camera, area) // the lens's own view offset back (the free area's crop), not a bare clear
     renderer.setScissorTest(false)
     dgTargets((t) => {
       t.scissorTest = false
@@ -1142,7 +1142,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     })
     renderer.setRenderTarget(prior)
-    camera.setViewOffset(width, height, 0, 0, dgFull, dgFullH)
+    // The lens's crop of the box (its view offset, the free area's: lens()) widened to the full buffer at the same scale,
+    // so the box's part is drawn exactly as the fitted box; the lens's own offset is put back after the draw (dgEndFull).
+    const v = camera.view
+    if (v && v.enabled) {
+      dgLensView = [v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, v.width, v.height]
+      camera.setViewOffset(v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, (v.width * dgFull) / width, (v.height * dgFullH) / height)
+    } else {
+      dgLensView = null
+      camera.setViewOffset(width, height, 0, 0, dgFull, dgFullH)
+    }
+  }
+  let dgLensView: number[] | null = null
+  function dgEndFull(): void {
+    if (dgFull === 0) return
+    const l = dgLensView
+    if (l) camera.setViewOffset(l[0], l[1], l[2], l[3], l[4], l[5])
+    else camera.clearViewOffset()
   }
   function dgFitTo(cssW: number, sc: boolean): void {
     const t0 = performance.now()
@@ -4577,7 +4593,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dgApplyFull()
     if (composer) composer.render()
     else renderer.render(scene, camera)
-    if (dgFull > 0) camera.clearViewOffset()
+    dgEndFull()
     freeRetired()
     { // DIAG (hold look 1, lead 2026-12-01): the drawn frame's sharpness read back from the canvas, while __dgGrab counts down
       const sg = globalThis as unknown as { __dgGrab?: number; __dgSharp?: Array<Record<string, unknown>> }
