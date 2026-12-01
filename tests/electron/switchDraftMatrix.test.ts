@@ -113,13 +113,29 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -ScriptBlock { }'
       : shell.kind === 'bash' ? `bind -m emacs '"Q": redraw-current-line'; bind -m vi-insert '"Q": redraw-current-line'`
       : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
-    t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
+    // PSReadLine writes each accepted line to its history file as it goes (SaveIncrementally), and that file is the runner's own on
+    // Windows (-NoProfile does not move it), so it is set to save nothing before the probe below and restored after history is
+    // cleared: no line of the probe reaches a file another row's PowerShell loads. bash saves at exit only, to $HOME/.bash_history,
+    // and HOME is this row's folder; zsh -f has no HISTFILE, so saves nothing.
+    const quiet = shell.kind === 'powershell' ? '; Set-PSReadLineOption -HistorySaveStyle SaveNothing' : ''
+    t.write((shell.kind === 'powershell' ? `${bind}${quiet}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
     await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'swallow:set'), 30_000, 'the key bound')
     // The binding is read back before the row types anything: a Q, then a command that prints a marker. Only a shell that drops
     // the Q runs that command and prints the marker; one that keeps it runs `Q...`, an unknown command, and prints none. A binding
     // that did not take fails the row here as a fixture fault, before any assertion on the engine.
     t.write('Q' + (shell.kind === 'powershell' ? `'q' + 'bound:' + 'yes'` : `echo qbound:''yes`) + '\r')
     await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'qbound:yes'), 30_000, 'FIXTURE FAULT: the Q binding to read back (the shell kept the Q)')
+    // The probe must not change what the row measures: a prediction drawn from history, or output on screen. Every history layer is
+    // cleared (the line that clears is itself in history when it runs, and cleared with the rest), the screen is cleared with the
+    // shell's own clear, and the row starts only at the fresh prompt alone on a clean screen.
+    t.write((shell.kind === 'powershell'
+      ? '[Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); Clear-History; Set-PSReadLineOption -HistorySaveStyle SaveIncrementally; Clear-Host'
+      : shell.kind === 'bash' ? 'history -c; TERM=${TERM:-xterm-256color} clear'
+      : 'fc -p; TERM=${TERM:-xterm-256color} clear') + '\r')
+    await t.until(() => {
+      const rows = t.screen().split('\n').filter((l) => l.trim() !== '')
+      return rows.length === 1 && !/qbound|swallow|ClearHistory|history -c|fc -p/.test(rows[0])
+    }, 30_000, 'FIXTURE FAULT: the screen cleared to a fresh prompt after the Q probe')
   }
   await sleep(1200)
   return { t, dir }
