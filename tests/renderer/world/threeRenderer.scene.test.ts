@@ -12,7 +12,7 @@ import {
   DISC_Y, GRADE_FRAG, HEX_SIDES, linearRgb, LOOK_CODE, PLATE_FOCUS, PLATE_FOOT, PLATE_FRAG, SLAB_FRAG, SLAB_GAIN,
   SLAB_STATE, SLAB_VERT, TRACK_Y, THEMES, DEFAULT_THEME, PLATE_REACH,
 } from '../../../src/renderer/src/world/engine/themes'
-import { atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
+import { atRatio, bldg, boxBatches, boxCanvas, cameraOf, conduit, DEFAULT_OPTS, district, emptyText, gpu, installFrames, labelsOf, makeHost, orb, rendererOf, sceneOf, smallCity, smallText, stageOf, stagePart, withData, type Frames } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -800,6 +800,155 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     r.dispose()
   })
 
+  it('a hidden district (test only) loses its plate, its slab outline and its ring and nothing else: its slab fill, the others, the buildings, the floors, the stage, the lines, the labels, picking and the framing are as they were', () => {
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    // y is a planned part: its slab wears the proposed-colour ring, which is the slab's too.
+    const buildings = [bldg('x', [0, 0, 0], { floors: 6, height: 18 }), bldg('y', [70, 0, 10], { outline: true })]
+    // A line from x to y (its ends at the buildings' places): from far away they stand on the two slabs' tops (slabHeight).
+    const conduits = [conduit('e1', [0, 0, 0], [70, 0, 10])]
+    const text = emptyText({ districts: { a: 'Alpha', b: 'Beta' }, edges: { e1: 'calls' }, labels: { x: 'Ex', y: 'Why' } })
+    const centre = { a: [0, 0], b: [70, 10] } as const
+    const drawn = (o: THREE.Object3D): boolean => ((o as THREE.Mesh).material as THREE.Material).visible
+    /** Instance k of an instanced mesh: its matrix and, when it has one, its colour. */
+    const instance = (im: THREE.InstancedMesh, k: number): number[] => [
+      ...Array.from(im.instanceMatrix.array.slice(k * 16, k * 16 + 16)),
+      ...(im.instanceColor ? Array.from(im.instanceColor.array.slice(k * 3, k * 3 + 3)) : []),
+    ]
+    /** Each instance of the meshes whose userData[key] names their districts, by district. */
+    const byDistrict = (world: THREE.Object3D, key: 'plateIds' | 'slabIds', onlyDrawn = true): Record<string, number[][]> => {
+      const out: Record<string, number[][]> = {}
+      for (const im of meshesWith(world, key).filter((o) => !onlyDrawn || drawn(o)) as THREE.InstancedMesh[]) {
+        expect(im.count).toBe((im.userData[key] as string[]).length)
+        ;(im.userData[key] as string[]).forEach((id, k) => (out[id] ??= []).push(instance(im, k)))
+      }
+      return out
+    }
+    /** The slab outlines' and rings' vertices (position and colour), by the district whose slab each is on. */
+    const outlineOf = (world: THREE.Object3D): Record<string, number[][]> => {
+      const out: Record<string, number[][]> = {}
+      const lines = world.children.filter((c) => (c as THREE.LineSegments).isLineSegments === true && c.renderOrder === LINE_ORDER / 2 && drawn(c)) as THREE.LineSegments[]
+      for (const o of lines) {
+        const pos = o.geometry.attributes.position
+        const col = o.geometry.attributes.color
+        for (let k = 0; k < pos.count; k++) {
+          const id = Math.hypot(pos.getX(k) - centre.a[0], pos.getZ(k) - centre.a[1]) < Math.hypot(pos.getX(k) - centre.b[0], pos.getZ(k) - centre.b[1]) ? 'a' : 'b'
+          ;(out[id] ??= []).push([pos.getX(k), pos.getY(k), pos.getZ(k), ...(col ? [col.getX(k), col.getY(k), col.getZ(k)] : [])])
+        }
+      }
+      return out
+    }
+    /** Every building box drawn: its pool's look and its matrix, in a fixed order. */
+    const boxes = (): string[] => boxBatches(sceneOf()).flatMap((im) => Array.from({ length: im.count }, (_, k) => `${im.geometry.attributes.aLook.getX(k)}:${instance(im, k).map((n) => n.toFixed(6)).join(',')}`)).sort()
+    const shot = (hideDistricts?: string[]) => {
+      const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, ...(hideDistricts ? { hideDistricts } : {}) })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw({ districts, buildings, conduits, orbs: [] }, text, false)
+      frames.step()
+      // The framing: the overview, and a flight to each district's buildings.
+      const framing: unknown[] = []
+      for (const ids of [null, ['x'], ['y'], ['x', 'y']]) {
+        void (ids ? r.frame(ids, true) : r.overview(true))
+        framing.push(r.getCamera())
+      }
+      atRatio(r, frames, 3)
+      frames.run(3)
+      const world = worldOf(sceneOf())
+      const disc = stagePart(sceneOf(), 'disc') as THREE.Mesh
+      const far = {
+        tier: r.drawnCounts().tier,
+        slabsDrawn: r.drawnCounts().slabs,
+        districtBoxes: r.drawnCounts().districtBoxes,
+        plates: byDistrict(world, 'plateIds'),
+        slabs: byDistrict(world, 'slabIds'),
+        // Every slab built, drawn or not: what a ray from far away can meet (all of them drawn).
+        slabsBuilt: byDistrict(world, 'slabIds', false),
+        // The line's course (the drawn line and its pick tube), its ends on the slabs' tops. Only a conduit's drawn
+        // line (a tube, or a Line when dashed) sits at LINE_ORDER on its own; the packets' batches there are instanced.
+        lines: world.children.filter((c) => c.renderOrder === LINE_ORDER && (c as THREE.InstancedMesh).isInstancedMesh !== true).map((c) => Array.from((c as THREE.Mesh).geometry.attributes.position.array)),
+        pickTubes: meshesWith(world, 'edgeId').map((o) => [o.userData.edgeId, Array.from((o as THREE.Mesh).geometry.attributes.position.array)]),
+        // The labels: each one's words, its place and how it is shown (the layout keeps them off the slabs' boxes).
+        labels: ['district', 'bldg', 'floor', 'edge'].flatMap((k) => labelsOf(sceneOf(), k).map((o) => [k, o.element.textContent, o.position.toArray(), o.visible, o.element.style.cssText])),
+        // What a click picks, over the whole view and on each district's middle.
+        picks: [
+          ...Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40)),
+          ...Object.values(centre).map(([cx, cz]) => {
+            const p = new THREE.Vector3(cx, 1, cz).project(cameraOf())
+            return r.pick(((p.x + 1) / 2) * 800, ((1 - p.y) / 2) * 600)
+          }),
+        ],
+        outlines: outlineOf(world),
+        looks: r.drawnCounts().slabLooks,
+        rings: world.children.filter((c) => (c as THREE.LineSegments).isLineSegments === true && c.renderOrder === LINE_ORDER / 2 && !((c as THREE.LineSegments).material as THREE.LineBasicMaterial).vertexColors).length,
+        disc: [disc.position.toArray(), (disc.geometry as THREE.PlaneGeometry).parameters, (disc.material as THREE.ShaderMaterial).uniforms.uR.value],
+        stage: stageOf(sceneOf()).children.map((c) => c.userData.stage as string),
+      }
+      atRatio(r, frames, 0.5)
+      frames.run(2)
+      const near = { tier: r.drawnCounts().tier, boxes: boxes() }
+      atRatio(r, frames, 0.2)
+      frames.run(2)
+      const floors = { tier: r.drawnCounts().tier, boxes: boxes() }
+      r.dispose()
+      return { framing, far, near, floors }
+    }
+    const all = shot()
+    // By default (and with an empty list) every district has its plate and its slab: production never sets the option.
+    expect(all.far.tier).toBe('districts')
+    expect(Object.keys(all.far.plates).sort()).toEqual(['a', 'b'])
+    expect(Object.keys(all.far.slabs).sort()).toEqual(['a', 'b'])
+    expect(Object.keys(all.far.outlines).sort()).toEqual(['a', 'b'])
+    expect(all.far.slabsDrawn).toBe(2)
+    expect(all.far.rings).toBe(1)
+    // The readers below see something to compare: a line, its pick tube, the labels, slabs a click meets, a framing per view.
+    // Exactly the one conduit's drawn line and its one pick tube, so a stray mesh at that order shows up.
+    expect(all.far.lines.length).toBe(1)
+    expect(all.far.pickTubes.map((t) => t[0])).toEqual(['e1'])
+    expect(all.far.labels.filter((l) => l[0] === 'district').map((l) => l[1]).sort()).toEqual(['AAlpha', 'BBeta'])
+    expect(all.far.picks).toContainEqual({ kind: 'district', id: 'a' })
+    expect(all.far.picks).toContainEqual({ kind: 'district', id: 'b' })
+    expect(new Set(all.framing.map((f) => JSON.stringify(f))).size).toBeGreaterThan(1)
+    expect(shot([])).toEqual(all)
+    expect(all.far.slabsBuilt).toEqual(all.far.slabs)
+    const hid = shot(['b'])
+    // b has no plate and no outline; a's are the same instances, colours and vertices.
+    expect(hid.far.plates).toEqual({ a: all.far.plates.a })
+    // b's slab fill is drawn as it was, the same instance in the same pool: a click on it picks b as before, so
+    // picking is unchanged across the view.
+    expect(hid.far.slabs).toEqual(all.far.slabs)
+    expect(hid.far.slabsBuilt).toEqual(all.far.slabsBuilt)
+    expect(hid.far.picks).toEqual(all.far.picks)
+    // The line's ends stand where they stood (b's slab height kept), and so do its pick tube and its label.
+    expect(hid.far.lines).toEqual(all.far.lines)
+    expect(hid.far.pickTubes).toEqual(all.far.pickTubes)
+    // Every label's words, place and showing, b's name included.
+    expect(hid.far.labels).toEqual(all.far.labels)
+    // The camera frames the city and each part as before.
+    expect(hid.framing).toEqual(all.framing)
+    expect(hid.far.outlines).toEqual({ a: all.far.outlines.a })
+    expect(hid.far.slabsDrawn).toBe(2)
+    expect(hid.far.rings).toBe(0)
+    // Its height and its signals stay (what its box, the lines' ends and its plate's look are made from).
+    expect(hid.far.looks).toEqual(all.far.looks)
+    // The stage is sized from the districts, which are all still there: the same disc, the same parts.
+    expect(hid.far.disc).toEqual(all.far.disc)
+    expect(hid.far.stage).toEqual(all.far.stage)
+    // b's box is still given (what a spec compares the shots with and without it in), and a's is where it was.
+    expect(hid.far.districtBoxes).toEqual(all.far.districtBoxes)
+    // Hiding the first district instead: b keeps its plate, outline and ring, every slab its fill, as they were.
+    const hidA = shot(['a'])
+    expect(hidA.far.plates).toEqual({ b: all.far.plates.b })
+    expect(hidA.far.outlines).toEqual({ b: all.far.outlines.b })
+    expect(hidA.far.slabs).toEqual(all.far.slabs)
+    expect([hidA.far.slabsDrawn, hidA.far.rings]).toEqual([2, 1])
+    expect(hidA.far.picks).toEqual(all.far.picks)
+    // Nearer in, every building's boxes and floors are drawn as they were.
+    expect([all.near.tier, all.floors.tier]).toEqual(['buildings', 'floors'])
+    expect(all.near.boxes.length).toBe(2)
+    expect(all.floors.boxes.length).toBe(6 + 3)
+    expect(hid.near).toEqual(all.near)
+    expect(hid.floors).toEqual(all.floors)
+  })
+
   it('the Flat slabs keep the brightest layer where the GPU has MAX blending, and add on the cut gain where it has not', () => {
     const reported: unknown[] = []
     const flatSlabs = (): THREE.ShaderMaterial[] => {
@@ -941,5 +1090,174 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(meshesWith(worldOf(sceneOf()), 'plateIds')[0]).not.toBe(p)
     r.dispose()
     expect(freed).toEqual({ geometry: 1, material: 1 })
+  })
+  it('a hidden district (test only) leaves picking alone where two same-look slabs meet a ray at the same distance', () => {
+    // b and c are the same empty district in the same place: every ray meets their slabs at the same distance, and the
+    // pick is the one first in instance order (b). a stands apart in the same look.
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12), district('c', [70, 0, 10], 12)]
+    const picks = (hideDistricts?: string[]): unknown[] => {
+      const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, ...(hideDistricts ? { hideDistricts } : {}) })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw({ districts, buildings: [], conduits: [], orbs: [] }, emptyText(), false)
+      frames.step()
+      atRatio(r, frames, 3)
+      frames.run(3)
+      expect(r.drawnCounts().tier).toBe('districts')
+      expect(r.drawnCounts().slabLooks.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+      // Over the whole view, and at points on each slab's top (its middle and a ring at half its radius): from this far
+      // the slabs are small, and the grid alone may miss them.
+      const onSlabs = districts.flatMap((d) => Array.from({ length: 9 }, (_, k) => {
+        const reach = k === 0 ? 0 : d.radius / 2
+        const p = new THREE.Vector3(d.pos[0] + reach * Math.cos(k * Math.PI / 4), 1, d.pos[2] + reach * Math.sin(k * Math.PI / 4)).project(cameraOf())
+        return r.pick(((p.x + 1) / 2) * 800, ((1 - p.y) / 2) * 600)
+      }))
+      const out = [...Array.from({ length: 15 * 20 }, (_, i) => r.pick(20 + (i % 20) * 40, 20 + Math.floor(i / 20) * 40)), ...onSlabs]
+      r.dispose()
+      return out
+    }
+    const all = picks()
+    // The tie is there: b is picked on the slab b and c share, and c never is.
+    expect(all).toContainEqual({ kind: 'district', id: 'b' })
+    expect(all).not.toContainEqual({ kind: 'district', id: 'c' })
+    expect(all).toContainEqual({ kind: 'district', id: 'a' })
+    expect(picks(['b'])).toEqual(all)
+    expect(picks(['c'])).toEqual(all)
+    expect(picks(['a', 'b'])).toEqual(all)
+  })
+
+  it('a draw that throws partway leaves no district box, neither the last world\'s height nor a NaN one', () => {
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    const districts = [district('a', [0, 0, 0], 20), district('b', [70, 0, 10], 12)]
+    r.draw({ districts, buildings: [bldg('x', [0, 0, 0], { floors: 6, height: 18 })], conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(r.drawnCounts().districtBoxes.map((d) => d.id)).toEqual(['a', 'b'])
+    // The next world's names throw once its plates are made and before its slabs are (buildBuilding reads them).
+    const text = emptyText()
+    Object.defineProperty(text, 'labels', { get: () => { throw new Error('no names') } })
+    const next = [district('a', [0, 0, 0], 20), district('n', [-70, 0, 10], 12)]
+    expect(() => r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, text, false)).toThrow('no names')
+    expect(r.drawnCounts().tier).toBe('districts')
+    expect(r.drawnCounts().districtBoxes).toEqual([])
+    // A whole draw after it gives every district its box again.
+    r.draw({ districts: next, buildings: [bldg('x', [0, 0, 0], { floors: 2, height: 4 })], conduits: [], orbs: [] }, emptyText(), false)
+    frames.step()
+    atRatio(r, frames, 3)
+    const boxes = r.drawnCounts().districtBoxes
+    expect(boxes.map((d) => d.id)).toEqual(['a', 'n'])
+    for (const d of boxes) for (const v of d.box ?? [NaN]) expect(Number.isFinite(v)).toBe(true)
+    r.dispose()
+  })
+
+  it('the stars are Math.random\'s, as before, and with starSeed (test only) the same sky on every load, spread the same way', () => {
+    const starsOf = (seed?: number): Float32Array => {
+      const r = createThreeRenderer(host, { ...DEFAULT_OPTS, ...(seed === undefined ? {} : { starSeed: seed }) })
+      const pts = sceneOf().children.filter((c) => (c as THREE.Points).isPoints === true && (c as THREE.Points).geometry.attributes.position.count === 3500)
+      expect(pts).toHaveLength(1)
+      const out = Float32Array.from((pts[0] as THREE.Points).geometry.attributes.position.array as Float32Array)
+      r.dispose()
+      return out
+    }
+    /** The sky the base placed from these draws: per star a radius, an angle round the up axis and a height, in turn. */
+    const skyOf = (draws: number[]): Float32Array => {
+      const p = new Float32Array(draws.length)
+      for (let i = 0; i < draws.length / 3; i++) {
+        const r = 500 + draws[i * 3] * (1400 - 500)
+        const th = draws[i * 3 + 1] * Math.PI * 2
+        const ph = Math.acos(draws[i * 3 + 2] * 2 - 1)
+        p[i * 3] = r * Math.sin(ph) * Math.cos(th)
+        p[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.8 + 20
+        p[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th)
+      }
+      return p
+    }
+    // Production (no seed): every star from Math.random, three draws each in that order, as at the base.
+    const draws: number[] = []
+    let k = 0
+    const random = vi.spyOn(Math, 'random').mockImplementation(() => { const v = ((k++ * 0.618034) % 1); draws.push(v); return v })
+    const sky = starsOf()
+    // Other parts draw from Math.random too (each object's uuid): the stars' 10500 draws run on end somewhere among them.
+    const at = draws.findIndex((_, i) => i + 3500 * 3 <= draws.length && skyOf(draws.slice(i, i + 3)).slice(0, 3).every((v, j) => v === sky[j]))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(sky).toEqual(skyOf(draws.slice(at, at + 3500 * 3)))
+    random.mockRestore()
+    expect(starsOf()).not.toEqual(sky)
+    // Seeded: the same sky whatever Math.random gives, and another seed another sky.
+    const first = starsOf(0x5eed)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    expect(starsOf(0x5eed)).toEqual(first)
+    vi.restoreAllMocks()
+    expect(starsOf(0x5eed)).toEqual(first)
+    expect(starsOf(1)).not.toEqual(first)
+    // Spread as Math.random spreads them: a shell 500 to 1400 out with a uniform radius, a uniform angle round the up
+    // axis and a uniform height on the sphere (folded up, 0.8 tall, 20 over the ground).
+    const n = first.length / 3
+    expect(n).toBe(3500)
+    let sumR = 0, sumX = 0, sumZ = 0, sumUp = 0
+    const seen = new Set<string>()
+    for (let i = 0; i < n; i++) {
+      const [x, y, z] = [first[i * 3], first[i * 3 + 1], first[i * 3 + 2]]
+      const up = (y - 20) / 0.8
+      const r = Math.hypot(x, up, z)
+      expect(up).toBeGreaterThanOrEqual(0)
+      expect(r).toBeGreaterThanOrEqual(500 - 1e-3)
+      expect(r).toBeLessThanOrEqual(1400 + 1e-3)
+      sumR += r; sumX += x; sumZ += z; sumUp += up / r
+      seen.add(`${x},${y},${z}`)
+    }
+    expect(seen.size).toBe(n)
+    expect(Math.abs(sumR / n - 950)).toBeLessThan(20)
+    expect(Math.abs(sumX / n)).toBeLessThan(40)
+    expect(Math.abs(sumZ / n)).toBeLessThan(40)
+    expect(Math.abs(sumUp / n - 0.5)).toBeLessThan(0.02)
+  })
+
+  it('records the camera each frame is presented with, with the frame\'s number and the first frame drawn with the same matrices, and keeps it until the next one is', () => {
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    frames.step()
+    atRatio(r, frames, 2)
+    const now = (): unknown => {
+      const cam = cameraOf()
+      return { presented: r.drawnCounts().presented, ...r.getCamera(), view: Array.from(cam.matrixWorld.elements), projection: Array.from(cam.projectionMatrix.elements) }
+    }
+    const first = r.drawnCounts().presented
+    expect(first).toBeGreaterThan(0)
+    const since = (r.drawnCounts().shown as { since: number }).since
+    expect(since).toBeLessThanOrEqual(first)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since })
+    // More frames with the camera still: each is recorded, and the run still starts where it did.
+    r.requestFrame()
+    frames.step()
+    r.requestFrame()
+    frames.step()
+    expect(r.drawnCounts().presented).toBe(first + 2)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since })
+    const shown = r.drawnCounts().shown
+    // The camera moves with no frame drawn: the record is still the presented frame's, not the live camera's.
+    const { pos, target } = r.getCamera()
+    cameraOf().position.x += 30
+    expect(r.getCamera().pos).not.toEqual(pos)
+    expect(r.drawnCounts().shown).toEqual(shown)
+    cameraOf().position.x -= 30
+    void r.flyTo({ pos: [pos[0] + 30, pos[1] + 5, pos[2] - 12], target }, true)
+    frames.step()
+    const moved = r.drawnCounts().presented
+    expect(moved).toBeGreaterThan((shown as { presented: number }).presented)
+    // A frame drawn from somewhere else starts a new run.
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since: moved })
+    // Only the projection changes (a wider lens): a new run too.
+    const lens = cameraOf()
+    lens.fov += 5
+    lens.updateProjectionMatrix()
+    r.requestFrame()
+    frames.step()
+    const wide = r.drawnCounts().presented
+    expect(wide).toBeGreaterThan(moved)
+    expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since: wide })
+    r.dispose()
   })
 })

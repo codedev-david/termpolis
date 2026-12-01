@@ -61,6 +61,16 @@ describe('district slabs', () => {
     expect(slabs[2]).toEqual({ id: 'd:empty', x: 100, y: 0, z: 100, radius: 6 * SLAB_INSET, height: SLAB_MIN_HEIGHT })
     expect(slabsFor([], buildings)).toEqual([])
   })
+  // A pin, not a new behaviour: it holds slabsFor to the invariant threeRenderer's districtBoxes reads every plate's
+  // height by after a whole draw, so a change that breaks it fails here before it shows as a missing box.
+  it('pin: gives every district a slab, in order: a one-file one, an empty one, and every one when there are no buildings (districtBoxes reads each plate height from them)', () => {
+    const ids = districts.map((d) => d.id)
+    // d:b holds one building (b3), d:empty none.
+    expect([...districtsOf(buildings, districts)].filter(([, d]) => d === 'd:b')).toHaveLength(1)
+    expect(slabsFor(districts, buildings).map((s) => s.id)).toEqual(ids)
+    expect(slabsFor(districts, []).map((s) => [s.id, s.height])).toEqual(ids.map((id) => [id, SLAB_MIN_HEIGHT]))
+    for (const sl of slabsFor(districts, buildings)) expect(Number.isFinite(sl.height) && sl.height >= SLAB_MIN_HEIGHT).toBe(true)
+  })
   it('keeps a slab at least one floor tall', () => {
     expect(slabsFor([districts[0]], [{ id: 'low', pos: [0, 0, 0], height: 1 }])[0].height).toBe(SLAB_MIN_HEIGHT)
   })

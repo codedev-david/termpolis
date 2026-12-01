@@ -14,7 +14,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
+import { createThreeRenderer, type MotionState, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
@@ -218,6 +218,8 @@ export interface WorldDrawn {
   boxes: number
   /** At the districts tier, each district's box on screen, its plate, slab and outline inside it (client pixels; empty nearer in and in 2D). */
   districtBoxes: Array<{ id: string; box: Rect | null }>
+  /** The camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first and in 2D). */
+  shown: PresentedFrame | null
   /** Ids of the buildings drawn as wireframes: planned parts not built yet (always empty in 2D). */
   wireframes: string[]
   /** The wireframes on screen at the tier drawn: drawn themselves, or under a district slab that stands for them (always empty in 2D). */
@@ -269,6 +271,10 @@ export interface WorldViewerOptions {
   countShaderErrors?: boolean
   /** Test only: passed to the renderer (RendererOptions.slabGainScale). */
   slabGainScale?: number
+  /** Test only: passed to the renderer (RendererOptions.hideDistricts). */
+  hideDistricts?: readonly string[]
+  /** Test only: passed to the renderer (RendererOptions.starSeed). */
+  starSeed?: number
 }
 
 /**
@@ -415,6 +421,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
         ...(opts.countShaderErrors ? { countShaderErrors: true } : {}),
         ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
+        ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),
+        ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
@@ -1156,7 +1164,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     pickAt: (x, y) => (r3 ? r3.pick(x, y) : null),
     cameraState: () => (r3 ? r3.getCamera() : null),
     setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
-    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0 }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
+    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {
       cancelActions()
       deselect()
