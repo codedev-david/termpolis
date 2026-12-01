@@ -1,0 +1,523 @@
+[
+ {
+  "id": "ta-muted",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "if (disposed || muted) return",
+  "replace": "if (disposed) return",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-seed-unmute",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "term.write(data, () => { muted = false })",
+  "replace": "term.write(data)",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-resize-in-stream",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "term.write('', () => { if (!disposed) term.resize(cols, rows) })",
+  "replace": "term.resize(cols, rows)",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-palette-drops-sets",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "        theme = palette\n        overrides.clear()\n",
+  "replace": "        theme = palette\n",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-colour-set",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "overrides.set(ev.index, [ev.color[0], ev.color[1], ev.color[2]])",
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-restore-all-ansi-only",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "if (k < 256) overrides.delete(k)",
+  "replace": "overrides.delete(k)",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-restore-one",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "          overrides.delete(ev.index)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-app-mouse",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "(params) => swallowsMouseDecset(params, appMouse)",
+  "replace": "(params) => swallowsMouseDecset(params, false)",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-live-count",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "      live--\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-unicode11",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "term.unicode.activeVersion = '11'",
+  "replace": "term.unicode.activeVersion = '6'",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ta-fg-ident",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "index === FG ? '10' :",
+  "replace": "index === FG ? '11' :",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ]
+ },
+ {
+  "id": "ah-open-replaces",
+  "file": "src/main/answerHost.ts",
+  "find": "        models.get(msg.key)?.dispose()\n        models.delete(msg.key)\n        const key",
+  "replace": "        const key",
+  "tests": [
+   "tests/electron/answerHost.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ah-seed-silent",
+  "file": "src/main/answerHost.ts",
+  "find": "m.seed(msg.seed)",
+  "replace": "m.feed(msg.seed)",
+  "tests": [
+   "tests/electron/answerHost.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ah-open-app-mouse",
+  "file": "src/main/answerHost.ts",
+  "find": "            appMouse,\n",
+  "replace": "            appMouse: false,\n",
+  "tests": [
+   "tests/electron/answerHost.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ah-close",
+  "file": "src/main/answerHost.ts",
+  "find": "      case 'close':\n        models.get(msg.key)?.dispose()\n",
+  "replace": "      case 'close':\n",
+  "tests": [
+   "tests/electron/answerHost.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-queue-until-ready",
+  "file": "src/main/answerHostClient.ts",
+  "find": "if (!ready) { queue.push(msg); return }",
+  "replace": "if (!ready) { return }",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-resize-after-output",
+  "file": "src/main/answerHostClient.ts",
+  "find": "      s.rows = rows\n      flush()\n",
+  "replace": "      s.rows = rows\n",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-palette-after-output",
+  "file": "src/main/answerHostClient.ts",
+  "find": "      s.palette = palette\n      flush()\n",
+  "replace": "      s.palette = palette\n",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-close-after-output",
+  "file": "src/main/answerHostClient.ts",
+  "find": "      if (dead) return\n      flush()\n",
+  "replace": "      if (dead) return\n",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-reseed",
+  "file": "src/main/answerHostClient.ts",
+  "find": "send(openMsg(s, s.tail.join('')))",
+  "replace": "send(openMsg(s))",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-tail-trim",
+  "file": "src/main/answerHostClient.ts",
+  "find": "s.tailChars - s.tail[0].length >= SEED_TAIL_CHARS",
+  "replace": "s.tailChars - s.tail[0].length >= SEED_TAIL_CHARS * 2",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-restart-limit",
+  "file": "src/main/answerHostClient.ts",
+  "find": "if (restarts.length >= MAX_RESTARTS)",
+  "replace": "if (restarts.length > MAX_RESTARTS)",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-restart-window",
+  "file": "src/main/answerHostClient.ts",
+  "find": "restarts.filter((r) => at - r < RESTART_WINDOW_MS)",
+  "replace": "restarts.filter(() => true)",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-stale-host",
+  "file": "src/main/answerHostClient.ts",
+  "find": "if (transport !== t || !m || typeof m !== 'object') return",
+  "replace": "if (!m || typeof m !== 'object') return",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ac-restart-app-mouse",
+  "file": "src/main/answerHostClient.ts",
+  "find": "  if (appMouse) send({ kind: 'app-mouse', allow: true })\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "tm-feed",
+  "file": "src/main/terminalManager.ts",
+  "find": "    answers.feed(chunk)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-close-on-exit",
+  "file": "src/main/terminalManager.ts",
+  "find": "    shellExited(shell)\n    answers.close()\n",
+  "replace": "    shellExited(shell)\n",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-close-on-end",
+  "file": "src/main/terminalManager.ts",
+  "find": "    proc.answers?.close()\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-resize",
+  "file": "src/main/terminalManager.ts",
+  "find": "  proc.answers?.resize(cols, rows)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-palette-at-spawn",
+  "file": "src/main/terminalManager.ts",
+  "find": "    ...(palette ? { palette } : {}),\n    write: (answer)",
+  "replace": "    write: (answer)",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-palette-live",
+  "file": "src/main/terminalManager.ts",
+  "find": "  else proc.answers?.setPalette(palette)",
+  "replace": "  else void 0",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-hosted-palette-at-spawn",
+  "file": "src/main/terminalManager.ts",
+  "find": "{ ...(spec ? { direct: spec } : {}), ...(palette ? { answers: { palette } } : {}) }",
+  "replace": "{ ...(spec ? { direct: spec } : {}) }",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-app-mouse-main",
+  "file": "src/main/terminalManager.ts",
+  "find": "  setAnswersAppMouse(allow)\n}",
+  "replace": "}",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "tm-app-mouse-host",
+  "file": "src/main/terminalManager.ts",
+  "find": "  setPtyHostAppMouse(allow)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/terminalManagerAnswers.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts"
+  ]
+ },
+ {
+  "id": "phc-ready-app-mouse",
+  "file": "src/main/ptyHostClient.ts",
+  "find": "    if (appMouse) post({ kind: 'app-mouse', allow: true })\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/ptyHostClient.test.ts"
+  ]
+ },
+ {
+  "id": "phc-palette-until-exit",
+  "file": "src/main/ptyHostClient.ts",
+  "find": "if (!this.exited) this.send({ kind: 'answers', key: this.key, palette })",
+  "replace": "this.send({ kind: 'answers', key: this.key, palette })",
+  "tests": [
+   "tests/electron/ptyHostClient.test.ts"
+  ]
+ },
+ {
+  "id": "ph-wait-output",
+  "file": "src/main/ptyHost.ts",
+  "find": "            else a.waiting?.push(data)",
+  "replace": "            else void 0",
+  "tests": [
+   "tests/electron/ptyHostAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ph-wait-resize",
+  "file": "src/main/ptyHost.ts",
+  "find": "    else a.waiting?.push({ cols, rows })",
+  "replace": "    else void 0",
+  "tests": [
+   "tests/electron/ptyHostAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ph-dispose",
+  "file": "src/main/ptyHost.ts",
+  "find": "    a.waiting = null\n    a.model?.dispose()\n",
+  "replace": "    a.waiting = null\n",
+  "tests": [
+   "tests/electron/ptyHostAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ph-palette-live",
+  "file": "src/main/ptyHost.ts",
+  "find": "        a.model?.setPalette(msg.palette)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/ptyHostAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "ph-palette-at-spawn",
+  "file": "src/main/ptyHost.ts",
+  "find": "        ...(a.palette ? { palette: a.palette } : {}),\n        // Straight",
+  "replace": "        // Straight",
+  "tests": [
+   "tests/electron/ptyHostAnswers.test.ts"
+  ]
+ },
+ {
+  "id": "tq-swallow-csi",
+  "file": "src/shared/terminalQueries.ts",
+  "find": "out.push(parser.registerCsiHandler(q.id, () => true))",
+  "replace": "out.push(parser.registerCsiHandler(q.id, () => false))",
+  "tests": [
+   "tests/shared/terminalQueries.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "tq-swallow-dcs",
+  "file": "src/shared/terminalQueries.ts",
+  "find": "out.push(parser.registerDcsHandler(q.id, () => true))",
+  "replace": "out.push(parser.registerDcsHandler(q.id, () => false))",
+  "tests": [
+   "tests/shared/terminalQueries.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "tq-osc-no-query",
+  "file": "src/shared/terminalQueries.ts",
+  "find": "if (!slots.includes('?')) return null",
+  "replace": "if (!slots.includes('?')) return []",
+  "tests": [
+   "tests/shared/terminalQueries.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "tq-hex16",
+  "file": "src/shared/terminalQueries.ts",
+  "find": "  return s + s\n",
+  "replace": "  return s + '00'\n",
+  "tests": [
+   "tests/shared/terminalQueries.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "tq-mouse-allow",
+  "file": "src/shared/terminalQueries.ts",
+  "find": "return !allowAppMouse && params.some",
+  "replace": "return params.some",
+  "tests": [
+   "tests/shared/terminalQueries.test.ts",
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "tp-swallow",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    swallowQueries(term.parser, (seq) => { if (!disposed) term.write(seq) })\n",
+  "replace": "\n",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx"
+  ]
+ },
+ {
+  "id": "sy-on-change",
+  "file": "src/renderer/src/lib/terminalAnswerSync.ts",
+  "find": "      if (sent.get(t.id) === t.theme) continue\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/terminalAnswerSync.test.ts"
+  ]
+ },
+ {
+  "id": "sy-removed-null",
+  "file": "src/renderer/src/lib/terminalAnswerSync.ts",
+  "find": "      api.setTerminalAnswerPalette(id, null)\n",
+  "replace": "\n",
+  "tests": [
+   "tests/renderer/terminalAnswerSync.test.ts"
+  ]
+ },
+ {
+  "id": "sy-mouse-change",
+  "file": "src/renderer/src/lib/terminalAnswerSync.ts",
+  "find": "if (s.allowAppMouseControl !== appMouse) {",
+  "replace": "if (appMouse === null) {",
+  "tests": [
+   "tests/renderer/terminalAnswerSync.test.ts"
+  ]
+ },
+ {
+  "id": "ix-palette-checked",
+  "file": "src/main/index.ts",
+  "find": "  else if (isAnswerPalette(m.palette)) setTerminalPalette(m.id, m.palette)",
+  "replace": "  else setTerminalPalette(m.id, m.palette as never)",
+  "tests": [
+   "tests/electron/cov-main-index.test.ts",
+   "-t",
+   "the terminal answers IPC"
+  ]
+ },
+ {
+  "id": "ix-mouse-strict",
+  "file": "src/main/index.ts",
+  "find": "setAppMouseControl(allow === true)",
+  "replace": "setAppMouseControl(!!allow)",
+  "tests": [
+   "tests/electron/cov-main-index.test.ts",
+   "-t",
+   "the terminal answers IPC"
+  ]
+ },
+ {
+  "id": "ctl-seed-const",
+  "file": "src/main/answerHostClient.ts",
+  "find": "export const SEED_TAIL_CHARS = 64 * 1024",
+  "replace": "export const SEED_TAIL_CHARS = 65536",
+  "tests": [
+   "tests/electron/answerHostClient.test.ts",
+   "tests/electron/terminalManagerAnswers.test.ts"
+  ],
+  "expect": "survive"
+ },
+ {
+  "id": "ctl-valid-size",
+  "file": "src/main/terminalAnswerer.ts",
+  "find": "const validSize = (n: number): boolean => Number.isInteger(n) && n > 0",
+  "replace": "const validSize = (n: number): boolean => Number.isInteger(n) && n >= 1",
+  "tests": [
+   "tests/electron/terminalAnswerer.test.ts"
+  ],
+  "expect": "survive"
+ }
+]
