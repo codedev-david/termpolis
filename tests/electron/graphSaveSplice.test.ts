@@ -18,10 +18,11 @@ const key = graphKeyForRoot(ROOT)
 const zz = (k: number): string => '\n'.repeat(1000 + k) + Array.from({ length: N }, (_, j) => `export function f${String(j).padStart(4, '0')}() { return ${j % 10} }`).join('\n') + '\n'
 
 // Always 25 rounds: red met a mix in as few as 1 of 25 rounds (ubuntu), so a run with fewer rounds is a smaller sample, and it
-// fails. Measured without coverage in seven unit-run runs on 3 OSes (46698432279 to 46718355952, reds and greens): the
-// slowest round took 34.8 s and the slowest runner averaged 28.0 s a round (macOS), so 25 rounds take at most 25 x 34.8 =
-// 870 s. The rounds may take ROUNDS_MS, about twice that; a run that has not finished 25 by then fails and says how many it
-// finished. The test's own limit is 120 s past ROUNDS_MS, for the round under way to end.
+// fails. Measured without coverage in seven unit-run runs on 3 OSes (46698432279 to 46718355952, reds and greens), the
+// slowest round took 34.8 s (macOS); in test.yml's whole-suite step (Tests 46730152055), with the rest of the suite running
+// beside it, it took 37.9 s (ubuntu, 25 rounds in 655 s). So 25 rounds take at most 25 x 37.9 = 948 s. The rounds may take
+// ROUNDS_MS, about twice that; a run that has not finished 25 by then fails and says how many it finished. The test's own
+// limit is 120 s past ROUNDS_MS, for the round under way to end.
 const ROUNDS = 25
 const ROUNDS_MS = 1_800_000
 // Under coverage a round took 130 to 281 s (coverage runs 46698487142, 46702785415, 46718368950), so 25 rounds would take one
