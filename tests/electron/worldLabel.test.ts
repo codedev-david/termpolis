@@ -24,6 +24,8 @@ import {
   type LabelDeps
 } from '../../src/main/world/label'
 import { buildLabelPrompt, fenceFor, LABEL_PROMPT_VERSION, MAX_PROMPT_CHARS, promptCommandChars } from '../../src/main/world/labelPrompt'
+import type { Floor } from '../../src/shared/world/types'
+import { FLOOR_WITNESSES, FLOORS_TODAY } from './fixtures/floorWitnesses'
 
 const TICK = '`'
 /** A cited field, as the model must answer it. */
@@ -2623,5 +2625,344 @@ describe('ASK #67 N3: a reply that described nothing is held, not asked again ev
     } finally {
       info.mockRestore()
     }
+  })
+})
+
+// FLOORSTAB: a building's floors hold when its files change. A file that stays keeps its floor, a floor changes storey
+// only when a floor below it loses every file, and a model's reply only renames floors the building already has.
+type Before = { floors: Floor[]; members: string[] }
+
+/** Each file of `before` still in `members`, with the storey it must be on: its floor's, less one for each floor below
+ *  that lost every file. */
+function stayedStoreys(before: Before, members: readonly string[]): Record<string, number> {
+  const keep = new Set(members)
+  const out: Record<string, number> = {}
+  let emptied = 0
+  before.floors.forEach((f, i) => {
+    const left = f.members.filter((m) => keep.has(m))
+    if (left.length === 0) emptied++
+    for (const m of left) out[m] = i - emptied
+  })
+  return out
+}
+
+/** Every file that stayed is on the floor it was on, that floor down only by the floors emptied below it. */
+function expectHeld(before: Before, after: readonly Floor[], members: readonly string[], why = ''): void {
+  const want = stayedStoreys(before, members)
+  const got = new Map(after.flatMap((f, i) => f.members.map((m): [string, number] => [m, i])))
+  expect(Object.fromEntries(Object.keys(want).map((m) => [m, got.get(m)])), why).toEqual(want)
+}
+
+/** At most 12 floors, none empty, no name twice, no file twice, only members; a file the previous floors had left on no
+ *  floor stays on none, and every other file, a new one too, is on one. */
+function expectWhole(floors: readonly Floor[], members: readonly string[], before?: Before, why = ''): void {
+  expect(floors.length, why).toBeLessThanOrEqual(12)
+  expect(floors.filter((f) => f.members.length === 0), why).toEqual([])
+  expect(new Set(floors.map((f) => f.name)).size, why).toBe(floors.length)
+  const on = floors.flatMap((f) => f.members)
+  const was = new Set(before?.members ?? [])
+  const held = new Set(before?.floors.flatMap((f) => f.members) ?? [])
+  expect([...on].sort(), why).toEqual(members.filter((m) => !was.has(m) || held.has(m)).sort())
+}
+
+/** A seeded generator (mulberry32): the same draws on every machine. */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+describe('FLOORSTAB: a file that stays keeps its floor when its building gains or loses files', () => {
+  const BIG = Array.from({ length: 15 }, (_, i) => `src/big/order${String.fromCharCode(65 + i)}.ts`)
+  const ITEMS = Array.from({ length: 25 }, (_, i) => `src/x/item${i + 1}.ts`)
+  const first = (members: string[]): Before => ({ floors: fallbackFloors(members), members })
+  // The witnesses whose unchanged files today's fallbackFloors put on another floor (787 and 788).
+  const MOVED_TODAY = [
+    'b-src-main--accountsipc',
+    'b-src-main--claudesessionlist',
+    'b-src-main--label',
+    'b-src-main--mcpipc',
+    'b-src-main--terminalmanager',
+    'b-src-renderer-src--app',
+    'b-src-renderer-src--usecompletiondropdown',
+    'b-src-main--ipc--1a269e',
+    'b-src-renderer-src-world-engine'
+  ]
+
+  it('pin: a first build, with no previous floors, gives exactly the floors main gave before FLOORSTAB', () => {
+    for (const [id, w] of Object.entries(FLOOR_WITNESSES)) {
+      expect(fallbackFloors(w.base), id).toEqual(FLOORS_TODAY[id].base)
+      expect(fallbackFloors(w.head), id).toEqual(FLOORS_TODAY[id].head)
+      expect(fallbackFloors(w.head, undefined), id).toEqual(FLOORS_TODAY[id].head)
+    }
+  })
+
+  it('pin: a change that already moved no file before FLOORSTAB still moves none (witnesses terminalpane and worldask, 24 files to 25)', () => {
+    for (const id of ['b-src-renderer-src--terminalpane', 'b-src-renderer-src--worldask']) {
+      const w = FLOOR_WITNESSES[id]
+      const before = { floors: FLOORS_TODAY[id].base, members: w.base }
+      const after = fallbackFloors(w.head, before)
+      expectWhole(after, w.head, before, id)
+      expectHeld(before, after, w.head, id)
+    }
+    const before = first(ITEMS.slice(0, 24))
+    const after = fallbackFloors(ITEMS, before)
+    expectWhole(after, ITEMS, before)
+    expectHeld(before, after, ITEMS)
+  })
+
+  it('adding one file moves no other file, and every floor it did not join stays exactly as it was', () => {
+    const before = first(BIG)
+    const members = [...BIG, 'src/big/orderP.ts']
+    const after = fallbackFloors(members, before)
+    expectWhole(after, members, before)
+    expectHeld(before, after, members)
+    const joined = after.findIndex((f) => f.members.includes('src/big/orderP.ts'))
+    for (const [i, f] of before.floors.entries()) if (i !== joined) expect(after[i]).toEqual(f)
+  })
+
+  it('removing one file moves no other file; the floor it leaves is named by what is left on it', () => {
+    const before = first(BIG)
+    const members = BIG.filter((f) => f !== 'src/big/orderC.ts')
+    const after = fallbackFloors(members, before)
+    expectWhole(after, members, before)
+    expectHeld(before, after, members)
+    expect(after[1]).toEqual({ name: 'orderD', tech: [], members: ['src/big/orderD.ts'] })
+    expect(after.filter((_, i) => i !== 1)).toEqual(before.floors.filter((_, i) => i !== 1))
+  })
+
+  it('removing the only file of a floor drops that floor and brings each floor above it down one storey', () => {
+    const before = first(BIG)
+    expect(before.floors[3]).toEqual({ name: 'orderG', tech: [], members: ['src/big/orderG.ts'] })
+    const after = fallbackFloors(BIG.filter((f) => f !== 'src/big/orderG.ts'), before)
+    expect(after).toEqual(before.floors.filter((_, i) => i !== 3))
+  })
+
+  it('a removal that changes the cap moves no file either (25 files to 24)', () => {
+    const before = first(ITEMS)
+    const members = ITEMS.filter((f) => f !== 'src/x/item3.ts')
+    const after = fallbackFloors(members, before)
+    expectWhole(after, members, before)
+    expectHeld(before, after, members)
+  })
+
+  it.each(MOVED_TODAY)('witness %s (787/788): the files a commit left alone keep their floors', (id) => {
+    const w = FLOOR_WITNESSES[id]
+    const before = { floors: FLOORS_TODAY[id].base, members: w.base }
+    const after = fallbackFloors(w.head, before)
+    expectWhole(after, w.head, before, id)
+    expectHeld(before, after, w.head, id)
+  })
+
+  describe('a new file whose floor is full (the cap is ceil(n / 12) * 2)', () => {
+    // 29 files once a7 is added, so the cap is 6, which the a floor already holds. Built from scratch, a7 shares its
+    // floor with a5 and a6 alone, so that floor's kept files decide where a7 goes.
+    const A = Array.from({ length: 6 }, (_, i) => `src/a/a${i + 1}.ts`)
+    const NEW = 'src/a/a7.ts'
+    const pair = (k: number): Floor => ({ name: `b${k}`, tech: [], members: [`src/b${k}/x.ts`, `src/b${k}/y.ts`] })
+    const pairs = (from: number, to: number): Floor[] => Array.from({ length: to - from + 1 }, (_, i) => pair(from + i))
+    const run = (floors: Floor[]): Floor[] => {
+      const members = floors.flatMap((f) => f.members)
+      const after = fallbackFloors([...members, NEW].sort(), { floors, members })
+      expectWhole(after, [...members, NEW], { floors, members })
+      return after
+    }
+
+    it('goes on a new top floor while the building has fewer than 12', () => {
+      const floors = [{ name: 'a', tech: [], members: A }, ...pairs(1, 10)]
+      expect(run(floors)).toEqual([...floors, { name: 'a7', tech: [], members: [NEW] }])
+    })
+
+    it('with 12 floors, joins the smallest, the lowest of equals', () => {
+      const floors = [{ name: 'a', tech: [], members: A }, ...pairs(1, 11)]
+      const after = run(floors)
+      expect(after.map((f) => f.members)).toEqual(floors.map((f, i) => (i === 1 ? [...f.members, NEW] : f.members)))
+      expect(after.filter((_, i) => i !== 1)).toEqual(floors.filter((_, i) => i !== 1))
+    })
+
+    it('joins the next kept floor its reference floor shares files with when the best one is full', () => {
+      // a5 is on the full a floor and a6 on the fifth: a7 goes to the fifth, not to the smallest (the first pair).
+      const floors = [
+        { name: 'a', tech: [], members: [...A.slice(0, 5), 'src/b5/x.ts'] },
+        ...pairs(1, 4),
+        { name: 'mixed', tech: [], members: ['src/a/a6.ts', 'src/b5/y.ts'] },
+        ...pairs(6, 11)
+      ]
+      const after = run(floors)
+      expect(after.map((f) => f.members)).toEqual(floors.map((f, i) => (i === 5 ? [...f.members, NEW] : f.members)))
+    })
+  })
+
+  describe('with a model reply', () => {
+    const P = (n: string): string => `src/p/${n}.ts`
+    const FOUR = [P('alpha'), P('beta'), P('delta'), P('gamma')]
+    const grouping = (members: string[]): Grouping => ({
+      districts: [{ id: 'd1', name: 'Alpha', members: ['a'] }],
+      buildings: [bld('a', 'd1', members)],
+      edges: []
+    })
+    type Said = { name: string; members: string[]; tech?: string[] }
+    const reply = (floors: Said[]): (() => Promise<string>) => async () =>
+      JSON.stringify({ buildings: { a: { floors: floors.map((f) => ({ name: F(f.name), tech: F(f.tech ?? []), members: f.members })) } } })
+    const label = async (members: string[], llm: LabelDeps['llm'], before?: Before): Promise<Floor[]> =>
+      (await labelWorld(grouping(members), mkDeps({ llm, previousFloors: (id: string) => (id === 'a' ? before : undefined) } as Partial<LabelDeps>))).buildings.a.floors
+    const CORE_EDGE: Before = {
+      floors: [
+        { name: 'Core', tech: [], members: [P('alpha'), P('beta')] },
+        { name: 'Edge', tech: [], members: [P('gamma'), P('delta')] }
+      ],
+      members: FOUR
+    }
+
+    it('pin: with no previous floors, the model floors are taken as they are', async () => {
+      const said = [{ name: 'Parsers', members: [P('alpha'), P('gamma')], tech: ['zod'] }, { name: 'Writers', members: [P('beta'), P('delta')] }]
+      expect(await label(FOUR, reply(said), undefined)).toEqual([
+        { name: 'Parsers', tech: ['zod'], members: [P('alpha'), P('gamma')] },
+        { name: 'Writers', tech: [], members: [P('beta'), P('delta')] }
+      ])
+    })
+
+    it('a reply that groups the files another way only renames: each kept floor takes the name and tech of the model floor that shares most of it', async () => {
+      const said = [{ name: 'Parsers', members: [P('alpha'), P('beta'), P('gamma')], tech: ['zod'] }, { name: 'Writers', members: [P('delta')] }]
+      expect(await label(FOUR, reply(said), CORE_EDGE)).toEqual([
+        { name: 'Parsers', tech: ['zod'], members: [P('alpha'), P('beta')] },
+        { name: 'Writers', tech: [], members: [P('gamma'), P('delta')] }
+      ])
+    })
+
+    it('a floor no model floor maps to keeps its name; a tie goes to the lowest storey', async () => {
+      const said = [{ name: 'Parsers', members: [P('alpha'), P('gamma')] }]
+      expect(await label(FOUR, reply(said), CORE_EDGE)).toEqual([
+        { name: 'Parsers', tech: [], members: [P('alpha'), P('beta')] },
+        { name: 'Edge', tech: [], members: [P('gamma'), P('delta')] }
+      ])
+    })
+
+    it('two model floors that share as many files with one kept floor: the first names it', async () => {
+      const said = [{ name: 'First', members: [P('alpha')] }, { name: 'Second', members: [P('beta')] }]
+      expect(await label(FOUR, reply(said), CORE_EDGE)).toEqual([
+        { name: 'First', tech: [], members: [P('alpha'), P('beta')] },
+        { name: 'Edge', tech: [], members: [P('gamma'), P('delta')] }
+      ])
+    })
+
+    it('a new file whose model floor shares as many files with two kept floors joins the lower one', async () => {
+      // Five files, so the cap is 2, and Core and Edge each hold one: omega's model floor shares alpha with Core and
+      // gamma with Edge, and omega goes to Core.
+      const before: Before = {
+        floors: [
+          { name: 'Core', tech: [], members: [P('alpha')] },
+          { name: 'Edge', tech: [], members: [P('gamma')] },
+          { name: 'Rest', tech: [], members: [P('beta'), P('delta')] }
+        ],
+        members: FOUR
+      }
+      const said = [{ name: 'Mixed', members: [P('alpha'), P('gamma'), P('omega')] }, { name: 'Other', members: [P('beta'), P('delta')] }]
+      expect(await label([...FOUR, P('omega')], reply(said), before)).toEqual([
+        { name: 'Mixed', tech: [], members: [P('alpha'), P('omega')] },
+        { name: 'Edge', tech: [], members: [P('gamma')] },
+        { name: 'Other', tech: [], members: [P('beta'), P('delta')] }
+      ])
+    })
+
+    it('with no reply for the building, its previous floors stay as they were, names and all', async () => {
+      expect(await label(FOUR, async () => '{}', CORE_EDGE)).toEqual(CORE_EDGE.floors)
+      expect(await label(FOUR, null, CORE_EDGE)).toEqual(CORE_EDGE.floors)
+    })
+
+    it('code floors a build with no model gave are only renamed by a later reply', async () => {
+      const before = first(BIG)
+      const said = [
+        { name: 'Head', members: BIG.slice(0, 5) },
+        { name: 'Middle', members: BIG.slice(5, 10) },
+        { name: 'Tail', members: BIG.slice(10) }
+      ]
+      const after = await label(BIG, reply(said), before)
+      expect(after.map((f) => f.members)).toEqual(before.floors.map((f) => f.members))
+      // Head shares two files with each of the first two floors (the lower wins), Middle one with each of floors 2 to 6,
+      // Tail one with each of floors 7 to 11.
+      const names = before.floors.map((f) => f.name)
+      expect(after.map((f) => f.name)).toEqual(names.map((n, i) => (i === 0 ? 'Head' : i === 2 ? 'Middle' : i === 7 ? 'Tail' : n)))
+    })
+
+    it('a new file joins the kept floor that its model floor maps to', async () => {
+      const before: Before = {
+        floors: [
+          { name: 'Core', tech: [], members: [P('alpha')] },
+          { name: 'Edge', tech: [], members: [P('beta'), P('gamma'), P('delta')] }
+        ],
+        members: FOUR
+      }
+      const members = [...FOUR, P('omega')]
+      const said = [{ name: 'Writers', members: [P('beta'), P('gamma'), P('delta')] }, { name: 'Parsers', members: [P('alpha'), P('omega')] }]
+      expect(await label(members, reply(said), before)).toEqual([
+        { name: 'Parsers', tech: [], members: [P('alpha'), P('omega')] },
+        { name: 'Writers', tech: [], members: [P('beta'), P('gamma'), P('delta')] }
+      ])
+    })
+
+    it('with no reply, a new file is placed by the code floors built from scratch: here alone, so on a new top floor', async () => {
+      const before: Before = {
+        floors: [
+          { name: 'Core', tech: [], members: [P('alpha')] },
+          { name: 'Edge', tech: [], members: [P('beta'), P('gamma'), P('delta')] }
+        ],
+        members: FOUR
+      }
+      const members = [...FOUR, P('omega')]
+      expect(await label(members, async () => '{}', before)).toEqual([...before.floors, { name: 'omega', tech: [], members: [P('omega')] }])
+    })
+
+    it('a model floor of new files alone is a new top floor, named by the model', async () => {
+      const members = [...FOUR, P('omega')]
+      expect(await label(members, reply([{ name: 'Fresh', members: [P('omega')] }]), CORE_EDGE)).toEqual([
+        ...CORE_EDGE.floors,
+        { name: 'Fresh', tech: [], members: [P('omega')] }
+      ])
+    })
+
+    it('property: over random adds and removes, with and without a model, no file that stays changes floor, and a floor comes down only by the floors emptied below it', async () => {
+      const stems = ['memoryCache', 'memoryClient', 'memoryStore', 'syncPull', 'syncPush', 'syncState', 'item1', 'item2', 'item10', 'index', 'helpers', 'types']
+      const pool = ['src/w/core', 'src/w/io', 'src/w/ui', 'src/w'].flatMap((d) => stems.map((s) => `${d}/${s}.ts`)).sort()
+      const draw = (rnd: () => number, from: readonly string[], n: number): string[] => {
+        const left = [...from]
+        const out: string[] = []
+        while (out.length < n && left.length > 0) out.push(left.splice(Math.floor(rnd() * left.length), 1)[0])
+        return out
+      }
+      const modelSays = (rnd: () => number, members: string[]): Said[] => {
+        const on = draw(rnd, members, 1 + Math.floor(rnd() * members.length))
+        const k = 1 + Math.floor(rnd() * Math.min(12, on.length))
+        const floors: Said[] = Array.from({ length: k }, (_, j) => ({ name: `Part ${String.fromCharCode(65 + j)}`, members: [] }))
+        on.forEach((m, i) => floors[i < k ? i : Math.floor(rnd() * k)].members.push(m))
+        return floors
+      }
+      for (let seed = 1; seed <= 20; seed++) {
+        for (const path of ['code', 'labelWorld', 'model'] as const) {
+          const rnd = seeded(seed * 7 + path.length)
+          let members = draw(rnd, pool, 8 + Math.floor(rnd() * 24)).sort()
+          let before: Before = first(members)
+          for (let step = 0; step < 8; step++) {
+            const gone = new Set(draw(rnd, members, Math.min(members.length - 2, Math.floor(rnd() * 5))))
+            const added = draw(rnd, pool.filter((m) => !members.includes(m)), Math.floor(rnd() * 5))
+            const next = [...members.filter((m) => !gone.has(m)), ...added].sort()
+            const why = `seed ${seed}, ${path}, step ${step}`
+            const floors =
+              path === 'code'
+                ? fallbackFloors(next, before)
+                : await label(next, path === 'model' ? reply(modelSays(rnd, next)) : null, before)
+            expectWhole(floors, next, before, why)
+            expectHeld(before, floors, next, why)
+            before = { floors, members: next }
+            members = next
+          }
+        }
+      }
+    })
   })
 })

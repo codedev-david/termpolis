@@ -28,6 +28,10 @@ import type { Boundary } from '../../src/main/world/detectors'
 import { edgeSummary } from '../../src/shared/world/edgeText'
 import { runtimeText } from '../../src/shared/world/runtimeNames'
 import type { TestRun } from '../../src/main/world/testStatus'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createWorldStore } from '../../src/main/world/worldStore'
 /** A cited field, as the model must answer it. */const F = (value: unknown, ev = 'E1'): { value: unknown; evidence: string[] } => ({ value, evidence: [ev] })
 
 const ROOT = '/repo'
@@ -2243,5 +2247,118 @@ describe('message ports are called message ports, not TCP (WP-LOOK Task 9)', () 
     const kept = await compileWorld({ snap: snapOf(PTY, {}), projectKey: 'pty', head: HEAD, previous: mixed, changed: [] }, ptyDeps)
     expect(kept.edges.find((e) => e.id === line.id)?.tech).toEqual(['TCP', 'IPC'])
     expect(kept.glossary.TCP).toBe(OLD)
+  })
+})
+
+// FLOORSTAB: a compile that changes a building's files keeps the floors of the files that stayed, whether the building
+// is re-labelled in a scoped compile, in a full compile from the world saved on disk (an app restart), or under a new id.
+describe('FLOORSTAB: a file that stays keeps its floor through a compile', () => {
+  type Building = WorldDoc['buildings'][number]
+  const BIG = Array.from({ length: 15 }, (_, i) => `src/big/order${String.fromCharCode(65 + i)}.ts`)
+  const ADDED = 'src/big/orderP.ts'
+  const GONE = 'src/big/orderC.ts'
+  const SRC = 'export const v = 1\n'
+  const FILES: Record<string, string> = { ...Object.fromEntries(BIG.map((f) => [f, SRC])), 'src/small.ts': 'export const s = 1\n' }
+  const PLUS: Record<string, string> = { ...FILES, [ADDED]: SRC }
+  const MINUS: Record<string, string> = Object.fromEntries(Object.entries(FILES).filter(([f]) => f !== GONE))
+  const compileFloors = (files: Record<string, string>, previous: WorldDoc | null, changed?: string[], over: Partial<CompileDeps> = {}): Promise<WorldDoc> =>
+    compileWorld({ snap: snapOf(files, {}), projectKey: 'floors', head: HEAD, previous, ...(changed ? { changed } : {}) }, mkDeps(files, { glob: async () => [], ...over }))
+  const holding = (doc: WorldDoc, file: string): Building => doc.buildings.find((b) => b.members.includes(file)) as Building
+
+  /** Every file of `was` that `now` still holds is on the floor it was on, down only by the floors emptied below it. */
+  function expectHeld(was: Building, now: Building): void {
+    const keep = new Set(now.members)
+    const want: Record<string, number> = {}
+    let emptied = 0
+    was.floors.forEach((f, i) => {
+      const left = f.members.filter((m) => keep.has(m))
+      if (left.length === 0) emptied++
+      for (const m of left) want[m] = i - emptied
+    })
+    const got = new Map(now.floors.flatMap((f, i) => f.members.map((m): [string, number] => [m, i])))
+    expect(Object.fromEntries(Object.keys(want).map((m) => [m, got.get(m)]))).toEqual(want)
+    expect(now.floors.flatMap((f) => f.members).sort()).toEqual([...now.members].sort())
+  }
+
+  it('a scoped compile that adds a file to a building moves none of its other files', async () => {
+    const doc = await compileFloors(FILES, null)
+    const again = await compileFloors(PLUS, doc, [ADDED])
+    expectValid(again)
+    expect(holding(again, ADDED).id).toBe(holding(doc, BIG[0]).id)
+    expectHeld(holding(doc, BIG[0]), holding(again, ADDED))
+  })
+
+  it('a scoped compile that removes a file from a building moves none of the others', async () => {
+    const doc = await compileFloors(FILES, null)
+    const again = await compileFloors(MINUS, doc, [GONE])
+    expectValid(again)
+    expect(holding(again, BIG[0]).id).toBe(holding(doc, BIG[0]).id)
+    expectHeld(holding(doc, BIG[0]), holding(again, BIG[0]))
+  })
+
+  it('after a restart, the floors come from the world saved on disk: a full compile and a scoped one both keep them', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'floorstab-'))
+    try {
+      const doc = await compileFloors(FILES, null)
+      await createWorldStore(dir).save(doc)
+      // A new store, as the app has after a restart, reads the world back from disk.
+      const saved = (await createWorldStore(dir).load('floors')) as WorldDoc
+      expect(holding(saved, BIG[0]).floors).toEqual(holding(doc, BIG[0]).floors)
+      const full = await compileFloors(PLUS, saved)
+      expectValid(full)
+      expectHeld(holding(saved, BIG[0]), holding(full, ADDED))
+      const scoped = await compileFloors(MINUS, saved, [GONE])
+      expectHeld(holding(saved, BIG[0]), holding(scoped, BIG[0]))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('a model reply for a touched building only renames the floors it already has', async () => {
+    const doc = await compileFloors(FILES, null)
+    const was = holding(doc, BIG[0])
+    const llm = async (prompt: string): Promise<string> =>
+      prompt.includes(`"${was.id}"`)
+        ? JSON.stringify({
+            buildings: {
+              [was.id]: {
+                floors: [
+                  { name: F('Head'), members: BIG.slice(0, 5) },
+                  { name: F('Middle'), members: BIG.slice(5, 10) },
+                  { name: F('Tail'), members: BIG.slice(10) }
+                ]
+              }
+            }
+          })
+        : '{}'
+    const again = await compileFloors(FILES, doc, [BIG[0]], { label: labelDeps({ llm }) })
+    expectValid(again)
+    const now = holding(again, BIG[0])
+    expect(now.floors.map((f) => f.members)).toEqual(was.floors.map((f) => f.members))
+    expect(now.floors.map((f) => f.name)).toEqual(was.floors.map((f, i) => (i === 0 ? 'Head' : i === 2 ? 'Middle' : i === 7 ? 'Tail' : f.name)))
+  })
+
+  it('an added file that moves a building to a new id keeps the floors of the files it already had', async () => {
+    // 59 two-file folders and one of 15 fill the 60 buildings a world holds. A file in a new folder that the big folder
+    // imports folds into it, and the building, now anchored higher up, takes a new id.
+    const files: Record<string, string> = {}
+    for (let d = 0; d < 59; d++) for (let f = 0; f < 2; f++) files[`src/m${String(d).padStart(2, '0')}/f${f}.ts`] = SRC
+    const zbig = Array.from({ length: 15 }, (_, i) => `src/zbig/order${String.fromCharCode(65 + i)}.ts`)
+    for (const f of zbig) files[f] = SRC
+    const extra = 'src/zc/extra.ts'
+    const more = { ...files, [extra]: SRC, [zbig[0]]: "import { x } from '../zc/extra'\n" }
+    const doc = await compileWorld({ snap: snapOf(files, {}), projectKey: 'moved', head: HEAD, previous: null }, mkDeps(files, { glob: async () => [] }))
+    const again = await compileWorld(
+      { snap: snapOf(more, { [zbig[0]]: ['../zc/extra'] }), projectKey: 'moved', head: HEAD, previous: doc, changed: [extra, zbig[0]] },
+      mkDeps(more, { glob: async () => [] })
+    )
+    expectValid(again)
+    const was = holding(doc, zbig[0])
+    const now = holding(again, zbig[0])
+    // The case itself: the old id is gone, and the new one holds every file the old one did.
+    expect(was.members.slice().sort()).toEqual(zbig)
+    expect(again.buildings.map((b) => b.id)).not.toContain(was.id)
+    expect(now.members).toEqual(expect.arrayContaining(zbig))
+    expectHeld(was, now)
   })
 })
