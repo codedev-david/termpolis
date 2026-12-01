@@ -18,6 +18,11 @@
 //          statement), so no label can hide one either;
 //        - each of the file's own functions is defined once, at file scope, by its pinned signature, and its name is
 //          declared nowhere else (a parameter of function type is a function pointer, C17 6.7.6.3p8);
+//        - every use of a protected name (each Win32, N-API and shadowable C name, and the file's own functions,
+//          type and constants) is pinned by its token context, 3 tokens either side (USES): a use no review pinned is
+//          refused, and so is a pinned use that is gone. The declaration checks above recognise forms; this one does
+//          not need to, so a declaration they cannot parse (after "struct <tag>" or a struct body, with no type at
+//          all, ...) is still refused, and an edit to winjob.c must update USES in the same commit (R4a fix 3, R1);
 //        - the N-API callback slots are pinned: the one property list token for token (the five methods, each in
 //          its method slot, every other slot NULL), named only there and in the one napi_define_properties call,
 //          and napi_create_external called once with finalize_job as its finalizer and NULL as its hint, so no
@@ -197,6 +202,299 @@ const INFO_CLASS: Record<string, string> = {
 }
 
 interface Token { kind: 'name' | 'number' | 'string' | 'punct'; text: string }
+
+// R4a fix 3 (R1): the names whose every use is pinned. Every Win32 and N-API name, the C names a header defines
+// (so a local could shadow them), and the file's own functions, type and constants. Not the C keywords (nothing can
+// declare one) nor the locals and parameters (each is declared in its own function, by design).
+const PROTECTED = new Set([...WIN32_CALLS, ...WIN32_NAMES, ...NAPI_CALLS, ...NAPI_NAMES, ...LOCAL_FUNCTIONS,
+  'RunJob', 'WINJOB_ARG_ERROR', 'kRunCancelledExitCode', 'kRunJobTag', 'bool', 'false', 'size_t', 'uint32_t'])
+// How many tokens either side of a use its pin holds.
+const WINDOW = 3
+
+/** Each use of a protected name, in file order, as "name: <up to 3 tokens> @ <up to 3 tokens>" (strings shown as ""). */
+function usesOf(tokens: Token[]): string[] {
+  const shown = tokens.map(spell)
+  const uses: string[] = []
+  tokens.forEach((t, k) => {
+    if (t.kind !== 'name' || !PROTECTED.has(t.text)) return
+    const around = [...shown.slice(Math.max(0, k - WINDOW), k), '@', ...shown.slice(k + 1, k + 1 + WINDOW)]
+    uses.push(`${t.text}: ${around.join(' ')}`)
+  })
+  return uses
+}
+
+// Every use of a protected name in winjob.c as reviewed, in file order: usesOf over its tokens, so comments and
+// line breaks are not part of it. An edit to winjob.c that adds, drops or moves a use updates this list with it.
+const USES = `
+RunJob: typedef struct @ { HANDLE handle
+HANDLE: struct RunJob { @ handle ; }
+RunJob: handle ; } @ ; static const
+napi_type_tag: ; static const @ kRunJobTag = {
+kRunJobTag: static const napi_type_tag @ = { 0x7465726d706f6c69ULL
+DWORD: ; static const @ kRunCancelledExitCode = 0x20005450
+kRunCancelledExitCode: static const DWORD @ = 0x20005450 ;
+close_job: ; static void @ ( RunJob *
+RunJob: void close_job ( @ * job )
+NULL: -> handle != @ ) { CloseHandle
+CloseHandle: NULL ) { @ ( job ->
+NULL: -> handle = @ ; } }
+finalize_job: } static void @ ( napi_env env
+napi_env: void finalize_job ( @ env , void
+RunJob: hint ) { @ * job =
+RunJob: job = ( @ * ) data
+NULL: ( job == @ ) return ;
+close_job: ) return ; @ ( job )
+HeapFree: job ) ; @ ( GetProcessHeap (
+GetProcessHeap: ; HeapFree ( @ ( ) ,
+napi_value: ; } static @ throw_win32 ( napi_env
+throw_win32: } static napi_value @ ( napi_env env
+napi_env: napi_value throw_win32 ( @ env , const
+DWORD: * message , @ win_error ) {
+napi_value: win_error ) { @ js_code , js_message
+napi_create_string_utf8: ; if ( @ ( env ,
+NAPI_AUTO_LENGTH: , code , @ , & js_code
+napi_ok: js_code ) == @ && napi_create_string_utf8 (
+napi_create_string_utf8: == napi_ok && @ ( env ,
+NAPI_AUTO_LENGTH: , message , @ , & js_message
+napi_ok: js_message ) == @ && napi_create_error (
+napi_create_error: == napi_ok && @ ( env ,
+napi_ok: error ) == @ ) { if
+napi_create_uint32: { if ( @ ( env ,
+uint32_t: env , ( @ ) win_error ,
+napi_ok: number ) == @ ) { napi_set_named_property
+napi_set_named_property: napi_ok ) { @ ( env ,
+napi_throw: ) ; } @ ( env ,
+napi_throw_error: } else { @ ( env ,
+NULL: ; } return @ ; } static
+RunJob: ; } static @ * unwrap_job (
+unwrap_job: static RunJob * @ ( napi_env env
+napi_env: * unwrap_job ( @ env , size_t
+size_t: napi_env env , @ argc , napi_value
+napi_value: size_t argc , @ * args )
+napi_valuetype: args ) { @ type ; bool
+bool: napi_valuetype type ; @ tagged = false
+false: bool tagged = @ ; void *
+NULL: * data = @ ; if (
+napi_typeof: < 1 || @ ( env ,
+napi_ok: type ) != @ || type !=
+napi_external: || type != @ || napi_check_object_type_tag (
+napi_check_object_type_tag: != napi_external || @ ( env ,
+kRunJobTag: ] , & @ , & tagged
+napi_ok: tagged ) != @ || ! tagged
+napi_get_value_external: ! tagged || @ ( env ,
+napi_ok: data ) != @ || data ==
+NULL: || data == @ ) { napi_throw_type_error
+napi_throw_type_error: NULL ) { @ ( env ,
+WINJOB_ARG_ERROR: ( env , @ , "" )
+NULL: ) ; return @ ; } return
+RunJob: } return ( @ * ) data
+napi_value: ; } static @ number_of ( napi_env
+number_of: } static napi_value @ ( napi_env env
+napi_env: napi_value number_of ( @ env , double
+napi_value: value ) { @ result = NULL
+NULL: napi_value result = @ ; napi_create_double (
+napi_create_double: = NULL ; @ ( env ,
+napi_value: ; } static @ js_create_job ( napi_env
+js_create_job: } static napi_value @ ( napi_env env
+napi_env: napi_value js_create_job ( @ env , napi_callback_info
+napi_callback_info: napi_env env , @ info ) {
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION: info ) { @ limits ; RunJob
+RunJob: JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits ; @ * job ;
+napi_value: * job ; @ external ; HANDLE
+HANDLE: napi_value external ; @ handle ; DWORD
+DWORD: HANDLE handle ; @ error ; (
+CreateJobObjectW: ; handle = @ ( NULL ,
+NULL: = CreateJobObjectW ( @ , NULL )
+NULL: ( NULL , @ ) ; if
+NULL: ( handle == @ ) return throw_win32
+throw_win32: NULL ) return @ ( env ,
+GetLastError: , "" , @ ( ) )
+ZeroMemory: ) ) ; @ ( & limits
+BasicLimitInformation: ; limits . @ . LimitFlags =
+LimitFlags: . BasicLimitInformation . @ = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: . LimitFlags = @ | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION ;
+JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | @ ; if (
+SetInformationJobObject: if ( ! @ ( handle ,
+JobObjectExtendedLimitInformation: ( handle , @ , & limits
+GetLastError: { error = @ ( ) ;
+CloseHandle: ( ) ; @ ( handle )
+throw_win32: ) ; return @ ( env ,
+RunJob: job = ( @ * ) HeapAlloc
+HeapAlloc: RunJob * ) @ ( GetProcessHeap (
+GetProcessHeap: ) HeapAlloc ( @ ( ) ,
+HEAP_ZERO_MEMORY: ( ) , @ , sizeof (
+RunJob: , sizeof ( @ ) ) ;
+NULL: ( job == @ ) { CloseHandle
+CloseHandle: NULL ) { @ ( handle )
+throw_win32: ) ; return @ ( env ,
+ERROR_NOT_ENOUGH_MEMORY: , "" , @ ) ; }
+napi_create_external: ; if ( @ ( env ,
+finalize_job: , job , @ , NULL ,
+NULL: , finalize_job , @ , & external
+napi_ok: external ) != @ ) { finalize_job
+finalize_job: napi_ok ) { @ ( env ,
+NULL: , job , @ ) ; return
+throw_win32: ) ; return @ ( env ,
+ERROR_INVALID_FUNCTION: , "" , @ ) ; }
+napi_type_tag_object: } if ( @ ( env ,
+kRunJobTag: external , & @ ) != napi_ok
+napi_ok: kRunJobTag ) != @ ) { close_job
+close_job: napi_ok ) { @ ( job )
+throw_win32: ) ; return @ ( env ,
+ERROR_INVALID_FUNCTION: , "" , @ ) ; }
+napi_value: ; } static @ js_assign ( napi_env
+js_assign: } static napi_value @ ( napi_env env
+napi_env: napi_value js_assign ( @ env , napi_callback_info
+napi_callback_info: napi_env env , @ info ) {
+size_t: info ) { @ argc = 2
+napi_value: = 2 ; @ args [ 2
+napi_valuetype: 2 ] ; @ type ; double
+DWORD: double pid_value ; @ pid ; RunJob
+RunJob: DWORD pid ; @ * job ;
+HANDLE: * job ; @ process ; DWORD
+DWORD: HANDLE process ; @ result ; if
+napi_get_cb_info: ; if ( @ ( env ,
+NULL: , args , @ , NULL )
+NULL: , NULL , @ ) != napi_ok
+napi_ok: NULL ) != @ ) return NULL
+NULL: napi_ok ) return @ ; job =
+unwrap_job: ; job = @ ( env ,
+NULL: ( job == @ ) return NULL
+NULL: NULL ) return @ ; if (
+napi_typeof: < 2 || @ ( env ,
+napi_ok: type ) != @ || type !=
+napi_number: || type != @ || napi_get_value_double (
+napi_get_value_double: != napi_number || @ ( env ,
+napi_ok: pid_value ) != @ ) { napi_throw_type_error
+napi_throw_type_error: napi_ok ) { @ ( env ,
+WINJOB_ARG_ERROR: ( env , @ , "" )
+NULL: ) ; return @ ; } if
+number_of: ) ) return @ ( env ,
+ERROR_INVALID_PARAMETER: ( env , @ ) ; pid
+DWORD: pid = ( @ ) pid_value ;
+number_of: pid_value ) return @ ( env ,
+ERROR_INVALID_PARAMETER: ( env , @ ) ; if
+NULL: -> handle == @ ) return number_of
+number_of: NULL ) return @ ( env ,
+ERROR_INVALID_HANDLE: ( env , @ ) ; process
+OpenProcess: ; process = @ ( PROCESS_SET_QUOTA |
+PROCESS_SET_QUOTA: = OpenProcess ( @ | PROCESS_TERMINATE ,
+PROCESS_TERMINATE: ( PROCESS_SET_QUOTA | @ , FALSE ,
+FALSE: | PROCESS_TERMINATE , @ , pid )
+NULL: ( process == @ ) return number_of
+number_of: NULL ) return @ ( env ,
+GetLastError: ( env , @ ( ) )
+AssignProcessToJobObject: ; result = @ ( job ->
+GetLastError: ? 0 : @ ( ) ;
+CloseHandle: ( ) ; @ ( process )
+number_of: ) ; return @ ( env ,
+napi_value: ; } static @ js_terminate ( napi_env
+js_terminate: } static napi_value @ ( napi_env env
+napi_env: napi_value js_terminate ( @ env , napi_callback_info
+napi_callback_info: napi_env env , @ info ) {
+size_t: info ) { @ argc = 1
+napi_value: = 1 ; @ args [ 1
+RunJob: 1 ] ; @ * job ;
+napi_get_cb_info: ; if ( @ ( env ,
+NULL: , args , @ , NULL )
+NULL: , NULL , @ ) != napi_ok
+napi_ok: NULL ) != @ ) return NULL
+NULL: napi_ok ) return @ ; job =
+unwrap_job: ; job = @ ( env ,
+NULL: ( job == @ ) return NULL
+NULL: NULL ) return @ ; if (
+NULL: -> handle == @ ) return number_of
+number_of: NULL ) return @ ( env ,
+ERROR_INVALID_HANDLE: ( env , @ ) ; return
+number_of: ) ; return @ ( env ,
+TerminateJobObject: ( env , @ ( job ->
+kRunCancelledExitCode: -> handle , @ ) ? 0
+GetLastError: ? 0 : @ ( ) )
+napi_value: ; } static @ js_active_count ( napi_env
+js_active_count: } static napi_value @ ( napi_env env
+napi_env: napi_value js_active_count ( @ env , napi_callback_info
+napi_callback_info: napi_env env , @ info ) {
+size_t: info ) { @ argc = 1
+napi_value: = 1 ; @ args [ 1
+RunJob: 1 ] ; @ * job ;
+JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: * job ; @ accounting ; if
+napi_get_cb_info: ; if ( @ ( env ,
+NULL: , args , @ , NULL )
+NULL: , NULL , @ ) != napi_ok
+napi_ok: NULL ) != @ ) return NULL
+NULL: napi_ok ) return @ ; job =
+unwrap_job: ; job = @ ( env ,
+NULL: ( job == @ ) return NULL
+NULL: NULL ) return @ ; if (
+NULL: -> handle == @ ) return number_of
+number_of: NULL ) return @ ( env ,
+ZeroMemory: 1 ) ; @ ( & accounting
+QueryInformationJobObject: if ( ! @ ( job ->
+JobObjectBasicAccountingInformation: -> handle , @ , & accounting
+NULL: accounting ) , @ ) ) {
+number_of: ) { return @ ( env ,
+number_of: ; } return @ ( env ,
+ActiveProcesses: ) accounting . @ ) ; }
+napi_value: ; } static @ js_close ( napi_env
+js_close: } static napi_value @ ( napi_env env
+napi_env: napi_value js_close ( @ env , napi_callback_info
+napi_callback_info: napi_env env , @ info ) {
+size_t: info ) { @ argc = 1
+napi_value: = 1 ; @ args [ 1
+napi_value: 1 ] ; @ undefined = NULL
+NULL: napi_value undefined = @ ; RunJob *
+RunJob: = NULL ; @ * job ;
+napi_get_cb_info: ; if ( @ ( env ,
+NULL: , args , @ , NULL )
+NULL: , NULL , @ ) != napi_ok
+napi_ok: NULL ) != @ ) return NULL
+NULL: napi_ok ) return @ ; job =
+unwrap_job: ; job = @ ( env ,
+NULL: ( job == @ ) return NULL
+NULL: NULL ) return @ ; close_job (
+close_job: return NULL ; @ ( job )
+napi_get_undefined: job ) ; @ ( env ,
+NAPI_MODULE_INIT: undefined ; } @ ( ) {
+napi_property_descriptor: ( ) { @ props [ ]
+NULL: { "" , @ , js_create_job ,
+js_create_job: , NULL , @ , NULL ,
+NULL: , js_create_job , @ , NULL ,
+NULL: , NULL , @ , NULL ,
+NULL: , NULL , @ , napi_enumerable ,
+napi_enumerable: , NULL , @ , NULL }
+NULL: , napi_enumerable , @ } , {
+NULL: { "" , @ , js_assign ,
+js_assign: , NULL , @ , NULL ,
+NULL: , js_assign , @ , NULL ,
+NULL: , NULL , @ , NULL ,
+NULL: , NULL , @ , napi_enumerable ,
+napi_enumerable: , NULL , @ , NULL }
+NULL: , napi_enumerable , @ } , {
+NULL: { "" , @ , js_terminate ,
+js_terminate: , NULL , @ , NULL ,
+NULL: , js_terminate , @ , NULL ,
+NULL: , NULL , @ , NULL ,
+NULL: , NULL , @ , napi_enumerable ,
+napi_enumerable: , NULL , @ , NULL }
+NULL: , napi_enumerable , @ } , {
+NULL: { "" , @ , js_active_count ,
+js_active_count: , NULL , @ , NULL ,
+NULL: , js_active_count , @ , NULL ,
+NULL: , NULL , @ , NULL ,
+NULL: , NULL , @ , napi_enumerable ,
+napi_enumerable: , NULL , @ , NULL }
+NULL: , napi_enumerable , @ } , {
+NULL: { "" , @ , js_close ,
+js_close: , NULL , @ , NULL ,
+NULL: , js_close , @ , NULL ,
+NULL: , NULL , @ , NULL ,
+NULL: , NULL , @ , napi_enumerable ,
+napi_enumerable: , NULL , @ , NULL }
+NULL: , napi_enumerable , @ } , }
+napi_define_properties: ; if ( @ ( env ,
+napi_ok: props ) != @ ) return NULL
+NULL: napi_ok ) return @ ; return exports
+`.trim().split('\n').map((line) => line.trim())
 
 // C's punctuators of more than one character, longest first (maximal munch), digraphs included so they are seen.
 const PUNCT = ['...', '<<=', '>>=', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&', '||', '+=', '-=', '*=', '/=', '%=',
@@ -393,8 +691,11 @@ function commaDeclares(tokens: Token[], k: number): boolean {
   return s < k && tokens[s].kind === 'name' && TYPES.has(tokens[s].text)
 }
 
-/** Everything that puts a C source outside the allow-list; [] when nothing does. */
-function auditC(raw: string): string[] {
+/**
+ * Everything that puts a C source outside the allow-list; [] when nothing does. `pinned` is the use pin (USES, the
+ * reviewed file's); only the self-check of the other rules passes its own.
+ */
+function auditC(raw: string, pinned: string[] = USES): string[] {
   const { tokens, directives, problems } = lex(raw)
   if (JSON.stringify(directives) !== JSON.stringify(DIRECTIVES)) problems.push(`preprocessor lines other than the fixed six: ${JSON.stringify(directives)}`)
 
@@ -536,6 +837,19 @@ function auditC(raw: string): string[] {
   if (terminates.length !== 1 || terminates[0][1] !== 'kRunCancelledExitCode') {
     problems.push(`TerminateJobObject must be called once, with kRunCancelledExitCode: ${JSON.stringify(terminates)}`)
   }
+
+  // The use pin, as a multiset: each use in the file takes one matching pin; a use left over is unpinned, and a pin
+  // left over is a use that is gone.
+  const left = new Map<string, number>()
+  for (const use of pinned) left.set(use, (left.get(use) ?? 0) + 1)
+  const nameOf = (use: string): string => use.slice(0, use.indexOf(':'))
+  const contextOf = (use: string): string => use.slice(use.indexOf(':') + 2)
+  for (const use of usesOf(code)) {
+    const n = left.get(use) ?? 0
+    if (n > 0) left.set(use, n - 1)
+    else problems.push(`an unpinned use of ${nameOf(use)}: ${contextOf(use)}`)
+  }
+  for (const [use, n] of left) for (let i = 0; i < n; i++) problems.push(`a pinned use of ${nameOf(use)} is missing: ${contextOf(use)}`)
   return problems
 }
 
@@ -882,8 +1196,11 @@ ${TAG}`,
     ['a cast', 'number_of(env, (DWORD)ERROR_INVALID_PARAMETER);'],
     ['a pointer cast', 'number_of(env, (DWORD*)ERROR_INVALID_PARAMETER);'],
   ]
+  // These statements add uses of protected names on purpose; they check the declaration rules alone, so each passes
+  // its own text's uses as the pin (the use pin has its own cases above).
+  const ownPin = (text: string): string[] => auditC(text, usesOf(lex(text).tokens)).filter((p) => !base.has(p))
   it.each(notDeclarations)('a "(" that opens %s declares nothing', (_what, statement) => {
-    expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
+    expect(ownPin(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`))).toEqual([])
   })
   // I-1 pins (they pass at base): a ":" in a string is no label, and a ?: in an expression closes in its statement.
   const colonPins: Array<[string, string]> = [
@@ -891,7 +1208,7 @@ ${TAG}`,
     ['a ?: in an argument', 'number_of(env, ERROR_INVALID_PARAMETER ? 1 : 0);'],
   ]
   it.each(colonPins)('pin: %s adds no problem', (_what, statement) => {
-    expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
+    expect(ownPin(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`))).toEqual([])
   })
   // R1: the use pin is read over tokens, so comments and line breaks around a pinned use change nothing.
   it('pin: comments and line breaks around a pinned use add no problem (the pin is read over tokens)', () => {

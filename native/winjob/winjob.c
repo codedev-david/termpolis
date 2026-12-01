@@ -29,9 +29,12 @@
  * every function it names (Win32, N-API, C or its own) is only ever called directly by name, except the five
  * methods and the finalizer it hands to N-API, each in a slot the test pins token for token; its one typedef is
  * RunJob; it declares only its own names, each of its functions only by its one definition, with no label, so
- * nothing shadows a Win32 or N-API name; its preprocessor lines and binding.gyp are fixed (no macro, define,
- * include folder or forced include can build or rename a call); the job information classes are named
- * constants; and the built module's import table is pinned.
+ * nothing shadows a Win32 or N-API name; every use of a Win32, N-API or protected C name, and of this file's own
+ * functions, type and constants, is pinned by the 3 tokens either side of it (USES in the test), so a change
+ * here that adds, drops or moves one must update that pin in the same commit; its preprocessor lines and
+ * binding.gyp are fixed (no macro, define, include folder or forced include can build or rename a call), and
+ * binding.gyp makes MSVC warnings C4047 and C4024 errors, so a pointer passed where a number goes fails the
+ * build; the job information classes are named constants; and the built module's import table is pinned.
  */
 #ifndef NAPI_VERSION
 #define NAPI_VERSION 8
