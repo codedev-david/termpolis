@@ -4201,6 +4201,99 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     })
   }
 
+  // FLAKES R11b (lead ruling on g-fail-banner-taken): the pane's own compile fails while run 2's first map is taken, so
+  // the pane follows run 2 on (F8-2). Run 2's failure is the banner of a run the pane follows: said, however its fetch
+  // answers (F11-1, I6). Its fetch bringing a full world, the world replaces the map under it; finding none, the map goes
+  // and the failure is the error page, as before.
+  const followTaken = async (): Promise<ReturnType<typeof bridge>> => {
+    const compile = deferred<Res<WorldDoc>>()
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(null)), worldCompile: vi.fn((_root: string, _ask: number) => compile.promise) })
+    await mount()
+    b.api.worldGet.mockResolvedValue(ok(firstMap(2)))
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2 }) // run 2 drew the project's first map: taken
+    await settle()
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(b.api.worldAttach).not.toHaveBeenCalled()
+    neverBlank()
+    b.api.worldAttach.mockResolvedValue(ok(2))
+    await act(async () => { compile.resolve({ success: false, error: 'Snapshot failed' }) })
+    await settle()
+    // The pane's own failure over run 2's map, and the pane follows run 2 (F8-2).
+    expect(b.api.worldAttach).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/Still reading the files/)).toBeInTheDocument()
+    expect(screen.getByText('Snapshot failed')).toBeInTheDocument()
+    neverBlank()
+    return b
+  }
+
+  it("takenFollowedWorld: the failure of the run whose first map the pane took and then followed, its fetch bringing a full world, is said over that world, in place of the pane's own failure, never cleared by it (FLAKES R11b, F11-1, I6)", async () => {
+    const b = await followTaken()
+    b.api.worldGet.mockResolvedValue(ok({ ...minimal(), generatedAt: 45 }))
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2, error: 'Run 2 failed' })
+    await settle()
+    const shown = viewer().load.mock.calls
+    expect(shown[shown.length - 1][0]).toMatchObject({ generatedAt: 45 })
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('A run mapping this project failed.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Run 2 failed')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    expect(screen.queryByText('Snapshot failed')).toBeNull()
+    neverBlank()
+  })
+
+  it("pin: takenFollowedNone: the failure of the run whose first map the pane took and then followed, its fetch finding no world, takes the map off and is said as the error page with Try again (FLAKES R11b, F11-1)", async () => {
+    const b = await followTaken()
+    b.api.worldGet.mockResolvedValue(ok(null))
+    await b.updated({ root: '/repo', projectKey: 'k', run: 2, error: 'Run 2 failed' })
+    await settle()
+    expect(screen.queryByText(/Still reading the files/)).toBeNull()
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('A run mapping this project failed.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Run 2 failed')
+    expect(screen.getByTestId('world-retry')).toBeInTheDocument()
+    expect(screen.queryByText('Snapshot failed')).toBeNull()
+    neverBlank()
+  })
+
+  // FLAKES R11b (w11-gate-ownseq, w11-apply-ownseq, w11-apply-ownseq-max): the pane follows run 7 over W40 and re-lays
+  // out, so it also waits on its re-layout's run. That run's world is pushed (sent at 3), then run 7's failure (4), then
+  // the run's world again (5); they answer 5, 3, 4. The world at 5 supersedes the failure sent before it (F11-1), and the
+  // own answer at 3, older and dropped, never lowers that number: the failure, stale, is never said.
+  it("pin: ownSeqOutOfOrder: the pane's own re-layout run's worlds, sent around run 7's failure and answered newest first, supersede it: it is never said (FLAKES R11b, F11-1)", async () => {
+    const own1 = deferred<Res<WorldDoc | null>>()
+    const failing = deferred<Res<WorldDoc | null>>()
+    const own2 = deferred<Res<WorldDoc | null>>()
+    const b = bridge({
+      worldGet: vi.fn(async () => ok<WorldDoc | null>({ ...minimal(), generatedAt: 40 })),
+      worldAttach: vi.fn(async () => ok<number | null>(7)),
+      worldRelayout: vi.fn((_root: string, _ask: number) => new Promise<Res<WorldDoc>>(() => undefined)),
+    })
+    await mount()
+    await settle()
+    expect(b.api.worldAttach).toHaveBeenCalledTimes(1)
+    const event = { root: '/repo', projectKey: 'k' }
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    const ask = b.api.worldRelayout.mock.calls[0][1] as number
+    b.api.worldGet.mockReturnValueOnce(own1.promise).mockReturnValueOnce(failing.promise).mockReturnValueOnce(own2.promise)
+    await b.updated({ ...event, ask, run: 8 })
+    await b.updated({ ...event, run: 7, error: 'Run 7 failed' })
+    await b.updated({ ...event, ask, run: 8 })
+    expect(b.api.worldGet).toHaveBeenCalledTimes(4)
+    await act(async () => { own2.resolve(ok({ ...minimal(), generatedAt: 48 })) })
+    await settle()
+    await act(async () => { own1.resolve(ok({ ...minimal(), generatedAt: 47 })) })
+    await settle()
+    await act(async () => { failing.resolve(ok({ ...minimal(), generatedAt: 41 })) })
+    await settle()
+    const shown = viewer().load.mock.calls.map((c) => (c[0] as WorldDoc).generatedAt)
+    expect(shown.at(-1)).toBe(48)
+    expect(shown).not.toContain(47)
+    expect(shown).not.toContain(41)
+    expect(screen.queryByText('Run 7 failed')).toBeNull()
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    neverBlank()
+  })
+
   it("earlyTakenMap: a first map another run pushed before main's null answer to the opening is that run's, and the older null is dropped, so the pane asks no compile: that run's world replaces the map, or its failure takes it off with Try again (FR6-1, Opus N1, must-fix 1)", async () => {
     const event = { root: '/repo', projectKey: 'k' }
     for (const ending of ['world', 'failure'] as const) {

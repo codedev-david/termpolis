@@ -385,6 +385,55 @@ describe("replyGate: a followed run's failure stands (F11-1)", () => {
     expect(step(s, failed7({ banner: false }))).toMatchObject({ error: null, shown: { generatedAt: 45 } })
   })
 
+  it("pin: ownSeqBanner: only a followed run's failure is superseded by an own reply judged before it; the pane's own failure (no banner) at the same numbers is said (F11-1)", () => {
+    // An own reply sent at 5 was judged (and dropped) before the failure sent at 3 answers: ownSeq 5, the watermark at 1.
+    const s = state({ applied: 1, shown: null, ownSeq: 5 })
+    const own = reply({ source: 'failure', seq: 3, got: null, from: 8, own: true, error: 'Its compile failed' })
+    expect(kept(judge(s, own))).toMatchObject({ put: null, error: 'Its compile failed', failSeq: 3, stopMapping: true })
+    expect(step(s, own)).toMatchObject({ error: 'Its compile failed', failSeq: 3, stands: false, shown: null })
+    // The same failure as a followed run's (banner) is superseded: only the world its fetch brought, none here.
+    expect(step(s, { ...own, banner: true })).toMatchObject({ error: null, shown: null })
+  })
+
+  it("pin: ownSeqMax: an own reply answered after a newer one never lowers the number a failure is superseded at (F11-1)", () => {
+    // Sent: the pane's own run's world (3), run 7's failure (4), the own run's world again (5). Answered 5, 3, 4.
+    let s = step(following(), own8(5, W(48)))
+    expect(s).toMatchObject({ applied: 5, ownSeq: 5, shown: { generatedAt: 48 } })
+    const late = judge(s, own8(3))
+    expect(late).toEqual({ drop: false, advance: 5, ownSeq: 3 })
+    s = next(s, late)
+    expect(s.ownSeq).toBe(5)
+    s = step(s, failed7({ seq: 4 }))
+    expect(s).toMatchObject({ error: null, stands: false, shown: { generatedAt: 48 } })
+  })
+
+  it("pin: ownWords: a failure of a run the pane waits on, sent after a standing one, takes it off by saying its own words, never by clearing them (F11-1)", () => {
+    // Over no world: run 7's failure stands as the error page; run 8's own failure (no banner) is said in its place.
+    const page = step(following({ shown: null }), failed7({ got: null }))
+    expect(page).toMatchObject({ error: FAIL, stands: true, failSeq: 2 })
+    const own = reply({ source: 'failure', seq: 3, got: null, from: 8, own: true, error: 'Run 8 failed' })
+    expect(kept(judge(page, own))).toMatchObject({ error: 'Run 8 failed', ownSeq: 3, failSeq: 3 })
+    expect(step(page, own)).toMatchObject({ error: 'Run 8 failed', stands: false, failSeq: 3, ownSeq: 3 })
+    // Over a world: a followed run 8's failure is its banner, in its words, and stands in place of run 7's.
+    const banner = step(following(), failed7())
+    expect(step(banner, { ...own, banner: true, got: W(49) })).toMatchObject({ error: 'Run 8 failed', stands: true, failSeq: 3, shown: { generatedAt: 49 } })
+  })
+
+  it("takenFollowedWorld: a followed run's failure over that run's first map the pane took, its fetch bringing a full world, shows the world and says the failure over it, in place of the pane's own (F11-1, I6)", () => {
+    // The pane's own compile failed over run 2's first map (taken), and the pane followed run 2 on (F8-2).
+    const s = state({ applied: 1, shown: M(2), taken: 2, error: 'Snapshot failed', failSeq: 1, ownSeq: 1, waiting: true })
+    const failed2 = reply({ source: 'failure', seq: 2, got: W(45), from: 2, own: true, banner: true, error: 'Run 2 failed' })
+    const v = kept(judge(s, failed2))
+    expect(v).toMatchObject({ put: { generatedAt: 45 }, taken: null, error: 'Run 2 failed', failSeq: 2, stands: true })
+    expect(next(s, v)).toMatchObject({ shown: { generatedAt: 45 }, taken: null, error: 'Run 2 failed', stands: true })
+  })
+
+  it("pin: takenFollowedNone: a followed run's failure over that run's first map the pane took, its fetch finding no world, takes the map off and says the failure, as before (F11-1)", () => {
+    const s = state({ applied: 1, shown: M(2), taken: 2, error: 'Snapshot failed', failSeq: 1, ownSeq: 1, waiting: true })
+    const failed2 = reply({ source: 'failure', seq: 2, got: null, from: 2, own: true, banner: true, error: 'Run 2 failed' })
+    expect(kept(judge(s, failed2))).toEqual({ drop: false, advance: 2, put: null, taken: null, error: 'Run 2 failed', failSeq: 2, stands: true, ownSeq: 2, stopMapping: true })
+  })
+
   it("pin: N-1: a quiet run's first map (an id below 0) is judged by equality like any run's: dropped once that run is heard to end", () => {
     expect(judge(state({ ended: endedOf(-2) }), reply({ seq: 2, got: M(-2), from: -2 }))).toEqual({ drop: true })
     expect(kept(judge(state(), reply({ seq: 2, got: M(-2), from: -2 }))).put).toMatchObject({ mapRun: -2 })

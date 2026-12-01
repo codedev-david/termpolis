@@ -275,6 +275,42 @@ describe('WorldView sources', () => {
     expect(viewer().load).toHaveBeenLastCalledWith(designDoc(9), { animateFrom: designDoc() })
   })
 
+  // FLAKES R11b (w11-setdoc-ownseq, equivalent by the lead's ruling): setDoc acts only on a design pane, and a design
+  // pane has no folder (rootRef null): it never attaches, fetches a world nor takes a push, so no reply of the gate
+  // meets the number setDoc records.
+  it('pin: a design pane never attaches, fetches a world nor takes a push, before or after its ask\'s setDoc', async () => {
+    const updated = new Set<(e: WorldUpdatedEvent) => void>()
+    const api = bridge({ onWorldUpdated: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { updated.add(cb); return () => { updated.delete(cb) } }) })
+    const m = await mount('/repo')
+    const gets = api.worldGet.mock.calls.length
+    const attaches = api.worldAttach.mock.calls.length
+    switchTo('design:d1')
+    await settle()
+    expect(lastSlot(m)[2]).toBe('design:d1')
+    expect(viewer().load).toHaveBeenLastCalledWith(designDoc())
+    const push = async (): Promise<void> => {
+      for (const e of [
+        { root: '/repo', projectKey: 'k', run: 7 },
+        { root: '/repo', projectKey: 'k', run: 7, error: 'Run 7 failed' },
+        { root: 'design:d1', projectKey: 'design:d1', run: 8 },
+        { root: '/elsewhere', projectKey: 'design:d1', run: 8, error: 'Run 8 failed' },
+        { root: '/elsewhere', projectKey: 'design:d1' },
+      ]) await act(async () => { for (const cb of updated) cb(e as WorldUpdatedEvent) })
+      await settle()
+    }
+    expect(updated.size).toBeGreaterThan(0)
+    await push()
+    act(() => lastSlot(m)[3].setDoc(designDoc(9)))
+    await settle()
+    await push()
+    expect(api.worldGet).toHaveBeenCalledTimes(gets)
+    expect(api.worldAttach).toHaveBeenCalledTimes(attaches)
+    expect(api.worldCompile).not.toHaveBeenCalled()
+    expect(viewer().load).toHaveBeenLastCalledWith(designDoc(9), { animateFrom: designDoc() })
+    expect(screen.queryByText(/Run [78] failed/)).toBeNull()
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+  })
+
   it('a design missing from the recent worlds is called Design', async () => {
     bridge({ worldSourcesList: vi.fn(async () => ok([{ ...DESIGN, key: 'design:d1' }])) })
     await mount('/repo')

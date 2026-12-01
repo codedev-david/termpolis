@@ -357,6 +357,27 @@ describe('useWorldAsk on a design', () => {
   const refined = (text = 'Added Payments.', summary = 'sum:1') =>
     ({ success: true, data: { doc: { projectKey: 'design:d1' }, text, applied: 1, skipped: 0, summary } })
 
+  // FLAKES R11b (w11-setdoc-ownseq, equivalent by the lead's ruling): onDesign is the pane's setDoc, and only a design
+  // calls it. An ask on a project folder, answered, failed or asked again, never refines a design nor hands back a doc.
+  it('pin: an ask on a project folder never calls onDesign (the pane\'s setDoc) nor refines a design: only a design key does', async () => {
+    const refine = vi.fn(async () => refined())
+    ;(window as any).termpolis.worldDesignRefine = refine
+    // Even an answer that carried a doc hands nothing to onDesign.
+    ask.mockImplementation(async (req: AskRequest) => okRes(req.askId, 'Hello', { doc: { projectKey: 'k' } }))
+    const onDesign = vi.fn()
+    const { result } = renderHook(() => useWorldAsk(makeViewer() as never, 'C:/repo', onDesign))
+    await act(async () => { result.current.ask('What is this?') })
+    expect(result.current.state).toBe('answered')
+    ask.mockResolvedValueOnce({ success: false, error: 'The model is busy.' })
+    await act(async () => { result.current.ask('And that?') })
+    expect(result.current.state).toBe('error')
+    await act(async () => { result.current.ask('Once more?') })
+    expect(result.current.state).toBe('answered')
+    expect(ask).toHaveBeenCalledTimes(3)
+    expect(refine).not.toHaveBeenCalled()
+    expect(onDesign).not.toHaveBeenCalled()
+  })
+
   it('a message changes the design: refine with the key, the running summary, the doc handed back', async () => {
     const refine = vi.fn(async () => refined())
     ;(window as any).termpolis = { worldDesignRefine: refine, worldDesignCancel: vi.fn() }
