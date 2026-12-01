@@ -46,6 +46,28 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
     if (attrs.depth === false) return 'terminal'
     return 'other'
   }
+  const byGl = new WeakMap()
+  // The page's own losses (WEBGL_lose_context.loseContext, which the probes, three's forceContextLoss and the app
+  // call), counted per context: a lost event beyond them is one Chromium caused (an eviction past its limit).
+  const patched = new WeakSet()
+  for (const proto of [window.WebGLRenderingContext && WebGLRenderingContext.prototype, window.WebGL2RenderingContext && WebGL2RenderingContext.prototype]) {
+    if (!proto) continue
+    const getExtension = proto.getExtension
+    proto.getExtension = function (name) {
+      const ext = getExtension.call(this, name)
+      if (ext && name === 'WEBGL_lose_context' && !patched.has(ext)) {
+        patched.add(ext)
+        const gl = this
+        const lose = ext.loseContext
+        ext.loseContext = function () {
+          const e = byGl.get(gl)
+          if (e && !gl.isContextLost()) e.pageLost++
+          return lose.call(this)
+        }
+      }
+      return ext
+    }
+  }
   const original = HTMLCanvasElement.prototype.getContext
   HTMLCanvasElement.prototype.getContext = function (type, attrs) {
     const ctx = original.apply(this, arguments)
@@ -59,11 +81,13 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       lostAt: [],
       restoredAt: [],
       lostPrevented: [],
+      pageLost: 0,
       canvas: new WeakRef(this),
       gl: new WeakRef(ctx),
     }
     entries.push(entry)
     byCanvas.set(this, entry)
+    byGl.set(ctx, entry)
     // Bubbling listeners added first, so they run before the page's own and see the event as made.
     this.addEventListener('webglcontextlost', (e) => {
       entry.lostAt.push(now())
@@ -84,6 +108,8 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       lostAt: e.lostAt.slice(),
       restoredAt: e.restoredAt.slice(),
       lostPrevented: e.lostPrevented.slice(),
+      pageLost: e.pageLost,
+      evicted: Math.max(0, e.lostAt.length - e.pageLost),
       collected: !gl,
       contextLost: gl ? gl.isContextLost() : true,
       attached: !!(canvas && canvas.isConnected),
@@ -104,6 +130,48 @@ export const CONTEXT_RECORD_SCRIPT = `(() => {
       if (typeof restoreAfterMs === 'number') setTimeout(() => { try { ext.restoreContext() } catch (err) { /* not lost any more */ } }, restoreAfterMs)
       return true
     },
+    /** The terminal ids whose pane holds an attached canvas with a live WebGL context. */
+    glPanes: () => {
+      const ids = new Set()
+      for (const e of entries) {
+        const canvas = e.canvas.deref()
+        const gl = e.gl.deref()
+        if (!canvas || !gl || !canvas.isConnected || gl.isContextLost()) continue
+        const pane = canvas.closest && canvas.closest('[data-terminal-id]')
+        if (pane) ids.add(pane.getAttribute('data-terminal-id'))
+      }
+      return Array.from(ids)
+    },
+    /**
+     * Counts, for each terminal id, the frames in which its pane showed nothing: no live WebGL canvas in it and no DOM
+     * row with text. Checked once a frame AFTER every requestAnimationFrame callback of that frame (xterm paints in
+     * one) and before the paint: a ResizeObserver's callbacks run between layout and paint, and a 1px probe that
+     * changes width every frame makes it fire every frame.
+     */
+    watchBlank: (ids) => {
+      const state = { frames: 0, blank: {}, running: true }
+      const probe = document.createElement('div')
+      probe.style.cssText = 'position:fixed;left:-10px;top:0;width:1px;height:1px;pointer-events:none;'
+      document.body.appendChild(probe)
+      const check = () => {
+        state.frames++
+        const gl = new Set(window.__webglRecord.glPanes())
+        for (const id of ids) {
+          const pane = document.querySelector('[data-terminal-id="' + id + '"]')
+          if (!pane) continue
+          const rows = pane.querySelector('.xterm-rows')
+          const domDrawn = !!rows && rows.textContent.trim().length > 0
+          if (!gl.has(id) && !domDrawn) state.blank[id] = (state.blank[id] || 0) + 1
+        }
+      }
+      const ro = new ResizeObserver(() => { if (state.running) check() })
+      ro.observe(probe)
+      let w = 1
+      const tick = () => { if (!state.running) return; w = w === 1 ? 2 : 1; probe.style.width = w + 'px'; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+      window.__webglBlankWatch = { state, stop: () => { state.running = false; ro.disconnect(); probe.remove(); return { frames: state.frames, blank: state.blank } } }
+      return true
+    },
     now,
   }
 })()`
@@ -116,6 +184,10 @@ export interface RecordedContext {
   lostAt: number[]
   restoredAt: number[]
   lostPrevented: boolean[]
+  /** Losses the page asked for (WEBGL_lose_context.loseContext). */
+  pageLost: number
+  /** Losses the page did not ask for: Chromium's own, past its limit. */
+  evicted: number
   /** The page let the context go and the garbage collector took it. */
   collected: boolean
   contextLost: boolean
@@ -145,6 +217,21 @@ export async function loseContext(page: Page, id: number, restoreAfterMs: number
     ([i, ms]) => (window as unknown as { __webglRecord: { lose: (id: number, ms: number | null) => boolean } }).__webglRecord.lose(i as number, ms as number | null),
     [id, restoreAfterMs] as const,
   )
+}
+
+/** The terminal ids whose pane holds an attached canvas with a live WebGL context. */
+export async function glPanes(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __webglRecord: { glPanes: () => string[] } }).__webglRecord.glPanes())
+}
+
+/** Starts counting blank frames of these terminal panes (see watchBlank in CONTEXT_RECORD_SCRIPT). */
+export async function startBlankWatch(page: Page, ids: string[]): Promise<void> {
+  await page.evaluate((list) => (window as unknown as { __webglRecord: { watchBlank: (ids: string[]) => boolean } }).__webglRecord.watchBlank(list), ids)
+}
+
+/** Stops the watch: how many frames it checked, and the blank frames of each pane that had any. */
+export async function stopBlankWatch(page: Page): Promise<{ frames: number; blank: Record<string, number> }> {
+  return page.evaluate(() => (window as unknown as { __webglBlankWatch: { stop: () => { frames: number; blank: Record<string, number> } } }).__webglBlankWatch.stop())
 }
 
 /** The page's clock, the one the record's times are on. */
