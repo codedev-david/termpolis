@@ -5,7 +5,8 @@
  *
  * The CI runners have no GPU, so the app keeps terminals on the DOM renderer there. These specs put
  * two test-only scripts in the page before it loads (e2e/helpers/webglHarness.ts): a spoof that makes
- * the hardware probe answer yes, and a record of every WebGL context the page makes and loses.
+ * the hardware probe answer yes, and a record of every WebGL context the page makes and loses. The
+ * app is launched on SwiftShader, as the map specs are, so the page has WebGL at all.
  */
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'fs'
@@ -38,7 +39,9 @@ function seedSession(label: string, count: number): void {
 
 async function launch(label: string): Promise<Launched> {
   app = await electron.launch({
-    args: e2eLaunchArgs(label),
+    // Software GL (SwiftShader), as e2e/helpers/world.ts launches the map: a runner with no GPU has no WebGL
+    // without it (Chromium no longer falls back to SwiftShader on its own).
+    args: [...e2eLaunchArgs(label), '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
     env: { ...(process.env as Record<string, string>), NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' },
   })
   // Before the window exists, so both scripts are in the document from its first byte.
@@ -88,6 +91,14 @@ test.describe.serial('WebGL contexts', () => {
     // Every split pane is on screen: each takes a WebGL context in its .xterm.
     await expect.poll(async () => liveContexts(await readContexts(page)).filter((c) => c.kind === 'terminal' && c.inTerminal).length, { timeout: 20_000 }).toBe(4)
     expect(await spoofAnswers(page)).toBeGreaterThan(0)
+    // The real GL under the spoof (the vendor is not spoofed): SwiftShader on a runner.
+    console.log(`spike GL vendor: ${await page.evaluate(() => {
+      const gl = document.createElement('canvas').getContext('webgl2')
+      const dbg = gl?.getExtension('WEBGL_debug_renderer_info')
+      const vendor = dbg && gl ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)) : 'none'
+      gl?.getExtension('WEBGL_lose_context')?.loseContext()
+      return vendor
+    })}`)
     for (const id of ids) await expect(page.locator(`[data-terminal-id="${id}"] .xterm-rows`)).toHaveCount(0)
 
     // Typing reaches the shell and its echo comes back into the WebGL pane's buffer.
