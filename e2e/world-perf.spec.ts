@@ -524,6 +524,12 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
         const at = performance.now()
         if (log.first === null && p.firstFrameMs !== null) log.first = at
         if (!log.seen.length || log.seen[log.seen.length - 1].tier !== p.tier) log.seen.push({ at, tier: p.tier })
+        // DIAG colour-key: the highest program id three has made (ids count up, so it counts the programs built), by tier.
+        const fi = (window as unknown as { __dgFlatInfo?: () => { maxProgramId: number } }).__dgFlatInfo?.()
+        const pl = (window as unknown as { __dgProgLog?: Array<[number, string, number]> })
+        if (!pl.__dgProgLog) pl.__dgProgLog = []
+        const last = pl.__dgProgLog[pl.__dgProgLog.length - 1]
+        if (fi && (!last || last[1] !== p.tier || last[2] !== fi.maxProgramId)) pl.__dgProgLog.push([Math.round(at), p.tier, fi.maxProgramId])
       }
       read()
       w.__tierPoll = window.setInterval(read, 100)
@@ -557,14 +563,18 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const result = { os: OS_NAME, fixture: 'big', tier: 'flat', auto: true, software: true, renderer: await rendererName(), ...flat, governor: steps, viewport: VIEWPORT }
     fs.writeFileSync(path.join(OUT, `${OS_NAME}-big-flat.json`), `${JSON.stringify(result, null, 2)}\n`)
     console.log(`world-perf ${JSON.stringify(result)}`)
+    // DIAG colour-key: the programs built as the tiers stepped (ckey on from the start: the step to Flat should build none).
+    const progLog = await page.evaluate(() => (window as unknown as { __dgProgLog?: unknown }).__dgProgLog ?? null)
+    console.log(`[ck-progs] ${JSON.stringify(progLog)}`)
+    fs.writeFileSync(path.join(OUT, `${OS_NAME}-ck-progs.txt`), JSON.stringify(progLog))
     // DIAG (lead's steer 3, wip/drag-diag-a21): Flat drawn straight to the canvas against through a pass-through composer
     // (render pass and output pass, no bloom), orbit by orbit in turn, each a 10 s orbit timed by the app's own sampler,
     // with the targets (their size and whether three made them), the buffer and three's memory and program counts after each.
     const ab: string[] = []
     try {
-      type FG = { __dgFlat: (m: string) => string; __dgFlatInfo: () => unknown }
-      for (const m of ['direct', 'pass', 'direct', 'pass', 'direct', 'pass']) {
-        const set = await page.evaluate((mode) => (window as unknown as FG).__dgFlat(mode), m)
+      type FG = { __dgKey: (on: boolean) => unknown; __dgFlatInfo: () => unknown }
+      for (const m of ['direct', 'key', 'direct', 'key', 'direct', 'key']) {
+        const set = JSON.stringify(await page.evaluate((on) => (window as unknown as FG).__dgKey(on), m === 'key'))
         await page.waitForTimeout(500)
         await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
         await orbit()
@@ -573,7 +583,7 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
         const tier = (await drawn()).perf.tier
         ab.push(`flat ${m} (${set}, tier ${tier}): ${JSON.stringify(st)} ${JSON.stringify(info)}`)
       }
-      await page.evaluate(() => (window as unknown as FG).__dgFlat('direct'))
+      await page.evaluate(() => (window as unknown as FG).__dgKey(true))
     } catch (e) {
       ab.push(`flat a/b: failed ${String(e).slice(0, 300)}`)
     }

@@ -27,6 +27,52 @@ import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
 
+// DIAG (never merged; lead's stall 3 costing, the colour-key): the renderer draws linear with no tone mapping at every
+// tier, so a material's program is the same whether it draws into the composer's target or onto the canvas, and the
+// step to Flat builds none. High and Low keep the output pass, held to ACES and sRGB while it draws. At Flat the
+// materials apply ACES and sRGB themselves, behind one shared uniform (ckFlat), where three's own chunks would; the
+// clear colour and the fog colour are given sRGB-encoded for that frame, as three gives them for a canvas in sRGB.
+// ck.on false is today's drawing (the e2e A/B and parity switch it with window.__dgKey).
+const ck = { on: (globalThis as unknown as { __dgKeyStart?: boolean }).__dgKeyStart !== false, flat: { value: 0 }, exposure: { value: 1 } }
+const CK_PARS = [
+  'uniform float ckFlat;',
+  'uniform float ckExposure;',
+  'vec3 ckRRTAndODTFit( vec3 v ) {',
+  '  vec3 a = v * ( v + 0.0245786 ) - 0.000090537;',
+  '  vec3 b = v * ( 0.983729 * v + 0.4329510 ) + 0.238081;',
+  '  return a / b;',
+  '}',
+  'vec3 ckACES( vec3 color ) {',
+  '  const mat3 ACESInputMat = mat3( vec3( 0.59719, 0.07600, 0.02840 ), vec3( 0.35458, 0.90834, 0.13383 ), vec3( 0.04823, 0.01566, 0.83777 ) );',
+  '  const mat3 ACESOutputMat = mat3( vec3( 1.60475, -0.10208, -0.00327 ), vec3( -0.53108, 1.10813, -0.07276 ), vec3( -0.07367, -0.00605, 1.07602 ) );',
+  '  color *= ckExposure / 0.6;',
+  '  color = ACESInputMat * color;',
+  '  color = ckRRTAndODTFit( color );',
+  '  color = ACESOutputMat * color;',
+  '  return clamp( color, 0.0, 1.0 );',
+  '}',
+  '',
+].join('\n')
+const CK_APPLY = '#include <colorspace_fragment>\nif ( ckFlat > 0.5 ) { gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); gl_FragColor = sRGBTransferOETF( gl_FragColor ); }'
+/** Adds the Flat conversion to a material's fragment shader (only one with three's colour-space chunk). */
+function ckCompile(sh: { uniforms: Record<string, { value: unknown }>; fragmentShader: string }): void {
+  if (!ck.on || !sh.fragmentShader.includes('#include <colorspace_fragment>')) return
+  sh.uniforms.ckFlat = ck.flat
+  sh.uniforms.ckExposure = ck.exposure
+  sh.fragmentShader = sh.fragmentShader.replace('void main() {', `${CK_PARS}void main() {`).replace('#include <colorspace_fragment>', CK_APPLY)
+}
+const ckKey = (): string => (ck.on ? '|ck' : '')
+{
+  const proto = THREE.Material.prototype as unknown as { onBeforeCompile: (sh: never) => void; customProgramCacheKey: () => string }
+  proto.onBeforeCompile = function (sh: never): void { ckCompile(sh) }
+  proto.customProgramCacheKey = function (this: { onBeforeCompile: () => void }): string { return this.onBeforeCompile.toString() + ckKey() }
+}
+const ckEncode = (c: THREE.Color, out: THREE.Color): THREE.Color => {
+  const v = { r: 0, g: 0, b: 0 }
+  c.getRGB(v, THREE.SRGBColorSpace)
+  return out.setRGB(v.r, v.g, v.b, THREE.LinearSRGBColorSpace)
+}
+
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
   /** Building and orb captions, already chosen by the viewer (job name or technology, plus any tag). */
@@ -959,6 +1005,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     bloom = b
     composer.addPass(b)
     outputPass = new OutputPass()
+    // DIAG colour-key: the output pass draws with ACES and sRGB, as today, while the renderer is linear and untoned.
+    const op = outputPass
+    const opRender = op.render.bind(op)
+    op.render = (r: THREE.WebGLRenderer, w: THREE.WebGLRenderTarget, rd: THREE.WebGLRenderTarget, dt: number, mask: boolean): void => {
+      if (!ck.on) { opRender(r, w, rd, dt, mask); return }
+      const tm = r.toneMapping
+      const cs = r.outputColorSpace
+      r.toneMapping = THREE.ACESFilmicToneMapping
+      r.outputColorSpace = THREE.SRGBColorSpace
+      try { opRender(r, w, rd, dt, mask) } finally { r.toneMapping = tm; r.outputColorSpace = cs }
+    }
     composer.addPass(outputPass)
   }
   /** Frees the composer, its passes and their render targets (a tier without one, or the view closing). */
@@ -985,12 +1042,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     wake()
     return composer ? `pass (${(composer as EffectComposer).passes.length} passes)` : 'direct'
   }
+  // DIAG colour-key: switches between today's drawing (false) and the colour-key (true); every material in the scene
+  // is built again on its next draw (the switch's own cost, outside any timed orbit). Returns the programs three holds.
+  ;(globalThis as unknown as { __dgKey: (on: boolean) => unknown }).__dgKey = (on: boolean): unknown => {
+    ck.on = on
+    scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+      if (Array.isArray(m)) m.forEach((x) => { x.needsUpdate = true })
+      else if (m) m.needsUpdate = true
+    })
+    breakChain()
+    wake()
+    return { ck: ck.on, look, composer: !!composer, programs: renderer.info.programs ? renderer.info.programs.length : null }
+  }
   ;(globalThis as unknown as { __dgFlatInfo: () => unknown }).__dgFlatInfo = (): unknown => {
     const gl = renderer.getContext()
     const props = (renderer as unknown as { properties: { get(o: unknown): { __webglTexture?: unknown } } }).properties
     const rt = (t: THREE.WebGLRenderTarget | undefined): unknown => t ? { w: t.width, h: t.height, made: props.get(t.texture).__webglTexture !== undefined, type: t.texture.type } : null
     const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
-    return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null }
+    return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null, maxProgramId: Math.max(0, ...((renderer.info.programs || []) as unknown as Array<{ id: number }>).map((x) => x.id)), ck: ck.on }
   }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
@@ -1099,6 +1169,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let extras = EXTRAS.neon
   scene.background = new THREE.Color(theme.background)
   const fog = new THREE.FogExp2(theme.background, theme.fogDensity)
+  const ckBgEnc = new THREE.Color()
+  const ckFogTrue = new THREE.Color()
   scene.fog = fog
   let fogTarget = theme.fogDensity
   let grid: THREE.GridHelper | null = null
@@ -1818,8 +1890,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }))
       m.onBeforeCompile = (sh) => {
         sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <emissivemap_fragment>', EMISSIVE_TINT)
+        ckCompile(sh)
       }
-      m.customProgramCacheKey = () => 'lw-slab'
+      m.customProgramCacheKey = () => 'lw-slab' + ckKey()
       const im = new THREE.InstancedMesh(UNIT_HEX, m, idx.length)
       im.userData.slabIds = idx.map((i) => slabs[i].id)
       // The outline, and a seam round the slab at every floor (slabSeams): six segments each.
@@ -3854,8 +3927,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
           'diffuseColor.a = mix( gl_FrontFacing ? diffuseColor.a : 0.0, lineOpacity, edge );',
           '#include <opaque_fragment>',
         ].join('\n'))
+      ckCompile(sh)
     }
-    m.customProgramCacheKey = () => 'lw-box-batch'
+    m.customProgramCacheKey = () => 'lw-box-batch' + ckKey()
     return m
   }
 
@@ -4354,8 +4428,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     batchFrame()
     renderer.info.reset()
     ph('render')
+    // DIAG colour-key: linear and untoned at every tier; at Flat the materials convert (ckFlat) and the clear and fog
+    // colours are given sRGB-encoded for the frame, as three gives them for a canvas in sRGB.
+    const ckDirect = ck.on && !composer
+    ck.flat.value = ckDirect ? 1 : 0
+    renderer.toneMapping = ck.on ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping
+    renderer.outputColorSpace = ck.on ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace
+    const ckBg = scene.background
+    if (ckDirect) {
+      if (ckBg instanceof THREE.Color) scene.background = ckEncode(ckBg, ckBgEnc)
+      ckFogTrue.copy(fog.color)
+      ckEncode(ckFogTrue, fog.color)
+    }
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    if (ckDirect) {
+      scene.background = ckBg
+      fog.color.copy(ckFogTrue)
+    }
     freeRetired()
     ph('frame')
     progDiff('render')
