@@ -380,4 +380,48 @@ describe('promptLine(head): the line read where the prompt was drawn (HOLD-C R8 
     const wrapped = marked(`${T(HEAD)}${'x'.repeat(20)}${HEAD}`).promptLine(HEAD)
     expect(wrapped).toEqual(none)
   })
+
+  // The two contracts switchGate.ts promptRule leans on (HOLD-C R8 equivalents gate-10 and b-12), held over seeded screens: a line read
+  // as one logical line starts with the head asked for, and a line whose rows join, soft wraps and all, to nothing after the cursor has
+  // nothing after the cursor (afterCursor over soft wraps extends the one over autowraps alone, so it is never the shorter).
+  it('contracts over seeded screens: a oneLine line starts with its head; soft means nothing after the cursor', () => {
+    let seed = 0x5eed
+    const rnd = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0
+      return (seed >>> 8) % n
+    }
+    const HEADS = ['', HEAD, 'PS> ', '$ ']
+    const parts: Array<() => string> = [
+      () => T(HEADS[rnd(HEADS.length)]), () => HEAD, () => 'PS> ls', () => 'a'.repeat(1 + rnd(25)), () => ' ', () => '\r\n', () => '\r',
+      () => `${E}[${1 + rnd(6)};${1 + rnd(20)}H`, () => `${E}[${1 + rnd(5)}D`, () => `${E}[${1 + rnd(5)}C`, () => `${E}[K`, () => `${E}[J`,
+      () => `${E}[1A`, () => '\b', () => `${E}[2m --resume${E}[0m${E}[9D`, () => `${' '.repeat(rnd(4))}${E}[K`,
+      // A line run past its row and erased from the start of the row it wrapped to (zsh's margin redraw): rows joined by a soft wrap only.
+      () => `${'a'.repeat(31 + rnd(10))}\r${E}[K`,
+    ]
+    const seen = { oneLineHead: 0, soft: 0, after: 0, softRows: 0 }
+    for (let i = 0; i < 3000; i++) {
+      let raw = T(HEADS[rnd(HEADS.length)])
+      for (let k = 1 + rnd(12); k > 0; k--) raw += parts[rnd(parts.length)]()
+      const screen = marked(raw, 10 + rnd(21), 6)
+      for (const head of HEADS) {
+        const line = screen.promptLine(head)
+        if (!line) continue
+        if (line.oneLine) {
+          expect(line.text.startsWith(head), JSON.stringify({ raw, head })).toBe(true)
+          if (head !== '') seen.oneLineHead++
+        }
+        if (line.soft) {
+          expect(line.after, JSON.stringify({ raw, head })).toBe('')
+          seen.soft++
+          if (!line.oneLine) seen.softRows++
+        }
+        if (line.after !== '') seen.after++
+      }
+    }
+    // The screens reach every case the contracts speak of: a head found, soft lines over rows, text after the cursor.
+    expect(seen.oneLineHead).toBeGreaterThan(50)
+    expect(seen.soft).toBeGreaterThan(50)
+    expect(seen.after).toBeGreaterThan(50)
+    expect(seen.softRows).toBeGreaterThan(0)
+  })
 })
