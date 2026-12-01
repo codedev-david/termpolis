@@ -154,6 +154,22 @@ describe('W4-2: a file the fill finds too big keeps no symbols', () => {
   })
 })
 
+describe('an edit that makes a file too big', () => {
+  it('pin: the watcher re-index keeps its path, with no symbols and no imports', async () => {
+    process.env.TERMPOLIS_CODE_GRAPH_FILE_CAP = '1' // 1 KB
+    const big = "import { a } from './a'\nexport function bigOne() { return 1 }\n// " + 'x'.repeat(2000) + '\n'
+    await buildCodeGraph({
+      listFiles: async () => [A, BIG],
+      readFile: async (f) => (f === A ? 'export function a() { return 1 }\n' : "import { a } from './a'\nexport function smallNow() { return 1 }\n"),
+    }, KEY)
+    expect(names()).toEqual(['a', 'smallNow'])
+    expect(graphSnapshot(KEY, '/repo', { structureOnly: true }).fileImports['big.ts']).not.toEqual([])
+    await reindexPaths([BIG], async () => big, KEY)
+    expect({ names: names(), files: files() }).toEqual({ names: ['a'], files: ['a.ts', 'big.ts'] })
+    expect(graphSnapshot(KEY, '/repo', { structureOnly: true }).fileImports['big.ts']).toEqual([])
+  })
+})
+
 describe('W4-2: full builds of one project can overlap, and share the revisions until the last of them ends', () => {
   it('a build that ends first leaves the revisions a build still filling needs', async () => {
     const Y = '/repo/y.ts'
