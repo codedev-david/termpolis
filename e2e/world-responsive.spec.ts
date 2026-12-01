@@ -1714,7 +1714,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     console.log(rl.map((l) => `[drag-rel] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('release-diag.txt'), rl.join(String.fromCharCode(10)))
-    const runAB = false as boolean // the A/B is in (run 46646243000 and its pair): this run measures the release only
+    const runAB = true as boolean // condition 3: release-only against stepped (a fit once the held stretch passes 1.25)
     if (runAB)
     // DIAG (drag A/B, lead 2026-12-01): four arms of a held drag (window.__dgArm: release, exact, capped, scissor), three
     // pairs, each arm's order turned by one per pair. Each run: the pane fitted at its narrowest, held, widened to its
@@ -1765,7 +1765,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
           await page.waitForTimeout(DRAG_AFTER_MS)
         }
         const pct = (xs: number[], q: number): number => { if (!xs.length) return 0; const o = [...xs].sort((p, r) => p - r); return o[Math.min(o.length - 1, Math.floor(q * o.length))] }
-        const arms = ['release', 'exact', 'capped', 'scissor']
+        const arms = ['release', 'stepped']
         for (let pair = 0; pair < 3; pair++) {
           // The reference: the pane at its widest, fitted, still.
           await page.evaluate(() => { const g = window as unknown as AG; g.__dgHold = false; g.__dgArm = 'release' })

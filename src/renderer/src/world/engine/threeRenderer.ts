@@ -1111,6 +1111,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         fitBuffer()
         if (software) putFence()
       }
+    } else if (arm === 'stepped') {
+      // DIAG (lead's condition 3): the buffer fitted to the box once the held stretch passes __dgStretch (1.25) on
+      // either axis, never per frame.
+      const lim = (g as { __dgStretch?: number }).__dgStretch || 1.25
+      const sx = width / Math.max(1, shown.width)
+      const sy = height / Math.max(1, shown.height)
+      if (Math.max(sx, 1 / sx, sy, 1 / sy) > lim) {
+        fitBuffer()
+        if (software) putFence()
+      }
     } else if (arm === 'capped') {
       const cur = dgArmW || shown.width
       if (width > cur || height !== shown.height) dgFitTo(Math.min(Math.round(width / 0.75), max), false)
