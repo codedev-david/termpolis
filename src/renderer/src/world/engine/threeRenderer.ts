@@ -25,6 +25,7 @@ import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
 import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
+import { seededRandom, seedOf } from './seededRandom'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -299,6 +300,13 @@ const BASE_FOV = 55
  * limit scale from this so a big repository reads like the prototype.
  */
 const PROTO_OVERVIEW = 120
+/**
+ * The view a world's scale is worked out in (worldScale): a laptop's pane, no panels open, the district names at their
+ * unmeasured width. The world's own size, so its lines are as wide whatever the pane's shape, the panels' room or
+ * the order the draws came in.
+ */
+const SCALE_VIEW_W = 1280
+const SCALE_VIEW_H = 800
 /** Room round the city at the overview: the whole city fills the picture with a tenth to spare. */
 const OVERVIEW_MARGIN = 1.1
 /** The camera's far plane for a world of ordinary size; a bigger overview pushes it out (fitOverview). */
@@ -798,15 +806,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   sun.position.set(40, 80, 30)
   scene.add(sun)
 
-  // Starfield: a far shell of points, outside the fog.
+  // Starfield: a far shell of points, outside the fog. Placed by its own seed, as the dust is: the same sky on every open.
   const starGeo = new THREE.BufferGeometry()
   {
     const n = 3500
     const p = new Float32Array(n * 3)
+    const random = seededRandom(seedOf('stars'))
     for (let i = 0; i < n; i++) {
-      const r = STAR_INNER + Math.random() * (STAR_OUTER - STAR_INNER)
-      const th = Math.random() * Math.PI * 2
-      const ph = Math.acos(Math.random() * 2 - 1)
+      const r = STAR_INNER + random() * (STAR_OUTER - STAR_INNER)
+      const th = random() * Math.PI * 2
+      const ph = Math.acos(random() * 2 - 1)
       p[i * 3] = r * Math.sin(ph) * Math.cos(th)
       p[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.8 + 20
       p[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th)
@@ -840,10 +849,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // (TIER_LOOK: 1800 at High, 600 at Low, none at Flat), so a tier change builds nothing.
   const DUST_MOST = Math.max(TIER_LOOK.high.dust, TIER_LOOK.low.dust, TIER_LOOK.flat.dust)
   const dustPos = new Float32Array(DUST_MOST * 3)
+  const dustRandom = seededRandom(seedOf('dust'))
   for (let i = 0; i < DUST_MOST; i++) {
-    dustPos[i * 3] = (Math.random() - 0.5) * 200
-    dustPos[i * 3 + 1] = Math.random() * 60 - 2
-    dustPos[i * 3 + 2] = (Math.random() - 0.5) * 200
+    dustPos[i * 3] = (dustRandom() - 0.5) * 200
+    dustPos[i * 3 + 1] = dustRandom() * 60 - 2
+    dustPos[i * 3 + 2] = (dustRandom() - 0.5) * 200
   }
   const dustGeo = new THREE.BufferGeometry()
   dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
@@ -1122,18 +1132,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * A drifting haze round a part we are guessing about. An unknown external gets the prototype's
    * thick cloud; a building whose claims are mostly inferred gets a light veil that keeps it legible
-   * (several thick clouds side by side bloom into a white wall).
+   * (several thick clouds side by side bloom into a white wall). Its puffs vary by the part's own seed: the same haze on
+   * every open, whatever else the world holds.
    */
   function fogCloud(n: NodeRec, h: number, thick: boolean): void {
+    const random = seededRandom(seedOf(`fog:${n.id}`))
     const count = thick ? 6 : 3
     const color = new THREE.Color(extras.fogTint).multiplyScalar(thick ? 0.8 : 0.6)
     for (let i = 0; i < count; i++) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: fogTex, color, transparent: true, opacity: thick ? 0.2 : 0.1, depthWrite: false }))
       const a = (i / count) * Math.PI * 2
       const r = thick ? 4 : 5
-      s.position.set(Math.cos(a) * r, h * 0.5 + Math.random() * 3, Math.sin(a) * r)
-      s.scale.setScalar((thick ? 7 : 5) + Math.random() * (thick ? 4 : 2))
-      s.userData = { a, r, y: s.position.y, sp: 0.1 + Math.random() * 0.15 }
+      s.position.set(Math.cos(a) * r, h * 0.5 + random() * 3, Math.sin(a) * r)
+      s.scale.setScalar((thick ? 7 : 5) + random() * (thick ? 4 : 2))
+      s.userData = { a, r, y: s.position.y, sp: 0.1 + random() * 0.15 }
       n.group.add(s)
       fogSprites.push(s)
     }
@@ -1341,15 +1353,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     rec.pick = pick
     const shape = text.cargoShapes[c.cargo] ?? 'sphere'
     const count = c.dashed ? 2 : 3
+    // Where each packet starts on the line and its pace: by the line's own seed, the same on every open.
+    const random = seededRandom(seedOf(`packets:${c.id}`))
     for (let i = 0; i < count; i++) {
       const m = trackBase(new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: c.dashed ? 0.6 : Math.min(1, tubeOpacity * 2.4) }))
       rec.packetMats.push(m)
       const s = new THREE.Mesh(GEO[shape], m)
       s.scale.setScalar(0.7 * Math.min(scale, MAX_LINE_SCALE))
-      const t = reduced ? (i + 0.5) / count : Math.random()
+      const t = reduced ? (i + 0.5) / count : random()
       s.position.copy(curve.getPoint(t))
       world.add(s)
-      rec.packets.push({ s, t, sp: (c.dashed ? 0.06 : 0.11) * (0.75 + Math.random() * 0.5) })
+      rec.packets.push({ s, t, sp: (c.dashed ? 0.06 : 0.11) * (0.75 + random() * 0.5) })
     }
     const el = document.createElement('div')
     el.className = 'lw-edge'
@@ -1382,55 +1396,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function fitOverview(model: SceneModel): void {
     if (model.buildings.length === 0 && model.orbs.length === 0) return
-    const pts: V3[] = []
-    const h = FLOOR_W / 2
-    for (const b of model.buildings) {
-      const [x, y, z] = b.pos
-      for (const [dx, dz] of [[h, h], [-h, h], [h, -h], [-h, -h]]) pts.push([x + dx, y, z + dz], [x + dx, y + b.height + 4, z + dz])
-    }
-    for (const o of model.orbs) pts.push([o.pos[0] - ORB_R, o.pos[1], o.pos[2] - ORB_R], [o.pos[0] + ORB_R, o.pos[1] + ORB_R * 2 + 4, o.pos[2] + ORB_R])
-    for (const d of model.districts) {
-      for (let k = 0; k < 6; k++) {
-        const a = (k / 6) * Math.PI * 2
-        pts.push([d.pos[0] + Math.cos(a) * d.radius, d.pos[1], d.pos[2] + Math.sin(a) * d.radius])
-      }
-    }
-    const view = overviewDir(fitAspect(false), pts.map((p) => [p[0], p[2]] as const), portrait)
-    portrait = view.portrait
-    if (view.turned !== turned) {
-      turned = view.turned
+    const o = overviewOf(model, fitAspect(false), fitFov(false), height, portrait, districtHalfPx, districtDropPx)
+    portrait = o.portrait
+    if (o.turned !== turned) {
+      turned = o.turned
       // Each district's name sits on the camera's side of its platform.
       for (const d of model.districts) {
         const [nx, nz] = turnGround(0, d.radius + 2, turned)
         districtRecs.get(d.id)?.o.position.set(nx, 0.4, nz)
       }
     }
-    const dir = view.dir
-    const nameAt = (d: SceneDistrict): [number, number] => {
-      const [ox, oz] = turnGround(0, d.radius + 4, turned)
-      return [d.pos[0] + ox, d.pos[2] + oz]
-    }
-    for (const d of model.districts) {
-      const [x, z] = nameAt(d)
-      pts.push([x, d.pos[1] - 2, z]) // the district's name below its rim
-    }
-    let fit = fitView(pts, dir, fitFov(false), fitAspect(false), OVERVIEW_MARGIN, 40)
-    // A district's name is its measured half width (DISTRICT_NAME_HALF_PX before it is measured) on
-    // each side of its point, whatever the distance: at the fitted distance that is so many world
-    // units, so the fit is done again with the name's ends in it (twice: the wider fit makes the name
-    // a little wider in the world).
-    const side = new THREE.Vector3(dir[2], 0, -dir[0]).normalize()
-    for (let pass = 0; pass < 2 && model.districts.length > 0; pass++) {
-      const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / height
-      const named = [...pts]
-      for (const d of model.districts) {
-        const half = districtHalfPx(d.id) * perPx
-        const drop = districtDropPx(d.id) * perPx
-        const [x, z] = nameAt(d)
-        for (const k of [-1, 1]) named.push([x + side.x * half * k, d.pos[1] - 2 - drop, z + side.z * half * k])
-      }
-      fit = fitView(named, dir, fitFov(false), fitAspect(false), OVERVIEW_MARGIN, 40)
-    }
+    const dir = o.dir
+    const fit = o.fit
     overviewDist = fit.dist
     overviewTarget.set(fit.target[0], fit.target[1], fit.target[2])
     overviewPos.set(overviewTarget.x + dir[0] * overviewDist, overviewTarget.y + dir[1] * overviewDist, overviewTarget.z + dir[2] * overviewDist)
@@ -1448,6 +1425,91 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cam.near = far * NEAR_PER_FAR
       cam.updateProjectionMatrix()
     }
+    fitGrid()
+  }
+
+  /**
+   * The overview of `model` in a fit area of this shape (`aspect`, the vertical field `fov`, `viewH` pixels high), each
+   * district's name `halfPx` wide either side of its point and `dropPx` below it: the direction it looks from, whether
+   * the view counts as portrait (held from `wasPortrait`) and the city is turned, and the fitted target and distance.
+   */
+  function overviewOf(
+    model: SceneModel, aspect: number, fov: number, viewH: number, wasPortrait: boolean,
+    halfPx: (id: string) => number, dropPx: (id: string) => number,
+  ): { dir: V3; portrait: boolean; turned: boolean; fit: { target: V3; dist: number } } {
+    const pts: V3[] = []
+    const h = FLOOR_W / 2
+    for (const b of model.buildings) {
+      const [x, y, z] = b.pos
+      for (const [dx, dz] of [[h, h], [-h, h], [h, -h], [-h, -h]]) pts.push([x + dx, y, z + dz], [x + dx, y + b.height + 4, z + dz])
+    }
+    for (const o of model.orbs) pts.push([o.pos[0] - ORB_R, o.pos[1], o.pos[2] - ORB_R], [o.pos[0] + ORB_R, o.pos[1] + ORB_R * 2 + 4, o.pos[2] + ORB_R])
+    for (const d of model.districts) {
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2
+        pts.push([d.pos[0] + Math.cos(a) * d.radius, d.pos[1], d.pos[2] + Math.sin(a) * d.radius])
+      }
+    }
+    const view = overviewDir(aspect, pts.map((p) => [p[0], p[2]] as const), wasPortrait)
+    const dir = view.dir
+    const nameAt = (d: SceneDistrict): [number, number] => {
+      const [ox, oz] = turnGround(0, d.radius + 4, view.turned)
+      return [d.pos[0] + ox, d.pos[2] + oz]
+    }
+    for (const d of model.districts) {
+      const [x, z] = nameAt(d)
+      pts.push([x, d.pos[1] - 2, z]) // the district's name below its rim
+    }
+    let fit = fitView(pts, dir, fov, aspect, OVERVIEW_MARGIN, 40)
+    // A district's name is its measured half width (DISTRICT_NAME_HALF_PX before it is measured) on
+    // each side of its point, whatever the distance: at the fitted distance that is so many world
+    // units, so the fit is done again with the name's ends in it (twice: the wider fit makes the name
+    // a little wider in the world).
+    const side = new THREE.Vector3(dir[2], 0, -dir[0]).normalize()
+    for (let pass = 0; pass < 2 && model.districts.length > 0; pass++) {
+      const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / viewH
+      const named = [...pts]
+      for (const d of model.districts) {
+        const half = halfPx(d.id) * perPx
+        const drop = dropPx(d.id) * perPx
+        const [x, z] = nameAt(d)
+        for (const k of [-1, 1]) named.push([x + side.x * half * k, d.pos[1] - 2 - drop, z + side.z * half * k])
+      }
+      fit = fitView(named, dir, fov, aspect, OVERVIEW_MARGIN, 40)
+    }
+    return { dir, portrait: view.portrait, turned: view.turned, fit }
+  }
+
+  /**
+   * The world's scale against the prototype, from its overview in the reference view (SCALE_VIEW_W by SCALE_VIEW_H, no
+   * panels, the names unmeasured): the lines, packets and pulses grow with the world's own size. It was taken from the
+   * first fit of each draw, in the view and the panels' room of that moment, so a world drawn once before the legend's
+   * room came, or a first map and then the complete world after it, drew its lines at two widths.
+   */
+  function worldScale(model: SceneModel): number {
+    if (model.buildings.length === 0 && model.orbs.length === 0) return 1
+    const f = viewFrame(SCALE_VIEW_W, SCALE_VIEW_H, BASE_FOV, freeArea(SCALE_VIEW_W, SCALE_VIEW_H, 0, 0, null))
+    const o = overviewOf(model, f.fitAspect, f.fitFov, SCALE_VIEW_H, false, () => DISTRICT_NAME_HALF_PX, () => 0)
+    return Math.max(1, Math.sqrt(o.fit.dist / PROTO_OVERVIEW))
+  }
+
+  /** The ground grid's width for an overview this far out: four times the distance, in hundreds, and never under 700. */
+  const gridSizeFor = (dist: number): number => Math.max(700, Math.ceil((dist * 4) / 100) * 100)
+  /**
+   * The grid follows the overview's last fit (the names measured, the panels' room and the view's size as they are
+   * now), not the first: a grid sized by the fit done before the names were measured, or before a panel's room came,
+   * showed its far edge somewhere else on another open of the same world. Only the lines change: the material is kept,
+   * so no program is built again.
+   */
+  function fitGrid(): void {
+    if (!grid) return
+    const size = gridSizeFor(overviewDist)
+    if (grid.userData.size === size) return
+    const fresh = new THREE.GridHelper(size, size / 5, extras.grid, extras.grid)
+    grid.geometry.dispose()
+    grid.geometry = fresh.geometry
+    ;([] as THREE.Material[]).concat(fresh.material).forEach((m) => m.dispose())
+    grid.userData.size = size
   }
 
   /** A district name's own half width (measured; the constant when it cannot be) and the height under its point. */
@@ -1469,17 +1531,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     changes.settle() // the objects rising or pulsing are about to be freed
     clearWorld()
     solids = null
-    fitOverview(model) // first: the world's scale sizes the lines, packets and fog below
-    scale = Math.max(1, Math.sqrt(overviewDist / PROTO_OVERVIEW))
+    if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()); grid = null }
+    fitOverview(model) // first: the overview the grid starts from
+    scale = worldScale(model) // the world's own size sizes the lines, packets and pulses below
     busy = busyness(model.conduits.length)
     tubeOpacity = clamp(0.38 * busy, MIN_TUBE_OPACITY, 0.38)
     scene.background = new THREE.Color(theme.background)
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
-    if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
-    const gridSize = Math.max(700, Math.ceil((overviewDist * 4) / 100) * 100)
+    const gridSize = gridSizeFor(overviewDist) // until the names are measured: the last fit below sets it (fitGrid)
     grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
+    grid.userData.size = gridSize
     grid.position.y = -1.3
     const gm = grid.material as THREE.Material
     gm.transparent = true
