@@ -41,6 +41,39 @@ describe('answerSnapshot: where the parser is between sequences', () => {
     t.dispose()
   })
 
+  it('is not idle while it holds the first half of a surrogate pair, though the parser is at ground', async () => {
+    const t = plain()
+    await write(t, 'a\ud83d')
+    expect(parserIdle(t)).toBe(false)
+    expect(charsToIdle(t, '\ude00b')).toBe(1)
+    await write(t, '\ude00')
+    expect(parserIdle(t)).toBe(true)
+    const whole = plain()
+    await write(whole, 'a\ud83d\ude00')
+    expect(t.buffer.active.cursorX).toBe(whole.buffer.active.cursorX) // the pair printed as one character
+    whole.dispose()
+    t.dispose()
+  })
+
+  it('a snapshot asked between the halves of a pair is taken after the pair, and a model rebuilt from it prints it', async () => {
+    const outA: string[] = []
+    const outB: string[] = []
+    const A = createTerminalAnswerer({ cols: 40, rows: 10, write: (s) => outA.push(s) })
+    A.feed('a\ud83d')
+    const pending = snapOf(A)
+    A.feed('\ude00b')
+    const snap = await pending
+    await A.flushed()
+    expect([snap?.offset, snap?.term.normal.x]).toEqual([3, 3])
+    const B = createTerminalAnswerer({ cols: 1, rows: 1, write: (s) => outB.push(s), restore: structuredClone(snap as AnswererSnapshot) })
+    B.feed('b')
+    for (const m of [A, B]) m.feed(`${E}[6n`)
+    await Promise.all([A.flushed(), B.flushed()])
+    expect([outA, outB]).toEqual([[`${E}[1;5R`], [`${E}[1;5R`]])
+    A.dispose()
+    B.dispose()
+  })
+
   const PREFIXES = ['', `${E}]11;`, `${E}P$q`, `${E}[1;`, E, `${E}(`, '\ud83d', `${E}]0;x\ud83d`, `${E}_apc`, `${E}Pq#1`]
   const REST = ['abc', '?\x07rest', `r${ST}tail`, '\ude00x', ST, `5n${E}[6n`, '\x18', '\x1a', 'x'.repeat(10), '']
 
