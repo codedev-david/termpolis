@@ -223,7 +223,7 @@ describe('src/main/index.ts footprint', () => {
       'main/codeGraph.ts:buildCodeGraph:buildCodeGraph', // its declaration
       'main/codeGraph.ts:reindexRepoGraph:buildCodeGraph', // the watcher's full sweep, paused
       'main/codeGraph.ts:reindexRepoGraph:reindexRepoGraph', // its declaration
-      'main/codeGraph.ts:reindexWatchedChange:reindexRepoGraph', // an empty change set
+      'main/codeGraph.ts:reindexWatchedChange:reindexRepoGraph', // an empty change set, no graph, or an edit that reached none (W7-2)
       'main/codeGraph.ts:reindexWatchedChange:reindexRepoGraph', // the incremental pass threw
       'main/index.ts:ImportSpecifier:buildCodeGraph',
       'main/index.ts:buildGraphFor:buildCodeGraph',

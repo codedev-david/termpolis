@@ -333,7 +333,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -2783,12 +2783,19 @@ function buildGraphFor(root: string, background = false) {
 /** Background indexes started for a first world or by a load, one per graph key at a time: the folder, whether the
  *  user opened it (or a load scheduled it), and the build. */
 const worldGraphBuilds = new Map<string, { root: string; background: boolean; run: Promise<void> }>()
-function indexInBackground(root: string, background = false): Promise<void> {
+function indexInBackground(root: string, background = false, apart = false): Promise<void> {
   const key = graphKeyForRoot(root)
   const running = worldGraphBuilds.get(key)
   // The same folder's build is under way: it is joined. A folder the user opened joining a load's build of it becomes
   // the active project once that build ends (W6-1).
   if (running?.root === root) return running.background && !background ? running.run.then(activateAfter(root)) : running.run
+  // Another spelling of the key (`C:\App` and `c:\app`: the key is the folder's path in the one form WP6 compares paths
+  // in) is building: the disk says whether it is this folder, joined if so (W7-3). The user's turn is taken now, at
+  // the user's act, not once the disk answers.
+  if (running && !apart) {
+    const activate = running.background && !background ? activateAfter(root) : undefined
+    return oneFolder(running.root, root).then((same) => (same ? running.run.then(activate) : indexInBackground(root, background, true)))
+  }
   // Another folder of the key (a sibling the pane's folder set aside, W6-2) is building: this folder's own build runs
   // after it, never beside it, and is never answered with the sibling's.
   const start = (): Promise<unknown> => buildGraphFor(root, background)
