@@ -1,5 +1,27 @@
 [
   {
+    "id": "km-kty-reach-short",
+    "file": "src/main/keyMaterial.ts",
+    "find": "if (k !== -1) s = Math.min(s, Math.max(0, k - 4096))",
+    "replace": "if (k !== -1) s = Math.min(s, Math.max(0, k - 4095))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "pin: a `kty` in a key's base64"
+    ]
+  },
+  {
+    "id": "km-kty-ignored",
+    "file": "src/main/keyMaterial.ts",
+    "find": "if (k !== -1) s = Math.min(s, Math.max(0, k - 4096))",
+    "replace": "if (k === -2) s = Math.min(s, Math.max(0, k - 4096))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "pin: over 3000 seeds"
+    ]
+  },
+  {
     "id": "km-begin-search-short",
     "file": "src/main/keyMaterial.ts",
     "find": "lastIndexIn(input, 'PRIVATE KEY', from + 64,",
@@ -8,6 +30,17 @@
       "tests/electron/keyMaterial.test.ts",
       "-t",
       "pin: a PRIVATE KEY that starts at the last place the search looks"
+    ]
+  },
+  {
+    "id": "km-begin-start-late",
+    "file": "src/main/keyMaterial.ts",
+    "find": "if (p !== -1) s = Math.min(s, Math.max(0, p - 64))",
+    "replace": "if (p !== -1) s = Math.min(s, Math.max(0, p - 63))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "pin: over 3000 seeds"
     ]
   },
   {
