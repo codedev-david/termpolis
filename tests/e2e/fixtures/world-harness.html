@@ -57,6 +57,8 @@
       ...(query.has('hidedistrict') ? { hideDistricts: query.getAll('hidedistrict') } : {}),
       // The same sky on every load (the app's is a new one each load), so two loads' shots differ only where the city does.
       starSeed: 0x5eed,
+      // The camera each presented frame was drawn with is recorded (drawn().shown), so a shot can be checked to be of it.
+      recordShown: true,
       renderCard: (html) => {
         card.innerHTML = html === null ? '' : html
         card.hidden = html === null

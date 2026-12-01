@@ -582,8 +582,8 @@
  {
   "id": "shown-number-off",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
-  "find": "    shownFrame = {\n      presented, since:",
-  "replace": "    shownFrame = {\n      presented: presented - 1, since:",
+  "find": "      shownFrame = {\n        presented, since:",
+  "replace": "      shownFrame = {\n        presented: presented - 1, since:",
   "tests": [
    "tests/renderer/world/threeRenderer.scene.test.ts",
    "-t",
@@ -729,6 +729,103 @@
    "tests/renderer/world/createWorldViewer.test.ts",
    "-t",
    "passes a star seed"
+  ]
+ },
+ {
+  "id": "shown-record-always",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (opts.recordShown) {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-record-never",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (opts.recordShown) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-view-copied-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    void Array.from(camera.matrixWorld.elements)\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-projection-copied-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    void Array.from(camera.projectionMatrix.elements)\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "shown-matrix-updated-every-frame",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    presented++\n    if (opts.recordShown) {",
+  "replace": "    presented++\n    camera.updateMatrixWorld()\n    if (opts.recordShown) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.scene.test.ts",
+   "-t",
+   "without recordShown"
+  ]
+ },
+ {
+  "id": "viewer-record-not-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "        ...(opts.recordShown ? { recordShown: true } : {}),\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "viewer-record-always",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.recordShown ? { recordShown: true } : {}),",
+  "replace": "...({ recordShown: true }),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "viewer-record-false-passed",
+  "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+  "find": "...(opts.recordShown ? { recordShown: true } : {}),",
+  "replace": "...(opts.recordShown !== undefined ? { recordShown: opts.recordShown } : {}),",
+  "tests": [
+   "tests/renderer/world/createWorldViewer.test.ts",
+   "-t",
+   "record the presented camera"
+  ]
+ },
+ {
+  "id": "harness-record-dropped",
+  "file": "tests/e2e/fixtures/world-harness.html",
+  "find": "      recordShown: true,\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/worldTestOnlyOptions.test.ts"
   ]
  }
 ]
