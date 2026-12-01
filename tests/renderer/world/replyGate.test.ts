@@ -225,8 +225,13 @@ describe('replyGate: held while an answer plays', () => {
     const v = kept(judge(s, { ...(s.held as Reply), source: 'held' }))
     expect(v.put).toMatchObject({ generatedAt: 41 })
     expect(v.error).toBeUndefined()
-    // ...and a held reply older than what was applied since is dropped.
-    expect(judge({ ...s, applied: 4 }, { ...(s.held as Reply), source: 'held' })).toEqual({ drop: true })
+    // ...and a held reply older than what was applied since stays held off: it changes nothing the pane shows, holds or says.
+    // F11-1 (carry rule): an own reply with a full world supersedes even when the display drops it, so its verdict is no
+    // bare drop but one that applies nothing and records its number (already the pane's ownSeq).
+    const s4 = { ...s, applied: 4 }
+    const late = judge(s4, { ...(s.held as Reply), source: 'held' })
+    expect(late).toEqual({ drop: false, advance: 4, ownSeq: 3 })
+    expect(next(s4, late)).toEqual({ ...s4, applied: 4, shown: W(40), held: s.held, error: 'Its compile failed', ownSeq: 3 })
   })
 })
 
@@ -375,12 +380,12 @@ describe("replyGate: a followed run's failure stands (F11-1)", () => {
     expect(kept(judge(s, failed7()))).toEqual({ drop: false, advance: 3, put: null, taken: null, error: FAIL, failSeq: 2, stands: true, ownSeq: 2, stopMapping: true })
   })
 
-  it("a stale failure of the pane's own ask (no banner) is not said by the gate: ownFailed and recompileError say it (lead ruling ii)", () => {
+  it("pin: a stale failure of the pane's own ask (no banner) is not said by the gate: ownFailed and recompileError say it (lead ruling ii)", () => {
     const s = step(following(), reply({ seq: 3, got: W(45) }))
     expect(step(s, failed7({ banner: false }))).toMatchObject({ error: null, shown: { generatedAt: 45 } })
   })
 
-  it("N-1: a quiet run's first map (an id below 0) is judged by equality like any run's: dropped once that run is heard to end", () => {
+  it("pin: N-1: a quiet run's first map (an id below 0) is judged by equality like any run's: dropped once that run is heard to end", () => {
     expect(judge(state({ ended: endedOf(-2) }), reply({ seq: 2, got: M(-2), from: -2 }))).toEqual({ drop: true })
     expect(kept(judge(state(), reply({ seq: 2, got: M(-2), from: -2 }))).put).toMatchObject({ mapRun: -2 })
   })

@@ -4709,10 +4709,33 @@ describe('WorldView shows only the runs it waits on (FR4-1)', () => {
     neverBlank()
   })
 
+  // FLAKES R11 (F11-1, lead ruling on the error page): over the first map of the run the pane follows, that run's failure
+  // whose fetch brings no world takes the dead run's map off, and the error page says it. Its words name the run, as the
+  // banner's do; the pane's own words ("Lumopolis could not map this project.") are for its own failure only. The page's
+  // reason (the run's own) and its Try again stay.
+  it("errorPageRun: the failure of the run the pane follows, over that run's first map with no world fetched, is said on the error page as a run's failure (F11-1)", async () => {
+    const b = bridge({ worldGet: vi.fn(async () => ok<WorldDoc | null>(firstMap(7, { generatedAt: 40 }))), worldAttach: vi.fn(async () => ok<number | null>(7)) })
+    await mount() // run 7's first map, and run 7 going: the pane follows it
+    neverBlank()
+    const failing = deferred<Res<WorldDoc | null>>()
+    b.api.worldGet.mockImplementationOnce(() => failing.promise)
+    await b.updated({ root: '/repo', projectKey: 'k', run: 7, error: 'Its compile failed' })
+    expect(screen.queryByTestId('world-failure')).toBeNull()
+    await act(async () => { failing.resolve(ok(null)) })
+    await settle()
+    expect(screen.getByTestId('world-empty')).toBeInTheDocument()
+    const page = screen.getByTestId('world-failure')
+    expect(page).toHaveTextContent('A run mapping this project failed.')
+    expect(page).not.toHaveTextContent('Lumopolis could not map this project.')
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    expect(screen.getByTestId('world-retry')).toHaveTextContent('Try again')
+    neverBlank()
+  })
+
   // FLAKES R11 (lead ruling ii): the pane's own failures do not stand. The push copy of its own compile's failure, fetched
   // before a watcher's world and answered after it, is stale and says nothing; the compile's own answer (ownFailed) says
   // it over that world, as the pane's own failure.
-  it("ownFailedStale: the push of the pane's own compile's failure, answered after a watcher's newer world, says nothing; the compile's answer says it (F11-1, ruling ii)", async () => {
+  it("pin: ownFailedStale: the push of the pane's own compile's failure, answered after a watcher's newer world, says nothing; the compile's answer says it (F11-1, ruling ii)", async () => {
     const compile = deferred<Res<WorldDoc>>()
     let ask = -1
     const b = bridge({

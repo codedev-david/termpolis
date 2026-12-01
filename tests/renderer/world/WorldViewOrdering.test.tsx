@@ -324,54 +324,62 @@ describe("WorldView: a followed run's failure fetched first, in every order of t
     const orders = permutations(['failed', 'watched', 'idle'] as const)
     expect(orders).toHaveLength(6)
     let played = 0
+    // Every case is played and each one that breaks is listed, so a run shows all that break, not only the first.
+    const broken: string[] = []
     for (const open of ['world', 'map'] as const) {
       for (const failGot of [true, false]) {
         for (const busy of [true, false]) {
           for (const order of orders) {
             const label = `${open}/${failGot ? 'W42' : 'no world'}/${busy ? 'busy' : 'idle'}: ${order.join(' > ')}`
-            cleanup()
-            resetGoing()
-            h.viewers.length = 0
-            let link: WorldAskLink | undefined
-            const askSlot = (_v: unknown, _d: unknown, _k: unknown, l: WorldAskLink) => { link = l; return null }
-            const failing = deferred<Res<WorldDoc | null>>()
-            const watcher = deferred<Res<WorldDoc | null>>()
-            const worldGet = vi.fn()
-              .mockResolvedValueOnce(ok(open === 'world' ? world(40) : firstMap(7, 40)))
-              .mockImplementationOnce(() => failing.promise)
-              .mockImplementationOnce(() => watcher.promise)
-            const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(7)) })
-            render(<WorldView root="/repo" onClose={() => undefined} askSlot={askSlot as never} />)
-            await settle()
-            if (busy) act(() => { link!.setBusy(true) })
-            const event = { root: '/repo', projectKey: 'k' }
-            await b.updated({ ...event, run: 7, error: FAILED })
-            await b.updated(event)
-            await settle()
-            let answered = false
-            for (const [step, e] of order.entries()) {
-              const at = `${label}, step ${step + 1} (${e})`
-              if (e === 'failed') {
-                await act(async () => { failing.resolve(ok(failGot ? world(42) : null)) })
-                answered = true
-              } else if (e === 'watched') await act(async () => { watcher.resolve(ok(world(43))) })
-              else act(() => { link!.setBusy(false) })
-              await settle()
-              try { neverBlank() } catch (err) { throw new Error(`${at}: ${(err as Error).message}`) }
-              // I6: heard, it is said once its fetch answered, whatever came first; never before.
-              expect((document.body.textContent ?? '').includes(FAILED), `${at}: said`).toBe(answered)
-              const banner = screen.queryByTestId('world-failure')
-              if (banner !== null) expect(banner, at).toHaveTextContent('A run mapping this project failed.')
-            }
-            expect(loads().at(-1)?.generatedAt, label).toBe(43)
-            expect(screen.getByTestId('world-failure'), label).toHaveTextContent('A run mapping this project failed.')
-            expect(screen.getByTestId('world-error'), label).toHaveTextContent(FAILED)
-            expect(screen.getByTestId('world-retry'), label).toBeInTheDocument()
             played++
+            try {
+              cleanup()
+              resetGoing()
+              h.viewers.length = 0
+              let link: WorldAskLink | undefined
+              const askSlot = (_v: unknown, _d: unknown, _k: unknown, l: WorldAskLink) => { link = l; return null }
+              const failing = deferred<Res<WorldDoc | null>>()
+              const watcher = deferred<Res<WorldDoc | null>>()
+              const worldGet = vi.fn()
+                .mockResolvedValueOnce(ok(open === 'world' ? world(40) : firstMap(7, 40)))
+                .mockImplementationOnce(() => failing.promise)
+                .mockImplementationOnce(() => watcher.promise)
+              const b = bridge({ worldGet, worldAttach: vi.fn(async () => ok<number | null>(7)) })
+              render(<WorldView root="/repo" onClose={() => undefined} askSlot={askSlot as never} />)
+              await settle()
+              if (busy) act(() => { link!.setBusy(true) })
+              const event = { root: '/repo', projectKey: 'k' }
+              await b.updated({ ...event, run: 7, error: FAILED })
+              await b.updated(event)
+              await settle()
+              let answered = false
+              for (const [step, e] of order.entries()) {
+                const at = `${label}, step ${step + 1} (${e})`
+                if (e === 'failed') {
+                  await act(async () => { failing.resolve(ok(failGot ? world(42) : null)) })
+                  answered = true
+                } else if (e === 'watched') await act(async () => { watcher.resolve(ok(world(43))) })
+                else act(() => { link!.setBusy(false) })
+                await settle()
+                try { neverBlank() } catch (err) { throw new Error(`${at}: ${(err as Error).message}`) }
+                // I6: heard, it is said once its fetch answered, whatever came first; never before.
+                expect((document.body.textContent ?? '').includes(FAILED), `${at}: said`).toBe(answered)
+                const banner = screen.queryByTestId('world-failure')
+                if (banner !== null) expect(banner, at).toHaveTextContent('A run mapping this project failed.')
+              }
+              expect(loads().at(-1)?.generatedAt, label).toBe(43)
+              expect(screen.getByTestId('world-failure'), label).toHaveTextContent('A run mapping this project failed.')
+              expect(screen.getByTestId('world-error'), label).toHaveTextContent(FAILED)
+              expect(screen.getByTestId('world-retry'), label).toBeInTheDocument()
+            } catch (err) {
+              broken.push(`${label}: ${(err as Error).message.split('\n')[0]}`)
+            }
           }
         }
       }
     }
+    console.log(`[ordering] F11-1 mounted: ${broken.length} of ${played} cases break${broken.length ? `:\n${broken.join('\n')}` : ''}`)
     expect(played).toBe(48)
+    expect(broken).toEqual([])
   }, 120_000)
 })

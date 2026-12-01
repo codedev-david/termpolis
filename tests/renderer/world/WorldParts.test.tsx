@@ -528,6 +528,21 @@ describe('WorldEmptyState', () => {
     rerender(<WorldEmptyState mode="loading" onCancel={onCancel} />)
     expect(screen.queryByRole('button', { name: 'Stop mapping' })).toBeNull()
   })
+
+  // FLAKES R11 (F11-1): a followed run's failure names that run, as the banner does; only the pane's own failure says
+  // Lumopolis could not map the project. The reason and Try again are the same either way.
+  it("a followed run's failure (stands) is said as a run's failure, with its reason and Try again; the pane's own keeps its words (F11-1)", () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(<WorldEmptyState mode="error" error="Its compile failed" stands onRetry={onRetry} />)
+    const page = screen.getByTestId('world-failure')
+    expect(page).toHaveTextContent(/^A run mapping this project failed\.Its compile failed$/)
+    expect(screen.getByTestId('world-error')).toHaveTextContent('Its compile failed')
+    fireEvent.click(screen.getByTestId('world-retry'))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    rerender(<WorldEmptyState mode="error" error="Its compile failed" onRetry={onRetry} />)
+    expect(screen.getByTestId('world-failure')).toHaveTextContent(/^Lumopolis could not map this project\.Its compile failed$/)
+    expect(screen.getByTestId('world-retry')).toHaveTextContent('Try again')
+  })
 })
 
 // WP4b F-R9: a folder that gives no map says why in its own words, and offers a way on.
