@@ -566,6 +566,28 @@ describe('the gate', () => {
     }
   })
 
+  it('ConPTY: a hooked mark carrying an empty prompt line can\'t be placed, whatever the screen shows, and refuses until the next prompt', () => {
+    for (const draft of ['', null]) {
+      expect(promptRule(win(REPORT + hooked('')).io, 'probe', 0, draft)).toBe('screen-mismatch')
+      expect(promptRule(win(REPORT + 'PS C:\\x> ' + hooked('')).io, 'probe', 0, draft)).toBe('screen-mismatch')
+    }
+  })
+
+  it('pwsh on macOS and Linux (no ConPTY): the prompt line its mark carries is no part of the rule; the line is read from the mark\'s cell', () => {
+    const rule = (text: string, draft: string | null): string | null =>
+      promptRule(probe(REPORT + 'PS /x> ' + hooked('PS /x> ') + text, { shell: 'pwsh' }).io, 'probe', 0, draft)
+    expect(rule('', '')).toBeNull()
+    expect(rule('', null)).toBeNull()
+    expect(rule('claude', 'claude')).toBeNull()
+    expect(rule('del *', '')).toBe('screen-mismatch')
+  })
+
+  it('no draft said (a line not the gate\'s) with text after the cursor: screen-mismatch, never after-cursor, whatever the line reads', () => {
+    const raw = prompted('% ') + 'null' + 'xyz' + `${E}[3D`
+    expect(promptRule(probe(raw).io, 'probe', 0, null)).toBe('screen-mismatch')
+    expect(promptRule(probe(raw).io, 'probe', 0, 'null')).toBe('after-cursor')
+  })
+
   it('ConPTY, PowerShell (H6-1): an agent key needs an accepted mark after the latest prompt mark', async () => {
     const AGENT: InputHolder = { shell: false, pids: [SHELL_PID, AGENT_PID], own: 1 }
     const up = REPORT + HOOKED_MARK + CONPTY_PROMPT + 'claude\r\n' + ACCEPT_MARK + FRAME + '\r\n' + FOOTER
@@ -918,6 +940,26 @@ describe('the gate', () => {
         expect(await g3.write('shell', 'ls'), String(precmd)).toBe(precmd)
         expect(g3.typed, String(precmd)).toBe(precmd ? 'ls' : 'echo')
       }
+    })
+
+    it('the gate\'s draft in zsh: an older `;B;0;0` before the key never empties it, nor one since the key with the line taken after it', async () => {
+      // zsh echoing keys with no buffer mark of its own since (zle not redrawn yet): the only `;B;0;0` is the prompt's, from before the key.
+      const p = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: (key, raw) => raw + key })
+      const gate = gateOf(p.io)
+      expect(await gate.write('shell', 'a')).toBe(true)
+      expect(gate.typed).toBe('a')
+      expect(await gate.write('shell', 'b')).toBe(true)
+      expect(gate.typed).toBe('ab')
+      expect(p.keys).toEqual(['a', 'b'])
+      // A `;B;0;0` since the key, then the line taken (an accepted mark) and a new prompt with no precmd mark: the draft stays, so the
+      // next key is refused (the line is not the draft).
+      const q = probe(fresh(), { cols, rows: 10, shell: 'zsh', alone: () => true, onWrite: (key, raw) => raw + key + bm(0, 0) + ACCEPT_MARK + '\r\n' + fresh(false) })
+      const g2 = gateOf(q.io)
+      expect(await g2.write('shell', 'a')).toBe(true)
+      expect(g2.typed).toBe('a')
+      expect(await g2.write('shell', 'b')).toBe(false)
+      expect(g2.lastRefusal).toBe('screen-mismatch')
+      expect(q.keys).toEqual(['a'])
     })
   })
 
