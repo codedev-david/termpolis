@@ -11,6 +11,7 @@ name: E2E soak
 #   - with suite=export-page, Tests' export-page job instead (playwright.export.config.ts, the exported
 #     Lumopolis page in each browser that runner has), as many copies over, with no retry, so a test
 #     that only passes on its retry fails the copy.
+run-name: "E2E soak ${{ inputs.suite }} ${{ inputs.os }} @ ${{ inputs.ref }}"
 on:
   workflow_dispatch:
     inputs:
