@@ -286,6 +286,22 @@ function note(line: string): void {
 }
 
 /**
+ * Starts the page's own clock for an open, in the page, before the click: it notes performance.now() when the pane
+ * is first in the DOM. The open's time read from it (`paneInPage`, from `clickedAt`) is the same however the test
+ * waits, where `ms` is when Playwright's poll saw the pane. Returns the page's time now, the click's `clickedAt`.
+ */
+function paneClockIn(): number {
+  const w = window as unknown as { __paneSeenAt?: number | null }
+  w.__paneSeenAt = null
+  const seen = (): boolean => document.querySelector('[data-testid="world-view"]') !== null
+  const mo = new MutationObserver(() => {
+    if (seen()) { w.__paneSeenAt = performance.now(); mo.disconnect() }
+  })
+  mo.observe(document.body, { childList: true, subtree: true })
+  return Math.round(performance.now())
+}
+
+/**
  * Waits for an open and records it, whether the pane came or not (OF-3: the pane stuck on "Opening Lumopolis…" on
  * a fresh macOS app's first open). The record holds each World chunk request the protocol saw since the last
  * record: from the click (`since`) to the request, and from the request to its response and its finish. A request
@@ -293,7 +309,7 @@ function note(line: string): void {
  * late is a file read held up (a scan of a newly written file). Later opens reuse the loaded module, so they
  * usually ask for nothing. `first` is the first open since the app launched.
  */
-async function timedOpen(label: string, first: boolean, wait: () => Promise<void>, since = Date.now(), clickedAt: number | null = null): Promise<number> {
+async function timedOpen(label: string, first: boolean, wait: () => Promise<void>, since = Date.now(), clickedAt: number | null = null, pageClock = false): Promise<number> {
   let opened = false
   try {
     await wait()
@@ -310,7 +326,13 @@ async function timedOpen(label: string, first: boolean, wait: () => Promise<void
       status: r.status ?? null,
       failed: r.failed ?? null,
     }))
-    const record = { platform: PLATFORM, forced2d: FORCED_2D, retry: test.info().retry, test: test.info().title, label, first, opened, ms, clickedAt, chunk, said: lumopolisLines.splice(0) }
+    // The page's own time for the open (paneClockIn), read once the wait is over: null if the pane never came.
+    let paneInPage: number | null = null
+    if (pageClock && clickedAt !== null) {
+      const seenAt = await page.evaluate(() => (window as unknown as { __paneSeenAt?: number | null }).__paneSeenAt ?? null).catch(() => null)
+      paneInPage = seenAt === null ? null : Math.round(seenAt) - clickedAt
+    }
+    const record = { platform: PLATFORM, forced2d: FORCED_2D, retry: test.info().retry, test: test.info().title, label, first, opened, ms, clickedAt, paneInPage, chunk, said: lumopolisLines.splice(0) }
     fs.mkdirSync(OPENS, { recursive: true })
     fs.appendFileSync(path.join(OPENS, 'opens.jsonl'), `${JSON.stringify(record)}\n`)
     console.log(`[world-open] ${JSON.stringify(record)}`)
@@ -377,7 +399,7 @@ test.describe.serial('Lumopolis on this platform', () => {
     await paletteType(page, 'Open Lumopolis')
     const result = page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ })
     await expect(result).toBeVisible()
-    const clickedAt = await page.evaluate(() => Math.round(performance.now()))
+    const clickedAt = await page.evaluate(paneClockIn)
     const clicked = Date.now()
     await result.click()
     let shown = 0
@@ -393,7 +415,7 @@ test.describe.serial('Lumopolis on this platform', () => {
         // The capture after a stall (its dumps, Try again's 40 s and the page's fetches) can take over 150 s.
         onStall: () => test.setTimeout(330_000),
       })
-    }, clicked, clickedAt)
+    }, clicked, clickedAt, true)
     await expect(projectName()).toHaveText(PROJECT_NAME, { timeout: 30_000 })
     const namedAt = Date.now() - clicked
     await expect(canvas().or(fallback())).toBeVisible({ timeout: 120_000 })
