@@ -1,0 +1,183 @@
+[
+ {
+  "id": "drag-fit-at-resize",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    fitOwed = true\n    if (owedAt < 0) owedAt = performance.now()\n    wake()\n    armSettle()\n",
+  "replace": "    fitBuffer()\n    if (owedAt < 0) owedAt = performance.now()\n    wake()\n    armSettle()\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-no-box-css",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    renderer.domElement.style.width = `${width}px`\n    renderer.domElement.style.height = `${height}px`\n    fitOwed = true\n",
+  "replace": "    fitOwed = true\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fit-while-frame-busy",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (fitOwed && !busy && !fitInFlight(now)) {",
+  "replace": "    if (fitOwed && !fitInFlight(now)) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fit-while-fit-in-flight",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (fitOwed && !busy && !fitInFlight(now)) {",
+  "replace": "    if (fitOwed && !busy) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-draw-while-owed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (fitOwed || busy || (software && loopOnly",
+  "replace": "    if (busy || (software && loopOnly",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fitsync-no-cap",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (!fitCapped(now)) return true\n",
+  "replace": "      return true\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-frame-fence-no-fit-cap",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (since < SOFTWARE_FENCE_MAX_MS && !fitCapped(now)) return false\n",
+  "replace": "      if (since < SOFTWARE_FENCE_MAX_MS) return false\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-frame-cap-uncounted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      fenceCaps++ // let go by a cap: the frame goes on, nothing waits\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fit-cap-uncounted",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      fenceCaps++ // let go by the cap: the fit goes on, nothing waits\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-stretch-start-each-resize",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (owedAt < 0) owedAt = performance.now()\n",
+  "replace": "    owedAt = performance.now()\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-hidden-keeps-stretch",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      owedAt = -1 // no picture stretched\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-drawn-keeps-stretch",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      owedAt = -1\n    }\n",
+  "replace": "    }\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-lost-keeps-fitsync",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    dropFitSync(false)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-dispose-keeps-fitsync",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      dropFitSync(true)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-refit-same-size",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (width === shown.width && height === shown.height && pixelRatio() === shown.ratio) return\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fit-named-outside-window",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (bench) nameSpan(BUFFER_FIT_MEASURE, start, performance.now())",
+  "replace": "    nameSpan(BUFFER_FIT_MEASURE, start, performance.now())",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-software-fit-no-fence",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    if (software) {\n      putFence()\n      return\n    }\n",
+  "replace": "    if (software) return\n",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-gpu-fit-no-fence",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    fitSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-fitbuffer-leaves-owed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    fitOwed = false // fitted to the box as it is now\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts"
+  ]
+ },
+ {
+  "id": "drag-settle-checks-while-owed",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (hidden() || fitOwed || w !== shown.width || h !== shown.height) {",
+  "replace": "      if (hidden() || w !== shown.width || h !== shown.height) {",
+  "tests": [
+   "tests/renderer/world/threeRenderer.demand.test.ts",
+   "tests/renderer/world/threeRenderer.pickFocus.test.ts"
+  ]
+ }
+]

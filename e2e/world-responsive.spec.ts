@@ -1556,7 +1556,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // The page's work after the drag is the drag's too, up to DRAG_AFTER_MS after the mouse-up.
     await page.waitForTimeout(DRAG_AFTER_MS)
     const after = await page.evaluate(([fitName, resizeName, afterMs]) => {
-      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __benchAt: number; __longObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; resizeCount: number; stretchWorst: number; tier: string } } } }
+      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __benchAt: number; __longObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; resizeCount: number; stretchWorst: number; fenceCaps: number; fitHeldP50Ms: number; fitHeldWorstMs: number; tier: string } } } }
       // The tasks the observer has not handed over yet are taken too: one that ended just now is still the drag's.
       for (const t of w.__longObs?.takeRecords() ?? []) w.__longTasks.push({ start: t.startTime, ms: t.duration })
       w.__longObs?.disconnect()
@@ -1571,7 +1571,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         .map((x) => ({ start: x.start, ms: x.ms, fit: fits.some((f) => f.start >= x.start - 1 && f.end <= x.start + x.ms + 1) }))
       // The resizes named in the frame-time window, as the renderer counts them (resizeCount).
       const resizes = performance.getEntriesByName(resizeName, 'measure').filter((m) => m.startTime >= w.__benchAt).map((m) => ({ start: m.startTime, ms: m.duration }))
-      return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, stretchWorst: perf.stretchWorst, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames }
+      return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, stretchWorst: perf.stretchWorst, fenceCaps: perf.fenceCaps, fitHeldP50Ms: perf.fitHeldP50Ms, fitHeldWorstMs: perf.fitHeldWorstMs, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames }
     }, [BUFFER_FIT_MEASURE, RESIZE_MEASURE, DRAG_AFTER_MS] as const)
     // The fits named in the long tasks' window (fitsNamed), and the widest gap between the moves the page handled, the
     // release's after the last one included (widestGap).
@@ -1629,8 +1629,13 @@ test.describe.serial('Lumopolis at every screen size', () => {
     for (const c of verdict.checks) softly(c.fails, c.rule).toEqual([])
     // Every frame of the drag is drawn into a buffer of the box's size (lead 2026-12-01, ruling (b)): the most any frame
     // from perfBegin on was stretched over its buffer, on either axis (RendererPerf.stretchWorst), is held to 1.05.
-    console.log(`[world-responsive] divider drag stretch: the most a frame drawn was stretched over its buffer ${after.stretchWorst.toFixed(3)}`)
+    // A stretch is on screen from the resize that lays the canvas out at a new box until a frame is drawn into a buffer
+    // fitted to it (RendererPerf.fitHeldWorstMs): at most 100 ms a fit, on every OS (lead 2026-12-01); the fences let
+    // go unsignalled by a cap (fenceCaps: FIT_FENCE_MAX_MS from the stretch's start) say whether the GPU's fence or
+    // the cap ended the holds.
+    console.log(`[world-responsive] divider drag stretch: the most a frame drawn was stretched over its buffer ${after.stretchWorst.toFixed(3)}; a stretch held on screen p50 ${after.fitHeldP50Ms.toFixed(1)} ms, max ${after.fitHeldWorstMs.toFixed(1)} ms; fences let go unsignalled by a cap ${after.fenceCaps}`)
     expect.soft(after.stretchWorst, 'no frame of the drag is drawn stretched over its buffer by more than 1.05 on either axis').toBeLessThanOrEqual(1.05)
+    expect.soft(after.fitHeldWorstMs, 'no stretch of the drag is held on screen more than 100 ms before a frame fitted to its box').toBeLessThanOrEqual(100)
     await glideDone('the divider dragged')
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {

@@ -537,6 +537,16 @@ export const SOFTWARE_LOOP_MAX_MS = 500
  */
 export const SOFTWARE_FENCE_MAX_MS = 10_000
 
+/**
+ * A drawn view resized, its canvas is laid out at the new box at once and shows the last frame stretched over it until
+ * a frame is drawn into a buffer fitted to the box: the fit, and the frame after it, wait for the GPU (a fence, polled,
+ * never waited on) at most this long from the resize that began the stretch. Then the fences holding them are let go
+ * and the fit and its frame go on in the first frame after (lead 2026-12-01: a stretch is held on screen at most 100 ms
+ * a fit, whatever a fence does; 80 leaves a frame of the screen's, and some, for the frame that ends it to come in).
+ * SOFTWARE_FENCE_MAX_MS still caps a frame's fence with no fit owed.
+ */
+export const FIT_FENCE_MAX_MS = 80
+
 /** The longest frame step drawn in software: the longest wait between looping frames, and a spike's MAX_FRAME_DT. */
 export const SOFTWARE_FRAME_DT = SOFTWARE_LOOP_MAX_MS / 1000 + MAX_FRAME_DT
 

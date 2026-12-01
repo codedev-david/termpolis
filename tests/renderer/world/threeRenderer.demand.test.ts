@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, stretchOf, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
+import { FIT_FENCE_MAX_MS, SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, smallCity, smallText, withHarness, type Frames } from './threeHarness'
@@ -681,12 +681,15 @@ describe('threeRenderer drawn in software', () => {
     gpu.fences.signalAfter = null
     const r = idle(DEFAULT_OPTS)
     let at = drawnNext(r)
+    r.perfBegin()
     for (let k = 0; k < 3; k++) {
+      expect(r.drawnCounts().perf.fenceCaps).toBe(k) // each frame let go by the cap is counted
       const next = drawnNext(r)
       expect(next - at).toBeGreaterThanOrEqual(SOFTWARE_FENCE_MAX_MS)
       expect(next - at).toBeLessThan(SOFTWARE_FENCE_MAX_MS + 16)
       at = next
     }
+    expect(r.drawnCounts().perf.fenceCaps).toBe(3)
     // A change just after a frame waits for that frame's fence too, and is never given up on.
     r.setHovered('a')
     expect(drawnOver(r, SOFTWARE_FENCE_MAX_MS - 32)).toBe(0)
@@ -923,19 +926,21 @@ describe('threeRenderer: a 4K canvas is never blank (look spec 5.3)', () => {
     r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
     r.canvas.dispatchEvent(new Event('webglcontextrestored'))
     expect(rendererOf().getPixelRatio()).toBe(1)
-    // A lost context is never tested: a lost one answers no buffer worth reading.
+    // A lost context is never tested: a lost one answers no buffer worth reading. A lost context draws no frame, so
+    // no frame fits its buffer; a pane hidden and shown again is fitted at once (no picture to stretch), lost or not.
     gpu.allocMax = 1000
     gpu.contextLost = true
     const fits = rendererOf().sizes.length
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      resizeHost(h.host, 1920, 1080) // a size the buffer does not have (the same size again is not fitted)
+      resizeHost(h.host, 0, 0) // hidden: 1 by 1
       ro.fire()
-      h.frames.step() // the view has drawn: its buffer is fitted in the next frame
+      resizeHost(h.host, 1920, 1080) // shown again at a size the buffer does not have
+      ro.fire()
     } finally {
       vi.useRealTimers()
     }
-    expect(rendererOf().sizes.length).toBe(fits + 1) // the fit was made, and not tested
+    expect(rendererOf().sizes.length).toBe(fits + 2) // both fits made, and neither tested
     expect(rendererOf().sizes[rendererOf().sizes.length - 1]).toEqual([1920, 1080])
     expect(rendererOf().getPixelRatio()).toBe(2) // the whole ratio at 1080p: a tested fit would have stepped it down
     expect(onBufferShrunk).toHaveBeenCalledTimes(1)
@@ -1183,7 +1188,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     gpu.gpuName = GEFORCE
     const r = createThreeRenderer(h.host, DEFAULT_OPTS) // the looping motions never stop: a frame every 16 ms
     boxCanvas(r.canvas, 800, 600)
-    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0, stretchWorst: 1 })
+    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0, stretchWorst: 1, fenceCaps: 0, fitHeldP50Ms: 0, fitHeldWorstMs: 0 })
     h.frames.step() // a frame before any city: no first frame yet
     expect(perf(r).firstFrameMs).toBeNull()
     r.draw(smallCity(), smallText(), false)
@@ -1262,8 +1267,9 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
   })
 
   /** A renderer that has drawn a still city in an 800 x 600 view (its loop sleeps), under fake timeouts (undone by `done`). */
-  const drawnView = (): { r: ThreeRenderer; resized: () => void; fits: () => number; done: () => void } => {
-    gpu.gpuName = GEFORCE
+  /** A view drawn and at rest, on a GPU (or drawn in software: `gpuName` SWIFTSHADER). */
+  const drawnView = (gpuName = GEFORCE): { r: ThreeRenderer; resized: () => void; fits: () => number; done: () => void } => {
+    gpu.gpuName = gpuName
     const resized = observeResizes()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const r = createThreeRenderer(h.host, REDUCED)
@@ -1339,6 +1345,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(h.frames.pending()).toBe(1)
       const renders = rendererOf().renders.length
       h.frames.step()
+      expect(perf(v.r).stretchWorst).toBe(1) // the frame drawn into a buffer of the box's size: not stretched
       expect(v.fits()).toBe(before + 1) // one fit in the frame, at its last size
       expect(lastSize(rendererOf().sizes)).toEqual([770, 600])
       expect(gpu.composers[0].sizes).toHaveLength(composed + 1)
@@ -1350,6 +1357,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
         v.resized()
         const n = v.fits()
         h.frames.step()
+        expect(perf(v.r).stretchWorst).toBe(1)
         expect(v.fits()).toBe(n + 1)
         expect(lastSize(rendererOf().sizes)).toEqual([770 - k * 10, 600])
       }
@@ -1382,7 +1390,8 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
       expect(gpu.fences.made).toHaveLength(made + 1) // the fit's fence
       const drawn = frames(v.r)
-      const N = 12
+      const N = 4 // 64 ms of frames: inside FIT_FENCE_MAX_MS of the first of these resizes
+      expect(N * 16).toBeLessThan(FIT_FENCE_MAX_MS)
       for (let k = 1; k <= N; k++) {
         resizeHost(h.host, 700 - k * 10, 600)
         v.resized()
@@ -1401,6 +1410,8 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(gpu.fences.made).toHaveLength(made + 2)
       expect(gpu.fences.live.size).toBe(1) // the first fit's fence deleted once it signalled
       expect(perf(v.r).stretchWorst).toBe(1)
+      expect(perf(v.r).fenceCaps).toBe(0) // signalled: not let go by the cap
+      expect(perf(v.r).fitHeldWorstMs).toBe((N + 1) * 16) // from the first held resize to the frame fitted to the last
       expect(gpu.fences.waits).toEqual([])
       expect(gpu.fences.finishes).toBe(0)
       v.r.dispose()
@@ -1410,26 +1421,42 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
-  it('on a GPU, a fit whose fence has not signalled by SOFTWARE_FENCE_MAX_MS holds nothing more: the next fit goes on, and the fence is deleted', () => {
+  // Lead 2026-12-01: a fence that never signals (a driver's quirk, a context about to be lost) holds a stretch on
+  // screen at most FIT_FENCE_MAX_MS from the resize that began it; then the fit and its frame go on, in that frame,
+  // with no wait, and each fence let go so is counted (fenceCaps).
+  it('on a GPU, a fit whose fence has not signalled FIT_FENCE_MAX_MS after the stretch began holds nothing more: fitted and drawn in that frame, the fence deleted and counted, every time', () => {
     gpu.fences.on = true
-    gpu.fences.signalAfter = null
+    gpu.fences.signalAfter = null // the GPU never finishes
     const v = drawnView()
     try {
+      v.r.perfBegin()
       const before = v.fits()
       resizeHost(h.host, 700, 600)
       v.resized()
       h.frames.step()
-      expect(v.fits()).toBe(before + 1)
-      const first = gpu.fences.made[gpu.fences.made.length - 1]
-      resizeHost(h.host, 690, 600)
-      v.resized()
-      h.frames.step()
-      expect(v.fits()).toBe(before + 1) // held
-      h.frames.advance(SOFTWARE_FENCE_MAX_MS)
-      h.frames.step()
-      expect(v.fits()).toBe(before + 2) // the cap gone by: fitted
-      expect(lastSize(rendererOf().sizes)).toEqual([690, 600])
-      expect(gpu.fences.live.has(first)).toBe(false)
+      expect(v.fits()).toBe(before + 1) // no fit in flight: fitted at once
+      for (let k = 1; k <= 3; k++) {
+        const inFlight = gpu.fences.made[gpu.fences.made.length - 1]
+        const drawn = frames(v.r)
+        resizeHost(h.host, 700 - k * 10, 600)
+        v.resized()
+        const at = performance.now() // the stretch begins
+        h.frames.step()
+        h.frames.advance(FIT_FENCE_MAX_MS - 33)
+        h.frames.step() // a ms short of the cap
+        expect(performance.now() - at).toBe(FIT_FENCE_MAX_MS - 1)
+        expect(v.fits()).toBe(before + k) // held short of the cap
+        expect(frames(v.r)).toBe(drawn) // and nothing drawn stretched
+        expect(perf(v.r).fenceCaps).toBe(k - 1)
+        h.frames.step() // the cap gone by
+        expect(v.fits()).toBe(before + k + 1) // fitted
+        expect(frames(v.r)).toBe(drawn + 1) // and drawn into it in that frame
+        expect(lastSize(rendererOf().sizes)).toEqual([700 - k * 10, 600])
+        expect(perf(v.r).fenceCaps).toBe(k) // counted: the cap, not the GPU, let it go
+        expect(perf(v.r).fitHeldWorstMs).toBe(FIT_FENCE_MAX_MS + 15) // held at most the cap and the frame it is seen in
+        expect(gpu.fences.live.has(inFlight)).toBe(false) // deleted
+      }
+      expect(perf(v.r).stretchWorst).toBe(1)
       expect(gpu.fences.waits).toEqual([])
       expect(gpu.fences.finishes).toBe(0)
     } finally {
@@ -1491,12 +1518,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
   })
 
   // Drawn in software the GPU may still be drawing the last frame when the divider moves: the frame's fence (lastDrawn)
-  // holds the fit as it holds a frame, polled each frame with no wait, until it signals (or SOFTWARE_FENCE_MAX_MS).
+  // holds the fit as it holds a frame, polled each frame with no wait, until it signals (or FIT_FENCE_MAX_MS from the
+  // resize: the software cap test below).
   it('drawn in software, a frame fence still unsignalled N frames on holds the fit and the frames, and the page never waits for it', () => {
-    gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
     gpu.fences.signalAfter = 0
-    const v = drawnView()
+    const v = drawnView(SWIFTSHADER)
     try {
       gpu.fences.signalAfter = null // from now on the GPU finishes nothing
       v.r.setTier('low') // a change: a frame drawn, its fence put in
@@ -1505,7 +1532,8 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       const drawn = frames(v.r)
       resizeHost(h.host, 700, 600)
       v.resized()
-      const N = 12
+      const N = 4 // 64 ms of frames: inside FIT_FENCE_MAX_MS of the resize
+      expect(N * 16).toBeLessThan(FIT_FENCE_MAX_MS)
       for (let k = 1; k <= N; k++) {
         h.frames.step()
         expect(v.fits()).toBe(before) // no fit while the last frame is in flight
@@ -1729,29 +1757,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
   // ms of the page's own time (a long task right after the fit's, 45905235103), the GPU process making the new buffer
   // while the page waited inside the frame. The fit puts in the frame's fence, and the frame into the new buffer waits
   // for it as any frame waits while the GPU is busy, timed from the fit (the last frame may be long gone).
-  it('drawn in software, the frame that fits the buffer draws nothing until the GPU has made it, and never waits for it', () => {
+  it.each([[48, 64, 0], [400, Math.ceil(FIT_FENCE_MAX_MS / 16) * 16, 1]])('drawn in software, the frame that fits the buffer draws nothing until the GPU has made it (%i ms) or FIT_FENCE_MAX_MS from the resize, and never waits for it', (gpuMs, heldMs, caps) => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
     gpu.fences.signalAfter = 0
     const resized = observeResizes()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const drawnOver = (r: ThreeRenderer, ms: number): number => {
-      const n = frames(r)
-      h.frames.run(Math.round(ms / 16))
-      return frames(r) - n
-    }
-    const fitAfter = (r: ThreeRenderer, w: number): number => {
-      resizeHost(h.host, w, 600)
-      resized()
-      const made = gpu.fences.made.length
-      const sizes = rendererOf().sizes.length
-      const n = frames(r)
-      h.frames.step()
-      expect(rendererOf().sizes.length).toBe(sizes + 1) // fitted in the frame
-      expect(frames(r)).toBe(n) // and nothing drawn into it yet
-      expect(gpu.fences.made.length).toBe(made + 1) // its fence
-      return performance.now()
-    }
     try {
       // A still city sleeps (and has slept past SOFTWARE_FENCE_MAX_MS): the fit's fence still holds the frame it wakes.
       const calm = createThreeRenderer(h.host, REDUCED)
@@ -1761,19 +1772,49 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       settle(h.frames)
       expect(h.frames.pending()).toBe(0)
       h.frames.advance(SOFTWARE_FENCE_MAX_MS * 2)
-      gpu.fences.signalAfter = 400 // the GPU process takes 400 ms over the new buffer
-      const at = fitAfter(calm, 700)
-      expect(drawnOver(calm, 400 - 32)).toBe(0)
+      calm.perfBegin()
+      gpu.fences.signalAfter = gpuMs // the GPU process takes this long over the new buffer
+      resizeHost(h.host, 700, 600)
+      resized()
+      const at = performance.now() // the stretch begins
+      const made = gpu.fences.made.length
+      const sizes = rendererOf().sizes.length
       const n = frames(calm)
+      h.frames.step()
+      expect(rendererOf().sizes.length).toBe(sizes + 1) // fitted in the frame
+      expect(frames(calm)).toBe(n) // and nothing drawn into it yet
+      expect(gpu.fences.made.length).toBe(made + 1) // its fence
       for (let k = 0; k < 100 && frames(calm) === n; k++) h.frames.step()
       expect(frames(calm)).toBe(n + 1)
-      expect(performance.now() - at).toBeGreaterThanOrEqual(400)
-      expect(performance.now() - at).toBeLessThan(400 + 16)
+      expect(performance.now() - at).toBe(heldMs) // the fence's frame, or the first at or past the cap
+      expect(calm.drawnCounts().perf.fitHeldWorstMs).toBe(heldMs)
+      expect(calm.drawnCounts().perf.fenceCaps).toBe(caps)
+      expect(calm.drawnCounts().perf.stretchWorst).toBe(1)
       expect(gpu.fences.waits).toEqual([])
       expect(gpu.fences.finishes).toBe(0)
       calm.dispose()
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('a stretch ended by the pane hidden before its frame holds nothing on: shown again, the frame drawn at once times no stretch', () => {
+    const v = drawnView()
+    try {
+      v.r.perfBegin()
+      resizeHost(h.host, 700, 600)
+      v.resized() // a stretch begins, its fit owed
+      resizeHost(h.host, 0, 0) // hidden before the frame: fitted at once, 1 by 1, no picture stretched
+      v.resized()
+      h.frames.advance(500)
+      resizeHost(h.host, 640, 480) // shown again: fitted at once
+      v.resized()
+      h.frames.step()
+      expect(lastSize(rendererOf().sizes)).toEqual([640, 480])
+      expect(perf(v.r).fitHeldWorstMs).toBe(0) // no stretch was on screen: none timed from the hidden one
+      expect(perf(v.r).stretchWorst).toBe(1)
+    } finally {
+      v.done()
     }
   })
 

@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, FIT_FENCE_MAX_MS, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -455,6 +455,18 @@ export interface RendererPerf extends FrameStats {
    * was drawn into, on either axis, the larger of the two ways (1: every frame drawn into a buffer of the box's size).
    */
   stretchWorst: number
+  /**
+   * The fences let go unsignalled in the same time: FIT_FENCE_MAX_MS after the resize a fit is owed for (a frame's
+   * fence drawn in software, lastDrawn; a fit's on a GPU, fitInFlight), or SOFTWARE_FENCE_MAX_MS after a frame's with
+   * no fit owed. Each time a cap, not the GPU, let the next frame or fit go on.
+   */
+  fenceCaps: number
+  /**
+   * How long the resizes timed in the same time held a stretch on screen: from the resize that laid the canvas out at a
+   * new box to the first frame drawn into a buffer fitted to it, the median and the longest (0 with none).
+   */
+  fitHeldP50Ms: number
+  fitHeldWorstMs: number
 }
 /** The fog is put on its density once it is within this share of it (an ease never quite arrives). */
 const FOG_SETTLED = 1e-3
@@ -463,6 +475,11 @@ export function stretchOf(box: number, buffer: number): number {
   const a = Math.max(1, box)
   const b = Math.max(1, buffer)
   return a > b ? a / b : b / a
+}
+/** The median and the longest of the stretches held on screen (RendererPerf.fitHeldP50Ms, fitHeldWorstMs). */
+export function heldOf(holds: readonly number[]): { fitHeldP50Ms: number; fitHeldWorstMs: number } {
+  const st = frameStats(holds)
+  return { fitHeldP50Ms: st.p50, fitHeldWorstMs: st.worst }
 }
 /** Whether two lists of boxes are the same boxes, in the same order. */
 export function sameRects(a: readonly Rect[], b: readonly Rect[]): boolean {
@@ -607,7 +624,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * never waits for the GPU. Drawn in software, the frame's own fence does this (putFence).
    */
   let fitSync: WebGLSync | null = null
-  let fitSyncAt = 0
   /** Forgets the fit's fence (deleted while the context is there to delete it). */
   const dropFitSync = (deleted: boolean): void => {
     if (fitSync && deleted) fences().deleteSync(fitSync)
@@ -636,6 +652,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const shown = { width, height, ratio: pixelRatio() }
   /** A drawn view was resized and its buffer is not yet fitted to the box: the next frame fits it before it draws (animate, fitToBox). */
   let fitOwed = false
+  /**
+   * When the canvas began to show a stretch (performance.now; -1: none): the first resize laid out at a box the buffer
+   * is not fitted to. Until a frame is drawn into a buffer fitted to the box, no fence holds that fit or frame back
+   * longer than FIT_FENCE_MAX_MS from it (fitCapped).
+   */
+  let owedAt = -1
+  /** The stretch has been on screen FIT_FENCE_MAX_MS: the fences holding its fit and its frame are let go. */
+  const fitCapped = (now: number): boolean => owedAt >= 0 && now - owedAt >= FIT_FENCE_MAX_MS
   renderer.setPixelRatio(shown.ratio)
   renderer.setSize(width, height)
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -1075,6 +1099,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let resizeCount = 0
   /** The most a frame drawn was stretched over its buffer (RendererPerf.stretchWorst), since the view was built or the last perfBegin. */
   let stretchWorst = 1
+  /** The fences let go unsignalled by a cap (RendererPerf.fenceCaps), since the view was built or the last perfBegin. */
+  let fenceCaps = 0
+  /** The stretches held on screen in the frame-time window, each from its resize to the frame fitted to it (RendererPerf.fitHeldP50Ms). */
+  let fitHolds: number[] = []
   /** The first frame's time, stretched to opts.firstFrameSlowdown times itself by waiting (test only). */
   const slowFirstFrame = (ms: number, askedAt: number): number => {
     const by = opts.firstFrameSlowdown?.() ?? 1
@@ -1083,7 +1111,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     while (performance.now() < until) { /* the staged regression: the frame takes this long */ }
     return performance.now() - askedAt
   }
-  const perfNow = (): RendererPerf => ({ tier: look, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount, stretchWorst })
+  const perfNow = (): RendererPerf => ({ tier: look, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount, stretchWorst, fenceCaps, ...heldOf(fitHolds) })
   /**
    * The frame-time window (look spec §5.1) under way: its counted frames and the time they cover. It ends after
    * WINDOW_FRAMES of them or once they cover WINDOW_MS (counted time, so an idle city's sleep never fills one), and
@@ -3326,6 +3354,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // A hidden pane's view is 1 by 1 (size): from it or to it there is no picture to stretch.
     if (!drawn || Math.min(width, height, shown.width, shown.height) <= 1) {
       fitBuffer()
+      owedAt = -1 // no picture stretched
       return drawn && Math.min(width, height) > 1
     }
     breakChain() // the next frames draw the new shape: not a frame of the old one
@@ -3334,6 +3363,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     renderer.domElement.style.width = `${width}px`
     renderer.domElement.style.height = `${height}px`
     fitOwed = true
+    if (owedAt < 0) owedAt = performance.now()
     wake()
     armSettle()
     return false
@@ -3361,7 +3391,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gl = fences()
     if (typeof gl.fenceSync !== 'function') return // WebGL 1: no fence, the next fit goes on at once
     fitSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-    fitSyncAt = performance.now()
   }
   /**
    * Once the size has held for BUFFER_SETTLE_MS: the look checked (settleCheck), the buffer already fitted by the
@@ -3951,7 +3980,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let drawnAt = 0
   /**
    * Drawn in software: whether the GPU has finished the last frame (its fence is signalled, or SOFTWARE_FENCE_MAX_MS
-   * have gone by without it), so no frame is drawn while it is still drawing one. Once it has, what the frame took
+   * have gone by without it, or FIT_FENCE_MAX_MS since a stretch began: fitCapped), so no frame is drawn while it is
+   * still drawing one. Once it has, what the frame took
    * sets the looping motions' pace (loopGap; at most a frame of the screen's late, since the fence is read once a
    * frame), and the fence is deleted.
    */
@@ -3959,19 +3989,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!fence) return true
     const since = now - fencedAt
     const gl = fences()
-    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
+    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) {
+      if (since < SOFTWARE_FENCE_MAX_MS && !fitCapped(now)) return false
+      fenceCaps++ // let go by a cap: the frame goes on, nothing waits
+    }
     loopGap = softwareLoopGap(since)
     dropFence(true)
     return true
   }
   /**
-   * On a GPU: whether the GPU is still making the buffer of the last fit (fitSync not signalled, and SOFTWARE_FENCE_MAX_MS
-   * not yet gone by), read without waiting. Once it has, the fence is deleted.
+   * On a GPU: whether the GPU is still making the buffer of the last fit (fitSync not signalled, and FIT_FENCE_MAX_MS
+   * not yet gone by since the stretch now owed its fit began), read without waiting. Once it has, the fence is deleted.
    */
   function fitInFlight(now: number): boolean {
     if (!fitSync) return false
     const gl = fences()
-    if (gl.getSyncParameter(fitSync, gl.SYNC_STATUS) !== gl.SIGNALED && now - fitSyncAt < SOFTWARE_FENCE_MAX_MS) return true
+    if (gl.getSyncParameter(fitSync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+      if (!fitCapped(now)) return true
+      fenceCaps++ // let go by the cap: the fit goes on, nothing waits
+    }
     dropFitSync(true)
     return false
   }
@@ -4055,6 +4091,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     // The box this frame is drawn for, over the buffer it is drawn into (a hidden pane's 1 by 1 counts as 1).
     stretchWorst = Math.max(stretchWorst, stretchOf(width, shown.width), stretchOf(height, shown.height))
+    if (owedAt >= 0 && width === shown.width && height === shown.height) {
+      if (bench) fitHolds.push(now - owedAt) // the stretch held on screen until this frame
+      owedAt = -1
+    }
     drawing = true
     try {
       motion = drawFrame()
@@ -4555,6 +4595,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
       stretchWorst = 1
+      fenceCaps = 0
+      fitHolds = []
     },
     perfEnd: () => {
       const st = frameStats(bench ?? [])
