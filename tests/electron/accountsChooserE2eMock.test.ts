@@ -616,7 +616,12 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         // The second profile has no link: it can't see the first one's rollouts.
         const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
         for (const l of h.links) unlinkDir(l)
-        const t = await openShell(shell, h)
+        // DIAGNOSTIC (wip/holdc-58): Windows PowerShell 5.1 with pwsh 7's module folder first on PSModulePath, as a vitest started from
+        // pwsh (CI-1's shell: pwsh) hands it: PSReadLine 2.3 loads, with its history predictions on.
+        const keptModulePath = process.env.PSModulePath
+        if (process.platform === 'win32' && shell.shellType === 'powershell') process.env.PSModulePath = String.raw`C:\Program Files\PowerShell\7\Modules;` + (keptModulePath ?? '')
+        let t: RealTerminal
+        try { t = await openShell(shell, h) } finally { if (keptModulePath === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = keptModulePath }
         const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
         if ('refused' in built) throw new Error(built.refused)
         const start = launch(t, built.line, 'codex')
