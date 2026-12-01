@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => {
     selectAll: vi.fn(),
     select: vi.fn(),
     loadAddon: vi.fn(),
-    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() },
+    parser: { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn(), registerDcsHandler: vi.fn() },
     unicode: { activeVersion: '11', register: vi.fn() },
     options: {} as Record<string, any>,
     cols: 80,
@@ -4293,6 +4293,85 @@ describe('TerminalPane', () => {
       act(() => { parsed?.() }) // the replay has been parsed
       act(() => { mockOnDataCb?.(`${E}[I`) }) // a real focus change from here on reaches the app
       expect(mockWriteToTerminal).toHaveBeenLastCalledWith('term-1', `${E}[I`)
+    })
+
+    // --- Queries (TERMQUERY) ----------------------------------------------------------
+    // A query is answered once, by the model beside the pty (main's hosts), pane or no pane. The pane answers none: one
+    // from here is a second answer to a live query, and the answer to a replayed one reaches the program as typing.
+    describe('terminal queries: the pane answers none, live or replayed', () => {
+      /** The real parser, answering as browser xterm would: DA, DSR, DECRQM and DECRQSS through onData (headless xterm
+       *  does those itself), and the colour reports browser xterm adds (Terminal._handleColorEvent), emulated here. */
+      const queryScreen = (): HeadlessTerminal => {
+        const screen = realScreen()
+        screen.onData((d) => { mockOnDataCb?.(d) })
+        for (const ident of [10, 11]) {
+          screen.parser.registerOscHandler(ident, (data) => {
+            if (data.split(';').includes('?')) mockOnDataCb?.(`${E}]${ident};rgb:0000/0000/0000${E}\`)
+            return false
+          })
+        }
+        mocks.mockTerminal.parser.registerOscHandler.mockImplementation(
+          (ident: number, cb: (data: string) => boolean) => screen.parser.registerOscHandler(ident, cb),
+        )
+        mocks.mockTerminal.parser.registerDcsHandler.mockImplementation(
+          (id: Parameters<HeadlessTerminal['parser']['registerDcsHandler']>[0], cb: (data: string, p: (number | number[])[]) => boolean) =>
+            screen.parser.registerDcsHandler(id, cb),
+        )
+        return screen
+      }
+      const QUERIES = `${E}[6n${E}[c${E}[>c${E}[5n${E}[?6n${E}[?25$p${E}[4$p${E}P$qr${E}\${E}]11;?${E}\${E}]10;?\x07`
+
+      afterEach(() => {
+        mocks.mockTerminal.parser.registerOscHandler.mockReset()
+        mocks.mockTerminal.parser.registerDcsHandler.mockReset()
+      })
+
+      it('a remount that replays queries writes nothing to the pty', async () => {
+        const screen = queryScreen()
+        mockReadTerminalBuffer.mockResolvedValueOnce({
+          success: true,
+          data: { output: `prompt> ${QUERIES}`, nextOffset: 99, missed: 0, length: 99 },
+        } as never)
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        await settle(screen)
+        expect(rows(screen)).toEqual(['prompt>']) // the replay was parsed...
+        expect(mockWriteToTerminal).not.toHaveBeenCalled() // ...and nothing answered it
+      })
+
+      it('a live query in a mounted pane is not answered from the pane (the pty\'s model answers it)', async () => {
+        const screen = queryScreen()
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        act(() => { mockOnTerminalDataCb?.('term-1', `PS> ${QUERIES}`, 120) })
+        await settle(screen)
+        expect(rows(screen)).toEqual(['PS>'])
+        expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      })
+
+      it('a query that lands while the mount\'s replay is still on its way is not answered from the pane either', async () => {
+        const screen = queryScreen()
+        const release = deferredReplay()
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        act(() => { mockOnTerminalDataCb?.('term-1', `${E}[6n`, 104) }) // live, ahead of the replay
+        await release({ output: `old${E}[6n`, nextOffset: 100, missed: 0, length: 100 })
+        act(() => { mockOnTerminalDataCb?.('term-1', `${E}[c`, 107) }) // live, after it
+        await settle(screen)
+        expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      })
+
+      it('a colour set that shares its sequence with a query still applies to the pane', async () => {
+        const screen = queryScreen()
+        render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        mocks.mockTerminal.write.mockClear()
+        act(() => { mockOnTerminalDataCb?.('term-1', `${E}]10;#123456;?${E}\`, 12) })
+        await settle(screen)
+        expect(mockWriteToTerminal).not.toHaveBeenCalled()
+        // the set half, written back to the screen on its own; the query half is not answered
+        expect(mocks.mockTerminal.write).toHaveBeenCalledWith(`${E}]10;#123456${E}\`)
+      })
     })
 
     // --- Clear ---------------------------------------------------------------------
