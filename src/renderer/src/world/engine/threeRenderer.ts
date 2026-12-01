@@ -1076,6 +1076,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (dgScissor === null && dgFull === 0) return
     dgScissor = null
     dgFull = 0
+    dgFullH = 0
     camera.clearViewOffset()
     renderer.setScissorTest(false)
     dgTargets((t) => {
@@ -1090,20 +1091,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // scissor at the box, and the camera's projection widened by a view offset so the box's part shows the box's own
   // view; the label pass and everything else see the plain camera (the offset is cleared after the draw).
   let dgFull = 0
+  let dgFullH = 0 // the tallest box (lead 2026-12-01: max w x max h, so the held frame is never stretched on either axis)
   let dgFullMode = 'clear' // 'clear': the unused strip of every target cleared each frame, the box scissored; 'draw': no scissor, the strip drawn (the view offset's real continuation)
-  ;(globalThis as unknown as { __dgPrealloc: (w: number, mode?: string) => string }).__dgPrealloc = (w: number, mode?: string): string => {
+  ;(globalThis as unknown as { __dgPrealloc: (w: number, mode?: string, h?: number) => string }).__dgPrealloc = (w: number, mode?: string, h?: number): string => {
     const full = Math.max(width, Math.round(w))
+    const fullH = Math.max(height, Math.round(h || height))
     dgFullMode = mode === 'draw' ? 'draw' : 'clear'
     const t0 = performance.now()
     breakChain()
-    renderer.setSize(full, height, false)
-    composer?.setSize(full, height)
+    renderer.setSize(full, fullH, false)
+    composer?.setSize(full, fullH)
     shown.width = full
-    shown.height = height
+    shown.height = fullH
     dgScissor = null
     dgFull = full
+    dgFullH = fullH
     renderer.domElement.style.width = `${full}px`
-    renderer.domElement.style.height = `${height}px`
+    renderer.domElement.style.height = `${fullH}px`
     const par = renderer.domElement.parentElement
     if (par) par.style.overflow = 'hidden'
     dg('dg:prealloc', t0)
@@ -1118,14 +1122,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function dgApplyFull(): void {
     if (dgFull === 0) return
     const frac = Math.min(1, width / dgFull)
+    const fracH = Math.min(1, height / Math.max(1, dgFullH))
     const sc = dgFullMode === 'clear'
-    renderer.setViewport(0, 0, dgFull, height)
-    renderer.setScissor(0, 0, width, height)
+    // The box is the top-left of the full buffer (the canvas is clipped from its top-left); GL counts rows from the bottom.
+    renderer.setViewport(0, 0, dgFull, dgFullH)
+    renderer.setScissor(0, dgFullH - height, width, height)
     renderer.setScissorTest(sc)
     const prior = renderer.getRenderTarget()
     dgTargets((t) => {
       t.viewport.set(0, 0, t.width, t.height)
-      t.scissor.set(0, 0, Math.max(1, Math.ceil(t.width * frac)), t.height)
+      const sh = Math.max(1, Math.ceil(t.height * fracH))
+      t.scissor.set(0, t.height - sh, Math.max(1, Math.ceil(t.width * frac)), sh)
       t.scissorTest = false
       if (sc) {
         // The unused strip never keeps an earlier, wider frame's texels: every target cleared whole, each frame.
@@ -1135,7 +1142,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     })
     renderer.setRenderTarget(prior)
-    camera.setViewOffset(width, height, 0, 0, dgFull, height)
+    camera.setViewOffset(width, height, 0, 0, dgFull, dgFullH)
   }
   function dgFitTo(cssW: number, sc: boolean): void {
     const t0 = performance.now()
@@ -1194,8 +1201,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function dgArmResize(): void {
     const g = globalThis as unknown as DgArmG
     if (!g.__dgHold || !g.__dgArm || g.__dgArm === 'release') return
-    if ((g.__dgArm === 'full' || g.__dgArm === 'fulldraw') && dgFull > 0 && width <= dgFull && height === shown.height) {
+    if ((g.__dgArm === 'full' || g.__dgArm === 'fulldraw') && dgFull > 0 && width <= dgFull && height <= dgFullH) {
       renderer.domElement.style.width = `${dgFull}px`
+      renderer.domElement.style.height = `${dgFullH}px`
       return
     }
     if (g.__dgArm === 'scissor' && dgArmW > 0 && width <= dgArmW && height === shown.height) {
