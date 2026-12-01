@@ -101,6 +101,8 @@ describe('terminalAnswerer: colours', () => {
     expect(await ask(a, writes, `${E}]104;2${E}\\${E}]4;2;?${E}\\`)).toEqual([`${E}]4;2;rgb:4e4e/9a9a/0606${E}\\`])
     expect(await ask(a, writes, `${E}]4;3;#010203${E}\\${E}]104${E}\\${E}]4;3;?${E}\\`)).toEqual([`${E}]4;3;rgb:c4c4/a0a0/0000${E}\\`])
     expect(await ask(a, writes, `${E}]10;#abcdef${E}\\`)).toEqual([])
+    // a restore of every indexed colour (OSC 104 alone) leaves the special colours set (xterm's restoreColor)
+    expect(await ask(a, writes, `${E}]104${E}\\${E}]10;?${E}\\`)).toEqual([`${E}]10;rgb:abab/cdcd/efef${E}\\`])
     a.setPalette(resolvePalette({ foreground: '#111111' }))
     expect(await ask(a, writes, `${E}]10;?${E}\\`)).toEqual([`${E}]10;rgb:1111/1111/1111${E}\\`])
   })
