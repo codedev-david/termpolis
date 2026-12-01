@@ -139,6 +139,8 @@ export default defineConfig({
     worker: {
       format: 'es'
     },
-    plugins: [react()]
+    plugins: [react()],
+    // DIAG (wip/drag-diag-a21 only): readable stacks in the program-build log
+    build: { minify: false }
   }
 })

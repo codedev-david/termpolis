@@ -817,6 +817,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * Flat there is no tier below, and the 2D map, with the watchdog notice, is the last step. Returns whether the 3D
    * map is still drawn.
    */
+  // DIAG (wip/drag-diag only): the governor's step down, asked for by the e2e during a drag.
+  ;(globalThis as unknown as { __dgStepDown: () => boolean }).__dgStepDown = () => onTierRequest('down')
   function onTierRequest(dir: 'down'): boolean {
     void dir
     // Not drawn: the 2D map already, or the renderer still being built (its first fit may find the buffer shrunk).

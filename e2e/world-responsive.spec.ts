@@ -35,6 +35,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
+import { progLines, type Prog as DiagProg } from './helpers/dragDiag'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
@@ -1510,6 +1511,8 @@ test.describe.serial('Lumopolis at every screen size', () => {
     if (!line) throw new Error(`no line of the world showed both ends in its close-up; tried ${lines.length} of ${lines.length > 12 ? '12 first' : 'them'}: ${tried.join('; ')}`)
     const { from, to } = line
     console.log(`[world-responsive] divider drag: line ${line.id}, both ends in view in its close-up, after ${tried.length} other line(s)${tried.length ? `: ${tried.join('; ')}` : ''}`)
+    // DIAG (wip/drag-diag-a21): the renderer's program log on for the drag.
+    await page.evaluate(() => { const g = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[] }; g.__dgProgs = []; g.__dragDiag = true })
     await page.evaluate(() => {
       const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __longObs?: PerformanceObserver; __worldPerf: { begin(): void } }
       w.__longTasks = []
@@ -1573,6 +1576,19 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const resizes = performance.getEntriesByName(resizeName, 'measure').filter((m) => m.startTime >= w.__benchAt).map((m) => ({ start: m.startTime, ms: m.duration }))
       return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames }
     }, [BUFFER_FIT_MEASURE, RESIZE_MEASURE, DRAG_AFTER_MS] as const)
+    // DIAG: the programs three made or released from the first move to DRAG_AFTER_MS after the mouse-up.
+    {
+      const d = await page.evaluate(() => { const g = window as unknown as { __dragDiag: boolean; __dgProgs?: unknown[]; __dgGl?: unknown }; g.__dragDiag = false; return { progs: (g.__dgProgs || []) as unknown[], gl: g.__dgGl || null } })
+      const ps = d.progs as DiagProg[]
+      const first = after.moves[0]
+      const inDrag = (p: DiagProg): boolean => p.t >= first && p.t <= after.upAt + DRAG_AFTER_MS
+      const made = ps.filter((p) => p.op === 'made' && inDrag(p))
+      const lines = [`GL ${JSON.stringify(d.gl)}`, `drag: programs made ${made.length}, released ${ps.filter((p) => p.op === 'released' && inDrag(p)).length}, builds ${ps.filter((p) => p.op === 'build' && inDrag(p)).length}, materials freed ${ps.filter((p) => p.op === 'free' && inDrag(p)).length}; tier ${after.tier}; moves ${after.moves.length}; up +${(after.upAt - first).toFixed(0)}`]
+      lines.push(...progLines(ps, first))
+      lines.push(`diag: moves ${after.moves.map((m) => (m - first).toFixed(0)).join(' ')}`)
+      console.log(lines.slice(0, 2).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join(String.fromCharCode(10)))
+    }
     // The fits named in the long tasks' window (fitsNamed), and the widest gap between the moves the page handled, the
     // release's after the last one included (widestGap).
     const named = fitsNamed(after.fits, after.moves[0], after.upAt + DRAG_AFTER_MS)
@@ -1635,6 +1651,56 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+    // DIAG (ruling 3): the governor's step down forced at the 20th of 40 moves of a drag back: the programs it makes and
+    // how long its frames take.
+    const tl: string[] = []
+    try {
+      const t0 = await page.evaluate(() => {
+        const g = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[]; __dgLT: Array<{ start: number; ms: number }>; __dgObs?: PerformanceObserver; __dgTier0: string; __termpolis_world: { drawn(): { perf: { tier: string } } } }
+        g.__dgProgs = []
+        g.__dgLT = []
+        g.__dgObs = new PerformanceObserver((l) => { for (const e of l.getEntries()) g.__dgLT.push({ start: e.startTime, ms: e.duration }) })
+        g.__dgObs.observe({ type: 'longtask', buffered: false })
+        g.__dgTier0 = g.__termpolis_world.drawn().perf.tier
+        g.__dragDiag = true
+        return performance.now()
+      })
+      const b2 = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
+      if (!b2) throw new Error('the divider has no box')
+      const x2 = b2.x + b2.width / 2
+      const y2 = b2.y + b2.height / 2
+      await page.mouse.move(x2, y2)
+      await page.mouse.down()
+      let stepAt = 0
+      for (let k = 1; k <= 40; k++) {
+        await page.mouse.move(x2 - (300 * k) / 40, y2)
+        if (k === 20) stepAt = await page.evaluate(() => { const t = performance.now(); (window as unknown as { __dgStepDown: () => boolean }).__dgStepDown(); return t })
+        await page.waitForTimeout(50)
+      }
+      await page.mouse.up()
+      const upAt = await page.evaluate(() => performance.now())
+      await page.waitForTimeout(DRAG_AFTER_MS)
+      const r = await page.evaluate((from) => {
+        const g = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[]; __dgLT: Array<{ start: number; ms: number }>; __dgObs?: PerformanceObserver; __dgTier0: string; __termpolis_world: { drawn(): { perf: { tier: string } } } }
+        for (const e of (g.__dgObs ? g.__dgObs.takeRecords() : [])) g.__dgLT.push({ start: e.startTime, ms: e.duration })
+        if (g.__dgObs) g.__dgObs.disconnect()
+        g.__dragDiag = false
+        const ms = performance.getEntriesByType('measure').filter((m) => m.startTime >= from && (m.name === 'dg:settier' || m.name === 'dg:batch-render')).map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
+        return { progs: g.__dgProgs, lts: g.__dgLT, ms, tier0: g.__dgTier0, tier1: g.__termpolis_world.drawn().perf.tier }
+      }, t0)
+      const ps = r.progs as DiagProg[]
+      const at = (t: number): string => (t - stepAt).toFixed(0)
+      tl.push(`tier step: ${r.tier0} -> ${r.tier1}, asked at move 20 (@0); programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length}, freed ${ps.filter((p) => p.op === 'free').length}; up @${at(upAt)}`)
+      tl.push(`tier step: setTier ${r.ms.filter((m) => m.name === 'dg:settier').map((m) => `@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none'}`)
+      const fr = r.ms.filter((m) => m.name === 'dg:batch-render')
+      tl.push(`tier step: batch+render frames over 8 ms ${fr.filter((m) => m.ms > 8).map((m) => `@${at(m.start)}+${m.ms.toFixed(0)}`).join(', ') || 'none'}; worst before the step ${Math.max(0, ...fr.filter((m) => m.start < stepAt).map((m) => m.ms)).toFixed(1)}, after ${Math.max(0, ...fr.filter((m) => m.start >= stepAt).map((m) => m.ms)).toFixed(1)}`)
+      tl.push(`tier step: long tasks ${r.lts.map((x) => `@${at(x.start)}+${x.ms.toFixed(0)}`).join(', ') || 'none'}`)
+      tl.push(...progLines(ps, stepAt))
+    } catch (e) {
+      tl.push(`tier step: failed ${String(e).slice(0, 300)}`)
+    }
+    console.log(tl.slice(0, 4).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+    fs.writeFileSync(test.info().outputPath('tier-diag.txt'), tl.join(String.fromCharCode(10)))
     await closeCard()
   })
 
