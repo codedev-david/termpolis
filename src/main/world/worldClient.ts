@@ -345,6 +345,12 @@ export function createWorldClient(
   }
 
   const onMessage = (tr: WorldHostTransport, m: WorldHostResponse): void => {
+    const t0 = performance.now()
+    try { onMessage0(tr, m) } finally {
+      ;((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ??= []).push([Date.now(), 'host ' + String((m as { kind?: unknown } | null)?.kind), Math.round(performance.now() - t0)])
+    }
+  }
+  const onMessage0 = (tr: WorldHostTransport, m: WorldHostResponse): void => {
     if (current !== tr || !m || typeof m !== 'object') return
     switch (m.kind) {
       case 'ready':

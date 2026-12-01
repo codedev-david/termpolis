@@ -3957,7 +3957,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     })
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
+  let __frames = 0
   function animate(): void {
+    const t0 = performance.now()
+    try { animate0() } finally {
+      const ms = performance.now() - t0
+      __frames++
+      if (ms > 40 || __frames <= 2) ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'r3.frame#' + __frames, Math.round(ms)])
+    }
+  }
+  function animate0(): void {
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return

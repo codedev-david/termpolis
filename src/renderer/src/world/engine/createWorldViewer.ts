@@ -365,6 +365,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   if (hasWebGL()) {
     const before = new Set(Array.from(container.children))
     try {
+      const __tc = performance.now()
+      queueMicrotask(() => { ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'viewer.r3 create (+sync after)', Math.round(performance.now() - __tc)]) })
       r3 = createThreeRenderer(container, {
         quality: quality === 'auto' && opts.startTier ? opts.startTier : quality,
         reducedMotion: reduced,
@@ -592,12 +594,16 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     const d = doc
     if (!d) return
     if (!r3) { drawFallback(d); return }
+    const __t0 = performance.now()
     const model = buildSceneModel(d, layers, { revealProposal, fogged })
+    ;((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'viewer.model ' + d.buildings.length, Math.round(performance.now() - __t0)])
     wireframes = model.buildings.filter((b) => b.look === 'wire').map((b) => b.id)
     outlined = model.buildings.filter((b) => b.outline).map((b) => b.id)
     fading = model.buildings.filter((b) => b.look === 'fading').map((b) => b.id)
     hot = model.buildings.filter((b) => b.heat > 0).map((b) => b.id)
+    const __t2 = performance.now()
     r3.draw(model, sceneText(d), layers.allLineLabels)
+    ;((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'viewer.draw', Math.round(performance.now() - __t2)])
     r3.setExploded(exploded)
     if (selection && kindOf(selection.id)) {
       const { focus } = focusFor(selection)

@@ -249,11 +249,19 @@ const __lag: Array<{ at: number; ms: number }> = []
   const t = setInterval(() => {
     const now = Date.now()
     const late = now - last - 100
-    if (late > 150) { __lag.push({ at: now, ms: late }); if (__lag.length > 300) __lag.shift() }
+    if (late > 60) { __lag.push({ at: now, ms: late }); if (__lag.length > 2000) __lag.shift() }
     last = now
   }, 100)
   ;(t as unknown as { unref?: () => void }).unref?.()
+  ;(globalThis as unknown as { __mainLag: typeof __lag }).__mainLag = __lag
 })()
+// DIAG (wip, never lands): a timeline of named events, [wall ms, label, duration ms?].
+const __ev = (l: string, ms?: number): void => {
+  const g = globalThis as unknown as { __mEv?: Array<[number, string, number?]> }
+  const a = (g.__mEv ??= [])
+  a.push(ms === undefined ? [Date.now(), l] : [Date.now(), l, Math.round(ms)])
+  if (a.length > 4000) a.shift()
+}
 const field = (args: unknown, name: string): unknown => (args && typeof args === 'object' ? (args as Record<string, unknown>)[name] : undefined)
 const absolute = (v: unknown): v is string => nonEmpty(v) && win32.isAbsolute(v)
 
@@ -303,6 +311,15 @@ export function registerWorldIpc(
   designer?: WorldDesigner,
   sources?: WorldSourcesDeps
 ): () => void {
+  {
+    // DIAG: every world:* handler's start and end on the timeline.
+    const real = ipc.handle.bind(ipc) as (ch: string, fn: (e: unknown, a?: unknown) => unknown) => void
+    ;(ipc as unknown as { handle: typeof real }).handle = (ch, fn) => real(ch, !ch.startsWith('world:') ? fn : async (e: unknown, a?: unknown) => {
+      const t = performance.now()
+      __ev('>' + ch)
+      try { return await fn(e, a) } finally { __ev('<' + ch, performance.now() - t) }
+    })
+  }
   const handler =
     (run: (root: string) => Promise<unknown>) =>
     async (_event: unknown, args?: unknown) => {
@@ -318,10 +335,16 @@ export function registerWorldIpc(
 
   // The pane's get: it may draw the first map from the listing while the first world is compiled (WP4a).
   ipc.handle('world:get', handler(async (root) => {
+    let t = performance.now()
     try { asker?.warm?.(root) } catch { /* readying the asker never fails an open */ }
+    __ev('get.warm', performance.now() - t)
     let aliasKeys: string[] | void = undefined
+    t = performance.now()
     try { aliasKeys = await asker?.prepare?.(root) } catch { /* nor does readying its annotations */ }
+    __ev('get.prepare', performance.now() - t)
+    t = performance.now()
     const doc = await client.get(root, { provisional: true })
+    __ev('get.client', performance.now() - t)
     // WP5 fix I5: the root's older keys go with the world (never saved), so the pane copies its saved views from them.
     return doc && Array.isArray(aliasKeys) && aliasKeys.length > 0 ? { ...doc, aliasKeys } : doc
   }))
@@ -421,14 +444,18 @@ export function registerWorldIpc(
   // A closed or reloading window must never break the host's event stream.
   const offProgress = client.onProgress((e) => {
     try {
+      const t = performance.now()
       win()?.webContents.send('world:progress', e)
+      __ev('send progress', performance.now() - t)
     } catch {
       // window gone
     }
   })
   const offUpdated = client.onUpdated((e) => {
     try {
+      const t = performance.now()
       win()?.webContents.send('world:updated', e)
+      __ev('send updated', performance.now() - t)
     } catch {
       // window gone
     }
@@ -690,7 +717,7 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
       // the world still opens; it refreshes on the next open instead of live
     }
     D.watch = Date.now()
-    D.lag = __lag.filter((l) => l.at > (D.entry as number) - 60_000)
+    D.lag = __lag.filter((l) => l.at > (D.entry as number) - 15_000)
     D.lagAll = __lag.length
     setTimeout(() => { D.after = Date.now() }, 0)
     const res: BuildItResult = { root, key, title, prompt: BUILD_PROMPT(title, key) }

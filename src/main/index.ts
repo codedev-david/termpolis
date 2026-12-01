@@ -2978,12 +2978,19 @@ void worldSettings.ready().then(tellWorldHostSettings)
  *  waits on the re-index alone, and notifyChanged never throws. Used by code ingest and by Build it (a new
  *  build folder is often outside git, so nothing else would watch it). True when a new watch started. */
 function watchRepoForGraphAndWorld(repoRoot: string): boolean {
+  const t0 = performance.now()
+  try { return watchRepoForGraphAndWorld0(repoRoot) } finally { ((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ??= []).push([Date.now(), 'watch.ensure', Math.round(performance.now() - t0)]) }
+}
+function watchRepoForGraphAndWorld0(repoRoot: string): boolean {
   return ensureRepoWatch(repoRoot, {
     ...fsBackedWatchDeps(
       fsWatch,
       (root, files) => {
+        const t1 = performance.now()
+        ;((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ??= []).push([Date.now(), 'watch.change ' + files.length])
         const reindexed = reindexWatchedChange(root, files, (f) => fsPromises.readFile(f, 'utf8'))
-        void Promise.resolve(reindexed).then(() => worldClient.notifyChanged(root, files))
+        ;((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ??= []).push([Date.now(), 'watch.reindex sync', Math.round(performance.now() - t1)])
+        void Promise.resolve(reindexed).then(() => { const t2 = performance.now(); worldClient.notifyChanged(root, files); ((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ??= []).push([Date.now(), 'watch.notify', Math.round(performance.now() - t2)]) })
         return reindexed
       },
       undefined,

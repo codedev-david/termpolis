@@ -194,7 +194,16 @@ export const GRAPHICS_FLAT = 'The graphics stopped again, so the map shows in 2D
 /** The notice once the 3D map never drew a frame, or the GPU could not hold its smallest buffer (look spec §5.3). */
 export const GRAPHICS_WATCHDOG = 'Lumopolis switched to the 2D map because this graphics card could not draw the 3D view.'
 
+// DIAG (wip, never lands): a timeline of named events, [wall ms, label, duration ms?].
+const __ev = (l: string, ms?: number): void => {
+  const g = globalThis as unknown as { __rEv?: Array<[number, string, number?]> }
+  const a = (g.__rEv ??= [])
+  a.push(ms === undefined ? [Date.now(), l] : [Date.now(), l, Math.round(ms)])
+  if (a.length > 4000) a.shift()
+}
 export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WIDTH, overlay = null, request, exportRequest }: WorldViewProps): JSX.Element {
+  const __r0 = performance.now()
+  useEffect(() => { __ev('wv.render+commit', performance.now() - __r0) })
   const { world, open, goHome, entries, listError, refresh, ticket, repoUpdate, repoBusy, repoTry, repoStopping, repoError, repoChanged, signIn, useToken, tryAgain, stopRepoUpdate, dismissRepoUpdate, clearRepoError } = useOpenWorld(root, request)
   const [tokenOpen, setTokenOpen] = useState(false)
   // The token dialog closed while its token is tried stops that try, as on the home (WP4b F-R6).
@@ -520,13 +529,17 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     }
     if (worldRoot === null) return
     const at = worldRoot
+    __ev('wv.get >')
     api.worldGet(at)
       .then((res) => {
+        __ev('wv.get < ' + (res.success ? (res.data ? 'doc ' + res.data.buildings.length + (res.data.provisional ? ' prov' : '') : 'none') : 'err'))
         if (!live) return
         if (!res.success) { setError(res.error); return }
         if (res.data) { setDoc(res.data); return }
         setMapping(true)
+        __ev('wv.compile >')
         return api.worldCompile(at).then((c) => {
+          __ev('wv.compile <')
           if (!live) return
           setMapping(false)
           // The compile is over, whatever it ended with: its last progress is not a run still going.
@@ -580,6 +593,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (mine(e)) setProgress({ stage: e.stage, pct: e.pct })
     })
     const offUpdated = window.termpolis.onWorldUpdated((e) => {
+      __ev('wv.updated')
       const at = rootRef.current
       if (!mine(e) || at === null) return
       // A saved world ends the run that made it; a run that goes on reports its progress again.

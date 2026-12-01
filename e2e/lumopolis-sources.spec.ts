@@ -305,7 +305,14 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
         const at = (g.__buildDiag?.click as number) ?? 0
         return { build: g.__buildDiag ?? null, long: (g.__longTasks ?? []).filter((l) => l.at > at - 60_000), longAll: (g.__longTasks ?? []).length }
       }).catch((e) => String(e))
-      console.log('[build diag] ' + JSON.stringify({ tClick, tClicked, tAssert, tGone, d }))
+      // The main process's loop from the click to now: Playwright's connection to the page is served on that thread.
+      const mainLag = await app.evaluate((_e, from) => ((globalThis as unknown as { __mainLag?: Array<{ at: number; ms: number }> }).__mainLag ?? []).filter((l) => l.at >= from), tClick).catch((e) => String(e))
+      const mEv = await app.evaluate((_e, from) => ((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
+      const rEv = await page.evaluate((from) => ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
+      const tLag = Date.now()
+      console.log('[build diag] ' + JSON.stringify({ tClick, tClicked, tAssert, tGone, tLag, d, mainLag }))
+      console.log('[build diag main] ' + JSON.stringify(mEv))
+      console.log('[build diag renderer] ' + JSON.stringify(rEv))
     }
 
     // The pane is on the build folder's world: the linked plan alone, every part still a wireframe.
