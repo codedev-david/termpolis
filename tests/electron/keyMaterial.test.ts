@@ -3770,15 +3770,85 @@ describe('detectorStart: each detector looks back for its own opener', () => {
     expect(detectorStart(plain, 0, 4096)).toBe(0)
   })
 
-  it('finds an opener that sits right at the edge of where it looks', () => {
-    // a PRIVATE KEY string that starts exactly where the search for one ends (the cut + 64): the
-    // BEGIN line before it is still found. (Dots, so no base64 run reaches back past the cut.)
-    const p1 = K.F.pkcs1_rsa
-    const head = `${prose(20)}\n${p1.slice(0, 8).join('\n')}\n`
+  // FLAKES R12: the edge case below once took K's PKCS#1 key, new every run, and that key's random
+  // base64 held `kty` about one run in 540. The JWK opener then reached 4 KB back from it, to 0,
+  // below the BEGIN line's start: an earlier start, which only screens more, so the scanner was
+  // right and the test's input was not fixed. Its key lines are now seeded (mulberry32).
+  const seededBytes = (seed: number, n: number): Buffer => {
+    let a = seed >>> 0
+    const out = Buffer.alloc(n)
+    for (let i = 0; i < n; i++) {
+      a = (a + 0x6d2b79f5) >>> 0
+      let t = a
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      out[i] = ((t ^ (t >>> 14)) >>> 0) & 255
+    }
+    return out
+  }
+  /** A PKCS#1 key's BEGIN line and its first seven 64-character lines, after `lines` of prose, then
+   *  dots to a PRIVATE KEY string that starts exactly where the search for one ends (the cut + 64).
+   *  (Dots, so no base64 run reaches back past the cut.) */
+  const atEdge = (body: string[], lines = 20, tail = seededBytes(7, 300)): { text: string; from: number; head: string } => {
+    const head = `${prose(lines)}\n-----BEGIN RSA PRIVATE KEY-----\n${body.join('\n')}\n`
     const from = head.length + 10
-    const text = head + '.'.repeat(from + 64 - head.length) + 'PRIVATE KEY' + '\n' + wrap(randomBytes(300).toString('base64')).join('\n')
+    const text = head + '.'.repeat(from + 64 - head.length) + 'PRIVATE KEY' + '\n' + wrap(tail.toString('base64')).join('\n')
+    return { text, from, head }
+  }
+  const keyLines = (seed: number): string[] => Buffer.concat([Buffer.from('308204a40201000282010100', 'hex'), seededBytes(seed, 400)]).toString('base64').slice(0, 7 * 64).match(/.{64}/g) as string[]
+
+  it('finds an opener that sits right at the edge of where it looks', () => {
+    // the BEGIN line before the PRIVATE KEY string at the edge is still found, and with no other
+    // opener in reach it is where the detectors start
+    const { text, from, head } = atEdge(keyLines(1))
+    expect(head).not.toMatch(/kty|RSAKeyValue/)
     expect(text.indexOf('PRIVATE KEY', from)).toBe(from + 64)
     expect(detectorStart(text, from, 1)).toBe(text.indexOf('PRIVATE KEY') - 64)
+  })
+
+  it("pin: a `kty` in a key's base64 (the CI flip's pattern) reaches the start 4 KB further back than the BEGIN line: never later (FLAKES R12)", () => {
+    // the line an offline sweep found with `kty` in it; the CI run read 0 where 1261 was asked
+    const body = keyLines(1)
+    body[3] = 'ofVhChd/C7dOhAsyJVHoyaktykV8KG4RUOzlgD8jhwhtxHF9GHS6oYWtGgae6Qlg'
+    const { text, from, head } = atEdge(body)
+    const begin = text.indexOf('PRIVATE KEY') - 64
+    expect(begin).toBe(1261)
+    expect(head.indexOf('kty')).toBeLessThan(4096)
+    expect(detectorStart(text, from, 1)).toBe(0)
+    // further down a longer text, the JWK opener's own reach is where it starts
+    const long = atEdge(body, 150)
+    const k = long.head.lastIndexOf('kty')
+    expect(k - 4096).toBeGreaterThan(0)
+    expect(detectorStart(long.text, long.from, 1)).toBe(k - 4096)
+  })
+
+  it('pin: over 3000 seeds, the BEGIN line at the edge is always found, and the start is the nearest reach of the openers in the text (FLAKES R12)', () => {
+    let plain = 0
+    let withKty = 0
+    let positive = 0
+    for (let seed = 1; seed <= 3000; seed++) {
+      const body = keyLines(seed)
+      // every other seed has a `kty` set into one of its lines, at a seeded place
+      if (seed % 2 === 0) {
+        const [line, at] = [seededBytes(seed ^ 0x55, 1)[0] % 7, seededBytes(seed ^ 0xaa, 1)[0] % 62]
+        body[line] = body[line].slice(0, at) + 'kty' + body[line].slice(at + 3)
+      }
+      const { text, from, head } = atEdge(body, 20 + (seed % 130), seededBytes(seed + 100000, 300))
+      const begin = text.indexOf('PRIVATE KEY') - 64
+      const k = head.lastIndexOf('kty')
+      const start = detectorStart(text, from, 1)
+      expect(start, `seed ${seed}`).toBeLessThanOrEqual(begin)
+      expect(start, `seed ${seed}`).toBe(k === -1 ? begin : Math.max(0, Math.min(begin, k - 4096)))
+      if (k === -1) plain++
+      else {
+        withKty++
+        if (start > 0) positive++
+      }
+    }
+    // both sides are met, and the JWK reach is seen short of the text's start
+    expect(plain).toBeGreaterThan(1000)
+    expect(withKty).toBeGreaterThan(1000)
+    expect(positive).toBeGreaterThan(100)
   })
 
   it('looks back for kty, RSAKeyValue, OpenVPN, Private-Lines and a base64 run the cut is in', () => {

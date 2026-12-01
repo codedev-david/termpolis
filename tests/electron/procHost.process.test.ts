@@ -42,12 +42,16 @@ beforeAll(() => {
   // The same tree, but its grandchild shrugs off SIGTERM, so only the SIGKILL after the grace (on
   // Windows, taskkill /T /F) ends it. It says so in files next to the pid file: `.ready` once its
   // SIGTERM handler is on, `.term` when a SIGTERM reaches it, and `.beat` every 50 ms after that.
+  // `.term` and each beat are written to a temp file and renamed over, so the file always holds a
+  // whole time (FLAKES R12): written in place, a SIGKILL between writeFileSync's truncating open and
+  // its write left `.beat` empty, read as 0.
   writeFileSync(join(dir, 'grandchild.cjs'), [
-    "const { writeFileSync } = require('fs')",
+    "const { renameSync, writeFileSync } = require('fs')",
     'const base = process.argv[2]',
+    "const put = (ext) => { writeFileSync(base + ext + '.tmp', String(Date.now())); renameSync(base + ext + '.tmp', base + ext) }",
     "process.on('SIGTERM', () => {",
-    "  writeFileSync(base + '.term', String(Date.now()))",
-    "  setInterval(() => writeFileSync(base + '.beat', String(Date.now())), 50)",
+    "  put('.term')",
+    "  setInterval(() => put('.beat'), 50)",
     '})',
     "writeFileSync(base + '.ready', '')",
     'setTimeout(() => {}, 120000)',
@@ -182,6 +186,7 @@ describe('a labelling exec with tree, on real processes', () => {
       // died: nothing but the SIGKILL after the grace could have ended it. Windows sends no SIGTERM.
       const termAt = Number(readFileSync(`${pidFile}.term`, 'utf8'))
       const beatAt = Number(readFileSync(`${pidFile}.beat`, 'utf8'))
+      expect(termAt).toBeGreaterThan(0)
       expect(beatAt).toBeGreaterThan(termAt)
     }
   }, 60_000)
