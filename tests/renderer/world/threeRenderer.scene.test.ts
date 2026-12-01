@@ -47,7 +47,7 @@ describe('threeRenderer scene build', () => {
     expect(gl.args).toEqual([{ antialias: false }]) // the city is drawn into the composer's targets, never the canvas
     expect(gl.pixelRatios).toEqual([1])
     expect(gl.sizes[0]).toEqual([800, 600])
-    expect(gl.toneMapping).toBe(THREE.ACESFilmicToneMapping)
+    expect(gl.toneMapping).toBe(THREE.NoToneMapping) // the colour key: the output pass tones (threeRenderer.colourKey.test.ts)
     expect(gl.info.autoReset).toBe(false)
     expect(gl.transparentSort).toBeTypeOf('function')
     expect(host.contains(r.canvas)).toBe(true)

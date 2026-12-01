@@ -104,6 +104,7 @@ export class FakeWebGLRenderer {
   }
   toneMapping = 0
   toneMappingExposure = 1
+  outputColorSpace = 'srgb' // three's default (SRGBColorSpace)
   readonly sizes: Array<[number, number]> = []
   readonly pixelRatios: number[] = []
   /** The drawing buffer [across, down] after each setSize or setPixelRatio (each of which sizes it, as in three.js). */
@@ -211,7 +212,10 @@ export class FakeEffectComposer {
   /** As the real one: the render pass draws the scene (the bloom and output passes add full-screen quads). */
   render(): void {
     this.renders++
-    for (const p of this.passes) if (p instanceof FakeRenderPass) this.renderer.render(p.scene, p.camera)
+    for (const p of this.passes) {
+      if (p instanceof FakeRenderPass) this.renderer.render(p.scene, p.camera)
+      else if (p instanceof FakeOutputPass) p.render(this.renderer)
+    }
   }
   dispose(): void { this.disposed++ }
 }
@@ -242,7 +246,10 @@ export class FakeUnrealBloomPass {
 export class FakeOutputPass {
   enabled = true
   disposed = 0
+  /** The renderer's tone mapping and output colour space each time the pass drew. */
+  readonly drawnWith: Array<{ toneMapping: number; outputColorSpace: string }> = []
   constructor() { gpu.outputPasses.push(this) }
+  render(r: FakeWebGLRenderer): void { this.drawnWith.push({ toneMapping: r.toneMapping, outputColorSpace: r.outputColorSpace }) }
   setSize(): void {}
   dispose(): void { this.disposed++ }
 }
