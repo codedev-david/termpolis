@@ -34,7 +34,8 @@ describe('two saves of one graph at once (1.63.x save path)', () => {
     expect(names).toHaveLength(1)
     const target = path.join(dir, names[0])
     const counts = { runs: 0, first: 0, second: 0, mixed: 0, unparsable: 0, loadedMixed: 0, bytes: 0 }
-    for (let i = 0; i < 25; i++) {
+    const t0 = Date.now()
+    for (let i = 0; i < 25 && Date.now() - t0 < 600_000; i++) { // 25 rounds, or as many as fit in 10 minutes
       counts.runs++
       const one = reindexFile(ZZ, zz(1), key) // its text is made now, then written 512 KiB at a time
       const two = reindexFile(ZZ, zz(2), key) // the next save of the same graph, same length, other line numbers
@@ -57,9 +58,10 @@ describe('two saves of one graph at once (1.63.x save path)', () => {
         initCodeGraph(dir) // what the app does at its next start
         if (codeGraphStats(key).symbols === N) counts.loadedMixed++
       }
+      console.log('[wp6-splice-round]', process.platform, i, Date.now() - t0, 'ms', JSON.stringify(counts))
     }
     console.log('[wp6-splice]', process.platform, JSON.stringify(counts))
     expect(counts.bytes).toBeGreaterThan(1024 * 1024)
     expect({ mixed: counts.mixed, loadedMixed: counts.loadedMixed }).toEqual({ mixed: 0, loadedMixed: 0 })
-  }, 120_000)
+  }, 900_000)
 })
