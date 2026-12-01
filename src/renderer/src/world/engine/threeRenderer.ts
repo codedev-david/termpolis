@@ -1028,6 +1028,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * and nothing outside a frame woke the loop (null otherwise).
    */
   let restAt: number | null = null
+  // R16 TRACE (wip only): the rest-no-quiet mutant's restAt beside the real one, and the open run of frames neither
+  // moving nor quiet (a search or a settle under way with nothing moving).
+  let mrest: number | null = null
+  let streak: { from: number; to: number; why: string } | null = null
+  const tr = (m: string): void => { console.log(`[r16 trace] ${m}`) }
   /** The last frame moved a name (showNames), for restHeld. */
   let namesMoved = false
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
@@ -3932,6 +3937,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!drawing) {
       changed = true
       restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so
+      mrest = null
+      if (streak) { tr(`streak ${streak.from}..${streak.to} (${streak.why}) ended by a wake outside a frame: ${(new Error().stack ?? '').slice(0, 600)}`); streak = null }
     }
     if (raf !== 0 || !started || disposed || paused || lost) return
     // The loop slept: the next gap is the sleep, not a frame. (A wake from inside a frame only asks for the next one.)
@@ -4214,6 +4221,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    {
+      const quiet = framingQuiet()
+      mrest = !moving ? mrest ?? frameNo : null
+      if (!moving && !quiet) {
+        const why = `looking=${looking ? (looking.paused ? 'paused' : 'on') : 'no'} settle=${timers.settle !== null} flying=${rig.flying()} changes=${changes.active()}`
+        if (streak) streak.to = frameNo
+        else streak = { from: frameNo, to: frameNo, why }
+      } else if (streak) {
+        tr(`streak ${streak.from}..${streak.to} (${streak.why}) ended by frame ${frameNo}: moving=${moving} names=${namesMoved} quiet=${quiet}`)
+        streak = null
+      }
+      if (quiet && mrest !== restAt) tr(`DIVERGE frame ${frameNo}: restAt=${restAt} mutant=${mrest}`)
+    }
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**
