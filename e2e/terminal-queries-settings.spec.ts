@@ -76,6 +76,35 @@ process.stdout.write('QUERY' + 'LOOP-READY\\r\\n')
 
 interface Result { keys: Array<{ key: string; ms: number; answered: boolean }>; stray: number }
 
+/** Thirty keys, none of them 'q' (which ends the program). Each phase types the same ones. */
+const KEYS = 'abcdefghijklmnoprstuvwxyz01234'
+
+const quantile = (xs: number[], q: number): number => {
+  const s = [...xs].sort((a, b) => a - b)
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil(s.length * q) - 1))]
+}
+const summary = (xs: number[]): { n: number; p50: number; p95: number; max: number } =>
+  ({ n: xs.length, p50: quantile(xs, 0.5), p95: quantile(xs, 0.95), max: quantile(xs, 1) })
+
+/**
+ * The run's own noise for "Settings open is slower than mounted": how far the p95 of `open` can exceed the p95 of
+ * `mounted` by chance alone. Pool both, split the pool at random into groups of the same sizes, and take the difference
+ * of the two p95s; the noise is the 99.9th percentile of 10000 such splits (a permutation test, one-sided, p < 0.001).
+ * Seeded, so a run is repeatable from its logged numbers. Same distribution: never red in 300 simulated runs; every key
+ * 20 ms slower than mounted: red in all of them.
+ */
+function p95Noise(mounted: number[], open: number[]): number {
+  let seed = 0x2545f491
+  const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32 }
+  const diffs: number[] = []
+  for (let i = 0; i < 10_000; i++) {
+    const pool = [...mounted, ...open]
+    for (let j = pool.length - 1; j > 0; j--) { const k = Math.floor(rnd() * (j + 1)); [pool[j], pool[k]] = [pool[k], pool[j]] }
+    diffs.push(quantile(pool.slice(0, open.length), 0.95) - quantile(pool.slice(open.length), 0.95))
+  }
+  return quantile(diffs, 0.999)
+}
+
 async function launch(): Promise<{ app: ElectronApplication; page: Page; dir: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-termquery-'))
   fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], defaultShell: 'bash', viewMode: 'tabs' }))
@@ -146,41 +175,55 @@ test.describe.serial('terminal queries with Settings open', () => {
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   })
 
-  test('1. with the pane mounted, every key is answered once and at once', async () => {
-    await typeKeys('abcde')
-    const r = result()
-    expect(r.keys.every((k) => k.answered), JSON.stringify(r.keys)).toBe(true)
-    expect(r.stray).toBe(0)
+  let mountedBefore: number[] = []
+  let settingsOpen: number[] = []
+
+  test('1. with the pane mounted, every key is answered once', async () => {
+    const from = result().keys.length
+    await typeKeys(KEYS)
+    const keys = result().keys.slice(from)
+    mountedBefore = keys.map((k) => k.ms)
+    console.log(`[termquery e2e] ${process.platform} mounted before Settings: ${JSON.stringify(summary(mountedBefore))} ms ${JSON.stringify(mountedBefore)}`)
+    expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
+    expect(result().stray).toBe(0)
   })
 
-  test('2. with Settings open (no pane anywhere), every key is still answered, at typing speed', async () => {
+  test('2. with Settings open (no pane anywhere), every key is still answered', async () => {
     await page.locator('button[title="Settings"]').first().click()
     await expect(page.locator('h1:has-text("Settings")')).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('.xterm')).toHaveCount(0) // the premise: no pane is mounted
     const from = result().keys.length
-    await typeKeys('settingsopen')
+    await typeKeys(KEYS)
     const keys = result().keys.slice(from)
+    settingsOpen = keys.map((k) => k.ms)
+    // Logged before any assertion, so a red run (the base: about 1000 ms a key) still prints its numbers.
+    console.log(`[termquery e2e] ${process.platform} Settings open: ${JSON.stringify(summary(settingsOpen))} ms ${JSON.stringify(settingsOpen)}`)
     expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
-    const ms = keys.map((k) => k.ms).sort((a, b) => a - b)
-    const p95 = ms[Math.min(ms.length - 1, Math.ceil(ms.length * 0.95) - 1)]
-    console.log(`[termquery e2e] ${process.platform} Settings open: answer ms ${JSON.stringify(ms)} p95 ${p95}`)
-    // Unanswered, each key waits the full 1000 ms; answered off the main thread, a few ms. 400 leaves room for a slow
-    // runner and still fails every key of the old behaviour.
-    expect(p95).toBeLessThan(400)
     expect(result().stray).toBe(0)
   })
 
-  test('3. closing Settings remounts the pane, which replays the queries and answers none of them', async () => {
-    expect((await output()).split('\x1b[6n').length - 1).toBeGreaterThanOrEqual(17) // the history holds them
+  test('3. closing Settings remounts the pane, which replays the queries and answers none of them; Settings open is no slower than mounted', async () => {
+    expect((await output()).split('\x1b[6n').length - 1).toBeGreaterThanOrEqual(2 * KEYS.length) // the history holds them
     await page.locator('button[title="Settings"]').first().click()
     await expect(page.locator('.xterm').first()).toBeVisible({ timeout: 10_000 })
     await page.waitForTimeout(3000) // a replay's answers, if any, have arrived
     expect(result().stray).toBe(0)
-    await typeKeys('xyz') // and the remounted pane leaves the answers to the model: once each
+    const from = result().keys.length
+    await typeKeys(KEYS) // and the remounted pane leaves the answers to the model: once each
     await page.waitForTimeout(1500)
-    const r = result()
-    expect(r.keys.slice(-3).every((k) => k.answered)).toBe(true)
-    expect(r.stray).toBe(0)
+    const keys = result().keys.slice(from)
+    const mountedAfter = keys.map((k) => k.ms)
+    expect(keys.every((k) => k.answered), JSON.stringify(keys)).toBe(true)
+    expect(result().stray).toBe(0)
+
+    // No absolute bar: Settings open must answer as fast as the same loop does with the pane mounted, in this run, on
+    // this runner. Its p95 may exceed the mounted p95 by no more than this run's own noise.
+    const mounted = [...mountedBefore, ...mountedAfter]
+    const noise = p95Noise(mounted, settingsOpen)
+    const verdict = { os: process.platform, mountedBefore: summary(mountedBefore), mountedAfter: summary(mountedAfter), mounted: summary(mounted), settingsOpen: summary(settingsOpen), p95Excess: quantile(settingsOpen, 0.95) - quantile(mounted, 0.95), noise }
+    console.log(`[termquery e2e] verdict ${JSON.stringify(verdict)}`)
+    expect(verdict.p95Excess, JSON.stringify(verdict)).toBeLessThanOrEqual(noise)
+
     await write('q')
     await expect.poll(output, { timeout: 10_000 }).toContain('BYE')
     expect(result().stray).toBe(0)
