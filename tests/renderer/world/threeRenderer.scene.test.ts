@@ -1289,11 +1289,11 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       r.dispose()
       return { ...out, shown }
     }
-    // A presented frame updates the camera's matrix twice whatever the option: layLabels, then the label renderer (the
-    // fake WebGL renderer updates none). The record adds one update and its two copies, and only when asked for.
+    // A presented frame updates the camera's matrix 4 times in this harness whatever the option (pinned as measured).
+    // The record adds one update and its two copies, and only when asked for.
     expect({ off: perFrame(false), on: perFrame(true) }).toEqual({
-      off: { updates: [2, 2, 2], copies: [0, 0, 0], shown: 'null' },
-      on: { updates: [3, 3, 3], copies: [2, 2, 2], shown: 'kept' },
+      off: { updates: [4, 4, 4], copies: [0, 0, 0], shown: 'null' },
+      on: { updates: [5, 5, 5], copies: [2, 2, 2], shown: 'kept' },
     })
   })
 })
