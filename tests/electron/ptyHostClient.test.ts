@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { PtyHostReply, PtyHostRequest } from '../../src/main/ptyHost'
+import { resolvePalette } from '../../src/shared/terminalQueries'
 import {
   HOST_LOST_NOTE,
   READY_TIMEOUT_MS,
@@ -24,6 +25,8 @@ import {
   ptyHostDisabledByEnv,
   ptyHostReady,
   ptyHostTerminalCount,
+  setHostPtyPalette,
+  setPtyHostAppMouse,
   setPtyHostSpawner,
   shutdownPtyHost,
   spawnInPtyHost,
@@ -416,5 +419,40 @@ describe('ptyHostClient: the direct typing line (1.61.0)', () => {
     t.reply({ kind: 'exit', key: 1, code: 0 })
     gateHostPty(p, 0)
     expect(t.sent.filter((m) => m.kind === 'gate')).toHaveLength(1)
+  })
+})
+
+describe('ptyHostClient: the answers of a terminal in the host (TERMQUERY)', () => {
+  const PAL = resolvePalette({ background: '#123456' })
+
+  it('a spawn carries its palette, and a palette after it reaches that terminal until it exits', () => {
+    const t = readyHost()
+    const p = spawnInPtyHost('pwsh', [], OPTS, { answers: { palette: PAL } })
+    expect(t.sent[0]).toEqual({ kind: 'spawn', key: 1, file: 'pwsh', args: [], opts: OPTS, answers: { palette: PAL } })
+    setHostPtyPalette(p, PAL)
+    setHostPtyPalette({ write: () => {} }, PAL) // a pty in main has its own route
+    expect(t.sent.filter((m) => m.kind === 'answers')).toEqual([{ kind: 'answers', key: 1, palette: PAL }])
+    t.reply({ kind: 'exit', key: 1, code: 0 })
+    setHostPtyPalette(p, PAL)
+    expect(t.sent.filter((m) => m.kind === 'answers')).toHaveLength(1)
+  })
+
+  it('the mouse setting goes to a ready host now, and to a host that becomes ready later; off is not resent on ready', () => {
+    const t = fakeTransport()
+    setPtyHostSpawner(() => t)
+    setPtyHostAppMouse(true) // no host yet: kept
+    startPtyHost({})
+    expect(t.sent.filter((m) => m.kind === 'app-mouse')).toEqual([])
+    t.reply({ kind: 'ready' })
+    expect(t.sent.filter((m) => m.kind === 'app-mouse')).toEqual([{ kind: 'app-mouse', allow: true }])
+    setPtyHostAppMouse(false)
+    expect(t.sent.filter((m) => m.kind === 'app-mouse').at(-1)).toEqual({ kind: 'app-mouse', allow: false })
+
+    _resetPtyHostClientForTests()
+    const t2 = fakeTransport()
+    setPtyHostSpawner(() => t2)
+    startPtyHost({})
+    t2.reply({ kind: 'ready' })
+    expect(t2.sent.filter((m) => m.kind === 'app-mouse')).toEqual([])
   })
 })
