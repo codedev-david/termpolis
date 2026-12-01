@@ -278,6 +278,7 @@ const cg = vi.hoisted(() => ({
   graphStale: vi.fn((_key: string) => false),
   graphLoaded: vi.fn(async (_key: string, _ms: number) => true),
   openedInPane: vi.fn(async (_root: string) => {}),
+  activateAfter: vi.fn((_root: string) => vi.fn(async () => {})),
   GRAPH_LOAD_WAIT_MS: 3000,
   resolveCodeRefs: vi.fn(() => [{ symbol: 'foo', file: 'a.ts' }]),
   resolveToken: vi.fn(() => ({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })),
@@ -619,6 +620,7 @@ beforeEach(() => {
   cg.codeSymbols.mockReturnValue([{ name: 'sym' }])
   cg.codeGraphStats.mockReturnValue({ symbols: 3, edges: 1 })
   cg.graphKeyForRoot.mockImplementation((r: string) => `key:${r}`)
+  cg.activateAfter.mockImplementation((_root: string) => vi.fn(async () => {}))
   cg.resolveCodeRefs.mockReturnValue([{ symbol: 'foo', file: 'a.ts' }])
   cg.resolveToken.mockReturnValue({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })
   ledger.metricsSummary.mockReturnValue({ recalls: 1 })
@@ -4771,5 +4773,89 @@ describe('the saved-notes pass and the app quitting', () => {
     onBeforeQuit!()
     expect(d.stopped()).toBe(true)
     expect(world.client.dispose).toHaveBeenCalled() // the Lumopolis world process stops with the app
+  })
+})
+
+// WP6 fix round 6: the world's background index (indexInBackground) and the load's rebuild.
+describe('W6: the background index of a first world, and the rebuild a load schedules', () => {
+  /** The rebuild a reload hands the code graph (brain:import, as at startup). */
+  async function loadRebuild(): Promise<(root: string) => Promise<void>> {
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/in/brain.zip'] })
+    fsMock.readFileSync.mockReturnValueOnce(Buffer.from('ZIPDATA') as any)
+    await invoke('brain:import')
+    return ((cg.initCodeGraph.mock.calls.at(-1) as unknown[])[1] as { rebuild: (root: string) => Promise<void> }).rebuild
+  }
+  /** The next graph snapshot has no files: the world lists the folder, then main indexes it in the background. */
+  const unindexed = (): void => { cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] }) }
+  /** The next build is held until the function returned is called. */
+  function heldBuild(): () => void {
+    let finish!: (v: unknown) => void
+    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
+    return () => finish({ symbols: 1, edges: 0 })
+  }
+  const rootsBuilt = (): Array<[string, string]> =>
+    cg.buildCodeGraph.mock.calls.map((c) => [(c as unknown as [{ root: string }, string])[0].root, (c as unknown as [unknown, string])[1]])
+
+  it("W6-1: the load's rebuild is a background build, which never makes its folder the active project", async () => {
+    const rebuild = await loadRebuild()
+    cg.buildCodeGraph.mockClear()
+    await rebuild('/imported/bg')
+    expect(cg.buildCodeGraph).toHaveBeenCalledWith(expect.objectContaining({ root: '/imported/bg', background: true }), 'key:/imported/bg')
+    expect(cg.activateAfter).not.toHaveBeenCalled()
+  })
+
+  it("pin: W6-1: a first world's index and Rebuild are the user's builds", async () => {
+    unindexed()
+    await world.opts.snapshot('/repos/mine')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    await invoke('code-graph:build', { repoRoot: '/repos/mine2' })
+    expect(cg.buildCodeGraph.mock.calls.map((c) => (c as unknown as [{ background?: boolean }])[0].background === true)).toEqual([false, false])
+  })
+
+  it('W6-1: a first world that joins the background build of its folder makes it the active project once that build ends', async () => {
+    const rebuild = await loadRebuild()
+    cg.buildCodeGraph.mockClear()
+    const finish = heldBuild()
+    const bg = rebuild('/repos/joined')
+    unindexed()
+    await world.opts.snapshot('/repos/joined')
+    await vi.waitFor(() => expect(cg.activateAfter).toHaveBeenCalledWith('/repos/joined'))
+    const activate = cg.activateAfter.mock.results[0].value as ReturnType<typeof vi.fn>
+    await new Promise((r) => setTimeout(r, 5))
+    expect({ builds: rootsBuilt(), activated: activate.mock.calls.length }).toEqual({ builds: [['/repos/joined', 'key:/repos/joined']], activated: 0 })
+    finish()
+    await bg
+    await vi.waitFor(() => expect(activate).toHaveBeenCalledTimes(1))
+    expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1)
+  })
+
+  it("W6-2: a pane folder set aside while a sibling of its key builds gets its own build, after the sibling's", async () => {
+    cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === '/repos/sib' ? 'key:sib' : `key:${r}`))
+    const finish = heldBuild()
+    unindexed()
+    await world.opts.snapshot('/repos/SIB')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    unindexed()
+    await world.opts.snapshot('/repos/sib') // the pane opens `sib`: SIB's graph is set aside
+    await new Promise((r) => setTimeout(r, 5))
+    expect(rootsBuilt()).toEqual([['/repos/SIB', 'key:sib']]) // queued behind SIB's build, never beside it
+    finish()
+    await vi.waitFor(() => expect(rootsBuilt()).toEqual([['/repos/SIB', 'key:sib'], ['/repos/sib', 'key:sib']]))
+    expect(cg.activateAfter).not.toHaveBeenCalled()
+  })
+
+  it("W6-2: a background rebuild of a sibling's folder queued behind a first world's build is a background build", async () => {
+    cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === '/repos/sib2' ? 'key:sib2' : `key:${r}`))
+    const rebuild = await loadRebuild()
+    cg.buildCodeGraph.mockClear()
+    const finish = heldBuild()
+    unindexed()
+    await world.opts.snapshot('/repos/sib2')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    const bg = rebuild('/repos/SIB2')
+    finish()
+    await bg
+    const flags = cg.buildCodeGraph.mock.calls.map((c) => [(c as unknown as [{ root: string; background?: boolean }])[0].root, (c as unknown as [{ background?: boolean }])[0].background === true])
+    expect(flags).toEqual([['/repos/sib2', false], ['/repos/SIB2', true]])
   })
 })
