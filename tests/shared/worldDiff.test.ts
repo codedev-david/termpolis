@@ -146,4 +146,62 @@ describe('sameParts', () => {
       expect(sameParts(copy(grownDoc), after), what).toBe(false)
     }
   })
+
+  // LOOK-A2.1 (r3): the late CI world was taken for another world because its layout listed the same positions in
+  // another order. A compile that adds a part writes the kept places first and the new one after them (layoutWorld);
+  // the status-only recompile after it keeps every place, so it writes them all in id order. The parts, and every list
+  // of them, are compared as sets keyed by id: only what stands where counts, never the order a compile wrote it in.
+  /** The grown world with a second district, a building of two files, a second line and a second outside part. */
+  const wider = (): WorldDoc => {
+    const d = copy(grownDoc)
+    d.districts.push({ ...d.districts[0], id: 'd2', members: ['b5', 'b6'] })
+    d.buildings.push(bldg(d, 'b5', { districtId: 'd2', members: ['src/b5/a.ts', 'src/b5/b.ts'] }), bldg(d, 'b6', { districtId: 'd2', members: ['src/b6.ts'] }))
+    d.edges.push({ ...d.edges[0], id: 'e2', from: 'b5', to: 'b6' })
+    d.externals.push({ id: 'x2', name: 'Codex', kind: 'agent', fog: false })
+    d.layout.positions = { ...d.layout.positions, d2: [70, 0, 0], b5: [72, 0, 3], b6: [66, 0, -2], x1: [90, 2, 0], x2: [-90, 2, 0] }
+    return d
+  }
+  const reversedKeys = <T>(r: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(r).reverse())
+
+  it('the same places written in another order are the same parts (the late CI world, r3)', () => {
+    const before = wider()
+    const after = wider()
+    after.layout = { ...after.layout, positions: reversedKeys(after.layout.positions) }
+    expect(Object.keys(after.layout.positions)).not.toEqual(Object.keys(before.layout.positions))
+    expect(sameParts(before, after)).toBe(true)
+  })
+
+  it('every list of parts in another order is the same parts: districts, buildings, lines, outside parts and members', () => {
+    const reorders: Array<[string, (d: WorldDoc) => void]> = [
+      ['districts', (d) => { d.districts.reverse() }],
+      ['a district\'s members', (d) => { d.districts[1].members.reverse() }],
+      ['buildings', (d) => { d.buildings.reverse() }],
+      ['a building\'s members', (d) => { d.buildings[4].members.reverse() }],
+      ['lines', (d) => { d.edges.reverse() }],
+      ['outside parts', (d) => { d.externals.reverse() }]
+    ]
+    for (const [what, reorder] of reorders) {
+      const after = wider()
+      reorder(after)
+      expect(JSON.stringify(after), what).not.toBe(JSON.stringify(wider()))
+      expect(sameParts(wider(), after), what).toBe(true)
+    }
+  })
+
+  it('pin: a part moved, however little, is not the same parts, in whatever order the places are written', () => {
+    for (const id of ['b5', 'd2', 'x2']) {
+      const after = wider()
+      const [x, y, z] = after.layout.positions[id]
+      after.layout = { ...after.layout, positions: reversedKeys({ ...after.layout.positions, [id]: [x + 0.01, y, z] }) }
+      expect(sameParts(wider(), after), id).toBe(false)
+    }
+  })
+
+  it('pin: a building\'s floors are compared in order, bottom floor first: floors swapped are another building', () => {
+    const before = wider()
+    before.buildings[0].floors = [{ name: 'Ground', tech: [], members: ['src/main/index.ts'] }, { name: 'Top', tech: [], members: ['src/main/top.ts'] }]
+    const after = copy(before)
+    after.buildings[0].floors.reverse()
+    expect(sameParts(before, after)).toBe(false)
+  })
 })
