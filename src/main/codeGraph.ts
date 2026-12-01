@@ -396,7 +396,15 @@ function confineSaved(key: string, st: GraphState, gen: number, savedRoot?: stri
       else if (savedRoot !== undefined) scheduleRebuild(key, savedRoot, gen, epoch)
       return
     }
-    if (empty) return
+    if (empty) {
+      // Nothing of a legacy graph is left (W7-5): when every folder its paths name was removed (W7-4), its saved file is
+      // removed too, as one of this format is (W6-4), so no launch confines it again. Kept while a folder is there.
+      const named = [...new Set(files.map((file) => projectFolderOf(file, key)).filter((at): at is string => at !== null))]
+      if (named.length > 0 && (await everyRemoved(named)) && current()) {
+        await fsp.unlink(path.join(dir as string, graphFileFor(key)))
+      }
+      return
+    }
     // A legacy graph names no folder. Its paths name one (W5-5): more than one, or one beside another folder of the
     // same key (`repo` and `Repo` where names fold case), and which is the project is not known, so it is set aside.
     // Spellings of one folder (`Repo` and `repo` where the disk folds case) are one folder: grouped by real path (a
@@ -419,6 +427,12 @@ function confineSaved(key: string, st: GraphState, gen: number, savedRoot?: stri
     if (loading.get(key) === job) loading.delete(key)
   })
   loading.set(key, job)
+}
+
+/** Whether every folder of `folders` was removed (removedFolder), each checked in turn. */
+async function everyRemoved(folders: string[]): Promise<boolean> {
+  for (const at of folders) if (!(await removedFolder(at))) return false
+  return true
 }
 
 /** Paths whose real path confineSaved checks at once: enough to keep libuv's pool busy, few enough not to flood it. */
@@ -480,8 +494,8 @@ function scheduleRebuild(key: string, root: string, gen: number, epoch: number |
       const at = roots.get(key) ?? root
       await run(at)
       // A folder that is no longer there (not one that cannot be read, W6-4) built nothing: its saved graph is removed,
-      // so the next launch does not build it again, and again.
-      if (pending() && (await isGone(at)) && pending()) await fsp.unlink(path.join(dir as string, graphFileFor(key)))
+      // so the next launch does not build it again, and again. One on a drive that is not there is kept (W7-4).
+      if (pending() && (await removedFolder(at)) && pending()) await fsp.unlink(path.join(dir as string, graphFileFor(key)))
     } catch {
       /* the stale graph stays; the world builds it again when it opens */
     } finally {
@@ -515,6 +529,12 @@ async function claimFrom(key: string, cur: string, root: string): Promise<boolea
 /** Whether nothing is at `p`: a folder that cannot be read is there. */
 function isGone(p: string): Promise<boolean> {
   return fsp.access(p).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT')
+}
+
+/** Whether the folder `p` was removed (W7-4): it is gone from a drive or share whose root is there. A folder on a drive
+ *  taken out, or a share that cannot be reached, is not: its root is gone with it, and its saved graph is kept. */
+async function removedFolder(p: string): Promise<boolean> {
+  return (await isGone(p)) && !(await isGone(path.parse(path.resolve(p)).root))
 }
 
 /**
@@ -560,6 +580,12 @@ function within<T>(p: Promise<T>, ms: number, late: T): Promise<T> {
 
 /** How long the world waits for a saved graph's confinement before it lists the folder itself (graphLoaded). */
 export const GRAPH_LOAD_WAIT_MS = 3000
+
+/** Whether `a` and `b` are one folder on disk (sameFolder), or false once GRAPH_LOAD_WAIT_MS pass first: index.ts asks
+ *  it of two spellings of one key (`C:\App` and `c:\app`), which build once when they are one folder (W7-3). */
+export function oneFolder(a: string, b: string): Promise<boolean> {
+  return within(sameFolder(a, b), GRAPH_LOAD_WAIT_MS, false)
+}
 
 /** Whether Explore should say `key` is being indexed: no folder is known yet to read its source from, and a load, a
  *  scheduled rebuild or a full build of it is under way (W5-2). */
@@ -684,7 +710,8 @@ export interface CodeGraphDeps {
   pause?: () => Promise<unknown>
   /** The project's folder: the bound of Explore's reads of this graph (WP6 W4-3), saved with it. */
   root?: string
-  /** A build nobody asked for (the rebuild a load schedules, W6-1): it never makes its project the active one. */
+  /** A build nobody asked for (the rebuild a load schedules, W6-1; the watcher's full re-sweep, W7-1): it never makes
+   *  its project the active one. */
   background?: boolean
 }
 
@@ -730,10 +757,11 @@ const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => { setImme
 const YIELD_EVERY = 16
 
 /** Re-index a repo's code graph from disk — used by the file-watch freshness path (codeWatch). A full sweep, so it
- *  pauses as every sweep does (WP6 W4-5: sweepPause, the governor then typing quiet). */
+ *  pauses as every sweep does (WP6 W4-5: sweepPause, the governor then typing quiet). A background build (W7-1): a
+ *  watched folder's re-sweep (a checkout of thousands of files, a clone into it) never moves the user's searches to it. */
 export async function reindexRepoGraph(root: string): Promise<CodeGraphStats> {
   return buildCodeGraph(
-    { listFiles: () => discoverRepoFiles(root), readFile: readProjectCode(root), pause: () => sweepPause(), root },
+    { listFiles: () => discoverRepoFiles(root), readFile: readProjectCode(root), pause: () => sweepPause(), root, background: true },
     graphKeyForRoot(root),
   )
 }
@@ -815,6 +843,7 @@ function replayEdits(key: string, fill: Fill, before: number, epoch: number | un
 }
 
 async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphState, fill: Fill, epoch: number | undefined): Promise<CodeGraphStats> {
+  const gen = loadGen
   try {
     // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
     if (deps.root !== undefined) {
@@ -822,8 +851,10 @@ async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphS
       if (claim !== true && !(await claim)) return refusedBy(projectKey)
     }
     // A build the user started makes its project the active one once its claim passes (W6-1); a background build (the
-    // rebuild a load schedules) never does, so it cannot move the user's searches to another project.
-    if (deps.background !== true) activate(projectKey)
+    // rebuild a load schedules) never does, so it cannot move the user's searches to another project. Nor does a claim
+    // that passed after a reload (W7-6): the reload left no project active, and may have given the key to another
+    // folder, whose graph this key then reads; the build's claim is checked again below, before it installs.
+    if (deps.background !== true && gen === loadGen) activate(projectKey)
     // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
     // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
     const confining = loading.get(projectKey)
@@ -913,18 +944,21 @@ export async function reindexPaths(
   readFile: (file: string) => Promise<string>,
   projectKey?: string,
 ): Promise<number> {
-  return reindexPathsImpl(files, readFile, projectKey)
+  return (await reindexPathsImpl(files, readFile, projectKey)).n
 }
 
+/** reindexPaths, and whether an edit reached no graph (`missed`, W7-2): none was there when it applied, though the
+ *  project had one, or a build was filling one, when the edit was decided. */
 async function reindexPathsImpl(
   files: string[],
   readFile: (file: string) => Promise<string>,
   projectKey?: string,
-): Promise<number> {
+): Promise<{ n: number; missed: boolean }> {
   const key = projectKey ?? activeKey
   await loading.get(key) // a saved graph is confined first (W4-1), and the edit applies to what is left
   const cap = maxGraphFileChars()
   let n = 0
+  let missed = false
   let sinceYield = 0
   for (const file of files) {
     if (++sinceYield >= YIELD_EVERY) {
@@ -953,6 +987,7 @@ async function reindexPathsImpl(
       fill.edits++ // replayed if the build ends with nothing installed (W6-3)
     }
     const targets = [...(live ? [live] : []), ...(fill?.states ?? [])]
+    if (targets.length === 0) missed = true
     for (const st of targets) {
       removeFile(st, file) // prune old symbols first — this alone handles a delete/rename
       if (got === 'large') st.fileImports.set(file, [])
@@ -964,7 +999,7 @@ async function reindexPathsImpl(
   }
   rebuildEdges(key)
   await persistCodeGraph(key)
-  return n
+  return { n, missed }
 }
 
 /** The file-watch reindex action: incrementally re-index the paths that changed under `root` (given
@@ -984,12 +1019,14 @@ export async function reindexWatchedChange(
     if (claim !== true && !(await claim)) return
     await loading.get(key) // a saved graph is confined first (W4-1)
     // No graph and no build of one under way (W5-1): the edit starts the full build, never a graph of the edited files.
-    if (files.length === 0 || (!graphs.has(key) && !filling.has(key))) {
-      await reindexRepoGraph(root)
-      return
+    let full = files.length === 0 || (!graphs.has(key) && !filling.has(key))
+    if (!full) {
+      const abs = files.map((f) => path.join(root, f)) // graph file keys are absolute (discoverRepoFiles)
+      // So does an edit that reached no graph (W7-2): read while a build was filling, it applied after that build ended
+      // with nothing installed, too late for the build to replay it (W6-3). It is never left for the next edit.
+      full = (await reindexPathsImpl(abs, readFile, key)).missed
     }
-    const abs = files.map((f) => path.join(root, f)) // graph file keys are absolute (discoverRepoFiles)
-    await reindexPaths(abs, readFile, key)
+    if (full) await reindexRepoGraph(root)
   } catch {
     try {
       await reindexRepoGraph(root)
