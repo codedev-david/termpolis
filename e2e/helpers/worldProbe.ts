@@ -236,10 +236,13 @@ export interface CaptureDeps extends WatchDeps {
   write: (name: string, data: unknown) => void
 }
 
+/** A time since the click for a log line: `N ms`, or `never`. */
+const msOr = (n: number | null): string => (n === null ? 'never' : `${n} ms`)
+
 /** A stall: dump first, then Try again and its outcome, then the page's fetches; the result is its own file. */
 export async function captureStall(retry: number, watch: OpenWatch, d: CaptureDeps): Promise<StallResult> {
   const slowShown = watch.slowLineAt !== null && watch.tryAgainAt !== null
-  if (!slowShown) d.log(`[world-probe] PRODUCT: a real stall reached ${STALL_MS} ms without the slow line and Try again (slow line ${watch.slowLineAt ?? 'never'}, Try again ${watch.tryAgainAt ?? 'never'})`)
+  if (!slowShown) d.log(`[world-probe] PRODUCT: a real stall reached ${STALL_MS} ms without the slow line and Try again (slow line ${msOr(watch.slowLineAt)}, Try again ${msOr(watch.tryAgainAt)})`)
   await d.dump(`hit-r${retry}`, false)
   let tryAgain: StallResult['tryAgain'] = 'no-button'
   let afterTry: OpenWatch | null = null
@@ -256,8 +259,7 @@ export async function captureStall(retry: number, watch: OpenWatch, d: CaptureDe
 }
 
 export function stallMessage(r: StallResult): string {
-  const at = (n: number | null): string => (n === null ? 'never' : `${n} ms`)
-  return `OF-3 stall captured: no pane by ${STALL_MS / 1000} s (slow line ${at(r.watch.slowLineAt)}, Try again ${at(r.watch.tryAgainAt)}; pressed: ${r.tryAgain}${r.recoveredInMs === null ? '' : ` in ${r.recoveredInMs} ms`})`
+  return `OF-3 stall captured: no pane by ${STALL_MS / 1000} s (slow line ${msOr(r.watch.slowLineAt)}, Try again ${msOr(r.watch.tryAgainAt)}; pressed: ${r.tryAgain}${r.recoveredInMs === null ? '' : ` in ${r.recoveredInMs} ms`})`
 }
 
 /** The spec's side of one open: the page, the app and where the launch keeps its profile. */
@@ -339,7 +341,7 @@ export function createWorldProbe(env: NodeJS.ProcessEnv = process.env, deps: Pro
       const parsed: string[] = []
       out.parsed = await capped((async () => {
         const cdp = await ctx.cdp()
-        cdp.on('Debugger.scriptParsed', (e) => { parsed.push((e.url ?? '').split('/').pop() ?? '') })
+        cdp.on('Debugger.scriptParsed', (e) => { parsed.push((e.url ?? '').replace(/^.*\//, '')) })
         await cdp.send('Debugger.enable')
         await d.sleep(1000)
         await cdp.send('Debugger.disable')
