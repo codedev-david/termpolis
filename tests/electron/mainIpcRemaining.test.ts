@@ -1660,6 +1660,38 @@ describe('shutdown', () => {
     }
   })
 
+  it('holds the quit until the memory host has finished its writes, on Windows too, then quits again once and goes through', async () => {
+    // OF-1b: the host's last audit and correction lines sit on its own thread pool, and a host killed at before-quit lost
+    // them. before-quit starts the stop (stopMemoryHost drains the host, then kills it), and will-quit holds the quit
+    // until that is done. Windows has no shells to wait for here (ConPTY), so only the memory host holds it.
+    const { app } = (await import('electron')) as any
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let hostGone: () => void = () => {}
+    MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
+    app.quit.mockClear()
+    try {
+      await withPlatform('win32', async () => {
+        ;(await appCallback('before-quit'))()
+        const willQuit = await appCallback('will-quit')
+        const first = { preventDefault: vi.fn() }
+        willQuit(first)
+        expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        expect(app.quit).not.toHaveBeenCalled()
+        hostGone()
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).toHaveBeenCalledTimes(1)
+        // The quit it re-issues emits before-quit again; the host is gone by then, and this time the quit goes through.
+        ;(await appCallback('before-quit'))()
+        const second = { preventDefault: vi.fn() }
+        willQuit(second)
+        expect(second.preventDefault).not.toHaveBeenCalled()
+        expect(app.quit).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
   it('under e2e, writes each teardown step to stderr as it is reached, through quit', async () => {
     // A quit that stalls after `quit` has no JS left to run, the watchdog included, so these lines
     // are all an e2e teardown hang leaves behind. They must arrive in the order the steps run.
