@@ -195,8 +195,10 @@ function failure(s: GateState, r: Reply, advance: number, clears: boolean): Verd
   const got = live(s, r.got)
   // The failure of a run the pane attached to is the banner over the world it shows, with its Try again (F9-2), over the
   // newer world the fetch brought, if it brought one (Opus R9 I-1): over the run's first map too, a full world the fetch
-  // brought is shown under it, never in its place (FLAKES R11, F11-1: a heard failure of a followed run is said).
-  if (r.banner && s.taken === null && (isWorld(s.shown) || isWorld(got))) {
+  // brought is shown under it, never in its place (FLAKES R11, F11-1: a heard failure of a followed run is said). That
+  // holds over a first map the pane took from the run it then followed (F8-2) too: its world is not said in place of
+  // the failure (FLAKES R11b, lead ruling on g-fail-banner-taken).
+  if (r.banner && (isWorld(s.shown) || isWorld(got))) {
     const put = isWorld(got) ? world(s, r, got, advance, false) : null
     const base = put !== null && put.drop === false ? put : { drop: false as const, advance }
     return { ...base, ...said(r, failed) }
