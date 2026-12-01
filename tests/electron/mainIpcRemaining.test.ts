@@ -2069,3 +2069,56 @@ describe('single-instance lock', () => {
     expect(M.startMcpServer).not.toHaveBeenCalled()
   })
 })
+
+describe('an update restart on macOS', () => {
+  it('holds the quit for the memory host when the windows closed before before-quit, whoever called app.quit', async () => {
+    // OF-1b, macOS: autoUpdater.quitAndInstall() closes every window first and calls app.quit() itself once they are gone,
+    // so before-quit comes AFTER the windows' close (electron.d.ts:168-170, 1922-1924). The window going must not stop the
+    // host, and the quit Electron issues must still be held at will-quit until the host has finished its writes.
+    // A fresh instance, so the will-quit latches start clear; app.on is cleared so the lookups below find its handlers.
+    const { app } = (await import('electron')) as any
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    M.singleInstanceLock.mockReturnValue(true)
+    app.on.mockClear()
+    mockMainWindow.on.mockClear()
+    vi.resetModules()
+    await import('../../src/main/index')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    let hostGone: () => void = () => {}
+    MEMC.stopMemoryHost.mockReset()
+    MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
+    app.quit.mockClear()
+    try {
+      await withPlatform('darwin', async () => {
+        // The updater closes the window, and every window is gone, before anything quits.
+        const closed = mockMainWindow.on.mock.calls.find((c: unknown[]) => c[0] === 'closed')
+        expect(closed).toBeDefined()
+        ;(closed![1] as Function)()
+        ;(await appCallback('window-all-closed'))()
+        expect(MEMC.stopMemoryHost).not.toHaveBeenCalled()
+        expect(app.quit).not.toHaveBeenCalled()
+        // Then Electron calls app.quit() (not this app): before-quit starts the host's stop, will-quit holds for it.
+        ;(await appCallback('before-quit'))()
+        expect(MEMC.stopMemoryHost).toHaveBeenCalledTimes(1)
+        const willQuit = await appCallback('will-quit')
+        const first = { preventDefault: vi.fn() }
+        willQuit(first)
+        expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).not.toHaveBeenCalled()
+        hostGone()
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).toHaveBeenCalledTimes(1)
+        // The quit it re-issues runs before-quit again, with the host already gone, and goes through.
+        ;(await appCallback('before-quit'))()
+        const second = { preventDefault: vi.fn() }
+        willQuit(second)
+        expect(second.preventDefault).not.toHaveBeenCalled()
+        expect(app.quit).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      MEMC.stopMemoryHost.mockReset()
+      errSpy.mockRestore()
+    }
+  })
+})
