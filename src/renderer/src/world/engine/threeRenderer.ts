@@ -1044,6 +1044,100 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
     }
   }
+  // DIAG (drag A/B, lead 2026-12-01): the arm a held drag runs (window.__dgArm): 'release' (the default: no fit until
+  // the release), 'exact' (the buffer fitted to the box, at most once a frame), 'capped' (unscissored headroom: fitted
+  // to min(box / 0.75, __dgMaxCss) when the box outgrows it, to the box when the box falls under 0.75 of it), 'scissor'
+  // (fitted once to __dgMaxCss, the canvas laid out at that width, every frame scissored to the box). Each arm's fit is
+  // named dg:fitbuffer, in a task of its own (a frame callback), fenced as the settle's is; scissor's first also
+  // dg:firstfull.
+  let dgArmW = 0
+  let dgArmPending = false
+  type DgArmG = { __dgArm?: string; __dgMaxCss?: number; __dgHold?: boolean }
+  function dgTargets(fn: (t: THREE.WebGLRenderTarget) => void): void {
+    const seen = new Set<unknown>()
+    const each = (t: unknown): void => {
+      if (!(t instanceof THREE.WebGLRenderTarget) || seen.has(t)) return
+      seen.add(t)
+      fn(t)
+    }
+    const c = composer as unknown as ({ renderTarget1?: unknown; renderTarget2?: unknown; passes: unknown[] } | null)
+    if (!c) return
+    each(c.renderTarget1)
+    each(c.renderTarget2)
+    for (const pass of c.passes) {
+      for (const v of Object.values(pass as Record<string, unknown>)) {
+        if (Array.isArray(v)) v.forEach(each)
+        else each(v)
+      }
+    }
+  }
+  function dgClearScissor(): void {
+    dgArmW = 0
+    if (dgScissor === null) return
+    dgScissor = null
+    renderer.setScissorTest(false)
+    dgTargets((t) => {
+      t.scissorTest = false
+      t.viewport.set(0, 0, t.width, t.height)
+      t.scissor.set(0, 0, t.width, t.height)
+    })
+  }
+  function dgFitTo(cssW: number, sc: boolean): void {
+    const t0 = performance.now()
+    breakChain()
+    renderer.setSize(cssW, height, false)
+    composer?.setSize(cssW, height)
+    shown.width = cssW
+    shown.height = height
+    dgArmW = cssW
+    renderer.domElement.style.width = `${sc ? cssW : width}px`
+    renderer.domElement.style.height = `${height}px`
+    if (sc) {
+      const par = renderer.domElement.parentElement
+      if (par) par.style.overflow = 'hidden'
+      dgScissor = width / cssW
+    } else dgScissor = null
+    dg('dg:fitbuffer', t0)
+    if (software) putFence()
+  }
+  function dgArmFit(): void {
+    dgArmPending = false
+    const g = globalThis as unknown as DgArmG
+    if (!g.__dgHold || hidden()) return
+    const arm = g.__dgArm || 'release'
+    const max = Math.max(width, Math.round(g.__dgMaxCss || width))
+    if (arm === 'exact') {
+      if (width !== shown.width || height !== shown.height) {
+        fitBuffer()
+        if (software) putFence()
+      }
+    } else if (arm === 'capped') {
+      const cur = dgArmW || shown.width
+      if (width > cur || height !== shown.height) dgFitTo(Math.min(Math.round(width / 0.75), max), false)
+      else if (width < 0.75 * cur) dgFitTo(width, false)
+    } else if (arm === 'scissor') {
+      if (dgArmW === 0 || width > dgArmW || height !== shown.height) {
+        const first = dgArmW === 0
+        const t0 = performance.now()
+        dgFitTo(max, true)
+        if (first) dg('dg:firstfull', t0)
+      }
+    }
+    wake()
+  }
+  /** DIAG: the arm's part of a held resize, after the canvas is stretched over the box (fitBufferFor). */
+  function dgArmResize(): void {
+    const g = globalThis as unknown as DgArmG
+    if (!g.__dgHold || !g.__dgArm || g.__dgArm === 'release') return
+    if (g.__dgArm === 'scissor' && dgArmW > 0 && width <= dgArmW && height === shown.height) {
+      renderer.domElement.style.width = `${dgArmW}px`
+      dgScissor = width / dgArmW
+      return
+    }
+    if (dgArmPending) return
+    dgArmPending = true
+    requestAnimationFrame(dgArmFit)
+  }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
   sun.position.set(40, 80, 30)
@@ -3387,6 +3481,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const fitBuffer = (): void => {
     breakChain() // a new buffer: the next frames redraw at its size
+    dgClearScissor() // DIAG (drag A/B)
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     const fb0 = performance.now()
     let fq = fb0
@@ -3473,6 +3568,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     breakChain() // the next frames draw the new shape: not a frame of the old one
     renderer.domElement.style.width = `${width}px`
     renderer.domElement.style.height = `${height}px`
+    dgArmResize() // DIAG (drag A/B)
     armSettle()
     return false
   }

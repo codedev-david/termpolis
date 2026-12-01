@@ -1450,7 +1450,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // a fit once waited inside the page for the GPU process to make the new buffer; the fit now puts in a fence that frame
     // waits for. On ubuntu-24.04 a shader program freed with a batch outgrown was built again for its replacement; the
     // renderer now keeps the program's material.
-    test.setTimeout(600_000)
+    test.setTimeout(1_500_000)
     const v = VIEWPORTS.find((x) => x.name === '1920x1080') as Viewport
     await setViewport(v)
     slowness = 1
@@ -1663,6 +1663,143 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+    // DIAG (drag A/B, lead 2026-12-01): four arms of a held drag (window.__dgArm: release, exact, capped, scissor), three
+    // pairs, each arm's order turned by one per pair. Each run: the pane fitted at its narrowest, held, widened to its
+    // widest in 20 moves 50 ms apart, shot there still held, narrowed back in 20 moves, let go. Every page frame timed by a
+    // frame-callback probe (its interval: what the page's frames took, whatever held them); the shot's frames left out.
+    {
+      type AG = { __dgHold: boolean; __dragDiag: boolean; __dgArm?: string; __dgMaxCss?: number; __abT: number[]; __abOn: boolean }
+      const ab: string[] = []
+      const rows: Array<Record<string, unknown>> = []
+      try {
+        const host = page.locator('[data-testid="world-canvas-host"]')
+        const div = page.locator('[data-testid="world-pane-divider"]')
+        const sharpOf = async (name: string): Promise<{ sharp: number; buf: number[]; css: number[] }> => {
+          const bx = await host.boundingBox()
+          if (!bx) throw new Error('the canvas host has no box')
+          const png = PNG.sync.read(await page.screenshot({ clip: bx, scale: 'css', timeout: 120_000, path: test.info().outputPath(`${name}.png`) }))
+          const lum = (i: number): number => 0.299 * png.data[i] + 0.587 * png.data[i + 1] + 0.114 * png.data[i + 2]
+          let sum = 0
+          let n = 0
+          for (let yy = 0; yy < png.height - 1; yy++) {
+            for (let xx = 0; xx < png.width - 1; xx++) {
+              const i = (yy * png.width + xx) * 4
+              sum += Math.abs(lum(i) - lum(i + 4)) + Math.abs(lum(i) - lum(i + png.width * 4))
+              n++
+            }
+          }
+          const info = await page.evaluate(() => {
+            const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
+            return c ? { buf: [c.width, c.height], css: [c.clientWidth, c.clientHeight] } : { buf: [0, 0], css: [0, 0] }
+          })
+          return { sharp: sum / Math.max(1, n), ...info }
+        }
+        const aria = (): Promise<{ now: number; min: number; max: number }> => div.evaluate((e) => ({ now: Number(e.getAttribute('aria-valuenow')), min: Number(e.getAttribute('aria-valuemin')), max: Number(e.getAttribute('aria-valuemax')) }))
+        const lim = await aria()
+        const back = lim.now
+        // The pane to a width, not held, 10 moves, then fitted (the settle) and still.
+        const setPane = async (w: number): Promise<void> => {
+          const a = await aria()
+          const b = await div.boundingBox()
+          if (!b) throw new Error('the divider has no box')
+          const x0 = b.x + b.width / 2
+          const y0 = b.y + b.height / 2
+          const over = w <= lim.min ? 40 : w >= lim.max ? -40 : 0
+          await page.mouse.move(x0, y0)
+          await page.mouse.down()
+          for (let k = 1; k <= 10; k++) await page.mouse.move(x0 + ((a.now - w + over) * k) / 10, y0)
+          await page.mouse.up()
+          await page.waitForTimeout(DRAG_AFTER_MS)
+        }
+        const pct = (xs: number[], q: number): number => { if (!xs.length) return 0; const o = [...xs].sort((p, r) => p - r); return o[Math.min(o.length - 1, Math.floor(q * o.length))] }
+        const arms = ['release', 'exact', 'capped', 'scissor']
+        for (let pair = 0; pair < 3; pair++) {
+          // The reference: the pane at its widest, fitted, still.
+          await page.evaluate(() => { const g = window as unknown as AG; g.__dgHold = false; g.__dgArm = 'release' })
+          await setPane(lim.max)
+          await page.waitForTimeout(1500)
+          const ref = await sharpOf(`ab-ref-${pair}`)
+          await page.evaluate((m) => { (window as unknown as AG).__dgMaxCss = m }, ref.css[0])
+          ab.push(`ab pair ${pair}: reference at the widest: buffer ${ref.buf.join('x')} css ${ref.css.join('x')} sharpness ${ref.sharp.toFixed(3)}; pane ${lim.min}..${lim.max}`)
+          for (let j = 0; j < arms.length; j++) {
+            const arm = arms[(j + pair) % arms.length]
+            await setPane(lim.min)
+            const b = await div.boundingBox()
+            if (!b) throw new Error('the divider has no box')
+            const x0 = b.x + b.width / 2
+            const y0 = b.y + b.height / 2
+            const span = lim.max - lim.min
+            await page.mouse.move(x0, y0)
+            const t0 = await page.evaluate((a) => {
+              const g = window as unknown as AG
+              g.__dgArm = a
+              g.__dragDiag = true
+              g.__abT = []
+              g.__abOn = true
+              const tick = (t: number): void => { if (!g.__abOn) return; g.__abT.push(t); requestAnimationFrame(tick) }
+              requestAnimationFrame(tick)
+              g.__dgHold = true
+              return performance.now()
+            }, arm)
+            await page.mouse.down()
+            for (let k = 1; k <= 20; k++) {
+              await page.mouse.move(x0 - (span * k) / 20 - (k === 20 ? 40 : 0), y0)
+              await page.waitForTimeout(50)
+            }
+            const tW = await page.evaluate(() => performance.now())
+            const held = await sharpOf(`ab-${arm}-${pair}-held`)
+            const tW2 = await page.evaluate(() => performance.now())
+            for (let k = 1; k <= 20; k++) {
+              await page.mouse.move(x0 - span + (span * k) / 20 + (k === 20 ? 40 : 0), y0)
+              await page.waitForTimeout(50)
+            }
+            await page.mouse.up()
+            const tUp = await page.evaluate(() => { (window as unknown as AG).__dgHold = false; return performance.now() })
+            await page.waitForTimeout(DRAG_AFTER_MS)
+            const d = await page.evaluate((from) => {
+              const g = window as unknown as AG
+              g.__abOn = false
+              g.__dragDiag = false
+              const m = (name: string): Array<{ start: number; ms: number }> => performance.getEntriesByName(name, 'measure').filter((e) => e.startTime >= from).map((e) => ({ start: e.startTime, ms: e.duration }))
+              return { t: g.__abT, fits: m('dg:fitbuffer'), first: m('dg:firstfull'), now: performance.now() }
+            }, t0)
+            // Each probe interval [start, end]; one that overlaps the shot is left out.
+            const iv: Array<{ s: number; e: number; ms: number }> = []
+            for (let i = 1; i < d.t.length; i++) iv.push({ s: d.t[i - 1], e: d.t[i], ms: d.t[i] - d.t[i - 1] })
+            const clean = iv.filter((x) => !(x.s < tW2 && x.e > tW))
+            const hold = clean.filter((x) => x.e <= tUp).map((x) => x.ms)
+            const rel = clean.filter((x) => x.e > tUp).map((x) => x.ms)
+            const all = [...hold, ...rel]
+            const fh = d.fits.filter((f) => f.start < tUp)
+            const fr = d.fits.filter((f) => f.start >= tUp)
+            const firstFit = d.first[0]
+            const afterFirst = firstFit ? clean.filter((x) => x.e > firstFit.start && x.s < firstFit.start + firstFit.ms + 300).map((x) => x.ms) : []
+            const row = {
+              pair, arm,
+              fitsHeld: fh.length, fitMsHeld: fh.reduce((p, f) => p + f.ms, 0), fitWorstHeld: fh.reduce((p, f) => Math.max(p, f.ms), 0),
+              fitsRelease: fr.length, fitMsRelease: fr.reduce((p, f) => p + f.ms, 0),
+              worst: all.length ? Math.max(...all) : 0, over200: all.filter((x) => x > 200).length, over100: all.filter((x) => x > 100).length,
+              holdWorst: hold.length ? Math.max(...hold) : 0, holdOver200: hold.filter((x) => x > 200).length, holdP50: pct(hold, 0.5), holdP95: pct(hold, 0.95), holdFrames: hold.length,
+              relWorst: rel.length ? Math.max(...rel) : 0, relOver200: rel.filter((x) => x > 200).length,
+              sharpHeld: held.sharp, sharpRef: ref.sharp, sharpRatio: held.sharp / Math.max(1e-9, ref.sharp), heldBuf: held.buf, heldCss: held.css,
+              firstFullMs: firstFit ? firstFit.ms : null, firstFullWorstFrame: afterFirst.length ? Math.max(...afterFirst) : null,
+              holdMs: tUp - t0, shotMs: tW2 - tW,
+            }
+            rows.push(row)
+            ab.push(`ab ${arm} pair ${pair}: fits held ${row.fitsHeld} (${row.fitMsHeld.toFixed(1)} ms, worst ${row.fitWorstHeld.toFixed(1)}), at release ${row.fitsRelease} (${row.fitMsRelease.toFixed(1)} ms); worst frame ${row.worst.toFixed(1)} ms, over 200 ${row.over200}, over 100 ${row.over100}; hold p50/p95 ${row.holdP50.toFixed(1)}/${row.holdP95.toFixed(1)} of ${row.holdFrames}, worst ${row.holdWorst.toFixed(1)}; release worst ${row.relWorst.toFixed(1)}; sharpness held/ref ${row.sharpRatio.toFixed(3)} (held buffer ${held.buf.join('x')} css ${held.css.join('x')}); first full-width fit ${firstFit ? `${firstFit.ms.toFixed(1)} ms, worst frame round it ${(row.firstFullWorstFrame as number).toFixed(1)}` : 'none'}`)
+          }
+        }
+        await page.evaluate(() => { const g = window as unknown as AG; g.__dgHold = false; g.__dgArm = 'release'; g.__dragDiag = false })
+        await setPane(back)
+      } catch (e) {
+        ab.push(`ab: failed ${String(e).slice(0, 300)}`)
+        await page.mouse.up()
+        await page.evaluate(() => { const g = window as unknown as AG; g.__dgHold = false; g.__dgArm = 'release'; g.__dragDiag = false; g.__abOn = false })
+      }
+      console.log(ab.map((l) => `[drag-ab] ${l}`).join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('ab-diag.txt'), ab.join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('ab-diag.json'), JSON.stringify({ os: process.platform, rows }))
+    }
     // DIAG (lead's steer 1): the divider held through pauses the settle would fit in (200 ms each, over BUFFER_SETTLE_MS)
     // with the renderer's hold on (window.__dgHold): the fits made while held, and the stale buffer shot mid-drag beside the
     // fitted one at the same size, widened 300 px and then narrowed back.
