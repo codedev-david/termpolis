@@ -13,6 +13,7 @@ const TEST_FLAG_ENV = {
   worldProbe: 'TERMPOLIS_TEST_WORLD_PROBE',
   worldHang: 'TERMPOLIS_TEST_WORLD_HANG',
   echoNudgeProbe: 'TERMPOLIS_TEST_ECHO_NUDGE_PROBE',
+  webglProbe: 'TERMPOLIS_TEST_WEBGL_PROBE',
 } as const
 
 /**
@@ -50,6 +51,11 @@ export function exposesEchoNudgeProbe(): boolean {
 /** E2E only: hold the first load of the Lumopolis chunk forever (OF-3; see components/World/worldChunk.ts). */
 export function hangsWorldLoad(): boolean {
   return testFlag('worldHang')
+}
+
+/** E2E only: expose the WebGL context budget's books (window.__termpolis_webgl, set by App). */
+export function exposesWebglProbe(): boolean {
+  return testFlag('webglProbe')
 }
 
 export function resolveAgentCommand(command: string): string {

@@ -493,6 +493,7 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   echoNudgeProbe: process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE === '1',
   // Only in a test run: it holds the first load of the Lumopolis chunk forever (OF-3).
   worldHang: process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_WORLD_HANG === '1',
+  webglProbe: process.env.TERMPOLIS_TEST_WEBGL_PROBE === '1',
 })
 
 // E2E only (SHELLFLAKE :425): the raw console list of a terminal (pids, never names), for the shellAlone e2e. Exposed only
