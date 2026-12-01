@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DRAG_LIMITS, DRAG_TRACE, dragVerdict, fitsNamed, heaviest, heldAll, isGpu, isWait, ownTimes as ownTimesOf, pageMeasure, paired, waitedIn, widestGap, type DragInput, type PageKind, type PageSpan, type TraceEvent } from '../../e2e/helpers/dragTrace'
+import { DRAG_BARS, DRAG_LIMITS, DRAG_TRACE, dragVerdict, fitsNamed, frameCpu, framesMeasure, gapsIn, heaviest, heldAll, isGpu, isWait, ownTimes as ownTimesOf, pageMeasure, paired, quantile, stillBar, waitedIn, widestGap, type DragInput, type PageKind, type PageSpan, type TraceEvent } from '../../e2e/helpers/dragTrace'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../src/renderer/src/world/engine/bufferFit'
 
 // The divider-drag check's clock and rules (e2e/helpers/dragTrace.ts) on made-up traces: the page's clock is OFF ms
@@ -1909,5 +1909,108 @@ describe('the drag trace (dragTrace)', () => {
     expect(broken(dragVerdict(input(), { ...DRAG_LIMITS, resizeOwn: 1 }))).toEqual([expect.stringContaining('each resize takes under 1 ms of its own'), expect.stringContaining('takes under 1 ms of its own (wall/own ms less')])
     expect(fails(dragVerdict(input(), { ...DRAG_LIMITS, resizeOwn: 1.75 }), 'takes under 1.75 ms of its own (wall/own ms less')).toEqual(['80.0/79.5 less 77.8 of 1 fit'])
     expect(fails(dragVerdict(input(), { ...DRAG_LIMITS, resizeOwn: 1.76 }), 'takes under 1.76 ms of its own (wall/own ms less')).toEqual([])
+  })
+})
+
+// The drag's three bars (lead 2026-12-01): (i) GPU-waited ms in a fit, (ii) the main thread's time in a drag frame, (iii)
+// the drag's worst frame gap against the worst of the still windows at the widest pane it crosses.
+describe('the drag bars (DRAG_BARS)', () => {
+  const TASK = 'ThreadControllerImpl::RunTask'
+  const FIRE = 'FireAnimationFrame'
+  /** A complete event of no thread time given (its wall counts). */
+  const untimed = (name: string, cat: string, start: number, dur: number): TraceEvent => {
+    const e = X(name, cat, start, dur, 0)
+    delete e.tdur
+    return e
+  }
+
+  it("pins the bars: a fit waits on the GPU 2 ms at most, a drag frame takes 16 ms of the thread at the p95 and 50 at most, the drag's worst gap 1.15 x the worst of 5 still windows", () => {
+    expect(DRAG_BARS).toEqual({ fitGpu: 2, frameCpuP95: 16, frameCpuMax: 50, stillRatio: 1.15, stillWindows: 5 })
+    expect(framesMeasure(MARKER)).toBe(`${MARKER}:frames`)
+  })
+
+  it('quantile: the value at floor(q * n) of them in order, the last at most, 0 of none', () => {
+    expect(quantile([], 0.95)).toBe(0)
+    expect(quantile([5, 1, 3], 0.5)).toBe(3)
+    expect(quantile([7], 1)).toBe(7)
+    expect(quantile(Array.from({ length: 20 }, (_, i) => 20 - i), 0.95)).toBe(20)
+    expect(quantile(Array.from({ length: 100 }, (_, i) => i + 1), 0.95)).toBe(96)
+  })
+
+  it("frameCpu: each frame's thread time, from the task that fires its animation frames to the next one's, the first from the measure's start and the last to its end", () => {
+    const M = framesMeasure(MARKER)
+    const ev: TraceEvent[] = [
+      META,
+      ...named(0, 100, 1, M),
+      // Frame 0, [0, 10): a task before the first animation frame's.
+      X(TASK, 'toplevel', 2, 3, 1.5),
+      // Frame 1, [10, 40): the task that fires it, and an input task with a toplevel task inside it (counted once).
+      X(TASK, 'toplevel', 10, 8, 6), X(FIRE, 'devtools.timeline', 11, 5, 4),
+      X(TASK, 'toplevel', 25, 4, 2), X('RunTask', 'toplevel', 26, 1, 0.5),
+      // Frame 2, [40, 70): one task firing two animation frames is one frame; a task of no thread time counts its wall.
+      X(TASK, 'toplevel', 40, 15, 12), X(FIRE, 'devtools.timeline', 41, 3, 3), X(FIRE, 'devtools.timeline', 45, 3, 3),
+      untimed(TASK, 'toplevel', 60, 3),
+      // Frame 3, [70, 100]: an animation frame fired in no task starts it; two tasks of the very same bounds count once;
+      // a task at the measure's very end is the last frame's.
+      X(FIRE, 'devtools.timeline', 70, 2, 2),
+      X(TASK, 'toplevel', 80, 10, 30), X(TASK, 'toplevel', 80, 10, 30),
+      X(TASK, 'toplevel', 100, 1, 1),
+      // Not the page's: another thread's, a task after the measure, an animation frame after it, work that is no task.
+      X(TASK, 'toplevel', 50, 5, 5, 2), X(FIRE, 'devtools.timeline', 51, 1, 1, 2),
+      X(TASK, 'toplevel', 105, 5, 5), X(FIRE, 'devtools.timeline', 106, 1, 1),
+      X('v8.run', 'v8', 30, 2, 2),
+    ]
+    expect(frameCpu(ev, M)).toEqual([1.5, 8, 15, 31])
+    // The measure as one complete event.
+    expect(frameCpu([META, { name: M, cat: 'blink.user_timing', ph: 'X', ts: us(0), dur: 100_000, pid: 1, tid: 1 }, ...ev.slice(3)], M)).toEqual([1.5, 8, 15, 31])
+  })
+
+  it("frameCpu: null when the trace does not name the drag's frames once, no frame when it holds no animation frame", () => {
+    const M = framesMeasure(MARKER)
+    const work = [X(TASK, 'toplevel', 10, 8, 6), X(FIRE, 'devtools.timeline', 11, 5, 4)]
+    expect(frameCpu([META, ...work], M)).toBeNull()
+    expect(frameCpu([META, ...named(0, 50, 1, M), ...named(60, 30, 1, M), ...work], M)).toBeNull()
+    // A begin with no end of its process and id.
+    expect(frameCpu([META, { name: M, cat: 'blink.user_timing', ph: 'b', ts: us(0), pid: 1, tid: 1, id: '0xf1' }, { name: M, cat: 'blink.user_timing', ph: 'e', ts: us(50), pid: 2, tid: 1, id: '0xf1' }, ...work], M)).toBeNull()
+    // Another category's span of the name is no measure.
+    expect(frameCpu([META, X(M, 'devtools.timeline', 0, 100, 1), ...work], M)).toBeNull()
+    expect(frameCpu([META, ...named(0, 100, 1, M), X(TASK, 'toplevel', 10, 8, 6)], M)).toEqual([])
+  })
+
+  it('gapsIn: the gaps between frames that end after the window opens and no later than it closes', () => {
+    expect(gapsIn([0, 16, 40, 56, 100], 16, 56)).toEqual([24, 16])
+    expect(gapsIn([0, 16], 0, 16)).toEqual([16])
+    expect(gapsIn([5], 0, 10)).toEqual([])
+    expect(gapsIn([], 0, 10)).toEqual([])
+  })
+
+  it("stillBar: the drag's worst gap at most 1.15 x the worst still window's, also against the median window's, with the spread and the p95s", () => {
+    const stills = [[16, 100], [16, 110], [16, 105], [16, 120], [16, 108]]
+    const at = stillBar([16, 17, 138], stills)
+    expect(at).toMatchObject({ pass: true, dragWorst: 138, ref: 120, median: 108, worsts: [100, 110, 105, 120, 108], dragP95: 138, stillP95: 120, fails: [] })
+    expect(at.ratioRef).toBe(1.15)
+    expect(at.ratioMedian).toBeCloseTo(138 / 108, 12)
+    expect(at.spread).toBeCloseTo(0.2, 12)
+    // Exactly 1.15 x passes, though 1.15 * 100 is under 115 in floats; a hair over fails.
+    expect(stillBar([115], [[100], [90], [95], [99], [98]]).pass).toBe(true)
+    const over = stillBar([115.1], [[100], [90], [95], [99], [98]])
+    expect(over.pass).toBe(false)
+    expect(over.fails).toEqual(["the drag's worst gap 115.1 ms over 1.15 x 100.0 ms"])
+    // An even number of windows: the median is the mean of the middle two.
+    expect(stillBar([10], [[10], [20], [30], [40], [50], [60]]).median).toBe(35)
+  })
+
+  it('stillBar: fails with fewer than 5 still windows, a window or the drag with no gap', () => {
+    expect(stillBar([10], [[10], [10], [10], [10]]).fails).toEqual(['4 still windows, not 5'])
+    expect(stillBar([10], [[10], [10], [], [10], [10]]).fails).toEqual(['a still window with no frame gap'])
+    expect(stillBar([], [[10], [10], [10], [10], [10]]).fails).toEqual(['no frame gap in the drag'])
+    const none = stillBar([], [])
+    expect(none).toMatchObject({ pass: false, dragWorst: 0, ref: 0, median: 0, dragP95: 0, stillP95: 0 })
+    expect(none.fails).toEqual(['0 still windows, not 5', 'no frame gap in the drag'])
+    expect(none.spread).toBe(Infinity)
+    expect(none.ratioRef).toBe(Infinity)
+    expect(none.ratioMedian).toBe(Infinity)
+    expect(stillBar([10], [[10], [10], [10], [10], [10], [10]], 1.15, 6).pass).toBe(true)
+    expect(stillBar([12], [[10], [10], [10], [10], [10]], 1.1).fails).toEqual(["the drag's worst gap 12.0 ms over 1.1 x 10.0 ms"])
   })
 })
