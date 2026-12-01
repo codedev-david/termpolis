@@ -1039,6 +1039,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     load(d, loadOpts = {}) {
       if (disposed) return
       if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
+      {
+        const g = globalThis as unknown as { __docLog?: unknown[] }
+        ;(g.__docLog ??= []).push({ src: 'viewer.load', flag: loadOpts.statusOnly ?? null, same: doc !== null && sameParts(doc, d), t: Math.round(performance.now()) })
+      }
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
         // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.

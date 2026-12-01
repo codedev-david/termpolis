@@ -615,6 +615,24 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           // so it skips the wait only when its parts are the ones shown (fix round 2, N1).
           const shown = docRef.current
           const statusOnly = e.statusOnly === true && shown !== null && sameParts(shown, got)
+          {
+            // DIAG r3: which part of the world differs between the one shown and the one fetched.
+            const J = (x: unknown): string => JSON.stringify(x)
+            const cmp = (a: WorldDoc | null, b: WorldDoc): Record<string, unknown> => a === null ? { shown: null } : ({
+              key: a.projectKey === b.projectKey,
+              gen: [a.generatedAt, b.generatedAt],
+              prov: [a.provisional ?? null, b.provisional ?? null],
+              layout: J(a.layout) === J(b.layout),
+              districts: J(a.districts.map((x) => [x.id, x.members])) === J(b.districts.map((x) => [x.id, x.members])),
+              buildings: J(a.buildings.map((x) => [x.id, x.districtId, x.members, x.floors])) === J(b.buildings.map((x) => [x.id, x.districtId, x.members, x.floors])),
+              edges: J(a.edges.map((x) => [x.id, x.from, x.to])) === J(b.edges.map((x) => [x.id, x.from, x.to])),
+              externals: J(a.externals.map((x) => x.id)) === J(b.externals.map((x) => x.id)),
+              whole: J({ ...a, generatedAt: 0 }) === J({ ...b, generatedAt: 0 }),
+              keysDiffer: Object.keys(b).filter((k) => J((a as unknown as Record<string, unknown>)[k]) !== J((b as unknown as Record<string, unknown>)[k])),
+            })
+            const g = globalThis as unknown as { __docLog?: unknown[] }
+            ;(g.__docLog ??= []).push({ src: 'got', flag: e.statusOnly ?? null, statusOnly, askBusy: askBusyRef.current, held: heldDocRef.current !== null, cmp: cmp(shown, got), t: Math.round(performance.now()) })
+          }
           if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || heldDocRef.current !== null)) { heldDocRef.current = got; return }
           if (statusOnly) statusOnlyRef.current = got
           setError(null)
@@ -793,6 +811,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // A status-only world (late CI) is restyled in place, when the viewer finds its parts are the ones it holds.
     const statusOnly = statusOnlyRef.current === doc
     statusOnlyRef.current = null
+    {
+      const g = globalThis as unknown as { __docLog?: unknown[] }
+      ;(g.__docLog ??= []).push({ src: 'load', statusOnly, held: held ? held.generatedAt : null, gen: doc.generatedAt, t: Math.round(performance.now()) })
+    }
     if (held !== null && held.projectKey === doc.projectKey) viewer.load(doc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}) })
     else viewer.load(doc)
   }, [viewer, doc])
