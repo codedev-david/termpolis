@@ -274,7 +274,7 @@ describe('reindexWatchedChange (watch action: incremental + full-sweep fallback)
 
   // WP6 W4-3: the watched folder is the project's root, so Explore reads a watched file's source. With no graph yet the
   // change starts the full build of that folder (W5-1). A regression pin for the root: it held before W5 too.
-  it('a watched change makes its folder the project root that Explore reads inside', async () => {
+  it('pin: a watched change makes its folder the project root that Explore reads inside', async () => {
     const root = path.join(dir, 'watched')
     fs.mkdirSync(path.join(root, 'src'), { recursive: true })
     fs.writeFileSync(path.join(root, 'src/a.ts'), aSrc)

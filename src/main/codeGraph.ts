@@ -121,7 +121,7 @@ const sweeping = new Map<string, number>()
 /** A project's full builds under way (WP6 R3-2): the new graphs they fill, each swapped in once complete, and per path
  *  how many watcher re-indexes were applied meanwhile (W4-2), so a fill drops what it read of a path the watcher changed
  *  since. Registered before the listing (W5-4), so an edit made while it lists is in the graph it swaps in. */
-interface Fill { states: Set<GraphState>; revisions: Map<string, number> }
+interface Fill { states: Set<GraphState>; revisions: Map<string, number>; edits: number }
 const filling = new Map<string, Fill>()
 /** Per project, the last time its graph was set aside (W5-3: the pane opened another folder of its key): a build, a
  *  confinement or a rebuild that began before it installs nothing. */
@@ -146,6 +146,13 @@ let loadGen = 0
  *  read Explore makes (WP6 W4-3). Never derived from a graph path. */
 const roots = new Map<string, string>()
 let activeKey = ''
+/** How many times the user's work made a project the active one: a build the user started, or a folder the user opened
+ *  joining a background build of it (activateAfter). A join activates only if nothing of the user's came after it. */
+let userSeq = 0
+/** A temp file a save writes (persistCodeGraph), with the pid of the process that wrote it. */
+const GRAPH_TMP_RE = /^code-graph(?:-[0-9a-f]{16})?\.json\.(\d+)\.\d+\.tmp$/
+/** How old another process's temp file must be before a load takes it for one a crash left (W6-5). */
+export const ORPHAN_TMP_AGE_MS = 10 * 60_000
 /** What a query reads for a project with no graph: queries never register one. */
 const EMPTY: GraphState = newState()
 
@@ -295,7 +302,10 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
   }
   for (const name of names) {
     const m = GRAPH_FILE_RE.exec(name)
-    if (!m) continue
+    if (!m) {
+      removeIfOrphan(d, name)
+      continue
+    }
     const key = m[1] ?? ''
     const file = path.join(d, name)
     try {
@@ -321,6 +331,21 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
       /* skip a corrupt graph file */
     }
   }
+}
+
+/**
+ * Removes `name` from `d` if it is a save's temp file another process left (W6-5): a crash between its write and its
+ * rename leaves one per crash, and nothing else removes it. This process's own (its pid) are never touched, and nor is
+ * one written in the last ORPHAN_TMP_AGE_MS: the single-instance lock (index.ts, before app ready) keeps a second app
+ * on this folder from loading it, but a save under way in any other process is never taken for an orphan.
+ */
+function removeIfOrphan(d: string, name: string): void {
+  const t = GRAPH_TMP_RE.exec(name)
+  if (t === null || Number(t[1]) === process.pid) return
+  const file = path.join(d, name)
+  void fsp.stat(file)
+    .then((st) => (Date.now() - st.mtimeMs > ORPHAN_TMP_AGE_MS ? fsp.unlink(file) : undefined))
+    .catch(() => { /* gone already, or not ours to remove */ })
 }
 
 /** The folder of `file` keyed `key` (a graph path is the project's folder joined to the file's path in it), or null. */
@@ -446,10 +471,17 @@ function scheduleRebuild(key: string, root: string, gen: number, epoch: number |
   const run = rebuildFn
   if (run === null) return
   rebuilding.add(key)
+  // Nothing has replaced the saved graph since the load: no later load, set-aside or build of the project.
+  const pending = (): boolean => gen === loadGen && asides.get(key) === epoch && graphs.get(key)?.stale !== false
   rebuildChain = rebuildChain.then(async () => {
     try {
+      if (!pending()) return
       // The folder the pane opened meanwhile is the one built (W5-3: it outranks the folder the graph's paths name).
-      if (gen === loadGen && asides.get(key) === epoch && graphs.get(key)?.stale !== false) await run(roots.get(key) ?? root)
+      const at = roots.get(key) ?? root
+      await run(at)
+      // A folder that is no longer there (not one that cannot be read, W6-4) built nothing: its saved graph is removed,
+      // so the next launch does not build it again, and again.
+      if (pending() && (await isGone(at)) && pending()) await fsp.unlink(path.join(dir as string, graphFileFor(key)))
     } catch {
       /* the stale graph stays; the world builds it again when it opens */
     } finally {
@@ -652,6 +684,8 @@ export interface CodeGraphDeps {
   pause?: () => Promise<unknown>
   /** The project's folder: the bound of Explore's reads of this graph (WP6 W4-3), saved with it. */
   root?: string
+  /** A build nobody asked for (the rebuild a load schedules, W6-1): it never makes its project the active one. */
+  background?: boolean
 }
 
 /** HP-3: a file longer than this is left out of the graph. Its tree-sitter parse is one unbroken block on the main
@@ -749,22 +783,47 @@ function refusedBy(projectKey: string): CodeGraphStats {
 }
 
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
-  activeKey = projectKey
   // The new graph is filled beside the one the code tools read, and swapped in only once complete (WP6 R3-2): until then
   // every query answers from the old graph, never from the files read so far. An edit re-indexed meanwhile goes to both
   // (reindexPathsImpl), so the swap keeps it. It is registered before the listing (W5-4): a file made and re-indexed
   // while the folder is listed is in the graph swapped in, though the listing missed it. Both graphs are held until the swap.
   const next = newState()
-  const fill = filling.get(projectKey) ?? { states: new Set<GraphState>(), revisions: new Map<string, number>() }
+  const fill = filling.get(projectKey) ?? { states: new Set<GraphState>(), revisions: new Map<string, number>(), edits: 0 }
   filling.set(projectKey, fill)
   fill.states.add(next)
+  const edits = fill.edits
   const epoch = asides.get(projectKey)
+  try {
+    return await fillAndSwap(deps, projectKey, next, fill, epoch)
+  } finally {
+    if (graphs.get(projectKey) !== next) replayEdits(projectKey, fill, edits, epoch)
+  }
+}
+
+/**
+ * A build that installed nothing (refused, a listing that failed or was empty, set aside) threw its fill away, and with
+ * it every edit the watcher applied only there (W6-3): such an edit starts the full build it would have started with no
+ * build under way (reindexWatchedChange), of the folder that owns the project. Only an edit does: a build that ends so
+ * with none starts nothing, so a folder that lists nothing is built once, never in a loop.
+ */
+function replayEdits(key: string, fill: Fill, before: number, epoch: number | undefined): void {
+  const root = roots.get(key)
+  if (fill.edits === before || root === undefined || graphs.has(key) || filling.has(key) || asides.get(key) !== epoch) return
+  // As the watcher's own edit with no graph would (W5-1): through reindexWatchedChange, so the claim and the sweep's
+  // pause are those of every watched change, and a failure waits for the next edit.
+  void reindexWatchedChange(root, [], readProjectCode(root))
+}
+
+async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphState, fill: Fill, epoch: number | undefined): Promise<CodeGraphStats> {
   try {
     // Only the folder that claimed the project's root builds it (W5-3): a case-variant sibling's build is refused.
     if (deps.root !== undefined) {
       const claim = claimRoot(projectKey, deps.root)
       if (claim !== true && !(await claim)) return refusedBy(projectKey)
     }
+    // A build the user started makes its project the active one once its claim passes (W6-1); a background build (the
+    // rebuild a load schedules) never does, so it cannot move the user's searches to another project.
+    if (deps.background !== true) activate(projectKey)
     // A saved graph is confined first (W4-1): the guard below keeps only what is left. With none being confined the
     // listing starts at once, as before, with no turn of the event loop between (a reset in that turn forgets the build).
     const confining = loading.get(projectKey)
@@ -889,7 +948,10 @@ async function reindexPathsImpl(
     const live = graphs.get(key)
     const fill = filling.get(key)
     // A build is filling: the fill drops what it read of this path before now (fillGraph, W4-2).
-    if (fill) fill.revisions.set(file, (fill.revisions.get(file) ?? 0) + 1)
+    if (fill) {
+      fill.revisions.set(file, (fill.revisions.get(file) ?? 0) + 1)
+      fill.edits++ // replayed if the build ends with nothing installed (W6-3)
+    }
     const targets = [...(live ? [live] : []), ...(fill?.states ?? [])]
     for (const st of targets) {
       removeFile(st, file) // prune old symbols first — this alone handles a delete/rename
@@ -1246,6 +1308,27 @@ export function graphSnapshot(projectKey: string, root?: string, opts: GraphSnap
 /** The projectKey of the graph most recently built/queried (the repo the user is in). */
 export function activeProjectKey(): string {
   return activeKey
+}
+
+/** Makes `key` the project a query with none named reads (a build the user started, W6-1). */
+function activate(key: string): void {
+  activeKey = key
+  userSeq++
+}
+
+/**
+ * For a folder the user opened while a background build of it was under way (index.ts joins that build rather than
+ * start another): call the function returned once that build ends, and the folder's project becomes the active one,
+ * if its claim passes and nothing of the user's (a build, or another such folder) came after this call (W6-1).
+ */
+export function activateAfter(root: string): () => Promise<void> {
+  const mine = ++userSeq
+  return async () => {
+    const key = graphKeyForRoot(root)
+    const claim = claimRoot(key, root)
+    if (claim !== true && !(await claim)) return
+    if (userSeq === mine) activeKey = key
+  }
 }
 
 export function _resetCodeGraphForTests(): void {
