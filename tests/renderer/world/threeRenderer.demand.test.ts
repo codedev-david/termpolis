@@ -1517,6 +1517,63 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
+  it('a view paused with its fit owed at the size its buffer already has (resized and back, no frame between) still keeps its settle put off: the look is checked only after a frame', () => {
+    const v = drawnView()
+    const measure = vi.spyOn(performance, 'measure')
+    const checks = (): number => measure.mock.calls.filter((c) => c[0] === LOOK_CHECK_MEASURE).length
+    try {
+      v.r.setPaused(true)
+      const before = v.fits()
+      const drawn = frames(v.r)
+      resizeHost(h.host, 640, 600)
+      v.resized()
+      resizeHost(h.host, 800, 600) // back to the buffer's own size: the fit is still owed, no frame has drawn since
+      v.resized()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 3)
+      expect(checks()).toBe(0) // the size matches the buffer, but no frame has: the settle waits for one
+      expect(vi.getTimerCount()).toBeGreaterThan(0) // armed again, still owed
+      v.r.setPaused(false)
+      h.frames.step()
+      expect(v.fits()).toBe(before) // the buffer has the size: nothing to fit
+      expect(frames(v.r)).toBe(drawn + 1) // the frame drawn
+      settle(h.frames)
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(checks()).toBe(1)
+    } finally {
+      measure.mockRestore()
+      v.done()
+    }
+  })
+
+  it('on a GPU, a new tier fits the buffer a resize owed, at once: the next frame draws into it, the last fit still in flight notwithstanding, and fits nothing more', () => {
+    gpu.fences.on = true
+    gpu.fences.signalAfter = null // the GPU never finishes
+    const v = drawnView()
+    try {
+      v.r.perfBegin()
+      const before = v.fits()
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1) // fitted; its fence unsignalled from now on
+      resizeHost(h.host, 690, 600)
+      v.resized()
+      v.r.setTier('low') // the tier's fit, at once, to the box the resize came to
+      expect(v.fits()).toBe(before + 2)
+      expect(lastSize(rendererOf().sizes)).toEqual([690, 600])
+      const drawn = frames(v.r)
+      h.frames.step()
+      expect(frames(v.r)).toBe(drawn + 1) // owed nothing: drawn, though the last fit's fence has not signalled
+      expect(v.fits()).toBe(before + 2) // and fitted nothing again
+      expect(perf(v.r).stretchWorst).toBe(1)
+      expect(perf(v.r).fenceCaps).toBe(0)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+    } finally {
+      v.done()
+    }
+  })
+
   // Drawn in software the GPU may still be drawing the last frame when the divider moves: the frame's fence (lastDrawn)
   // holds the fit as it holds a frame, polled each frame with no wait, until it signals (or FIT_FENCE_MAX_MS from the
   // resize: the software cap test below).
