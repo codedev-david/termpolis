@@ -133,16 +133,15 @@ describe('answer host client', () => {
     expect(made[0].posts).toEqual([{ kind: 'app-mouse', allow: true }, { kind: 'open', key: 1, cols: 90, rows: 20, palette: pal }])
     setAnswersAppMouse(false)
     expect(made[0].posts.at(-1)).toEqual({ kind: 'app-mouse', allow: false })
-    setAnswersAppMouse(true)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     made[0].exit(1)
     made[1].reply({ kind: 'ready' })
-    // the host's setting first, then the model as it was made, and every change since, to replay
+    // the host's setting now (off: a new host's own, so nothing to send), then the model as it was made (app mouse
+    // allowed then), and every change since
     expect(made[1].posts).toEqual([
-      { kind: 'app-mouse', allow: true },
       {
         kind: 'open', key: 1, cols: 90, rows: 20, palette: pal, appMouse: true, at: { offset: 0, ops: 0 },
-        replay: [{ t: 'm', allow: false }, { t: 'm', allow: true }],
+        replay: [{ t: 'm', allow: false }],
       },
     ])
     s.close()
