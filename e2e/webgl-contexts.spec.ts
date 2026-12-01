@@ -393,6 +393,70 @@ test.describe('WebGL contexts', () => {
     await expectLedgerMatches(page)
   })
 
+  test('soak: a pane types, scrolls and selects on WebGL, and still does after a context lost and restored and after one lost for good', async () => {
+    const { page, pageErrors } = await launch('soak', { terminals: 2 })
+    const ids = await activateWorkspace(page, 2)
+    await toSplit(page)
+    await expect.poll(async () => (await glPanes(page)).length, { timeout: 20_000 }).toBe(2)
+    const target = ids[0]
+    const pane = page.locator(`[data-terminal-id="${target}"]`)
+    const viewport = pane.locator('.xterm-viewport').first()
+    const held = async (): Promise<RecordedContext> => {
+      await expect.poll(async () => (await glPanes(page)).includes(target), { message: 'the pane draws on WebGL', timeout: 8000 }).toBe(true)
+      return (await readContexts(page)).find((c) => c.terminalId === target && !c.contextLost && c.attached)!
+    }
+    // Typing reaches the shell, the wheel scrolls back and forth through what it printed, and a drag selects a row.
+    // The pane draws in every frame of it.
+    const round = async (r: number): Promise<void> => {
+      await startBlankWatch(page, [target])
+      await pane.locator('.xterm').first().click()
+      await page.waitForTimeout(300)
+      const rows = SHELL === 'bash' ? `for i in $(seq 1 150); do echo soak${r}_row_$i; done` : `1..150 | % { "soak${r}_row_$_" }`
+      await page.keyboard.type(rows, { delay: 5 })
+      await page.keyboard.press('Enter')
+      await expect.poll(() => terminalText(page, target), { message: `round ${r}: the shell's output came back`, timeout: 30_000 }).toContain(`soak${r}_row_150`)
+      await page.waitForTimeout(300)
+      const bottom = await viewport.evaluate((el) => el.scrollTop)
+      expect(bottom, `round ${r}: there is scrollback to scroll`).toBeGreaterThan(0)
+      const box = (await pane.locator('.xterm-screen').first().boundingBox())!
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.wheel(0, -600)
+      await expect.poll(() => viewport.evaluate((el) => el.scrollTop), { message: `round ${r}: the wheel scrolls back` }).toBeLessThan(bottom)
+      await page.mouse.wheel(0, 100_000)
+      await expect.poll(() => viewport.evaluate((el) => el.scrollTop), { message: `round ${r}: the wheel scrolls to the bottom again` }).toBe(bottom)
+      await app!.evaluate(({ clipboard }) => clipboard.writeText(''))
+      await page.mouse.move(box.x + 2, box.y + 4)
+      await page.mouse.down()
+      await page.mouse.move(box.x + Math.min(box.width - 4, 200), box.y + 4, { steps: 5 })
+      await page.mouse.up()
+      await page.keyboard.press('Control+Shift+C')
+      await expect.poll(() => app!.evaluate(({ clipboard }) => clipboard.readText()), { message: `round ${r}: the selection copies the top row` }).toMatch(new RegExp(`soak${r}_row_\\d+`))
+      const watch = await stopBlankWatch(page)
+      expect(watch.frames, `round ${r}: the watch saw frames`).toBeGreaterThan(0)
+      expect(watch.blank, `round ${r}: no blank frame`).toEqual({})
+    }
+
+    await round(1)
+    expect(await glPanes(page), 'round 1 ran on WebGL').toContain(target)
+    // Lost and restored by the browser after 1 s: the pane gives the context up at once and takes a new one.
+    const first = await held()
+    expect(await loseContext(page, first.id, 1000)).toBe(true)
+    await expect.poll(() => onDom(page, target), { message: 'the pane draws on the DOM after the loss', timeout: 2000 }).toBe(true)
+    await held()
+    await round(2)
+    // Lost for good: the DOM at once, and round 3 runs there or on the new context the backoff gives.
+    const second = await held()
+    expect(await loseContext(page, second.id, null)).toBe(true)
+    await expect.poll(() => onDom(page, target), { message: 'the pane draws on the DOM after the loss for good', timeout: 2000 }).toBe(true)
+    await round(3)
+    await held()
+    await round(4)
+    expect(await glPanes(page), 'round 4 ran on WebGL').toContain(target)
+    expect(evictions(await readContexts(page))).toEqual([])
+    await expectLedgerMatches(page)
+    expect(pageErrors, pageErrors.join('\n---\n')).toEqual([])
+  })
+
   test('R4: the map whose context is lost for good is not stranded: after the 2.5 s wait it draws in 3D again on a new context', async () => {
     const { page, pickFile } = await launch('r4')
     await openMap(page, pickFile)
