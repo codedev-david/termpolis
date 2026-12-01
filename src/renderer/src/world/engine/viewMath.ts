@@ -617,7 +617,7 @@ export function poseMoved(from: CameraPose, to: CameraPose, scale = 1): boolean 
 const noPose = (): CameraPose => ({ pos: { x: NaN, y: NaN, z: NaN }, target: { x: NaN, y: NaN, z: NaN }, turn: { x: NaN, y: NaN, z: NaN, w: NaN }, zoom: NaN })
 
 /** Puts a copy of `now` in `into` (the caller's vectors move on). */
-function keepPose(into: CameraPose, now: CameraPose): void {
+export function keepPose(into: CameraPose, now: CameraPose): void {
   into.pos = { x: now.pos.x, y: now.pos.y, z: now.pos.z }
   into.target = { x: now.target.x, y: now.target.y, z: now.target.z }
   into.turn = { x: now.turn.x, y: now.turn.y, z: now.turn.z, w: now.turn.w }
@@ -630,17 +630,20 @@ function keepPose(into: CameraPose, now: CameraPose): void {
  * by frame still counts once it adds up. The first pose has always moved.
  * And whether what is left of a glide would still move it. OrbitControls' damping spends a share f of what is left of
  * the glide on each update, so after a step s of it s (1 - f) / f is left, all of it spent over the updates to come.
- * `tail` is that (1 - f) / f for the update just made (0: none, the step tells nothing), and the step since the last
- * call counted `tail` times over is what is left: the camera is moving while that is past the thresholds too. Without
- * it the loop slept once the glide's steps were small, with more than half a pixel of it unspent: the camera stopped
- * short, and the next wake's update (a long time since the last, so a share near 1) spent it in one jump.
+ * `tail` is that (1 - f) / f for the frame loop's own update, and `from` the pose just before that update (0 and none:
+ * no update, nothing to come): the update's own step counted `tail` times over is what is left, and the camera is moving
+ * while that is past the thresholds too. Without it the loop slept once the glide's steps were small, with more than
+ * half a pixel of it unspent: the camera stopped short, and the next wake's update (a long time since the last, so a
+ * share near 1) spent it in one jump. Only that update's step is counted so: a move made anywhere else (a wheel's
+ * dolly, which OrbitControls applies whole, a position written outright) has no glide after it, and counted `tail`
+ * times over it kept a camera already at rest moving for a frame. Those count once, in the move from the pose last
+ * found moving; and whatever glide is left when they come, the loop's next update spends a share of, so its step
+ * counts it.
  */
-export function stillWatch(): (now: CameraPose, tail?: number) => boolean {
+export function stillWatch(): (now: CameraPose, tail?: number, from?: CameraPose) => boolean {
   const at = noPose()
-  const last = noPose()
-  return (now, tail = 0) => {
-    const gliding = tail > 0 && poseMoved(last, now, tail)
-    keepPose(last, now)
+  return (now, tail = 0, from = now) => {
+    const gliding = tail > 0 && poseMoved(from, now, tail)
     if (!gliding && !poseMoved(at, now)) return false
     keepPose(at, now)
     return true
