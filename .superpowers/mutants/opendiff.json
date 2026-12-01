@@ -1,0 +1,328 @@
+[
+  {
+    "id": "od-stars-r",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const r = STAR_INNER + random() * (STAR_OUTER - STAR_INNER)",
+    "replace": "const r = STAR_INNER + Math.random() * (STAR_OUTER - STAR_INNER)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-stars-th",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const th = random() * Math.PI * 2",
+    "replace": "const th = Math.random() * Math.PI * 2",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-stars-ph",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const ph = Math.acos(random() * 2 - 1)",
+    "replace": "const ph = Math.acos(Math.random() * 2 - 1)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-dust-x",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "dustPos[i * 3] = (dustRandom() - 0.5) * 200",
+    "replace": "dustPos[i * 3] = (Math.random() - 0.5) * 200",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-dust-y",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "dustPos[i * 3 + 1] = dustRandom() * 60 - 2",
+    "replace": "dustPos[i * 3 + 1] = Math.random() * 60 - 2",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-dust-z",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "dustPos[i * 3 + 2] = (dustRandom() - 0.5) * 200",
+    "replace": "dustPos[i * 3 + 2] = (Math.random() - 0.5) * 200",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-fog-y",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "h * 0.5 + random() * 3",
+    "replace": "h * 0.5 + Math.random() * 3",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-fog-scale",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "(thick ? 7 : 5) + random() * (thick ? 4 : 2)",
+    "replace": "(thick ? 7 : 5) + Math.random() * (thick ? 4 : 2)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-fog-sp",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "sp: 0.1 + random() * 0.15",
+    "replace": "sp: 0.1 + Math.random() * 0.15",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-fog-seed-shared",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "seededRandom(seedOf(`fog:${n.id}`))",
+    "replace": "seededRandom(seedOf('fog:'))",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-fog-seed-order",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "seededRandom(seedOf(`fog:${n.id}`))",
+    "replace": "seededRandom(seedOf(`fog:${n.id}`) + nodes.size)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-packet-t",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const t = reduced ? (i + 0.5) / count : random()",
+    "replace": "const t = reduced ? (i + 0.5) / count : Math.random()",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-packet-sp",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "(0.75 + random() * 0.5)",
+    "replace": "(0.75 + Math.random() * 0.5)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-packet-seed-shared",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "seededRandom(seedOf(`packets:${c.id}`))",
+    "replace": "seededRandom(seedOf('packets:'))",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-grid-no-follow",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      cam.updateProjectionMatrix()\n    }\n    fitGrid()\n",
+    "replace": "      cam.updateProjectionMatrix()\n    }\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-grid-refit-always",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (grid.userData.size === size) return\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-grid-new-material",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    grid.geometry = fresh.geometry\n",
+    "replace": "    grid.geometry = fresh.geometry\n    grid.material = fresh.material\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-grid-keep-old-geometry",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    grid.geometry.dispose()\n    grid.geometry = fresh.geometry\n",
+    "replace": "    grid.geometry = fresh.geometry\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-grid-size-not-noted",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    grid.userData.size = size\n  }",
+    "replace": "  }",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-rand-step",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "a = (a + 0x6d2b79f5) | 0",
+    "replace": "a = (a + 0x6d2b79f4) | 0",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-rand-shift",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "let t = Math.imul(a ^ (a >>> 15), 1 | a)",
+    "replace": "let t = Math.imul(a ^ (a >>> 14), 1 | a)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-rand-scale",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "/ 4294967296",
+    "replace": "/ 4294967295",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-hash-basis",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "let h = 0x811c9dc5",
+    "replace": "let h = 0x811c9dc4",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-hash-prime",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "h = Math.imul(h, 0x01000193)",
+    "replace": "h = Math.imul(h, 0x01000192)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-hash-signed",
+    "file": "src/renderer/src/world/engine/seededRandom.ts",
+    "find": "return h >>> 0",
+    "replace": "return h | 0",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-control-draw-size-note",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    grid.userData.size = gridSize\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "od-control-old-grid-nulled",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": ".forEach((m) => m.dispose()); grid = null }",
+    "replace": ".forEach((m) => m.dispose()) }",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "od-scale-live-fit",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "scale = worldScale(model) // the world's own size",
+    "replace": "scale = Math.max(1, Math.sqrt(overviewDist / PROTO_OVERVIEW)) // the world's own size",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-w",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const SCALE_VIEW_W = 1280",
+    "replace": "const SCALE_VIEW_W = 800",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-h",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const SCALE_VIEW_H = 800\n",
+    "replace": "const SCALE_VIEW_H = 600\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-legend",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "freeArea(SCALE_VIEW_W, SCALE_VIEW_H, 0, 0, null)",
+    "replace": "freeArea(SCALE_VIEW_W, SCALE_VIEW_H, 320, 0, null)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-names",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "() => DISTRICT_NAME_HALF_PX, () => 0)",
+    "replace": "() => 0, () => 0)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-perpx",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "o = overviewOf(model, f.fitAspect, f.fitFov, SCALE_VIEW_H, false",
+    "replace": "o = overviewOf(model, f.fitAspect, f.fitFov, height, false",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-floor",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    return Math.max(1, Math.sqrt(o.fit.dist / PROTO_OVERVIEW))",
+    "replace": "    return Math.sqrt(o.fit.dist / PROTO_OVERVIEW)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-fov",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "o = overviewOf(model, f.fitAspect, f.fitFov,",
+    "replace": "o = overviewOf(model, f.fitAspect, fitFov(false),",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-scale-ref-aspect",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "o = overviewOf(model, f.fitAspect,",
+    "replace": "o = overviewOf(model, fitAspect(false),",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  }
+]
