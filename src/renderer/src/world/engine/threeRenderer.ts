@@ -1684,7 +1684,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       idx.forEach((i, j) => {
         const sl = slabs[i]
         bm.compose(bv.set(sl.x, sl.y, sl.z), bq, bsc.set(sl.radius, sl.height, sl.radius))
-        im.setMatrixAt(j, bm)
+        im.setMatrixAt(j, sl.id === 'd1' ? new THREE.Matrix4().makeScale(0, 0, 0) : bm)
         const col = hueColor(hue.get(sl.id) as number) // a slab is a district's (slabsFor): it has a hue
         // Its district's hue, warmed by its hottest building's heat in the shader, in its look.
         im.setColorAt(j, col)
