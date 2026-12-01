@@ -39,6 +39,11 @@ on:
         default: e2e
         type: choice
         options: [e2e, export-page]
+      skip_heavy:
+        description: Leave out the heavy Lumopolis specs (HEAVY_SPECS in playwright.config.ts), as Tests' e2e-windows shards 1-4 do, so that with no specs, shard N here runs exactly the tests of Tests' e2e-windows N
+        required: false
+        default: false
+        type: boolean
       display:
         description: Linux only. wayland = a headless Weston compositor and no X server at all, so the app can only start as a native Wayland client (Electron 38+'s default in a Wayland session).
         required: false
@@ -239,6 +244,9 @@ jobs:
           # world-responsive's reduced form on macOS, as Tests' e2e-lumopolis-macos runs it (its full form runs on
           # Linux and Windows). Empty elsewhere, which the spec reads as off.
           RESPONSIVE_REDUCED: ${{ inputs.os == 'macos-latest' && '1' || '' }}
+          # skip_heavy: Tests' e2e-windows shards 1-4 set this, so a test's shard and its neighbours there are only
+          # reproduced with it set. Empty is off (playwright.config.ts reads only '1').
+          TERMPOLIS_E2E_SKIP_HEAVY: ${{ inputs.skip_heavy && '1' || '' }}
         run: |
           run=(npx playwright test ${{ inputs.specs }} --shard=${{ matrix.shard }}/4 --reporter=list)
           if [ "$RUNNER_OS" = Linux ] && [ "${{ inputs.display }}" = wayland ]; then
