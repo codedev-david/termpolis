@@ -75,7 +75,12 @@ describe('answerSnapshot: where the parser is between sequences', () => {
   })
 
   const PREFIXES = ['', `${E}]11;`, `${E}P$q`, `${E}[1;`, E, `${E}(`, '\ud83d', `${E}]0;x\ud83d`, `${E}_apc`, `${E}Pq#1`]
-  const REST = ['abc', '?\x07rest', `r${ST}tail`, '\ude00x', ST, `5n${E}[6n`, '\x18', '\x1a', 'x'.repeat(10), '']
+  // A surrogate pair is one character to the parser; a half on its own, or a high half before a unit that is no low half,
+  // is not one, and neither is a code unit past the high halves; a high half at the very end waits for what follows.
+  const REST = [
+    'abc', '?\x07rest', `r${ST}tail`, '\ude00x', ST, `5n${E}[6n`, '\x18', '\x1a', 'x'.repeat(10), '',
+    '\ud83d\ude00\x07', '\ud83dz\x07', '\ud83d\ue000\x07', '\ue000\x07', '\ud83d',
+  ]
 
   it('pumping by charsToIdle stops at the first idle point, never past it', async () => {
     for (const p of PREFIXES) {
@@ -106,6 +111,22 @@ describe('answerSnapshot: where the parser is between sequences', () => {
 })
 
 describe('answerSnapshot: what a snapshot is', () => {
+  it('puts back only the DEC modes it gives as booleans: one missing or malformed keeps the fresh model\'s', async () => {
+    const t = plain(10, 3)
+    await write(t, `${E}[?6h${E}[?7l${E}[?1h`)
+    const s = snapshotOf(t)
+    t.dispose()
+    expect([s.dec.origin, s.dec.wraparound, s.dec.applicationCursorKeys]).toEqual([true, false, true])
+    delete s.dec.origin
+    ;(s.dec as Record<string, unknown>).wraparound = 'yes'
+    const fresh = plain(10, 3)
+    await write(fresh, snapshotPrelude(s))
+    applySnapshot(fresh, s)
+    const got = snapshotOf(fresh).dec
+    fresh.dispose()
+    expect([got.origin, got.wraparound, got.applicationCursorKeys]).toEqual([false, true, true])
+  })
+
   it('rejects every malformed field', async () => {
     const t = plain(10, 3)
     await write(t, 'ab')

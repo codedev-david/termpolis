@@ -111,6 +111,13 @@ export function setAnswerHostSpawner(fn: (() => AnswerHostTransport) | null, opt
   if (opts.now) now = opts.now
 }
 
+/** At app start: wire the host, and start it now where every terminal's pty is in main (Linux, macOS), so it is ready
+ *  before the first query. On Windows only a terminal opened without the pty host needs it: it starts with that one. */
+export function bootAnswerHost(fn: () => AnswerHostTransport, platform: NodeJS.Platform): void {
+  setAnswerHostSpawner(fn)
+  if (platform !== 'win32') startAnswerHost()
+}
+
 /** How many times a terminal's journal has dropped output since start (see the top of this file). */
 export function answerJournalOverflows(): number {
   return overflows

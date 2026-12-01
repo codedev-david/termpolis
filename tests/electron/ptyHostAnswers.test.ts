@@ -183,5 +183,12 @@ describe('ptyHost: every terminal\'s queries are answered here, with no pane any
     host.handle({ kind: 'app-mouse', allow: true })
     await host.answersFlushed()
     expect(p.write).not.toHaveBeenCalled()
+    // a resize still reaches the pty, and the exit still takes the pty away: there is no model to tell of either
+    host.handle({ kind: 'resize', key: 1, cols: 100, rows: 20 })
+    expect(p.resize).toHaveBeenCalledWith(100, 20)
+    expect(host.size).toBe(1)
+    p.end(0)
+    expect(host.size).toBe(0)
+    expect(posts).toContainEqual(expect.objectContaining({ kind: 'exit', key: 1 }))
   })
 })
