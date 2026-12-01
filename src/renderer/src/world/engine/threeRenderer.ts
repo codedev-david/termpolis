@@ -3219,8 +3219,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Draws one frame; returns whether anything is still moving (another frame will differ from this one): 'looping'
    * when only the looping motions are, which never stop.
    */
+  /** DIAG: the programs three holds, by id; each one made or released since the last look is logged with where. */
+  let progIds = new Map<number, string>()
+  const progDiff = (where: string): void => {
+    const g = globalThis as unknown as { __dragDiag?: boolean; __dgProgs?: unknown[] }
+    const list = (renderer.info.programs ?? []) as unknown as Array<{ id: number; name: string; cacheKey: string; usedTimes: number }>
+    const now = new Map<number, string>()
+    for (const p of list) now.set(p.id, `${p.name}|${String(p.cacheKey).slice(0, 600)}`)
+    if (g.__dragDiag) {
+      if (!g.__dgProgs) g.__dgProgs = []
+      for (const [id, k] of now) if (!progIds.has(id)) g.__dgProgs.push({ t: performance.now(), where, op: 'made', id, k })
+      for (const [id, k] of progIds) if (!now.has(id)) g.__dgProgs.push({ t: performance.now(), where, op: 'released', id, k })
+    }
+    progIds = now
+  }
   function drawFrame(): FrameMotion {
     const f0 = performance.now()
+    progDiff('frame-start')
     frameNo++
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
     // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
@@ -3373,6 +3388,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (composer) composer.render()
     else renderer.render(scene, camera)
     dg(composer ? 'dg:render-composer' : 'dg:render', r0)
+    progDiff('render')
     presented++
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)

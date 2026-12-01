@@ -1410,6 +1410,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[] }
       g.__dragDiag = true
       g.__loafRaw = []
+      ;(g as unknown as { __dgProgs: unknown[] }).__dgProgs = []
       return performance.mark('dg-anchor').startTime
     })
     await page.evaluate(() => {
@@ -1477,9 +1478,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // DIAG: the trace stopped once the frames are read, then each long frame of the drag broken down.
     await page.waitForTimeout(1500)
     const diag = await page.evaluate(() => {
-      const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[]; __moves: number[] }
+      const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[]; __moves: number[]; __dgProgs?: unknown[] }
       g.__dragDiag = false
-      return { loafs: g.__loafRaw, moves: g.__moves, measures: performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:')).map((m) => ({ name: m.name, start: m.startTime, dur: m.duration })) }
+      return { progs: g.__dgProgs ?? [], loafs: g.__loafRaw, moves: g.__moves, measures: performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:')).map((m) => ({ name: m.name, start: m.startTime, dur: m.duration })) }
     })
     const evs = await trace.stop()
     {
@@ -1488,6 +1489,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       for (const m of diag.measures as DiagMeasure[]) { const c = counts.get(m.name) ?? { n: 0, ms: 0, worst: 0 }; c.n++; c.ms += m.dur; c.worst = Math.max(c.worst, m.dur); counts.set(m.name, c) }
       lines.push(`diag: dg totals ${[...counts.entries()].map(([k, c]) => `${k} n${c.n} sum ${c.ms.toFixed(0)} worst ${c.worst.toFixed(1)}`).join(', ')}`)
       lines.push(`diag: dg timeline ${(diag.measures as DiagMeasure[]).filter((m) => m.dur >= 4).map((m) => `${m.name}@${(m.start - (diag.moves[0] ?? 0)).toFixed(0)}+${m.dur.toFixed(0)}`).join(' ')}`)
+      for (const p of diag.progs as Array<{ t: number; where: string; op: string; id: number; k: string }>) lines.push(`diag: PROG ${p.op} @${(p.t - (diag.moves[0] ?? 0)).toFixed(0)} at ${p.where} #${p.id} ${p.k}`)
       lines.push(`diag: moves ${diag.moves.map((m) => (m - (diag.moves[0] ?? 0)).toFixed(0)).join(' ')}`)
       console.log(lines.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
       fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join(String.fromCharCode(10)))
