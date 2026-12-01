@@ -322,6 +322,17 @@ describe('agentProof: Windows claims against the console baseline (H8-7)', () =>
     expect(announceClaim('w', before, con([SHELL, AGENT]), SHELL, AGENT)).toBe(false)
   })
 
+  // The blind review of mutant proof-13 (HOLD-C R8): the refusal of the shell's own pid by name stands on its own, not only through a
+  // baseline that holds it. terminalManager hands both calls the pty's pid (pinned in terminalManager.test.ts), so there the two agree.
+  it("refuses the announce's shell pid by name even where the baseline was weighed against another, and names no holder", () => {
+    atPrompt()
+    expect(proofView('w').baseline).toEqual([SHELL])
+    const answer = con([SHELL, AGENT])
+    expect(announceClaim('w', proofToken('w'), answer, AGENT, AGENT)).toBe(false)
+    expect(proofView('w').claims).toEqual([])
+    expect(provenHolder(answer, proofView('w'))).toBeNull()
+  })
+
   it('a prompt ends the claims and the baseline; two claims on the console at once refuse', () => {
     atPrompt()
     announceClaim('w', proofToken('w'), con([SHELL, AGENT]), SHELL, AGENT)

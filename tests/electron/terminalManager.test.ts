@@ -1041,6 +1041,28 @@ describe('terminalManager', () => {
         killTerminal('bl-pid')
       })
 
+      // HOLD-C R8, the blind review of mutant proof-13: a spawn under an id a live terminal still holds (a workflow agent step run again:
+      // workflow/adapters.ts ends the step, not its terminal) that fails to start leaves no terminal of its own, so it must leave the live
+      // one's agent proof and prompt marks as they were: its prompts still count, its typing still counts, and its agent still announces.
+      it('a failed spawn under a live terminal\'s id leaves that terminal its proof and its prompt marks', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-re')
+        const spawn = (lastCall()[2]!.env as Record<string, string>)[TERMINAL_SPAWN_ENV]
+        vi.mocked(pty.spawn).mockImplementationOnce(() => { throw new Error('posix_spawnp: no such file') })
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+        expect(() => spawnTerminal('bl-re', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', vi.fn())).toThrow(/Failed to open terminal/)
+        errSpy.mockRestore()
+        // The live terminal's own write, counted on its own marks: only a prompt printed after it is ready.
+        writeToTerminal('bl-re', 'dir\r')
+        out(`PS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(terminalPromptState('bl-re')?.marks).toBeGreaterThan(0)
+        expect(await terminalBaselineReady('bl-re', 150)).toBe('ready')
+        out(markOf(nonce, ';C'))
+        expect(await announceAgent('bl-re', spawn, 600)).toBe('ok')
+        killTerminal('bl-re')
+      })
+
       it('gone for no such terminal and for one that ends while it waits; ready at once for a shell given no nonce (cmd)', async () => {
         expect(await terminalBaselineReady('bl-none')).toBe('gone')
         pwsh('bl-3')
