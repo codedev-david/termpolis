@@ -2,22 +2,26 @@
  * TERMQUERY gate 4, the model's host dies mid-session (a pin, head only: base has no model to lose).
  *
  * posix: the answer host (utility "termpolis-answers") holds every terminal's model. Killed, it is restarted
- * (answerHostClient.ts, at most MAX_RESTARTS = 3 times a minute) and each model is seeded, muted, from the terminal's
- * own recent output: the last SEED_TAIL_CHARS (64 Ki characters, whole chunks, so a little more) that main fed that
- * terminal's sink. That tail is answerHostClient's own, not main's history buffer. The test kills it twice:
- *   A. little output since the clear: CUP 10;20 "abc", so ESC[6n is 10;23. After the restart the first CPR must be
- *      10;23, and each key after it ("d" then ESC[6n) one column on;
- *   B. 256 KiB of mixed output since the clear (four times the seed), ending at the same CUP 10;20 "abc". The seed holds
- *      only the end of it; the first CPR after the restart must still be 10;23, then one column on per key.
+ * (answerHostClient.ts, at most MAX_RESTARTS = 3 times a minute, so the kills here are 22 s apart) and each model is
+ * seeded, muted, from what main kept of that terminal (answerHostClient.ts). The test kills it once per phase, each time
+ * after the program has asked its queries live (what a never-killed model answers), and asks them again after the
+ * restart; the answers must be the same, and the program's next steps answered as the never-killed model would:
+ *   A. little output since the clear: CUP 10;20 "abc", so ESC[6n is 10;23; then "d" and ESC[6n, four times, one column on;
+ *   B. 256 KiB of mixed output since the clear (four times the 64 KiB byte tail), ending at the same CUP 10;20 "abc";
+ *   C. origin mode in a scroll region (DECSTBM 5;20, DECOM) set before 128 KiB of output, then CUP 3;4 "x": 7;5;
+ *   D. the alternate screen entered (1049h, at 5;11 on the main one) before 128 KiB drawn on it, then CUP 12;30: after
+ *      the restart 12;30 and ?1049 set; then 1049l restores the main screen's cursor, 5;11, and ?1049 is reset;
+ *   E. bracketed paste (?2004) and cursor keys (?1) set before 128 KiB of output: DECRQM reports both set.
  * Every query gets exactly one reply (a reply with no query outstanding counts as extra), the program reads nothing else
- * (stray), and the queries inside the seed (the earlier ESC[6n) are not answered again.
+ * (stray), and the queries inside the seed are not answered again.
  * A query in flight at the very moment of death (in the batch the dead host never parsed) gets no reply: it is in the
  * seed, which is muted. Never two. Not exercised here; stated in answerHostClient.ts.
  *
  * Windows: the pty host (utility "termpolis-pty") holds the ptys and their models, and is not restarted (1.61's design,
  * ptyHostClient.ts): its terminals end with HOST_LOST_NOTE and every later terminal opens in main, answered by the answer
  * host. So: the terminal it held ends once, its program having had exactly one reply per query and nothing extra; the
- * next terminal gets exactly one correct reply per query, through 256 KiB of output too.
+ * next terminal gets exactly one correct reply per query, through 256 KiB of output too (phases A and B: ConPTY
+ * re-renders the stream, so C to E's raw modes are not what reaches a Windows model).
  */
 import { test, expect } from '@playwright/test'
 import path from 'path'
@@ -28,6 +32,25 @@ import { MIXED_BLOCK, launchTq, addTerminal, runNode, writeTo, outputOf, readJso
 const DEATH = MIXED_BLOCK + String.raw`
 const fs = require('fs')
 const out = process.argv[2]
+const run = process.argv[3]
+const fill = (k) => { let s = ''; for (let n = 0; n < k; n++) s += block(n); return s + E + '[0m' }
+const CPR = E + '[6n'
+const KEYS = [['', CPR], ['d', CPR], ['d', CPR], ['d', CPR], ['d', CPR]]
+const PHASES = {
+  A: { setup: E + '[2J' + E + '[10;20Habc', live: [['', CPR]], after: KEYS },
+  B: { setup: E + '[2J' + fill(4) + E + '[10;20Habc', live: [['', CPR]], after: KEYS },
+  C: { setup: E + '[2J' + E + '[H' + E + '[5;20r' + E + '[?6h' + fill(2) + E + '[3;4Hx', live: [['', CPR]], after: [['', CPR], ['y', CPR]] },
+  D: {
+    setup: E + '[r' + E + '[?6l' + E + '[2J' + E + '[5;7Hmain' + E + '[?1049h' + fill(2) + E + '[12;30H',
+    live: [['', CPR], ['', E + '[?1049$p']],
+    after: [['', CPR], ['', E + '[?1049$p'], [E + '[?1049l', CPR], ['', E + '[?1049$p']],
+  },
+  E: {
+    setup: E + '[?2004h' + E + '[?1h' + fill(2),
+    live: [['', E + '[?2004$p'], ['', E + '[?1$p']],
+    after: [['', E + '[?2004$p'], ['', E + '[?1$p']],
+  },
+}
 const st = { step: 'start', replies: [], extra: 0, stray: '' }
 let buf = ''
 let pending = null
@@ -41,7 +64,7 @@ process.stdin.resume()
 process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   for (;;) {
-    const m = /\x1b\[(\d+);(\d+)R/.exec(buf)
+    const m = /\x1b\[\??(\d+);(\d+)(R|\$y)/.exec(buf)
     const g = buf.indexOf('g')
     if (m && (g < 0 || m.index < g)) {
       st.stray += buf.slice(0, m.index)
@@ -60,51 +83,56 @@ process.stdin.on('data', (d) => {
     break
   }
 })
-const ask = (label) => new Promise((resolve) => {
+const ask = (label, query) => new Promise((resolve) => {
   pending = (r) => { st.replies.push(label + ' ' + r); resolve(r) }
-  process.stdout.write(E + '[6n')
+  process.stdout.write(query)
   setTimeout(() => { if (pending) { pending = null; st.replies.push(label + ' none'); resolve('none') } }, 5000)
 })
 const go = () => new Promise((resolve) => {
   if (goes > used) { used++; resolve(); return }
   goWaiter = () => { used++; resolve() }
 })
+const steps = async (label, list) => {
+  for (let i = 0; i < list.length; i++) { process.stdout.write(list[i][0]); await ask(label + i, list[i][1]) }
+}
 ;(async () => {
-  process.stdout.write(E + '[2J' + E + '[10;20Habc')
-  await ask('A-live')
-  await sleep(1000)
-  save('A-live')
-  await go()
-  await ask('A-after')
-  for (let i = 0; i < 4; i++) { process.stdout.write('d'); await ask('A-key' + i) }
-  await sleep(1000)
-  save('A-keys')
-  await go()
-  process.stdout.write(E + '[2J')
-  for (let n = 0; n < 4; n++) process.stdout.write(block(n))
-  process.stdout.write(E + '[0m' + E + '[10;20Habc')
-  await ask('B-live')
-  await sleep(1000)
-  save('B-live')
-  await go()
-  await ask('B-after')
-  for (let i = 0; i < 4; i++) { process.stdout.write('d'); await ask('B-key' + i) }
+  for (const n of run) {
+    const p = PHASES[n]
+    process.stdout.write(p.setup)
+    await steps(n + '-live', p.live)
+    await sleep(1000)
+    save(n + '-live')
+    await go()
+    await steps(n + '-after', p.after)
+    await sleep(1000)
+    save(n + '-after')
+    await go()
+  }
+  process.stdout.write(E + '[?2004l' + E + '[?1l' + E + '[r' + E + '[?6l' + E + '[0m\r\n')
   await sleep(1500)
   st.stray += buf
   save('done')
-  await go()
   process.exit(0)
 })()
 `
 
 interface DeathState { step: string; replies: string[]; extra: number; stray: string }
 
-const EXPECTED = (phase: 'A' | 'B'): string[] => [
-  `${phase}-after 10;23`, `${phase}-key0 10;24`, `${phase}-key1 10;25`, `${phase}-key2 10;26`, `${phase}-key3 10;27`,
-]
+const ANSWERS: Record<string, { live: string[]; after: string[] }> = {
+  A: { live: ['10;23'], after: ['10;23', '10;24', '10;25', '10;26', '10;27'] },
+  B: { live: ['10;23'], after: ['10;23', '10;24', '10;25', '10;26', '10;27'] },
+  C: { live: ['7;5'], after: ['7;5', '7;6'] },
+  D: { live: ['12;30', '1049;1'], after: ['12;30', '1049;1', '5;11', '1049;2'] },
+  E: { live: ['2004;1', '1;1'], after: ['2004;1', '1;1'] },
+}
+/** The replies a never-killed model gives the phases in `run`, labelled as the program records them. */
+const expected = (run: string): string[] => [...run].flatMap((n) => [
+  ...ANSWERS[n].live.map((r, i) => `${n}-live${i} ${r}`),
+  ...ANSWERS[n].after.map((r, i) => `${n}-after${i} ${r}`),
+])
 
 test.describe.serial('the answer model\'s host dies mid-session', () => {
-  test.setTimeout(300_000)
+  test.setTimeout(480_000)
   let tq: TqApp
 
   test.beforeAll(async () => { tq = await launchTq('termpolis-tqdeath-', { 'death.cjs': DEATH }) })
@@ -124,33 +152,33 @@ test.describe.serial('the answer model\'s host dies mid-session', () => {
     return pid
   }
 
-  test('posix: killed twice, the answer host comes back and answers from its seed, once each', async () => {
+  test('posix: killed once a phase, the answer host comes back and answers as a never-killed model, once each', async () => {
     test.skip(process.platform === 'win32', 'Windows keeps its models in the pty host, the next test')
     const { app, page, dir } = tq
     const out = path.join(dir, 'posix.json')
+    const RUN = 'ABCDE'
     const id = await addTerminal(page, 'Death')
     await page.waitForTimeout(4000) // the shell's prompt
-    await runNode(page, id, dir, 'death.cjs', out)
-    await expect.poll(() => stepOf(out), { timeout: 30_000 }).toBe('A-live')
+    await runNode(page, id, dir, 'death.cjs', out, RUN)
 
-    const restartAfterKill = async (): Promise<void> => {
+    let lastKill = 0
+    for (const n of RUN) {
+      await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe(`${n}-live`)
+      // At most MAX_RESTARTS (3) restarts a minute: 22 s apart keeps every one of these well inside the budget.
+      const wait = lastKill + 22_000 - Date.now()
+      if (wait > 0) await page.waitForTimeout(wait)
       const was = await kill('termpolis-answers')
+      lastKill = Date.now()
       await expect.poll(async () => { const now = await utilityPid(app, 'termpolis-answers'); return now > 0 && now !== was }, { timeout: 30_000 }).toBe(true)
+      await writeTo(page, id, 'g')
+      await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe(`${n}-after`)
+      await writeTo(page, id, 'g')
     }
-
-    await restartAfterKill()
-    await writeTo(page, id, 'g')
-    await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe('A-keys')
-    await writeTo(page, id, 'g')
-    await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe('B-live')
-    await restartAfterKill()
-    await writeTo(page, id, 'g')
     await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe('done')
-    await writeTo(page, id, 'g')
 
     const st = stateOf(out)!
     console.log(`[termquery hostdeath] ${JSON.stringify({ os: process.platform, ...st })}`)
-    expect(st.replies).toEqual(['A-live 10;23', ...EXPECTED('A'), 'B-live 10;23', ...EXPECTED('B')])
+    expect(st.replies).toEqual(expected(RUN))
     expect(st.extra).toBe(0)
     expect(st.stray).toBe('')
   })
@@ -161,7 +189,7 @@ test.describe.serial('the answer model\'s host dies mid-session', () => {
     const before = path.join(dir, 'before.json')
     const idA = await addTerminal(page, 'Held')
     await page.waitForTimeout(4000)
-    await runNode(page, idA, dir, 'death.cjs', before)
+    await runNode(page, idA, dir, 'death.cjs', before, 'A')
     await expect.poll(() => stepOf(before), { timeout: 30_000 }).toBe('A-live')
 
     await kill('termpolis-pty')
@@ -170,26 +198,28 @@ test.describe.serial('the answer model\'s host dies mid-session', () => {
     const ended = await outputOf(page, idA)
     const stA = stateOf(before)!
     expect(ended.split('the terminal process stopped').length - 1).toBe(1)
-    expect(stA.replies).toEqual(['A-live 10;23'])
+    expect(stA.replies).toEqual(['A-live0 10;23'])
     expect(stA.extra).toBe(0)
     expect(stA.stray).toBe('')
     expect(await utilityPid(app, 'termpolis-pty')).toBe(0)
 
     const after = path.join(dir, 'after.json')
+    const RUN = 'AB'
     const idB = await addTerminal(page, 'Next')
     await page.waitForTimeout(4000)
-    await runNode(page, idB, dir, 'death.cjs', after)
-    await expect.poll(() => stepOf(after), { timeout: 30_000 }).toBe('A-live')
-    expect(await utilityPid(app, 'termpolis-answers')).toBeGreaterThan(0)
-    for (const step of ['A-keys', 'B-live', 'done']) {
+    await runNode(page, idB, dir, 'death.cjs', after, RUN)
+    for (const n of RUN) {
+      await expect.poll(() => stepOf(after), { timeout: 60_000 }).toBe(`${n}-live`)
+      expect(await utilityPid(app, 'termpolis-answers')).toBeGreaterThan(0)
       await writeTo(page, idB, 'g')
-      await expect.poll(() => stepOf(after), { timeout: 60_000 }).toBe(step)
+      await expect.poll(() => stepOf(after), { timeout: 60_000 }).toBe(`${n}-after`)
+      await writeTo(page, idB, 'g')
     }
-    await writeTo(page, idB, 'g')
+    await expect.poll(() => stepOf(after), { timeout: 60_000 }).toBe('done')
 
     const stB = stateOf(after)!
     console.log(`[termquery hostdeath] ${JSON.stringify({ os: process.platform, held: stA, next: stB })}`)
-    expect(stB.replies).toEqual(['A-live 10;23', ...EXPECTED('A'), 'B-live 10;23', ...EXPECTED('B')])
+    expect(stB.replies).toEqual(expected(RUN))
     expect(stB.extra).toBe(0)
     expect(stB.stray).toBe('')
   })
