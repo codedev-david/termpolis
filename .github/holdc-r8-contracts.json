@@ -1,0 +1,145 @@
+[
+ {
+  "id": "c-ts-1",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "if (head === '' || atMark.text.startsWith(head)) return atMark",
+  "replace": "return atMark",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-1b",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "if (line.text.startsWith(head)) return line",
+  "replace": "return line",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-2",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "const soft = joined && this.afterCursor(",
+  "replace": "const soft = joined || this.afterCursor(",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-3",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "let oneLine = true",
+  "replace": "let oneLine = false",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-4",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "const soft = joined && this.afterCursor(",
+  "replace": "const soft = false && this.afterCursor(",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-5",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "after: this.afterCursor((r) => this.wraps(r)) }",
+  "replace": "after: '' }",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-ts-6",
+  "file": "src/shared/terminalScreen.ts",
+  "find": "if (!this.softWraps(r)) joined = false",
+  "replace": "joined = false",
+  "tests": [
+   "tests/electron/terminalScreen.test.ts",
+   "-t",
+   "contracts over seeded screens"
+  ]
+ },
+ {
+  "id": "c-tm-1",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'",
+  "replace": "if (marking.promptTyped === marking.typed && false) return 'ready'",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ },
+ {
+  "id": "c-tm-2",
+  "file": "src/main/terminalManager.ts",
+  "find": "return announceClaim(id, token, h, proc.pty.pid, pid) ? 'ok' : 'unproven'",
+  "replace": "return announceClaim(id, token, h, pid, pid) ? 'ok' : 'unproven'",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ },
+ {
+  "id": "c-tm-3",
+  "file": "src/main/agentProof.ts",
+  "find": "  if (!s || !h || !validPid(pid) || pid === shellPid || token.epoch !== s.epoch) return false\n  if (h.rows) {\n    const row = h.rows.find((r) => r.pid === pid)\n    if (!row || row.start === undefined || !ancestors(h.rows, pid).includes(shellPid)) return false\n    addClaim(s, { pid, start: row.start })\n    return true\n  }\n  const base = s.accepted ? s.shellSet : null\n  if (!base || !h.pids || !h.pids.includes(pid) || base.includes(pid)) return false",
+  "replace": "  if (!s || !h || !validPid(pid) || token.epoch !== s.epoch) return false\n  if (h.rows) {\n    const row = h.rows.find((r) => r.pid === pid)\n    if (!row || row.start === undefined || !ancestors(h.rows, pid).includes(shellPid)) return false\n    addClaim(s, { pid, start: row.start })\n    return true\n  }\n  const base = s.accepted ? s.shellSet : null\n  if (!base || !h.pids || !h.pids.includes(pid)) return false",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ },
+ {
+  "id": "c-tm-4",
+  "file": "src/main/terminalManager.ts",
+  "find": "const h = await terminalInputHolder(id).catch(() => null)",
+  "replace": "const h = await inputHolder(proc.pty.pid, proc.executable, null, process.platform).catch(() => null)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ },
+ {
+  "id": "c-tm-5",
+  "file": "src/main/terminalManager.ts",
+  "find": "return announceClaim(id, token, h, proc.pty.pid, pid) ? 'ok' : 'unproven'",
+  "replace": "return announceClaim(id, token, h, proc.pty.pid + 1, pid) ? 'ok' : 'unproven'",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ },
+ {
+  "id": "c-tm-6",
+  "file": "src/main/terminalManager.ts",
+  "find": "if (processes.get(id) === proc) observeHolder(id, token, h, shellPid)",
+  "replace": "if (processes.get(id) === proc) observeHolder(id, token, h, h.pids?.at(-1) ?? shellPid)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "-t",
+   "weighed against the same shell pid"
+  ]
+ }
+]
