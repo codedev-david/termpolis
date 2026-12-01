@@ -1136,6 +1136,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * every open, whatever else the world holds.
    */
   function fogCloud(n: NodeRec, h: number, thick: boolean): void {
+    const dgF = window as unknown as { __dgFog?: number }
+    dgF.__dgFog = (dgF.__dgFog || 0) + 1
     const random = seededRandom(seedOf(`fog:${n.id}`))
     const count = thick ? 6 : 3
     const color = new THREE.Color(extras.fogTint).multiplyScalar(thick ? 0.8 : 0.6)
@@ -1545,6 +1547,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
     const gridSize = gridSizeFor(overviewDist) // until the names are measured: the last fit below sets it (fitGrid)
+    // DIAG (never merged; DRAG's open-1 two-state probe at OPENDIFF's head): every draw, the overview and grid it starts
+    // from, the global random stream's next value, and a getter for the grid the view comes to rest at.
+    ;((window as unknown as { __dgBuilds?: unknown[] }).__dgBuilds = (window as unknown as { __dgBuilds?: unknown[] }).__dgBuilds || []).push({ at: Math.round(performance.now()), overviewDist: Math.round(overviewDist * 100) / 100, gridSize, scale: Math.round(scale * 1e6) / 1e6, rnd: Math.round(Math.random() * 1e4) / 1e4 })
+    ;(window as unknown as { __dgGridNow?: () => unknown }).__dgGridNow = () => ({ overviewDist: Math.round(overviewDist * 100) / 100, gridSize: grid?.userData.size, scale: Math.round(scale * 1e6) / 1e6 })
     grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
     grid.userData.size = gridSize
     grid.position.y = -1.3
