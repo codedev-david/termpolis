@@ -37,7 +37,7 @@ import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 import { AGENT_CLAIM, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
-import { PROMPT_MARK_HEAD } from '../../src/main/shellIntegration'
+import { PROMPT_MARK_HEAD, lastBufferMark } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -807,5 +807,86 @@ describe.skipIf(!pty)('PowerShell with PSReadLine predictions: path (c) types it
       if (row.psrl === '2.2 or later') expect(ghosts, `${probe}\n${debug(t)}`).toBeGreaterThan(0)
       else expect(ghosts, `${probe}\n${debug(t)}`).toBe(0)
     }, 120_000)
+  }
+})
+
+// The chord the key-handler slice's gate sends to ask PSReadLine for its line (the lead's condition 1): it must never put a character
+// in the person's line, on any OS, in Emacs or Vi mode, whether the chord is bound (Termpolis's handler, or a probe's) or not (the race
+// where the person unbinds it after the prompt said it was bound). Each row types a draft, the chord, then a `z`, and runs the line:
+// it must run as `echo tpchordz`, so nothing was inserted and Vi is still in insert mode. A bound row also reads the handler's report.
+// The `probe:` rows bind a handler of the test's own (its report on OSC 7380, which no filter touches), to learn whether each chord
+// reaches PSReadLine bound on each OS before Termpolis's handler exists; they go when the slice lands.
+const CHORDS = [
+  { name: 'Ctrl+Alt+Shift+F12', keys: '\x1b[24;8~' },
+  { name: 'Ctrl+Shift+F12', keys: '\x1b[24;6~' },
+] as const
+const DRAFT = 'echo tpchord'
+const PROBE_REPORT = /\x1b\]7380;(\d+);(\d+)\x07/
+type ChordHow = 'probe' | 'termpolis' | 'unbound'
+
+/** A key handler of the test's own on `chord`: its line's cursor and length, on OSC 7380. */
+const probeBinding = (chord: string): string =>
+  `Set-PSReadLineKeyHandler -Chord '${chord}' -BriefDescription TpChordProbe -ScriptBlock { $l = $null; $c = $null; ` +
+  `[Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$l, [ref]$c); [Console]::Write([char]27 + ']7380;' + $c + ';' + $l.Length + [char]7) }`
+
+/** What `t` drew since the absolute offset `at`. */
+const drawnSince = (t: RealTerminal, at: number): string => t.raw.slice(Math.max(0, t.raw.length - (t.total - at)))
+
+/** Until `t` has drawn nothing for 700 ms. */
+async function quiet(t: RealTerminal): Promise<void> {
+  for (let last = -1; last !== t.total;) {
+    last = t.total
+    await sleep(700)
+  }
+}
+
+describe.skipIf(!pty)('the key-handler slice\'s chord puts no character in the line and leaves the edit mode, in Emacs and Vi mode, on a real PTY', () => {
+  for (const row of psRows) for (const mode of ['Emacs', 'Vi'] as const) for (const c of CHORDS) for (const how of ['probe', 'termpolis', 'unbound'] as ChordHow[]) {
+    if (how === 'termpolis' && c !== CHORDS[0]) continue
+    const what = how === 'probe' ? 'bound to a probe handler of the test\'s own' : how === 'termpolis' ? 'bound to Termpolis\'s handler, which reports the line' : 'unbound'
+    const name = `${how === 'probe' ? 'probe: ' : how === 'unbound' ? 'pin: ' : ''}${row.name}, ${mode} mode: ${c.name} ${what}`
+    it(name, async () => {
+      const spec = row.spec()
+      if (!spec) throw new Error(`FIXTURE FAULT: ${row.name}: no such shell on this runner (pwsh looked for at ${(PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []).join(', ')})`)
+      const { h } = world()
+      const prelude = [psrlPrelude(h.home, row), `Set-PSReadLineOption -EditMode ${mode}`, ...(how === 'probe' ? [probeBinding(c.name)] : [])].join('\n')
+      const t = await openShell(spec, h, false, { psPrelude: prelude, env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
+      const probe = await psrlChecked(t, row)
+      const marks = (): number => t.io().promptState?.(ID)?.marks ?? 0
+      await t.until(() => marks() > 0, 30_000, 'the first prompt mark')
+      await quiet(t)
+      if (how === 'unbound') {
+        const before = marks()
+        t.write(`Remove-PSReadLineKeyHandler -Chord '${c.name}'\r`)
+        await t.until(() => marks() > before, 15_000, 'the prompt after the unbinding')
+        await quiet(t)
+      }
+      t.write(DRAFT)
+      await t.until(() => t.screen().includes(DRAFT), 15_000, 'the draft drawn')
+      await quiet(t)
+      const at = t.total
+      t.write(c.keys)
+      let report = ''
+      if (how === 'probe') {
+        await t.until(() => PROBE_REPORT.test(drawnSince(t, at)), 15_000, 'the probe handler\'s report')
+        const m = PROBE_REPORT.exec(drawnSince(t, at))!
+        report = `cursor ${m[1]} length ${m[2]}`
+      } else if (how === 'termpolis') {
+        await t.until(() => lastBufferMark(drawnSince(t, at)) !== null, 15_000, 'Termpolis\'s buffer mark')
+        const b = lastBufferMark(drawnSince(t, at))!
+        report = `cursor ${b.cursor} length ${b.length}`
+      }
+      await quiet(t)
+      t.write('z')
+      await t.until(() => t.screen().includes(DRAFT + 'z'), 15_000, 'the z typed after the chord, in the line')
+      await quiet(t)
+      const line = t.screen().split('\n').find((l) => l.includes(DRAFT + 'z'))!
+      t.write('\r')
+      await t.until(() => /^tpchordz\s*$/m.test(t.screen()), 15_000, 'the line run as typed')
+      console.log(`CHORD ROW ${name}: ${probe}; report ${report || '(none)'}; line ${JSON.stringify(line.trimEnd())}`)
+      expect(t.cursorQueryFault(), debug(t)).toBeNull()
+      expect(line.trimEnd().endsWith(`> ${DRAFT}z`), `${JSON.stringify(line)}\n${debug(t)}`).toBe(true)
+      if (how !== 'unbound') expect(report, debug(t)).toBe(`cursor ${DRAFT.length} length ${DRAFT.length}`)
+    }, 90_000)
   }
 })
