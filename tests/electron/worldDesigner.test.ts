@@ -1,18 +1,20 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  createDesigner, DESIGN_AGENT_FAILED, DESIGN_EMPTY, DESIGN_NOT_FOUND, DESIGN_OPEN_FAILED, DESIGN_REPLACED,
-  DESIGN_KEY_RE, DESIGN_NOTHING_APPLIED, DESIGN_SAVE_FAILED, DesignFailure, layoutPlacer
+  buildDesignPrompt, createDesigner, DESIGN_AGENT_FAILED, DESIGN_CHANGED, DESIGN_EMPTY, DESIGN_NOT_FOUND, DESIGN_OPEN_FAILED, DESIGN_REPLACED,
+  DESIGN_KEY_RE, DESIGN_NEEDS_PERSON, DESIGN_NOTHING_APPLIED, DESIGN_SAVE_FAILED, DesignFailure, layoutPlacer
 } from '../../src/main/world/designer'
 import { applyDesignPatch, emptyDesignDoc, type DesignOp } from '../../src/shared/world/designPatch'
-import type { WorldDoc } from '../../src/shared/world/types'
+import type { Claim, WorldDoc } from '../../src/shared/world/types'
 import { validateWorld } from '../../src/shared/world/validate'
 import { districtRadius } from '../../src/main/world/layout'
 import { createSourceRegistry, type SourceRegistry } from '../../src/main/world/sources'
-import { createAnnotationStore, withAnnotations } from '../../src/main/world/annotations'
-import { createWorldStore, type WorldStore } from '../../src/main/world/worldStore'
+import { createAnnotationStore, NO_PART, withAnnotations, type AnnotationStore } from '../../src/main/world/annotations'
+import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, type WorldStore } from '../../src/main/world/worldStore'
+import { runtimeText } from '../../src/shared/world/runtimeNames'
 import type { ExecRequest, ExecResult } from '../../src/main/headlessExec'
 import { ISOLATION_SETUP_FAILED } from '../../src/main/readOnlyIsolation'
 
@@ -33,19 +35,21 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup(exec: (req: ExecRequest) => Promise<ExecResult>, over: { agent?: () => 'claude' | 'codex' | 'gemini'; runEnv?: () => Promise<{ env: Record<string, string>; baseUrl?: string }>; store?: WorldStore; registry?: SourceRegistry; designsDir?: string; timeoutMs?: number; now?: () => number } = {}) {
+function setup(exec: (req: ExecRequest) => Promise<ExecResult>, over: { agent?: () => 'claude' | 'codex' | 'gemini'; runEnv?: () => Promise<{ env: Record<string, string>; baseUrl?: string }>; store?: WorldStore; registry?: SourceRegistry; designsDir?: string; timeoutMs?: number; now?: () => number; annotations?: Pick<AnnotationStore, 'add' | 'listStrict'> & Partial<Pick<AnnotationStore, 'transact'>> } = {}) {
   const execFn = vi.fn(exec)
   const execDeps = { deliver: vi.fn() }
-  const store = over.store ?? createWorldStore(dir)
+  // As the app gives it (index.ts, worldHost.ts): a design shows the notes the annotation store holds (DSN R3-2).
+  const store = over.store ?? withAnnotations(createWorldStore(dir), createAnnotationStore(dir))
   const registry = over.registry ?? createSourceRegistry(dir, { exists: async () => true, now: () => 7 })
+  const annotations = over.annotations ?? createAnnotationStore(dir)
   let n = 0
   const designer = createDesigner({
     exec: execFn as never, execDeps: execDeps as never, store, registry,
     agent: over.agent ?? (() => 'claude'), runEnv: over.runEnv ?? (async () => ({ env: {} })),
     designsDir: over.designsDir ?? join(dir, 'world', 'designs'), newId: () => `id${++n}`,
-    timeoutMs: over.timeoutMs, now: over.now
+    timeoutMs: over.timeoutMs, now: over.now, annotations
   })
-  return { designer, execFn, execDeps, store, registry }
+  return { designer, execFn, execDeps, store, registry, annotations }
 }
 
 const failure = async (p: Promise<unknown>): Promise<string> => {
@@ -348,6 +352,29 @@ describe('createDesigner propose', () => {
     expect(await failure(designer.propose({ linkRoot: '/srv/app' }, [{ op: 'bogus' }]))).toBe(DESIGN_NOTHING_APPLIED)
     expect(await store.load('design:id3')).toBeNull()
   })
+
+  it('refuses an agent removing a district that still has buildings, applying none of that change; an empty district goes (DSN 2026-11-28)', async () => {
+    expect(DESIGN_NEEDS_PERSON).toBe(
+      "Removing a district that has buildings needs the person's OK, so Lumopolis didn't make this change. Ask them to make it in the Change the design box."
+    )
+    const { designer, store, registry } = setup(noAgent, { now: () => 80 })
+    const before = await stored(store)
+    // The other edits in the same change are not applied either, and nothing waits on a pane.
+    expect(await failure(designer.propose({ key: 'design:id1' }, [
+      { op: 'addBuilding', id: 'mail', districtId: 'core', name: 'Mailer' }, { op: 'remove', id: 'core' }
+    ]))).toBe(DESIGN_NEEDS_PERSON)
+    expect(await store.load('design:id1')).toEqual(before)
+    // A district with nothing in it is removed as before.
+    expect(await designer.propose({ key: 'design:id1' }, [{ op: 'addDistrict', id: 'spare', name: 'Spare' }])).toEqual({ key: 'design:id1', applied: 1, skipped: 0 })
+    expect(await designer.propose({ key: 'design:id1' }, [{ op: 'remove', id: 'spare' }])).toEqual({ key: 'design:id1', applied: 1, skipped: 0 })
+    const after = (await store.load('design:id1')) as WorldDoc
+    expect(after.districts.map((d) => d.id)).toEqual(['core'])
+    expect(after.buildings.map((b) => b.id)).toEqual(['api', 'db'])
+    // A new design whose ops fill a district and then remove it makes no design and records nothing.
+    expect(await failure(designer.propose({ linkRoot: '/srv/app' }, [...DRAFT_OPS, { op: 'remove', id: 'core' }]))).toBe(DESIGN_NEEDS_PERSON)
+    expect(await store.load('design:id2')).toBeNull()
+    expect(await registry.get('design:id2')).toBeNull()
+  })
 })
 
 describe('createDesigner serialized writes', () => {
@@ -422,6 +449,35 @@ describe('layoutPlacer', () => {
     expect(out.a).toEqual(p.a)
     expect(out.a1).toEqual([1, 0, 1])
     expect(Object.keys(out).sort()).toEqual(['a', 'a1', 'a2', 'b', 'b1'])
+  })
+})
+
+describe('buildDesignPrompt on a big design (D7)', () => {
+  it('fits the lines in a few passes, not one pass per line dropped', () => {
+    const doc = emptyDesignDoc('design:big', 1)
+    doc.districts.push({ id: 'core', name: 'Core', subtitle: '', hue: 0, members: [], nameState: 'observed' })
+    for (let i = 0; i < 3000; i++) {
+      doc.buildings.push({
+        id: `b${i}`, districtId: 'core', name: `Building ${i}`, techLabel: '', process: '', floors: [], stack: [],
+        how: [{ text: 'x'.repeat(100), state: 'proposed', evidence: [] }], why: [], status: 'proposed', members: [], claims: [], nameState: 'observed'
+      })
+    }
+    // Every pass joins the shown lines once; dropping one line per pass made thousands of passes over thousands of lines.
+    const join = vi.spyOn(Array.prototype, 'join')
+    let prompt: string
+    let joins: number
+    try {
+      prompt = buildDesignPrompt(doc, 'Add a cache', '')
+    } finally {
+      // A join over many lines is one pass over the shown parts; the short joins build each part's own line.
+      joins = join.mock.contexts.filter((list) => (list as unknown[]).length > 100).length
+      join.mockRestore()
+    }
+    expect(joins).toBeLessThan(30)
+    expect(prompt.length).toBeLessThanOrEqual(12_000)
+    const shown = prompt.split('\n').filter((l) => l.startsWith('{"building"')).length
+    expect(prompt).toContain(`(${3000 - shown} more parts not shown)`)
+    expect(shown).toBeGreaterThan(0)
   })
 })
 
@@ -526,7 +582,9 @@ describe('design worlds keep their annotations', () => {
     }, { store })
     await stored(store)
     await s.designer.refine('design:id1', 'rename it', '')
-    const raw = (await inner.load('design:id1')) as WorldDoc
+    // The confirm shows from the store; the design file leaves it out (DSN R3-2).
+    expect((await inner.load('design:id1'))!.buildings.find((b) => b.id === 'api')!.claims).toEqual([])
+    const raw = (await store.load('design:id1')) as WorldDoc
     const api = raw.buildings.find((b) => b.id === 'api')!
     expect(api.claims.filter((c) => c.evidence.some((e) => e.kind === 'person'))).toEqual([confirm])
     expect(raw.buildings.find((b) => b.id === 'db')!.name).toBe('Orders DB')
@@ -549,5 +607,732 @@ describe('design worlds keep their annotations', () => {
     // The stage cache methods pass straight through.
     expect(store.loadStages).toBe(inner.loadStages)
     expect(store.saveStages).toBe(inner.saveStages)
+  })
+})
+
+/** An agent that waits for `release()` before answering with `ops`; `running` settles once it has started. */
+function heldAgent(ops: unknown) {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((r) => { release = r })
+  let started: () => void = () => undefined
+  const running = new Promise<void>((r) => { started = r })
+  const exec = async (): Promise<ExecResult> => {
+    started()
+    await gate
+    return okRes(reply('Done.', ops))
+  }
+  return { exec, running, release: () => release() }
+}
+
+const person = (text: string) => ({ text, state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'confirmed in Lumopolis' }] })
+const personClaims = (doc: WorldDoc, id: string) =>
+  [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims.filter((c) => c.evidence.some((e) => e.kind === 'person'))
+const noRun = async (): Promise<ExecResult> => { throw new Error('no agent run') }
+
+describe('design annotations are written by the designer, under the design lock (D1)', () => {
+  /** The real store, with a slow load: a writer outside the lock would read the copy another writer is replacing. */
+  const slowStore = (): WorldStore => {
+    const real = createWorldStore(dir)
+    return withAnnotations({ ...real, load: async (k) => { const d = await real.load(k); await new Promise((r) => setTimeout(r, 15)); return d } }, createAnnotationStore(dir))
+  }
+
+  it('an annotation saved while a propose saves keeps both: the confirm and the new building', async () => {
+    const store = slowStore()
+    const { designer } = setup(noRun, { store })
+    await stored(store)
+    const [doc] = await Promise.all([
+      designer.annotate('design:id1', 'api', person('Takes orders.')),
+      designer.propose({ key: 'design:id1' }, [{ op: 'addBuilding', id: 'mail', districtId: 'core', name: 'Mailer' }])
+    ])
+    expect(personClaims(doc, 'api')).toEqual([person('Takes orders.')])
+    const saved = (await store.load('design:id1')) as WorldDoc
+    expect(saved.buildings.map((b) => b.id)).toEqual(['api', 'db', 'mail'])
+    expect(personClaims(saved, 'api')).toEqual([person('Takes orders.')])
+  })
+
+  it("an annotation made while a refine's agent runs, then the refine's save, keeps both", async () => {
+    const agent = heldAgent([{ op: 'rename', id: 'db', name: 'Orders DB' }])
+    const { designer, store } = setup(agent.exec)
+    await stored(store)
+    const refining = designer.refine('design:id1', 'Rename the database', '')
+    await agent.running
+    const annotated = await designer.annotate('design:id1', 'e-api--db', person('Writes each order.'))
+    expect(personClaims(annotated, 'e-api--db')).toEqual([person('Writes each order.')])
+    agent.release()
+    expect((await refining).applied).toBe(1)
+    const saved = (await store.load('design:id1')) as WorldDoc
+    expect(saved.buildings.find((b) => b.id === 'db')!.name).toBe('Orders DB')
+    expect(personClaims(saved, 'e-api--db')).toEqual([person('Writes each order.')])
+  })
+
+  it('returns a newer generation, even when the clock is behind the saved one', async () => {
+    const { designer, store } = setup(noRun, { now: () => 0 })
+    const before = await stored(store)
+    const doc = await designer.annotate('design:id1', 'api', person('Takes orders.'))
+    expect(doc.generatedAt).toBe(before.generatedAt + 1)
+    expect(((await store.load('design:id1')) as WorldDoc).generatedAt).toBe(before.generatedAt + 1)
+    const later = setup(noRun, { now: () => 5000 })
+    expect((await later.designer.annotate('design:id1', 'db', person('Holds orders.'))).generatedAt).toBe(5000)
+  })
+
+  it('refuses a key that is not a stored design, a part it does not have, and a design it cannot open, writing nothing', async () => {
+    const add = vi.fn(async () => undefined)
+    const { designer, store } = setup(noRun, { annotations: { add, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    await stored(store)
+    for (const key of ['design:missing', 'design:..', 'C:/repo']) expect(await failure(designer.annotate(key, 'api', person('x')))).toBe(DESIGN_NOT_FOUND)
+    expect(await failure(designer.annotate('design:id1', 'nope', person('x')))).toBe(NO_PART)
+    const broken = setup(noRun, { store: { ...createWorldStore(dir), load: async () => { throw new Error('EPERM') } }, annotations: { add, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    expect(await failure(broken.designer.annotate('design:id1', 'api', person('x')))).toBe(DESIGN_OPEN_FAILED)
+    expect(add).not.toHaveBeenCalled()
+  })
+
+  it('DSN R11 (Opus R11 B2): refuses a note of a compiled claim\'s shape, writing nothing', async () => {
+    const add = vi.fn(async () => undefined)
+    const { designer, store } = setup(noRun, { annotations: { add, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    await stored(store)
+    const seen = { text: 'Seen in code', state: 'observed' as const, evidence: [{ kind: 'file' as const, ref: 'src/api.ts' }] }
+    expect(await failure(designer.annotate('design:id1', 'api', seen))).toBe(DESIGN_SAVE_FAILED)
+    expect(add).not.toHaveBeenCalled()
+  })
+
+  it('a failed annotation write or design save is a friendly error', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const noAdd = setup(noRun, { annotations: { add: async () => { throw new Error('EIO') }, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    expect(await failure(noAdd.designer.annotate('design:id1', 'api', person('x')))).toBe(DESIGN_SAVE_FAILED)
+    const noSave = setup(noRun, { store: { ...real, save: async () => { throw new Error('ENOSPC') } } })
+    expect(await failure(noSave.designer.annotate('design:id1', 'api', person('x')))).toBe(DESIGN_SAVE_FAILED)
+    // A note that is not well formed is refused before the design is saved, so nothing is written.
+    const save = vi.fn(real.save)
+    const bad = setup(noRun, { store: { ...real, save } })
+    expect(await failure(bad.designer.annotate('design:id1', 'api', { text: 'x', state: 'verified', evidence: [] }))).toBe(DESIGN_SAVE_FAILED)
+    expect(save).not.toHaveBeenCalled()
+  })
+})
+
+describe('a refine never overwrites a change made to the parts it names after its agent read them (D2)', () => {
+  it.each<[string, DesignOp[], DesignOp[]]>([
+    ['a rename of the building it describes', [{ op: 'rename', id: 'api', name: 'Checkout API' }], [{ op: 'describe', id: 'api', does: 'Takes payments.' }]],
+    ['a building added to the district it removes', [{ op: 'addBuilding', id: 'mail', districtId: 'core', name: 'Mailer' }], [{ op: 'remove', id: 'core' }]],
+    ['a line added to the building it removes', [{ op: 'addEdge', from: 'db', to: 'api', label: 'replies' }], [{ op: 'remove', id: 'api' }]],
+    ['a district added that it moves a building into', [{ op: 'addDistrict', id: 'edge', name: 'Edge' }], [{ op: 'move', id: 'api', districtId: 'edge' }]],
+    ['a building removed that it draws a line from', [{ op: 'remove', id: 'db' }], [{ op: 'addEdge', from: 'db', to: 'api', label: 'replies' }]],
+    // DSN Round 1, item 3: what goes with a removed district, service names, and the lines between the parts it names.
+    ['a rename of a building in the district it removes', [{ op: 'rename', id: 'api', name: 'Checkout API' }], [{ op: 'remove', id: 'core' }]],
+    ['a line added between buildings of the district it removes', [{ op: 'addEdge', from: 'db', to: 'api', label: 'replies' }], [{ op: 'remove', id: 'core' }]],
+    ['service names set on a building of the district it removes', [{ op: 'setRuntimeNames', id: 'api', names: ['orders-api'] }], [{ op: 'remove', id: 'core' }]],
+    ['service names set on the building it removes', [{ op: 'setRuntimeNames', id: 'api', names: ['orders-api'] }], [{ op: 'remove', id: 'api' }]],
+    ['service names set on the building it sets them on', [{ op: 'setRuntimeNames', id: 'api', names: ['other'] }], [{ op: 'setRuntimeNames', id: 'api', names: ['agent'] }]],
+    ['the line it adds, made meanwhile', [{ op: 'addEdge', from: 'db', to: 'api', label: 'Other' }], [{ op: 'rename', id: 'db', name: 'Should not apply' }, { op: 'addEdge', from: 'db', to: 'api', label: 'Agent' }]],
+    ['a line added between two buildings it renames', [{ op: 'addEdge', from: 'db', to: 'api', label: 'replies' }], [{ op: 'rename', id: 'api', name: 'A' }, { op: 'rename', id: 'db', name: 'B' }]]
+  ])('%s: the refine applies nothing and asks for a try again', async (_label, meanwhile, ops) => {
+    const agent = heldAgent(ops)
+    const { designer, store } = setup(agent.exec)
+    await stored(store)
+    const refining = failure(designer.refine('design:id1', 'Change it', ''))
+    await agent.running
+    expect((await designer.propose({ key: 'design:id1' }, meanwhile)).applied).toBe(1)
+    const afterPropose = await store.load('design:id1')
+    agent.release()
+    expect(await refining).toBe(DESIGN_CHANGED)
+    expect(await store.load('design:id1')).toEqual(afterPropose)
+  })
+
+  it('a confirm or service names added meanwhile to a part it names are not a change to that part', async () => {
+    const agent = heldAgent([{ op: 'describe', id: 'api', does: 'Takes payments.' }])
+    const { designer, store } = setup(agent.exec)
+    await stored(store)
+    const refining = designer.refine('design:id1', 'Describe it', '')
+    await agent.running
+    await designer.annotate('design:id1', 'api', person('Takes orders.'))
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: ['orders-api'] }])
+    agent.release()
+    expect((await refining).applied).toBe(1)
+    const saved = (await store.load('design:id1')) as WorldDoc
+    expect(saved.buildings.find((b) => b.id === 'api')!.how.map((c) => c.text)).toEqual(['Takes payments.'])
+    expect(personClaims(saved, 'api')).toEqual([person('Takes orders.')])
+    expect(saved.runtimeNames?.api).toEqual(['orders-api'])
+  })
+
+  it('a line it removes is compared without its notes: a confirm on it meanwhile, then the remove applies', async () => {
+    const agent = heldAgent([{ op: 'remove', id: 'e-api--db' }])
+    const { designer, store } = setup(agent.exec)
+    await stored(store)
+    const refining = designer.refine('design:id1', 'Drop the line', '')
+    await agent.running
+    await designer.annotate('design:id1', 'e-api--db', person('Writes each order.'))
+    agent.release()
+    expect((await refining).applied).toBe(1)
+    expect(((await store.load('design:id1')) as WorldDoc).edges).toEqual([])
+  })
+})
+
+describe('a refine that removes a district with buildings in it waits for a yes (D3)', () => {
+  const removeCore: DesignOp[] = [{ op: 'remove', id: 'core' }]
+
+  it('saves nothing and names the district and its buildings; confirm then saves the change', async () => {
+    const { designer, store, execFn } = setup(async () => okRes(reply('Removed Core.', removeCore)), { now: () => 90 })
+    const before = await stored(store)
+    const res = await designer.refine('design:id1', 'Remove the core', 'earlier')
+    expect(res.confirm).toEqual({ removals: [{ id: 'core', name: 'Core', buildings: 2 }], id: expect.any(String) })
+    // Nothing was made yet (DSN Round 1, item 11).
+    expect(res.applied).toBe(0)
+    expect(res.doc).toEqual(before)
+    expect(res.text).toBe('Removed Core.')
+    expect(res.tokens).toBeGreaterThan(0)
+    expect(await store.load('design:id1')).toEqual(before)
+    const done = await designer.confirm('design:id1', res.confirm!.id)
+    expect(done.confirm).toBeUndefined()
+    expect(done.applied).toBe(1)
+    expect(done.skipped).toBe(0)
+    expect(done.tokens).toBe(0) // the run was counted when the refine answered
+    expect(done.text).toBe('Removed Core.')
+    expect(done.summary).toBe(res.summary)
+    expect(done.doc.districts).toEqual([])
+    expect(done.doc.generatedAt).toBe(90)
+    expect(await store.load('design:id1')).toEqual(done.doc)
+    expect(execFn).toHaveBeenCalledTimes(1)
+    expect(await failure(designer.confirm('design:id1', res.confirm!.id))).toBe(DESIGN_REPLACED) // nothing is waiting any more
+  })
+
+  it('an empty district is removed without asking', async () => {
+    const { designer, store } = setup(async () => okRes(reply('ok', [{ op: 'remove', id: 'spare' }])))
+    await store.save(applyDesignPatch(emptyDesignDoc('design:id1', 1), [...DRAFT_OPS, { op: 'addDistrict', id: 'spare', name: 'Spare' }], layoutPlacer).doc)
+    const res = await designer.refine('design:id1', 'Drop the spare district', '')
+    expect(res.confirm).toBeUndefined()
+    expect(((await store.load('design:id1')) as WorldDoc).districts.map((d) => d.id)).toEqual(['core'])
+  })
+
+  it('a cancel or a newer refine drops the change waiting for a yes', async () => {
+    const { designer, store } = setup(async (req) => okRes(reply('ok', req.task.includes('Remove the core') ? removeCore : [{ op: 'rename', id: 'api', name: 'Checkout API' }])))
+    const before = await stored(store)
+    const first = (await designer.refine('design:id1', 'Remove the core', '')).confirm!
+    designer.cancel('design:id1')
+    expect(await failure(designer.confirm('design:id1', first.id))).toBe(DESIGN_REPLACED)
+    expect(await store.load('design:id1')).toEqual(before)
+    const second = (await designer.refine('design:id1', 'Remove the core', '')).confirm!
+    expect((await designer.refine('design:id1', 'Rename the API', '')).applied).toBe(1)
+    expect(await failure(designer.confirm('design:id1', second.id))).toBe(DESIGN_REPLACED)
+    expect(((await store.load('design:id1')) as WorldDoc).districts.map((d) => d.id)).toEqual(['core'])
+  })
+
+  it('a yes after the district changed applies nothing and asks for a try again', async () => {
+    const { designer, store } = setup(async () => okRes(reply('ok', removeCore)))
+    await stored(store)
+    const res = await designer.refine('design:id1', 'Remove the core', '')
+    await designer.propose({ key: 'design:id1' }, [{ op: 'addBuilding', id: 'mail', districtId: 'core', name: 'Mailer' }])
+    expect(await failure(designer.confirm('design:id1', res.confirm!.id))).toBe(DESIGN_CHANGED)
+    expect(((await store.load('design:id1')) as WorldDoc).buildings.map((b) => b.id)).toEqual(['api', 'db', 'mail'])
+  })
+
+  it('a yes carries the id of the change it answers: a stale id, or none, is refused and applies nothing (DSN Round 1, item 2)', async () => {
+    const { designer, store } = setup(async (req) => okRes(reply('ok', [{ op: 'remove', id: req.task.includes('First') ? 'core' : 'other' }])))
+    await stored(store)
+    await designer.propose({ key: 'design:id1' }, [{ op: 'addDistrict', id: 'other', name: 'Other' }, { op: 'addBuilding', id: 'worker', districtId: 'other', name: 'Worker' }])
+    const first = (await designer.refine('design:id1', 'First', '')).confirm!
+    const second = (await designer.refine('design:id1', 'Second', '')).confirm!
+    expect(first.removals.map((r) => r.id)).toEqual(['core'])
+    expect(second.removals.map((r) => r.id)).toEqual(['other'])
+    expect(second.id).not.toBe(first.id)
+    const before = await store.load('design:id1')
+    // The stale yes for Core never removes Other, and the question that is up still waits for its own answer.
+    for (const stale of [first.id, '', undefined]) expect(await failure(designer.confirm('design:id1', stale as string))).toBe(DESIGN_REPLACED)
+    expect(await store.load('design:id1')).toEqual(before)
+    const done = await designer.confirm('design:id1', second.id)
+    expect(done.applied).toBe(1)
+    expect(done.doc.districts.map((d) => d.id)).toEqual(['core'])
+  })
+})
+
+describe("a change that takes a district's buildings out first and then removes it counts the buildings it had before the change (DSN Round 1, item 1)", () => {
+  const emptyThenRemove: DesignOp[] = [{ op: 'remove', id: 'api' }, { op: 'remove', id: 'db' }, { op: 'remove', id: 'core' }]
+
+  it('a refine holds it for a yes, naming both buildings, and saves nothing', async () => {
+    const { designer, store } = setup(async () => okRes(reply('ok', emptyThenRemove)))
+    const before = await stored(store)
+    const res = await designer.refine('design:id1', 'Remove the core', '')
+    expect(res.confirm?.removals).toEqual([{ id: 'core', name: 'Core', buildings: 2 }])
+    expect(await store.load('design:id1')).toEqual(before)
+  })
+
+  it("an agent's world_propose is refused, applying none of it", async () => {
+    const { designer, store } = setup(async () => { throw new Error('propose never runs the agent') })
+    const before = await stored(store)
+    expect(await failure(designer.propose({ key: 'design:id1' }, emptyThenRemove))).toBe(DESIGN_NEEDS_PERSON)
+    expect(await store.load('design:id1')).toEqual(before)
+  })
+})
+
+describe('a design saved by a newer Termpolis is never changed here (WP3)', () => {
+  /** The real store, whose loads mark the design as a newer version's while `newer` is set. */
+  const newerStore = (newer: boolean) => {
+    const real = createWorldStore(dir)
+    const state = { newer }
+    const store: WorldStore = { ...real, load: async (k) => { const d = await real.load(k); return d && state.newer ? { ...d, savedByNewer: true } : d } }
+    return { real, store, state, save: vi.spyOn(real, 'save') }
+  }
+
+  it('refine, propose and annotate refuse it with the B7 note, run no agent and write nothing', async () => {
+    const n = newerStore(true)
+    const add = vi.fn(async () => undefined)
+    const { designer, execFn } = setup(async () => okRes(reply('ok', [{ op: 'rename', id: 'api', name: 'X' }])), { store: n.store, annotations: { add, listStrict: async () => ({ byItem: {}, migrated: false }) } })
+    await stored(n.real)
+    n.save.mockClear()
+    expect(await failure(designer.refine('design:id1', 'Rename it', ''))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(await failure(designer.propose({ key: 'design:id1' }, [{ op: 'rename', id: 'api', name: 'X' }]))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(await failure(designer.annotate('design:id1', 'api', person('x')))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(execFn).not.toHaveBeenCalled()
+    expect(add).not.toHaveBeenCalled()
+    expect(n.save).not.toHaveBeenCalled()
+  })
+
+  it('a design a newer Termpolis saved while the agent ran, or while a removal waited for a yes, is left as it is', async () => {
+    const n = newerStore(false)
+    const agent = heldAgent([{ op: 'rename', id: 'api', name: 'X' }])
+    const { designer } = setup(agent.exec, { store: n.store })
+    await stored(n.real)
+    n.save.mockClear()
+    const refining = failure(designer.refine('design:id1', 'Rename it', ''))
+    await agent.running
+    n.state.newer = true
+    agent.release()
+    expect(await refining).toBe(WORLD_SAVED_BY_NEWER)
+    n.state.newer = false
+    const waiting = setup(async () => okRes(reply('ok', [{ op: 'remove', id: 'core' }])), { store: n.store })
+    const held = (await waiting.designer.refine('design:id1', 'Remove the core', '')).confirm!
+    n.state.newer = true
+    expect(await failure(waiting.designer.confirm('design:id1', held.id))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(n.save).not.toHaveBeenCalled()
+  })
+
+  it("a newer version's design written after the last load and before the save is not written over (DSN Round 1, item 4)", async () => {
+    const real = createWorldStore(dir)
+    const file = join(dir, 'world', 'design_id1.json')
+    // Another Termpolis, a newer one, saves the design between this one's last load and its write.
+    const store: WorldStore = { ...real, save: async (doc) => { await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), version: 99 })); await real.save(doc) } }
+    const { designer } = setup(async () => okRes(reply('ok', [{ op: 'rename', id: 'api', name: 'X' }])), { store })
+    await stored(real)
+    expect(await failure(designer.refine('design:id1', 'Rename it', ''))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(99)
+  })
+})
+
+describe('an agent\'s note on a design shows once, however often the design is saved (DSN R2, F1)', () => {
+  const agentNote = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] })
+  const count = (doc: WorldDoc, id: string, text: string): number =>
+    [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims.filter((c) => c.text === text).length
+
+  it('an agent note stays one through a second annotate and three proposes, on the card, and the file holds none (R3-2)', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(real, annotations)
+    const { designer } = setup(noRun, { store, annotations })
+    const answered = await designer.annotate('design:id1', 'api', agentNote('Calls the bank.'))
+    expect(count(answered, 'api', 'Calls the bank.')).toBe(1)
+    expect(count((await store.load('design:id1')) as WorldDoc, 'api', 'Calls the bank.')).toBe(1)
+    await designer.annotate('design:id1', 'db', agentNote('Holds the orders.'))
+    await designer.annotate('design:id1', 'api', person('Takes orders.'))
+    for (const name of ['Store', 'Ledger', 'Vault']) await designer.propose({ key: 'design:id1' }, [{ op: 'rename', id: 'db', name }])
+    const doc = (await store.load('design:id1')) as WorldDoc
+    expect(count(doc, 'api', 'Calls the bank.')).toBe(1)
+    expect(count(doc, 'db', 'Holds the orders.')).toBe(1)
+    expect(personClaims(doc, 'api')).toEqual([person('Takes orders.')])
+    const file = JSON.parse(await readFile(join(dir, 'world', 'design_id1.json'), 'utf8')) as WorldDoc
+    expect(count(file, 'api', 'Calls the bank.')).toBe(0)
+    expect(count(file, 'db', 'Holds the orders.')).toBe(0)
+  })
+})
+
+describe('a note is stored only once the design it goes on is saved (DSN Round 1, item 9)', () => {
+  const note = person('Takes orders.')
+
+  it('a design save that fails stores no note, so the note is not there on the next load', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const { designer } = setup(noRun, { store: withAnnotations({ ...real, save: async () => { throw new Error('ENOSPC') } }, annotations), annotations })
+    expect(await failure(designer.annotate('design:id1', 'api', note))).toBe(DESIGN_SAVE_FAILED)
+    expect(await annotations.list('design:id1')).toEqual({})
+    expect(personClaims((await withAnnotations(real, annotations).load('design:id1')) as WorldDoc, 'api')).toEqual([])
+  })
+
+  it('a design a newer Termpolis saved just before the write stores no note, and the next load shows neither the note nor the change', async () => {
+    const real = createWorldStore(dir)
+    const first = await stored(real)
+    const file = join(dir, 'world', 'design_id1.json')
+    const annotations = createAnnotationStore(dir)
+    const racing: WorldStore = { ...real, save: async (doc) => { await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), version: 99 })); await real.save(doc) } }
+    const { designer } = setup(noRun, { store: withAnnotations(racing, annotations), annotations })
+    expect(await failure(designer.annotate('design:id1', 'api', note))).toBe(WORLD_SAVED_BY_NEWER)
+    expect(await annotations.list('design:id1')).toEqual({})
+    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(99)
+    // DSN R2, F2: the store keeps no copy of the refused design, so a later load in this session shows the newer file.
+    const again = (await withAnnotations(real, annotations).load('design:id1')) as WorldDoc
+    expect(again.savedByNewer).toBe(true)
+    expect(again.generatedAt).toBe(first.generatedAt)
+    expect(personClaims(again, 'api')).toEqual([])
+  })
+
+  it('a note stored after the save is answered on its part even when the list read back fails', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    await annotations.add('design:id1', 'db', person('Holds the orders.'))
+    // The read before the save works; the read back after the note is stored fails.
+    let reads = 0
+    const listStrict = async (key: string): Promise<{ byItem: Record<string, Claim[]>; migrated: boolean }> => {
+      if (reads++ > 0) throw new Error('EIO')
+      return annotations.listStrict(key)
+    }
+    const { designer } = setup(noRun, { store: real, annotations: { add: annotations.add, listStrict } })
+    const doc = await designer.annotate('design:id1', 'api', note)
+    expect(personClaims(doc, 'api')).toEqual([note])
+    expect(personClaims(doc, 'db')).toEqual([person('Holds the orders.')])
+    expect((await annotations.list('design:id1')).api).toEqual([note])
+  })
+
+  it('a list that cannot be read before the save is a friendly error, and nothing is saved or stored', async () => {
+    const real = createWorldStore(dir)
+    const first = await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const { designer } = setup(noRun, { store: real, annotations: { add: annotations.add, listStrict: async () => { throw new Error('EIO') } } })
+    expect(await failure(designer.annotate('design:id1', 'api', note))).toBe(DESIGN_SAVE_FAILED)
+    expect(await real.load('design:id1')).toEqual(first)
+    expect(await annotations.list('design:id1')).toEqual({})
+  })
+})
+
+describe('a design file leaves out the notes the annotation store holds, so the store decides what shows (DSN R3-2)', () => {
+  const agentNote = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] })
+  const names = (list: string): Claim => ({ text: `runtime:${list}`, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+  const notesOn = (doc: WorldDoc, id: string): string[] =>
+    [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims.filter((c) => c.evidence.some((e) => e.kind === 'transcriptStep')).map((c) => c.text)
+  const designFile = async (): Promise<WorldDoc> => JSON.parse(await readFile(join(dir, 'world', 'design_id1.json'), 'utf8')) as WorldDoc
+  const texts = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `Note ${from + i}.`)
+
+  it('21 agent notes on one part show the newest 20, on the card, on a load and in the stored notes; the design file holds none', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(real, annotations)
+    const { designer } = setup(noRun, { store, annotations })
+    let card = null as WorldDoc | null
+    for (const text of texts(1, 21)) card = await designer.annotate('design:id1', 'api', agentNote(text))
+    expect(notesOn(card as WorldDoc, 'api')).toEqual(texts(2, 21))
+    expect(notesOn((await store.load('design:id1')) as WorldDoc, 'api')).toEqual(texts(2, 21))
+    expect((await annotations.list('design:id1')).api.map((c) => c.text)).toEqual(texts(2, 21))
+    expect(notesOn(await designFile(), 'api')).toEqual([])
+  })
+
+  it('a store write that fails after the design save shows nothing on the next load: neither the note nor the service names', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(real, annotations)
+    const { designer } = setup(noRun, { store, annotations: { add: async () => { throw new Error('EIO') }, listStrict: annotations.listStrict } })
+    expect(await failure(designer.annotate('design:id1', 'api', agentNote('Calls the bank.')))).toBe(DESIGN_SAVE_FAILED)
+    expect(await failure(designer.annotate('design:id1', 'api', names('orders-api')))).toBe(DESIGN_SAVE_FAILED)
+    const doc = (await store.load('design:id1')) as WorldDoc
+    expect(notesOn(doc, 'api')).toEqual([])
+    expect(doc.runtimeNames?.api).toBeUndefined()
+    expect(doc.runtimeHandSet).toBeUndefined()
+    expect(await annotations.list('design:id1')).toEqual({})
+  })
+
+  it('a design file from before, carrying 3 agent notes, 1 of them not in the store, shows all 3, and the next design change moves that one into the store and leaves all 3 out', async () => {
+    const real = createWorldStore(dir)
+    const base = await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const [a, b, c] = [agentNote('Calls the bank.'), agentNote('Retries twice.'), agentNote('Logs each order.')]
+    await annotations.add('design:id1', 'api', a)
+    await annotations.add('design:id1', 'api', b)
+    await real.save({ ...base, buildings: base.buildings.map((p) => (p.id === 'api' ? { ...p, claims: [a, b, c] } : p)) })
+    const store = withAnnotations(real, annotations)
+    const { designer } = setup(noRun, { store, annotations })
+    expect(notesOn((await store.load('design:id1')) as WorldDoc, 'api')).toEqual(['Calls the bank.', 'Retries twice.', 'Logs each order.'])
+    // A load writes nothing (DSN R5, T3): the move happens in the next write's transaction.
+    expect((await annotations.list('design:id1')).api).toEqual([a, b])
+    await designer.propose({ key: 'design:id1' }, [{ op: 'rename', id: 'db', name: 'Ledger' }])
+    expect((await annotations.list('design:id1')).api).toEqual([a, b, c])
+    expect(notesOn(await designFile(), 'api')).toEqual([])
+    const again = (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:id1')) as WorldDoc
+    expect(notesOn(again, 'api')).toEqual(['Calls the bank.', 'Retries twice.', 'Logs each order.'])
+    expect(again.buildings.find((p) => p.id === 'db')!.name).toBe('Ledger')
+  })
+
+  it('a design file from before carrying 21 notes on a part, the store the newest 20, shows those 20 and moves nothing', async () => {
+    const real = createWorldStore(dir)
+    const base = await stored(real)
+    const annotations = createAnnotationStore(dir)
+    for (const text of texts(2, 21)) await annotations.add('design:id1', 'api', agentNote(text))
+    await real.save({ ...base, buildings: base.buildings.map((p) => (p.id === 'api' ? { ...p, claims: texts(1, 21).map(agentNote) } : p)) })
+    const store = withAnnotations(real, annotations)
+    const doc = (await store.load('design:id1')) as WorldDoc
+    expect(notesOn(doc, 'api')).toEqual(texts(2, 21))
+    expect((await annotations.list('design:id1')).api.map((c) => c.text)).toEqual(texts(2, 21))
+    await store.save(doc)
+    expect(notesOn(await designFile(), 'api')).toEqual([])
+  })
+
+  it('a note the store dropped past its cap while a design was open is neither written back by its save nor moved back into the store', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    for (const text of texts(1, 20)) await annotations.add('design:id1', 'api', agentNote(text))
+    const store = withAnnotations(real, annotations)
+    const open = (await store.load('design:id1')) as WorldDoc
+    // An agent's note through the world gateway, while the design is open: the store drops Note 1.
+    await annotations.add('design:id1', 'api', agentNote('Note 21.'))
+    await store.save({ ...open, generatedAt: open.generatedAt + 1 })
+    expect(notesOn(await designFile(), 'api')).toEqual([])
+    const fresh = withAnnotations(createWorldStore(dir), createAnnotationStore(dir))
+    expect(notesOn((await fresh.load('design:id1')) as WorldDoc, 'api')).toEqual(texts(2, 21))
+    expect((await annotations.list('design:id1')).api.map((c) => c.text)).toEqual(texts(2, 21))
+  })
+
+  it("a person's note and a part's service names show as before, kept in the store and not in the design file", async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(real, annotations)
+    const { designer } = setup(noRun, { store, annotations })
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'db', names: ['orders-db'] }])
+    const card = await designer.annotate('design:id1', 'api', person('Takes orders.'))
+    expect(personClaims(card, 'api')).toEqual([person('Takes orders.')])
+    const named = await designer.annotate('design:id1', 'api', names('orders-api'))
+    expect(named.runtimeNames).toEqual({ api: ['orders-api'], db: ['orders-db'] })
+    expect(named.runtimeHandSet).toEqual(['api'])
+    expect(personClaims(named, 'api')).toEqual([person('Takes orders.')])
+    const doc = (await store.load('design:id1')) as WorldDoc
+    expect(personClaims(doc, 'api')).toEqual([person('Takes orders.')])
+    expect(doc.runtimeNames).toEqual({ api: ['orders-api'], db: ['orders-db'] })
+    expect(doc.runtimeHandSet).toEqual(['api'])
+    const file = await designFile()
+    expect(personClaims(file, 'api')).toEqual([])
+    expect(file.runtimeNames).toEqual({ db: ['orders-db'] })
+    expect(file.runtimeHandSet).toBeUndefined()
+  })
+})
+
+describe('a person\'s service names, a note added twice and a note read back after a full part (DSN R4, D4-5 to D4-7)', () => {
+  const agentNote = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] })
+  const names = (list: string): Claim => ({ text: `runtime:${list}`, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+  const notesOn = (doc: WorldDoc, id: string): string[] =>
+    [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims.filter((c) => c.evidence.some((e) => e.kind === 'transcriptStep')).map((c) => c.text)
+  const designFile = async (): Promise<WorldDoc> => JSON.parse(await readFile(join(dir, 'world', 'design_id1.json'), 'utf8')) as WorldDoc
+  const texts = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `Note ${from + i}.`)
+  const reopened = async (): Promise<WorldDoc> => (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:id1')) as WorldDoc
+  const app = async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(real, annotations)
+    return { ...setup(noRun, { store, annotations }), annotations }
+  }
+
+  it('a design edit of service names a person set is saved and shown after a restart, and so is a clear (probe :111)', async () => {
+    const { designer, store } = await app()
+    await designer.annotate('design:id1', 'api', names('orders-api'))
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: ['edited'] }])
+    expect(((await store.load('design:id1')) as WorldDoc).runtimeNames.api).toEqual(['edited'])
+    expect((await designFile()).runtimeNames.api).toEqual(['edited'])
+    expect((await reopened()).runtimeNames.api).toEqual(['edited'])
+    // A later change elsewhere in the design keeps the edit.
+    await designer.propose({ key: 'design:id1' }, [{ op: 'rename', id: 'db', name: 'Ledger' }])
+    expect((await reopened()).runtimeNames.api).toEqual(['edited'])
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: [] }])
+    expect((await reopened()).runtimeNames.api).toBeUndefined()
+    expect((await designFile()).runtimeNames.api).toEqual([])
+  })
+
+  it('a person setting service names after a design edit shows them, the same names the store holds included', async () => {
+    const { designer, store, annotations } = await app()
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: ['edited'] }])
+    const named = await designer.annotate('design:id1', 'api', names('orders-api'))
+    expect(named.runtimeNames.api).toEqual(['orders-api'])
+    expect(named.runtimeHandSet).toEqual(['api'])
+    expect((await reopened()).runtimeNames.api).toEqual(['orders-api'])
+    expect((await designFile()).runtimeNames.api).toBeUndefined()
+    // The design edits them again, and the person sets the names the store holds once more: an add that stores nothing new.
+    await designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: ['edited'] }])
+    const again = await designer.annotate('design:id1', 'api', names('orders-api'))
+    expect(again.runtimeNames.api).toEqual(['orders-api'])
+    expect(((await store.load('design:id1')) as WorldDoc).runtimeNames.api).toEqual(['orders-api'])
+    expect((await reopened()).runtimeNames.api).toEqual(['orders-api'])
+    expect((await annotations.list('design:id1')).api).toEqual([names('orders-api')])
+  })
+
+  it('a person\'s service names whose store write fails leave the names shown before', async () => {
+    const { designer, store, annotations } = await app()
+    await designer.annotate('design:id1', 'api', names('orders-api'))
+    const failing = setup(noRun, { store, annotations: { add: async () => { throw new Error('EIO') }, listStrict: annotations.listStrict } })
+    expect(await failure(failing.designer.annotate('design:id1', 'api', names('other')))).toBe(DESIGN_SAVE_FAILED)
+    expect(((await store.load('design:id1')) as WorldDoc).runtimeNames.api).toEqual(['orders-api'])
+    expect((await reopened()).runtimeNames.api).toEqual(['orders-api'])
+    expect((await designFile()).runtimeNames.api).toBeUndefined()
+  })
+
+  it("a person's service names whose design save fails are taken back by their op id, putting back the claim they replaced (DSN R6, D6-2)", async () => {
+    const { store, annotations } = await app()
+    await annotations.add('design:id1', 'api', agentNote('Calls the bank.'))
+    const save = vi.fn(store.save).mockRejectedValue(new Error('EIO'))
+    const failing = setup(noRun, { store: { ...store, save }, annotations })
+    expect(await failure(failing.designer.annotate('design:id1', 'api', names('other')))).toBe(DESIGN_SAVE_FAILED)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(await annotations.list('design:id1')).toEqual({ api: [agentNote('Calls the bank.')] })
+    expect(await failure(failing.designer.annotate('design:id1', 'api', agentNote('Taken back by the store.')))).toBe(DESIGN_SAVE_FAILED)
+    expect(await annotations.list('design:id1')).toEqual({ api: [agentNote('Calls the bank.')] })
+    // An add that rejects: the save-failed words, and nothing added.
+    const add: typeof annotations.add = async () => {
+      throw new Error('EIO on the add')
+    }
+    const broken = setup(noRun, { store, annotations: { ...annotations, add } })
+    expect(await failure(broken.designer.annotate('design:id1', 'api', names('other')))).toBe(DESIGN_SAVE_FAILED)
+    expect(await annotations.list('design:id1')).toEqual({ api: [agentNote('Calls the bank.')] })
+  })
+
+  it("a person's service names are saved by one design save after the store's claim, shown from the store, and left out of the file", async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const inner = withAnnotations(real, annotations)
+    const save = vi.fn(inner.save)
+    const { designer } = setup(noRun, { store: { ...inner, save }, annotations })
+    const named = await designer.annotate('design:id1', 'api', names('orders-api'))
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(named.runtimeNames.api).toEqual(['orders-api'])
+    expect((await designFile()).runtimeNames.api).toBeUndefined()
+    expect((await reopened()).runtimeNames.api).toEqual(['orders-api'])
+  })
+
+  it('an annotate whose design or notes cannot be read gives the read-failure words (DSN R5, T4)', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    const inner = withAnnotations(real, annotations)
+    const load = vi.fn(inner.load).mockRejectedValueOnce(new WorldReadError('WORLD_READ_FAILED'))
+    const listStrict = vi.fn(annotations.listStrict).mockRejectedValueOnce(new WorldReadError('ANNOTATIONS_READ_FAILED'))
+    const unreadDesign = setup(noRun, { store: { ...inner, load }, annotations })
+    expect(await failure(unreadDesign.designer.annotate('design:id1', 'api', names('orders-api')))).toBe(WORLD_READ_FAILED)
+    const unreadNotes = setup(noRun, { store: inner, annotations: { ...annotations, listStrict } })
+    expect(await failure(unreadNotes.designer.annotate('design:id1', 'api', names('orders-api')))).toBe(WORLD_READ_FAILED)
+    expect(await annotations.list('design:id1')).toEqual({})
+  })
+
+  it('the same note annotated twice is stored and shown once, and takes no second slot under the cap (probe :125)', async () => {
+    const { designer, annotations } = await app()
+    for (const text of texts(1, 20)) await designer.annotate('design:id1', 'api', agentNote(text))
+    const card = await designer.annotate('design:id1', 'api', agentNote('Note 1.'))
+    expect(notesOn(card, 'api')).toEqual(texts(1, 20))
+    expect((await annotations.list('design:id1')).api.map((c) => c.text)).toEqual(texts(1, 20))
+    expect(notesOn(await reopened(), 'api')).toEqual(texts(1, 20))
+  })
+
+  it('a note added to a full part whose notes cannot be read back answers the newest 20, the new one included (probe :132)', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    for (const text of texts(1, 20)) await annotations.add('design:id1', 'api', agentNote(text))
+    const listStrict = vi.fn(annotations.listStrict).mockImplementationOnce(annotations.listStrict).mockRejectedValue(new Error('EIO'))
+    const { designer } = setup(noRun, { store: real, annotations: { add: annotations.add, listStrict } })
+    const card = await designer.annotate('design:id1', 'api', agentNote('Note 21.'))
+    expect(notesOn(card, 'api')).toEqual(texts(2, 21))
+    expect((await annotations.list('design:id1')).api.map((c) => c.text)).toEqual(texts(2, 21))
+  })
+
+  it('a note the part holds already, annotated again while the notes cannot be read back, is answered once', async () => {
+    const real = createWorldStore(dir)
+    await stored(real)
+    const annotations = createAnnotationStore(dir)
+    for (const text of texts(1, 20)) await annotations.add('design:id1', 'api', agentNote(text))
+    const listStrict = vi.fn(annotations.listStrict).mockImplementationOnce(annotations.listStrict).mockRejectedValue(new Error('EIO'))
+    const { designer } = setup(noRun, { store: real, annotations: { add: annotations.add, listStrict } })
+    expect(notesOn(await designer.annotate('design:id1', 'api', agentNote('Note 1.')), 'api')).toEqual(texts(1, 20))
+  })
+})
+
+describe("annotate is one transaction: the store's claim first, the design file second, and a failure takes back only its own (DSN R5)", () => {
+  const worldFile = (): string => join(dir, 'world', 'design_id1.json')
+  const raw = async (): Promise<WorldDoc> => JSON.parse(await readFile(worldFile(), 'utf8')) as WorldDoc
+  const fresh = async (): Promise<WorldDoc> => (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:id1')) as WorldDoc
+  const ioFailure = (): Error => Object.assign(new Error('EIO'), { code: 'EIO' })
+
+  it("a runtime-name annotation whose store write fails leaves another process's edit of the names on disk, and its names never land (Codex R2 :132)", async () => {
+    await stored(withAnnotations(createWorldStore(dir), createAnnotationStore(dir)))
+    // Another process edits the part's names in the design.
+    const other = setup(noRun)
+    await other.designer.propose({ key: 'design:id1' }, [{ op: 'setRuntimeNames', id: 'api', names: ['other-user-edit'] }])
+    expect((await raw()).runtimeNames.api).toEqual(['other-user-edit'])
+    const failing = createAnnotationStore(dir, { writeFileAtomic: async () => { throw ioFailure() } })
+    const { designer } = setup(noRun, { store: withAnnotations(createWorldStore(dir), failing), annotations: failing })
+    expect(await failure(designer.annotate('design:id1', 'api', person(runtimeText(['attempted']))))).toBe(DESIGN_SAVE_FAILED)
+    expect((await raw()).runtimeNames.api).toEqual(['other-user-edit'])
+    expect(JSON.stringify(await raw())).not.toContain('attempted')
+    expect((await fresh()).runtimeNames.api).toEqual(['other-user-edit'])
+    expect(await createAnnotationStore(dir).list('design:id1')).not.toHaveProperty('api')
+  })
+
+  it('a failed store write shows nothing after a reload (Opus R5-2)', async () => {
+    await stored(withAnnotations(createWorldStore(dir), createAnnotationStore(dir)))
+    const failing = createAnnotationStore(dir, { writeFileAtomic: async () => { throw ioFailure() } })
+    const { designer } = setup(noRun, { store: withAnnotations(createWorldStore(dir), failing), annotations: failing })
+    expect(await failure(designer.annotate('design:id1', 'api', person('Takes orders.')))).toBe(DESIGN_SAVE_FAILED)
+    expect(personClaims(await fresh(), 'api')).toEqual([])
+  })
+
+  it('a design save that fails after the claim was stored takes the claim back and puts the old names back: nothing reported failed shows after a reload (Opus R5-2)', async () => {
+    const real = withAnnotations(createWorldStore(dir), createAnnotationStore(dir))
+    await stored(real)
+    const ok = setup(noRun)
+    await ok.designer.annotate('design:id1', 'api', person(runtimeText(['orders-api'])))
+    await ok.designer.annotate('design:id1', 'api', person('Kept.'))
+    const before = await raw()
+    const { designer } = setup(noRun, { store: { ...real, save: async () => { throw ioFailure() } } })
+    expect(await failure(designer.annotate('design:id1', 'api', person(runtimeText(['attempted']))))).toBe(DESIGN_SAVE_FAILED)
+    expect(await failure(designer.annotate('design:id1', 'api', person('Never shown.')))).toBe(DESIGN_SAVE_FAILED)
+    expect(await raw()).toEqual(before)
+    const shown = await fresh()
+    expect(shown.runtimeNames.api).toEqual(['orders-api'])
+    expect(personClaims(shown, 'api')).toEqual([person('Kept.')])
+    expect((await createAnnotationStore(dir).list('design:id1')).api).toEqual([person('Kept.'), person(runtimeText(['orders-api']))])
+  })
+
+  it('a reader between the two steps waits for the transaction (DSN R7, D7-4) and sees the whole before, as a save that then fails leaves it (DSN R6, D6-3)', async () => {
+    const real = withAnnotations(createWorldStore(dir), createAnnotationStore(dir))
+    await stored(real)
+    await setup(noRun).designer.annotate('design:id1', 'api', person(runtimeText(['before-name'])))
+    const beforeNames = (await fresh()).runtimeNames.api
+    // The design save waits once the store's claim is written pending.
+    let fail: (err: Error) => void = () => undefined
+    const held = new Promise<void>((_, reject) => { fail = reject })
+    const hung = setup(noRun, { store: { ...real, save: () => held } })
+    const run = hung.designer.annotate('design:id1', 'api', person(runtimeText(['after-name'])))
+    const file = join(dir, 'world', 'annotations', `${createHash('sha256').update('design:id1').digest('hex')}.json`)
+    await vi.waitFor(async () => expect(await readFile(file, 'utf8')).toContain('after-name'), { timeout: 4000, interval: 5 })
+    // D7-4: the design and its notes are read together in the folder's queue, so the read waits for the transaction.
+    let read: WorldDoc | null = null
+    const reader = fresh().then((d) => { read = d })
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setTimeout(r, 1) })
+    expect(read).toBeNull()
+    fail(new Error('EIO'))
+    expect(await failure(run)).toBe(DESIGN_SAVE_FAILED)
+    await reader
+    expect(read!.runtimeNames.api).toEqual(beforeNames)
+    expect((await fresh()).runtimeNames.api).toEqual(beforeNames)
+    const after = await setup(noRun).designer.annotate('design:id1', 'db', person('After it.'))
+    expect(personClaims(after, 'db').map((c) => c.text)).toContain('After it.')
+  })
+
+  it('a design whose stored notes cannot be read gives the read-failure words when opened to annotate (DSN R5, T4)', async () => {
+    await stored(withAnnotations(createWorldStore(dir), createAnnotationStore(dir)))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const unreadable = { ...createAnnotationStore(dir), listStrict: async (): Promise<never> => { throw new WorldReadError('ANNOTATIONS_READ_FAILED') } }
+      const { designer } = setup(noRun, { store: withAnnotations(createWorldStore(dir), unreadable), annotations: unreadable })
+      expect(await failure(designer.annotate('design:id1', 'api', person('x')))).toBe(WORLD_READ_FAILED)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

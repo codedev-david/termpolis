@@ -19,7 +19,8 @@ import { createLlmGate, GATE_SETTLE_GRACE_MS, WORLD_LLM_HOST_LIMIT } from '../..
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS, LABEL_PREP_ALLOWANCE_MS } from '../../src/main/world/label'
 import { LLM_TIMEOUT_MS } from '../../src/main/world/worldHost'
 import type { WorldHostRequest, WorldHostResponse } from '../../src/main/world/worldHost'
-import { WORLD_READ_FAILED, worldFileName } from '../../src/main/world/worldStore'
+import { WORLD_READ_FAILED, WORLD_SAVE_FAILED, worldFileName } from '../../src/main/world/worldStore'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import type { CiAnswer } from '../../src/main/world/worldRuns'
 import { WORLD_CALL_FAILED, windowMessage } from '../../src/main/world/windowError'
 import { captureConsole, clearAppLog, readAppLog, type ConsoleLike } from '../../src/main/appLog'
@@ -1259,7 +1260,7 @@ describe('createWorldClient', () => {
       await client.compile(ROOT)
       expect(await client.annotate(KEY, 'b1', CLAIM)).toEqual(DOC)
       expect(await client.annotate('design:d1', 'b1', CLAIM)).toEqual(DOC)
-      expect(spawned[0].calls().map((c) => [c.fn, c.args])).toContainEqual(['annotate', ['design:d1', 'b1', CLAIM]])
+      expect(spawned[0].calls().map((c) => [c.fn, c.args])).toContainEqual(['annotate', ['design:d1', 'b1', CLAIM, expect.any(String)]])
     })
 
     it('rejects a key no world has, an empty or non-string one, and a check that throws', async () => {
@@ -1793,5 +1794,196 @@ describe('WPA: a step with a signal that fails or is refused', () => {
     const posted = setup({}, (t) => { t.throwOnPost = true })
     await expect(posted.client.read(ROOT, { text: 'x' }, { signal: ctl.signal })).rejects.toThrow('port closed')
     expect(remove).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("DSN R6 (D6-1a): main makes a host's notes write in its one store and answers it", () => {
+  const claim = { text: 'Front door', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] } as const
+  let notes = ''
+  beforeEach(async () => { notes = await mkdtemp(join(tmpdir(), 'world-client-notes-')) })
+  afterEach(async () => { await rm(notes, { recursive: true, force: true }) })
+  const answers = (t: FakeTransport) => t.posted.filter((m) => m.kind === 'annotations-result')
+
+  it("writes an add with main's store and answers yes; with no store, or an intent main does not make, answers no", async () => {
+    const annotations = createAnnotationStore(notes)
+    const { client, spawned } = setup({ annotations })
+    await client.compile(ROOT)
+    const t = spawned[0]
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    t.emit({ kind: 'annotations', id: 2, intent: { op: 'add', id: 'o2', key: 'design:d1', itemId: 'b1', claim } })
+    await vi.waitFor(() => expect(answers(t)).toHaveLength(2))
+    expect(answers(t)).toEqual(expect.arrayContaining([
+      { kind: 'annotations-result', id: 1, answer: { ok: true } },
+      { kind: 'annotations-result', id: 2, answer: { ok: false, error: { message: 'annotation intent is not one main makes', name: 'Error' } } }
+    ]))
+    expect(await annotations.list(KEY)).toEqual({ b1: [claim] })
+
+    const none = setup()
+    await none.client.compile(ROOT)
+    none.spawned[0].emit({ kind: 'annotations', id: 3, intent: { op: 'add', id: 'o3', key: KEY, itemId: 'b1', claim } })
+    await vi.waitFor(() => expect(answers(none.spawned[0])).toEqual([
+      { kind: 'annotations-result', id: 3, answer: { ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } } }
+    ]))
+  })
+
+  it('a host gone before the answer leaves the write made and throws nothing', async () => {
+    const annotations = createAnnotationStore(notes)
+    const { client, spawned } = setup({ annotations })
+    await client.compile(ROOT)
+    const t = spawned[0]
+    t.throwOnPost = true
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    await vi.waitFor(async () => expect(await annotations.list(KEY)).toEqual({ b1: [claim] }))
+    expect(answers(t)).toEqual([])
+  })
+
+  it('DSN R7 (D7-5): an answer goes only to the host that asked: one stopped while main wrote gets none, and the write stands', async () => {
+    const real = createAnnotationStore(notes)
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const annotations = { ...real, add: async (...a: Parameters<typeof real.add>) => { await gate; return real.add(...a) } }
+    const { client, spawned } = setup({ annotations })
+    await client.compile(ROOT)
+    const t = spawned[0]
+    t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: 'o1', key: KEY, itemId: 'b1', claim } })
+    t.exit(1)
+    release()
+    await vi.waitFor(async () => expect(await real.list(KEY)).toEqual({ b1: [claim] }))
+    await flush()
+    expect(answers(t)).toEqual([])
+  })
+})
+
+describe('DSN R7 (D7-5): an annotate that gets no answer asks main for its op by id before it answers', () => {
+  const claim = { text: 'Front door', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] } as const
+  const WORLD = (): WorldDoc => ({
+    version: 1, projectKey: KEY, generatedAt: 5, layers: [{ id: 'l1', name: 'L', kind: 'core', order: 0 }],
+    buildings: [{ id: 'b1', name: 'B', layerId: 'l1', kind: 'module', members: [], claims: [] }], edges: []
+  }) as unknown as WorldDoc
+  let notes = ''
+  beforeEach(async () => { notes = await mkdtemp(join(tmpdir(), 'world-client-settle-')) })
+  afterEach(async () => { await rm(notes, { recursive: true, force: true }) })
+  /** An annotate whose host stops before it answers; `inMain` runs once the host has asked, with the op id it sent. */
+  async function stopped(annotations: Parameters<typeof setup>[0]['annotations'], key: string, inMain: (t: ReturnType<typeof setup>['spawned'][number], op: string) => Promise<void> = async () => undefined, get: WorldDoc | null | 'fails' = WORLD()) {
+    const { client, spawned } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
+      t.reply = (m) => (m.fn === 'annotate' ? undefined
+        : m.fn === 'get' && get === 'fails' ? { kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'unreadable' } }
+          : { kind: 'result', id: m.id, ok: true, result: m.fn === 'get' ? get : DOC })
+    })
+    const p = client.annotate(key, 'b1', claim as unknown as Parameters<typeof client.annotate>[2]).then((doc) => ({ doc }), (err: Error & { code?: string }) => ({ err }))
+    await vi.waitFor(() => expect(spawned[0]?.calls().some((c) => c.fn === 'annotate')).toBe(true))
+    const t = spawned[0]
+    const op = t.calls().find((c) => c.fn === 'annotate')!.args[3] as string
+    expect(typeof op).toBe('string')
+    await inMain(t, op)
+    t.exit(1)
+    return { result: await p, spawned, op }
+  }
+
+  it('an op main applied before the host stopped answers the stored world with the note, never a failure', async () => {
+    const annotations = createAnnotationStore(notes)
+    const { result, spawned } = await stopped(annotations, KEY, async (t, op) => {
+      t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
+      await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
+    })
+    expect('doc' in result && result.doc.buildings[0].claims).toEqual([claim])
+    expect('doc' in result && result.doc.generatedAt).toBeGreaterThan(5)
+    // The stored world came from a fresh host.
+    expect(spawned[1].calls().map((c) => c.fn)).toContain('get')
+  })
+
+  it('an op main never saw is refused (WORLD_SAVE_FAILED), and its intent arriving late writes nothing', async () => {
+    const annotations = createAnnotationStore(notes)
+    const { result, op } = await stopped(annotations, KEY)
+    expect('err' in result && result.err).toMatchObject({ code: 'WORLD_SAVE_FAILED' })
+    const { answerAnnotationIntent } = await import('../../src/main/world/annotations')
+    expect(await answerAnnotationIntent(annotations, { op: 'add', id: op, key: KEY, itemId: 'b1', claim })).toMatchObject({ ok: false, error: { code: 'WORLD_SAVE_FAILED' } })
+    expect(await annotations.list(KEY)).toEqual({})
+  })
+
+  it('Opus R8-2 (D8-2): an applied op whose world cannot be read again (none stored, or the host fails to read it) answers success with no world, and logs it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      for (const get of [null, 'fails'] as const) {
+        const annotations = createAnnotationStore(notes)
+        const { result } = await stopped(annotations, `${KEY}`, async (t, op) => {
+          t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
+          await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
+        }, get)
+        expect(result).toEqual({ doc: null })
+        expect(await annotations.list(KEY)).toEqual({ b1: [claim] })
+      }
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('could not be read back')).map((c) => String(c[0]).split(': ').pop())).toEqual(['no world is stored', 'unreadable'])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('Opus R8-2 (D8-2): an applied op whose notes cannot be listed again answers the stored world with the note, and logs it', async () => {
+    const real = createAnnotationStore(notes)
+    // DSN R9 (D9-4): the notes are read again strictly, so a read that fails is never taken as none.
+    const annotations = { ...real, list: vi.fn(async () => { throw new Error('locked') }), listStrict: vi.fn(async () => { throw new Error('locked') }) }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const { result } = await stopped(annotations, KEY, async (t, op) => {
+        t.emit({ kind: 'annotations', id: 1, intent: { op: 'add', id: op, key: KEY, itemId: 'b1', claim } })
+        await vi.waitFor(() => expect(t.posted.some((m) => m.kind === 'annotations-result')).toBe(true))
+      })
+      expect('doc' in result && result.doc?.buildings[0].claims).toEqual([claim])
+      expect(warn.mock.calls.some((c) => String(c.join(' ')).includes('locked'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("Opus R8-3 (D8-2): main that cannot answer for the op reports the save failed (WORLD_SAVE_FAILED), never the host's stop", async () => {
+    const real = createAnnotationStore(notes)
+    const broken = { ...real, settleOp: vi.fn(async () => { throw new Error('disk gone') }) }
+    const { result } = await stopped(broken, KEY)
+    expect('err' in result && result.err).toMatchObject({ code: 'WORLD_SAVE_FAILED' })
+  })
+
+  it("a design's key, or no store in main: the host's own failure", async () => {
+    const real = createAnnotationStore(notes)
+    const broken = { ...real, settleOp: vi.fn(async () => { throw new Error('disk gone') }) }
+    for (const [annotations, key] of [[broken, 'design:d1'], [undefined, KEY]] as const) {
+      const { result } = await stopped(annotations, key)
+      expect('err' in result && result.err.message).toBe(HOST_STOPPED_MESSAGE)
+    }
+    // Never asked: a design is written by its designer in main.
+    expect(broken.settleOp).not.toHaveBeenCalled()
+  })
+
+  it("DSN R9 (D9-1): a host's own error is settled too: refused, it is answered as it is; applied, the add answers success", async () => {
+    for (const status of ['refused', 'applied'] as const) {
+      const real = createAnnotationStore(notes)
+      const annotations = { ...real, settleOp: vi.fn(async () => status) }
+      const { client } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
+        t.reply = (m) => (m.fn === 'get' ? { kind: 'result', id: m.id, ok: true, result: null } : { kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'No part with that id.' } })
+      })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const answer = client.annotate(KEY, 'b1', claim as never)
+        if (status === 'refused') await expect(answer).rejects.toThrow('No part with that id.')
+        else expect(await answer).toBeNull()
+      } finally {
+        warn.mockRestore()
+      }
+      expect(annotations.settleOp).toHaveBeenCalledTimes(1)
+      expect(annotations.settleOp.mock.calls[0]).toEqual([KEY, expect.stringMatching(/^[0-9a-f-]{36}:[0-9]+$/)])
+    }
+  })
+
+  it('Codex R7 MED annotations.ts:386 / worldClient.ts:675 (D10-5): an op a rejected design annotate was issued is settled, so 600 refusals after it still compact into the watermark', async () => {
+    const { nextAnnotationOp, trackedAnnotationOps } = await import('../../src/main/world/annotations')
+    const annotations = createAnnotationStore(notes)
+    const { client } = setup({ annotations, hasStoredWorld: () => true }, (t) => {
+      t.reply = (m) => ({ kind: 'result', id: m.id, ok: false, error: { name: 'Error', message: 'No part with that id.' } })
+    })
+    await expect(client.annotate('design:d1', 'b1', claim as never)).rejects.toThrow('No part with that id.')
+    const before = trackedAnnotationOps()
+    for (let i = 0; i < 600; i++) expect(await annotations.settleOp(KEY, nextAnnotationOp())).toBe('refused')
+    // Bounded: no op is left open below the refusals, so they fold into the watermark.
+    expect(trackedAnnotationOps()).toBeLessThanOrEqual(before)
   })
 })

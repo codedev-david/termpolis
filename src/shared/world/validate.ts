@@ -442,6 +442,7 @@ export function validateWorld(
   const cargo = safeColors(doc.cargo as Rec)
   const processes = safeColors(doc.processes as Rec)
   const badHand = doc.runtimeHandSet !== undefined && !(Array.isArray(doc.runtimeHandSet) && doc.runtimeHandSet.every((x) => typeof x === 'string'))
+  const badOps = doc.annotationOps !== undefined && !(Array.isArray(doc.annotationOps) && doc.annotationOps.every((x) => typeof x === 'string'))
   const badCount = (n: unknown): boolean => n !== undefined && !(Number.isInteger(n) && (n as number) >= 0)
   const badCapped = badCount(doc.filesCapped)
   const badUnreadable = badCount(doc.filesUnreadable)
@@ -451,12 +452,13 @@ export function validateWorld(
   const badTooling = badCount(doc.toolingFolders)
   const badProvisional = doc.provisional !== undefined && doc.provisional !== true
   const badNewer = doc.savedByNewer !== undefined && doc.savedByNewer !== true
-  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badCapped || badUnreadable || badNested || badRead || badListed || badTooling || badProvisional || badNewer || cargo || processes) {
+  if ((doc.labelTokens !== undefined && !isNum(doc.labelTokens)) || badHand || badOps || badCapped || badUnreadable || badNested || badRead || badListed || badTooling || badProvisional || badNewer || cargo || processes) {
     const rest: Record<string, unknown> = { ...doc }
     if (cargo) rest.cargo = cargo
     if (processes) rest.processes = processes
     if (doc.labelTokens !== undefined && !isNum(doc.labelTokens)) delete rest.labelTokens
     if (badHand) delete rest.runtimeHandSet
+    if (badOps) delete rest.annotationOps
     if (badCapped) delete rest.filesCapped
     if (badUnreadable) delete rest.filesUnreadable
     if (badNested) delete rest.nestedCapped

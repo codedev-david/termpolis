@@ -1889,6 +1889,25 @@ describe('WorldView card actions', () => {
     expect(viewer().load).toHaveBeenLastCalledWith(returned, expect.anything())
   })
 
+  // Opus R8-2 (D8-2): main answers success with no world when the note is stored but the world could not be read back; the
+  // pane keeps what it shows (the next read shows the note) and says nothing failed.
+  it('Confirm or Edit stored with no world to show keeps the doc and reports no failure', async () => {
+    const doc = infer()
+    const worldAnnotate = vi.fn(async () => ok(null))
+    await open(doc, { worldAnnotate })
+    const loads = viewer().load.mock.calls.length
+    fireEvent.click(screen.getByTestId('world-card').querySelector('[data-confirm="b1|0"]') as Element)
+    await settle()
+    fireEvent.click(screen.getByTestId('world-card').querySelector('[data-runtime-edit="b1"]') as Element)
+    fireEvent.change(screen.getByLabelText(/Service names/), { target: { value: 'orders-api' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await settle()
+    expect(worldAnnotate).toHaveBeenCalledTimes(2)
+    expect(viewer().load.mock.calls.length).toBe(loads)
+    expect(screen.queryByTestId('world-notice')?.textContent ?? '').toBe('')
+    expect(screen.getByTestId('world-card')).toBeTruthy()
+  })
+
   // M3: one sentence of the pane's own for a confirmation that was not saved, by an answer or a throw; only a world a newer
   // Termpolis saved is named as the reason, since Try again would not help there.
   it('Confirm that fails, by an answer or a throw, says so in one sentence and keeps the doc', async () => {
@@ -1896,15 +1915,38 @@ describe('WorldView card actions', () => {
       .mockResolvedValueOnce(fail('No part with that id.'))
       .mockRejectedValueOnce(new Error('boom'))
       .mockResolvedValueOnce(fail(savedByNewerNotice()))
-    // Main refuses an annotate only over a world a newer Termpolis saved, which the pane already says in its files note.
-    await open({ ...infer(), savedByNewer: true }, { worldAnnotate })
-    expect(screen.getByTestId('world-notice').textContent).toBe(savedByNewerNotice())
+    // Main refuses an annotate over a world a newer Termpolis saved after the pane opened it (one opened so shows no
+    // Confirm, WP3), in the words of the pane's files note.
+    const doc = infer()
+    await open(doc, { worldAnnotate })
     for (const want of [CONFIRM_FAILED, CONFIRM_FAILED, savedByNewerNotice()]) {
       fireEvent.click(screen.getByTestId('world-card').querySelector('[data-confirm="b1|0"]') as Element)
       await settle()
       expect(screen.getByTestId('world-notice').textContent).toBe(want)
     }
+    // From that refusal on, the pane shows the world as one a newer Termpolis saved: the note stays, and its cards are
+    // read-only (WP3), so no further change is made and then refused.
+    expect(viewer().load).toHaveBeenLastCalledWith({ ...doc, savedByNewer: true }, expect.anything())
+    expect(screen.getByTestId('world-notice').textContent).toBe(savedByNewerNotice())
     expect(CONFIRM_FAILED).toBe("Lumopolis couldn't save your confirmation. Try again.")
+  })
+
+  // DSN Round 1, item 12: the pane's own card, the one it builds in 2D and had open, loses Confirm and Edit on that
+  // refusal; a card the test built itself would pass whatever the pane drew.
+  it('in 2D the open card the pane built loses Confirm and Edit once main refuses for a newer Termpolis', async () => {
+    h.webgl = false
+    const doc = infer()
+    bridge({ worldGet: vi.fn(async () => ok(doc)), worldAnnotate: vi.fn(async () => fail(savedByNewerNotice())) })
+    await mount()
+    fireEvent.click(screen.getByTestId('world-fallback').querySelector('[data-id="b1"]') as Element)
+    const card = () => screen.getByTestId('world-card')
+    expect(card().querySelector('[data-confirm="b1|0"]')).not.toBeNull()
+    expect(card().querySelector('[data-runtime-edit]')).not.toBeNull()
+    fireEvent.click(card().querySelector('[data-confirm="b1|0"]') as Element)
+    await settle()
+    expect(screen.getByTestId('world-notice').textContent).toBe(savedByNewerNotice())
+    expect(card().querySelector('[data-confirm]')).toBeNull()
+    expect(card().querySelector('[data-runtime-edit]')).toBeNull()
   })
 
   it('an evidence button shows what it points at under the card, and closing the card or the evidence clears it', async () => {
@@ -1923,6 +1965,7 @@ describe('WorldView card actions', () => {
     const returned = infer()
     returned.generatedAt = doc.generatedAt + 1
     const worldAnnotate = vi.fn().mockResolvedValueOnce(ok(returned)).mockResolvedValueOnce(fail('nope')).mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce(fail(savedByNewerNotice()))
     await open(doc, { worldAnnotate })
     const save = (text: string) => {
       fireEvent.click(screen.getByTestId('world-card').querySelector('[data-runtime-edit="b1"]') as Element)
@@ -1939,6 +1982,11 @@ describe('WorldView card actions', () => {
     save('y')
     await settle()
     expect(screen.getByTestId('world-notice').textContent).toBe(NAMES_FAILED)
+    // A world a newer Termpolis saved meanwhile: the refusal names it, and the pane shows the world read-only from then (WP3).
+    save('z')
+    await settle()
+    expect(screen.getByTestId('world-notice').textContent).toBe(savedByNewerNotice())
+    expect(viewer().load).toHaveBeenLastCalledWith({ ...returned, savedByNewer: true }, expect.anything())
     expect(NAMES_FAILED).toBe("Lumopolis couldn't save the service names. Try again.")
   })
 

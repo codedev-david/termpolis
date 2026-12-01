@@ -46,7 +46,7 @@
 import { win32 } from 'path'
 import { err, ok } from '../ipcResult'
 import { NO_PART } from './annotations'
-import { WORLD_SAVED_BY_NEWER } from './worldStore'
+import { WORLD_READ_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError } from './worldStore'
 import { isExecAgent } from '../headlessExec'
 import { isSafeModelId } from '../modelCatalog'
 import type { AskRequest, AskResult, BuildItResult, Claim, DesignDraftResult, DesignRefineResult, WorldDoc } from '../../shared/world/types'
@@ -79,8 +79,9 @@ export const SETTINGS_FAILED = "Lumopolis couldn't change that setting. Try agai
 /** PENDING SIGN-OFF (M4): what a settings read that failed answers; the reason goes to the log. */
 export const SETTINGS_LOAD_FAILED = "Lumopolis couldn't load its settings. Try again."
 
-/** The host's coded refusals of annotate the window is told by name, because a Try again would not help. */
-const ANNOTATE_REFUSALS: Record<string, string> = { WORLD_SAVED_BY_NEWER }
+/** The host's coded refusals of annotate the window is told by name: a Try again would not help, or (a world that could
+ *  not be read, DSN R4 D4-8) the store's own words say what happened better than a save that failed. */
+const ANNOTATE_REFUSALS: Record<string, string> = { WORLD_SAVED_BY_NEWER, WORLD_READ_FAILED }
 
 /** The words for a failure of annotate that is a host refusal (the host marked it and gave a known code), else null. */
 const refusalOf = (e: unknown): string | null => {
@@ -156,6 +157,10 @@ export interface WorldDesigner {
   draft(description: string, cancelKey?: string, model?: string): Promise<DesignDraftResult>
   refine(key: string, message: string, summary: string, model?: string): Promise<DesignRefineResult>
   cancel(key: string): boolean
+  /** Makes the change a refine held for a yes (D3), named by its id: removing a district that has buildings in it. */
+  confirm(key: string, id: string): Promise<DesignRefineResult>
+  /** A person's confirmation on a design, written by the designer under its lock (D1). */
+  annotate(key: string, itemId: string, claim: Claim): Promise<WorldDoc>
 }
 
 const DRAFT_KEY_RE = /^draft:[A-Za-z0-9][A-Za-z0-9-]{0,63}$/
@@ -178,6 +183,13 @@ const refineRequestOf = (args: unknown): { key: string; message: string; summary
 
 /** The designer's own friendly failure as it is; anything else that escapes it is never shown raw. */
 const designErr = (e: unknown) => err(e instanceof DesignFailure ? e.message : DESIGN_FAILED)
+
+/** A designer refusal of a confirmation as the pane reads it: the lines the host's refusals use, else ANNOTATE_FAILED. */
+const designAnnotateErr = (e: unknown) => {
+  const m = e instanceof DesignFailure ? e.message : ''
+  if (m === NO_PART || m === WORLD_SAVED_BY_NEWER || m === WORLD_READ_FAILED) return err(m)
+  return err(m === DESIGN_NOT_FOUND ? 'No world with that key.' : ANNOTATE_FAILED)
+}
 
 /** What the source handlers need; main passes the real registry, store, dialog and world host. */
 export interface WorldSourcesDeps {
@@ -325,6 +337,14 @@ export function registerWorldIpc(
     if (!nonEmpty(key) || typeof itemId !== 'string' || typeof text !== 'string' || text.trim() === '') return err('key, itemId and text required')
     try {
       const claim: Claim = { text: text.trim(), state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }
+      // A design is written in main only, by the designer under its lock, so a refine's save never drops it (D1).
+      if (designer && key.startsWith('design:')) {
+        try {
+          return ok(await designer.annotate(key, itemId, claim))
+        } catch (e) {
+          return designAnnotateErr(e)
+        }
+      }
       return ok(await client.annotate(key, itemId, claim))
     } catch (e) {
       const m = e instanceof Error ? e.message : ''
@@ -401,6 +421,17 @@ export function registerWorldIpc(
       const key = field(args, 'key')
       if (typeof key !== 'string' || !(DESIGN_KEY_RE.test(key) || DRAFT_KEY_RE.test(key))) return err('design key required')
       return ok(designer.cancel(key))
+    })
+    ipc.handle('world:design-confirm', async (_event: unknown, args?: unknown) => {
+      const key = field(args, 'key')
+      if (typeof key !== 'string' || !DESIGN_KEY_RE.test(key)) return err('design key required')
+      // The id of the change the yes answers: none, or not a string, matches no held change, so nothing is made.
+      const id = field(args, 'id')
+      try {
+        return ok(await designer.confirm(key, typeof id === 'string' ? id : ''))
+      } catch (e) {
+        return designErr(e)
+      }
     })
   }
 
@@ -629,8 +660,9 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     try {
       const doc = await deps.designs.load(key)
       return doc ? ok(doc) : err(DESIGN_NOT_FOUND)
-    } catch {
-      return err(DESIGN_NOT_FOUND)
+    } catch (e) {
+      // DSN R5 (T4, T5): a design or its notes that cannot be read say so, never that there is no such design.
+      return err(e instanceof WorldReadError ? e.message : DESIGN_NOT_FOUND)
     }
   })
 

@@ -50,6 +50,7 @@ import { CANCELLED_MESSAGE, CLONE_MARKER, CLONE_TIMEOUT_MS, cloneKey, NO_GIT_MES
 import { TOKEN_EMPTY_MESSAGE, TOKEN_FORMAT_MESSAGE, TOKEN_REJECTED_MESSAGE } from '../../src/shared/world/repoAccess'
 import type { AnnotationStore } from '../../src/main/world/annotations'
 import { createWorldStore, WORLD_READ_FAILED, WORLD_SAVE_FAILED, WORLD_SAVED_BY_NEWER, WorldReadError, type WorldStore } from '../../src/main/world/worldStore'
+import { LOCKED_ATTEMPTS } from '../../src/main/world/storeFiles'
 import type { Building, Claim, District, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 import { validateWorld } from '../../src/shared/world/validate'
 import { emptyDesignDoc } from '../../src/shared/world/designPatch'
@@ -132,12 +133,22 @@ function memStore(initial: Record<string, WorldDoc> = {}): WorldStore & { docs: 
 /** A host wired to an in-memory store and a recording `post`. */
 function harness(deps: WorldHostDeps = {}, store = memStore()) {
   const out: WorldHostResponse[] = []
-  const host = createWorldHost((m) => out.push(m), { createStore: () => store, runsTimeoutMs: 5, ...deps })
+  // DSN R9 (D9-4): a host reads its notes from main too. Main is played here with no notes: each read is answered at once
+  // and kept apart (`reads`), so `out` holds what the tests look at.
+  const reads: Array<Extract<WorldHostResponse, { kind: 'annotations' }>> = []
+  const host: ReturnType<typeof createWorldHost> = createWorldHost((m) => {
+    if (m.kind === 'annotations' && m.intent.op === 'list') {
+      reads.push(m)
+      void Promise.resolve().then(() => host.handle({ kind: 'annotations-result', id: m.id, answer: { ok: true, value: { byItem: {}, migrated: false } } }))
+      return
+    }
+    out.push(m)
+  }, { createStore: () => store, runsTimeoutMs: 5, ...deps })
   const send = (m: WorldHostRequest) => host.handle(m)
   const init = (labelling = true) => send({ kind: 'init', userDataPath: '/ud', labelling })
   const results = () => out.filter((m) => m.kind === 'result')
   const last = () => results()[results().length - 1]
-  return { out, host, send, init, store, results, last }
+  return { out, reads, host, send, init, store, results, last }
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -1462,7 +1473,11 @@ describe('createWorldHost', () => {
     const root = join(dir, 'repo').replace(/\\/g, '/')
     const s: GraphSnapshot = { root, files: ['src/a.ts', 'src/b.ts'], symbols: [], callEdges: [], fileImports: { 'src/a.ts': ['src/b.ts'] } }
     const out: WorldHostResponse[] = []
-    const host = createWorldHost((m) => out.push(m), { runsTimeoutMs: 5 })
+    // DSN R9 (D9-4): main answers the host's reads of its notes: none here.
+    const host: ReturnType<typeof createWorldHost> = createWorldHost((m) => {
+      if (m.kind === 'annotations' && m.intent.op === 'list') void Promise.resolve().then(() => host.handle({ kind: 'annotations-result', id: m.id, answer: { ok: true, value: { byItem: {}, migrated: false } } }))
+      else out.push(m)
+    }, { runsTimeoutMs: 5 })
     await host.handle({ kind: 'init', userDataPath: join(dir, 'ud'), labelling: false })
     await host.handle({ kind: 'call', id: 1, fn: 'compile', args: ['real', s, HEAD] })
     const res = out.find((m) => m.kind === 'result') as Extract<WorldHostResponse, { kind: 'result'; ok: true }>
@@ -2171,14 +2186,16 @@ describe('startWorldHost (the child bootstrap)', () => {
   function fakePort(withStart = true) {
     let listener: ((e: { data: WorldHostRequest } | undefined) => void) | null = null
     const posted: WorldHostResponse[] = []
+    let closed: (() => void) | null = null
     const port: ParentPortLike & { start?: ReturnType<typeof vi.fn> } = {
-      on: (_c, cb) => {
-        listener = cb
-      },
+      on: ((c: string, cb: (e?: { data: WorldHostRequest }) => void) => {
+        if (c === 'close') closed = cb as () => void
+        else listener = cb
+      }) as ParentPortLike['on'],
       postMessage: (m) => posted.push(m),
       ...(withStart ? { start: vi.fn() } : {})
     }
-    return { port, posted, deliver: (e: { data: WorldHostRequest } | undefined) => listener?.(e) }
+    return { port, posted, deliver: (e: { data: WorldHostRequest } | undefined) => listener?.(e), close: () => closed?.() }
   }
 
   it('lowers its own priority, serves e.data from the port, and exits on an unhandled rejection', async () => {
@@ -2201,6 +2218,19 @@ describe('startWorldHost (the child bootstrap)', () => {
     handlers.unhandledRejection(new Error('lost'))
     expect(err).toHaveBeenCalled()
     expect(exit).toHaveBeenCalledWith(1)
+  })
+
+  it("DSN R7 (D7-5): the port's close event answers a waiting annotate WORLD_SAVE_FAILED", async () => {
+    __setHostPriorityDepsForTests({ env: { TERMPOLIS_NO_HOST_PRIORITY: '1' } })
+    vi.spyOn(process, 'on').mockImplementation((() => process) as typeof process.on)
+    const { port, posted, deliver, close } = fakePort()
+    startWorldHost(port, { createStore: () => memStore({ k1: doc() }) })
+    deliver({ data: { kind: 'init', userDataPath: dir, labelling: true } })
+    await vi.waitFor(() => expect(posted).toEqual([{ kind: 'ready', pid: process.pid }]))
+    deliver({ data: { kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', { text: 'x', state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] }] } })
+    await vi.waitFor(() => expect(posted.some((m) => m.kind === 'annotations')).toBe(true))
+    close()
+    await vi.waitFor(() => expect(posted.find((m) => m.kind === 'result')).toMatchObject({ id: 1, ok: false, error: { code: 'WORLD_SAVE_FAILED' } }))
   })
 
   it('works with a port that has no start()', () => {
@@ -2236,6 +2266,7 @@ describe('annotate', () => {
     return {
       added,
       list: async (k) => ({ ...(byKey.get(k) ?? {}) }),
+      listStrict: async (k) => ({ byItem: { ...(byKey.get(k) ?? {}) }, migrated: false }),
       add: async (k, id, c) => {
         added.push([k, id, c])
         const cur = byKey.get(k) ?? {}
@@ -2256,16 +2287,34 @@ describe('annotate', () => {
     await h.init()
     await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
     const saved = h.store.docs.get('k1') as WorldDoc
-    expect(saved.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([person('Front door')])
-    expect(h.last()).toEqual({ kind: 'result', id: 1, ok: true, result: saved })
+    const answered = (h.last() as { result: WorldDoc }).result
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+    expect(answered.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([person('Front door')])
+    // DSN R10 (D10-2): the world is saved with its compiled claims only; its notes are the store's.
+    expect(saved.buildings.find((b) => b.id === 'b-api')?.claims).toEqual([])
+    expect(saved.generatedAt).toBe(answered.generatedAt)
     expect(saved.generatedAt).toBeGreaterThan(doc().generatedAt) // a new generation, so an open pane reloads it
     // An edge is annotated the same way, and a second claim on the building joins the first.
     await h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'e-1', person('Reads rows')] })
     await h.send({ kind: 'call', id: 3, fn: 'annotate', args: ['k1', 'b-api', person('Second')] })
-    const again = h.store.docs.get('k1') as WorldDoc
+    const again = (h.last() as { result: WorldDoc }).result
     expect(again.edges[0].claims).toEqual([person('Reads rows')])
     expect(again.buildings[0].claims.map((c) => c.text)).toEqual(['Front door', 'Second'])
     expect(ann.added).toHaveLength(3)
+  })
+
+  it("saves a compile's world as compiled, kept in memory over a newer version's file (#16), and a person's note as a plain save, refused there (DSN R4, D4-2)", async () => {
+    const ann = memAnnotations()
+    const store = memStore({ k1: doc() })
+    const save = vi.spyOn(store, 'save')
+    const h = harness({ createAnnotations: () => ann, compile: async (input) => doc(input.projectKey) }, store)
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap('/repo'), HEAD] })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][1]).toEqual({ compiled: true })
+    await h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][1]).toBeUndefined()
   })
 
   it('refuses to annotate a world a newer Termpolis saved, adding and saving nothing (M6)', async () => {
@@ -2276,6 +2325,121 @@ describe('annotate', () => {
     expect(h.last()).toEqual({ kind: 'result', id: 1, ok: false, error: { message: WORLD_SAVED_BY_NEWER, name: 'WorldSavedByNewerError', code: 'WORLD_SAVED_BY_NEWER' } })
     expect(ann.added).toEqual([])
     expect(h.store.saves).toEqual([])
+  })
+
+  it("leaves a design's annotations to main's designer, which writes the design under its lock: it adds and saves nothing (DSN D1)", async () => {
+    const ann = memAnnotations()
+    const h = harness({ createAnnotations: () => ann }, memStore({ 'design:d1': { ...doc(), projectKey: 'design:d1' } }))
+    await h.init()
+    await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+    expect(h.last()).toMatchObject({ id: 1, ok: false, error: { message: 'No world with that key.' } })
+    expect(ann.added).toEqual([])
+    expect(h.store.saves).toEqual([])
+  })
+
+  it('a design a newer Termpolis saved is refused with the B7 words, not "No world with that key." (DSN Round 1, item 10)', async () => {
+    const ann = memAnnotations()
+    // DSN R2, F5: only the design file's version is read, never the design through the store.
+    const store = memStore({ 'design:d1': { ...doc(), projectKey: 'design:d1' } })
+    const loads = vi.spyOn(store, 'load')
+    const h = harness({ createAnnotations: () => ann }, store)
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    await mkdir(join(dir, 'world', 'design_d4.json'), { recursive: true })
+    await writeFile(join(dir, 'world', 'design_d1.json'), JSON.stringify({ ...doc(), projectKey: 'design:d1', version: 99 }))
+    await writeFile(join(dir, 'world', 'design_d2.json'), JSON.stringify(emptyDesignDoc('design:d2', 1)))
+    await writeFile(join(dir, 'world', 'design_d3.json'), '{ not json')
+    await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+    expect(h.last()).toEqual({ kind: 'result', id: 1, ok: false, error: { message: WORLD_SAVED_BY_NEWER, name: 'WorldSavedByNewerError', code: 'WORLD_SAVED_BY_NEWER' } })
+    // Missing, or one of this version's: the design is not the host's to annotate.
+    for (const [id, key] of [[2, 'design:gone'], [3, 'design:d2']] as const) {
+      await h.send({ kind: 'call', id, fn: 'annotate', args: [key, 'b-api', person('x')] })
+      expect(h.last()).toEqual({ kind: 'result', id, ok: false, error: { message: 'No world with that key.', name: 'Error' } })
+    }
+    // Not parsing, or not readable (a folder): the world is there, so the store's words say it could not be read, and the
+    // raw error goes to the log only (DSN R4, D4-8).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      for (const [id, key] of [[4, 'design:d3'], [5, 'design:d4']] as const) {
+        await h.send({ kind: 'call', id, fn: 'annotate', args: [key, 'b-api', person('x')] })
+        expect(h.last()).toEqual({ kind: 'result', id, ok: false, error: { message: WORLD_READ_FAILED, name: 'WorldReadError', code: 'WORLD_READ_FAILED' } })
+      }
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(String(warn.mock.calls[1][0])).toContain("a design's world could not be read")
+    } finally {
+      warn.mockRestore()
+    }
+    expect(loads).not.toHaveBeenCalled()
+    expect(ann.added).toEqual([])
+    expect(h.store.saves).toEqual([])
+  })
+
+  it('a design file held for a moment by another program is read again for its version, so it still gives the B7 words (DSN R3-5)', async () => {
+    const tries: string[] = []
+    const readWorldText = async (f: string): Promise<string> => {
+      tries.push(f)
+      if (tries.length === 1) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return readFile(f, 'utf8')
+    }
+    const h = harness({ createAnnotations: () => memAnnotations(), readWorldText }, memStore({}))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    await mkdir(join(dir, 'world'), { recursive: true })
+    await writeFile(join(dir, 'world', 'design_d1.json'), JSON.stringify({ ...doc(), projectKey: 'design:d1', version: 99 }))
+    await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+    expect(h.last()).toEqual({ kind: 'result', id: 1, ok: false, error: { message: WORLD_SAVED_BY_NEWER, name: 'WorldSavedByNewerError', code: 'WORLD_SAVED_BY_NEWER' } })
+    expect(tries).toEqual([join(dir, 'world', 'design_d1.json'), join(dir, 'world', 'design_d1.json')])
+  })
+
+  it('a design file still held after every retry says it could not be read, not "No world with that key." (DSN R4, D4-8)', async () => {
+    let tries = 0
+    const readWorldText = async (): Promise<string> => {
+      tries++
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    }
+    const ann = memAnnotations()
+    const h = harness({ createAnnotations: () => ann, readWorldText }, memStore({}))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+      expect(h.last()).toEqual({ kind: 'result', id: 1, ok: false, error: { message: WORLD_READ_FAILED, name: 'WorldReadError', code: 'WORLD_READ_FAILED' } })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(tries).toBe(LOCKED_ATTEMPTS)
+    expect(ann.added).toEqual([])
+    expect(h.store.saves).toEqual([])
+  })
+
+  it('a design file that parses but is not a world says it could not be read, not "No world with that key." (DSN R5, T5; Codex R2 worldHost:2358)', async () => {
+    const ann = memAnnotations()
+    const h = harness({ createAnnotations: () => ann, readWorldText: async () => '{}' }, memStore({}))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+      expect(h.last()).toEqual({ kind: 'result', id: 1, ok: false, error: { message: WORLD_READ_FAILED, name: 'WorldReadError', code: 'WORLD_READ_FAILED' } })
+      // A world of this version's shape still has no such part here: that one stays "No world with that key."
+      const h2 = harness({ createAnnotations: () => memAnnotations(), readWorldText: async () => JSON.stringify(emptyDesignDoc('design:d1', 1)) }, memStore({}))
+      await h2.send({ kind: 'init', userDataPath: dir, labelling: false })
+      await h2.send({ kind: 'call', id: 2, fn: 'annotate', args: ['design:d1', 'b-api', person('x')] })
+      expect(h2.last()).toMatchObject({ kind: 'result', id: 2, ok: false, error: { message: 'No world with that key.' } })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(ann.added).toEqual([])
+  })
+
+  it("never compiles a design: a design is main's designer's to write (DSN Round 1, item 5)", async () => {
+    const plan = { ...doc(), projectKey: 'design:d1' }
+    const h = harness({}, memStore({ 'design:d1': plan }))
+    await h.init()
+    await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['design:d1', snap('/repo'), HEAD] })
+    expect(h.last()).toMatchObject({ id: 1, ok: false, error: { message: 'worldHost: a design is written by its designer' } })
+    await h.send({ kind: 'call', id: 2, fn: 'notifyChanged', args: ['design:d1', snap(), HEAD, ['src/a.ts']] })
+    expect(h.last()).toMatchObject({ id: 2, ok: false, error: { message: 'worldHost: a design is written by its designer' } })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(h.store.saves).toEqual([])
+    expect(h.store.docs.get('design:d1')).toBe(plan)
   })
 
   it('rejects an unknown part, an unknown world and a non-string id with "No part with that id."', async () => {
@@ -2833,5 +2997,150 @@ describe('the staged compile in the host', () => {
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', s, HEAD] })
     expect(h.last()).toMatchObject({ id: 1, ok: true })
     expect(h.store.saves).toHaveLength(1)
+  })
+})
+
+describe('DSN R6 (D6-1a): a host asks main for every notes write and makes none itself', () => {
+  const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+  const asked = (out: WorldHostResponse[]) => out.filter((m) => m.kind === 'annotations') as Extract<WorldHostResponse, { kind: 'annotations' }>[]
+  const notesDir = () => join(dir, 'world', 'annotations')
+
+  it("DSN R9 (D9-4, D9-6): a host's read is main's answer: the notes main read reach the loaded world, and an answer with none or a malformed one reads as no notes", async () => {
+    const answers: unknown[] = [
+      { ok: true, value: { byItem: { 'b-api': [person('From main')] }, migrated: false } },
+      { ok: true },
+      { ok: true, value: 'not a list' },
+      { ok: true, value: { byItem: 'not notes', migrated: true } }
+    ]
+    const out: WorldHostResponse[] = []
+    const lists: string[] = []
+    const host: ReturnType<typeof createWorldHost> = createWorldHost((m) => {
+      if (m.kind === 'annotations' && m.intent.op === 'list') {
+        lists.push(m.intent.key)
+        const answer = answers.shift()
+        void Promise.resolve().then(() => host.handle({ kind: 'annotations-result', id: m.id, answer } as WorldHostRequest))
+      } else out.push(m)
+    }, { createStore: () => memStore({ k1: doc() }), runsTimeoutMs: 5 })
+    await host.handle({ kind: 'init', userDataPath: dir, labelling: true })
+    const claimsOf = (id: number): string[] => {
+      const res = out.find((m) => m.kind === 'result' && m.id === id) as Extract<WorldHostResponse, { kind: 'result'; ok: true }>
+      return ((res.result as WorldDoc).buildings.find((b) => b.id === 'b-api')?.claims ?? []).map((c) => c.text)
+    }
+    for (let id = 1; id <= 4; id++) await host.handle({ kind: 'call', id, fn: 'get', args: ['k1'] })
+    expect(lists).toEqual(['k1', 'k1', 'k1', 'k1'])
+    expect(claimsOf(1)).toContain('From main')
+    for (const id of [2, 3, 4]) expect(claimsOf(id)).not.toContain('From main')
+  })
+
+  it("an annotate sends the add as an intent, waits for main's answer, and on yes answers the saved world", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const call = h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('Front door')] })
+    for (let i = 0; i < 50 && asked(h.out).length === 0; i++) await tick()
+    const [ask] = asked(h.out)
+    expect(ask).toMatchObject({ kind: 'annotations', intent: { op: 'add', key: 'k1', itemId: 'b-api', claim: person('Front door') } })
+    expect(h.results()).toEqual([]) // still waiting on main
+    await h.send({ kind: 'annotations-result', id: 999, answer: { ok: true } }) // unknown id: ignored
+    expect(h.results()).toEqual([])
+    await h.send({ kind: 'annotations-result', id: ask.id, answer: { ok: true } })
+    await call
+    expect(h.last()).toMatchObject({ kind: 'result', id: 1, ok: true })
+    // The host wrote no notes file of its own.
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it("main's no, or an answer that is neither, fails the annotate with the save words and nothing written", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    for (const [id, answer] of [[1, { ok: false, error: { message: WORLD_SAVE_FAILED, name: 'WorldSaveError', code: 'WORLD_SAVE_FAILED' } }], [2, { ok: 'yes' }], [3, undefined]] as const) {
+      const call = h.send({ kind: 'call', id, fn: 'annotate', args: ['k1', 'b-api', person('x')] })
+      for (let i = 0; i < 50 && asked(h.out).length < id; i++) await tick()
+      await h.send({ kind: 'annotations-result', id: asked(h.out)[id - 1].id, answer } as unknown as WorldHostRequest)
+      await call
+      expect(h.last()).toMatchObject({ kind: 'result', id, ok: false, error: { message: WORLD_SAVE_FAILED } })
+    }
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it('a post to main that throws (main gone) fails the write with the save words at once', async () => {
+    const out: WorldHostResponse[] = []
+    const host = createWorldHost((m) => {
+      if (m.kind === 'annotations') throw new Error('channel closed')
+      out.push(m)
+    }, { createStore: () => memStore({ k1: doc() }), runsTimeoutMs: 5 })
+    await host.handle({ kind: 'init', userDataPath: dir, labelling: true })
+    await host.handle({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('x')] })
+    expect(out.filter((m) => m.kind === 'result').pop()).toMatchObject({ id: 1, ok: false, error: { message: WORLD_SAVE_FAILED } })
+    await expect(stat(notesDir())).rejects.toThrow()
+  })
+
+  it("DSN R9 (D9-6, D9-4): a world whose notes cannot be read from main (main gone) shows as saved, logged", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const out: WorldHostResponse[] = []
+    const host = createWorldHost((m) => {
+      if (m.kind === 'annotations') throw new Error('channel closed')
+      out.push(m)
+    }, { createStore: () => memStore({ k1: doc() }), runsTimeoutMs: 5 })
+    await host.handle({ kind: 'init', userDataPath: dir, labelling: true })
+    await host.handle({ kind: 'call', id: 1, fn: 'get', args: ['k1'] })
+    expect(out.filter((m) => m.kind === 'result').pop()).toEqual({ kind: 'result', id: 1, ok: true, result: doc() })
+    await host.handle({ kind: 'call', id: 2, fn: 'read', args: ['k1', { text: 'store' }] })
+    expect(out.filter((m) => m.kind === 'result').pop()).toMatchObject({ id: 2, ok: true, result: { items: [{ id: 'b-db' }] } })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("the world's notes could not be read; it shows as saved"))
+    // The read failed as a read (ANNOTATIONS_READ_FAILED), not as a save.
+    const logged = warn.mock.calls.map((c) => String(c[0])).join(' ')
+    expect(logged).toContain(WORLD_READ_FAILED)
+    expect(logged).not.toContain(WORLD_SAVE_FAILED)
+    warn.mockRestore()
+  })
+
+  it("DSN R9 (D9-4): a host's read (fn read) answers with the notes main read merged into the world it reads", async () => {
+    const out: WorldHostResponse[] = []
+    const host: ReturnType<typeof createWorldHost> = createWorldHost((m) => {
+      if (m.kind === 'annotations' && m.intent.op === 'list') {
+        const answer = { ok: true, value: { byItem: { 'b-api': [person('From main')] }, migrated: false } }
+        void Promise.resolve().then(() => host.handle({ kind: 'annotations-result', id: m.id, answer } as WorldHostRequest))
+      } else out.push(m)
+    }, { createStore: () => memStore({ k1: doc() }), runsTimeoutMs: 5 })
+    await host.handle({ kind: 'init', userDataPath: dir, labelling: true })
+    await host.handle({ kind: 'call', id: 1, fn: 'read', args: ['k1', { ids: ['b-api'] }] })
+    const res = out.find((m) => m.kind === 'result' && m.id === 1) as Extract<WorldHostResponse, { kind: 'result'; ok: true }>
+    const items = (res.result as { items: Array<{ id: string; claims?: Claim[] }> }).items
+    expect(items.map((it) => it.id)).toEqual(['b-api'])
+    expect((items[0].claims ?? []).map((c) => c.text)).toContain('From main')
+  })
+
+  it("DSN R7 (D7-5), R9 (D9-2): an annotate sends main's op id as the intent's id, and one with none (or not text) sends none: op ids are main's alone", async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const args: unknown[][] = [['k1', 'b-api', person('a'), 'op-from-main'], ['k1', 'b-api', person('b')], ['k1', 'b-api', person('c'), ''], ['k1', 'b-api', person('d'), 7]]
+    for (const [n, a] of args.entries()) {
+      // One at a time: the host's chain for a key runs its writes in turn.
+      const call = h.send({ kind: 'call', id: n + 1, fn: 'annotate', args: a } as WorldHostRequest)
+      for (let i = 0; i < 50 && asked(h.out).length <= n; i++) await tick()
+      await h.send({ kind: 'annotations-result', id: asked(h.out)[n].id, answer: { ok: true } })
+      await call
+    }
+    const ids = asked(h.out).map((a) => (a.intent as { id?: string }).id)
+    expect(ids).toEqual(['op-from-main', undefined, undefined, undefined])
+    expect(asked(h.out).slice(1).every((a) => !('id' in a.intent))).toBe(true)
+  })
+
+  it('DSN R7 (D7-5): the port to main closing answers every waiting write WORLD_SAVE_FAILED at once, the ones after it too, and a late answer is ignored', async () => {
+    const h = harness({}, memStore({ k1: doc() }))
+    await h.send({ kind: 'init', userDataPath: dir, labelling: true })
+    const first = h.send({ kind: 'call', id: 1, fn: 'annotate', args: ['k1', 'b-api', person('x1')] })
+    const second = h.send({ kind: 'call', id: 2, fn: 'annotate', args: ['k1', 'b-api', person('x2')] })
+    for (let i = 0; i < 50 && asked(h.out).length < 1; i++) await tick()
+    expect(h.results()).toEqual([])
+    h.host.close()
+    await Promise.all([first, second])
+    for (const id of [1, 2]) expect(h.out.find((m) => m.kind === 'result' && m.id === id)).toMatchObject({ ok: false, error: { message: WORLD_SAVE_FAILED, code: 'WORLD_SAVE_FAILED' } })
+    // The second was never asked: no answer can come once the port is closed.
+    expect(asked(h.out)).toHaveLength(1)
+    await h.send({ kind: 'annotations-result', id: asked(h.out)[0].id, answer: { ok: true } })
+    expect(h.out.filter((m) => m.kind === 'result')).toHaveLength(2)
+    h.host.close() // nothing waiting: nothing to answer
+    expect(h.out.filter((m) => m.kind === 'result')).toHaveLength(2)
   })
 })

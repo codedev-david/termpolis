@@ -34,10 +34,14 @@ export interface LabelCache {
 export interface WorldStore {
   /** The stored world (marked savedByNewer when a newer Termpolis wrote it); null when there is none or it was broken
    *  and is now moved aside. Rejects with WorldReadError when the file cannot be read, backed up or moved aside. */
-  load(projectKey: string): Promise<WorldDoc | null>
-  /** Stores a world. Over a newer Termpolis's world it keeps the doc in memory only and marks it savedByNewer. A file
-   *  this store has not loaded is loaded first, so a save rejects (WorldReadError) wherever that load would. */
-  save(doc: WorldDoc): Promise<void>
+  load(projectKey: string, opts?: WorldLoadOptions): Promise<WorldDoc | null>
+  /** Stores a world. Over a newer Termpolis's world it writes nothing and marks the doc savedByNewer: a compile's world
+   *  (`compiled`) is kept in memory, what a load then shows, so the world is compiled once per run (sign-off #16); any
+   *  other save is refused and leaves that copy as it was (DSN R4 D4-2, DSN R5 T6). A file this store
+   *  has not loaded is loaded first, so a save rejects (WorldReadError) wherever that load would. */
+  save(doc: WorldDoc, opts?: WorldSaveOptions): Promise<void>
+  /** DSN R5: runs `work` as the one transaction on the world's notes, claims and names (withAnnotations). */
+  transact?<T>(projectKey: string, work: (tx: StoreTx) => Promise<T>, tx?: StoreTx): Promise<T>
   labelCache: LabelCache
   /** The project's stage cache; null when there is none or it has the wrong shape. Never rejects. */
   loadStages?(projectKey: string): Promise<StageCache | null>
@@ -45,13 +49,53 @@ export interface WorldStore {
   saveStages?(projectKey: string, cache: StageCache): Promise<void>
 }
 
+/** How a world is saved: `compiled` for the world a compile made (WorldStore.save). */
+export interface WorldSaveOptions {
+  compiled?: boolean
+  /** DSN R7 (D7-2): the transaction the save runs in, when it runs inside one (withAnnotations). A save inside a transaction
+   *  passes its handle: without it the save queues behind that transaction, which waits for the save. */
+  tx?: StoreTx
+}
+
+/** DSN R7 (D7-2): how a world is loaded: inside a transaction (`tx`, its handle), when the load runs in one. */
+export interface WorldLoadOptions {
+  tx?: StoreTx
+}
+
+/** DSN R6 (D6-3): a transaction on a world's notes. `pending` gives the op ids of the notes it added that are not final yet,
+ *  for the design's save to record (WorldDoc.annotationOps); `recorded` says a save landed with those op ids, so they are
+ *  kept when the transaction ends (any other is taken back). */
+export interface StoreTx {
+  pending(): readonly string[]
+  recorded(ops: readonly string[]): void
+  /** DSN R9 (D9-3a): throws (TX_ENDED) once the call this handle was handed to, or one enclosing it, has ended. A save
+   *  handed the handle asks it just before it writes and again just before the rename, so an escaped save writes nothing. */
+  check?(): void
+  /** DSN R9 (D9-3c), R10 (D10-7): runs a save under the handle's guard, on its chain (after every call handed the handle
+   *  before), so its transaction's end waits for it. */
+  write?<T>(fn: () => Promise<T>): Promise<T>
+  /** DSN R10 (D10-7): runs a load on the handle's chain, after every call handed the handle before; a handle whose call
+   *  ended rejects (TX_ENDED) and runs nothing. */
+  run?<T>(fn: () => Promise<T>): Promise<T>
+}
+
 export interface WorldStoreDeps {
+  /** The store's record of which world files hold a newer version's world (a seam for tests); a new map when not given. */
+  newerOnDisk?: Map<string, boolean>
   sleep?: Sleep
   now?: () => number
   readFile?: typeof fsp.readFile
   rename?: typeof fsp.rename
+  /** A file's size and modified time (default fs.promises.stat). */
+  stat?: (file: string) => Promise<FileSeen>
   /** Writes a line to the app log. Default console.warn, which main mirrors into the app log. */
   log?: (message: string) => void
+}
+
+/** A world file's size and modified time, as this store last read or wrote it. */
+export interface FileSeen {
+  size: number
+  mtimeMs: number
 }
 
 /** What a stored world that cannot be read says: the raw error (its code and full path) goes to the log only. */
@@ -80,7 +124,7 @@ export const WORLD_SAVE_FAILED = "Lumopolis couldn't save this world's map. Try 
 
 /** PENDING SIGN-OFF by David (the M8 line, the same text as the pane's SAVED_BY_NEWER note): what refusing to change a
  *  world a newer Termpolis saved answers. */
-export const WORLD_SAVED_BY_NEWER = 'This world was saved by a newer Termpolis, so this version shows a copy and leaves the saved one as it is.'
+export const WORLD_SAVED_BY_NEWER = 'This world was saved by a newer Termpolis, so this version shows a copy and leaves the saved one as it is. Update Termpolis to save changes to it.'
 
 /** A change this version will not make to a world a newer version saved (annotating it would rewrite its notes file). */
 export class WorldSavedByNewerError extends Error {
@@ -107,6 +151,10 @@ const tmpFor = (target: string): string => `${target}.${process.pid}.${Math.rand
 
 /** Item labels for the log: kind and place only, never what the item said. */
 const droppedText = (dropped: DroppedItem[]): string => dropped.map((d) => `${d.kind} #${d.index}`).join(', ')
+
+/** Whether a file looked up now is as it was last seen: false when either is unknown. */
+const same = (now: FileSeen | null, last: FileSeen | undefined): boolean =>
+  now !== null && last !== undefined && now.size === last.size && now.mtimeMs === last.mtimeMs
 
 /** A doc as the disk holds it: the in-memory-only marks taken off. */
 const forDisk = (doc: WorldDoc): WorldDoc => {
@@ -155,6 +203,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
   const now = deps.now ?? Date.now
   const read = deps.readFile ?? fsp.readFile
   const rename = deps.rename ?? fsp.rename
+  const statOf = deps.stat ?? fsp.stat
   const log = deps.log ?? ((message: string) => console.warn(message))
   const folder = join(dir, 'world')
   const cacheDir = join(folder, 'label-cache')
@@ -165,7 +214,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
    *  A name is here only after a load that ended well, set once its backup or move-aside is done; a save of a name not
    *  here loads it first, so no save writes over a file this store could not read, could not back up, or could not move
    *  aside. */
-  const newerOnDisk = new Map<string, boolean>()
+  const newerOnDisk = deps.newerOnDisk ?? new Map<string, boolean>()
   /** WP3 round 3 (M1): per world file name, the load running now. Loads of one name run one after another (a second
    *  load of a broken file finds it moved aside, never races the first one's rename), and a save waits for the running
    *  load's outcome before it looks at newerOnDisk. */
@@ -173,16 +222,37 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
   const ignore = (): void => undefined
   /** Per world file name of a newer version's world: what this version compiled or saved for it, kept in memory only. */
   const shadow = new Map<string, WorldDoc>()
+  /** DSN R2, F4: per world file name, the file's size and modified time as this store last read or wrote it. A save reads
+   *  the file again before its rename only when they changed (or cannot be looked up), so a recompile reads nothing more. */
+  const seen = new Map<string, FileSeen>()
+  /** The file's size and modified time; null when they cannot be looked up. */
+  const look = async (file: string): Promise<FileSeen | null> => {
+    try {
+      const st = await statOf(file)
+      return { size: st.size, mtimeMs: st.mtimeMs }
+    } catch {
+      return null
+    }
+  }
   let pruning: Promise<unknown> | null = null
 
   const readText = (file: string): Promise<string> => retryLocked(() => read(file, 'utf8'), sleep)
 
-  /** Writes `text` to `target` through a temp file, removing the temp file when the write fails. */
-  async function writeAtomic(target: string, text: string): Promise<void> {
+  /** Writes `text` to `target` through a temp file, removing the temp file when the write fails. With `beforeRename`,
+   *  the temp file is put in place only when it answers true once the temp file (its path given) is written, and then
+   *  `ready`, asked with no wait between it and the rename, answers true too; false removes it instead. Both are asked
+   *  again before each try of a rename that waits out a held file (DSN R4, D4-1). */
+  async function writeAtomic(target: string, text: string, beforeRename?: (tmp: string) => Promise<boolean>, ready?: () => boolean): Promise<void> {
     const tmp = tmpFor(target)
     try {
       await fsp.writeFile(tmp, text, 'utf8')
-      await retryLocked(() => rename(tmp, target), sleep)
+      const placed = await retryLocked(async () => {
+        if (beforeRename && !(await beforeRename(tmp))) return false
+        if (ready && !ready()) return false
+        await rename(tmp, target)
+        return true
+      }, sleep)
+      if (!placed) await fsp.rm(tmp, { force: true })
     } catch (err) {
       await fsp.rm(tmp, { force: true })
       throw err
@@ -210,7 +280,7 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     const before = loading.get(name)
     const run = (async () => {
       if (before) await before.catch(ignore)
-      return loadNow(name, beforeSave)
+      return loadNow(name, beforeSave, projectKey.startsWith('design:'))
     })()
     loading.set(name, run)
     try {
@@ -220,12 +290,23 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     }
   }
 
-  async function loadNow(name: string, beforeSave: boolean): Promise<WorldDoc | null> {
+  async function loadNow(name: string, beforeSave: boolean, design: boolean): Promise<WorldDoc | null> {
     const file = join(folder, name)
+    // DSN R5 (T3, T5): a design's load that is not a save's only reads. A backup or a move-aside is a write's, so a design
+    // that leaves items out is handed out unmarked (the save's own load backs it up first), and one that does not read is
+    // reported, never moved aside.
+    // DSN R6 (D6-5): a project world is derived data, rebuilt by the next compile from the project itself, so any load of
+    // one may keep a backup of a file whose items it left out, or move aside one that does not read, as a load did before.
+    // A design is a person's work: only a save's own load (beforeSave), about to replace a file it found it cannot read,
+    // backs it up or moves it aside, and every other load of it, a write transaction's included, only reads (D6-4).
+    const readOnly = design && !beforeSave
+    // Looked up before the read: a file changed in between is read again by the next save, never taken as unchanged.
+    const at = await look(file)
     let text: string
     try {
       text = await readText(file)
     } catch (err) {
+      seen.delete(name)
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read${beforeSave ? ' before a save' : ''}: ${String(err)}`)
       newerOnDisk.set(name, false)
       shadow.delete(name)
@@ -233,6 +314,9 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     }
     const parsed = parseOrUndefined(text)
     if (isNewerWorld(parsed)) {
+      // Not taken as read (DSN R3-1): a save that looks at the file while this load runs reads it again, never going by
+      // this look and writing over the newer file.
+      seen.delete(name)
       // Never moved aside, never written over: this version shows its own copy, or reads what it can of the newer one.
       newerOnDisk.set(name, true)
       const own = shadow.get(name)
@@ -241,12 +325,18 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
       const view = checked({ ...(parsed as Record<string, unknown>), version: WORLD_VERSION })
       return view ? { ...upgradeSavedWords(view.doc), savedByNewer: true } : null
     }
+    if (at) seen.set(name, at)
+    else seen.delete(name)
     // Safe to save over only once the backup or the move-aside below is done (M1).
     const ours = (): void => { newerOnDisk.set(name, false); shadow.delete(name) }
     const view = checked(migrateWorld(parsed))
     if (view) {
       // A later save writes the doc without the items left out, so the file as it is goes into the backups first,
       // untouched (once per distinct content). Without that backup the world is not handed out to be saved over.
+      if (view.dropped && readOnly) {
+        newerOnDisk.delete(name)
+        return upgradeSavedWords(view.doc)
+      }
       if (view.dropped && !(await copyAside(file, { now, sleep }))) refuse(name, 'left items out and could not be backed up first')
       ours()
       // A word an older compiler gave wrongly (TCP for a message port) is brought up to date as the world loads.
@@ -254,29 +344,77 @@ export function createWorldStore(dir: string, deps: WorldStoreDeps = {}): WorldS
     }
     // Kept for inspection. A broken file that cannot be moved aside is not read as absent: a compile would then save
     // over it. Until it can be moved aside (each load and save tries again) or reads, loads and saves are refused.
+    if (readOnly) refuse(name, 'does not read; a save moves it aside')
     if (!(await moveAside(file, { now, rename, sleep }))) refuse(name, 'does not read and could not be moved aside, so nothing is saved over it')
     ours()
     return null
   }
 
-  return {
-    load: (projectKey) => load(projectKey),
-
-    async save(doc) {
-      const name = worldFileName(doc.projectKey)
-      const clean = forDisk(doc)
-      // A load running now decides first (M1): its outcome is what this save goes by, or, refused, this save's own load.
-      await loading.get(name)?.catch(ignore)
-      if (!newerOnDisk.has(name)) await load(doc.projectKey, true)
-      if (newerOnDisk.get(name) === true) {
-        shadow.set(name, structuredClone(clean))
-        // The caller's doc is marked as well, so a compile that hands it on says what load would.
-        doc.savedByNewer = true
-        return
+  /** A world stored (WorldStore.save), here and now: a save handed a handle runs this on its chain (D10-7). */
+  async function saveNow(doc: WorldDoc, opts?: WorldSaveOptions): Promise<void> {
+    const name = worldFileName(doc.projectKey)
+    const clean = forDisk(doc)
+    // A load running now decides first (M1): its outcome is what this save goes by, or, refused, this save's own load.
+    await loading.get(name)?.catch(ignore)
+    if (!newerOnDisk.has(name)) await load(doc.projectKey, true)
+    if (newerOnDisk.get(name) === true) {
+      // A compile's world is what a load shows until the next restart (#16). Any other save is refused (DSN R4, D4-2).
+      // DSN R5 (T6): a refused save leaves that copy as it was.
+      if (opts?.compiled === true) shadow.set(name, structuredClone(clean))
+      // The caller's doc is marked as well, so a compile that hands it on says what load would.
+      doc.savedByNewer = true
+      return
+    }
+    await fsp.mkdir(folder, { recursive: true })
+    const file = join(folder, name)
+    // DSN Round 1, item 4: another Termpolis, a newer one, may have saved this world since this store last read or wrote
+    // it. Once the temp copy is written, just before the rename, the file is looked at again: read only when its size or
+    // modified time changed since then (DSN R2, F4). A newer world found there is kept as it is, and this copy is not
+    // kept in memory either (DSN R2, F2): a change refused there never shows later in the session. A compile's copy kept
+    // before stays as it was (DSN R5, T6). DSN R4 (D4-1): that look comes before every try of the rename,
+    // a try after a held file's wait included, and a load that found a newer file meanwhile (during the temp copy's
+    // look, the file's, its read, or the wait) refuses the save too, asked last with no wait before the rename.
+    // Two gaps are accepted. A newer file of the same size and modified time as this store last saw is not read, so it
+    // is written over: one Termpolis runs per profile (its single-instance lock), so only a later version could write
+    // it, and it would have to match both (R3-4). And a newer version writing between that last look and the rename,
+    // which no look of this version can see.
+    let wrote = null as FileSeen | null
+    const refused = (): false => {
+      newerOnDisk.set(name, true)
+      doc.savedByNewer = true
+      wrote = null
+      return false
+    }
+    const tx = opts?.tx
+    const write = (): Promise<void> => writeAtomic(file, JSON.stringify(clean), async (tmp) => {
+      // The rename keeps the temp copy's size and modified time: what the file will have once it is in place.
+      wrote = await look(tmp)
+      if (same(await look(file), seen.get(name))) return true
+      let text: string | null = null
+      try {
+        text = await readText(file)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') refuse(name, `could not be read before a save: ${String(err)}`)
       }
-      await fsp.mkdir(folder, { recursive: true })
-      await writeAtomic(join(folder, name), JSON.stringify(clean))
-    },
+      if (text !== null && isNewerWorld(parseOrUndefined(text))) return refused()
+      return true
+    }, () => {
+      // DSN R9 (D9-3a): the handle is asked last, with no wait before the rename.
+      tx?.check?.()
+      return newerOnDisk.get(name) !== true || refused()
+    })
+    // The guard was asked when the save joined the handle's chain (tx.write, D9-3c), and is asked again before the rename.
+    await write()
+    if (wrote) seen.set(name, wrote)
+    else seen.delete(name)
+  }
+
+  return {
+    // DSN R10 (D10-7): a load or save handed a handle enters through its chain (run, write): the whole save, its own load
+    // first included, so calls handed one handle run one at a time in the order they were made.
+    load: (projectKey, opts) => (opts?.tx?.run ? opts.tx.run(() => load(projectKey)) : load(projectKey)),
+
+    save: (doc, opts) => (opts?.tx?.write ? opts.tx.write(() => saveNow(doc, opts)) : saveNow(doc, opts)),
 
     async loadStages(projectKey) {
       try {

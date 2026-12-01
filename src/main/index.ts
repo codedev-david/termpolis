@@ -345,7 +345,7 @@ import { resolveExportAssets } from './world/export'
 import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
 import { createAskRunner } from './world/askRunner'
 import { createDesigner } from './world/designer'
-import { adoptAnnotationAliases, createAnnotationStore, withAnnotations } from './world/annotations'
+import { adoptAnnotationAliases, createAnnotationStore, startAnnotationWrites, withAnnotations } from './world/annotations'
 import { createSourceRegistry, keyForSource } from './world/sources'
 import { adoptWorldAliases } from './world/worldAdoption'
 import { testPickedFolder, testSavePath } from './world/testHooks'
@@ -2849,7 +2849,11 @@ const worldSources = createSourceRegistry(worldUserData, {
   now: () => Date.now(),
 })
 // Design worlds always carry their stored annotations, merged on load and save (a confirm during a refine survives).
-const worldDesignStore = withAnnotations(createWorldStore(worldUserData), createAnnotationStore(worldUserData))
+// Design worlds are written in main only, by the designer, annotations included (DSN D1); the world host refuses design keys.
+const worldDesignAnnotations = createAnnotationStore(worldUserData)
+const worldDesignStore = withAnnotations(createWorldStore(worldUserData), worldDesignAnnotations)
+// DSN R7 (D7-1): no annotation write runs until this launch holds the single-instance lock: startAnnotationWrites, in the
+// lock's branch below, lets them run and settles what a crash left pending (recover). A second launch never writes.
 const worldDesigner = createDesigner({
   exec: runHeadless,
   execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
@@ -2859,6 +2863,7 @@ const worldDesigner = createDesigner({
   registry: worldSources,
   designsDir: join(worldUserData, 'world', 'designs'),
   newId: () => randomUUID(),
+  annotations: worldDesignAnnotations,
 })
 const worldLabelContext = createLabelContext({
   git: (args, cwd) => safeGitAsync(args, { cwd, timeout: GIT_TIMEOUT_MS }),
@@ -2892,6 +2897,8 @@ const worldRuns = createWorldRuns({
   now: () => Date.now(),
 })
 const worldClient = createWorldClient(undefined, {
+  // DSN R6 (D6-1a): main writes every notes file, a project world's too; the host sends its writes here.
+  annotations: worldDesignAnnotations,
   transcriptFiles: worldRuns.transcriptFiles,
   ciRuns: worldRuns.ciRuns,
   userDataPath: () => app.getPath('userData'),
@@ -4476,6 +4483,11 @@ if (!gotTheLock) {
   // Another instance is already running — quit immediately
   app.quit()
 } else {
+  // DSN R7 (D7-1): only the launch that holds the lock writes Lumopolis annotations. At start-up, before any write, each
+  // notes file's pending adds and rename copies are kept when their design (or the copy's record) recorded them and taken
+  // back when it did not (a crash between the two writes). It never rejects; a file it cannot settle now is settled by the
+  // next write on its key, first.
+  startAnnotationWrites(worldDesignAnnotations)
   // The launch intro's decision, started now so it is ready long before the window asks. Only the
   // instance that holds the lock reads (and consumes) the update-restart marker.
   void introGate.start()

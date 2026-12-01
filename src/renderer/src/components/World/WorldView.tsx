@@ -30,6 +30,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { BuildItResult, Evidence, Tour, WorldAction, WorldDoc, WorldSavedFile } from '../../../../shared/world/types'
+import type { DistrictRemoval } from '../../../../shared/world/designPatch'
 import { formatTokens } from '../../../../shared/world/tokens'
 import { sameParts } from '../../../../shared/world/diff'
 import { worldTitle } from '../../../../shared/world/worldTitle'
@@ -50,6 +51,7 @@ import { RepoAccessDialog } from './RepoAccessDialog'
 import { WorldSwitcher } from './WorldSwitcher'
 import { BuildItDialog } from './BuildItDialog'
 import { RelayoutConfirm } from './RelayoutConfirm'
+import { RemoveDistrictConfirm } from './RemoveDistrictConfirm'
 import { ExportDialog, ExportToast } from './ExportDialog'
 import { DocumentDialog } from './DocumentDialog'
 import type { ExportKind } from './ExportMenu'
@@ -111,7 +113,24 @@ export interface WorldAskLink {
    * must not play, whether or not the box has seen the change yet (fix round 3, N4 and N5).
    */
   whenComplete?(): Promise<boolean>
+  /**
+   * Asks the user, in the pane, whether to make a design change that removes these districts with their buildings;
+   * true for Remove. It answers false when the pane closes or opens another world meanwhile (D3). With Build it, Export
+   * or Documentation open, the question waits and shows once that dialog closes: never two dialogs at once (DSN Round 1,
+   * item 7).
+   */
+  confirmRemoval?(removals: DistrictRemoval[]): Promise<boolean>
+  /** Takes down the question confirmRemoval put up, answering it no: its change was cancelled or replaced (DSN Round 1, item 8). */
+  dropRemoval?(): void
+  /**
+   * Main refused the box a change or a yes because a newer Termpolis saved the design since the pane opened it: the
+   * design shown is marked so, as one opened so is, and its cards lose Confirm and Edit (DSN Round 1, item 6).
+   */
+  readOnly?(): void
 }
+
+/** The question before a design change removes districts with buildings in them, and how it is answered (D3). */
+interface RemovalAsk { removals: DistrictRemoval[]; resolve: (yes: boolean) => void }
 
 /** The e2e probe on window.__termpolis_world. */
 export interface WorldProbe {
@@ -389,12 +408,29 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+  /** The question before a design change removes a district with buildings in it, while it is up, and its answer (D3). */
+  const [removing, setRemoving] = useState<RemovalAsk | null>(null)
+  const removingRef = useRef<RemovalAsk | null>(null)
+  /** Answers the question that is up, if one is, and takes it down. */
+  const answerRemoval = (yes: boolean): void => {
+    const r = removingRef.current
+    if (r === null) return
+    removingRef.current = null
+    if (mountedRef.current) setRemoving(null)
+    r.resolve(yes)
+  }
   // The ask box's side: its Esc handler, whether it is answering, and a world held back meanwhile.
   const askEscRef = useRef<(() => boolean) | null>(null)
   const askBusyRef = useRef(false)
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
   const statusOnlyRef = useRef<WorldDoc | null>(null)
+  /** Shows `d` marked as saved by a newer Termpolis (WP3), restyled in place: the parts are the ones the viewer holds. */
+  const markReadOnly = (d: WorldDoc): void => {
+    const marked = { ...d, savedByNewer: true }
+    statusOnlyRef.current = marked
+    setDoc(marked)
+  }
   /** Tours waiting for the complete world to be shown (askLink.whenComplete): let go when the pane's doc is no first map. */
   const completeWaitersRef = useRef<Array<() => void>>([])
   /** Lets every waiting tour go (each then checks whether the pane is still on its world). */
@@ -409,6 +445,19 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const runGenRef = useRef(0)
   const [askLink] = useState<WorldAskLink>(() => ({
     onEscape: (fn) => { askEscRef.current = fn },
+    confirmRemoval: (removals) => new Promise<boolean>((resolve) => {
+      if (!mountedRef.current) { resolve(false); return }
+      // Never two questions: one still up is answered no (the box asks again only for a newer change).
+      answerRemoval(false)
+      const r = { removals, resolve }
+      removingRef.current = r
+      setRemoving(r)
+    }),
+    dropRemoval: () => answerRemoval(false),
+    readOnly: () => {
+      const d = docRef.current
+      if (mountedRef.current && d !== null && d.savedByNewer !== true) markReadOnly(d)
+    },
     setBusy: (b) => {
       askBusyRef.current = b
       const held = heldDocRef.current
@@ -780,7 +829,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   useEffect(() => {
     if (!viewer || !doc) return
     const held = loadedRef.current
-    if (held && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt) return
+    // The same world marked as one a newer Termpolis saved (refused) is drawn again, so its open card loses Confirm and Edit.
+    if (held && held.projectKey === doc.projectKey && held.generatedAt === doc.generatedAt && held.savedByNewer === doc.savedByNewer) return
     loadedRef.current = doc
     // The same project grows from the world it showed: new parts rise, changed ones pulse. The viewer
     // keeps the camera, the open building and the selection across it (a labelled follow-up, a
@@ -998,6 +1048,14 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const at = rootRef.current
     return () => mountedRef.current && docRef.current?.projectKey === d.projectKey && rootRef.current === at
   }
+  /**
+   * An annotate main did not save. A refusal because a newer Termpolis saved the world since the pane opened it marks the
+   * doc shown so, as one opened so is: its note stays up and its cards lose Confirm and Edit (WP3).
+   */
+  const refused = (d: WorldDoc, error: string, sentence: string): void => {
+    if (error === savedByNewerNotice()) markReadOnly(d)
+    setNotice(annotateFailed(error, sentence))
+  }
   /** Confirm on an inferred claim: a person's verified copy is stored and the pane shows the doc that comes back. */
   const confirmClaim = (itemId: string, text: string): void => {
     // A claim that reads as service names is changed with the Edit button, never confirmed into a hidden note.
@@ -1007,8 +1065,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     window.termpolis.worldAnnotate(d.projectKey, itemId, text)
       .then((res) => {
         if (!still()) return
-        if (res.success) setDoc(res.data)
-        else setNotice(annotateFailed(res.error, CONFIRM_FAILED))
+        if (res.success) { if (res.data) setDoc(res.data) }
+        else refused(d, res.error, CONFIRM_FAILED)
       })
       .catch((e: unknown) => { if (still()) { messageOf(e); setNotice(CONFIRM_FAILED) } })
   }
@@ -1019,8 +1077,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     window.termpolis.worldAnnotate(d.projectKey, itemId, runtimeText(names))
       .then((res) => {
         if (!still()) return
-        if (res.success) setDoc(res.data)
-        else setNotice(annotateFailed(res.error, NAMES_FAILED))
+        if (res.success) { if (res.data) setDoc(res.data) }
+        else refused(d, res.error, NAMES_FAILED)
       })
       .catch((e: unknown) => { if (still()) { messageOf(e); setNotice(NAMES_FAILED) } })
   }
@@ -1087,6 +1145,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     if (tokenOpen) { closeToken(); return }
     cancelBookmark()
     if (confirmRelayout) { setConfirmRelayout(false); return }
+    if (removalShown) { answerRemoval(false); return }
     if (building) { setBuilding(false); return }
     if (exporting !== null) { setExporting(null); return }
     // The ask box first: an Esc that stops its speech or its question leaves the camera alone.
@@ -1168,6 +1227,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setExporting(null)
     setSaved(null)
   }, [worldKey])
+  // Another world, the home or the pane closing: the question before removing a district was the old design's, so it is
+  // answered no and main drops the change it held (D3).
+  useEffect(() => () => answerRemoval(false), [worldKey])
   /**
    * Opens an export dialog. The documentation's picture is the city as drawn: WebGL clears the canvas once a frame
    * is on screen, so it is read inside the next frame, after the viewer's own draw (the viewer queues each frame at
@@ -1177,12 +1239,18 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   /** Export or Build it is open: the toolbar's buttons for both are off, so a running export is never cut short. */
   const dialogOpen = building || exporting !== null
   /**
+   * The question before a design change removes districts is on screen: it waits while another dialog of the pane is up,
+   * and shows once that one closes, so two are never up together and an Esc on the other never answers it (DSN Round 1,
+   * item 7). The re-layout question and the token dialog are a repository world's, never up on a design.
+   */
+  const removalShown = removing !== null && !dialogOpen
+  /**
    * A dialog of the pane is up (Build it, Export, Documentation, the re-layout question, the token dialog): the pane
    * behind it is inert under a scrim, so a click on the map, the Ask box, the card or the toolbar does nothing, and two
    * of them are never up together (A11Y fix round 1, I1). The terminals beside the pane are left alone: the dialogs
    * are no aria-modal ones, which would hide them from VoiceOver too.
    */
-  const paneModal = dialogOpen || confirmRelayout || (repoUpdate !== null && tokenOpen)
+  const paneModal = dialogOpen || confirmRelayout || removalShown || (repoUpdate !== null && tokenOpen)
   // With a dialog of the pane up, everything on the stage but the dialogs on it (the re-layout question, the token
   // dialog) is inert: the map, its 2D stand-in, the card, the notices and the Ask box (A11Y fix round 1, I1). Each child
   // is set apart, as the stage's children are the panels the map's labels keep clear of. React 18 does not pass
@@ -1356,6 +1424,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         )}
         {legendShown && doc && <WorldLegend doc={doc} processes={layers.processes} open={legendOpen} bottom={below / scale} solid={solid} onToggle={() => setLegendChoice(!legendOpen)} />}
         {confirmRelayout && <RelayoutConfirm zoom={zoom} onCancel={() => setConfirmRelayout(false)} onConfirm={relayout} />}
+        {removing !== null && removalShown && <RemoveDistrictConfirm zoom={zoom} removals={removing.removals} onCancel={() => answerRemoval(false)} onConfirm={() => answerRemoval(true)} />}
         {(repoUpdate || busy || notice || saved || recompileShown) && (
           <div style={{ position: 'absolute', ...noticeAt, transform: 'translateX(-50%)', zIndex: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, ...zoom }}>
             {repoUpdate && (

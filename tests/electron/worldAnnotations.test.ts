@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readdirSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cardText } from '../../src/main/world/cardText'
 import { filterWorld } from '../../src/main/world/worldHost'
 import { minimal } from '../renderer/world/helpers'
 import {
+  addClaim,
   createAnnotationStore,
   hasPart,
   MAX_ANNOTATION_EVIDENCE,
@@ -15,13 +16,18 @@ import {
   MAX_EVIDENCE_EXCERPT,
   MAX_EVIDENCE_REF,
   MAX_ANNOTATIONS_PER_ITEM,
+  MIGRATED_KEY,
   mergeAnnotations,
+  mergeDesign,
   MOVED_SUFFIX,
-  withAnnotations
+  withAnnotations,
+  withClaim,
+  withoutStored
 } from '../../src/main/world/annotations'
 import { CLAIM_TRIES } from '../../src/main/world/storeFiles'
 import { createWorldStore, WORLD_READ_FAILED, WorldReadError, worldFileName } from '../../src/main/world/worldStore'
 import type { Claim, WorldDoc } from '../../src/shared/world/types'
+import { runtimeText } from '../../src/shared/world/runtimeNames'
 
 const person = (text: string): Claim => ({
   text,
@@ -40,6 +46,23 @@ afterEach(async () => {
 const hashOf = (key: string): string => createHash('sha256').update(key).digest('hex')
 const folder = (): string => join(dir, 'world', 'annotations')
 const fileFor = (key: string): string => join(folder(), `${hashOf(key)}.json`)
+/** A key's notes file as stored, each claim's op id (DSN R6, D6-2) left out: the ids are random. */
+const storedFile = async (key: string): Promise<Record<string, Claim[]>> => {
+  const out = JSON.parse(await readFile(fileFor(key), 'utf8')) as Record<string, Claim[]>
+  for (const list of Object.values(out)) {
+    if (Array.isArray(list)) for (const c of list) if (c && typeof c === 'object') delete (c as { op?: unknown }).op
+  }
+  return out
+}
+
+
+/** Takes the next CLAIM_TRIES backup names after the last one there, as a backup's clock is read: every name a claim tries
+ *  is taken, however often the clock was read before. */
+function crowd(file: string): void {
+  const taken = readdirSync(dirname(file)).map((f) => /-(\d+)\.bad$/.exec(f)).flatMap((m) => (m ? [Number(m[1])] : []))
+  const last = taken.length > 0 ? Math.max(...taken) : 0
+  for (let n = last + 1; n <= last + CLAIM_TRIES; n++) writeFileSync(`${file}.2026-11-23T01-02-03-004Z-${n}.bad`, 'taken')
+}
 
 describe('annotation store', () => {
   it('lists nothing before any add, and stores under a sha256 file name', async () => {
@@ -72,7 +95,7 @@ describe('annotation store', () => {
       evidence: [{ kind: 'test', ref: 'a.test.ts', excerpt: 'from a test report' }, { kind: 'file', ref: 'a.ts:1', excerpt: 'x' }],
     })
     expect((await store.list('k')).b1[0].evidence).toEqual([{ kind: 'test', ref: 'a.test.ts' }, { kind: 'file', ref: 'a.ts:1', excerpt: 'x' }])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).b1[0].evidence[0]).toEqual({ kind: 'test', ref: 'a.test.ts' })
+    expect((await storedFile('k')).b1[0].evidence[0]).toEqual({ kind: 'test', ref: 'a.test.ts' })
     // One an older build wrote is read back without it.
     await writeFile(fileFor('k'), JSON.stringify({ b2: [{ text: 'old', state: 'verified', evidence: [{ kind: 'test', ref: 't', excerpt: 'from CI (gh)' }] }] }))
     expect((await store.list('k')).b2[0].evidence).toEqual([{ kind: 'test', ref: 't' }])
@@ -162,9 +185,9 @@ describe('annotation store', () => {
     try {
       const at = Date.UTC(2026, 10, 23, 1, 2, 3, 4)
       const file = fileFor('k')
-      // every backup name is taken by the time the store claims one
+      // every backup name is taken by the time the store claims one (the clock is read for the lock first too)
       const crowded = (): number => {
-        for (let n = 1; n <= CLAIM_TRIES; n++) writeFileSync(`${file}.2026-11-23T01-02-03-004Z-${n}.bad`, 'taken')
+        crowd(file)
         return at
       }
       const store = createAnnotationStore(dir, { now: crowded })
@@ -175,6 +198,32 @@ describe('annotation store', () => {
       expect(err).toMatchObject({ code: 'ANNOTATIONS_READ_FAILED', message: WORLD_READ_FAILED })
       expect(await readFile(file, 'utf8')).toBe('{broken')
       expect(warn).toHaveBeenCalledWith("[world annotations] a world's annotations do not parse and could not be moved aside, so nothing was added")
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('DSN R9 (D9-1): a corrupt file that cannot be moved aside, under an add that changes the record, is not put back over: it stays as it was', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const at = Date.UTC(2026, 10, 23, 1, 2, 3, 4)
+      const file = fileFor('k')
+      const record = `${file}${MOVED_SUFFIX}`
+      const crowded = (): number => {
+        crowd(file)
+        return at
+      }
+      const store = createAnnotationStore(dir, { now: crowded })
+      await mkdir(folder(), { recursive: true })
+      await writeFile(file, '{broken', 'utf8')
+      // The note was copied away from b1: adding it there again changes the record too (the change has two files).
+      const held = JSON.stringify({ b1: [JSON.stringify(person('fresh'))] })
+      await writeFile(record, held, 'utf8')
+      const err = await store.add('k', 'b1', person('fresh')).catch((e: unknown) => e)
+      expect(err).toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+      // Nothing of the change was written, so nothing is put back: the corrupt file is kept for inspection, never removed.
+      expect(await readFile(file, 'utf8')).toBe('{broken')
+      expect(await readFile(record, 'utf8')).toBe(held)
     } finally {
       warn.mockRestore()
     }
@@ -216,7 +265,7 @@ describe('annotation store', () => {
       try {
         const file = fileFor('k')
         const crowded = (): number => {
-          for (let n = 1; n <= CLAIM_TRIES; n++) writeFileSync(`${file}.2026-11-23T01-02-03-004Z-${n}.bad`, 'taken')
+          crowd(file)
           return at
         }
         const store = createAnnotationStore(dir, { now: crowded })
@@ -257,7 +306,8 @@ describe('annotation store', () => {
       expect(err).toBeInstanceOf(WorldReadError)
       expect(err).toMatchObject({ code: 'ANNOTATIONS_READ_FAILED', message: WORLD_READ_FAILED })
       expect(String((err as Error).message)).not.toContain(dir)
-      expect(warn.mock.calls[0][0]).toMatch(/^\[world annotations\] a world's annotations could not be read, so nothing was added: Error: EBUSY/)
+      // DSN R9 (D9-4): a write reads the record of moved notes first, so the record is the read that fails.
+      expect(warn.mock.calls[0][0]).toMatch(/^\[world annotations\] a world's record of moved notes could not be read: Error: EBUSY/)
       expect(await readFile(fileFor('k'), 'utf8')).toBe(kept)
       expect(kept).not.toBe(before)
       // a display read of the held file shows nothing, and writes nothing
@@ -305,7 +355,7 @@ describe('annotation store', () => {
 const doc = (): WorldDoc =>
   ({
     buildings: [
-      { id: 'b1', claims: [{ text: 'seen', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }, person('stale')] },
+      { id: 'b1', claims: [{ text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }, person('stale')] },
       { id: 'b2', claims: [] }
     ],
     edges: [{ id: 'e1', claims: [] }]
@@ -314,11 +364,25 @@ const doc = (): WorldDoc =>
 describe('mergeAnnotations and hasPart', () => {
   it('replaces person claims with the stored ones, by item id, idempotently', () => {
     const once = mergeAnnotations(doc(), { b1: [person('fresh')], e1: [person('edge')] })
-    expect(once.buildings[0].claims.map((c) => c.text)).toEqual(['seen', 'fresh'])
+    expect(once.buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code', 'fresh'])
     expect(once.buildings[1].claims).toEqual([])
     expect(once.edges[0].claims).toEqual([person('edge')])
     expect(mergeAnnotations(once, { b1: [person('fresh')], e1: [person('edge')] })).toEqual(once)
-    expect(mergeAnnotations(once, {}).buildings[0].claims.map((c) => c.text)).toEqual(['seen'])
+    expect(mergeAnnotations(once, {}).buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code'])
+  })
+
+  it('keeps of the doc\'s own claims only the compiled ones, each once beside an equal stored note (DSN R2, F1; DSN R10, D10-2)', () => {
+    const agent: Claim = { text: 'Calls the bank.', state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent' }] }
+    const seen: Claim = { text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'bank.ts:1' }] }
+    const inFile: Claim = { text: 'Calls the bank.', state: 'observed', evidence: [{ kind: 'file', ref: 'bank.ts:1' }] }
+    const otherState: Claim = { ...agent, state: 'inferred' }
+    const d = doc()
+    d.buildings[1].claims = [seen, inFile, otherState, agent, { ...agent, evidence: [{ ...agent.evidence[0] }] }]
+    // A note on the doc is never shown from it: only the store's.
+    expect(mergeAnnotations(d, { b2: [agent] }).buildings[1].claims).toEqual([seen, agent])
+    expect(mergeAnnotations(d, {}).buildings[1].claims).toEqual([seen])
+    // A compiled claim the store holds as a note too shows once.
+    expect(mergeAnnotations(d, { b2: [seen] }).buildings[1].claims).toEqual([seen])
   })
 
   it('an id like "constructor" or "__proto__" picks up nothing from the prototype', () => {
@@ -361,7 +425,7 @@ describe('runtime-names claims', () => {
     d.runtimeNames = { b1: ['from-otel'], b2: ['keep'] }
     const m = mergeAnnotations(d, { b1: [person('n'), rt('hand-1,hand-2')], b2: [rt('')], e1: [rt('edge-x')] })
     expect(m.runtimeNames).toEqual({ b1: ['hand-1', 'hand-2'], e1: ['edge-x'] })
-    expect(m.buildings[0].claims.map((c) => c.text)).toEqual(['seen', 'n'])
+    expect(m.buildings[0].claims.map((c) => c.text)).toEqual(['Seen in code', 'n'])
     expect(m.buildings[1].claims).toEqual([])
     expect(mergeAnnotations(m, { b1: [person('n'), rt('hand-1,hand-2')], b2: [rt('')], e1: [rt('edge-x')] })).toEqual(m)
     expect(d.runtimeNames.b1).toEqual(['from-otel'])
@@ -385,7 +449,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.add('k', 'b-keep', person('untouched'))
     await store.copyRenamed('k', { 'x-api-foo-com': 'x-api-foo-com--abc123', 'b-gone': 'b-new' })
     // The file keeps the old id's claims (an older build still finds them); HOLD-B #37: this build no longer shows them there.
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))).toEqual({
+    expect(await storedFile('k')).toEqual({
       'x-api-foo-com': [person('old note'), person('shared')],
       'x-api-foo-com--abc123': [person('shared'), person('old note')],
       'b-keep': [person('untouched')],
@@ -417,14 +481,14 @@ describe('annotation store copyRenamed (WP5)', () => {
     const list = (await store.list('k')).new
     expect(list).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
     expect(list[list.length - 1]).toEqual(person('o19'))
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).old).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+    expect((await storedFile('k')).old).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
   })
 
   it('copies once when another writer (the other world host store) copies at the same time', async () => {
     await createAnnotationStore(dir).add('k', 'old', person('n'))
     const [a, b] = [createAnnotationStore(dir), createAnnotationStore(dir)]
     await Promise.all([a.copyRenamed('k', { old: 'new' }), b.copyRenamed('k', { old: 'new' })])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))).toEqual({ old: [person('n')], new: [person('n')] })
+    expect(await storedFile('k')).toEqual({ old: [person('n')], new: [person('n')] })
     expect(await a.list('k')).toEqual({ new: [person('n')] })
   })
 
@@ -438,7 +502,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.add('k', 'b-foo--b2', person('about B'))
     await store.copyRenamed('k', { 'b-foo--b2': 'b-foo' }) // A goes: B takes the plain id back
     expect((await store.list('k'))['b-foo']).toEqual([person('about B')])
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo']).toEqual([person('about A'), person('about B')])
+    expect((await storedFile('k'))['b-foo']).toEqual([person('about A'), person('about B')])
   })
 
   // holdb-codex-review MAJOR: a rename copies only the claims the old id shows. Those the record hides under it were copied
@@ -451,7 +515,7 @@ describe('annotation store copyRenamed (WP5)', () => {
     await store.copyRenamed('k', { foo: 'foo--b' }) // and B moves off foo too
     expect(await store.list('k')).toEqual({ 'foo--a': [person('about A')], 'foo--b': [person('about B')] })
     // The old id keeps both in the file, for an older build.
-    expect(JSON.parse(await readFile(fileFor('k'), 'utf8')).foo).toEqual([person('about A'), person('about B')])
+    expect((await storedFile('k')).foo).toEqual([person('about A'), person('about B')])
     // A third part moved off foo, with nothing of its own, takes nothing, and nothing is written.
     const before = await readFile(fileFor('k'), 'utf8')
     await store.copyRenamed('k', { foo: 'foo--c' })
@@ -506,14 +570,19 @@ describe('annotation store copyRenamed (WP5)', () => {
     expect(await store.list('k')).toEqual({ a: [person('one')] })
   })
 
-  it('a rename whose record cannot be written rejects after the copy, and the next one records it', async () => {
+  it('a rename whose record cannot be written rejects and takes its copy back (D7-3), and the next one copies and records it', async () => {
     const store = createAnnotationStore(dir)
     await store.add('k', 'b-foo', person('about A'))
     const record = `${fileFor('k')}${MOVED_SUFFIX}`
     await mkdir(join(record, 'held'), { recursive: true }) // a folder where the record goes: it cannot be written
     await expect(store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })).rejects.toThrow()
-    // The copy is in; the old id still shows its claims, as before the record.
-    expect(await store.list('k')).toEqual({ 'b-foo': [person('about A')], 'b-foo--a1': [person('about A')] })
+    // DSN R7 (D7-3): the record is the copy's commit point. Without it the copy is taken back whole: only the old id holds the
+    // note. DSN R9 (D9-4): a record that cannot be read is an error, never "nothing moved", so a read shows nothing rather
+    // than what the record might hide.
+    await expect(store.listStrict('k')).rejects.toMatchObject({ code: 'ANNOTATIONS_READ_FAILED' })
+    expect(await store.list('k')).toEqual({})
+    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo']).toHaveLength(1)
+    expect(JSON.parse(await readFile(fileFor('k'), 'utf8'))['b-foo--a1']).toBeUndefined()
     await rm(record, { recursive: true, force: true })
     await store.copyRenamed('k', { 'b-foo': 'b-foo--a1' })
     expect(await store.list('k')).toEqual({ 'b-foo--a1': [person('about A')] })
@@ -540,5 +609,609 @@ describe('withAnnotations', () => {
     const own = { ...minimal(), projectKey: 'design:y' } as WorldDoc
     await store.save(own)
     expect(own.savedByNewer).toBeUndefined()
+  })
+
+  const agent: Claim = { text: 'Calls the bank.', state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] }
+  const onB1 = (d: WorldDoc): Claim[] => d.buildings.find((b) => b.id === 'b1')!.claims
+
+  it('an agent note is shown once through three saves and loads; person and runtime notes are as before (DSN R2, F1)', async () => {
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    // The design is saved before its notes are stored, as the designer saves it; each save after saves what a load showed.
+    let d = { ...minimal(), projectKey: 'design:x' } as WorldDoc
+    await store.save(d)
+    await annotations.add('design:x', 'b1', agent)
+    await annotations.add('design:x', 'b1', person('Takes orders.'))
+    await annotations.add('design:x', 'b1', person(runtimeText(['orders-api'])))
+    const before = onB1(minimal())
+    for (let i = 0; i < 3; i++) {
+      d = (await store.load('design:x')) as WorldDoc
+      await store.save(d)
+    }
+    d = (await store.load('design:x')) as WorldDoc
+    expect(onB1(d)).toEqual([...before, agent, person('Takes orders.')])
+    expect(d.runtimeNames.b1).toEqual(['orders-api'])
+    expect(d.runtimeHandSet).toEqual(['b1'])
+    const disk = JSON.parse(await readFile(join(dir, 'world', worldFileName('design:x')), 'utf8')) as WorldDoc
+    // The file holds none of what the store holds (DSN R3-2): not the note, the person's claim or the service names.
+    expect(onB1(disk)).toEqual(before)
+    expect(disk.runtimeNames.b1).toBeUndefined()
+    expect(disk.runtimeHandSet).toBeUndefined()
+  })
+
+  it('a design file already holding four copies of an agent note loads as one and saves none, the store holding it (DSN R2, F1; R3-2)', async () => {
+    const annotations = createAnnotationStore(dir)
+    const store = withAnnotations(createWorldStore(dir), annotations)
+    await annotations.add('design:x', 'b1', agent)
+    const copies = { ...minimal(), projectKey: 'design:x' } as WorldDoc
+    copies.buildings = copies.buildings.map((b) => (b.id === 'b1' ? { ...b, claims: [...b.claims, agent, agent, agent, agent] } : b))
+    await mkdir(join(dir, 'world'), { recursive: true })
+    const file = join(dir, 'world', worldFileName('design:x'))
+    await writeFile(file, JSON.stringify(copies))
+    const loaded = (await store.load('design:x')) as WorldDoc
+    expect(onB1(loaded).filter((c) => c.text === agent.text)).toEqual([agent])
+    await store.save(loaded)
+    expect(onB1(JSON.parse(await readFile(file, 'utf8')) as WorldDoc).filter((c) => c.text === agent.text)).toEqual([])
+    expect((await annotations.list('design:x')).b1).toEqual([agent])
+  })
+})
+
+describe('addClaim: one more stored note, as a merge with it shows it (DSN Round 1, item 9)', () => {
+  const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'pane' }] })
+
+  it('a note goes on the card of the building or line it names, and on no other part', () => {
+    const doc = minimal()
+    const onBuilding = addClaim(doc, 'b1', person('Takes orders.'))
+    expect(onBuilding.buildings.find((b) => b.id === 'b1')?.claims.slice(-1)).toEqual([person('Takes orders.')])
+    expect(onBuilding.buildings.filter((b) => b.id !== 'b1')).toEqual(doc.buildings.filter((b) => b.id !== 'b1'))
+    expect(onBuilding.edges).toEqual(doc.edges)
+    const onLine = addClaim(doc, doc.edges[0].id, person('Every order.'))
+    expect(onLine.edges[0].claims.slice(-1)).toEqual([person('Every order.')])
+    expect(onLine.buildings).toEqual(doc.buildings)
+    expect(doc.buildings.find((b) => b.id === 'b1')?.claims).not.toContainEqual(person('Takes orders.'))
+  })
+
+  it('a runtime-names note sets the service names by hand, and an empty one clears them; the cards are left alone', () => {
+    const doc = { ...minimal(), runtimeNames: { b2: ['other'] }, runtimeHandSet: ['b2'] }
+    const set = addClaim(doc, 'b1', person(runtimeText(['orders-api', 'orders'])))
+    expect(set.runtimeNames).toEqual({ b2: ['other'], b1: ['orders-api', 'orders'] })
+    expect(set.runtimeHandSet).toEqual(['b1', 'b2'])
+    expect(set.buildings).toEqual(doc.buildings)
+    const cleared = addClaim(set, 'b2', person(runtimeText([])))
+    expect(cleared.runtimeNames).toEqual({ b1: ['orders-api', 'orders'] })
+    expect(cleared.runtimeHandSet).toEqual(['b1', 'b2'])
+    expect(addClaim(minimal(), 'b1', person(runtimeText(['x']))).runtimeHandSet).toEqual(['b1'])
+  })
+})
+
+describe('a design file without the notes the store holds (DSN R3-2)', () => {
+  const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'pane' }] })
+  const agent = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] })
+  const design = (claims: Record<string, Claim[]>): WorldDoc => {
+    const doc = { ...minimal(), projectKey: 'design:x' } as WorldDoc
+    doc.buildings = doc.buildings.map((b) => ({ ...b, claims: claims[b.id] ?? b.claims }))
+    doc.edges = doc.edges.map((e) => ({ ...e, claims: claims[e.id] ?? e.claims }))
+    return doc
+  }
+
+  describe('addMissing', () => {
+    it('adds after a part its own the claims it lacks, each once, and leaves out a held, a copied-away or a malformed one', async () => {
+      const store = createAnnotationStore(dir)
+      await store.add('design:k', 'b1', person('one'))
+      await writeFile(`${fileFor('design:k')}${MOVED_SUFFIX}`, JSON.stringify({ b1: [JSON.stringify(person('gone'))] }))
+      const malformed = { text: 'x', state: 'verified', evidence: [] } as unknown as Claim
+      await store.addMissing('design:k', { b1: [person('one'), person('two'), person('two'), person('gone'), malformed], b2: [agent('three')], e1: [] })
+      expect(await store.list('design:k')).toEqual({ b1: [person('one'), person('two')], b2: [agent('three')] })
+      expect(await readFile(fileFor('design:k'), 'utf8')).not.toContain('gone')
+      // DSN R10 (D10-2): a project world's are older than its own, so they go before them.
+      await store.add('k', 'b1', person('one'))
+      await store.addMissing('k', { b1: [person('two'), person('one')] })
+      expect(await store.list('k')).toEqual({ b1: [person('two'), person('one')] })
+    })
+
+    it('caps a part as an add caps it, keeping the newest', async () => {
+      const store = createAnnotationStore(dir)
+      for (let n = 1; n < MAX_ANNOTATIONS_PER_ITEM; n++) await store.add('design:k', 'b1', agent(`n${n}`))
+      await store.addMissing('design:k', { b1: [agent('a'), agent('b'), agent('c')] })
+      const texts = (await store.list('design:k')).b1.map((c) => c.text)
+      expect(texts).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+      expect(texts.slice(0, 2)).toEqual(['n3', 'n4'])
+      expect(texts.slice(-3)).toEqual(['a', 'b', 'c'])
+      // DSN R10 (D10-2): a project world's, older than its own, are the ones the cap drops first.
+      for (let n = 1; n < MAX_ANNOTATIONS_PER_ITEM; n++) await store.add('k', 'b1', agent(`n${n}`))
+      await store.addMissing('k', { b1: [agent('a'), agent('b'), agent('c')] })
+      const project = (await store.list('k')).b1.map((c) => c.text)
+      expect(project).toEqual(['c', ...Array.from({ length: MAX_ANNOTATIONS_PER_ITEM - 1 }, (_, i) => `n${i + 1}`)])
+    })
+
+    it('writes nothing when every claim is held already and the key is marked; a first move marks it, even with nothing to add (DSN R4, D4-4)', async () => {
+      const store = createAnnotationStore(dir)
+      await store.add('k', 'b1', person('one'))
+      expect(await store.listStrict('k')).toEqual({ byItem: { b1: [person('one')] }, migrated: false })
+      await store.addMissing('k', { b1: [person('one')] })
+      expect(await store.listStrict('k')).toEqual({ byItem: { b1: [person('one')] }, migrated: true })
+      // Laid out as the store never writes it: a write, even of the same claims, would show.
+      const before = JSON.stringify(JSON.parse(await readFile(fileFor('k'), 'utf8')), null, 2)
+      await writeFile(fileFor('k'), before)
+      const writes = (await readdir(folder())).length
+      await store.addMissing('k', { b1: [person('one')] })
+      expect(await readFile(fileFor('k'), 'utf8')).toBe(before)
+      expect((await readdir(folder())).length).toBe(writes)
+      // A world with no annotations yet: the move writes only the mark.
+      await store.addMissing('fresh', { b1: [] })
+      expect(await storedFile('fresh')).toEqual({ [MIGRATED_KEY]: true })
+      expect(await store.listStrict('fresh')).toEqual({ byItem: {}, migrated: true })
+    })
+
+    it('rejects, writing nothing, when the stored annotations cannot be read', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const store = createAnnotationStore(dir)
+        await mkdir(join(fileFor('k'), 'held'), { recursive: true }) // a folder where the file goes: it cannot be read
+        await expect(store.addMissing('k', { b1: [person('one')] })).rejects.toThrow(WORLD_READ_FAILED)
+        expect(await readdir(fileFor('k'))).toEqual(['held'])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+  })
+
+  describe('withoutStored', () => {
+    it('leaves out person and runtime-names claims, the stored notes, the stored service names and the hand-set list', () => {
+      const names = person(runtimeText(['orders-api']))
+      const doc = design({ b1: [agent('stored'), person('Takes orders.'), names, agent('only in the file')], e1: [agent('on a line')] })
+      doc.runtimeNames = { b1: ['orders-api'], b2: ['orders-db'] }
+      doc.runtimeHandSet = ['b1', 'b2']
+      const out = withoutStored(doc, { b1: [agent('stored'), names], e1: [agent('on a line')] })
+      expect(out.buildings.find((b) => b.id === 'b1')!.claims).toEqual([agent('only in the file')])
+      expect(out.edges[0].claims).toEqual([])
+      // b2's names are not stored: they stay, for the store has no claim to make them again, and so does its hand-set
+      // mark (DSN R4, D4-5), for a load to move them into the store.
+      expect(out.runtimeNames).toEqual({ b2: ['orders-db'] })
+      expect(out.runtimeHandSet).toEqual(['b2'])
+      // The doc given is left as it was.
+      expect(doc.runtimeHandSet).toEqual(['b1', 'b2'])
+      expect(doc.buildings.find((b) => b.id === 'b1')!.claims).toHaveLength(4)
+    })
+
+    it('gives a doc without service names an empty list of them', () => {
+      const doc = design({})
+      delete (doc as Partial<WorldDoc>).runtimeNames
+      expect(withoutStored(doc, {}).runtimeNames).toEqual({})
+    })
+  })
+
+  describe('withAnnotations', () => {
+    it('shows a note on a part the store holds nothing for, writing nothing; the next save moves it into the store and leaves it out (DSN R5, T3)', async () => {
+      const annotations = createAnnotationStore(dir)
+      const inner = createWorldStore(dir)
+      await inner.save(design({ b2: [agent('Holds the orders.')] }))
+      const store = withAnnotations(inner, annotations)
+      const loaded = (await store.load('design:x')) as WorldDoc
+      expect(loaded.buildings.find((b) => b.id === 'b2')!.claims).toEqual([agent('Holds the orders.')])
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: {}, migrated: false })
+      await store.save(loaded)
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b2: [agent('Holds the orders.')] }, migrated: true })
+      expect(((await inner.load('design:x')) as WorldDoc).buildings.find((b) => b.id === 'b2')!.claims).toEqual([])
+    })
+
+    it('a move that fails fails the save, leaves the note in the file and shows it from there, and the next save moves it', async () => {
+      const annotations = createAnnotationStore(dir)
+      const inner = createWorldStore(dir)
+      await inner.save(design({ b2: [agent('Holds the orders.')] }))
+      const failing = withAnnotations(inner, { ...annotations, addMissing: async () => { throw new Error('EIO') } })
+      const loaded = (await failing.load('design:x')) as WorldDoc
+      expect(loaded.buildings.find((b) => b.id === 'b2')!.claims).toEqual([agent('Holds the orders.')])
+      await expect(failing.save(loaded)).rejects.toThrow('EIO')
+      expect(((await inner.load('design:x')) as WorldDoc).buildings.find((b) => b.id === 'b2')!.claims).toEqual([agent('Holds the orders.')])
+      expect(await annotations.list('design:x')).toEqual({})
+      const store = withAnnotations(inner, annotations)
+      await store.save((await store.load('design:x')) as WorldDoc)
+      expect(await annotations.list('design:x')).toEqual({ b2: [agent('Holds the orders.')] })
+    })
+
+    it('leaves service names out of a save only while the store holds a claim for them, never because it once did', async () => {
+      const annotations = createAnnotationStore(dir)
+      const inner = createWorldStore(dir)
+      await inner.save(design({}))
+      await annotations.add('design:x', 'b1', person(runtimeText(['orders-api'])))
+      const store = withAnnotations(inner, annotations)
+      const loaded = (await store.load('design:x')) as WorldDoc
+      expect(loaded.runtimeNames.b1).toEqual(['orders-api'])
+      // The stored claim goes with the part's notes to another id: b1's names are the design's own again.
+      await annotations.copyRenamed('design:x', { b1: 'b1--a' })
+      await store.save({ ...loaded, runtimeNames: { b1: ['set-in-the-design'] } })
+      expect(((await inner.load('design:x')) as WorldDoc).runtimeNames).toEqual({ b1: ['set-in-the-design'] })
+      expect(((await store.load('design:x')) as WorldDoc).runtimeNames.b1).toEqual(['set-in-the-design'])
+    })
+
+    it('saves a project world with its compiled claims only, and a load moves nothing when it holds no note (DSN R10, D10-2)', async () => {
+      const inner = createWorldStore(dir)
+      const annotations = createAnnotationStore(dir)
+      const store = withAnnotations(inner, annotations)
+      const seen: Claim = { text: 'Seen in code', state: 'observed', evidence: [{ kind: 'file', ref: 'a.ts:1' }] }
+      const project = { ...design({ b1: [seen, agent('not the store\'s'), person('nor this')] }), projectKey: 'C:/proj' }
+      await store.save(project)
+      expect(((await inner.load('C:/proj')) as WorldDoc).buildings.find((b) => b.id === 'b1')!.claims).toEqual([seen])
+      expect(((await store.load('C:/proj')) as WorldDoc).buildings.find((b) => b.id === 'b1')!.claims).toEqual([seen])
+      expect(await annotations.listStrict('C:/proj')).toEqual({ byItem: {}, migrated: false })
+    })
+  })
+})
+
+describe("a design's notes move into the store once, and the store is then their only source (DSN R4)", () => {
+  const person = (text: string): Claim => ({ text, state: 'verified', evidence: [{ kind: 'person', ref: 'confirmed in Lumopolis' }] })
+  const agent = (text: string): Claim => ({ text, state: 'observed', evidence: [{ kind: 'transcriptStep', ref: 'noted by an agent through world_annotate' }] })
+  const design = (claims: Record<string, Claim[]>, over: Partial<WorldDoc> = {}): WorldDoc => {
+    const doc = { ...minimal(), projectKey: 'design:x', ...over } as WorldDoc
+    doc.buildings = doc.buildings.map((b) => ({ ...b, claims: claims[b.id] ?? b.claims }))
+    doc.edges = doc.edges.map((e) => ({ ...e, claims: claims[e.id] ?? e.claims }))
+    return doc
+  }
+  const on = (doc: WorldDoc, id: string): Claim[] => [...doc.buildings, ...doc.edges].find((p) => p.id === id)!.claims
+  const notesOn = (doc: WorldDoc, id: string): string[] => on(doc, id).filter((c) => c.evidence.some((e) => e.kind === 'transcriptStep')).map((c) => c.text)
+  const worldFile = (): string => join(dir, 'world', worldFileName('design:x'))
+  const onDisk = async (): Promise<WorldDoc> => JSON.parse(await readFile(worldFile(), 'utf8')) as WorldDoc
+  const texts = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `Note ${from + i}.`)
+  const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const unreadable = async (): Promise<never> => {
+    throw new WorldReadError('ANNOTATIONS_READ_FAILED')
+  }
+  const failed = async (): Promise<never> => {
+    throw new Error('EIO')
+  }
+
+  describe('listStrict', () => {
+    it('shows what list shows, with the mark, and none for a world with no annotations yet', async () => {
+      const store = createAnnotationStore(dir)
+      expect(await store.listStrict('k')).toEqual({ byItem: {}, migrated: false })
+      await store.add('k', 'b1', person('one'))
+      await store.add('k', 'b2', agent('copied away'))
+      await store.copyRenamed('k', { b2: 'b2--a' })
+      expect(await store.listStrict('k')).toEqual({ byItem: await store.list('k'), migrated: false })
+      expect(Object.keys((await store.listStrict('k')).byItem).sort()).toEqual(['b1', 'b2--a'])
+    })
+
+    it('reads a file that does not parse as none (DSN R5, T5) and rejects, where list shows none, for one that cannot be read; it writes nothing', async () => {
+      const warn = quiet()
+      try {
+        const store = createAnnotationStore(dir)
+        await mkdir(folder(), { recursive: true })
+        await writeFile(fileFor('broken'), '{ not json')
+        await mkdir(join(fileFor('folder'), 'held'), { recursive: true })
+        expect(await store.listStrict('broken')).toEqual({ byItem: {}, migrated: false })
+        await expect(store.listStrict('folder')).rejects.toMatchObject({ name: 'WorldReadError', code: 'ANNOTATIONS_READ_FAILED', message: WORLD_READ_FAILED })
+        for (const key of ['broken', 'folder']) expect(await store.list(key)).toEqual({})
+        expect(String(warn.mock.calls[0][0])).toContain("a world's annotations could not be read")
+        // Nothing was moved aside or written: a read never writes.
+        expect(await readFile(fileFor('broken'), 'utf8')).toBe('{ not json')
+        expect((await readdir(folder())).sort()).toEqual([`${hashOf('broken')}.json`, `${hashOf('folder')}.json`].sort())
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('reads a file held for a moment again, and rejects one still held after every retry', async () => {
+      const warn = quiet()
+      try {
+        let fails = 1
+        const readHeld = async (file: string): Promise<string> => {
+          if (file.endsWith(MOVED_SUFFIX)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          if (fails-- > 0) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+          return JSON.stringify({ b1: [person('one')], [MIGRATED_KEY]: true })
+        }
+        const sleep = async (): Promise<void> => undefined
+        expect(await createAnnotationStore(dir, { readFile: readHeld, sleep }).listStrict('k')).toEqual({ byItem: { b1: [person('one')] }, migrated: true })
+        fails = Infinity
+        await expect(createAnnotationStore(dir, { readFile: readHeld, sleep }).listStrict('k')).rejects.toBeInstanceOf(WorldReadError)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+  })
+
+  describe('the mark', () => {
+    it('is written by addMissing with the claims, kept through an add and a copy, with no backup made, and is never a part', async () => {
+      const store = createAnnotationStore(dir)
+      await store.addMissing('k', { b1: [person('one')] })
+      expect(await storedFile('k')).toEqual({ b1: [person('one')], [MIGRATED_KEY]: true })
+      await store.add('k', 'b1', person('two'))
+      await store.copyRenamed('k', { b1: 'b1--a' })
+      expect(await store.listStrict('k')).toEqual({ byItem: { 'b1--a': [person('one'), person('two')] }, migrated: true })
+      // A file this version wrote reads back the same: none of those writes backed it up first (N1).
+      expect((await readdir(folder())).filter((f) => !f.endsWith(MOVED_SUFFIX))).toEqual([`${hashOf('k')}.json`])
+      expect(await store.list('k')).not.toHaveProperty(MIGRATED_KEY)
+    })
+
+    it('a mark that is not `true` marks nothing', async () => {
+      await mkdir(folder(), { recursive: true })
+      await writeFile(fileFor('k'), JSON.stringify({ b1: [person('one')], [MIGRATED_KEY]: 'yes' }))
+      expect(await createAnnotationStore(dir).listStrict('k')).toEqual({ byItem: { b1: [person('one')] }, migrated: false })
+    })
+  })
+
+  describe('the same note added again (D4-6)', () => {
+    it('is stored once, taking no second slot under the cap (probe :125)', async () => {
+      const store = createAnnotationStore(dir)
+      for (const text of texts(1, MAX_ANNOTATIONS_PER_ITEM)) await store.add('k', 'b1', agent(text))
+      const before = await readFile(fileFor('k'), 'utf8')
+      await store.add('k', 'b1', agent('Note 1.'))
+      await store.add('k', 'b1', agent('Note 20.'))
+      expect((await store.list('k')).b1.map((c) => c.text)).toEqual(texts(1, 20))
+      expect(await readFile(fileFor('k'), 'utf8')).toBe(before)
+      // The same words in another state are another note.
+      await store.add('k', 'b1', { ...agent('Note 20.'), state: 'verified' })
+      expect((await store.list('k')).b1).toHaveLength(MAX_ANNOTATIONS_PER_ITEM)
+      expect((await store.list('k')).b1[0].text).toBe('Note 2.')
+    })
+
+    it('a note copied away from the part and added there again is shown there again, as before (HOLD-B #37)', async () => {
+      const store = createAnnotationStore(dir)
+      await store.add('k', 'b1', agent('Calls the bank.'))
+      await store.copyRenamed('k', { b1: 'b2' })
+      expect((await store.list('k')).b1).toBeUndefined()
+      await store.add('k', 'b1', agent('Calls the bank.'))
+      expect((await store.list('k')).b1).toEqual([agent('Calls the bank.')])
+    })
+
+    it('addClaim and withClaim show it once, the cap keeping the newest, and change nothing they are given', () => {
+      const doc = design({ b1: [agent('Calls the bank.')] })
+      expect(addClaim(doc, 'b1', agent('Calls the bank.'))).toEqual(doc)
+      const byItem = { b1: texts(1, 20).map(agent) }
+      expect(withClaim(byItem, 'b1', agent('Note 3.'))).toBe(byItem)
+      const more = withClaim(byItem, 'b1', agent('Note 21.'))
+      expect(more.b1.map((c) => c.text)).toEqual(texts(2, 21))
+      expect(byItem.b1).toHaveLength(20)
+      expect(withClaim({}, 'e1', agent('On a line.'))).toEqual({ e1: [agent('On a line.')] })
+    })
+  })
+
+  describe('service names the design set (D4-5)', () => {
+    const stored = (names: string[]): Record<string, Claim[]> => ({ b1: [person(runtimeText(names))] })
+
+    it("withoutStored leaves names out only when they equal the stored claim's; other names stay, an empty list for none", () => {
+      const same = withoutStored(design({}, { runtimeNames: { b1: ['orders-api'] }, runtimeHandSet: ['b1'] }), stored(['orders-api']))
+      expect(same.runtimeNames).toEqual({})
+      expect(same.runtimeHandSet).toBeUndefined()
+      const edited = withoutStored(design({}, { runtimeNames: { b1: ['edited'] } }), stored(['orders-api']))
+      expect(edited.runtimeNames).toEqual({ b1: ['edited'] })
+      const cleared = withoutStored(design({}, { runtimeNames: {} }), stored(['orders-api']))
+      expect(cleared.runtimeNames).toEqual({ b1: [] })
+      // A part with no stored claim keeps its names and its hand-set mark, whatever the others do.
+      const legacy = withoutStored(design({}, { runtimeNames: { b1: ['orders-api'], b2: ['legacy'] }, runtimeHandSet: ['b1', 'b2'] }), stored(['orders-api']))
+      expect(legacy.runtimeNames).toEqual({ b2: ['legacy'] })
+      expect(legacy.runtimeHandSet).toEqual(['b2'])
+    })
+
+    it("mergeDesign shows the file's names where they differ from the stored claim's, and the claim's, hand-set, where they do not", () => {
+      const claimShown = mergeDesign(design({}, { runtimeNames: {} }), stored(['orders-api']))
+      expect(claimShown.runtimeNames).toEqual({ b1: ['orders-api'] })
+      expect(claimShown.runtimeHandSet).toEqual(['b1'])
+      const same = mergeDesign(design({}, { runtimeNames: { b1: ['orders-api'] } }), stored(['orders-api']))
+      expect(same.runtimeNames).toEqual({ b1: ['orders-api'] })
+      expect(same.runtimeHandSet).toEqual(['b1'])
+      const edited = mergeDesign(design({}, { runtimeNames: { b1: ['edited'] } }), { b1: [person(runtimeText(['orders-api'])), person('Takes orders.')] })
+      expect(edited.runtimeNames).toEqual({ b1: ['edited'] })
+      expect(edited.runtimeHandSet).toBeUndefined()
+      expect(on(edited, 'b1')).toContainEqual(person('Takes orders.'))
+      const cleared = mergeDesign(design({}, { runtimeNames: { b1: [] } }), stored(['orders-api']))
+      expect(cleared.runtimeNames).toEqual({})
+      expect(cleared.runtimeHandSet).toBeUndefined()
+      // An empty stored claim clears names, and an empty list in the file then agrees with it.
+      expect(mergeDesign(design({}, { runtimeNames: { b1: [] } }), stored([])).runtimeNames).toEqual({})
+    })
+
+    it("mergeDesign keeps the file's hand-set marks only when asked, and only for parts with no stored claim", () => {
+      const doc = design({}, { runtimeNames: { b1: ['orders-api'], b2: ['legacy'] }, runtimeHandSet: ['b1', 'b2'] })
+      expect(mergeDesign(doc, {}).runtimeHandSet).toBeUndefined()
+      expect(mergeDesign(doc, {}, doc.runtimeHandSet, true).runtimeHandSet).toEqual(['b1', 'b2'])
+      // A part with a stored claim is never hand-set from the file: names the design set since (a design op) show, its own;
+      // names a file from before marks hand-set are older than the claim, which shows, hand-set (NIT R5-4).
+      const since = { ...doc, runtimeHandSet: ['b1'] }
+      expect(mergeDesign(since, { b2: [person(runtimeText(['other']))] }, ['b1'], true).runtimeHandSet).toEqual(['b1'])
+      expect(mergeDesign(since, { b2: [person(runtimeText(['other']))] }, ['b1'], true).runtimeNames.b2).toEqual(['legacy'])
+      expect(mergeDesign(doc, { b2: [person(runtimeText(['other']))] }, doc.runtimeHandSet, true).runtimeHandSet).toEqual(['b1', 'b2'])
+      // Names equal to the stored claim's show as the claim makes them, hand-set.
+      expect(mergeDesign(doc, { b2: [person(runtimeText(['legacy']))] }, ['b1'], true).runtimeHandSet).toEqual(['b1', 'b2'])
+      // An id that names no part is never hand-set.
+      expect(mergeDesign(doc, {}, ['b1', 'ghost'], true).runtimeHandSet).toEqual(['b1'])
+    })
+
+    it("mergeDesign shows a stored claim's names over a file's own for a part the file marks hand-set from before (NIT R5-4)", () => {
+      const doc = design({}, { runtimeNames: { b1: ['orders-api'], b2: ['legacy'] }, runtimeHandSet: ['b1', 'b2'] })
+      const stored = { b2: [person(runtimeText(['other']))] }
+      // Not hand-set from before, the file's names are the design's newer edit; hand-set from before, they are older.
+      expect(mergeDesign(doc, stored, [], false).runtimeNames).toEqual({ b1: ['orders-api'], b2: ['legacy'] })
+      expect(mergeDesign(doc, stored, doc.runtimeHandSet, true).runtimeNames).toEqual({ b1: ['orders-api'], b2: ['other'] })
+    })
+
+    it('an edit of a stored service name is saved and shown after a reload; a clear too, and an unchanged save leaves the names out (probe :111)', async () => {
+      const annotations = createAnnotationStore(dir)
+      const inner = createWorldStore(dir)
+      await inner.save(design({}))
+      await annotations.add('design:x', 'b1', person(runtimeText(['orders-api'])))
+      const store = withAnnotations(inner, annotations)
+      const loaded = (await store.load('design:x')) as WorldDoc
+      expect(loaded.runtimeNames.b1).toEqual(['orders-api'])
+      await store.save(loaded)
+      expect((await onDisk()).runtimeNames).toEqual({})
+      await store.save({ ...loaded, runtimeNames: { ...loaded.runtimeNames, b1: ['edited'] } })
+      expect((await onDisk()).runtimeNames).toEqual({ b1: ['edited'] })
+      const edited = (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:x')) as WorldDoc
+      expect(edited.runtimeNames.b1).toEqual(['edited'])
+      // Saved again as loaded, the edit stays.
+      await store.save(edited)
+      expect((await onDisk()).runtimeNames).toEqual({ b1: ['edited'] })
+      const rest = { ...edited.runtimeNames }
+      delete rest.b1
+      await store.save({ ...edited, runtimeNames: rest })
+      expect((await onDisk()).runtimeNames).toEqual({ b1: [] })
+      const cleared = (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:x')) as WorldDoc
+      expect(cleared.runtimeNames.b1).toBeUndefined()
+      expect(await annotations.list('design:x')).toEqual({ b1: [person(runtimeText(['orders-api']))] })
+    })
+
+    it('a hand-set name in a file from before shows from the file, moves into the store on a save, and survives a reload (DSN R5, T3)', async () => {
+      const inner = createWorldStore(dir)
+      await inner.save(design({}, { runtimeNames: { b1: ['legacy-api'] }, runtimeHandSet: ['b1', 'ghost'] }))
+      const annotations = createAnnotationStore(dir)
+      const store = withAnnotations(inner, annotations)
+      const loaded = (await store.load('design:x')) as WorldDoc
+      expect(loaded.runtimeNames.b1).toEqual(['legacy-api'])
+      expect(loaded.runtimeHandSet).toEqual(['b1'])
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: {}, migrated: false })
+      await store.save(loaded)
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b1: [person(runtimeText(['legacy-api']))] }, migrated: true })
+      expect((await onDisk()).runtimeNames).toEqual({})
+      expect((await onDisk()).runtimeHandSet).toBeUndefined()
+      const again = (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:x')) as WorldDoc
+      expect(again.runtimeNames.b1).toEqual(['legacy-api'])
+      expect(again.runtimeHandSet).toEqual(['b1'])
+    })
+
+    it('a part a person cleared by hand in a file from before (hand-set, no names) moves on a save as an empty claim and stays clear', async () => {
+      const inner = createWorldStore(dir)
+      await inner.save(design({}, { runtimeNames: {}, runtimeHandSet: ['b1'] }))
+      const annotations = createAnnotationStore(dir)
+      const store = withAnnotations(inner, annotations)
+      const loaded = (await store.load('design:x')) as WorldDoc
+      expect(loaded.runtimeNames.b1).toBeUndefined()
+      await store.save(loaded)
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b1: [person(runtimeText([]))] }, migrated: true })
+      const again = (await withAnnotations(createWorldStore(dir), createAnnotationStore(dir)).load('design:x')) as WorldDoc
+      expect(again.runtimeNames.b1).toBeUndefined()
+    })
+
+    it('mergeDesign takes a design with no service names at all as one with none', () => {
+      const bare = { ...design({}), runtimeNames: undefined } as unknown as WorldDoc
+      const shown = mergeDesign(bare, stored(['orders-api']))
+      expect(shown.runtimeNames).toEqual({ b1: ['orders-api'] })
+      expect(shown.runtimeHandSet).toEqual(['b1'])
+    })
+
+    it('a hand-set name whose move fails fails the save, stays in the file and shown hand-set, and moves on a later save', async () => {
+      const inner = createWorldStore(dir)
+      await inner.save(design({}, { runtimeNames: { b1: ['legacy-api'] }, runtimeHandSet: ['b1'] }))
+      const annotations = createAnnotationStore(dir)
+      const failing = withAnnotations(inner, { ...annotations, addMissing: failed })
+      const loaded = (await failing.load('design:x')) as WorldDoc
+      expect(loaded.runtimeNames.b1).toEqual(['legacy-api'])
+      expect(loaded.runtimeHandSet).toEqual(['b1'])
+      await expect(failing.save(loaded)).rejects.toThrow('EIO')
+      expect((await onDisk()).runtimeNames).toEqual({ b1: ['legacy-api'] })
+      expect((await onDisk()).runtimeHandSet).toEqual(['b1'])
+      expect(((await failing.load('design:x')) as WorldDoc).runtimeHandSet).toEqual(['b1'])
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: {}, migrated: false })
+      const store = withAnnotations(createWorldStore(dir), annotations)
+      await store.save((await store.load('design:x')) as WorldDoc)
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b1: [person(runtimeText(['legacy-api']))] }, migrated: true })
+    })
+  })
+
+  describe('the move (D4-3, D4-4)', () => {
+    it('a design a newer Termpolis saved moves nothing and writes nothing, its notes shown from the file (probe :100)', async () => {
+      const annotations = createAnnotationStore(dir)
+      await annotations.add('design:x', 'b1', agent('stored'))
+      await annotations.add('design:x', 'b2', agent('copied away'))
+      await annotations.copyRenamed('design:x', { b2: 'b2--a' })
+      await mkdir(join(dir, 'world'), { recursive: true })
+      const newer = design({ b1: [agent('only in the file')], e1: [agent('on a line')] }, { version: 99, runtimeNames: { b1: ['legacy'] }, runtimeHandSet: ['b1'] } as Partial<WorldDoc>)
+      await writeFile(worldFile(), JSON.stringify(newer))
+      const notes = await readFile(fileFor('design:x'))
+      const sidecar = await readFile(`${fileFor('design:x')}${MOVED_SUFFIX}`)
+      const names = await readdir(folder())
+      const loaded = (await withAnnotations(createWorldStore(dir), annotations).load('design:x')) as WorldDoc
+      expect(loaded.savedByNewer).toBe(true)
+      expect(notesOn(loaded, 'b1')).toEqual(['stored', 'only in the file'])
+      expect(notesOn(loaded, 'e1')).toEqual(['on a line'])
+      expect(await readFile(fileFor('design:x'))).toEqual(notes)
+      expect(await readFile(`${fileFor('design:x')}${MOVED_SUFFIX}`)).toEqual(sidecar)
+      expect(await readdir(folder())).toEqual(names)
+      expect((await annotations.listStrict('design:x')).migrated).toBe(false)
+    })
+
+    it('happens once: 20 moved by a save, one more evicting the oldest, then a restart, an open and a save re-add nothing and evict nothing (probe :86)', async () => {
+      await createWorldStore(dir).save(design({ b1: texts(1, 20).map(agent) }))
+      const first = createAnnotationStore(dir)
+      const store = withAnnotations(createWorldStore(dir), first)
+      const opened = (await store.load('design:x')) as WorldDoc
+      expect(notesOn(opened, 'b1')).toEqual(texts(1, 20))
+      expect(await first.listStrict('design:x')).toMatchObject({ migrated: false })
+      await store.save(opened)
+      expect(await first.listStrict('design:x')).toMatchObject({ migrated: true })
+      await first.add('design:x', 'b1', agent('Note 21.'))
+      expect((await first.list('design:x')).b1.map((c) => c.text)).toEqual(texts(2, 21))
+      // A restart: a new store and wrapper, the design file written by an older version with its 20 notes again.
+      await createWorldStore(dir).save(design({ b1: texts(1, 20).map(agent) }))
+      const later = createAnnotationStore(dir)
+      const again = withAnnotations(createWorldStore(dir), later)
+      const reopened = (await again.load('design:x')) as WorldDoc
+      expect(notesOn(reopened, 'b1')).toEqual(texts(2, 21))
+      await again.save(reopened)
+      expect((await later.list('design:x')).b1.map((c) => c.text)).toEqual(texts(2, 21))
+    })
+
+    it("a marked key shows none of the file's notes, nor its hand-set marks (NIT R5-4), and a save leaves them all out; a store that cannot be read fails the load and the save (T4)", async () => {
+      const annotations = createAnnotationStore(dir)
+      await createWorldStore(dir).save(design({ b1: [agent('moved')] }))
+      const store = withAnnotations(createWorldStore(dir), annotations)
+      await store.save((await store.load('design:x')) as WorldDoc)
+      // An older Termpolis writes notes into the file afterwards, and the store drops what it moved (its cap, say).
+      await createWorldStore(dir).save(design({ b1: [agent('moved'), agent('written by an older version'), person('By hand.')] }, { runtimeHandSet: ['b1'] }))
+      await writeFile(fileFor('design:x'), JSON.stringify({ [MIGRATED_KEY]: true }))
+      const shown = (await store.load('design:x')) as WorldDoc
+      expect(on(shown, 'b1')).toEqual([])
+      expect(shown.runtimeHandSet).toBeUndefined()
+      // Marked or not, a store held past every retry fails the load and the save, and the save writes nothing.
+      const held = withAnnotations(createWorldStore(dir), { ...annotations, listStrict: unreadable })
+      await expect(held.load('design:x')).rejects.toMatchObject({ name: 'WorldReadError', message: WORLD_READ_FAILED })
+      await expect(held.save(design({ b1: [agent('written by an older version')] }))).rejects.toBeInstanceOf(WorldReadError)
+      expect(notesOn(await onDisk(), 'b1')).toEqual(['moved', 'written by an older version'])
+      await store.save(design({ b1: [agent('written by an older version')] }))
+      expect(on(await onDisk(), 'b1')).toEqual([])
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: {}, migrated: true })
+    })
+
+    it('a move that fails fails the save and marks nothing, the notes shown from the file, and the next save moves them and marks the key', async () => {
+      await createWorldStore(dir).save(design({ b1: [agent('Calls the bank.')] }))
+      const annotations = createAnnotationStore(dir)
+      const failing = withAnnotations(createWorldStore(dir), { ...annotations, addMissing: failed })
+      const loaded = (await failing.load('design:x')) as WorldDoc
+      expect(notesOn(loaded, 'b1')).toEqual(['Calls the bank.'])
+      await expect(failing.save(loaded)).rejects.toThrow('EIO')
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: {}, migrated: false })
+      expect(notesOn(await onDisk(), 'b1')).toEqual(['Calls the bank.'])
+      const store = withAnnotations(createWorldStore(dir), annotations)
+      await store.save((await store.load('design:x')) as WorldDoc)
+      expect(await annotations.listStrict('design:x')).toEqual({ byItem: { b1: [agent('Calls the bank.')] }, migrated: true })
+      expect(notesOn((await store.load('design:x')) as WorldDoc, 'b1')).toEqual(['Calls the bank.'])
+      expect(notesOn(await onDisk(), 'b1')).toEqual([])
+    })
+
+    it('a save whose read after the move fails is refused, writing no design, and the moved notes show from the store', async () => {
+      await createWorldStore(dir).save(design({ b1: [agent('Calls the bank.')] }))
+      const annotations = createAnnotationStore(dir)
+      const listStrict = vi.fn(annotations.listStrict).mockImplementationOnce(annotations.listStrict).mockImplementation(unreadable)
+      const store = withAnnotations(createWorldStore(dir), { ...annotations, listStrict })
+      await expect(store.save(design({ b1: [agent('Calls the bank.')] }))).rejects.toBeInstanceOf(WorldReadError)
+      expect(notesOn(await onDisk(), 'b1')).toEqual(['Calls the bank.'])
+      expect((await annotations.listStrict('design:x')).migrated).toBe(true)
+      expect(notesOn((await withAnnotations(createWorldStore(dir), annotations).load('design:x')) as WorldDoc, 'b1')).toEqual(['Calls the bank.'])
+    })
+
+    it('a load never writes: a design with notes or none leaves no annotations behind, and a store that cannot be read moves nothing', async () => {
+      await createWorldStore(dir).save(design({}))
+      const annotations = createAnnotationStore(dir)
+      await withAnnotations(createWorldStore(dir), annotations).load('design:x')
+      await createWorldStore(dir).save(design({ b1: [agent('Calls the bank.')] }))
+      expect(notesOn((await withAnnotations(createWorldStore(dir), annotations).load('design:x')) as WorldDoc, 'b1')).toEqual(['Calls the bank.'])
+      expect(await readdir(join(dir, 'world'))).not.toContain('annotations')
+      const addMissing = vi.fn(annotations.addMissing)
+      const unread = withAnnotations(createWorldStore(dir), { ...annotations, listStrict: unreadable, addMissing })
+      await expect(unread.load('design:x')).rejects.toBeInstanceOf(WorldReadError)
+      await expect(unread.save(design({}))).rejects.toBeInstanceOf(WorldReadError)
+      expect(addMissing).not.toHaveBeenCalled()
+      expect(notesOn(await onDisk(), 'b1')).toEqual(['Calls the bank.'])
+    })
   })
 })

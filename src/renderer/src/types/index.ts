@@ -708,6 +708,9 @@ export interface TermpolisAPI {
   worldDesignRefine: (key: string, message: string, summary: string, model?: string) => Promise<IpcResponse<DesignRefineResult>>
   /** Lumopolis: stop a running draft (draft:<token>) or refine (design:<id>); true when one was running. */
   worldDesignCancel: (key: string) => Promise<IpcResponse<boolean>>
+  /** Lumopolis: makes the change a refine held back because it removes a district with buildings in it (its result
+   *  carried `confirm`), once the user said yes; worldDesignCancel drops it instead (D3). */
+  worldDesignConfirm: (key: string, id: string) => Promise<IpcResponse<DesignRefineResult>>
   /** Lumopolis: a stored design world. */
   worldDesignGet: (key: string) => Promise<IpcResponse<WorldDoc>>
   /** Lumopolis home: recent worlds, newest first; `missing` marks one whose folder, clone or design is gone. */
@@ -740,7 +743,7 @@ export interface TermpolisAPI {
    *  opened with a token asked without it, is `skipped`; one that needs a sign-in answers `needsLogin`. */
   worldUpdateSource: (key: string, access?: RepoAccess) => Promise<IpcResponse<{ changed: boolean } | { skipped: true } | CloneNeedsLogin>>
   /** Lumopolis Build it: link the design to the folder; answers the first prompt for the agent terminal. */
-  worldAnnotate: (key: string, itemId: string, text: string) => Promise<IpcResponse<WorldDoc>>
+  worldAnnotate: (key: string, itemId: string, text: string) => Promise<IpcResponse<WorldDoc | null>>
   worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => Promise<IpcResponse<BuildItResult>>
   /** Lumopolis export dialog: the world's name as the pane shows it, when it was saved, how described it is, the
    *  page's size with and without smart Ask, and the proposals a code world can export alone. */

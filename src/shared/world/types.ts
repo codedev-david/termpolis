@@ -85,6 +85,9 @@ export interface WorldDoc {
   runtimeNames: Record<string, string[]>             // §5.11 hook
   /** Ids of the parts whose service names a person set by hand (they replace the detected ones). Absent when none. */
   runtimeHandSet?: string[]
+  /** DSN R6 (D6-3), a design's only: the op ids of the notes its last save added, which makes them final in the annotation
+   *  store (a note added pending shows only once its design records its op id). Absent when that save added none. */
+  annotationOps?: string[]
   layers: { plan: Proposal[]; live?: unknown }       // plan authoring arrives in 2.x; live in §5.11
   /** Estimated tokens the last labelling run spent on model calls (cached replies cost none). Absent on older worlds. */
   labelTokens?: number
@@ -173,8 +176,13 @@ export type AskResult =
 // ---- Lumopolis design (renderer <-> main): a planned system drafted and refined by conversation ----
 /** A new design world, keyed design:<id>, and the agent's plain-language note about it. */
 export interface DesignDraftResult { key: string; doc: WorldDoc; text: string; tokens: number }
-/** The design after one refine: changes applied and skipped (malformed ones count as skipped), plus the running summary. */
-export interface DesignRefineResult { doc: WorldDoc; text: string; applied: number; skipped: number; summary: string; tokens: number }
+/** The design after one refine: changes applied and skipped (malformed ones count as skipped), plus the running summary.
+ *  `confirm`: the change would remove these districts with buildings in them, so nothing was saved and doc is the design
+ *  as it is and applied is 0; world:design-confirm with its id makes the change (DSN D3, Round 1 items 2 and 11). */
+export interface DesignRefineResult {
+  doc: WorldDoc; text: string; applied: number; skipped: number; summary: string; tokens: number
+  confirm?: { removals: import('./designPatch').DistrictRemoval[]; id: string }
+}
 
 // ---- Lumopolis sources (renderer <-> main): the worlds the user has opened, newest first ----
 /** Where a world comes from: this project, a folder, a cloned repository, or a design (keyed design:<id>). */

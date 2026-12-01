@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../src/main/codeGraph'
+import { createAnnotationStore } from '../../src/main/world/annotations'
 import { firstMap, STATUS_BEAT_MS } from '../../src/main/world/compile'
 import { NO_GIT_MESSAGE } from '../../src/main/world/gitSource'
 import type { StageCache } from '../../src/main/world/stageCache'
@@ -65,6 +66,8 @@ function setup(over: WorldHostDeps = {}) {
   })
   const host = createWorldHost((m) => out.push(m), {
     createStore: () => store,
+    // The notes in this process's own store: the host's default asks main for them (DSN R6, D6-1a), and no main answers here.
+    createAnnotations: (ud) => createAnnotationStore(ud),
     runsTimeoutMs: 5,
     readSource,
     glob: async () => [],

@@ -38,6 +38,19 @@ export interface BackupDeps {
   writeFile?: (file: string, data: Buffer) => Promise<void>
   /** Waits between tries on a held file; a timer when not given. */
   sleep?: Sleep
+  /** DSN R10 (D10-3): the writer's guard, asked immediately before each file call that writes (a rename's every attempt
+   *  included); it stops the backup when it throws. None (always allowed) when not given. */
+  check?: () => void
+}
+
+/** DSN R10 (D10-3): the one way a backup writes: `deps.check` asked, then the call. */
+function checked<T>(deps: BackupDeps, op: () => Promise<T>): Promise<T> {
+  try {
+    deps.check?.()
+  } catch (err) {
+    return Promise.reject(err)
+  }
+  return op()
 }
 
 interface Backup { name: string; n: number }
@@ -71,7 +84,7 @@ async function claimBackup(file: string, deps: BackupDeps): Promise<string | nul
   for (let tries = 0; tries < CLAIM_TRIES; tries++, n++) {
     const target = `${file}.${stamp}-${n}.bad`
     try {
-      await (await fsp.open(target, 'wx')).close()
+      await (await checked(deps, () => fsp.open(target, 'wx'))).close()
       return target
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return null
@@ -81,10 +94,10 @@ async function claimBackup(file: string, deps: BackupDeps): Promise<string | nul
 }
 
 /** Removes the oldest numbered backups of `file` until BAD_KEEP are left, never `made` (the one just written). */
-async function pruneBackups(file: string, made: string): Promise<void> {
+async function pruneBackups(file: string, made: string, deps: BackupDeps): Promise<void> {
   const others = (await backupsOf(file)).filter((b) => b.name !== basename(made))
   for (const old of others.slice(0, Math.max(0, others.length - (BAD_KEEP - 1)))) {
-    await fsp.rm(join(dirname(file), old.name), { force: true }).catch(quiet)
+    await checked(deps, () => fsp.rm(join(dirname(file), old.name), { force: true })).catch(quiet)
   }
 }
 
@@ -99,12 +112,12 @@ export async function moveAside(file: string, deps: BackupDeps): Promise<boolean
   if (target === null) return false
   try {
     // The claimed name is ours and empty: the rename replaces it.
-    await retryLocked(() => rename(file, target), deps.sleep ?? sleepMs)
+    await retryLocked(() => checked(deps, () => rename(file, target)), deps.sleep ?? sleepMs)
   } catch {
     await fsp.rm(target, { force: true }).catch(quiet)
     return false
   }
-  await pruneBackups(file, target)
+  await pruneBackups(file, target, deps)
   return true
 }
 
@@ -125,11 +138,11 @@ export async function copyAside(file: string, deps: BackupDeps): Promise<boolean
   const target = await claimBackup(file, deps)
   if (target === null) return false
   try {
-    await write(target, bytes)
+    await checked(deps, () => write(target, bytes))
   } catch {
     await fsp.rm(target, { force: true }).catch(quiet)
     return false
   }
-  await pruneBackups(file, target)
+  await pruneBackups(file, target, deps)
   return true
 }

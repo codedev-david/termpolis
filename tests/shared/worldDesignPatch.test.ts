@@ -387,6 +387,19 @@ describe('setRuntimeNames', () => {
     expect(parseDesignReply('```design-patch\n[{"op":"setRuntimeNames","id":"api","names":["a",3,"b"]}]\n```').ops).toEqual([{ op: 'setRuntimeNames', id: 'api', names: ['a', 'b'] }])
     expect(DESIGN_PROTOCOL).toContain('setRuntimeNames')
   })
+
+  it('a names list with entries and no usable string is not read as a clear (D6)', () => {
+    // [null] once became [] and cleared the building's names; only an explicit [] clears.
+    const reply = (names: string): string => '```design-patch\n[{"op":"setRuntimeNames","id":"api","names":' + names + '}]\n```'
+    expect(parseDesignReply(reply('[null]'))).toEqual({ text: '', ops: [], dropped: 1 })
+    expect(parseDesignReply(reply('[3, "  "]'))).toEqual({ text: '', ops: [], dropped: 1 })
+    expect(parseDesignReply(reply('[]')).ops).toEqual([{ op: 'setRuntimeNames', id: 'api', names: [] }])
+    const named = applyDesignPatch(base(), [{ op: 'setRuntimeNames', id: 'api', names: ['orders.api'] }]).doc
+    const r = applyDesignPatch(named, [{ op: 'setRuntimeNames', id: 'api', names: [null] as unknown as string[] }])
+    expect(r.applied).toBe(0)
+    expect(r.doc.runtimeNames.api).toEqual(['orders.api'])
+    expect(r.skipped.map((s) => s.reason)).toEqual(['not a change Lumopolis understands'])
+  })
 })
 
 describe('which way a design line runs', () => {
@@ -431,5 +444,45 @@ describe('which way a design line runs', () => {
     valid(r.doc)
     const back = applyDesignPatch(pair, [{ op: 'remove', id: 'e-db--ui' }])
     expect(back.doc.edges.find((e) => e.id === 'e-ui--db')?.twoWay).toBe(false)
+  })
+})
+
+describe('districts removed with buildings in them (D3)', () => {
+  it('names each district a patch removes while it holds buildings, with how many it held then', () => {
+    // base(): core holds api and db, web holds ui.
+    const r = applyDesignPatch(base(), [
+      { op: 'addDistrict', id: 'empty', name: 'Empty' },
+      { op: 'remove', id: 'empty' },
+      { op: 'move', id: 'ui', districtId: 'core' },
+      { op: 'remove', id: 'web' },
+      { op: 'remove', id: 'core' },
+      { op: 'remove', id: 'ghost' }
+    ])
+    expect(r.applied).toBe(5)
+    expect(r.removed).toEqual([{ id: 'core', name: 'Core', buildings: 3 }])
+    expect(applyDesignPatch(base(), [{ op: 'remove', id: 'api' }, { op: 'remove', id: 'web' }]).removed).toEqual([{ id: 'web', name: 'Web', buildings: 1 }])
+  })
+
+  it('a patch that removes no district, or applies nothing, names none', () => {
+    expect(applyDesignPatch(base(), [{ op: 'remove', id: 'api' }]).removed).toEqual([])
+    // A new building the placer gives no place makes the design invalid, so nothing applies.
+    expect(applyDesignPatch(base(), [{ op: 'remove', id: 'core' }, { op: 'addBuilding', id: 'cache', districtId: 'web', name: 'Cache' }], () => ({})).removed).toEqual([])
+    expect(applyDesignPatch(base(), [{ op: 'nope' } as unknown as DesignOp]).removed).toEqual([])
+  })
+
+  it.each<[string, DesignOp[], { id: string; name: string; buildings: number }[]]>([
+    // DSN Round 1, item 1: buildings taken out by earlier ops of the same change still count for the district.
+    ['its buildings removed one by one first', [{ op: 'remove', id: 'api' }, { op: 'remove', id: 'db' }, { op: 'remove', id: 'core' }], [{ id: 'core', name: 'Core', buildings: 2 }]],
+    ['one building removed first', [{ op: 'remove', id: 'api' }, { op: 'remove', id: 'core' }], [{ id: 'core', name: 'Core', buildings: 2 }]],
+    ['a building moved out first, which stays', [{ op: 'move', id: 'api', districtId: 'web' }, { op: 'remove', id: 'core' }], [{ id: 'core', name: 'Core', buildings: 1 }]],
+    ['a building moved out and then removed', [{ op: 'move', id: 'api', districtId: 'web' }, { op: 'remove', id: 'api' }, { op: 'remove', id: 'core' }], [{ id: 'core', name: 'Core', buildings: 2 }]],
+    ['a building added first', [{ op: 'addBuilding', id: 'cache', districtId: 'core', name: 'Cache' }, { op: 'remove', id: 'core' }], [{ id: 'core', name: 'Core', buildings: 3 }]],
+    ['a new district a building is moved into', [{ op: 'addDistrict', id: 'spare', name: 'Spare' }, { op: 'move', id: 'api', districtId: 'spare' }, { op: 'remove', id: 'spare' }], [{ id: 'spare', name: 'Spare', buildings: 1 }]],
+    ['two districts emptied, each counted once', [{ op: 'remove', id: 'ui' }, { op: 'remove', id: 'db' }, { op: 'remove', id: 'web' }, { op: 'remove', id: 'core' }], [{ id: 'web', name: 'Web', buildings: 1 }, { id: 'core', name: 'Core', buildings: 2 }]],
+    ['a building removed alone, its district kept', [{ op: 'remove', id: 'api' }, { op: 'remove', id: 'web' }], [{ id: 'web', name: 'Web', buildings: 1 }]]
+  ])('a district removed after %s counts the buildings the change takes from it', (_label, ops, removed) => {
+    const r = applyDesignPatch(base(), ops)
+    expect(r.skipped).toEqual([])
+    expect(r.removed).toEqual(removed)
   })
 })
