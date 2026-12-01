@@ -6,7 +6,7 @@
     "tests": [
       "tests/scripts/coverageInclude.test.ts",
       "-t",
-      "takes a root src file"
+      "coverage.include: the repo root src only"
     ],
     "file": "vitest.config.ts"
   },
@@ -17,7 +17,7 @@
     "tests": [
       "tests/scripts/coverageInclude.test.ts",
       "-t",
-      "takes a root src file"
+      "coverage.include: the repo root src only"
     ],
     "file": "vitest.config.ts"
   },
@@ -28,7 +28,7 @@
     "tests": [
       "tests/scripts/coverageInclude.test.ts",
       "-t",
-      "takes a root src file"
+      "coverage.include: the repo root src only"
     ],
     "file": "vitest.config.ts"
   },
@@ -39,7 +39,7 @@
     "tests": [
       "tests/scripts/coverageInclude.test.ts",
       "-t",
-      "takes a root src file"
+      "coverage.include: the repo root src only"
     ],
     "file": "vitest.config.ts"
   }
