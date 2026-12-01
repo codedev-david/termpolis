@@ -2366,21 +2366,17 @@ describe('FLOORSTAB: a file that stays keeps its floor through a compile', () =>
     expect(again.layout.positions[now.id]).toEqual(doc.layout.positions[was.id])
   })
 
-  it('a district that an add re-anchors keeps its place, and so do the buildings it already had', async () => {
-    // Eleven four-file folders, x (two files) and y (three) are 13 folders for 12 districts, so x, which imports y, folds
-    // into d-src-y. Two more files in x make y the smaller, so y folds into x: the same district takes the id d-src-x.
-    // src/zz goes in the same compile and frees a lower slot on the map, which a district new to the map would take.
+  /** Eleven four-file folders, src/x (two files, one importing y) and src/y (three): 13 folders for 12 districts, so x
+   *  folds into d-src-y. Two more files in x make y the smaller, so y folds into x: the same district takes the id d-src-x. */
+  function anchorWorld(): { files: Record<string, string>; imports: Record<string, string[]>; grown: Record<string, string> } {
     const files: Record<string, string> = {}
     for (const c of 'abcdefghijk') for (let i = 0; i < 4; i++) files[`src/${c}${c}/f${i}.ts`] = SRC
     for (const f of ['src/x/f1.ts', 'src/y/f0.ts', 'src/y/f1.ts', 'src/y/f2.ts']) files[f] = SRC
     files['src/x/f0.ts'] = "import { v } from '../y/f0'\n"
-    const imports = { 'src/x/f0.ts': ['../y/f0'] }
-    const before: Record<string, string> = { ...files }
-    for (let i = 0; i < 4; i++) before[`src/zz/f${i}.ts`] = SRC
-    const after: Record<string, string> = { ...files, 'src/x/f2.ts': SRC, 'src/x/f3.ts': SRC }
-    const doc = await compileWorld({ snap: snapOf(before, imports), projectKey: 'anchor', head: HEAD, previous: null }, mkDeps(before, { glob: async () => [] }))
-    const again = await compileWorld({ snap: snapOf(after, imports), projectKey: 'anchor', head: HEAD, previous: doc }, mkDeps(after, { glob: async () => [] }))
-    expectValid(again)
+    return { files, imports: { 'src/x/f0.ts': ['../y/f0'] }, grown: { ...files, 'src/x/f2.ts': SRC, 'src/x/f3.ts': SRC } }
+  }
+  /** d-src-y became d-src-x: it keeps its place on the map, and the buildings it had keep theirs. */
+  function expectAnchorKept(doc: WorldDoc, again: WorldDoc): void {
     const ids = (d: WorldDoc): string[] => d.districts.map((x) => x.id)
     expect(ids(doc)).toContain('d-src-y')
     expect(ids(doc)).not.toContain('d-src-x')
@@ -2393,6 +2389,26 @@ describe('FLOORSTAB: a file that stays keeps its floor through a compile', () =>
       expect(again.buildings.find((x) => x.id === b.id)?.districtId).toBe('d-src-x')
       expect(again.layout.positions[b.id]).toEqual(doc.layout.positions[b.id])
     }
+  }
+
+  it('pin: a district that an add re-anchors, with nothing else changed, keeps its place and its buildings theirs', async () => {
+    // With no other district gone, the one free slot on the map is its old one, so this held before FLOORSTAB too.
+    const { files, imports, grown } = anchorWorld()
+    const doc = await compileWorld({ snap: snapOf(files, imports), projectKey: 'anchor', head: HEAD, previous: null }, mkDeps(files, { glob: async () => [] }))
+    const again = await compileWorld({ snap: snapOf(grown, imports), projectKey: 'anchor', head: HEAD, previous: doc }, mkDeps(grown, { glob: async () => [] }))
+    expectValid(again)
+    expectAnchorKept(doc, again)
+  })
+
+  it('a district that an add re-anchors keeps its place, and so do the buildings it already had', async () => {
+    // src/zz goes in the same compile and frees a lower slot on the map, which a district new to the map would take.
+    const { files, imports, grown } = anchorWorld()
+    const before: Record<string, string> = { ...files }
+    for (let i = 0; i < 4; i++) before[`src/zz/f${i}.ts`] = SRC
+    const doc = await compileWorld({ snap: snapOf(before, imports), projectKey: 'anchor', head: HEAD, previous: null }, mkDeps(before, { glob: async () => [] }))
+    const again = await compileWorld({ snap: snapOf(grown, imports), projectKey: 'anchor', head: HEAD, previous: doc }, mkDeps(grown, { glob: async () => [] }))
+    expectValid(again)
+    expectAnchorKept(doc, again)
   })
 
   it('a building whose plain id changed with the same files keeps its place, notes and floors, and is labelled again', async () => {
