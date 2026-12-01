@@ -228,6 +228,9 @@ const CSS = `
 `
 
 const FLOOR_W = 5
+/** DIAG (wip/drag-diag only): names a span on the page's timeline while the e2e sets window.__dragDiag. */
+let drawingNow = false
+const dg = (name: string, t0: number): void => { if ((globalThis as unknown as { __dragDiag?: boolean }).__dragDiag) { try { performance.measure(name, { start: t0, end: performance.now() }) } catch { /* diag */ } } }
 /**
  * How long the view's size must hold before the drawing buffer is fitted to it, once the view has drawn (resize).
  * Fitting the buffer gives the canvas a new size, which waits for the frames the GPU still has to draw (in software
@@ -2536,6 +2539,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const timed = presented > 0
     const t0 = performance.now()
     resizeNow(timed)
+    dg('dg:resize', t0)
     if (timed) resizeWorstMs = Math.max(resizeWorstMs, performance.now() - t0)
   }
   /**
@@ -2575,8 +2579,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const armSettle = (): void => {
     settleTimer = setTimeout(() => {
       settleTimer = null
+      const d0 = performance.now()
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
+      dg('dg:fit', d0)
+      const d1 = performance.now()
       settleCheck()
+      dg('dg:check', d1)
       wake()
     }, BUFFER_SETTLE_MS)
   }
@@ -2613,7 +2621,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((changed?: ResizeObserverEntry[]) => {
     panelBoxes = null
     wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
+    const o0 = performance.now()
     if (!changed || changed.some((e) => e.target === host)) resize()
+    dg('dg:ro', o0)
   })
   ro?.observe(host)
   undo.push(() => { ro?.disconnect() })
@@ -3143,6 +3153,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
   function animate(): void {
+    const a0 = performance.now()
+    try {
+      animateBody()
+    } finally {
+      dg(drawingNow ? 'dg:animate-draw' : 'dg:animate-skip', a0)
+      drawingNow = false
+    }
+  }
+  function animateBody(): void {
     raf = 0
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
@@ -3175,6 +3194,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (counted) countWindow(gap)
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
+    drawingNow = true
     try {
       motion = drawFrame()
     } finally {
@@ -3191,6 +3211,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * when only the looping motions are, which never stop.
    */
   function drawFrame(): FrameMotion {
+    const f0 = performance.now()
     frameNo++
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
     // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
@@ -3336,16 +3357,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (e.label.visible) nudgeLabel(e.label.element, shown.get('e:' + e.id) as Nudge)
       if (e.label.visible) e.label.element.style.opacity = String(Math.max(LABEL_MIN_OPACITY, Math.min(1, 1.8 - e.label.getWorldPosition(wp).distanceTo(camera.position) / 110)))
     }
+    dg('dg:prep', f0)
+    const r0 = performance.now()
     batchFrame()
     renderer.info.reset()
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    dg(composer ? 'dg:render-composer' : 'dg:render', r0)
     presented++
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
+    const l0 = performance.now()
     labelRenderer.render(scene, camera)
+    dg('dg:css2d', l0)
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**

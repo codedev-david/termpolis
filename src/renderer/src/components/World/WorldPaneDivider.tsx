@@ -15,8 +15,11 @@ export function WorldPaneDivider({ onDrag, width, min, max }: { onDrag(dx: numbe
     down.preventDefault()
     let last = down.clientX
     const move = (e: globalThis.MouseEvent): void => {
+      const t0 = performance.now()
       onDrag(e.clientX - last)
       last = e.clientX
+      // DIAG (wip/drag-diag only)
+      if ((globalThis as unknown as { __dragDiag?: boolean }).__dragDiag) { try { performance.measure('dg:drag-move', { start: t0, end: performance.now() }) } catch { /* diag */ } }
     }
     const up = (): void => {
       window.removeEventListener('mousemove', move)

@@ -35,6 +35,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
+import { saveTrace, startTrace, summarize, type Loaf as DiagLoaf, type Measure as DiagMeasure } from './helpers/dragDiag'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
@@ -1403,6 +1404,15 @@ test.describe.serial('Lumopolis at every screen size', () => {
     if (!line) throw new Error(`no line of the world showed both ends in its close-up; tried ${lines.length} of ${lines.length > 12 ? '12 first' : 'them'}: ${tried.join('; ')}`)
     const { from, to } = line
     console.log(`[world-responsive] divider drag: line ${line.id}, both ends in view in its close-up, after ${tried.length} other line(s)${tried.length ? `: ${tried.join('; ')}` : ''}`)
+    // DIAG (wip/drag-diag): the app's dg:* measures on, a trace of the drag, the long animation frames in full.
+    const trace = await startTrace(cdp)
+    const anchorAt = await page.evaluate(() => {
+      const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[] }
+      g.__dragDiag = true
+      g.__loafRaw = []
+      performance.clearMeasures()
+      return performance.mark('dg-anchor').startTime
+    })
     await page.evaluate(() => {
       const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __longObs?: PerformanceObserver; __worldPerf: { begin(): void } }
       w.__longTasks = []
@@ -1423,6 +1433,8 @@ test.describe.serial('Lumopolis at every screen size', () => {
             .map((x) => ({ start: x.startTime, ms: x.duration, what: `${x.invokerType} ${x.invoker}`.slice(0, 60) }))
           if (e.renderStart > 0) work.push({ start: e.renderStart, ms: end - e.renderStart, what: 'rendering' })
           lw.__frames.push({ ms: e.duration, work })
+          const r = e as unknown as { startTime: number; duration: number; renderStart: number; styleAndLayoutStart: number; blockingDuration: number; firstUIEventTimestamp: number; scripts: Array<{ startTime: number; duration: number; invokerType: string; invoker: string; sourceURL: string; sourceFunctionName: string; forcedStyleAndLayoutDuration: number; pauseDuration: number }> }
+          ;(window as unknown as { __loafRaw: unknown[] }).__loafRaw.push({ start: r.startTime, dur: r.duration, renderStart: r.renderStart, styleAndLayoutStart: r.styleAndLayoutStart, blocking: r.blockingDuration, firstUI: r.firstUIEventTimestamp, scripts: r.scripts.map((x) => ({ start: x.startTime, dur: x.duration, type: x.invokerType, invoker: x.invoker, src: x.sourceURL, fn: x.sourceFunctionName, forced: x.forcedStyleAndLayoutDuration, pause: x.pauseDuration })) })
         }
       })
       lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
@@ -1463,6 +1475,28 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const gaps = w.__moves.slice(1).map((m, i) => m - w.__moves[i])
       return { resizeWorstMs: perf.resizeWorstMs, tier: perf.tier, tasks, longFrames, moves: w.__moves.length, widestGap: Math.max(0, ...gaps), frames: w.__worldPerf.end().frames }
     }, BUFFER_SETTLE_MS)
+    // DIAG: the trace stopped once the frames are read, then each long frame of the drag broken down.
+    await page.waitForTimeout(1500)
+    const diag = await page.evaluate(() => {
+      const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[]; __moves: number[] }
+      g.__dragDiag = false
+      return { loafs: g.__loafRaw, moves: g.__moves, measures: performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:')).map((m) => ({ name: m.name, start: m.startTime, dur: m.duration })) }
+    })
+    const evs = await trace.stop()
+    {
+      const { lines, trimmed } = summarize(evs, diag.loafs as DiagLoaf[], diag.measures as DiagMeasure[], diag.moves, 'dg-anchor', anchorAt)
+      const counts = new Map<string, { n: number; ms: number; worst: number }>()
+      for (const m of diag.measures as DiagMeasure[]) { const c = counts.get(m.name) ?? { n: 0, ms: 0, worst: 0 }; c.n++; c.ms += m.dur; c.worst = Math.max(c.worst, m.dur); counts.set(m.name, c) }
+      lines.push(`diag: dg totals ${[...counts.entries()].map(([k, c]) => `${k} n${c.n} sum ${c.ms.toFixed(0)} worst ${c.worst.toFixed(1)}`).join(', ')}`)
+      lines.push(`diag: dg timeline ${(diag.measures as DiagMeasure[]).filter((m) => m.dur >= 4).map((m) => `${m.name}@${(m.start - (diag.moves[0] ?? 0)).toFixed(0)}+${m.dur.toFixed(0)}`).join(' ')}`)
+      lines.push(`diag: moves ${diag.moves.map((m) => (m - (diag.moves[0] ?? 0)).toFixed(0)).join(' ')}`)
+      console.log(lines.map((l) => `[drag-diag] ${l}`).join('
+'))
+      fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join('
+'))
+      fs.writeFileSync(test.info().outputPath('drag-diag.json'), JSON.stringify(diag))
+      saveTrace(test.info().outputPath('drag-trace.json.gz'), trimmed)
+    }
     const show = (xs: Array<{ ms: number }>): string => xs.map((t) => t.ms.toFixed(0)).join(', ') || 'none'
     console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.frames} frames, tier ${after.tier}, ${after.moves} moves (widest gap ${after.widestGap.toFixed(0)} ms), long tasks of the drag ${show(after.tasks.filter((t) => !t.still))}, once it held still ${show(after.tasks.filter((t) => t.still))}; long frames of the drag, own work of all ${after.longFrames.filter((f) => !f.still).map((f) => `${f.ms.toFixed(0)}/${f.all.toFixed(0)}${f.what ? ` (${f.what})` : ''}`).join(', ') || 'none'}`)
     expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
