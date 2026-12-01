@@ -195,8 +195,12 @@ export function afterMark(io: SwitchIO, id: string, floor: number | null): strin
  * the soft rule as before (`joined`; what is after the cursor is no part of the line). With no draft, or no such mark (a shell that
  * prints none: bash, fish, PowerShell, zsh before 5.3, a zsh over ssh, a terminal whose integration did not load), text after the cursor
  * refuses as before; where it is all that differs, as 'after-cursor', whose card says clearing the line won't bring the switch through. A
- * buffer mark that says the cursor is short of the line's end (text of the line after it) refuses as 'screen-mismatch'.
+ * buffer mark that says the cursor is short of the line's end (text of the line after it) refuses as 'screen-mismatch'. A key's time
+ * (`typedAt`) comes only with a draft, the gate's own (HOLD-C R8, the blind review of mutant b-2): markLatest asks with neither, the
+ * switch's rule with both (typedNow is never null), and the overloads let no caller pass the one without the other.
  */
+export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null): Refusal | null
+export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string, typedAt: number | null): Refusal | null
 export function promptRule(io: SwitchIO, id: string, floor: number | null, draft: string | null, typedAt: number | null = null): Refusal | null {
   const out = io.output(id)
   const m = out ? lastPromptMark(out.raw) : null
@@ -211,7 +215,7 @@ export function promptRule(io: SwitchIO, id: string, floor: number | null, draft
   const line = screenAt(io, id, out.raw).promptLine(head)
   // zsh's word on the line, read only for a draft this gate typed: its latest buffer mark, printed since that key, and since that prompt
   // (bash, fish, PowerShell) or, for zsh (HOLD-C R8 P1), with no accepted or continuation mark after it, wherever the prompt mark is.
-  const b = draft === null || typedAt === null ? null : lastBufferMark(out.raw)
+  const b = typedAt === null ? null : lastBufferMark(out.raw)
   const fresh = b !== null && out.end - (out.raw.length - b.at) >= typedAt!
   const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null
   const n = draft === null ? -1 : [...draft].length
