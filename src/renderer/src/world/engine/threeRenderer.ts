@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, keepPose, stillWatch, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, groundTurns, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3, type CameraPose } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -810,6 +810,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /** Whether the camera moved from where the frame loop last found it moving (viewMath's stillWatch, poseMoved). */
   const cameraMoved = stillWatch()
+  /** The camera's pose just before the frame loop's own controls update: the glide is counted from it (drawFrame). */
+  const loopFrom: CameraPose = { pos: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 }, turn: { x: 0, y: 0, z: 0, w: 1 }, zoom: 1 }
   /** A camera moved since it was last put (setPose) is the hand's: the rig's flight and framing end there (taken). */
   function ownerCheck(): void {
     const p = setPose
@@ -4319,7 +4321,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // while what is left of the glide would still move it: the update just made spent the share f of it that timedUpdate
     // set, so (1 - f) / f times that step is still to come (none from an update that spent nothing). Damping is on in
     // every update of the loop's: only halt turns it off, for its own update.
+    // Only this update's own step is counted so, from the pose just before it (loopFrom): that is the step the share f
+    // was spent on, so it alone tells what is left. A move made since the last frame anywhere else has no glide after
+    // it: a wheel's dolly (OrbitControls applies it whole, in the wheel's own update), the wheel below a ratio of 1 and a
+    // position written outright. Counted 19.8 times over at 60 fps, as the step since the last frame was, a step of
+    // 1/20 of POSE_STILL from one kept a camera already at rest moving for a frame, drawn for nothing. It counts once,
+    // in the move from the pose last found moving (stillWatch); and of a glide still under way when it comes, this
+    // update spends its share as ever, so the glide is counted in full and never rests early.
     const turning = controls.autoRotate
+    keepPose(loopFrom, { pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })
     loopUpdate = true
     try {
       controls.update(dt)
@@ -4328,7 +4338,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     const spent = controls.dampingFactor
     const glide = spent > 0 ? (1 - spent) / spent : 0
-    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide) && !turning) moving = true
+    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true
     poseSet()
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()

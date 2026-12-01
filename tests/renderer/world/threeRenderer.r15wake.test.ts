@@ -242,10 +242,11 @@ describe("Round 15, the lead's survivor rest-no-quiet: the frames of a search th
     }
   }
 
-  // The hand's step against the frame loop's count of motion: cameraMoved counts the step since the last frame `tail`
-  // times over (stillWatch, the glide still to come), tail = (1 - f) / f with f = easeShare(CONTROLS_DAMPING_RATE, 16 ms)
-  // = 1 - 0.95 ** 0.96 = 0.0480, so 19.8. 1e-5 * 19.8 = 2.0e-4 is under POSE_STILL (1e-3); 1e-4 * 19.8 = 2.0e-3 is not.
-  // Both are under a pixel: no name moves (bareLine). The two tests hold the boundary on both sides.
+  // The hand's step against the frame loop's count of motion: a step written outright has no glide after it, so
+  // cameraMoved counts it once, from the pose last found moving (stillWatch: only the loop's own update's step is
+  // counted (1 - f) / f = 19.8 times over, Round 16). 1e-5 and 1e-4 are under POSE_STILL (1e-3); 2e-3 is not. All three
+  // are under a pixel: no name moves (bareLine). Counted 19.8 times over, as the step since the last frame was before
+  // Round 16, 1e-4 was motion (2.0e-3): a frame drawn for nothing after it.
   it('a search with every probe ray blocked, the loop running (reduced motion off) and no flight: a hand step of 1e-5, counted as no motion, ends it, framed only from the frame that found the hand', () => {
     handAfterSearch(1e-5, (r, at) => {
       // The hand's frame moved nothing and found the framing quiet: the rest is from it, not from the search's frames
@@ -256,15 +257,23 @@ describe("Round 15, the lead's survivor rest-no-quiet: the frames of a search th
     })
   })
 
-  it('pin: a hand step of 1e-4 after the same search, with the same tail, is motion: its frame holds the rest off, and the next frame, with no step, finds it', () => {
+  it('an outright 1e-4 write (instantaneous, not a hand) after the same search has no glide after it: counted once, under POSE_STILL, its frame finds the rest', () => {
     handAfterSearch(1e-4, (r, at) => {
-      // 1e-4 * 19.8 is past POSE_STILL: the hand's frame is `moving` (cameraMoved), so no rest yet, and with no search,
-      // flight, settle, change or moved name left, what holds it off is the frame (restHeld).
+      expect(held(r)).toBeNull()
+      expect(framed(r)).toBe(true)
+      expect(r.motionState().framedAt).toBeGreaterThan(at)
+    })
+  })
+
+  it('pin: a hand step of 2e-3 after the same search is motion: its frame holds the rest off, and the next frame, with no step, finds it', () => {
+    handAfterSearch(2e-3, (r, at) => {
+      // Past POSE_STILL once: the hand's frame is `moving` (cameraMoved), so no rest yet, and with no search, flight,
+      // settle, change or moved name left, what holds it off is the frame (restHeld).
       expect(held(r)).toBe('frame')
       expect(framed(r)).toBe(false)
       const hand = drawn(r)
       expect(hand).toBe(at + 1)
-      h.frames.step() // no step since the hand's frame: nothing of a glide counted, the pose the one last found moving
+      h.frames.step() // no step since the hand's frame: the pose the one last found moving
       expect(held(r)).toBeNull()
       expect(r.motionState().framedAt).toBeGreaterThan(hand)
     })
