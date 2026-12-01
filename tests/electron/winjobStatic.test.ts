@@ -1178,10 +1178,16 @@ ${TAG}`,
   })
   // B-1: a pinned definition's exact tokens inside a block (a nested function, a GCC extension) is not its definition.
   // A pin (refused at e0048b17 too, by the "{"-after-")" rule), so it asserts only that the audit refuses it.
+  const nested = mutateAll([['static void close_job(RunJob* job) {', '{ static void close_job(RunJob* job) {'],
+    ['static void finalize_job(', '} static void finalize_job(']])
   it('pin: a local function defined inside a block (a nested function) is refused', () => {
-    const nested = mutateAll([['static void close_job(RunJob* job) {', '{ static void close_job(RunJob* job) {'],
-      ['static void finalize_job(', '} static void finalize_job(']])
     expect(auditC(nested).filter((p) => !base.has(p)).length).toBeGreaterThan(0)
+  })
+  // The use pin refuses the nested case above on its own (the "{" changes close_job's context), so this case passes
+  // the nested text's own uses as the pin and checks that the file-scope (depth) rule still refuses it by itself.
+  it('pin: a local function defined inside a block, with its own uses pinned, is refused by the file-scope rule', () => {
+    const added = auditC(nested, usesOf(lex(nested).tokens)).filter((p) => !base.has(p))
+    expect(added.some((p) => /close_job must be defined once, at file scope/.test(p)), JSON.stringify(added)).toBe(true)
   })
 
   // Round 4a (F4a-1): the declaration look-back steps over "(" as well as "*", so a declarator in brackets counts. A
