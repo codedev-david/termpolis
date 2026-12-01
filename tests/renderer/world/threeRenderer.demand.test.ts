@@ -1324,16 +1324,18 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       v.r.perfBegin()
       const before = v.fits()
       const composed = gpu.composers[0].sizes.length
-      // Three resizes before a frame: the observer's calls fit nothing and leave the canvas at the buffer's size.
+      // Three resizes before a frame: the observer's calls fit nothing.
       for (const w of [790, 780, 770]) {
         resizeHost(h.host, w, 600)
         v.resized()
       }
       expect(v.fits()).toBe(before)
-      expect([v.r.canvas.style.width, v.r.canvas.style.height]).toEqual(['800px', '600px'])
+      // The canvas laid out at the box at once (the camera frames the box: a click and the names go by it).
+      expect([v.r.canvas.style.width, v.r.canvas.style.height]).toEqual(['770px', '600px'])
       expect(h.frames.pending()).toBe(1)
       const renders = rendererOf().renders.length
       h.frames.step()
+      expect(perf(v.r).stretchWorst).toBe(1) // the frame drawn into a buffer of the box's size: not stretched
       expect(v.fits()).toBe(before + 1) // one fit in the frame, at its last size
       expect(lastSize(rendererOf().sizes)).toEqual([770, 600])
       expect(gpu.composers[0].sizes).toHaveLength(composed + 1)
@@ -1345,6 +1347,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
         v.resized()
         const n = v.fits()
         h.frames.step()
+        expect(perf(v.r).stretchWorst).toBe(1)
         expect(v.fits()).toBe(n + 1)
         expect(lastSize(rendererOf().sizes)).toEqual([770 - k * 10, 600])
       }
