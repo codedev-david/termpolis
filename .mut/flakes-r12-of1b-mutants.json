@@ -1,0 +1,112 @@
+[
+  {
+    "id": "of1b-no-drain-message",
+    "file": "src/main/memoryClient.ts",
+    "find": "  if (t && mode === 'host') stopping = drainThenKill(t)",
+    "replace": "  if (t && mode === 'never') stopping = drainThenKill(t)",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "of1b-kill-before-ack",
+    "file": "src/main/memoryClient.ts",
+    "find": "    try { t.postMessage({ kind: 'drain' }) } catch",
+    "replace": "    try { t.postMessage({ kind: 'drain' }); t.kill() } catch",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "of1b-no-bound",
+    "file": "src/main/memoryClient.ts",
+    "find": "    const timer = setTimeout(() => draining?.end('timeout'), MEMORY_HOST_DRAIN_MS)",
+    "replace": "    const timer = undefined as unknown as ReturnType<typeof setTimeout>",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a host that never answers is killed once the bound runs out"
+    ]
+  },
+  {
+    "id": "of1b-will-quit-no-memory-wait",
+    "file": "src/main/index.ts",
+    "find": "    if (!memoryHostWaited && memoryHostGoing) {",
+    "replace": "    if (!memoryHostWaited && memoryHostGoing && process.platform === 'none') {",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit until the memory host has finished its writes"
+    ]
+  },
+  {
+    "id": "of1b-before-quit-drops-wait",
+    "file": "src/main/index.ts",
+    "find": "    try { memoryHostGoing = stopMemoryHost() } catch {}",
+    "replace": "    try { void stopMemoryHost() } catch {}",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit until the memory host has finished its writes"
+    ]
+  },
+  {
+    "id": "of1b-drain-skips-running-calls",
+    "file": "src/main/memoryHost.ts",
+    "find": "  while (running.size > 0) await Promise.all(running)",
+    "replace": "  while (running.size < 0) await Promise.all(running)",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a call still running when the quit comes"
+    ]
+  },
+  {
+    "id": "of1b-drain-skips-thread-pool",
+    "file": "src/main/memoryHost.ts",
+    "find": "  await offMainFiles.idle()\n  return { kind: 'drained' }",
+    "replace": "  return { kind: 'drained' }",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "of1b-exit-does-not-end-wait",
+    "file": "src/main/memoryClient.ts",
+    "find": "      if (draining?.from === t) draining.end('exited') //",
+    "replace": "      if (draining?.from === null) draining.end('exited') //",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a host that exits on its own while the quit waits"
+    ]
+  },
+  {
+    "id": "of1b-mac-will-quit-no-memory-wait",
+    "file": "src/main/index.ts",
+    "find": "    if (!memoryHostWaited && memoryHostGoing) {",
+    "replace": "    if (!memoryHostWaited && memoryHostGoing && process.platform !== 'darwin') {",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit for the memory host when the windows closed before before-quit"
+    ]
+  },
+  {
+    "id": "of1b-mac-before-quit-drops-wait",
+    "file": "src/main/index.ts",
+    "find": "    try { memoryHostGoing = stopMemoryHost() } catch {}",
+    "replace": "    try { void stopMemoryHost() } catch {}",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit for the memory host when the windows closed before before-quit"
+    ]
+  }
+]
