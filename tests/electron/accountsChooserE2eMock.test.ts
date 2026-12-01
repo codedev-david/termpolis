@@ -630,6 +630,111 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 
+      // HOLD-C R8, the lead's ruling on PSReadLine's prediction (R1 is the path c case above). PSReadLine 2.1 and later draws the rest of a
+      // line it predicts after the cursor (InlineView: the newest single-line history item that starts with the input, Prediction.Views.cs
+      // GetOneHistorySuggestion; ListView: a list under the line of those that contain it), display only: its buffer (GetBufferState) holds
+      // just what was typed. History is saved to disk and read by the next session, so a first switch meets it too (R2); its colour is the
+      // user's to set (R4); its view may be a list (R5). A draft of the user's own after the cursor is the line's, and the switch types
+      // nothing that edits it (R3). Windows PowerShell only: the shell whose PSReadLine the runner has.
+      const psrl = shell.shellType === 'powershell'
+      /** Runs one line at the shell and waits for `tag` it prints (the line builds it, so its own echo never shows it whole). */
+      const psRun = async (t: RealTerminal, cmd: string, tag: string): Promise<string> => {
+        t.write(`${cmd}; '${tag}' + ':' + 'done'\r`)
+        await t.until(() => t.screen().includes(`${tag}:done`), 30_000, `${tag} run`)
+        await sleep(700)
+        return t.screen()
+      }
+      /** Path c's two switch lines in one session, after `setup` ran at the shell. */
+      const pathC = async (setup: string, tag: string): Promise<void> => {
+        const { h, accounts } = world()
+        const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
+        for (const l of h.links) unlinkDir(l)
+        const t = await openShell(shell, h)
+        await psRun(t, setup, tag)
+        const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'codex')
+        await untilBox(t, 'the mock Codex composer')
+        prompt(t, start, 'a first turn')
+        await sleep(2500)
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
+          io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
+        })
+        expect(outcome, debug(t)).toMatchObject({ kind: 'fresh' })
+        expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
+      }
+
+      it.runIf(psrl)('R2: a first switch at a PowerShell whose saved history holds an earlier switch line resumes the rollout', async () => {
+        const { h, accounts } = world()
+        const t = await openShell(shell, h)
+        // An earlier session's switch line to the same profile, in the history file PSReadLine reads: what a user who switched before
+        // has on disk. The file is the test home's (HistorySavePath), read in by the next line's save, as another session's lines are.
+        const earlier = accountLine(shell.family, accountEnv(accounts.codexSide, 'codex'), `codex resume ${randomUUID()}`)
+        if ('refused' in earlier) throw new Error(earlier.refused)
+        const file = join(h.home, 'psrl-history.txt')
+        writeFileSync(file, `${earlier.line}\n`)
+        await psRun(t, `Set-PSReadLineOption -HistorySavePath '${file}'`, 'r2-path')
+        const seen = await psRun(t, `'r2-psrl:' + (Get-Module PSReadLine).Version + ':' + @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | Where-Object { $_.CommandLine -eq '${earlier.line.replace(/'/g, "''")}' }).Count`, 'r2-seed')
+        expect(seen, debug(t)).toMatch(/r2-psrl:2\.\d+\.\d+:1/)
+        const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'codex')
+        await untilBox(t, 'the mock Codex composer')
+        prompt(t, start, 'a first turn')
+        await sleep(2500)
+        const writes: string[] = []
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
+          io: ioOf(t, h, writes), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
+        })
+        expect(outcome, debug(t)).toMatchObject({ kind: 'switched', resumed: true })
+        expect(eventsOf(h, 'codex').find((e) => e.event === 'resume')).toMatchObject({ profile: '.codex-b' })
+      }, 120_000)
+
+      it.runIf(psrl)('R3: a draft of the user\'s with text after the cursor at a PowerShell prompt is refused, and stays exactly as it was', async () => {
+        const { h, accounts } = world()
+        const t = await openShell(shell, h)
+        const built = accountLine(shell.family, accountEnv(accounts.claudeMain, 'claude'), `claude --session-id ${SESSION}`)
+        if ('refused' in built) throw new Error(built.refused)
+        const start = launch(t, built.line, 'claude')
+        await untilBox(t, 'the mock Claude Code box')
+        prompt(t, start, 'a first turn')
+        await sleep(2500)
+        t.write('/exit\r')
+        await t.until(() => /Resume this session with:/.test(t.screen()) && t.screen().trimEnd().split('\n').length > 3, 20_000, 'the exit hint')
+        await sleep(1500)
+        // The user's own words at the prompt, the cursor moved back to its start (Home): all of the line is after the cursor.
+        const draft = "'r3' + '-kept'"
+        t.write(draft)
+        await t.until(() => t.screen().includes(draft), 15_000, 'the draft echoed')
+        t.write('\x1b[H')
+        await sleep(1500)
+        const writes: string[] = []
+        const projectsA = join(h.home, '.claude', 'projects')
+        const projectsB = join(h.claudeSide, 'projects')
+        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.claudeSide.id, shellType: shell.shellType }, {
+          io: ioOf(t, h, writes), target: accounts.claudeSide, agent: 'claude', source: accounts.claudeMain, start, sessionId: SESSION, newSessionId: () => randomUUID(), record: () => undefined,
+          hasTranscript: (id) => findTranscript([projectsA, projectsB], id) !== null,
+          carry: (id) => ({ carried: carryTranscript([projectsA], projectsB, id, Date.now()).kind === 'carried' }),
+        })
+        expect(outcome.kind, debug(t)).not.toBe('switched')
+        expect(eventsOf(h, 'claude').filter((e) => e.event === 'start'), debug(t)).toHaveLength(1)
+        // No key that edits a line went out: no character, Enter, Backspace, Esc, Ctrl+U or Ctrl+C. A modified F5 to F12 is allowed, as a
+        // key PSReadLine leaves unbound inserts nothing (ReadLine.cs ProcessOneKey: SelfInsert returns on a key with no character).
+        expect(writes.join('').replace(/\x1b\[(?:1[5-9]|2[0-4]);[2-8]~/g, ''), debug(t)).toBe('')
+        // The draft is still the whole line, the cursor where the user left it: entered now, it runs as the user typed it.
+        t.write('\r')
+        await t.until(() => t.screen().includes('r3-kept'), 15_000, 'the draft run')
+        expect(t.screen(), debug(t)).not.toMatch(/CommandNotFound|ParserError|Unexpected token/)
+      }, 120_000)
+
+      it.runIf(psrl)('R4: path c at a PowerShell whose prediction has its own colour starts a new session', async () => {
+        await pathC('Set-PSReadLineOption -Colors @{ InlinePrediction = "$([char]27)[36m" }', 'r4-colour')
+      }, 120_000)
+
+      it.runIf(psrl)('R5: path c at a PowerShell whose prediction is a list starts a new session', async () => {
+        await pathC('Set-PSReadLineOption -PredictionViewStyle ListView', 'r5-list')
+      }, 120_000)
+
       it.skipIf(cmd)('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
         const { h } = world()
         const t = await openShell(shell, h)
