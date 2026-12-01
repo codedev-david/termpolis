@@ -721,8 +721,8 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       const held = (w: number): number => {
         resized(w, 600)
         expect(n.count(), `${w}: the resize`).toBe(0)
-        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
-        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)
+        h.frames.step() // the frame fits the buffer
+        vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1) // the settle checks the look
         return n.count()
       }
       r.draw(smallCity(), smallText(), false) // the city laid out again (the framing landed: nothing asked again)
@@ -858,7 +858,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     r.dispose()
   })
 
-  /** The size held: the settle's fit after BUFFER_SETTLE_MS, then the look's check in a task of its own (a 0 ms timer, 1 ms on the fake clock). */
+  /** The size held: the settle's check of the look after BUFFER_SETTLE_MS (the buffer fitted by the frames already), 1 ms over. */
   const HELD_MS = BUFFER_SETTLE_MS + 1
 
   /**
@@ -964,32 +964,25 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('the settle fits the buffer in one task and checks the look in the next: a resize between them puts the check off, and once checked a panel change is checked at once', async () => {
+  it('the frames fit the buffer while the divider moves and the settle only checks the look, in one task once the size holds: a resize before it puts the check off, and once checked a panel change is checked at once', async () => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
       dragTo440(r, resized)
       expect(n.count()).toBe(0)
-      // The fit's task (the drag's last resize 10 ms ago): the buffer fitted and nothing more, the look's check (its
-      // search) left to a task of its own.
-      expect(vi.getTimerCount()).toBe(1)
-      vi.advanceTimersToNextTimer()
+      // Fitted by the drag's frames, each before it drew; the look's check (its search) left to the settle.
       expect(r.canvas.width / r.canvas.height).toBeCloseTo(440 / 600, 2)
-      expect(n.count()).toBe(0)
-      expect(vi.getTimerCount()).toBe(1) // the check, still owed
-      // The divider moves on before the check's task: the check is put off with the settle, never run at a size passed on the way.
+      expect(vi.getTimerCount()).toBe(1) // the settle, the check owed
+      // The divider moves on before the settle: the check is put off with it, never run at a size passed on the way.
       resized(430, 600)
       h.frames.step()
+      expect(r.canvas.width / r.canvas.height).toBeCloseTo(430 / 600, 2)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS - 1)
       settle()
       expect(n.count()).toBe(0)
       expect(r.screenPoint('p')).toBeNull()
-      // The size holds: the fit's task, then the check's; the look searches again.
-      vi.advanceTimersToNextTimer()
-      settle()
-      expect(n.count()).toBe(0)
-      expect(vi.getTimerCount()).toBe(1)
+      // The size holds: the settle's one task checks the look, which searches again.
       vi.advanceTimersToNextTimer()
       settle()
       expect(n.count()).toBeGreaterThan(0)
@@ -1091,16 +1084,15 @@ describe('threeRenderer line close-up, kept across resizes', () => {
 
   // Round 10, Codex (MINOR threeRenderer.ts:2642): the host hidden after the fit, the check's task ran before the
   // ResizeObserver told of it and searched at the old size. R10-5: the check reads the host when it runs.
-  it('the host hidden between the fit and the check, the observer not yet told: no search, the check still owed, and run once the host is back at the fitted size', async () => {
+  it('the host hidden after the fit and before the settle, the observer not yet told: no search, the check still owed, and run once the host is back at the fitted size', async () => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
-      dragTo440(r, resized)
-      vi.advanceTimersToNextTimer() // the fit's task
+      dragTo440(r, resized) // fitted by its frames
       expect(n.count()).toBe(0)
       resizeHost(h.host, 0, 0) // the pane hidden: the observer is told after the next task
-      vi.advanceTimersToNextTimer() // the check's task
+      vi.advanceTimersToNextTimer() // the settle's task
       settle()
       expect(n.count()).toBe(0) // nothing searched at a size the host no longer has
       expect(vi.getTimerCount()).toBe(1) // the settle armed again, the check still owed
@@ -1122,15 +1114,14 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   })
 
   // Its width or its height alone (440x600 fitted).
-  it.each([[430, 600], [440, 590]])('the host resized to %ix%i between the fit and the check, the observer not yet told: no search at the fitted size, the check owed until the new size holds', async (w, ht) => {
+  it.each([[430, 600], [440, 590]])('the host resized to %ix%i after the fit and before the settle, the observer not yet told: no search at the fitted size, the check owed until the new size holds', async (w, ht) => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
-      dragTo440(r, resized)
-      vi.advanceTimersToNextTimer() // the fit's task, at 440x600
+      dragTo440(r, resized) // fitted by its frames, at 440x600
       resizeHost(h.host, w, ht) // the divider moves on: the observer is told after the next task
-      vi.advanceTimersToNextTimer() // the check's task
+      vi.advanceTimersToNextTimer() // the settle's task
       settle()
       expect(n.count()).toBe(0)
       expect(vi.getTimerCount()).toBe(1)
@@ -1151,26 +1142,27 @@ describe('threeRenderer line close-up, kept across resizes', () => {
 
   // Round 11, Codex (MEDIUM R10-5, threeRenderer.ts:2635-2649): the fit's timer fitted the buffer at the size it was
   // armed for when the host had been hidden or resized since, the observer not yet told (a fit clears the buffer: a
-  // blank canvas until the next redraw). R11-4: the fit reads the host when it runs, and is armed again instead.
-  it.each([[0, 0], [430, 600], [440, 500]])('the host at %ix%i when the fit\'s timer runs, the observer not yet told: no fit and no search, the settle armed again; back at the size armed for, it fits and checks', async (w, ht) => {
+  // blank canvas until the next redraw). R11-4 read the host when the timer ran. The buffer is now fitted only by a
+  // frame, which draws into it at once; the settle fits nothing, and with the host moved on it checks nothing either.
+  it.each([[0, 0], [430, 600], [440, 500]])('the host at %ix%i when the settle runs, the observer not yet told: no fit and no search, the settle armed again; back at the size fitted, it checks', async (w, ht) => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
       dragTo440(r, resized)
-      const stretched = r.canvas.width // the buffer the drag stretched, not yet fitted to 440
-      expect(stretched).not.toBe(440)
+      expect(r.canvas.width).toBe(440) // fitted by the drag's frames
+      const fits = r.canvas.width
       resizeHost(h.host, w, ht) // hidden or moved on: the observer is told after the next task
-      vi.advanceTimersToNextTimer() // the fit's task
+      vi.advanceTimersToNextTimer() // the settle's task
       settle()
-      expect(r.canvas.width).toBe(stretched) // nothing fitted at a size the host no longer has
+      expect(r.canvas.width).toBe(fits) // nothing fitted by the settle
       expect(n.count()).toBe(0)
-      expect(vi.getTimerCount()).toBe(1) // armed again, the fit and the check still owed
+      expect(vi.getTimerCount()).toBe(1) // armed again, the check still owed
       vi.advanceTimersByTime(HELD_MS * 3)
       settle()
-      expect(r.canvas.width).toBe(stretched)
+      expect(r.canvas.width).toBe(fits)
       expect(n.count()).toBe(0)
-      // Back at the size it was armed for before the observer ever told: the fit, then the owed check.
+      // Back at the size fitted before the observer ever told: the owed check.
       resizeHost(h.host, 440, 600)
       vi.advanceTimersByTime(HELD_MS)
       settle()
@@ -1188,16 +1180,15 @@ describe('threeRenderer line close-up, kept across resizes', () => {
   // shows, its size unchanged, and the look guard searched it. R11-4: a host hidden by its style is hidden as one 1 by 1
   // is: no fit, no check, no search, whether by the settle, a panel's change or a pane shown again; the settle stays
   // owed, and runs once the host shows.
-  it("a host hidden by visibility between the fit's task and the check's: no search, the check armed again; shown, it checks", async () => {
+  it("a host hidden by visibility after the fit and before the settle: no search, the check armed again; shown, it checks", async () => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
       dragTo440(r, resized)
-      vi.advanceTimersToNextTimer() // the fit's task
-      expect(r.canvas.width).toBe(440)
-      h.host.style.visibility = 'hidden' // the flat map shown before the check's task
-      vi.advanceTimersToNextTimer() // the check's task
+      expect(r.canvas.width).toBe(440) // fitted by the drag's frames
+      h.host.style.visibility = 'hidden' // the flat map shown before the settle
+      vi.advanceTimersToNextTimer() // the settle's task
       settle()
       expect(n.count()).toBe(0)
       expect(r.screenPoint('p')).toBeNull()
@@ -1263,17 +1254,17 @@ describe('threeRenderer line close-up, kept across resizes', () => {
     }
   })
 
-  it('a host hidden by visibility, its size unchanged: no fit and no search by the settle; shown again, the settle fits and checks', async () => {
+  it('a host hidden by visibility, its size unchanged: no search by the settle; shown again, the settle checks', async () => {
     const n = searches()
     const { r, resized } = await dragged(800, 600)
     try {
       n.count()
       dragTo440(r, resized)
-      const stretched = r.canvas.width
+      expect(r.canvas.width).toBe(440) // fitted by the drag's frames
       h.host.style.visibility = 'hidden' // the flat map shown
       vi.advanceTimersByTime(HELD_MS * 3)
       settle()
-      expect(r.canvas.width).toBe(stretched)
+      expect(r.canvas.width).toBe(440)
       expect(n.count()).toBe(0)
       expect(vi.getTimerCount()).toBe(1) // still owed
       h.host.style.visibility = '' // the world shown again
@@ -1282,7 +1273,6 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       expect(r.canvas.width).toBe(440)
       expect(n.count()).toBeGreaterThan(0)
       for (const id of ['p', 'q']) expect(r.screenPoint(id), `${id} at 440x600`).not.toBeNull()
-      expect(vi.getTimerCount()).toBe(0)
       expect(vi.getTimerCount()).toBe(0)
     } finally {
       r.dispose()
@@ -2244,6 +2234,7 @@ describe('threeRenderer line close-up, kept across resizes', () => {
       }, smallText(), false)
       settle()
       resized(400, 600)
+      h.frames.step()
       vi.advanceTimersByTime(HELD_MS)
       settle()
       look(r, [0, 40, 120], [0, 0, 0])

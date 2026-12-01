@@ -577,9 +577,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /**
    * Drawn in software: the fence put in after the last frame drawn (signalled once the GPU has finished drawing it),
    * and the time the looping motions alone wait from one frame to the next (softwareLoopGap of the last frame's cost).
-   * A context with no fences (WebGL 1) keeps SOFTWARE_LOOP_MS. A settled buffer fit puts one in too, so the frame
-   * after it waits for the GPU to finish the new buffer rather than blocking the page on it (that frame is a change's,
-   * drawn once the fence signals, and its own fence sets the pace again).
+   * A context with no fences (WebGL 1) keeps SOFTWARE_LOOP_MS. A resize's buffer fit (fitToBox) puts one in too, so
+   * the frame into the new buffer waits for the GPU to make it rather than blocking the page on it (that frame is a
+   * change's, drawn once the fence signals, and its own fence sets the pace again).
    */
   let fence: WebGLSync | null = null
   /** When the fence was put in (performance.now). */
@@ -599,6 +599,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dropFence(true)
     fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
     fencedAt = performance.now()
+  }
+  /**
+   * On a GPU: the fence put in after the last buffer fit of a drawn view's resize (fitToBox), signalled once the GPU has
+   * made the new buffer, and when it was put in (performance.now). The next fit, and the frames, wait for it
+   * (fitInFlight): it is polled once a frame and never waited on (no clientWaitSync, no finish), so the page's thread
+   * never waits for the GPU. Drawn in software, the frame's own fence does this (putFence).
+   */
+  let fitSync: WebGLSync | null = null
+  let fitSyncAt = 0
+  /** Forgets the fit's fence (deleted while the context is there to delete it). */
+  const dropFitSync = (deleted: boolean): void => {
+    if (fitSync && deleted) fences().deleteSync(fitSync)
+    fitSync = null
   }
   /**
    * The pixel ratio for the view's size: the tier's share of the screen's (tierPixelRatio: High at most 2 inside a 4K
@@ -621,6 +634,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const pixelRatio = (): number => fullRatio() * shrinkScale
   /** The size and pixel ratio the drawing buffer has now (fitBuffer). */
   const shown = { width, height, ratio: pixelRatio() }
+  /** A drawn view was resized and its buffer is not yet fitted to the box: the next frame fits it before it draws (animate, fitToBox). */
+  let fitOwed = false
   renderer.setPixelRatio(shown.ratio)
   renderer.setSize(width, height)
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -638,6 +653,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     e.preventDefault()
     lost = true
     dropFence(false) // its context is gone, and the fence with it
+    dropFitSync(false)
     cancelAnimationFrame(raf)
     raf = 0
     rig.land()
@@ -3238,6 +3254,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * old size needs, too), one that goes up does so after.
    */
   const fitBuffer = (): void => {
+    fitOwed = false // fitted to the box as it is now
     breakChain() // a new buffer: the next frames redraw at its size
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
     const ratio = pixelRatio()
@@ -3268,8 +3285,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   fitShrunk() // the buffer made at build
   /**
    * A resize's own cost, the longest kept (resizeWorstMs) and how many were timed (resizeCount): the work the observer's call does before the next frame can
-   * be drawn (the canvas stretched, the labels, the city's fit and the camera's framing; the buffer is fitted later, by
-   * fitBufferFor's timer, and is not counted). Only once the view has drawn: the
+   * be drawn (the labels, the city's fit and the camera's framing; the buffer is fitted later, in the next frame
+   * (fitToBox), and is not counted). Only once the view has drawn: the
    * observer's first call, on open, is the first frame's to time. Inside a frame-time window each one is named on the
    * page's timeline too (RESIZE_MEASURE), for a trace to time on the thread's clock.
    */
@@ -3285,9 +3302,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   /**
    * The drawing buffer for a new size: at once before the view has drawn, or from or to an empty view (a pane hidden or
-   * shown again: there is no picture to stretch); otherwise the canvas shows the buffer it has stretched over the new
-   * size (the camera already frames the new shape, so nothing is drawn out of proportion, only a little soft) and the
-   * buffer is fitted when the size has held for BUFFER_SETTLE_MS.
+   * shown again: there is no picture to stretch); otherwise the buffer is owed its fit (fitOwed), made in the next
+   * frame before it draws (animate, fitToBox): at most once a frame, at the last size the frame's resizes came to, and
+   * no frame is drawn stretched over a buffer of another size (lead 2026-12-01, ruling (b)). The look is checked once
+   * the size has held for BUFFER_SETTLE_MS (armSettle).
    */
   // (The settle's handle is the 'settle' slot of the renderer's timers: arm, disarm.)
   /** A span of the renderer's work, named for the page's timeline (BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE): a page without User Timing goes without. */
@@ -3311,23 +3329,50 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return drawn && Math.min(width, height) > 1
     }
     breakChain() // the next frames draw the new shape: not a frame of the old one
+    // The canvas is laid out at the box at once (the camera frames the box already), so a click, a point on screen and
+    // the names go by the box until the frame fits the buffer to it; no frame is drawn before that fit (animate).
     renderer.domElement.style.width = `${width}px`
     renderer.domElement.style.height = `${height}px`
+    fitOwed = true
+    wake()
     armSettle()
     return false
   }
   /**
-   * Once the size has held for BUFFER_SETTLE_MS: the buffer fitted, only to a size or ratio it does not have (a new
-   * pixel ratio may have fitted it to this size already, and each fit clears it, a blank frame), and the look checked
-   * (settleCheck) either way, in a task of its own right after the fit's. The check measures the world again (10 to 30
-   * ms of the thread on the runners, a new search 66 to 179) and kept in the fit's task it made that task the check's
-   * too: the fit's own work stays the fit's (BUFFER_FIT_MEASURE's task), the check is a task like any other. Until the
-   * check has run the settle is still pending (timers.settle): a resize puts both off, a new pixel ratio or tier puts the
-   * check off again (onRatio, setTier), and a panel's change only re-aims (reframe). The fit and the check each read the
-   * host when they run: hidden (display none, visibility hidden, or 1 by 1), or at a size other than the one armed for
-   * or fitted (the observer not yet told of a change, Round 10 and 11, Codex: a fit at a stale size leaves the canvas
-   * blank until a redraw), nothing is fitted or searched and the settle is armed again, the check still owed. It is
-   * named on the page's timeline (LOOK_CHECK_MEASURE), its own and wall time logged apart by the drag check.
+   * The buffer fitted to the box a drawn view's resizes came to, in the frame, before it draws (animate): only to a
+   * size or ratio it does not have (a new pixel ratio may have fitted it to this size already, and each fit clears it).
+   * Named on the page's timeline in a frame-time window (BUFFER_FIT_MEASURE), as a resize is. The GPU makes the new
+   * buffer after the call returns, and nothing waits for it here: drawn in software the frame's fence is put in after
+   * it (putFence, so the frame into it waits for the GPU as any frame does), on a GPU a fence of its own (fitSync,
+   * polled by fitInFlight). The fit itself is made only once the last is done (animate): a fit while the GPU is still
+   * drawing a frame blocks the page's thread until it has (the attribution runs of 2026-12-01: 30 to 201 ms of a 54 to
+   * 238 ms fit waited on the GPU on the Linux runners).
+   */
+  const fitToBox = (): void => {
+    fitOwed = false
+    if (width === shown.width && height === shown.height && pixelRatio() === shown.ratio) return
+    const start = performance.now()
+    fitBuffer()
+    if (bench) nameSpan(BUFFER_FIT_MEASURE, start, performance.now())
+    if (software) {
+      putFence()
+      return
+    }
+    const gl = fences()
+    if (typeof gl.fenceSync !== 'function') return // WebGL 1: no fence, the next fit goes on at once
+    fitSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    fitSyncAt = performance.now()
+  }
+  /**
+   * Once the size has held for BUFFER_SETTLE_MS: the look checked (settleCheck), the buffer already fitted by the
+   * frames (fitToBox). The check measures the world again (10 to 30 ms of the thread on the runners, a new search 66 to
+   * 179), a task of its own. Until it has run the settle is still pending (timers.settle): a resize puts it off, a new
+   * pixel ratio or tier puts it off again (onRatio, setTier), and a panel's change only re-aims (reframe). It reads the
+   * host when it runs: hidden (display none, visibility hidden, or 1 by 1), at a size other than the one fitted (the
+   * observer not yet told of a change, Round 10 and 11, Codex), or with its fit still owed (no frame since the size: the
+   * loop paused, or the GPU still making the last buffer), nothing is searched and the settle is armed again, the check
+   * still owed (so it stays pending for whatever reads it: recheck, lookSlice, onRatio, setTier, restHeld). It is named
+   * on the page's timeline (LOOK_CHECK_MEASURE), its own and wall time logged apart by the drag check.
    * So a search under way never lands while a divider is dragged without pause: each resize pauses it and arms the
    * settle afresh, and it goes on, begun again at the size that held (onePose), only once the size has held for
    * BUFFER_SETTLE_MS. That is by design (Codex R15, the lead's ruling): a look fitted to a size the drag passes through
@@ -3335,31 +3380,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const armSettle = (): void => {
     arm('settle', () => {
-      const [w0, h0] = size()
-      if (hidden() || w0 !== width || h0 !== height) {
+      const [w, h] = size()
+      if (hidden() || fitOwed || w !== shown.width || h !== shown.height) {
         armSettle()
         return
       }
-      if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) {
-        const start = performance.now()
-        fitBuffer()
-        nameSpan(BUFFER_FIT_MEASURE, start, performance.now())
-        // Drawn in software, the first frame into the new buffer would wait for the GPU process to make it, with the
-        // frames it still has to draw, inside the page's own frame (150 to 190 ms on the Linux runners, right after the
-        // fit's task): it waits for this fence instead, held back as any frame is while the GPU is busy (animate).
-        if (software) putFence()
-      }
-      arm('settle', () => {
-        const [w, h] = size()
-        if (hidden() || w !== shown.width || h !== shown.height) {
-          armSettle()
-          return
-        }
-        const start = performance.now()
-        settleCheck()
-        nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
-        wake()
-      }, 0)
+      const start = performance.now()
+      settleCheck()
+      nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
       wake()
     }, BUFFER_SETTLE_MS)
   }
@@ -3429,7 +3457,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const onRatio = (): void => {
     watchRatio()
     // A resize's settle still pending owes the look its check: the settle is put off again, never dropped (the buffer,
-    // fitted here, is not fitted again by it unless the size changes before it).
+    // fitted here, owes no frame a fit unless the size changes again: fitBuffer).
     const owed = timers.settle !== null
     disarm('settle')
     fitBuffer()
@@ -3937,6 +3965,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return true
   }
   /**
+   * On a GPU: whether the GPU is still making the buffer of the last fit (fitSync not signalled, and SOFTWARE_FENCE_MAX_MS
+   * not yet gone by), read without waiting. Once it has, the fence is deleted.
+   */
+  function fitInFlight(now: number): boolean {
+    if (!fitSync) return false
+    const gl = fences()
+    if (gl.getSyncParameter(fitSync, gl.SYNC_STATUS) !== gl.SIGNALED && now - fitSyncAt < SOFTWARE_FENCE_MAX_MS) return true
+    dropFitSync(true)
+    return false
+  }
+  /**
    * Something changed: frames are drawn until it settles. Asks for a frame unless one is asked for already, or
    * nothing may draw (paused, lost, disposed, still being built).
    */
@@ -3980,21 +4019,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // the looping motions moving and no change since, until loopGap after the last (the clock keeps the wall time,
     // so the motions keep their speed).
     const now = performance.now()
-    if (software) {
-      const busy = !lastDrawn(now)
-      if (busy || (loopOnly && !changed && now - drawnAt < loopGap)) {
-        // A wait for the GPU is part of the next frame's time; a frame held back to loopGap's pace is not a slow one.
-        if (!busy) chained = false
-        // A panel opened, moved or shut over the map meanwhile: the names keep off it now, as the page lays them out
-        // (the GPU draws none of them), rather than showing through it until the wait is over, which drawn in software
-        // takes seconds (an answer's card at 5120x2880 on the Linux runners, world-responsive's locked-note test).
-        if (namesStale) {
-          showNames()
-          labelRenderer.render(scene, camera)
-        }
-        raf = requestAnimationFrame(animate)
-        return
+    let busy = software && !lastDrawn(now)
+    // A drawn view resized since the last frame: its buffer is fitted to the box now, before the frame draws, once
+    // whatever the resizes since (fitToBox). Only once the GPU is done with the last frame (drawn in software) or the
+    // last fit (on a GPU), both read without waiting: a fit made while the GPU is still busy blocks the page's thread
+    // until it is not. Until then no frame is drawn either (it would be stretched over the old buffer), and the loop
+    // asks again next frame. Drawn in software, the frame into the new buffer waits for the GPU to make it (its fence).
+    if (fitOwed && !busy && !fitInFlight(now)) {
+      fitToBox()
+      busy = software && !lastDrawn(now)
+    }
+    if (fitOwed || busy || (software && loopOnly && !changed && now - drawnAt < loopGap)) {
+      // A wait for the GPU is part of the next frame's time; a frame held back to loopGap's pace is not a slow one.
+      if (!fitOwed && !busy) chained = false
+      // A panel opened, moved or shut over the map meanwhile: the names keep off it now, as the page lays them out
+      // (the GPU draws none of them), rather than showing through it until the wait is over, which drawn in software
+      // takes seconds (an answer's card at 5120x2880 on the Linux runners, world-responsive's locked-note test).
+      if (namesStale) {
+        showNames()
+        labelRenderer.render(scene, camera)
       }
+      raf = requestAnimationFrame(animate)
+      return
     }
     const gap = now - lastFrameAt
     lastFrameAt = now
@@ -4491,8 +4537,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     setTier(t) {
       if (disposed || t === look) return
       look = t
-      // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
-      // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
+      // A buffer owed its fit is fitted here, once (no frame fits it again); a resize's settle still pending owes the
+      // look its check, so it is put off again, never dropped (as onRatio).
       const owed = timers.settle !== null
       disarm('settle')
       if (TIER_LOOK[t].composer && !composer) buildComposer()
@@ -4539,8 +4585,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       raf = 0
       cancelAnimationFrame(startRaf) // not started yet: it never will be
       dropFence(true)
+      dropFitSync(true)
       ro?.disconnect()
-      disarm('settle') // a buffer waiting to be fitted never is
+      disarm('settle') // a look waiting to be checked never is
       dropLook() // nor is a search under way applied
       dropRatioQuery()
       dropContextListeners()

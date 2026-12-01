@@ -931,7 +931,7 @@ describe('threeRenderer: a 4K canvas is never blank (look spec 5.3)', () => {
     try {
       resizeHost(h.host, 1920, 1080) // a size the buffer does not have (the same size again is not fitted)
       ro.fire()
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS) // the view has drawn: its buffer is fitted once the size holds
+      h.frames.step() // the view has drawn: its buffer is fitted in the next frame
     } finally {
       vi.useRealTimers()
     }
@@ -1276,12 +1276,12 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
   }
   const lastSize = (xs: Array<[number, number]>): [number, number] => xs[xs.length - 1]
 
-  it('a resize once the view has drawn stretches the buffer it has, and fits it once the size holds (a divider dragged resizes every frame)', () => {
+  it('resizes with no frame between them (the observer quicker than the frames) are fitted once, in the next frame, at the last size; the settle that follows fits nothing', () => {
     const v = drawnView()
     try {
       const before = v.fits()
       const composed = gpu.composers[0].sizes.length
-      // Thirty resizes 10 ms apart, as a dragged divider gives: the canvas is stretched to each, no buffer is fitted.
+      // Thirty resizes 10 ms apart and no frame: the canvas is laid out at each box, no buffer is fitted.
       for (let k = 1; k <= 30; k++) {
         resizeHost(h.host, 800 - k * 10, 600)
         v.resized()
@@ -1290,18 +1290,22 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       }
       expect(v.fits()).toBe(before)
       expect(gpu.composers[0].sizes).toHaveLength(composed)
-      // The size holds: the buffer is fitted to it once, the composer's with it, and a frame is drawn at it.
-      settle(h.frames)
-      expect(h.frames.pending()).toBe(0) // the loop sleeps: only the fit wakes it
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS - 11)
-      expect(v.fits()).toBe(before)
-      vi.advanceTimersByTime(1)
+      expect(h.frames.pending()).toBe(1)
+      // The next frame fits the buffer once, the composer's with it, and draws into it.
+      const drawn = frames(v.r)
+      h.frames.step()
       expect(v.fits()).toBe(before + 1)
       expect(lastSize(rendererOf().sizes)).toEqual([500, 600])
       expect(lastSize(gpu.composers[0].sizes)).toEqual([500, 600])
-      expect(h.frames.pending()).toBe(1)
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 4)
+      expect(frames(v.r)).toBe(drawn + 1)
+      settle(h.frames)
+      expect(h.frames.pending()).toBe(0) // the loop sleeps
       expect(v.fits()).toBe(before + 1)
+      // The size holds: the settle checks the look (a frame), and fits nothing more.
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 4)
+      settle(h.frames)
+      expect(v.fits()).toBe(before + 1)
+      expect(perf(v.r).stretchWorst).toBe(1)
     } finally {
       v.done()
     }
@@ -1324,13 +1328,14 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       v.r.perfBegin()
       const before = v.fits()
       const composed = gpu.composers[0].sizes.length
-      // Three resizes before a frame: the observer's calls fit nothing and leave the canvas at the buffer's size.
+      // Three resizes before a frame: the observer's calls fit nothing.
       for (const w of [790, 780, 770]) {
         resizeHost(h.host, w, 600)
         v.resized()
       }
       expect(v.fits()).toBe(before)
-      expect([v.r.canvas.style.width, v.r.canvas.style.height]).toEqual(['800px', '600px'])
+      // The canvas laid out at the box at once (the camera frames the box: a click and the names go by it).
+      expect([v.r.canvas.style.width, v.r.canvas.style.height]).toEqual(['770px', '600px'])
       expect(h.frames.pending()).toBe(1)
       const renders = rendererOf().renders.length
       h.frames.step()
@@ -1405,6 +1410,123 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
+  it('on a GPU, a fit whose fence has not signalled by SOFTWARE_FENCE_MAX_MS holds nothing more: the next fit goes on, and the fence is deleted', () => {
+    gpu.fences.on = true
+    gpu.fences.signalAfter = null
+    const v = drawnView()
+    try {
+      const before = v.fits()
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1)
+      const first = gpu.fences.made[gpu.fences.made.length - 1]
+      resizeHost(h.host, 690, 600)
+      v.resized()
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1) // held
+      h.frames.advance(SOFTWARE_FENCE_MAX_MS)
+      h.frames.step()
+      expect(v.fits()).toBe(before + 2) // the cap gone by: fitted
+      expect(lastSize(rendererOf().sizes)).toEqual([690, 600])
+      expect(gpu.fences.live.has(first)).toBe(false)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+    } finally {
+      v.done()
+    }
+  })
+
+  it('on a GPU, a fit in flight when the context is lost holds no fit after the restore (its fence went with the context)', () => {
+    gpu.fences.on = true
+    gpu.fences.signalAfter = null
+    const v = drawnView()
+    try {
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      h.frames.step()
+      const live = gpu.fences.live.size
+      v.r.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+      expect(gpu.fences.live.size).toBe(live) // not deleted: its context is gone
+      v.r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+      settle(h.frames)
+      const before = v.fits()
+      resizeHost(h.host, 680, 600)
+      v.resized()
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1) // the lost fence is not polled: the fit goes on at once
+      expect(lastSize(rendererOf().sizes)).toEqual([680, 600])
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+    } finally {
+      v.done()
+    }
+  })
+
+  it('a view paused with its fit owed keeps its settle put off (no check of a look at a buffer not fitted), and the frame after the restart fits it, then the settle checks the look', () => {
+    const v = drawnView()
+    const measure = vi.spyOn(performance, 'measure')
+    const checks = (): number => measure.mock.calls.filter((c) => c[0] === LOOK_CHECK_MEASURE).length
+    try {
+      v.r.setPaused(true)
+      const before = v.fits()
+      resizeHost(h.host, 640, 600)
+      v.resized()
+      expect(h.frames.pending()).toBe(0) // paused: no frame asked for
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 3)
+      expect(checks()).toBe(0)
+      expect(v.fits()).toBe(before)
+      expect(vi.getTimerCount()).toBeGreaterThan(0) // the settle armed again, still owed
+      v.r.setPaused(false)
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1)
+      expect(lastSize(rendererOf().sizes)).toEqual([640, 600])
+      settle(h.frames)
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(checks()).toBe(1)
+    } finally {
+      measure.mockRestore()
+      v.done()
+    }
+  })
+
+  // Drawn in software the GPU may still be drawing the last frame when the divider moves: the frame's fence (lastDrawn)
+  // holds the fit as it holds a frame, polled each frame with no wait, until it signals (or SOFTWARE_FENCE_MAX_MS).
+  it('drawn in software, a frame fence still unsignalled N frames on holds the fit and the frames, and the page never waits for it', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 0
+    const v = drawnView()
+    try {
+      gpu.fences.signalAfter = null // from now on the GPU finishes nothing
+      v.r.setTier('low') // a change: a frame drawn, its fence put in
+      h.frames.step()
+      const before = v.fits()
+      const drawn = frames(v.r)
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      const N = 12
+      for (let k = 1; k <= N; k++) {
+        h.frames.step()
+        expect(v.fits()).toBe(before) // no fit while the last frame is in flight
+        expect(h.frames.pending()).toBe(1) // polled again next frame
+      }
+      expect(frames(v.r)).toBe(drawn)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+      gpu.fences.signalAfter = 0
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1)
+      expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
+      expect(frames(v.r)).toBe(drawn + 1) // the fit's own fence signalled at once: drawn into it in the same frame
+      expect(perf(v.r).stretchWorst).toBe(1)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+    } finally {
+      v.done()
+    }
+  })
+
   it('a pane hidden (a 1 by 1 view) or shown again has its buffer fitted at once: there is no picture to stretch', () => {
     const v = drawnView()
     try {
@@ -1439,8 +1561,9 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       queries[queries.length - 1]() // the window moved to another display
       expect(v.fits()).toBe(before + 1)
       expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
+      settle(h.frames)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
-      expect(v.fits()).toBe(before + 1)
+      expect(v.fits()).toBe(before + 1) // no frame and no timer fits it again
       resizeHost(h.host, 650, 600)
       v.resized()
       v.r.dispose()
@@ -1452,7 +1575,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
-  it('a settle after a new pixel ratio already fitted the buffer to the size fits it only for a size or ratio it does not have: the observer reporting the same size again fits nothing more (each fit clears the buffer)', () => {
+  it('a frame after a new pixel ratio already fitted the buffer to the size fits it only for a size or ratio it does not have: the observer reporting the same size again fits nothing more (each fit clears the buffer)', () => {
     const queries: Array<() => void> = []
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: (_: string, f: () => void) => { queries.push(f) }, removeEventListener: () => {} }))
     const v = drawnView()
@@ -1462,25 +1585,29 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       v.resized()
       queries[queries.length - 1]() // the window moved to another display: the buffer fitted to 440x600 at once
       expect(v.fits()).toBe(before + 1)
-      v.resized() // the observer reports the same size again
+      settle(h.frames)
+      expect(v.fits()).toBe(before + 1) // no frame fits it again
+      v.resized() // the observer reports the same size again: owed a fit, which finds the size and ratio it has
+      settle(h.frames)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      settle(h.frames)
       expect(v.fits()).toBe(before + 1) // the buffer has the size and ratio: not fitted (cleared) again
-      // A size it does not have is fitted once the size holds, as before.
+      // A size it does not have is fitted in the next frame, as any.
       resizeHost(h.host, 420, 600)
       v.resized()
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      h.frames.step()
       expect(v.fits()).toBe(before + 2)
       expect(lastSize(rendererOf().sizes)).toEqual([420, 600])
       resizeHost(h.host, 420, 580) // a height alone it does not have
       v.resized()
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      h.frames.step()
       expect(v.fits()).toBe(before + 3)
       expect(lastSize(rendererOf().sizes)).toEqual([420, 580])
       // The same size at a ratio it does not have (the screen's ratio changed, its media query not yet told): fitted.
       const ratio = rendererOf().getPixelRatio()
       vi.stubGlobal('devicePixelRatio', 2)
       v.resized()
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      h.frames.step()
       expect(v.fits()).toBe(before + 4)
       expect(rendererOf().getPixelRatio()).not.toBe(ratio)
     } finally {
@@ -1499,37 +1626,52 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       v.r.setTier('low')
       expect(v.fits()).toBe(before + 1)
       expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
+      settle(h.frames)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS * 2)
-      expect(v.fits()).toBe(before + 1) // no second fit from the timer
+      settle(h.frames)
+      expect(v.fits()).toBe(before + 1) // no second fit from a frame or the timer
     } finally {
       v.done()
     }
   })
 
-  it('a settled fit is named on the page\'s timeline (BUFFER_FIT_MEASURE), from the timer\'s call to its end, and the check of the look after it (LOOK_CHECK_MEASURE); without User Timing they go unnamed', () => {
+  it("inside a frame-time window a resize's fit is named on the page's timeline (BUFFER_FIT_MEASURE), over the fit, in the frame that makes it; outside one it goes unnamed; the look's check is named once the size holds (LOOK_CHECK_MEASURE); without User Timing they go unnamed", () => {
     const v = drawnView()
     const measure = vi.spyOn(performance, 'measure')
+    const named = (name: string): Array<{ start: number; end: number }> => measure.mock.calls.filter((c) => c[0] === name).map((c) => c[1] as { start: number; end: number })
     try {
+      // No window: the fit is made, and not named.
+      resizeHost(h.host, 720, 600)
+      v.resized()
+      h.frames.step()
+      expect(lastSize(rendererOf().sizes)).toEqual([720, 600])
+      expect(named(BUFFER_FIT_MEASURE)).toEqual([])
+      v.r.perfBegin()
       resizeHost(h.host, 700, 600)
       v.resized()
-      expect(measure).not.toHaveBeenCalled() // only the settled fit is named, not the stretch
+      expect(named(BUFFER_FIT_MEASURE)).toEqual([]) // not by the resize: by the frame that fits
+      const t0 = performance.now()
+      h.frames.step()
+      const fits = named(BUFFER_FIT_MEASURE)
+      expect(fits).toHaveLength(1)
+      expect(fits[0].start).toBeGreaterThanOrEqual(t0)
+      expect(fits[0].end).toBeGreaterThanOrEqual(fits[0].start)
+      expect(fits[0].end).toBeLessThanOrEqual(performance.now())
+      settle(h.frames)
+      expect(named(BUFFER_FIT_MEASURE)).toHaveLength(1) // once
+      // The look's check once the size has held, a task of its own.
+      expect(named(LOOK_CHECK_MEASURE)).toEqual([])
       vi.advanceTimersByTime(BUFFER_SETTLE_MS)
-      expect(measure).toHaveBeenCalledTimes(1)
-      const [name, span] = measure.mock.calls[0] as [string, { start: number; end: number }]
-      expect(name).toBe(BUFFER_FIT_MEASURE)
-      expect(span.end).toBeGreaterThanOrEqual(span.start)
-      // The look's check, in the task after the fit's, is named apart (Round 10: its own and wall time logged apart).
-      vi.advanceTimersByTime(1)
-      expect(measure).toHaveBeenCalledTimes(2)
-      const [look, lookSpan] = measure.mock.calls[1] as [string, { start: number; end: number }]
-      expect(look).toBe(LOOK_CHECK_MEASURE)
-      expect(lookSpan.end).toBeGreaterThanOrEqual(lookSpan.start)
+      const looks = named(LOOK_CHECK_MEASURE)
+      expect(looks).toHaveLength(1)
+      expect(looks[0].end).toBeGreaterThanOrEqual(looks[0].start)
       measure.mockImplementation(() => { throw new TypeError('no User Timing') })
-      const fits = v.fits()
+      const was = v.fits()
       resizeHost(h.host, 650, 600)
       v.resized()
+      expect(() => h.frames.step()).not.toThrow()
+      expect(v.fits()).toBe(was + 1) // fitted all the same
       expect(() => vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)).not.toThrow()
-      expect(v.fits()).toBe(fits + 1) // fitted all the same
     } finally {
       measure.mockRestore()
       v.done()
@@ -1583,11 +1725,11 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     }
   })
 
-  // world-responsive's divider drag on the Linux runners: drawn in software, the first frame after a settled fit took
-  // 150 to 190 ms of the page's own time (a long task right after the fit's, 45905235103), the GPU process making the
-  // new buffer while the page waited inside the frame. The fit puts in a fence of its own, and the frame waits for it
-  // as any frame waits while the GPU is busy, timed from the fit (the last frame may be long gone).
-  it('drawn in software, the frame after a settled fit waits for the GPU to finish the fit', () => {
+  // world-responsive's divider drag on the Linux runners: drawn in software, the first frame after a fit took 150 to 190
+  // ms of the page's own time (a long task right after the fit's, 45905235103), the GPU process making the new buffer
+  // while the page waited inside the frame. The fit puts in the frame's fence, and the frame into the new buffer waits
+  // for it as any frame waits while the GPU is busy, timed from the fit (the last frame may be long gone).
+  it('drawn in software, the frame that fits the buffer draws nothing until the GPU has made it, and never waits for it', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
     gpu.fences.signalAfter = 0
@@ -1602,9 +1744,11 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       resizeHost(h.host, w, 600)
       resized()
       const made = gpu.fences.made.length
+      const sizes = rendererOf().sizes.length
       const n = frames(r)
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
-      expect(frames(r)).toBe(n) // the fit draws nothing itself
+      h.frames.step()
+      expect(rendererOf().sizes.length).toBe(sizes + 1) // fitted in the frame
+      expect(frames(r)).toBe(n) // and nothing drawn into it yet
       expect(gpu.fences.made.length).toBe(made + 1) // its fence
       return performance.now()
     }
@@ -1625,6 +1769,8 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(frames(calm)).toBe(n + 1)
       expect(performance.now() - at).toBeGreaterThanOrEqual(400)
       expect(performance.now() - at).toBeLessThan(400 + 16)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
       calm.dispose()
     } finally {
       vi.useRealTimers()
@@ -1648,7 +1794,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       const stretched = picks()
       const points = fitted()
       expect(stretched).toEqual([{ kind: 'node', id: 'p' }, { kind: 'node', id: 'q' }])
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      h.frames.step()
       expect(lastSize(rendererOf().sizes)).toEqual([500, 600]) // fitted now
       expect(fitted()).toEqual(points) // the parts stand where they stood stretched
       expect(picks()).toEqual(stretched)

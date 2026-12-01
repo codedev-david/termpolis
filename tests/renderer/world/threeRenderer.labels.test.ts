@@ -547,7 +547,7 @@ describe('threeRenderer labels', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       fire([{ target: h.host }])
-      vi.advanceTimersByTime(BUFFER_SETTLE_MS) // the view has drawn: its buffer is fitted once the size holds
+      h.frames.step() // the view has drawn: its buffer is fitted in the next frame
     } finally {
       vi.useRealTimers()
     }
