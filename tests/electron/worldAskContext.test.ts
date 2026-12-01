@@ -173,6 +173,21 @@ describe('buildAskPrompt', () => {
     expect(lines(base(d, { selection: ['e1'], cameraRegion: ['e2', 'e1'] }))).toEqual(['e1', 'e2'])
     expect(lines(base(d, { matches: { items: [d.edges[1]], evidence: [] }, cameraRegion: ['e1'] }))).toEqual(['e2', 'e1'])
   })
+
+  it('a region whose buildings alone fill the budget still names its lines in detail, in region order (world-view spec 5.6)', () => {
+    // The camera's region lists every building before every line (visibleIds), and the detail is cut from the end:
+    // the lines in view come ahead of its buildings, so a flow question about what is in view can name one.
+    const d = doc(60, { edges: [edge('e1'), edge('e2', { from: 'b2', to: 'b3' })] })
+    d.buildings.forEach((b) => { b.how = [claim('x'.repeat(380), [`${b.id}.ts`])]; b.why = [claim('y'.repeat(380))] })
+    const ids = d.buildings.map((b) => b.id)
+    const { prompt } = buildAskPrompt(base(d, { cameraRegion: [...ids, 'e2', 'e1'] }))
+    expect(prompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS)
+    // The buildings alone are more than fits: the last ones in view lose their detail.
+    expect(prompt).toContain('building b1:')
+    expect(prompt).not.toContain('building b60:')
+    expect([...prompt.matchAll(/^edge (\S+): /gm)].map((m) => m[1])).toEqual(['e2', 'e1'])
+    expect(prompt.indexOf('edge e2:')).toBeLessThan(prompt.indexOf('building b1:'))
+  })
 })
 
 describe('summarize', () => {
