@@ -262,6 +262,7 @@ async function shoot(name: string): Promise<void> {
  * same one sent again is ignored: clear it, then set it.
  */
 async function reEmulate(): Promise<void> {
+  if (current) console.log(`[world reemulate] after shot: ${await sizeNow(current)} at t=${await page.evaluate(() => Math.round(performance.now()))}`)
   if (current && (await sizeNow(current)) !== 'ok') {
     await cdp.send('Emulation.clearDeviceMetricsOverride')
     await emulate(current)
@@ -414,6 +415,7 @@ async function settled(compileMs = 120_000): Promise<void> {
   if (!rested) at = await rest()
   expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
   console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
+  const [readAt, readDpr] = await page.evaluate(() => [Math.round(performance.now()), devicePixelRatio])
   // After a size change (setViewport's mark, taken off here) the rest is one a frame drawn at the new size found, never
   // the rest from before it: a resize wakes the loop, which ends that rest (CI-1 46483029173 read one, at 5120x2880).
   const mark = await page.evaluate(() => {
@@ -443,7 +445,8 @@ async function settled(compileMs = 120_000): Promise<void> {
   const why = broke ? (broke.held ? `held off by ${broke.held}` : `a rest of its own began at frame ${broke.at}`) : ''
   // DIAGNOSTIC (wip/look-a2-1-wakes): the outside wakes from the rest's frame on, with their sources.
   const wakes = await page.evaluate((from) => ((window as unknown as { __wakeLog?: { frame: number }[] }).__wakeLog ?? []).filter((w) => w.frame >= from - 1).slice(-40), at?.at ?? 0)
-  console.log(`[world wakes] ${test.info().title}: rest ${at?.at}, ${broke ? `BROKE at ${broke.frames}` : 'held'}: ${JSON.stringify(wakes)}`)
+  const docs = await page.evaluate(() => (window as unknown as { __docLog?: unknown[] }).__docLog ?? [])
+  console.log(`[world wakes] ${test.info().title}: rest ${at?.at} read at t=${readAt} dpr ${readDpr}, ${broke ? `BROKE at ${broke.frames}` : 'held'}: ${JSON.stringify(wakes)} docs ${JSON.stringify(docs)}`)
   expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest) wakes ${JSON.stringify(wakes)}`).toBeNull()
 }
 
@@ -1073,6 +1076,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // The loaded world is the complete one: the first map from the listing is replaced in place, its notice with it.
     if (await provisional(path.resolve('.'))) {
       await expect.poll(() => provisional(path.resolve('.')), { timeout: 240_000 }).toBe(false)
+      console.log(`[world complete] store complete at t=${await page.evaluate(() => Math.round(performance.now()))}`)
       await settled(180_000)
     }
     let clickedZoomed = false
@@ -1278,6 +1282,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     await settled(180_000)
     if (await provisional(path.resolve('.'))) {
       await expect.poll(() => provisional(path.resolve('.')), { timeout: 240_000 }).toBe(false)
+      console.log(`[world complete] store complete at t=${await page.evaluate(() => Math.round(performance.now()))}`)
       await settled(180_000)
     }
     // The memory process's switch (e2e/mocks/memory-host-lockable.mjs): `locked` says the store is locked; `empty` (WPA2 M8)
