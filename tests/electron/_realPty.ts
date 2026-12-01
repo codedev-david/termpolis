@@ -200,7 +200,7 @@ export class RealTerminal {
       const c = this.model as unknown as { x: number; y: number }
       const answer = `\x1b[${c.y + 1};${c.x + 1}R`
       this.trace.push(`+${Date.now() - this.t0} A ${JSON.stringify(answer)}`)
-      if (!this.dead) this.proc.write(answer)
+      void answer
     }
     for (let k = CURSOR_QUERY.length - 1; k > 0; k--) {
       if (s.endsWith(CURSOR_QUERY.slice(0, k))) {
