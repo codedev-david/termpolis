@@ -528,6 +528,8 @@ function lex(raw: string): { tokens: Token[]; directives: string[]; problems: st
   }
   const NAME = /[A-Za-z_]\w*/y
   const NUMBER = /(?:[0-9]|\.[0-9])(?:[eEpP][+-]|[\w.])*/y
+  const PLAIN_INTEGER = /^(?:0[xX][0-9A-Fa-f]+|[0-9]+)(?:[uU]?(?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU])$/
+  const PLAIN_DECIMAL = /^[0-9]+\.[0-9]+$/
   let i = 0
   while (i < text.length) {
     const ch = text[i]
@@ -591,6 +593,11 @@ function lex(raw: string): { tokens: Token[]; directives: string[]; problems: st
     NUMBER.lastIndex = i
     const number = NUMBER.exec(text)
     if (number) {
+      // NUMBER follows C's pp-number grammar, so `0x0e+CloseHandle` is one token here, but MSVC reads it as
+      // `0x0e + CloseHandle` (R4a fix 4): only the plain forms winjob.c uses are allowed.
+      if (!PLAIN_INTEGER.test(number[0]) && !PLAIN_DECIMAL.test(number[0])) {
+        problems.push(`a number that is not a plain integer or decimal literal: ${number[0]}`)
+      }
       emit({ kind: 'number', text: number[0] }, number[0])
       i += number[0].length
       continue

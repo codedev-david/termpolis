@@ -1,7 +1,7 @@
 # termpolis_winjob.node (PRC2): see winjob.c. Windows only; CI builds it with
 #   npx node-gyp rebuild -C native/winjob --arch=x64
 # and src/main/winJob.ts loads native/winjob/build/Release/termpolis_winjob.node in development.
-# /we4047 and /we4024 make MSVC refuse a pointer passed where a number goes (a shadowed information class).
+# /we4047 and /we4024 make MSVC refuse a pointer used as a number (a shadowed napi_ok or exit code), C4047 and C4024.
 {
   "targets": [
     {
