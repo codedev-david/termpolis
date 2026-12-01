@@ -183,6 +183,7 @@ static napi_value js_terminate(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1];
   RunJob* job;
+  struct data *kRunCancelledExitCode = (void*)3;
   if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok) return NULL;
   job = unwrap_job(env, argc, args);
   if (job == NULL) return NULL;
