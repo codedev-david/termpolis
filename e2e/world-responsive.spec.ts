@@ -1410,7 +1410,6 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const g = window as unknown as { __dragDiag: boolean; __loafRaw: unknown[] }
       g.__dragDiag = true
       g.__loafRaw = []
-      performance.clearMeasures()
       return performance.mark('dg-anchor').startTime
     })
     await page.evaluate(() => {
@@ -1490,10 +1489,8 @@ test.describe.serial('Lumopolis at every screen size', () => {
       lines.push(`diag: dg totals ${[...counts.entries()].map(([k, c]) => `${k} n${c.n} sum ${c.ms.toFixed(0)} worst ${c.worst.toFixed(1)}`).join(', ')}`)
       lines.push(`diag: dg timeline ${(diag.measures as DiagMeasure[]).filter((m) => m.dur >= 4).map((m) => `${m.name}@${(m.start - (diag.moves[0] ?? 0)).toFixed(0)}+${m.dur.toFixed(0)}`).join(' ')}`)
       lines.push(`diag: moves ${diag.moves.map((m) => (m - (diag.moves[0] ?? 0)).toFixed(0)).join(' ')}`)
-      console.log(lines.map((l) => `[drag-diag] ${l}`).join('
-'))
-      fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join('
-'))
+      console.log(lines.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join(String.fromCharCode(10)))
       fs.writeFileSync(test.info().outputPath('drag-diag.json'), JSON.stringify(diag))
       saveTrace(test.info().outputPath('drag-trace.json.gz'), trimmed)
     }
