@@ -150,6 +150,36 @@ export interface RendererOptions {
    * as dim as a dimmed one (SLAB_DIM) and check what the plate and outline alone show under it at Flat.
    */
   slabGainScale?: number
+  /**
+   * Test only (the e2e harness): the districts whose plate, slab outline and seams and proposed-colour ring are not
+   * drawn, everything else as it is, their slabs' fill included, so a spec can tell what a district's plate and outline
+   * put on screen from a shot of the same view without them (the fill it tells by slabGainScale 0). A hidden district's
+   * slab is built and drawn in its pool as any other, so picking, its height, its signals and its box are as they were.
+   * The option is test only and production never sets it.
+   */
+  hideDistricts?: readonly string[]
+  /**
+   * Test only (the e2e harness): the stars are placed from this seed (mulberry32) in place of Math.random, spread the
+   * same way, so every load of a spec draws the same sky and shots from two loads differ only where the city does.
+   * Production never sets it: its sky is Math.random's, a new one each load.
+   */
+  starSeed?: number
+}
+
+/**
+ * The camera a presented frame was drawn with, recorded as it was drawn: its number (`presented` then), where the camera
+ * stood and looked, its transform (matrixWorld) and its projection, each matrix's 16 elements in column order. What an
+ * e2e shot compares, so the pose it checks is the shot frame's, not the camera's after it. `since` is the first frame of
+ * the run this one ends that were all drawn with these same two matrices, so a shot taken while frames go on being
+ * presented can show the camera of every frame it may have caught.
+ */
+export interface PresentedFrame {
+  presented: number
+  since: number
+  pos: [number, number, number]
+  target: [number, number, number]
+  view: number[]
+  projection: number[]
 }
 
 export interface ThreeRenderer {
@@ -232,9 +262,10 @@ export interface ThreeRenderer {
    * camera the last presented frame showed (null before the first), so a move is known drawn, not only made. `slabBlend`:
    * how the slab materials blend now (slabBlendOf), each way once, and `slabGain` the gain they draw with (the e2e Flat
    * check reads it to know a dimmed capture is dimmed). `boxes`: the floors and blocks drawn now as hologram boxes.
-   * `districtBoxes`: at the districts tier, each district's box on screen (districtBoxes), in client pixels.
+   * `districtBoxes`: at the districts tier, each district's box on screen (districtBoxes), in client pixels. `shown`: the
+   * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first).
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -402,6 +433,16 @@ const NEAR_PER_FAR = 1 / 30000
 /** The starfield's shell: its inner and outer radius at scale 1. */
 const STAR_INNER = 500
 const STAR_OUTER = 1400
+/** mulberry32: a small known PRNG, uniform in [0, 1) (the stars under RendererOptions.starSeed). */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), a | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 /**
  * The stars' inner radius is at least this many times the overview's distance from the middle, so the camera stays
  * inside the shell and no star comes between it and the city. An overview up to 400 away keeps the stars as they were.
@@ -1057,10 +1098,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   {
     const n = 3500
     const p = new Float32Array(n * 3)
+    const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only
     for (let i = 0; i < n; i++) {
-      const r = STAR_INNER + Math.random() * (STAR_OUTER - STAR_INNER)
-      const th = Math.random() * Math.PI * 2
-      const ph = Math.acos(Math.random() * 2 - 1)
+      const r = STAR_INNER + random() * (STAR_OUTER - STAR_INNER)
+      const th = random() * Math.PI * 2
+      const ph = Math.acos(random() * 2 - 1)
       p[i * 3] = r * Math.sin(ph) * Math.cos(th)
       p[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.8 + 20
       p[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th)
@@ -1215,6 +1257,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let namesMoved = false
   /** A panel's change placed the names between frames (placeLabelsNow) and moved one: the next frame drawn counts it as its own. */
   let namesPlaced = false
+  /** The camera the last presented frame was drawn with (drawnCounts' `shown`). */
+  let shownFrame: PresentedFrame | null = null
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -1285,6 +1329,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * EXT_blend_minmax: without it they add, on a cut gain (slabBlend).
    */
   const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
+  /** The districts drawn with no plate, no slab outline and no ring (opts.hideDistricts, test only). */
+  const hiddenDistricts = new Set(opts.hideDistricts ?? [])
   /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */
   let plates: Plates | null = null
   let plateSpecs: Array<{ id: string; pos: Vec3; radius: number; color: string; gain: number }> = []
@@ -1356,6 +1402,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     plateSpecs = []
     slabLines = []
     slabLooks = []
+    // A draw that throws before buildSlabs leaves no height behind: the last world's (or none) would make a stale or NaN box.
+    slabHeight = new Map()
     farPickables = []
     appliedTier = null
     world.traverse((o) => {
@@ -1857,7 +1905,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
 
     for (const d of model.districts) buildDistrict(d, text)
     if (plateSpecs.length > 0) {
-      plates = createPlates(plateSpecs, look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
+      plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
       world.add(plates.mesh)
     }
     // Again, now the district names are in the page: the fit keeps their measured widths clear.
@@ -2042,6 +2090,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       byLook.set(k, [...(byLook.get(k) ?? []), i])
     })
     const rim = UNIT_HEX_EDGES.attributes.position as THREE.BufferAttribute
+    // A hidden district (test only) has its fill drawn and no outline, seams or ring.
+    const outlined = (i: number): boolean => !hiddenDistricts.has(slabs[i].id)
     for (const [look, idx] of byLook) {
       const fading = look === 'fading'
       // The hologram slab (look spec §3.2), its edges the outline and seam lines below; it writes no depth.
@@ -2050,7 +2100,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       im.userData.slabIds = idx.map((i) => slabs[i].id)
       // The outline, and a seam round the slab at every floor (slabSeams): six segments each.
       const seams = idx.map((i) => slabSeams(slabs[i].height))
-      const count = idx.reduce((n, _, j) => n + rim.count + seams[j].length * 12, 0)
+      const count = idx.reduce((n, i, j) => n + (outlined(i) ? rim.count + seams[j].length * 12 : 0), 0)
       const pos = new Float32Array(count * 3)
       const cols = new Float32Array(pos.length)
       let o = 0
@@ -2062,6 +2112,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // Its district's hue, warmed by its hottest building's heat in the shader, in its look.
         im.setColorAt(j, col)
         writeSlab(sg, j, { state: 0, heat: slabLooks[i].heat, stack: 0, look: LOOK_CODE[look] })
+        if (!outlined(i)) return
         // A fogged district's outline washes toward the fog tint, as a fogged building's does.
         const line = look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col
         const put = (x: number, y: number, z: number): void => {
@@ -2098,7 +2149,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       slabLines.push(lines)
     }
     // A planned or changed part under a slab: the proposed-colour outline its buildings wear, round the slab.
-    const ringed = slabs.filter((_, i) => slabLooks[i].outline)
+    const ringed = slabs.filter((_, i) => slabLooks[i].outline && outlined(i))
     if (ringed.length > 0) {
       const pos = new Float32Array(ringed.length * rim.count * 3)
       let o = 0
@@ -4022,10 +4073,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function districtBoxes(): Array<{ id: string; box: Rect | null }> {
     camera.updateMatrixWorld()
-    return plateSpecs.map((p) => ({
-      id: p.id,
-      box: screenBox(p.radius * PLATE_REACH, (slabHeight.get(p.id) ?? 0) * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])),
-    }))
+    // After a whole draw every plate has its slab's height: both are made from the same districts, and slabsFor gives
+    // every district a slab (batching.test.ts, the pin "gives every district a slab, in order"). A draw that threw
+    // before its slabs were made (clearWorld emptied the heights) gives no box rather than a stale or NaN one.
+    return plateSpecs.flatMap((p) => {
+      const h = slabHeight.get(p.id)
+      return h === undefined ? [] : [{ id: p.id, box: screenBox(p.radius * PLATE_REACH, h * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])) }]
+    })
   }
   function layLabels(): Map<string, Nudge> {
     camera.updateMatrixWorld()
@@ -4673,6 +4727,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawnPos.copy(camera.position)
     drawnTarget.copy(controls.target)
     cameraDrawn = true
+    camera.updateMatrixWorld() // as render() left it: the record is this frame's camera
+    const view = Array.from(camera.matrixWorld.elements)
+    const projection = Array.from(camera.projectionMatrix.elements)
+    const was = shownFrame
+    const same = was !== null && view.every((v, i) => v === was.view[i]) && projection.every((v, i) => v === was.projection[i])
+    shownFrame = {
+      presented, since: same ? was.since : presented,
+      pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z], view, projection,
+    }
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
@@ -5003,7 +5066,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       return {
         processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
         drawnCamera: cameraDrawn ? { pos: [drawnPos.x, drawnPos.y, drawnPos.z], target: [drawnTarget.x, drawnTarget.y, drawnTarget.z] } : null,
-        perf: perfNow(), shaderErrors,
+        perf: perfNow(), shaderErrors, shown: shownFrame,
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
         slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),
