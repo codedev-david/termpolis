@@ -12,7 +12,8 @@ import { liveness, livenessNow } from '../../src/main/accountSwitch'
 import type { AccountAgent } from '../../src/shared/agentAccounts'
 import { stopKind } from '../../src/shared/agentStatusDetector'
 import { FakeTerminal, ID, RULE } from './_switchTerminal'
-import { PROMPT_MARK } from '../../src/main/shellIntegration'
+import { HOOKED_MARK, PROMPT_MARK } from '../../src/main/shellIntegration'
+import { shellUnhooked } from '../../src/main/switchGate'
 import type { TermScript } from './_switchTerminal'
 
 const E = '\x1b'
@@ -431,11 +432,12 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
   const LINE = 'unset CLAUDE_CONFIG_DIR && claude --session-id 3f2a9c1e-5b7d-4e8f-a012-3456789abcde'
   const report = `${E}]7;file://host/tmp/project\x07`
   const BEFORE = `${E}[?9001h${E}[?1004h`
-  // The shell's verified prompt mark after each report (HOLD-C R4, H4-3): the switch reads the shell back only on it.
-  const FIRST = `${report}${PROMPT_MARK}${E}[?25l${E}[2J${E}[m${E}[H${E}]0;C:\\Program Files\\Git\\bin\\bash.exe\x07${E}[?25h${E}[?2004hbash-5.3$ `
+  // The shell's verified prompt mark after each report (HOLD-C R4, H4-3): the switch reads the shell back only on it. bash 5.3 says
+  // when it takes a line, so its mark is the hooked one (HOLD-C R8 HC-8: a plain mark is a shell that never says, pinned below).
+  const FIRST = `${report}${HOOKED_MARK}${E}[?25l${E}[2J${E}[m${E}[H${E}]0;C:\\Program Files\\Git\\bin\\bash.exe\x07${E}[?25h${E}[?2004hbash-5.3$ `
   const ECHO = `${LINE}${E}[?2004l\r\n`
   const BOX = `${E}[?25l${E}[H${E}[?25h${E}[2J${E}[?25l▐▛███▜▌ Claude Code v2.1.309 (mock)${E}[K\r\n\r\n${RULE}\r\n❯${E}[K\r\n${RULE}\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)${E}[K\r\n`
-  const AGAIN = `${report}${PROMPT_MARK}${E}[?2004hbash-5.3$ `
+  const AGAIN = `${report}${HOOKED_MARK}${E}[?2004hbash-5.3$ `
   function io(out: string, clock = { t: 0 }): SwitchIO {
     return {
       output: () => ({ raw: out, end: out.length }),
@@ -556,6 +558,28 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     }
     expect(liveness(io(BEFORE + FIRST + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
     expect(twoLooks(output + AGAIN, 0)).toEqual({ gone: true, state: 'gone' })
+  })
+
+  // A shell that prints only the plain mark (bash before 4.4, macOS's /bin/bash) never says when it takes a line: the switch reads no
+  // prompt of its as the shell back, the same launch line and the same report after the agent (HOLD-C R8 HC-8), and refuses up front
+  // in such a shell (accountSwitch.ts runAccountSwitch, shellUnhooked). The limit look, which reads no mark, still sees the exit.
+  it('reads the shell after the agent as no word of an exit to the switch where it prints only the plain mark', () => {
+    const PLAIN_FIRST = FIRST.replace(HOOKED_MARK, PROMPT_MARK)
+    const PLAIN_AGAIN = AGAIN.replace(HOOKED_MARK, PROMPT_MARK)
+    expect(PLAIN_FIRST).not.toBe(FIRST)
+    expect(PLAIN_AGAIN).not.toBe(AGAIN)
+    const rec = { at: BEFORE.length, commands: [LINE] }
+    const back = BEFORE + PLAIN_FIRST + ECHO + BOX + '
+' + PLAIN_AGAIN
+    expect(liveness(io(BEFORE + PLAIN_FIRST + ECHO + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
+    expect(liveness(io(back), 't', 'claude', rec)).toEqual({ state: 'unknown' })
+    expect(agentGone(io(back), 't', start(), FOREGROUND_GRACE_MS * 10)).toBe(true)
+    // The hooked marks, the same output otherwise: gone.
+    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '
+' + AGAIN), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
+    // Main's filter counts such a shell's marks as unhooked, and the switch says why before it types anything.
+    const unhooked: SwitchIO = { ...io(back), promptState: () => ({ marks: 2, entered: true, hooked: false, continuation: false }) }
+    expect(shellUnhooked(unhooked, 't')).toBe(true)
   })
 
   // An agent's first frame caught before it was all drawn, the launch echo gone from the window: Claude Code's box before its
