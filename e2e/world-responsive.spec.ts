@@ -1661,6 +1661,72 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+    // DIAG (lead's steer 1): the divider held through pauses the settle would fit in (200 ms each, over BUFFER_SETTLE_MS)
+    // with the renderer's hold on (window.__dgHold): the fits made while held, and the stale buffer shot mid-drag beside the
+    // fitted one at the same size, widened 300 px and then narrowed back.
+    const hl: string[] = []
+    try {
+      type HG = { __dgHold: boolean; __dragDiag: boolean }
+      type Shot = { sharp: number; buf: number[]; css: number[]; dpr: number }
+      const host = page.locator('[data-testid="world-canvas-host"]')
+      const shot = async (name: string): Promise<Shot> => {
+        const box = await host.boundingBox()
+        if (!box) throw new Error('the canvas host has no box')
+        const png = PNG.sync.read(await page.screenshot({ clip: box, scale: 'css', timeout: 120_000, path: test.info().outputPath(`${name}.png`) }))
+        const lum = (i: number): number => 0.299 * png.data[i] + 0.587 * png.data[i + 1] + 0.114 * png.data[i + 2]
+        let sum = 0
+        let n = 0
+        for (let y = 0; y < png.height - 1; y++) {
+          for (let x = 0; x < png.width - 1; x++) {
+            const i = (y * png.width + x) * 4
+            sum += Math.abs(lum(i) - lum(i + 4)) + Math.abs(lum(i) - lum(i + png.width * 4))
+            n++
+          }
+        }
+        const info = await page.evaluate(() => {
+          const c = document.querySelector<HTMLCanvasElement>('[data-testid="world-canvas-host"] canvas')
+          return c ? { buf: [c.width, c.height], css: [c.clientWidth, c.clientHeight], dpr: window.devicePixelRatio } : { buf: [0, 0], css: [0, 0], dpr: 0 }
+        })
+        return { sharp: sum / Math.max(1, n), ...info }
+      }
+      const fits = (): Promise<number> => page.evaluate(() => performance.getEntriesByName('dg:fitbuffer').length)
+      const hold = (on: boolean): Promise<void> => page.evaluate((v) => { const g = window as unknown as HG; g.__dgHold = v; g.__dragDiag = true }, on)
+      const bh = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
+      if (!bh) throw new Error('the divider has no box')
+      const xh = bh.x + bh.width / 2
+      const yh = bh.y + bh.height / 2
+      const leg = async (name: string, fromX: number, toX: number): Promise<void> => {
+        await hold(true)
+        const f0 = await fits()
+        for (let k = 1; k <= 20; k++) {
+          await page.mouse.move(fromX + ((toX - fromX) * k) / 20, yh)
+          await page.waitForTimeout(200)
+        }
+        const f1 = await fits()
+        const held = await shot(`hold-${name}-held`)
+        const f2 = await fits()
+        await hold(false)
+        await page.waitForTimeout(1500)
+        const fitted = await shot(`hold-${name}-fitted`)
+        const ratio = fitted.css[0] > 0 ? fitted.buf[0] / fitted.css[0] : 0
+        const sx = ratio > 0 && held.css[0] > 0 ? held.buf[0] / (held.css[0] * ratio) : 0
+        const sy = ratio > 0 && held.css[1] > 0 ? held.buf[1] / (held.css[1] * ratio) : 0
+        hl.push(`hold ${name}: fits while held ${f1 - f0} (in the held shot ${f2 - f1}); held buffer ${held.buf.join('x')} over css ${held.css.join('x')}, fitted buffer ${fitted.buf.join('x')} over css ${fitted.css.join('x')} (ratio ${ratio.toFixed(3)}, dpr ${fitted.dpr}); stretch x ${sx.toFixed(3)} y ${sy.toFixed(3)}; sharpness held ${held.sharp.toFixed(3)} fitted ${fitted.sharp.toFixed(3)} (held/fitted ${(held.sharp / Math.max(1e-9, fitted.sharp)).toFixed(3)})`)
+      }
+      await page.mouse.move(xh, yh)
+      await page.mouse.down()
+      await leg('wide', xh, xh - 300)
+      await leg('narrow', xh - 300, xh)
+      await page.mouse.up()
+      await page.waitForTimeout(DRAG_AFTER_MS)
+      await page.evaluate(() => { const g = window as unknown as HG; g.__dgHold = false; g.__dragDiag = false })
+    } catch (e) {
+      hl.push(`hold: failed ${String(e).slice(0, 300)}`)
+      await page.mouse.up()
+      await page.evaluate(() => { (window as unknown as { __dgHold: boolean }).__dgHold = false })
+    }
+    console.log(hl.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+    fs.writeFileSync(test.info().outputPath('hold-diag.txt'), hl.join(String.fromCharCode(10)))
     // DIAG (ruling 3): the governor's step down forced at the 20th of 40 moves of a drag back: the programs it makes and
     // how long its frames take.
     const tl: string[] = []

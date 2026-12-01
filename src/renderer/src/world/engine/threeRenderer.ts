@@ -971,6 +971,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     bloom = null
   }
   if (TIER_LOOK[look].composer) buildComposer()
+  // DIAG (lead's steer 3): Flat drawn straight to the canvas ('direct') or through a composer of a render pass and the
+  // output pass only ('pass'), switched by the e2e at Flat; and what each holds (the targets, the buffer, three's counts).
+  ;(globalThis as unknown as { __dgFlat: (m: string) => string }).__dgFlat = (m: string): string => {
+    if (look !== 'flat') return `not flat (${look})`
+    if (m === 'pass' && !composer) {
+      buildComposer()
+      if (composer && bloom) { (composer as EffectComposer).removePass(bloom); bloom.dispose(); bloom = null }
+    } else if (m === 'direct' && composer) freeComposer()
+    breakChain()
+    wake()
+    return composer ? `pass (${(composer as EffectComposer).passes.length} passes)` : 'direct'
+  }
+  ;(globalThis as unknown as { __dgFlatInfo: () => unknown }).__dgFlatInfo = (): unknown => {
+    const gl = renderer.getContext()
+    const props = (renderer as unknown as { properties: { get(o: unknown): { __webglTexture?: unknown } } }).properties
+    const rt = (t: THREE.WebGLRenderTarget | undefined): unknown => t ? { w: t.width, h: t.height, made: props.get(t.texture).__webglTexture !== undefined, type: t.texture.type } : null
+    const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
+    return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null }
+  }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
   sun.position.set(40, 80, 30)
@@ -3422,6 +3441,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const armSettle = (): void => {
     arm('settle', () => {
+      if ((globalThis as unknown as { __dgHold?: boolean }).__dgHold) { armSettle(); return } // DIAG (steer 1): the divider held, no fit
       const [w0, h0] = size()
       if (hidden() || w0 !== width || h0 !== height) {
         armSettle()

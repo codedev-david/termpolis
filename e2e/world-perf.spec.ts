@@ -557,6 +557,28 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const result = { os: OS_NAME, fixture: 'big', tier: 'flat', auto: true, software: true, renderer: await rendererName(), ...flat, governor: steps, viewport: VIEWPORT }
     fs.writeFileSync(path.join(OUT, `${OS_NAME}-big-flat.json`), `${JSON.stringify(result, null, 2)}\n`)
     console.log(`world-perf ${JSON.stringify(result)}`)
+    // DIAG (lead's steer 3, wip/drag-diag-a21): Flat drawn straight to the canvas against through a pass-through composer
+    // (render pass and output pass, no bloom), orbit by orbit in turn, each a 10 s orbit timed by the app's own sampler,
+    // with the targets (their size and whether three made them), the buffer and three's memory and program counts after each.
+    const ab: string[] = []
+    try {
+      type FG = { __dgFlat: (m: string) => string; __dgFlatInfo: () => unknown }
+      for (const m of ['direct', 'pass', 'direct', 'pass', 'direct', 'pass']) {
+        const set = await page.evaluate((mode) => (window as unknown as FG).__dgFlat(mode), m)
+        await page.waitForTimeout(500)
+        await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+        await orbit()
+        const st = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+        const info = await page.evaluate(() => (window as unknown as FG).__dgFlatInfo())
+        const tier = (await drawn()).perf.tier
+        ab.push(`flat ${m} (${set}, tier ${tier}): ${JSON.stringify(st)} ${JSON.stringify(info)}`)
+      }
+      await page.evaluate(() => (window as unknown as FG).__dgFlat('direct'))
+    } catch (e) {
+      ab.push(`flat a/b: failed ${String(e).slice(0, 300)}`)
+    }
+    console.log(ab.map((l) => `[flat-ab] ${l}`).join(String.fromCharCode(10)))
+    fs.writeFileSync(path.join(OUT, `${OS_NAME}-flat-ab.txt`), ab.join(String.fromCharCode(10)))
     expect(flat.frames, 'the orbit at Flat counted no frames').toBeGreaterThan(0)
     const floor = SOFTWARE_FLOOR_P95_MS[OS_NAME]?.big
     if (floor !== undefined) expect(flat.p95, `big at Flat: the orbit p95 ${flat.p95} ms is over the ${OS_NAME} software floor ${floor} ms`).toBeLessThanOrEqual(floor)
