@@ -878,11 +878,10 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   const f2 = new Int32Array(nb).fill(-1)
   const c2 = new Int32Array(nb)
   const famCount = (x: number, f: number): number => {
-    if (f < 0) return 0
     const m = bFam[x]
     return m ? (m.get(f) ?? 0) : f === f1[x] ? c1[x] : 0
   }
-  const famKeys = (x: number): Iterable<number> => bFam[x]?.keys() ?? (f1[x] >= 0 ? [f1[x]] : [])
+  const famKeys = (x: number): Iterable<number> => bFam[x]?.keys() ?? [f1[x]]
   // x's top two families among cand, ties to the lower family number.
   const retop = (x: number, cand: Iterable<number>): void => {
     let a = -1
@@ -929,7 +928,8 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     if (!dominated(o)) return true
     const F = f1[o]
     const own = c1[o] + famCount(b, F)
-    const small = (bFam[b]?.size ?? 1) <= (bFam[o]?.size ?? 1) ? b : o
+    // o has a family map here: a one-file building never passes dominated().
+    const small = (bFam[b]?.size ?? 1) <= (bFam[o] as Map<number, number>).size ? b : o
     let rival = 0
     const look = (g: number): void => {
       if (g < 0 || g === F) return
@@ -1061,14 +1061,8 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     const ot2 = f2[t]
     let mt = bFam[t]
     let mb = bFam[b]
-    if (!mt) {
-      mt = new Map<number, number>()
-      if (f1[t] >= 0) mt.set(f1[t], c1[t])
-    }
-    if (!mb) {
-      mb = new Map<number, number>()
-      if (f1[b] >= 0) mb.set(f1[b], c1[b])
-    }
+    if (!mt) mt = new Map([[f1[t], c1[t]]])
+    if (!mb) mb = new Map([[f1[b], c1[b]]])
     const big = mt.size >= mb.size ? mt : mb
     const small = big === mt ? mb : mt
     small.forEach((c, f) => big.set(f, (big.get(f) ?? 0) + c))
@@ -1120,10 +1114,11 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   const honest = (m: number[], fam: number): boolean => {
     const c = new Map<number, number>()
     for (let j = 0; j < m.length; j++) c.set(family[m[j]], (c.get(family[m[j]]) ?? 0) + 1)
-    const own = c.get(fam) ?? 0
+    let own = 0
     let rival = 0
     c.forEach((v, f) => {
-      if (f !== fam && v > rival) rival = v
+      if (f === fam) own = v
+      else if (v > rival) rival = v
     })
     return own * 3 >= m.length && own > rival
   }
