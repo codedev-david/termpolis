@@ -1132,6 +1132,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     return { buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], grid: gridWas, noGrid, out }
   }
+  // DIAG (the macOS High shot-1 probe): what could still change the picture between two shots of a rested view.
+  ;(globalThis as unknown as { __dgState: () => unknown }).__dgState = (): unknown => ({ fog: fog.density, fogTarget, bloom: bloom ? bloom.strength : null, presented, frameNo, dpr: window.devicePixelRatio, ratio: renderer.getPixelRatio(), memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null })
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
   sun.position.set(40, 80, 30)

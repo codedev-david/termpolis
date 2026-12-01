@@ -127,7 +127,9 @@ test('pin: the map draws the same pixels at High, Low and Flat on every open (co
       drawnTier = await page.evaluate(() => (window as unknown as { __termpolis_world: { drawn(): { perf: { tier: string } } } }).__termpolis_world.drawn().perf.tier)
       console.log(`[probe] ${tier} open${o + 1} ` + JSON.stringify(await page.evaluate(() => { const w = window as unknown as { __dgBuilds?: unknown[]; __dgFog?: number }; const r = { builds: w.__dgBuilds || [], fog: w.__dgFog || 0 }; w.__dgBuilds = []; w.__dgFog = 0; return r })))
       for (let s = 0; s < SHOTS; s++) {
+        console.log(`[probe-shot] ${tier} open${o + 1} shot${s + 1} before ` + (await page.evaluate(() => JSON.stringify({ s: (window as unknown as { __dgState: () => unknown }).__dgState(), d: (window as unknown as { __termpolis_world: { drawn(): { changing: number; visual: unknown } } }).__termpolis_world.drawn().changing }))))
         shots.push(await shot(`${OS_NAME}-${tier}-open${o + 1}-shot${s + 1}.png`))
+        console.log(`[probe-shot] ${tier} open${o + 1} shot${s + 1} after ` + (await page.evaluate(() => JSON.stringify({ s: (window as unknown as { __dgState: () => unknown }).__dgState(), d: (window as unknown as { __termpolis_world: { drawn(): { changing: number; visual: unknown } } }).__termpolis_world.drawn().changing }))))
         await page.waitForTimeout(700)
       }
       // The colour-key diag build only: today's drawing in the same open, then the colour-key again.
