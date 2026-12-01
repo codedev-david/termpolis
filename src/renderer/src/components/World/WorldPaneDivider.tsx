@@ -8,24 +8,38 @@ export const DIVIDER_KEY_STEP_PX = 24
 
 export function WorldPaneDivider({ onDrag, width, min, max }: { onDrag(dx: number): void; width: number; min: number; max: number }): JSX.Element {
   // Ends a drag in progress: the mouse-up, or the divider unmounting under it (the pane closed by a
-  // shortcut mid-drag), which must not leave its listeners on the window.
+  // shortcut mid-drag), which must not leave its listeners on the window. The button can also go up where the page
+  // never hears it (in another window after an alt-tab or a click elsewhere, or while the window is hidden): the
+  // drag then ends on the window's blur, on the page going hidden, or on the first move with no button held, which
+  // moves nothing.
   const stopRef = useRef<(() => void) | null>(null)
   useEffect(() => () => stopRef.current?.(), [])
   const onMouseDown = (down: MouseEvent): void => {
     down.preventDefault()
     let last = down.clientX
     const move = (e: globalThis.MouseEvent): void => {
+      if (e.buttons === 0) {
+        up()
+        return
+      }
       onDrag(e.clientX - last)
       last = e.clientX
+    }
+    const hidden = (): void => {
+      if (document.visibilityState === 'hidden') up()
     }
     const up = (): void => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('blur', up)
+      document.removeEventListener('visibilitychange', hidden)
       stopRef.current = null
     }
     stopRef.current = up
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
+    window.addEventListener('blur', up)
+    document.addEventListener('visibilitychange', hidden)
   }
   const onKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
