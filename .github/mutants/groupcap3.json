@@ -1,0 +1,101 @@
+[
+  {
+    "id": "dominated-two-thirds",
+    "file": "src/main/world/group.ts",
+    "find": "c1[x] * 3 >= bSize[x] + 2",
+    "replace": "c1[x] * 2 >= bSize[x] + 2",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "dominated-size-plus-one",
+    "file": "src/main/world/group.ts",
+    "find": "c1[x] * 3 >= bSize[x] + 2",
+    "replace": "c1[x] * 3 >= bSize[x] + 1",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "dominated-rival-plus-one",
+    "file": "src/main/world/group.ts",
+    "find": "c1[x] >= c2[x] + 2",
+    "replace": "c1[x] >= c2[x] + 1",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "dominated-rival-strict",
+    "file": "src/main/world/group.ts",
+    "find": "c1[x] >= c2[x] + 2",
+    "replace": "c1[x] > c2[x]",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "tie-rule-off",
+    "file": "src/main/world/group.ts",
+    "find": "if (isTop(near.get(t) as number) && !keeps(b, t)) {",
+    "replace": "if (false && isTop(near.get(t) as number) && !keeps(b, t)) {",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "tie-rule-near-ties",
+    "file": "src/main/world/group.ts",
+    "find": "const isTop = (w: number): boolean => w === W",
+    "replace": "const isTop = (w: number): boolean => w >= W - 1",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "rename-while-lying",
+    "file": "src/main/world/group.ts",
+    "find": "if (alt !== undefined && honest(own, lead)) pick = alt",
+    "replace": "if (alt !== undefined) pick = alt",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "naming-tests-able",
+    "file": "src/main/world/group.ts",
+    "find": "const able = (i: number): boolean => plain[i] === 1 && named(i)",
+    "replace": "const able = (i: number): boolean => !DECLARATION.test(files[i]) && named(i)",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  },
+  {
+    "id": "naming-declarations-able",
+    "file": "src/main/world/group.ts",
+    "find": "const able = (i: number): boolean => plain[i] === 1 && named(i)",
+    "replace": "const able = (i: number): boolean => !TEST_NAME.test(files[i]) && named(i)",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "GROUPCAP-3"
+    ]
+  }
+]

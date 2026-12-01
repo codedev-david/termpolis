@@ -1056,8 +1056,9 @@ describe('groupProject', () => {
       return to.startsWith('.') ? to : `./${to}`
     }
     // A seeded project: one to four districts of name families, small sub-folders and loose files (some tests and
-    // declarations), dense or sparse inside, with links between them and some hubs that draw more.
-    const randomProject = (seed: number): GraphSnapshot => {
+    // declarations), dense or sparse inside, with links between them and some hubs that draw more. stemSize, when given,
+    // draws each name family's size in place of the default.
+    const randomProject = (seed: number, stemSize?: (r: () => number, int: (n: number) => number) => number): GraphSnapshot => {
       const r = rng(seed)
       const int = (n: number): number => Math.floor(r() * n)
       const word = (len: number): string => Array.from({ length: len }, () => 'abcdefghijklmnopqrstuvwxyz'[int(26)]).join('')
@@ -1079,7 +1080,8 @@ describe('groupProject', () => {
           const n = roll < 0.1 ? 15 + int(40) : 1 + int(roll < 0.5 ? 4 : 12)
           if (roll < 0.35) {
             const stem = word(4 + int(3))
-            for (let i = 0; i < n; i++) add(`${base}/${stem}${upper(word(2 + int(3)))}.ts`, g)
+            const size = stemSize ? stemSize(r, int) : n
+            for (let i = 0; i < size; i++) add(`${base}/${stem}${upper(word(2 + int(3)))}.ts`, g)
           } else if (roll < 0.6) {
             const sub = `${base}/${word(5)}`
             for (let i = 0; i < Math.min(n, 18); i++) add(`${sub}/${word(4 + int(4))}.ts`, g)
@@ -1209,12 +1211,134 @@ describe('groupProject', () => {
       expect(g2.buildings.filter((b) => !g.buildings.some((x) => x.id === b.id))).toHaveLength(0)
     })
 
-    it('keeps the wave hub at 11 files where a pass-over grew it to 15 (Codex round 5)', () => {
+    const hubOf = (g: Grouping): Grouping['buildings'][number] =>
+      g.buildings.find((b) => b.members.includes('src/a/wave0File0.ts')) as Grouping['buildings'][number]
+
+    it('pin: keeps the wave hub at 11 files where a pass-over grew it to 15, and one edit changes one building (Codex round 5)', () => {
+      // One link from the leaf's second file: code outweighs the wave, so there is no tie and the cap keeps the plan's pick.
+      const s = codexProject(7, 11, 1, 25, 4)
+      const g = groupProject(s, [], o)
+      expect([largest(g), hubOf(g).members.length]).toEqual([11, 11])
+      expect(hubOf(g).members).toContain('src/a/zeta0File.ts')
+      const g2 = groupProject(grow(s, 11), [], o)
+      expect([churn(g, g2), churn(g2, g)]).toEqual([1, 1])
+    })
+
+    it('breaks an exact tie toward the wave hub where the code would be buried: the hub holds 15 (GROUPCAP-3)', () => {
+      // Two links from the leaf's second file tie the wave with the code. The leaf joins the hub, where the wave family
+      // still leads, rather than burying the code family; round 5's pass-over reached the same 15 by passing over links.
       const s = codexProject(7, 11, 2, 25, 4)
       const g = groupProject(s, [], o)
-      const hub = g.buildings.find((b) => b.members.includes('src/a/wave0File0.ts')) as Grouping['buildings'][number]
-      expect([largest(g), hub.members.length]).toEqual([11, 11])
-      expect(hub.members).toContain('src/a/zeta0File.ts')
+      checkInvariants(g, s.files)
+      expect([largest(g), hubOf(g).members.length]).toEqual([15, 15])
+      expect(hubOf(g).members).toEqual(expect.arrayContaining(['src/a/alpha0x0File.ts', 'src/a/zeta0File.ts']))
+    })
+
+    // GROUPCAP-3: the cap's exact-tie rule and the name pass. A one-district fixture in a big folder (families by leading
+    // word): tango, a family of three; `singles` (and `pair`) files that each import tangoAlpha and fold into it first;
+    // cliff, a family of eight; and a sub-folder bee of four with one link to tango and one to cliff, so bee pops on a tie.
+    const tieProject = ({ singles = 4, pair = 0, beeToTango = 1 } = {}): GraphSnapshot => {
+      const m: Record<string, string[]> = {}
+      const clique = (dir: string, names: string[]): void => {
+        for (const x of names) m[`${dir}/${x}.ts`] = names.filter((y) => y !== x).map((y) => `./${y}`)
+      }
+      clique('src/a', ['tangoAlpha', 'tangoBravo', 'tangoCharlie'])
+      const one = ['appleOne', 'brickTwo', 'candleThree', 'dingoFour', 'emberFive'].slice(0, singles)
+      for (const x of [...one, ...['pecanOne', 'pecanTwo'].slice(0, pair)]) m[`src/a/${x}.ts`] = ['./tangoAlpha']
+      clique('src/a', Array.from({ length: 8 }, (_, j) => `cliff${'ABCDEFGH'[j]}x`))
+      clique('src/a/bee', ['kiwi', 'lemon', 'mango', 'nectar'])
+      m['src/a/bee/kiwi.ts'].push('../tangoAlpha')
+      if (beeToTango > 1) m['src/a/bee/mango.ts'].push('../tangoBravo')
+      m['src/a/bee/lemon.ts'].push('../cliffAx')
+      return snap(m)
+    }
+    const two = { maxBuildings: 2 }
+    const where = (g: Grouping, f: string): string => `${home(g, f).name}(${home(g, f).members.length})`
+
+    it('on an exact tie, a popped building goes where it buries no leading family (GROUPCAP-3, the f0af shape)', () => {
+      // tango leads its 7 (3 of 7, every other family one file). bee ties tango and cliff at one link each; the plan's
+      // rule takes the smaller, tango, and buries it (3 of 11, named after bee). Cliff keeps its lead with bee in it.
+      const s = tieProject()
+      const g = groupProject(s, [], two)
+      checkInvariants(g, s.files)
+      expect(where(g, 'src/a/bee/kiwi.ts')).toBe('cliffAx(12)')
+      expect(where(g, 'src/a/tangoAlpha.ts')).toBe('tangoAlpha(7)')
+    })
+
+    it("pin: a lead within one file of the edge is no part, so the tie goes the plan's way (GROUPCAP-3)", () => {
+      // 3*c1 >= |x|+2: tango holds 3 of 8, which one more file would tip, so the smaller tied building takes bee.
+      expect(where(groupProject(tieProject({ singles: 5 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(12)')
+      // c1 >= c2+2: tango holds 3 of 7 but pecan holds 2, which one more file would tie.
+      expect(where(groupProject(tieProject({ singles: 2, pair: 2 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(11)')
+    })
+
+    it('pin: a near tie is no tie, so the denser link wins as the plan says (GROUPCAP-3)', () => {
+      // bee has two links to tango and one to cliff: tango is the only top-weight candidate, so nothing is passed over.
+      expect(where(groupProject(tieProject({ beeToTango: 2 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(11)')
+    })
+
+    // One building, a clique of `names` in a big folder (filled by a zulu family of 16), and the first name imported
+    // from outside it, so the plan's front door is the first name.
+    const nameProject = (names: string[]): GraphSnapshot => {
+      const m: Record<string, string[]> = {}
+      const clique = (xs: string[]): void => {
+        for (const x of xs) m[`src/a/${x}.ts`] = xs.filter((y) => y !== x).map((y) => `./${y}`)
+      }
+      clique(names)
+      clique(Array.from({ length: 16 }, (_, j) => `zulu${'ABCDEFGHIJKLMNOP'[j]}x`))
+      m['src/a/zuluAx.ts'].push(`./${names[0]}`)
+      return snap(m)
+    }
+    const nameOf = (names: string[]): string => {
+      const g = groupProject(nameProject(names), [])
+      expect(home(g, `src/a/${names[0]}.ts`).members).toHaveLength(names.length)
+      return home(g, `src/a/${names[0]}.ts`).name
+    }
+
+    it('names a building after the family that leads it, not a lone front door (GROUPCAP-3)', () => {
+      // hubOne reaches as much and is imported from outside, but birch is 4 of the 5.
+      expect(nameOf(['hubOne', 'birchAlpha', 'birchBravo', 'birchCharlie', 'birchDelta'])).toBe('birchAlpha')
+    })
+
+    it('pin: keeps the front door when the leading family would still not lead the whole building (GROUPCAP-3)', () => {
+      // maple leads the members able to name it, 2 of 3, but holds 2 of 7 once the cedar tests count: no honest rename.
+      const names = ['oakOne', 'mapleAlpha', 'mapleBravo', 'cedarAlpha.test', 'cedarBravo.test', 'cedarCharlie.test', 'cedarDelta.test']
+      expect(nameOf(names)).toBe('oakOne')
+    })
+
+    it('pin: a test or a declaration gives its family no lead in the name pass (GROUPCAP-3)', () => {
+      // maple and birch hold two code files each: no lead, so the front door stays. Counting the test, or the declaration,
+      // would make birch lead with 3 of 5.
+      expect(nameOf(['mapleAlpha', 'mapleBravo', 'birchAlpha', 'birchBravo', 'birchCharlie.test'])).toBe('mapleAlpha')
+      expect(nameOf(['mapleAlpha', 'mapleBravo', 'birchAlpha', 'birchBravo', 'birchTypes.d'])).toBe('mapleAlpha')
+    })
+
+    /** s with k files, a clique in a new sub-folder of one of its districts, importing nothing outside. */
+    const unrelated = (s: GraphSnapshot, seed: number, k: number): GraphSnapshot => {
+      const r = rng(seed * 104729 + 7)
+      const d = s.files[Math.floor(r() * s.files.length)].split('/').slice(0, 2).join('/')
+      const names = Array.from({ length: k }, (_, j) => `${d}/qqnew${seed}/qqf${j}.ts`)
+      const fileImports = { ...s.fileImports }
+      for (const x of names) fileImports[x] = names.filter((y) => y !== x).map((y) => `./${posix.basename(y, '.ts')}`)
+      return { ...s, files: [...s.files, ...names].sort(), fileImports }
+    }
+    /** How many of a's buildings hold a different set of the given files in b. */
+    const touched = (a: Grouping, b: Grouping, files: string[]): number => {
+      const common = new Set(files)
+      const key = (x: Grouping['buildings'][number]): string => x.members.filter((m) => common.has(m)).join('|')
+      const inB = new Map<string, string>()
+      for (const x of b.buildings) for (const m of x.members) inB.set(m, key(x))
+      return a.buildings.filter((x) => x.members.some((m) => common.has(m) && inB.get(m) !== key(x))).length
+    }
+
+    it('known case: unrelated files touch 6 buildings of edge seed 260, one over the bar of 5 (GROUPCAP-3 characterization)', () => {
+      // Edge sizes: most name families of 4 to 6 files. A building with a 4 of 10 lead pops and ties a 5 of 10 lead with
+      // a building of none; the tie rule sends it to the latter, and the 5 of 10 pops next anyway. The unrelated files
+      // make that building a part, so the divert goes away. The plan's rule touches 3 here. Pinned so it cannot grow.
+      const s = randomProject(260, (r, int) => (r() < 0.8 ? 4 + int(3) : 3 + int(18)))
+      expect(s.files).toHaveLength(924)
+      const g = groupProject(s, [], o)
+      expect([3, 6, 10, 16].map((k) => touched(g, groupProject(unrelated(s, 260, k), [], o), s.files))).toEqual([6, 6, 0, 2])
     })
 
     it('names a building after its code before a type declaration, as after a test (review R3-m1)', () => {
