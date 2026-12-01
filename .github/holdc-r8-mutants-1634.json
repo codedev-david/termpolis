@@ -1,0 +1,196 @@
+[
+  {
+    "id": "m1-lineheld-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "replace": "  if (false && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/agySwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m2a-chokepoint-unrecorded",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (!own) noteForeignWrite(id, data)\n",
+    "replace": "  void own\n",
+    "tests": [
+      "tests/electron/terminalManager.test.ts",
+      "-t",
+      "records every write but a switch"
+    ]
+  },
+  {
+    "id": "m2b-directtyping-unrecorded",
+    "file": "src/main/index.ts",
+    "find": "  if (written) noteForeignWrite(id, data)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "watches what the host wrote"
+    ]
+  },
+  {
+    "id": "m2c-own-recorded",
+    "file": "src/main/index.ts",
+    "find": "write: (terminalId, data) => writeToTerminal(terminalId, data, true),",
+    "replace": "write: (terminalId, data) => writeToTerminal(terminalId, data),",
+    "tests": [
+      "tests/electron/mainAgentIntegrationIpc.test.ts"
+    ]
+  },
+  {
+    "id": "m3a-enter-always",
+    "file": "src/main/shellLine.ts",
+    "find": "  return /[\\r\\n\\u0003]$/.test(data)\n",
+    "replace": "  return true\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m3b-noenter-not-held",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (!w.enter) return true\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m4-clear-readded",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  const before = io.end(id)\n  const askedAt = io.now()\n",
+    "replace": "  io.write(id, family === 'posix' ? '\\u0005\\u0015' : '\\u001b')\n  const before = io.end(id)\n  const askedAt = io.now()\n",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m5a-probe-takeback-skipped",
+    "file": "src/main/accountSwitch.ts",
+    "find": "      io.write(id, takeBack(probe))\n      return typeAtPrompt(",
+    "replace": "      return typeAtPrompt(",
+    "tests": [
+      "tests/electron/agySwitch.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m5b-stall-takeback-skipped",
+    "file": "src/main/accountSwitch.ts",
+    "find": "      io.write(id, takeBack(typedText))\n      return { outcome: 'didnt-start' }",
+    "replace": "      return { outcome: 'didnt-start' }",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m6-no-record-clear",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (!io.lastWrite) return true\n",
+    "replace": "  if (!io.lastWrite) return false\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m7-continuation-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  return rows.length === 0 || CONTINUATION_ROW.test(rows[rows.length - 1])\n",
+    "replace": "  return rows.length === 0\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m8-report-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (reporting ? after.search(PROMPT_REPORT) < 0 : plain(after).trim() === '') return true\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m9-agent-keys-held",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m9b-agenthaduntil-unpassed",
+    "file": "src/main/accountSwitch.ts",
+    "find": "!boxStillDrawn, agentHadUntil)),",
+    "replace": "!boxStillDrawn)),",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10-focus-recorded",
+    "file": "src/main/shellLine.ts",
+    "find": " || FOCUS_ONLY.test(data)) return null",
+    "replace": ") return null",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m11-respawn-remembers",
+    "file": "src/main/terminalManager.ts",
+    "find": "  forgetForeignWrites(id)\n  processes.set(id, entry)\n  return Promise.resolve()",
+    "replace": "  processes.set(id, entry)\n  return Promise.resolve()",
+    "tests": [
+      "tests/electron/terminalManager.test.ts",
+      "-t",
+      "records every write but a switch"
+    ]
+  },
+  {
+    "id": "m10b-focus-prefix",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10c-focus-suffix",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /(?:\\x1b\\[[IO])+$/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10d-focus-partial",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO]?)+$/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m9c-after-exit-clear",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false\n",
+    "replace": "  if (agentHadUntil !== undefined) return false\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  }
+]
