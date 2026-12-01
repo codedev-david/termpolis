@@ -5,8 +5,10 @@
  * Three terminals, all mounted (tab view keeps every pane alive): one floods (a few MB of output, as long as the run),
  * one asks ESC[6n every 50 ms and records how long each answer takes, one receives a key every 50 ms and records how long
  * each took to reach it from the renderer's write. Meanwhile a timer in the main process records its own lag. The spec
- * prints one line, "[termquery perf] {...}", with p50/p95/max of each; the numbers are compared base vs head in the
- * report. It asserts only that the run was a run: every query answered, every key arrived, the flood finished.
+ * prints one line, "[termquery perf] {...}", with p50/p95/max of each. It asserts only that the run was a run: every
+ * query answered, every key arrived, the flood finished. There is no absolute cap: a runner's speed is not the change's.
+ * The verdict is base against head on each OS, from several copies of each: head's median p95 may exceed base's median
+ * p95 by no more than base's own spread (the largest minus the smallest p95 of its copies).
  *
  * The programs record to files (never the terminal, which re-renders). Every clock is the same machine's wall clock.
  */
