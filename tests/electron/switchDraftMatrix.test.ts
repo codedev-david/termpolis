@@ -26,9 +26,14 @@ const pty = loadPty()
 const terminals: RealTerminal[] = []
 const scratch: string[] = []
 
-afterEach(() => {
-  for (const t of terminals.splice(0)) t.kill()
-  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true })
+afterEach(async () => {
+  const closing = terminals.splice(0)
+  for (const t of closing) t.kill()
+  // A shell's folder is its working directory, and Windows lets go of it only once the shell has exited (rmdir said EBUSY when
+  // it ran straight after the kill, failing every row in its teardown): the folders go after the shells have exited.
+  const until = Date.now() + 8000
+  while (closing.some((t) => t.exitCode === null) && Date.now() < until) await sleep(100)
+  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const ID = 'T'
@@ -97,8 +102,9 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
   t.write(ready + '\r')
   await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'mode:set'), 30_000, 'the edit mode set')
   if (swallow) {
-    // A capital Q bound to do nothing, in the mode's insert keymap: the shell drops it from what is typed.
-    const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -Function Ignore'
+    // A capital Q bound to do nothing, in the mode's insert keymap: the shell drops it from what is typed. PSReadLine has no
+    // function that does nothing (an 'Ignore' function is refused by Set-PSReadLineKeyHandler), so its Q runs an empty script block.
+    const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -ScriptBlock { }'
       : shell.kind === 'bash' ? `bind -m emacs '"Q": redraw-current-line'; bind -m vi-insert '"Q": redraw-current-line'`
       : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
     t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
