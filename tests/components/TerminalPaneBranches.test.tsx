@@ -274,6 +274,7 @@ beforeAll(() => {
 // Import after every mock is registered.
 import { TerminalPane } from '../../src/renderer/src/components/TerminalPane/TerminalPane'
 import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
+import { forgetHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 
 const defaultProps = {
   terminalId: 'term-1',
@@ -356,6 +357,8 @@ describe('TerminalPane — defensive branches', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    // The GL probe keeps its answer across panes; each test stubs its own GPU, so the next starts from none.
+    forgetHardwareWebgl()
     mocks.mockTerminal.buffer.active.length = mocks.mockBufferLines.length
     mocks.mockTerminal.buffer.active.viewportY = 0
   })
