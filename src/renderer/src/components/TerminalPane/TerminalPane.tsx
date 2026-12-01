@@ -18,6 +18,7 @@ import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
 import { createEchoNudge } from '../../lib/echoNudge'
 import { loseOnRestore, registerWebglPane, setWebglFocus, setWebglPaneVisible, touchWebglPane, webglPaneLost } from '../../lib/webglBudget'
+import { restoreDomRenderer } from '../../lib/xtermDomRenderer'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
 import { computeMenuPosition, type MenuPosition } from '../../lib/contextMenuPosition'
 import { buildTerminalOptions } from '../../lib/terminalOptions'
@@ -1307,7 +1308,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       try {
         let addon: WebglAddon | null = null
         let unwatch: (() => void) | null = null
-        const drop = (a: WebglAddon): void => { try { a.dispose() } catch { /* already disposed */ } }
+        // The addon's dispose throws on xterm 5.5 before it puts the DOM renderer back (xtermDomRenderer.ts).
+        const drop = (a: WebglAddon): void => {
+          const gpu = webglInternals(a)
+          try { a.dispose() } catch { /* see restoreDomRenderer */ }
+          try { restoreDomRenderer(term, gpu) } catch { /* the DOM renderer could not be made: nothing more to try */ }
+        }
         const lost = (a: WebglAddon): void => {
           if (addon !== a) return
           unwatch?.()

@@ -15,6 +15,7 @@ import fs from 'fs'
 import path from 'path'
 import { dismissOnboarding, e2eLaunchArgs, e2eUserDataDir, ensureE2eBuild, quitApp } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, removeDirs } from './helpers/world'
+import { toolbarControl } from './helpers/worldToolbar'
 import {
   CONTEXT_RECORD_SCRIPT, GPU_SPOOF_SCRIPT, glPanes, liveContexts, loseContext, readContexts, spoofAnswers,
   startBlankWatch, stopBlankWatch, type RecordedContext,
@@ -23,7 +24,7 @@ import {
 const SHELL = process.platform === 'win32' ? 'powershell' : 'bash'
 /** The most contexts the app may hold at once: Chromium's 16, less a margin of 4 for anything else on the page. */
 const HARD_CAP = 12
-/** Hidden panes kept warm (src/renderer/src/lib/webglBudget.ts MAX_WEBGL_CONTEXTS). */
+/** Tab panes that keep a context, the visible one counted: it and the 7 hidden panes shown most recently (src/renderer/src/lib/webglBudget.ts MAX_WEBGL_CONTEXTS). */
 const WARM = 8
 const GRAPHICS_LOST = 'The 3D map paused: the graphics stopped. It comes back when they do.'
 
@@ -242,7 +243,7 @@ test.describe('WebGL contexts', () => {
   })
 
   test('pin: without the GPU spoof, SwiftShader reads as software and every terminal stays on the DOM renderer', async () => {
-    const { page } = await launch('nospoof', { terminals: 4 })
+    const { page } = await launch('nospoof', { terminals: 4, spoof: false })
     const ids = await activateWorkspace(page, 4)
     await toSplit(page)
     await page.waitForTimeout(3000)
@@ -283,11 +284,11 @@ test.describe('WebGL contexts', () => {
     expect(evicted.length).toBe(1)
   })
 
-  test('pin: hidden panes keep up to 8 warm contexts, the most recently shown first', async () => {
+  test('pin: tab panes keep up to 8 warm contexts in all, the visible one and the hidden ones shown most recently', async () => {
     const { page } = await launch('warm', { terminals: 10 })
     const ids = await activateWorkspace(page, 10)
     for (const id of ids) { await setActive(page, id); await page.waitForTimeout(700) }
-    await expect.poll(async () => (await glPanes(page)).sort(), { timeout: 10_000 }).toEqual(ids.slice(10 - 1 - WARM).sort())
+    await expect.poll(async () => (await glPanes(page)).sort(), { timeout: 10_000 }).toEqual(ids.slice(10 - WARM).sort())
     expect(evictions(await readContexts(page))).toEqual([])
     await expectLedgerMatches(page)
   })
@@ -404,7 +405,8 @@ test.describe('WebGL contexts', () => {
     await expectMap3d(page)
     const record = await readContexts(page)
     expect(record.find((c) => c.id === map.id)!.contextLost, 'the lost context stays lost').toBe(true)
-    await expect(page.getByTestId('world-map2d'), 'the 2D switch works').toBeEnabled()
+    // The 2D switch may sit in the More menu at this window size.
+    await expect(await toolbarControl(page, 'world-map2d'), 'the 2D switch works').toBeEnabled()
     await expectLedgerMatches(page)
   })
 
@@ -432,7 +434,7 @@ test.describe('WebGL contexts', () => {
     console.log(`R5: at most ${most} live contexts`)
     expect(evictions(await readContexts(page)).map((c) => [c.id, c.kind]), 'Chromium lost no context on its own').toEqual([])
     expect(most, 'at most 12 live contexts at any step').toBeLessThanOrEqual(HARD_CAP)
-    await expect.poll(async () => (await glPanes(page)).sort(), { timeout: 10_000 }).toEqual(ids.slice(20 - 1 - WARM).sort())
+    await expect.poll(async () => (await glPanes(page)).sort(), { timeout: 10_000 }).toEqual(ids.slice(20 - WARM).sort())
     await expectLedgerMatches(page)
   })
 
