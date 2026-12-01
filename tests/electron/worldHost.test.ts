@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import { SOURCE_TOO_LARGE } from '../../src/main/world/readCap'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { symlinkSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import {
@@ -256,7 +258,7 @@ describe('host file-system deps', () => {
     await h.init(false)
     await h.send({ kind: 'call', id: 1, fn: 'compile', args: ['k1', snap(dir), HEAD] })
     const deps = got as unknown as CompileDeps
-    expect(await (deps.readSource as (p: string) => Promise<string | null>)(big)).toBeNull()
+    expect(await deps.readSource?.(big)).toBe(SOURCE_TOO_LARGE)
     expect((await deps.readFile(big))?.length).toBe(MAX_SOURCE_READ_BYTES + 1)
     // Excerpts for labelling are source too.
     expect(await deps.label.excerpt('big.ts')).toBe('')
@@ -2412,27 +2414,70 @@ describe('fileSnapshot', () => {
     expect(h.last()).toMatchObject({ id: 3, ok: false })
   })
 
-  it('a symlink or junction inside a clone that points outside it is not followed; a plain folder follows it', async () => {
+  it('can snapshot source from an injected local reader', async () => {
+    const h = harness({ listFiles: async () => ['a.ts'], readSource: async () => 'export const a = true' })
+    await h.init(false)
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: ['/virtual'] })
+    expect(h.last()).toMatchObject({ ok: true, result: { files: ['a.ts'] } })
+  })
+
+  it('keeps a 20 MB source file in the snapshot with an oversize note', async () => {
+    const root = join(dir, 'big-source')
+    await mkdir(root)
+    await writeFile(join(root, 'big.ts'), Buffer.alloc(20 * 1024 * 1024, 32))
+    const h = harness({ listFiles: async () => ['big.ts'] })
+    await h.send({ kind: 'init', userDataPath: dir, labelling: false })
+    await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: [root] })
+    const snap = (h.last() as { result: GraphSnapshot }).result
+    expect(snap.files).toEqual(['big.ts'])
+    await h.send({ kind: 'call', id: 2, fn: 'compile', args: ['big-source', snap, HEAD] })
+    expect(h.last()).toMatchObject({ ok: true, result: { filesTooLarge: 1, buildings: [{ members: ['big.ts'] }] } })
+  })
+
+  it('a tracked outside symlink or junction is rejected for cloned and local projects', async () => {
     const outside = join(dir, 'outside')
     await mkdir(outside, { recursive: true })
     await writeFile(join(outside, 'evil.ts'), "import { x } from './x'\nexport const evil = x\n")
+    const junction = process.platform === 'win32'
+    const linkFile = junction ? 'link/evil.ts' : 'escape.ts'
+    const git = promisify(execFile)
     const make = async (root: string): Promise<void> => {
       await mkdir(join(root, 'src'), { recursive: true })
       await writeFile(join(root, 'src', 'a.ts'), 'export const a = 1\n')
-      symlinkSync(outside, join(root, 'link'), 'junction')
+      if (junction) {
+        symlinkSync(outside, join(root, 'link'), 'junction')
+      } else {
+        symlinkSync(join(outside, 'evil.ts'), join(root, linkFile), 'file')
+        await git('git', ['init', '-q'], { cwd: root })
+        await git('git', ['add', '--', 'src/a.ts', linkFile], { cwd: root })
+      }
     }
     const clone = join(dir, 'world', 'repos', 'abc')
     const plain = join(dir, 'plain')
     await make(clone)
     await make(plain)
-    const listFiles = vi.fn(async () => ['src/a.ts', 'link/evil.ts'])
-    const h = harness({ listFiles })
+    const listFiles = vi.fn(async (root: string) => {
+      if (junction) return ['src/a.ts', linkFile]
+      const { stdout } = await git('git', ['ls-files', '-z'], { cwd: root })
+      return stdout.split('\0').filter(Boolean)
+    })
+    const compile = vi.fn(async (input: CompileInput, deps: CompileDeps) => {
+      expect(await deps.label.excerpt('src/a.ts')).toContain('export const a = 1')
+      expect(await deps.label.excerpt(linkFile)).toBe('')
+      expect(await deps.readFile(`${input.snap.root}/${linkFile}`)).toBeNull()
+      return doc(input.projectKey)
+    })
+    const h = harness({ listFiles, compile })
     await h.send({ kind: 'init', userDataPath: dir, labelling: false })
     await h.send({ kind: 'call', id: 1, fn: 'snapshotFromFiles', args: [clone] })
     expect((h.last() as { result: GraphSnapshot }).result.files).toEqual(['src/a.ts'])
     expect(listFiles).toHaveBeenCalledWith(clone)
     await h.send({ kind: 'call', id: 2, fn: 'snapshotFromFiles', args: [plain] })
-    expect((h.last() as { result: GraphSnapshot }).result.files).toEqual(['link/evil.ts', 'src/a.ts'])
+    const snap = (h.last() as { result: GraphSnapshot }).result
+    expect(snap.files).toEqual(['src/a.ts'])
+    await h.send({ kind: 'call', id: 3, fn: 'compile', args: ['local', snap, HEAD] })
+    expect(h.last()).toMatchObject({ ok: true })
+    expect(compile).toHaveBeenCalledOnce()
   })
 
   it('snapshotFromFiles keeps only safe, indexable, readable source files, once each (one too long to scan stays, with no imports)', async () => {
@@ -2557,6 +2602,18 @@ describe('fileSnapshot', () => {
     expect(await listSourceFiles(plain)).toEqual({ files: ['generated/g.ts', 'src/a.ts'], capped: false, unreadable: [] })
     await writeFile(join(plain, '.gitignore'), 'generated/\n')
     expect(await listSourceFiles(plain)).toEqual({ files: ['src/a.ts'], capped: false, unreadable: [] })
+    // W2-1 (F09): a .gitignore linked to a file outside the folder applies none of that file's rules, as a source file
+    // linked out is never read (a real link, where this machine can make one).
+    const rules = join(dir, 'outside-rules.gitignore')
+    await writeFile(rules, 'src/\n')
+    await rm(join(plain, '.gitignore'))
+    let linked = true
+    try {
+      symlinkSync(rules, join(plain, '.gitignore'), 'file')
+    } catch {
+      linked = false // Windows without developer mode: worldRootIgnore.test.ts injects the link
+    }
+    if (linked) expect(await listSourceFiles(plain)).toEqual({ files: ['generated/g.ts', 'src/a.ts'], capped: false, unreadable: [] })
   })
 
   it('insideGitRepo looks for .git in the folder and every folder above it', async () => {
@@ -2612,7 +2669,7 @@ describe('fileSnapshot', () => {
     // A nested repository under a top-level tooling folder holds nothing the world shows, so its git is never run
     // (review M-2); one at the top that is itself such a folder is skipped too.
     calls.length = 0
-    replies.push({ code: 0, stdout: 'H main.ts ? .superpowers/wt/ ? .config/ ', missing: false })
+    replies.push({ code: 0, stdout: 'H main.ts\0? .superpowers/wt/\0? .config/\0', missing: false })
     expect((await gitListFiles('/r', exec, false, git, has(['/r/.git', '/r/.superpowers/wt/.git', '/r/.config/.git'])))?.files).toEqual(['main.ts'])
     expect(calls).toHaveLength(1)
     // A nested checkout of this same repository (its .git a file into our own git folder) is never listed; a nested
@@ -2661,6 +2718,24 @@ describe('fileSnapshot', () => {
       }
       const onDisk = async (p: string): Promise<boolean> => stat(p).then(() => true, () => false)
       expect(await gitListFiles(disk, real, false, git, onDisk)).toEqual({ files: ['main.ts', 'refused/src/r.ts'], unreadable: [], nestedCapped: false, nested: ['refused'] })
+      // W2-1: the refused repository's .gitignore is read inside the folder listed: linked to the outer folder's own it
+      // applies, linked to a file outside the folder it does not (real links, where this machine can make them).
+      await writeFile(at('.gitignore'), 'gen/\n')
+      await rm(at('refused/.gitignore'))
+      let linked = true
+      try {
+        symlinkSync(at('.gitignore'), at('refused/.gitignore'), 'file')
+      } catch {
+        linked = false
+      }
+      if (linked) {
+        expect((await gitListFiles(disk, real, false, git, onDisk))?.files).toEqual(['main.ts', 'refused/src/r.ts'])
+        await rm(at('refused/.gitignore'))
+        const outsideRules = join(dir, 'outside-gen.gitignore')
+        await writeFile(outsideRules, 'gen/\n')
+        symlinkSync(outsideRules, at('refused/.gitignore'), 'file')
+        expect((await gitListFiles(disk, real, false, git, onDisk))?.files).toEqual(['main.ts', 'refused/gen/g.ts', 'refused/src/r.ts'])
+      }
     } finally {
       await rm(disk, { recursive: true, force: true })
     }

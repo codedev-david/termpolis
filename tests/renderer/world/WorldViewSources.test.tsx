@@ -261,6 +261,18 @@ describe('WorldView sources', () => {
     expect(viewer().load).toHaveBeenLastCalledWith(designDoc(9), { animateFrom: designDoc() })
   })
 
+  it('prompts for a description while the design has no parts', async () => {
+    const doc = { ...designDoc(), districts: [], buildings: [], edges: [] }
+    bridge({ worldDesignGet: vi.fn(async () => ok(doc)) })
+    const m = await mount('/repo')
+    switchTo('design:d1')
+    await settle()
+    expect(screen.getByText('Describe what to build.')).toBeVisible()
+    act(() => lastSlot(m)[3].setDoc(designDoc(9)))
+    await settle()
+    expect(screen.queryByText('Describe what to build.')).toBeNull()
+  })
+
   it('a design missing from the recent worlds is called Design', async () => {
     bridge({ worldSourcesList: vi.fn(async () => ok([{ ...DESIGN, key: 'design:d1' }])) })
     await mount('/repo')

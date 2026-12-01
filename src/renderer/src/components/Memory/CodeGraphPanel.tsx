@@ -55,7 +55,15 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
     setStatus('')
     try {
       const [ex, imp] = await Promise.all([window.termpolis.codeGraphExplore(name), window.termpolis.codeGraphImpact(name)])
-      setSelected(ex.success ? ex.data : null)
+      const data = ex.success ? ex.data : null
+      if (data !== null && 'waiting' in data) {
+        // No graph to answer from yet (WP6 W5-5): say why, rather than show nothing as if the symbol were not there.
+        setSelected(null)
+        // Rebuild indexes the repo of the active terminal's folder, so the project is opened in a terminal first.
+        setStatus(data.waiting === 'indexing' ? 'Still being indexed.' : 'Not indexed yet. Open it in a terminal, then click Rebuild.')
+      } else {
+        setSelected(data)
+      }
       setImpact(imp.success ? imp.data.length : null)
     } finally {
       setBusy(false)
@@ -81,7 +89,10 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
     setStatus('Building the code graph…')
     try {
       const res = await window.termpolis.codeGraphBuild(root)
-      if (res.success) {
+      if (res.success && res.data.caseVariantOf !== undefined) {
+        // Refused (WP6 W5-3): nothing was built, so no count is shown as if it had been.
+        setStatus(`Not rebuilt: this folder's name differs only in letter case from ${res.data.caseVariantOf}, which is already indexed.`)
+      } else if (res.success) {
         setStats(res.data)
         setStatus(`Indexed ${res.data.symbols} symbols across ${res.data.files} files (${res.data.edges} edges).`)
       } else {
@@ -183,6 +194,11 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
           <div className="mb-1">
             <span className="text-[#888]">Callees:</span> {selected.callees.map((c) => c.name).join(', ') || '—'}
           </div>
+          {selected.indexing && (
+            <div data-testid="code-graph-indexing" className="text-[#888]">
+              This project is still being indexed. Its source shows here once that is done.
+            </div>
+          )}
           {selected.source && (
             <pre data-testid="code-graph-source" className="bg-[#1e1e1e] border border-[#2d2d30] rounded p-2 text-[11px] overflow-auto max-h-48 whitespace-pre">
               {selected.source}

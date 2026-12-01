@@ -19,6 +19,7 @@ import { safeGitAsync } from './gitCommand'
 import { inSkippedPath, listRepo } from './repoFileList'
 import { CASE_FOLDING_PLATFORMS } from './watchGuard'
 import { walkFolder } from './world/folderWalk'
+import { confinedReader } from './world/folderSafety'
 import { readRootIgnore } from './world/rootIgnore'
 import { knownHashes } from './conversationIngest' // one membership-resolution rule for both ingesters
 
@@ -188,16 +189,20 @@ export async function discoverRepoFiles(repoRoot: string): Promise<string[]> {
   const statOf = (p: string): Promise<Stats | null> => fsp.stat(p).then((st) => st, () => null)
   const exists = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null)
   const isFile = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null && st.isFile())
-  const readText = (p: string): Promise<string | null> => fsp.readFile(p, 'utf8').then((t) => t, () => null)
-  const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk: walkNested })
+  // A nested repository's .git file and a walked folder's .gitignore are read inside the repository, as its code is
+  // (WP6 W2-1, F09): a link to a file elsewhere is never read.
+  const inside = readProjectCode(repoRoot)
+  const readText = (p: string): Promise<string | null> => inside(p).then((t) => t, () => null)
+  const walk = (dir: string, cap: number): ReturnType<typeof walkNested> => walkNested(dir, cap, repoRoot)
+  const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk })
   if (listed === null) return []
   listingNotes.set(notesKey(repoRoot), { nestedCapped: listed.nestedCapped, unreadable: listed.unreadable, nested: listed.nested })
   return listed.files.map((rel) => join(repoRoot, rel))
 }
 
 /** A nested repository git refuses, walked as a plain folder: what git would list (no `.git` file), minus its own .gitignore. */
-async function walkNested(dir: string, cap: number): Promise<{ files: string[]; unreadable: string[]; capped: boolean }> {
-  const ignored = await readRootIgnore(dir)
+async function walkNested(dir: string, cap: number, within: string): Promise<{ files: string[]; unreadable: string[]; capped: boolean }> {
+  const ignored = await readRootIgnore(dir, { within })
   return walkFolder(dir, { keep: (rel) => !inSkippedPath(rel) && !/(^|\/)\.git$/.test(rel), cap, ...(ignored ? { ignored } : {}) })
 }
 
@@ -237,6 +242,11 @@ export interface CodeIngestMemory {
   prunePath?: (filePath: string) => Promise<void> | void
 }
 
+/** Reads code only after resolving its path inside the project. */
+export function readProjectCode(root: string): (path: string) => Promise<string> {
+  return confinedReader(root, (p) => fsp.readFile(p, 'utf8'))
+}
+
 export async function runCodeIngest(
   memory: CodeIngestMemory,
   opts: { repoRoot: string; chunkOptions?: CodeChunkOptions; maxChunks?: number },
@@ -245,7 +255,7 @@ export async function runCodeIngest(
     chunkOptions: opts.chunkOptions,
     maxChunks: opts.maxChunks,
     listFiles: () => discoverRepoFiles(opts.repoRoot),
-    readFile: (fp) => fsp.readFile(fp, 'utf8'),
+    readFile: readProjectCode(opts.repoRoot),
     hasHash: memory.hasHash,
     hasHashes: memory.hasHashes,
     prunePath: memory.prunePath,

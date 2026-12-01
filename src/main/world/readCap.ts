@@ -10,6 +10,10 @@
 //   first files read before any district gets more.
 import { MAP_FILE_CAP } from '../repoFileList'
 
+export const SOURCE_TOO_LARGE = Symbol('source too large')
+export type SourceText = string | typeof SOURCE_TOO_LARGE | null
+
+
 /**
  * Files read at once. Measured on the huge fixtures (Windows, Defender on; first map / full world, folder then
  * repository): 16 at a time 2.6 s / 29.5 s and 3.6 s / 34.0 s; 32 at a time 1.6 s / 36.1 s and 3.2 s / 27.8 s; 64 at a

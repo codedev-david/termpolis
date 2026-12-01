@@ -52,7 +52,10 @@ import { listAISessions, digestAISession } from '../../src/main/aiSessions'
 
 import {
   ALL_REPOS,
+  CODE_GRAPH_VERSION,
   initCodeGraph,
+  buildCodeGraph,
+  codeGraphReady,
   indexFileContent,
   persistCodeGraph,
   reindexPaths,
@@ -808,36 +811,56 @@ describe('codeGraph — loading a persisted graph', () => {
     kind: 'function', lang: 'ts', refs: [], startLine: 1, endLine: 3, ...over,
   })
 
-  it('loads a graph file that carries only symbols, and one that carries only imports', () => {
+  /** A project folder holding `files`, its key, and the path of each file in it: a load keeps only paths on disk inside
+   *  the folder saved with the graph (WP6 W5). */
+  const project = (files: string[]): { root: string; key: string; at: (f: string) => string } => {
+    const root = join(tmp('cgp'), 'proj')
+    mkdirSync(root)
+    for (const f of files) writeFileSync(join(root, f), '')
+    return { root, key: graphKeyForRoot(root), at: (f) => join(root, f) }
+  }
+
+  // A graph of this format (CODE_GRAPH_VERSION) loads once its paths are confined to the folder saved with it (W5). One
+  // saved before it, or missing a list, is confined to its project too (WP6 W4-1, W4-4: codeGraphPerRepo.test.ts).
+  it('loads a graph file whose symbols list is all it holds, and one whose imports list is', async () => {
     const dir = tmp('cg')
-    writeFileSync(join(dir, 'code-graph.json'), JSON.stringify({
-      symbols: [rec({ id: '/r/a.ts#solo@1', name: 'solo', file: '/r/a.ts' })],
-    })) // no `imports` key
-    writeFileSync(join(dir, 'code-graph-0123456789abcdef.json'), JSON.stringify({
-      imports: [['/r/b.ts', ['./dep']]],
-    })) // no `symbols` key
-
-    initCodeGraph(dir)
-
-    expect(codeGraphStats().symbols).toBe(1)
-    expect(codeGraphStats('0123456789abcdef').symbols).toBe(0)
-    expect(codeGraphStats(ALL_REPOS).symbols).toBe(1)
-    expect(codeSymbols('solo').map((s) => s.name)).toEqual(['solo'])
-  })
-
-  it('a symbol that references the same callee twice still produces exactly ONE edge', () => {
-    const dir = tmp('cg')
-    writeFileSync(join(dir, 'code-graph.json'), JSON.stringify({
-      symbols: [
-        rec({ id: '/r/a.ts#caller@1', name: 'caller', file: '/r/a.ts', refs: ['callee', 'callee'] }),
-        rec({ id: '/r/a.ts#callee@10', name: 'callee', file: '/r/a.ts', startLine: 10, endLine: 12 }),
-      ],
+    const p = project(['a.ts'])
+    const q = project(['b.ts'])
+    writeFileSync(join(dir, `code-graph-${p.key}.json`), JSON.stringify({
+      version: CODE_GRAPH_VERSION, root: p.root, symbols: [rec({ id: `${p.at('a.ts')}#solo@1`, name: 'solo', file: p.at('a.ts') })], imports: [],
+    }))
+    writeFileSync(join(dir, `code-graph-${q.key}.json`), JSON.stringify({
+      version: CODE_GRAPH_VERSION, root: q.root, symbols: [], imports: [[q.at('b.ts'), ['./dep']]],
     }))
 
     initCodeGraph(dir)
+    await codeGraphReady()
 
-    expect(codeGraphStats().edges).toBe(1)
-    expect(codeCallers('callee').map((s) => s.name)).toEqual(['caller'])
+    expect(codeGraphStats(p.key).symbols).toBe(1)
+    expect(codeGraphStats(q.key)).toEqual({ files: 0, symbols: 0, edges: 0 })
+    expect(codeGraphStats(ALL_REPOS).symbols).toBe(1)
+    expect(codeSymbols('solo', 50, p.key).map((s) => s.name)).toEqual(['solo'])
+  })
+
+  it('a symbol that references the same callee twice still produces exactly ONE edge', async () => {
+    const dir = tmp('cg')
+    const p = project(['a.ts'])
+    const a = p.at('a.ts')
+    writeFileSync(join(dir, `code-graph-${p.key}.json`), JSON.stringify({
+      version: CODE_GRAPH_VERSION,
+      root: p.root,
+      symbols: [
+        rec({ id: `${a}#caller@1`, name: 'caller', file: a, refs: ['callee', 'callee'] }),
+        rec({ id: `${a}#callee@10`, name: 'callee', file: a, startLine: 10, endLine: 12 }),
+      ],
+      imports: [],
+    }))
+
+    initCodeGraph(dir)
+    await codeGraphReady()
+
+    expect(codeGraphStats(p.key).edges).toBe(1)
+    expect(codeCallers('callee', p.key).map((s) => s.name)).toEqual(['caller'])
   })
 
   it('a corrupt graph with DUPLICATE symbol ids re-indexes cleanly and yields no phantom hits', () => {
@@ -880,6 +903,8 @@ describe('codeGraph — indexing edges', () => {
 
   it('re-indexes a changed file with no tree-sitter grammar via the heuristic extractor', async () => {
     initCodeGraph(tmp('cg'))
+    // The project has a graph (W5-1: an edit never makes one of its own).
+    await buildCodeGraph({ listFiles: async () => ['/r/infra/vars.tf'], readFile: async () => '' })
     const n = await reindexPaths(
       ['/r/infra/main.tf'],
       async () => 'resource "aws_s3_bucket" "media" {\n  bucket = "x"\n}\n',
@@ -946,10 +971,13 @@ describe('codeGraph — watched-change re-index against a real repo', () => {
   })
 
   it('a change set that cannot be joined to the root falls back to a FULL repo re-sweep', async () => {
+    // The repo has a graph (with none, any change starts the full sweep: W5-1), then main.tf gains a bucket.
+    await reindexRepoGraph(repo)
+    writeFileSync(join(repo, 'main.tf'), 'resource "aws_s3_bucket" "media" {\n  bucket = "x"\n}\nresource "aws_s3_bucket" "logs" {\n  bucket = "y"\n}\n', 'utf8')
     // A non-string path makes path.join throw inside the incremental pass. The graph must still
     // end up fresh — a watch event may never leave it stale.
     await reindexWatchedChange(repo, [null as unknown as string], async (f) => readFileSync(f, 'utf8'))
-    expect(codeGraphStats(graphKeyForRoot(repo)).symbols).toBe(1)
+    expect(codeGraphStats(graphKeyForRoot(repo)).symbols).toBe(2)
   })
 })
 

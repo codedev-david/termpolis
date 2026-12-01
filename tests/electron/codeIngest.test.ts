@@ -2,8 +2,11 @@ import { describe, it, expect, vi, afterAll } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { execFileSync } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
+import { promisify } from 'node:util'
+import { graphKeyForRoot, graphSnapshot, reindexRepoGraph } from '../../src/main/codeGraph'
 import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
+import { confinedReader } from '../../src/main/world/folderSafety'
 import {
   isIndexableCodeFile,
   chunkCode,
@@ -322,6 +325,79 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
     }
   })
 
+  // W2-1 (F09): a nested repository git refuses is walked, and its .gitignore is read inside the folder listed: linked to
+  // the outer repository's own it applies, linked to a file outside the folder it does not (real links, where possible).
+  it('W2-1: walks a nested repository git refuses by a .gitignore read inside the folder listed', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-refused-'))
+    try {
+      const root = path.join(base, 'app')
+      fs.mkdirSync(root)
+      git(root, 'init', '-q')
+      write(root, 'src/app.ts')
+      // The outer repository's own ignore rules name no gen/ folder: only the nested walk's .gitignore can leave it out.
+      write(root, '.gitignore', 'dist/\n')
+      write(root, 'rules/gen.gitignore', 'gen/\n')
+      git(root, 'add', '-A')
+      // A repository of its own that git lists as one entry and then cannot read (its index is garbage), so it is walked.
+      fs.mkdirSync(path.join(root, 'refused'))
+      git(path.join(root, 'refused'), 'init', '-q')
+      fs.writeFileSync(path.join(root, 'refused', '.git', 'index'), 'garbage\n')
+      write(root, 'refused/src/r.ts')
+      write(root, 'refused/gen/g.ts')
+      write(root, 'refused/.gitignore', 'gen/\n')
+      const kept = ['.gitignore', 'refused/.gitignore', 'refused/src/r.ts', 'rules/gen.gitignore', 'src/app.ts']
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(kept)
+      fs.rmSync(path.join(root, 'refused', '.gitignore'))
+      try {
+        fs.symlinkSync(path.join(root, 'rules', 'gen.gitignore'), path.join(root, 'refused', '.gitignore'), 'file')
+      } catch {
+        return // Windows without developer mode cannot make file links; worldRootIgnore.test.ts injects them
+      }
+      // The walk lists no link itself; the rules of the one it reads still apply.
+      const linked = kept.filter((f) => f !== 'refused/.gitignore')
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(linked)
+      fs.rmSync(path.join(root, 'refused', '.gitignore'))
+      write(base, 'outside.gitignore', 'gen/\n')
+      fs.symlinkSync(path.join(base, 'outside.gitignore'), path.join(root, 'refused', '.gitignore'), 'file')
+      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['.gitignore', 'refused/gen/g.ts', 'refused/src/r.ts', 'rules/gen.gitignore', 'src/app.ts'])
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  // WP6 fix round 3, R3-4: a worktree's own `.git` is a file pointing into its main repository's `.git/worktrees`, outside
+  // the folder. W2-1 reads a nested repository's `.git` file only inside the folder; the folder's own `.git` file is git's
+  // to read, so a worktree opened as the folder (beside its repository, or inside it) maps the files git lists there.
+  it('R3-4: a git worktree opened as the folder maps the files git lists there, for the code index and the world alike', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'discover-worktree-')))
+    try {
+      const main = path.join(base, 'main')
+      fs.mkdirSync(main)
+      git(main, 'init', '-q')
+      write(main, 'src/app.ts')
+      write(main, 'lib/b.ts')
+      write(main, '.gitignore', 'dist/\n')
+      git(main, 'add', '-A')
+      git(main, 'commit', '-qm', 'init')
+      for (const [wt, branch] of [[path.join(base, 'beside'), 'beside'], [path.join(main, '.wt', 'inside'), 'inside']] as const) {
+        git(main, 'worktree', 'add', '-q', '-b', branch, wt)
+        write(wt, 'src/new.ts') // untracked, allowed
+        write(wt, 'dist/out.ts') // untracked, ignored
+        const dotGit = fs.readFileSync(path.join(wt, '.git'), 'utf8')
+        expect(dotGit).toMatch(/^gitdir: .*[\\/]\.git[\\/]worktrees[\\/]/)
+        const expected = ['.gitignore', 'lib/b.ts', 'src/app.ts', 'src/new.ts']
+        expect(relTo(wt, await discoverRepoFiles(wt))).toEqual(expected)
+        // The world reads as its default reader does (fileSnapshot.ts): through confinedReader, bound by the worktree.
+        const world = await snapshotFromFiles(wt, { read: confinedReader(wt, (p) => fs.promises.readFile(p, 'utf8')) })
+        expect(world.files).toEqual(['lib/b.ts', 'src/app.ts', 'src/new.ts'])
+      }
+      // The repository itself still leaves its nested worktree out.
+      expect(relTo(main, await discoverRepoFiles(main))).toEqual(['.gitignore', 'lib/b.ts', 'src/app.ts'])
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('lists a nested repository that is not a submodule with its own git, under the same rules', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-nested-'))
     try {
@@ -441,6 +517,29 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
       expect(writes.some((w) => w.content.includes('SECRET=abc'))).toBe(false) // .env never embedded
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('never indexes a tracked source symlink outside the repository', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'code-ingest-link-'))
+    try {
+      const root = path.join(dir, 'repo')
+      await fs.promises.mkdir(root)
+      await fs.promises.writeFile(path.join(dir, 'outside.ts'), 'export function outsideOnly() { return 2 }')
+      await fs.promises.writeFile(path.join(root, 'inside.ts'), 'export function insideOnly() { return 1 }')
+      await fs.promises.symlink(path.join(dir, 'outside.ts'), path.join(root, 'link.ts'))
+      const git = promisify(execFile)
+      await git('git', ['init', '-q'], { cwd: root })
+      await git('git', ['add', '--', 'inside.ts', 'link.ts'], { cwd: root })
+
+      const writes: string[] = []
+      await runCodeIngest({ write: async ({ content }) => { writes.push(content) } }, { repoRoot: root })
+      expect(writes.join('\n')).toContain('insideOnly')
+      expect(writes.join('\n')).not.toContain('outsideOnly')
+      await reindexRepoGraph(root)
+      expect(graphSnapshot(graphKeyForRoot(root), root).files).toEqual(['inside.ts'])
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true })
     }
   })
 

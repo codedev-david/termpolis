@@ -33,6 +33,20 @@ const valid = (doc: WorldDoc): void => {
 
 const building = (doc: WorldDoc, id: string) => doc.buildings.find((b) => b.id === id)
 
+it('applies an add followed by a remove in the same patch', () => {
+  const doc = emptyDesignDoc(KEY, 5)
+  const result = applyDesignPatch(doc, [
+    { op: 'addDistrict', id: 'core', name: 'Core' },
+    { op: 'addBuilding', id: 'temporary', districtId: 'core', name: 'Temporary' },
+    { op: 'remove', id: 'temporary' },
+    { op: 'remove', id: 'core' }
+  ])
+  expect(result.skipped).toEqual([])
+  expect(result.doc.districts).toEqual([])
+  expect(result.doc.buildings).toEqual([])
+  valid(result.doc)
+})
+
 describe('DESIGN_PROTOCOL', () => {
   it('lists every op and keeps the plain-language rule', () => {
     expect(DESIGN_PROTOCOL).toContain('Keep it under 150 words.')

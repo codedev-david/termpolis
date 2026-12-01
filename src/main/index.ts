@@ -333,12 +333,12 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphSweeping, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, oneFolder, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
 import { noFilesMessage } from '../shared/world/types'
-import { confinedReader, isCloneRoot, isFolderEmpty } from './world/folderSafety'
+import { confinedReader, isFolderEmpty } from './world/folderSafety'
 import { registerWorldIpc } from './world/ipc'
 import { registerWorldExportIpc } from './world/exportIpc'
 import { resolveExportAssets } from './world/export'
@@ -2756,7 +2756,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
       // only a microtask — Node drains those to completion WITHOUT running the event loop. That made
       // the whole repo sweep one unbroken 2.8s block: no PTY, no IPC, "(Not Responding)". A real
       // async read hits the threadpool and gives the main thread back between files.
-      codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => sweepPause() }, graphKeyForRoot(opts.repoRoot))
+      codeGraph = await buildGraphFor(opts.repoRoot)
       // Keep the graph FRESH: watch the repo and, on source-file changes (debounced), incrementally
       // re-index just the changed files (AST-first) with a full-sweep fallback — so edits show up in
       // seconds without re-parsing the whole tree. reindexWatchedChange owns the incremental-vs-full
@@ -2773,23 +2773,40 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
   } catch (e: any) { return err(e.message) }
 })
 
-/** Indexes `root` into the code graph (async reads, paused while the app sheds load). A cloned repository is
- *  someone else's content: a committed symlink never leads a read out of the clone. */
-function buildGraphFor(root: string) {
+/** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. A `background`
+ *  build (the rebuild a load schedules) never makes its project the active one (WP6 W6-1). */
+function buildGraphFor(root: string, background = false) {
   const read = (f: string): Promise<string> => fsPromises.readFile(f, 'utf8')
-  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: isCloneRoot(worldUserData, root) ? confinedReader(root, read) : read, pause: () => sweepPause() }, graphKeyForRoot(root))
+  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read), pause: () => sweepPause(), root, background }, graphKeyForRoot(root))
 }
-/** Background indexes started for a first world, one per graph key at a time. */
-const worldGraphBuilds = new Map<string, Promise<void>>()
-function indexInBackground(root: string): void {
+/** Background indexes started for a first world or by a load, one per graph key at a time: the folder, whether the
+ *  user opened it (or a load scheduled it), and the build. */
+const worldGraphBuilds = new Map<string, { root: string; background: boolean; run: Promise<void> }>()
+function indexInBackground(root: string, background = false, apart = false): Promise<void> {
   const key = graphKeyForRoot(root)
-  if (worldGraphBuilds.has(key)) return
-  const run = buildGraphFor(root)
+  const running = worldGraphBuilds.get(key)
+  // The same folder's build is under way: it is joined. A folder the user opened joining a load's build of it becomes
+  // the active project once that build ends (W6-1).
+  if (running?.root === root) return running.background && !background ? running.run.then(activateAfter(root)) : running.run
+  // Another spelling of the key (`C:\App` and `c:\app`: the key is the folder's path in the one form WP6 compares paths
+  // in) is building: the disk says whether it is this folder, joined if so (W7-3). The user's turn is taken now, at
+  // the user's act, not once the disk answers.
+  if (running && !apart) {
+    const activate = running.background && !background ? activateAfter(root) : undefined
+    return oneFolder(running.root, root).then((same) => (same ? running.run.then(activate) : indexInBackground(root, background, true)))
+  }
+  // Another folder of the key (a sibling the pane's folder set aside, W6-2) is building: this folder's own build runs
+  // after it, never beside it, and is never answered with the sibling's.
+  const start = (): Promise<unknown> => buildGraphFor(root, background)
+  const run: Promise<void> = (running ? running.run.then(start) : start())
     .then(() => undefined)
     .catch((e: unknown) => console.error('[world] background index failed:', (e as Error)?.message ?? e))
-    .finally(() => worldGraphBuilds.delete(key))
-  worldGraphBuilds.set(key, run)
+    .finally(() => { if (worldGraphBuilds.get(key)?.run === run) worldGraphBuilds.delete(key) })
+  worldGraphBuilds.set(key, { root, background, run })
+  return run
 }
+/** The rebuild a load schedules (WP6 W5-2): a background build, which never moves the active project (W6-1). */
+const rebuildInBackground = (root: string): Promise<void> => indexInBackground(root, true)
 
 // Native code-graph IPC (for the app UI / on-demand build + structural queries).
 ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
@@ -2800,7 +2817,7 @@ ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
 })
 ipcMain.handle('memory:anomalies', async (_, opts?: { limit?: number }) => { try { return ok({ anomalies: getAnomalies(opts?.limit ?? 100), total: anomalyCount() }) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:stats', async () => { try { return ok(codeGraphStats()) } catch (e: any) { return err(e.message) } })
-ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(codeExplore(opts?.query || '')) } catch (e: any) { return err(e.message) } })
+ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try { return ok(await exploreOrWaiting(opts?.query || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:search', async (_, opts: { query?: string; limit?: number }) => { try { return ok(codeSymbols(opts?.query, opts?.limit ?? 50)) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:callers', async (_, opts: { name: string }) => { try { return ok(codeCallers(opts?.name || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:impact', async (_, opts: { name: string }) => { try { return ok(codeImpact(opts?.name || '')) } catch (e: any) { return err(e.message) } })
@@ -2952,11 +2969,23 @@ const worldClient = createWorldClient(undefined, {
   // nothing to map (WP4b F-R9: empty, no language Lumopolis maps, or it cannot be read).
   snapshot: async (root): Promise<GraphSnapshot> => {
     const key = graphKeyForRoot(root)
+    // The folder the pane opened is the project's (WP6 W5-3): another folder of the same key that claimed it first is
+    // set aside, and its graph is built again below from this one. A saved graph still being confined is waited for,
+    // for GRAPH_LOAD_WAIT_MS at most (a realpath on a hung mount must not hold the world): after that it reads as stale.
+    const until = Date.now() + GRAPH_LOAD_WAIT_MS
+    await openedInPane(root, GRAPH_LOAD_WAIT_MS)
+    await graphLoaded(key, Math.max(0, until - Date.now()))
     // graphSnapshot reads the in-memory graph only: no file or database access on this path. While a sweep of
     // the project is under way the graph holds only the files read so far (a terminal opened in the folder
-    // starts one), and a world compiled from that would map part of the project: the world lists it itself.
-    const snap = graphSnapshot(key, root, { structureOnly: true })
-    if (snap.files.length > 0 && !graphSweeping(key)) return snap
+    // starts one), and a world compiled from that would map part of the project: the world lists it itself. A graph
+    // saved before this format (WP6 W2-3: an oversized file left out, a file linked out of the folder kept) is never
+    // the world's either: the world lists the folder, and the graph is built again in the background below. Nothing
+    // is built from such a graph before that is known (WP6 R3-1): one saved in another format may not even have the
+    // shape a snapshot reads, and a throw there would leave the folder no world at all.
+    if (!graphSweeping(key) && !graphStale(key)) {
+      const snap = graphSnapshot(key, root, { structureOnly: true })
+      if (snap.files.length > 0) return snap
+    }
     const built = await worldClient.snapshotFromFiles(root)
     void worldClient.whenCompiled(root).then(() => indexInBackground(root))
     // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.
@@ -2982,7 +3011,7 @@ function watchRepoForGraphAndWorld(repoRoot: string): boolean {
     ...fsBackedWatchDeps(
       fsWatch,
       (root, files) => {
-        const reindexed = reindexWatchedChange(root, files, (f) => fsPromises.readFile(f, 'utf8'))
+        const reindexed = reindexWatchedChange(root, files, confinedReader(root, (f) => fsPromises.readFile(f, 'utf8')))
         void Promise.resolve(reindexed).then(() => worldClient.notifyChanged(root, files))
         return reindexed
       },
@@ -3291,7 +3320,7 @@ ipcMain.handle('brain:import', async () => {
     try { initCompetence(ud) } catch { /* best effort */ }
     try { initIdentity(ud) } catch { /* best effort */ }
     try { initMetrics(ud) } catch { /* best effort */ }
-    try { initCodeGraph(ud) } catch { /* best effort */ }
+    try { initCodeGraph(ud, { rebuild: rebuildInBackground }) } catch { /* best effort */ }
     return ok({ canceled: false, memoriesImported: res.memoriesImported, edgesImported: res.edgesImported, restored: res.restored })
   } catch (e: any) { return err(e.message) }
 })
@@ -5042,7 +5071,7 @@ async function semanticPoolOptions(
       },
       // Native code graph — structural "what/where" over the repo (complements the semantic
       // "roughly where is X" of memory_search). Read-only queries over the pre-indexed graph.
-      codeExplore: (opts) => codeExplore(opts.query),
+      codeExplore: (opts) => exploreOrWaiting(opts.query),
       codeCallers: (opts) => codeCallers(opts.name),
       codeCallees: (opts) => codeCallees(opts.name),
       codeImpact: (opts) => codeImpact(opts.name),
@@ -5421,7 +5450,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData')) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground }) // native code graph: load any persisted structural graph
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;

@@ -15,6 +15,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { foldsCase } from '../../shared/caseFolding'
+import { confinedReader } from './folderSafety'
 
 /** Whether a folder-relative path (`/` separated) is ignored; `isDir` tells a folder from a file. */
 export type IgnoreMatcher = (rel: string, isDir: boolean) => boolean
@@ -85,8 +86,23 @@ export async function foldsCaseAt(root: string, fileId: FileIdOf = realFileId): 
   return other !== null && other.dev === own.dev && other.ino === own.ino
 }
 
-/** The matcher for `root`'s own .gitignore; undefined when it has none, or it cannot be read. */
-export async function readRootIgnore(root: string, fileId?: FileIdOf): Promise<IgnoreMatcher | undefined> {
-  const text = await readFile(join(root, '.gitignore'), 'utf8').catch(() => null)
-  return text === null ? undefined : parseRootIgnore(text, { foldCase: await foldsCaseAt(root, fileId) })
+export interface RootIgnoreOptions {
+  /** How the case rule asks for a file's id (foldsCaseAt; tests inject one). */
+  fileId?: FileIdOf
+  /** The folder the .gitignore's real path must stay inside (default `root`): the project listed, when `root` is a
+   *  folder inside it walked on its own (a nested repository git refuses). */
+  within?: string
+  /** The real path of a path (default the platform's, as confinedReader; tests inject one). */
+  real?: (p: string) => Promise<string>
+}
+
+/**
+ * The matcher for `root`'s own .gitignore; undefined when it has none, or it cannot be read. It is read as a source file
+ * is (WP6 W2-1, F09): through confinedReader, so a .gitignore that is a link to a file outside `within` is not read, and
+ * a folder never takes its rules from a file elsewhere.
+ */
+export async function readRootIgnore(root: string, opts: RootIgnoreOptions = {}): Promise<IgnoreMatcher | undefined> {
+  const read = confinedReader(opts.within ?? root, (p) => readFile(p, 'utf8'), opts.real)
+  const text = await read(join(root, '.gitignore')).catch(() => null)
+  return text === null ? undefined : parseRootIgnore(text, { foldCase: await foldsCaseAt(root, opts.fileId) })
 }

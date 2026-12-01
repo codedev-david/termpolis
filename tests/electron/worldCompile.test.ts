@@ -114,6 +114,23 @@ const RENDERER = 'b-src-renderer-index'
 const VIEW = 'b-src-renderer'
 const ENV = 'b-env'
 
+it('maps one source file as one part with no lines or tours', async () => {
+  const files = { 'app.ts': 'export const app = true' }
+  const doc = await compileWorld({ projectKey: ROOT, snap: snapOf(files, {}), previous: null, head: HEAD }, mkDeps(files))
+  expect(doc.districts).toHaveLength(1)
+  expect(doc.buildings.map((b) => b.members)).toEqual([['app.ts']])
+  expect(doc.edges).toEqual([])
+  expect(doc.tours).toEqual([])
+})
+
+it('leaves a giant package lock out of the world and never reads it', async () => {
+  const files = { 'src/app.ts': 'export const a = 1', 'package-lock.json': ' '.repeat(20 * 1024 * 1024) }
+  const deps = mkDeps(files)
+  const doc = await compileWorld({ projectKey: ROOT, snap: snapOf(files, {}), previous: null, head: { head: '', dirty: false } }, deps)
+  expect(doc.buildings.flatMap((b) => b.members)).toEqual(['src/app.ts'])
+  expect(deps.reads).not.toContain(`${ROOT}/package-lock.json`)
+})
+
 describe('compileWorld', () => {
   it('compile on fixture repo produces a doc that passes validateWorld', async () => {
     const deps = mkDeps()
@@ -901,6 +918,19 @@ async function toursOf(g: Grouping): Promise<ReturnType<typeof buildTours>> {
   return buildTours(g, await labelWorld(g, labelDeps()))
 }
 
+it('walks through the buildings in a single district without lines', async () => {
+  const g: Grouping = {
+    districts: [{ id: 'd', name: 'D', members: ['a', 'b'] }],
+    buildings: [bld('a', 'd'), bld('b', 'd')],
+    edges: []
+  }
+  expect(await toursOf(g)).toEqual([{
+    id: 'tour-walk-through-parts',
+    title: 'Walk through the parts',
+    steps: [{ ids: ['a'], caption: 'a' }, { ids: ['b'], caption: 'b' }]
+  }])
+})
+
 describe('buildTours', () => {
   it('breaks district dependency cycles by id', async () => {
     const g: Grouping = {
@@ -1419,7 +1449,7 @@ describe('compileWorldStaged', () => {
     expect(again.cache.files).toEqual(out.cache.files)
   })
 
-  it('a deleted, unreadable or too-long file has no cache entry; a file the cache lacks is read', async () => {
+  it('a missing file has no cache entry and an oversized file keeps only its size marker', async () => {
     const first = await staged(FIXTURE)
     const files = { ...FIXTURE, 'src/main/huge.ts': 'x'.repeat(MAX_DETECT_FILE_CHARS + 1), 'src/main/new.ts': "spawn('claude', [])\n" }
     delete (files as Record<string, string>)['src/main/telemetry.ts']
@@ -1428,7 +1458,12 @@ describe('compileWorldStaged', () => {
     const out = await compileWorldStaged({ snap, projectKey: 'demo', head: HEAD, previous: null, cache: first.cache, changed: ['src/main/telemetry.ts', 'src/main/huge.ts'] }, deps)
     expect(sources(deps.reads).sort()).toEqual(['src/main/huge.ts', 'src/main/new.ts', 'src/main/telemetry.ts'])
     expect(Object.hasOwn(out.cache.files, 'src/main/telemetry.ts')).toBe(false)
-    expect(Object.hasOwn(out.cache.files, 'src/main/huge.ts')).toBe(false)
+    expect(out.cache.files['src/main/huge.ts']).toMatchObject({ boundaries: [], imports: [] })
+    expect(out.doc.filesTooLarge).toBe(1)
+    const reread = mkDeps(files)
+    const again = await compileWorldStaged({ snap, projectKey: 'demo', head: HEAD, previous: out.doc, cache: out.cache, reread: [] }, reread)
+    expect(sources(reread.reads)).not.toContain('src/main/huge.ts')
+    expect(again.doc.filesTooLarge).toBe(1)
     expect(out.cache.files['src/main/new.ts'].boundaries.map((b) => b.kind)).toEqual(['spawn'])
   })
 

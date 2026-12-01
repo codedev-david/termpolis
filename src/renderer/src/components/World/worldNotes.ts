@@ -11,6 +11,7 @@
 const CAPPED_START = 'Showing the first '
 const NESTED_START = 'The repositories inside this folder hold more than '
 const UNREADABLE = /^[\d,]+ files? (?:was|were) skipped because (?:its|their) names? can't be read\./
+const TOO_LARGE = /^(?:One file was|[\d,]+ files were) too big to read\./
 const READ_CAPPED = /^All [\d,]+ files are shown, but only [\d,]+ were read for the lines between them\./
 const PROVISIONAL = 'Still reading the files: '
 // PENDING SIGN-OFF by David (WP3 report): the line he proposed for a world a newer Termpolis saved. main's
@@ -58,6 +59,7 @@ interface FilesNoteDoc {
   filesCapped?: number
   nestedCapped?: number
   filesUnreadable?: number
+  filesTooLarge?: number
   filesRead?: number
   filesListed?: number
   toolingFolders?: number
@@ -75,6 +77,8 @@ export function filesNotice(doc: FilesNoteDoc | null): string | null {
   if (doc && doc.filesCapped !== undefined && doc.filesCapped > 0) parts.push(cappedNotice(doc.filesCapped))
   if (doc && doc.nestedCapped !== undefined && doc.nestedCapped > 0) parts.push(nestedCappedNotice(doc.nestedCapped))
   if (doc && doc.filesUnreadable !== undefined && doc.filesUnreadable > 0) parts.push(unreadableNotice(doc.filesUnreadable))
+  const tooLarge = doc?.filesTooLarge ?? 0
+  if (tooLarge > 0) parts.push(tooLarge === 1 ? 'One file was too big to read.' : `${count(tooLarge)} files were too big to read.`)
   if (doc && doc.filesRead !== undefined && doc.filesListed !== undefined && doc.filesListed > doc.filesRead) parts.push(readCappedNotice(doc.filesListed, doc.filesRead))
   if (doc && parts.length > before && doc.toolingFolders !== undefined && doc.toolingFolders > 0) parts.push(toolingNotice(doc.toolingFolders))
   return parts.length > 0 ? parts.join(' ') : null
@@ -82,7 +86,7 @@ export function filesNotice(doc: FilesNoteDoc | null): string | null {
 
 /** Whether a notice is a files note (this world's or an earlier one's), not anything else the pane said. */
 export function isFilesNotice(text: string): boolean {
-  return text.startsWith(SAVED_BY_NEWER) || text.startsWith(PROVISIONAL) || text.startsWith(CAPPED_START) || text.startsWith(NESTED_START) || UNREADABLE.test(text) || READ_CAPPED.test(text)
+  return text.startsWith(SAVED_BY_NEWER) || text.startsWith(PROVISIONAL) || text.startsWith(CAPPED_START) || text.startsWith(NESTED_START) || UNREADABLE.test(text) || READ_CAPPED.test(text) || TOO_LARGE.test(text)
 }
 
 /**
