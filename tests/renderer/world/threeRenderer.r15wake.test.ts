@@ -1,8 +1,9 @@
 // threeRenderer: the look plan A2.1 Round 15, the lead's surviving mutants each killed by a named test.
 // The wake table in r14 runs with reduced motion, where a flight lands at once and the controls' own update wakes the
 // loop: the wake after the flight's start went unseen. Here the flight starts from a camera at rest with the loop asleep,
-// nothing looping and reduced motion off (frame-, overview- and flyto-no-wake). A settle's check runs in a task of its
-// own after the fit's: with the loop asleep between them, the check's task wakes it (settle-inner-no-wake). And a rest
+// nothing looping and reduced motion off (frame-, overview- and flyto-no-wake). A settle's check runs in its own task,
+// after the frame that fitted the buffer: with the loop asleep by then, the check's task wakes it (settle-inner-no-wake;
+// the drag fix: a frame fits the buffer, the settle keeps only the look check). And a rest
 // is counted only from a frame that finds the framing quiet: a search's frames before a hand ends it are not a rest
 // (rest-no-quiet).
 import { describe, expect, it, vi } from 'vitest'
@@ -156,8 +157,8 @@ describe('Round 15, the lead\'s survivors frame-, overview- and flyto-no-wake: a
   })
 })
 
-describe("Round 15, the lead's survivor settle-inner-no-wake: a settle's check, in its own task after the fit's, wakes the loop asleep between them", () => {
-  it('reduced motion, the overview at rest, resized: the fit runs, the loop sleeps, then the check asks for the frame that finds the rest', () => {
+describe("Round 15, the lead's survivor settle-inner-no-wake: a settle's check, in its own task after the frame that fitted the buffer, wakes the loop asleep since", () => {
+  it('reduced motion, the overview at rest, resized: a frame fits the buffer, the loop sleeps, then the check asks for the frame that finds the rest', () => {
     fakeTimers()
     const { r, resize } = made({ quality: 'flat', reducedMotion: true }, still())
     try {
@@ -166,13 +167,9 @@ describe("Round 15, the lead's survivor settle-inner-no-wake: a settle's check, 
       asleep()
       expect(framed(r)).toBe(true)
       resize(700)
-      asleep() // frames alone: the settle waits for its time
-      expect(held(r)).toBe('settle')
-      expect(vi.getTimerCount(), "the settle's fit, alone").toBe(1)
-      vi.advanceTimersToNextTimer() // the fit's task: the check armed in a task of its own, and a wake
+      asleep() // frames alone: the first fits the buffer, the settle waits for its time
       expect(held(r)).toBe('settle')
       expect(vi.getTimerCount(), "the settle's check, alone").toBe(1)
-      asleep() // the fit's frames drawn, the check's task still queued (a 0 ms timer is not ordered before a frame)
       expect(framed(r)).toBe(false)
       const at = drawn(r)
       vi.advanceTimersToNextTimer() // the check's task: nothing of the framing left to come but a frame to find it
