@@ -333,7 +333,7 @@ import { noteTyping, whenTypingQuiet } from './typingQuiet'
 import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
 import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, exploreOrWaiting, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphStale, graphSweeping, graphLoaded, openedInPane, activateAfter, GRAPH_LOAD_WAIT_MS, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
 import type { ExecFn } from './mnemeDistiller'
 import { createWorldClient } from './world/worldClient'
 import { shownError } from './world/windowError'
@@ -2774,24 +2774,33 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
   } catch (e: any) { return err(e.message) }
 })
 
-/** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. */
-function buildGraphFor(root: string) {
+/** Indexes the project's files, pausing while the app sheds load and keeping reads inside the project. A `background`
+ *  build (the rebuild a load schedules) never makes its project the active one (WP6 W6-1). */
+function buildGraphFor(root: string, background = false) {
   const read = (f: string): Promise<string> => fsPromises.readFile(f, 'utf8')
-  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read), pause: () => sweepPause(), root }, graphKeyForRoot(root))
+  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: confinedReader(root, read), pause: () => sweepPause(), root, background }, graphKeyForRoot(root))
 }
-/** Background indexes started for a first world, one per graph key at a time. */
-const worldGraphBuilds = new Map<string, Promise<void>>()
-function indexInBackground(root: string): Promise<void> {
+/** Background indexes started for a first world or by a load, one per graph key at a time: the folder, whether the
+ *  user opened it (or a load scheduled it), and the build. */
+const worldGraphBuilds = new Map<string, { root: string; background: boolean; run: Promise<void> }>()
+function indexInBackground(root: string, background = false): Promise<void> {
   const key = graphKeyForRoot(root)
   const running = worldGraphBuilds.get(key)
-  if (running) return running
-  const run = buildGraphFor(root)
+  // The same folder's build is under way: it is joined. A folder the user opened joining a load's build of it becomes
+  // the active project once that build ends (W6-1).
+  if (running?.root === root) return running.background && !background ? running.run.then(activateAfter(root)) : running.run
+  // Another folder of the key (a sibling the pane's folder set aside, W6-2) is building: this folder's own build runs
+  // after it, never beside it, and is never answered with the sibling's.
+  const start = (): Promise<unknown> => buildGraphFor(root, background)
+  const run: Promise<void> = (running ? running.run.then(start) : start())
     .then(() => undefined)
     .catch((e: unknown) => console.error('[world] background index failed:', (e as Error)?.message ?? e))
-    .finally(() => worldGraphBuilds.delete(key))
-  worldGraphBuilds.set(key, run)
+    .finally(() => { if (worldGraphBuilds.get(key)?.run === run) worldGraphBuilds.delete(key) })
+  worldGraphBuilds.set(key, { root, background, run })
   return run
 }
+/** The rebuild a load schedules (WP6 W5-2): a background build, which never moves the active project (W6-1). */
+const rebuildInBackground = (root: string): Promise<void> => indexInBackground(root, true)
 
 // Native code-graph IPC (for the app UI / on-demand build + structural queries).
 ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
@@ -3305,7 +3314,7 @@ ipcMain.handle('brain:import', async () => {
     try { initCompetence(ud) } catch { /* best effort */ }
     try { initIdentity(ud) } catch { /* best effort */ }
     try { initMetrics(ud) } catch { /* best effort */ }
-    try { initCodeGraph(ud, { rebuild: indexInBackground }) } catch { /* best effort */ }
+    try { initCodeGraph(ud, { rebuild: rebuildInBackground }) } catch { /* best effort */ }
     return ok({ canceled: false, memoriesImported: res.memoriesImported, edgesImported: res.edgesImported, restored: res.restored })
   } catch (e: any) { return err(e.message) }
 })
@@ -5436,7 +5445,7 @@ async function semanticPoolOptions(
       }
       return scan
     })
-    initCodeGraph(app.getPath('userData'), { rebuild: indexInBackground }) // native code graph: load any persisted structural graph
+    initCodeGraph(app.getPath('userData'), { rebuild: rebuildInBackground }) // native code graph: load any persisted structural graph
     // Warm the embedder shortly after startup so the FIRST recall isn't a cold model-load spike (was
     // ~2.8 s in the field). Since v1.26.0 the embedder lives in the memory utilityProcess, so the load
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;
