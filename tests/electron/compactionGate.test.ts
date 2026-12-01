@@ -68,6 +68,7 @@ import {
   _compactionMayBeWorthwhileForTests,
   _ownShardStateForTests,
   _setMaxShardBytesForTests,
+  _fsyncCountForTests,
 } from '../../src/main/swarmMemory'
 
 vi.mock('electron', () => ({ app: { getPath: () => dir }, safeStorage: undefined }))
@@ -76,6 +77,12 @@ let dir: string
 const shardPath = () => join(dir, 'swarm-memory.jsonl')
 const shardLines = () => readFileSync(shardPath(), 'utf8').split('\n').filter((l) => l.trim()).length
 const write = (content: string) => memoryWrite({ agentId: 'a', kind: 'fact', content })
+// The bulk of every big store below is seeded as `note`. The product fsyncs each decision, fact and
+// result line (F26, FSYNC_KINDS) and nothing else, and on a slow Windows runner 270 of those fsyncs
+// took one of these tests past its 30 s limit (FLAKES R12: run 46570820314, 47.7 s). The gate counts
+// lines and add-ids and never looks at a kind, so a note stands in for a fact exactly. The durable
+// kinds keep a test of their own: 'compaction keeps every decision, fact and result byte for byte'.
+const bulk = (content: string) => memoryWrite({ agentId: 'a', kind: 'note', content })
 
 beforeEach(() => {
   _resetForTests()
@@ -103,7 +110,7 @@ describe('the gate answers from memory, and never touches the disk to say no', (
 
   // THE WHOLE POINT. A mostly-live shard must be declined WITHOUT reading, decrypting or parsing it.
   it('declines a mostly-live shard WITHOUT a single read of the file', async () => {
-    for (let i = 0; i < 250; i++) await write(`entry ${i}`) // over COMPACT_MIN_LINES (200)
+    for (let i = 0; i < 250; i++) await bulk(`entry ${i}`) // over COMPACT_MIN_LINES (200)
     expect(_ownShardStateForTests().lines).toBe(250)
 
     shardReads.count = 0
@@ -126,7 +133,7 @@ describe('the gate answers from memory, and never touches the disk to say no', (
   })
 
   it('the estimate says NO for a healthy store — the case that was costing 4.4s', async () => {
-    for (let i = 0; i < 250; i++) await write(`live ${i}`)
+    for (let i = 0; i < 250; i++) await bulk(`live ${i}`)
     expect(_compactionMayBeWorthwhileForTests()).toBe(false)
   }, 30_000)
 })
@@ -141,7 +148,7 @@ describe('the gate can never skip a compaction that is genuinely needed', () => 
   // crosses it. Reinforce churn is the real reason a shard rots.
   it('says YES once reinforce churn outweighs the entries, and then really compacts', async () => {
     const ids: string[] = []
-    for (let i = 0; i < 100; i++) ids.push((await write(`entry ${i}`)).id)
+    for (let i = 0; i < 100; i++) ids.push((await bulk(`entry ${i}`)).id)
     expect(_compactionMayBeWorthwhileForTests()).toBe(false) // all live, no churn
 
     // Use the memories. 250 reinforce lines against 100 entries: most of the shard is now churn.
@@ -156,7 +163,7 @@ describe('the gate can never skip a compaction that is genuinely needed', () => 
 
   it('compaction is LOSSLESS — every survivor is still there, and still readable', async () => {
     const ids: string[] = []
-    for (let i = 0; i < 100; i++) ids.push((await write(`entry ${i}`)).id)
+    for (let i = 0; i < 100; i++) ids.push((await bulk(`entry ${i}`)).id)
     for (const id of ids.slice(0, 20)) memoryDelete(id)
     for (let r = 0; r < 250; r++) memoryFeedback({ id: ids[80 + (r % 20)], helpful: true })
 
@@ -169,8 +176,49 @@ describe('the gate can never skip a compaction that is genuinely needed', () => 
     expect(liveAfter).toEqual(liveBefore) // not one memory lost, not one resurrected
   }, 30_000)
 
+  // The kinds the product fsyncs (F26) are the ones a crash must never lose, so compaction must never
+  // lose or alter them either: it rewrites each one from the hot window, and what comes out has to be
+  // the very line that went in. Small on purpose (21 fsyncs): the store's bulk is notes and reinforce
+  // churn, which is what makes the gate say yes.
+  it('compaction keeps every decision, fact and result byte for byte', async () => {
+    const kinds = ['decision', 'fact', 'result'] as const
+    const fsync0 = _fsyncCountForTests()
+    const durable = new Set<string>()
+    for (let i = 0; i < 21; i++) {
+      const kind = kinds[i % kinds.length]
+      durable.add((await memoryWrite({ agentId: 'a', kind, content: `durable ${kind} ${i}` })).id)
+    }
+    expect(_fsyncCountForTests() - fsync0).toBe(21) // every durable line was fsync'd...
+    const notes: string[] = []
+    for (let i = 0; i < 10; i++) notes.push((await bulk(`note ${i}`)).id)
+    for (let r = 0; r < 250; r++) memoryFeedback({ id: notes[r % notes.length], helpful: true })
+    expect(_fsyncCountForTests() - fsync0).toBe(21) // ...and not one note or reinforce line was
+
+    const durableLines = (): Map<string, string> => {
+      const byId = new Map<string, string>()
+      for (const line of readFileSync(shardPath(), 'utf8').split('\n')) {
+        if (!line.trim()) continue
+        const id = (JSON.parse(line) as { id?: unknown }).id
+        if (typeof id === 'string' && durable.has(id)) byId.set(id, line)
+      }
+      return byId
+    }
+    const before = durableLines()
+    expect(before.size).toBe(21)
+
+    expect(_compactionMayBeWorthwhileForTests()).toBe(true)
+    const res = compactSelfShard()
+    expect(res.compacted).toBe(true)
+    expect(res.after).toBeLessThan(res.before)
+    expect(durableLines()).toEqual(before) // the same 21 lines, byte for byte
+
+    initSwarmMemory(dir) // and a restart reads every one of them back, kind and content intact
+    const live = new Map(memoryList({ limit: 1000 }).map((e) => [e.id, `${e.kind} ${e.content}`] as [string, string]))
+    for (const id of durable) expect(live.get(id)).toMatch(/^(decision|fact|result) durable \1 \d+$/)
+  }, 30_000)
+
   it('force: true still bypasses the gate entirely', async () => {
-    for (let i = 0; i < 250; i++) await write(`live ${i}`)
+    for (let i = 0; i < 250; i++) await bulk(`live ${i}`)
     expect(_compactionMayBeWorthwhileForTests()).toBe(false)
 
     shardReads.count = 0
@@ -216,7 +264,7 @@ describe('the counters stay honest across restarts', () => {
 describe('the gate weighs dead ADDS, not just dead lines', () => {
   it('says YES to a store that is a quarter dead, which the line ratio scores at nearly zero', async () => {
     const ids: string[] = []
-    for (let i = 0; i < 200; i++) ids.push((await write(`entry ${i}`)).id)
+    for (let i = 0; i < 200; i++) ids.push((await bulk(`entry ${i}`)).id)
     expect(_compactionMayBeWorthwhileForTests()).toBe(false) // all live
 
     for (const id of ids.slice(0, 60)) memoryDelete(id) // 30% of the adds are dead
@@ -238,7 +286,7 @@ describe('the gate weighs dead ADDS, not just dead lines', () => {
     // The new trigger must not turn back into the 4.4-second freeze it was added beside. A store
     // that has deleted a handful of things is not worth rewriting.
     const ids: string[] = []
-    for (let i = 0; i < 250; i++) ids.push((await write(`entry ${i}`)).id)
+    for (let i = 0; i < 250; i++) ids.push((await bulk(`entry ${i}`)).id)
     for (const id of ids.slice(0, 20)) memoryDelete(id) // 8%, under the threshold
     expect(_compactionMayBeWorthwhileForTests()).toBe(false)
   }, 30_000)
