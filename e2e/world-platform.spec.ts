@@ -596,11 +596,16 @@ test.describe.serial('Lumopolis on this platform', () => {
       if (!(await pane().count())) {
         await paletteType(page, 'Open Lumopolis')
         const clickedAt = await page.evaluate(() => Math.round(performance.now()))
+        // Timed from before the click, as test 1 is: click() returns only after the app has handled it, and on Windows
+        // the pane was already in the page when it returned in 86 of 100 opens (a median 146 ms the clock missed).
+        const clicked = Date.now()
         await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
         // The same wait as test 8's opens: each open makes a new WebGL context, and on a slow macOS runner (SwiftShader)
         // that held the page about 6 s (test 8's traces: 5.9 s and 6.0 s from Enter to the pane), past the default 5 s.
         const label = opens === 1 ? 'palette, test 9' : `palette, test 9, open ${i + 1} of ${opens}`
-        await timedOpen(label, false, () => expect(pane()).toBeVisible({ timeout: 20_000 }), Date.now(), clickedAt)
+        const ms = await timedOpen(label, false, () => expect(pane()).toBeVisible({ timeout: 20_000 }), clicked, clickedAt)
+        // The open's 20 s, counted from before the click: a click whose own work held the page would pass the wait above.
+        expect(ms, `${label}: the pane came ${ms} ms after the click began, past the open's 20 s`).toBeLessThanOrEqual(20_000)
       }
     }
     const home = page.locator('[data-testid="world-home"]')
