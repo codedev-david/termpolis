@@ -1612,6 +1612,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             mode={empty}
             progress={progress}
             error={error}
+            stands={stands}
             onRetry={() => setAttempt((n) => n + 1)}
             {...(empty === 'mapping' && worldRoot !== null ? { onCancel: () => stopMapping(worldRoot) } : {})}
             onChooseFolder={chooseAnotherFolder}

@@ -15,6 +15,8 @@ export interface WorldEmptyStateProps {
   progress?: { stage: string; pct: number } | null
   /** The failure message, in error mode. */
   error?: string | null
+  /** The failure is a followed run's (FLAKES R11, F11-1): its words name that run, never the pane's own mapping. */
+  stands?: boolean
   /** Try again, in error mode. */
   onRetry?: () => void
   /** Stop mapping, in mapping mode (WP4b F-R6): absent, the mapping cannot be stopped from here. */
@@ -27,7 +29,7 @@ export interface WorldEmptyStateProps {
 const quietBtn = 'text-xs px-3 py-1.5 rounded bg-[#3c3c3c] hover:bg-[#4a4a4a] text-[#cccccc]'
 const mainBtn = 'text-xs px-3 py-1.5 rounded bg-[#0078d4] hover:bg-[#106ebe] text-white'
 
-export function WorldEmptyState({ mode, progress, error, onRetry, onCancel, onChooseFolder, onHome }: WorldEmptyStateProps): JSX.Element {
+export function WorldEmptyState({ mode, progress, error, stands = false, onRetry, onCancel, onChooseFolder, onHome }: WorldEmptyStateProps): JSX.Element {
   const zoom = useUiZoom()
   const noFiles = mode === 'error' ? noFilesReasonOf(error) : null
   // Mapping an empty folder or one of other languages again finds the same; a folder that could not be read may be back.
@@ -49,7 +51,7 @@ export function WorldEmptyState({ mode, progress, error, onRetry, onCancel, onCh
         {/* A failure is read out as it shows, the way an error in a dialog is (A11Y Y5). */}
         {mode === 'error' && (
           <div role="alert" className="flex flex-col items-center gap-3" data-testid="world-failure">
-            {noFiles === null && <p className="text-sm">Lumopolis could not map this project.</p>}
+            {noFiles === null && <p className="text-sm">{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}</p>}
             {/* M3: the fixed words for a call that threw would only say "couldn't" twice. */}
             {noFiles === null && error !== UI_FAILED && <p className="text-xs text-[#f48771] break-words" data-testid="world-error">{error}</p>}
             {/* The folder's own words say it all; "could not map" over them would only say it twice. */}
