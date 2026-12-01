@@ -17,9 +17,8 @@
 
 | Module | What it holds |
 |---|---|
-| `holoPalette.ts` | palette tokens, district hue fold, member brightness |
-| `holoShaders.ts` | GLSL strings and the uniform factories |
-| `holoMarks.ts` | the data-mark and stage-mark description of a scene (#12) |
+| `themes.ts` | the themes and the Holotable look, in sections: 1 Palette (palette tokens, district hue fold, member brightness), 2 Themes, 3 Marks (the data-mark and stage-mark description of a scene, #12), 4 Shaders (GLSL strings and the uniform factories), 5 Slabs and plates, 6 Stage. Tasks 10-12 first wrote these as `holoPalette.ts`, `holoMarks.ts`, `holoShaders.ts`, `holoSlab.ts` and `holoStage.ts`; ruling LB-1 merged them into `themes.ts`, because as five `holo*` files they won the renderer's cluster under the compiler's building cap and pulled `codeGraph.ts` into a building named `ipc` (`worldAcceptance.test.ts`). Later tasks add to these sections, not to new `holo*` files. |
+| (rule, LB-1) | the Holotable look stays in `themes.ts`, in the sections above, and its tests are `tests/renderer/world/themes.<section>.test.ts`. A new `holo*` module (or any new module for the look) is made only after a `worldAcceptance.test.ts` run with it shows the renderer's buildings unchanged, as five `holo*` files once failed it. |
 | `frameSampler.ts` | ring buffer and percentiles |
 | `qualityGovernor.ts` | tier decisions |
 | `tierBudget.ts` | per-tier pixel ratio and render-target budget |
@@ -452,7 +451,7 @@ test('a saved world with TCP on a port-only building shows Message port', ...)
 ### Task 10: The Holotable palette and the mark map (#12 extended) [M]
 
 **Files:**
-- Create: `src/renderer/src/world/engine/holoPalette.ts`:
+- Create: `src/renderer/src/world/engine/themes.ts`, section 1 (Palette; first `holoPalette.ts`, merged by LB-1):
   - `HoloPalette` holds the tokens of look spec §3.1;
   - `PALETTES: Record<'holotable' | 'blueprint' | 'glass', HoloPalette>`;
   - `foldHue(h)`, `memberGain(n)`, `selectColor` (from D1).
@@ -461,13 +460,13 @@ test('a saved world with TCP on a port-only building shows Message port', ...)
   - `normalizeTheme(name)` maps `neon` to `holotable`;
   - the default is `holotable`.
   - `THEME_TUNING` in `threeRenderer.ts` (:170-178) gains a `holotable` row and loses `neon`.
-- Create: `src/renderer/src/world/engine/holoMarks.ts`:
+- Create: `src/renderer/src/world/engine/themes.ts`, section 3 (Marks; first `holoMarks.ts`, merged by LB-1):
   - `holoMarks(scene: SceneModel, palette): { data: DataMark[]; stage: StageMark[] }`, the description of look spec §4;
   - `STAGE_MARKS`, the closed list of §4.3.
 - Modify: `src/renderer/src/world/engine/fallback2d.ts`, so the 2D map uses the palette.
 - Test:
-  - `tests/renderer/world/holoPalette.test.ts` (new);
-  - `tests/renderer/world/holoMarks.test.ts` (new);
+  - `tests/renderer/world/themes.palette.test.ts` (new, first `holoPalette.test.ts`; it tests section 1 of `themes.ts`);
+  - `tests/renderer/world/themes.marks.test.ts` (new, first `holoMarks.test.ts`; it tests section 3 of `themes.ts`);
   - `themesFallback.test.ts`;
   - the #12 test in the conformance suite (`worldFacts.test.ts`);
   - `tests/renderer/world/contrast.test.ts` (new).
@@ -494,10 +493,11 @@ test('the focus ring and selection colour are 3:1 or more against the background
 ### Task 11: The stage: projector disc, outside-ring track, shafts, dust and grade [L]
 
 **Files:**
-- Create: `src/renderer/src/world/engine/holoShaders.ts`. GLSL strings `DISC_VERT/FRAG`, `SHAFT_*`, `GRADE_*`, plus uniform factories:
+- Create: `src/renderer/src/world/engine/themes.ts`, section 4 (Shaders; first `holoShaders.ts`, merged by LB-1). GLSL strings `DISC_VERT/FRAG`, `SHAFT_*`, `GRADE_*`, plus uniform factories:
   - `discUniforms(extent, tier)`;
   - `gradeUniforms(tier)`;
   - `HOLO_SLAB` is the marker define the bundle check looks for (Task 16).
+- Create: `themes.ts`, section 6 (Stage; first `holoStage.ts`, merged by LB-1): the stage's three.js objects and its clock.
 - Modify: `threeRenderer.ts`:
   - build the stage from `holoMarks().stage`: disc radius from the layout extent, the track at the orb ring radius only with orbs, one beam per district, shafts and dust counts by tier;
   - the existing stars stay;
@@ -506,7 +506,7 @@ test('the focus ring and selection colour are 3:1 or more against the background
   - the stage marks get `visual` entries: `discAngle`, `sweep`, `dustDrift`.
 - Modify: `createWorldViewer.ts`, to call `setWorking` from the compile and ask states it already knows.
 - Test:
-  - `tests/renderer/world/holoShaders.test.ts`: the uniform factories, and each GLSL string has no `#version`, no `texture2D` in GLSL3-only places, and the expected uniforms;
+  - `tests/renderer/world/themes.shaders.test.ts` (section 4 of `themes.ts`, first `holoShaders.test.ts`) and `themes.stage.test.ts` (section 6, first `holoStage.test.ts`): the uniform factories, and each GLSL string has no `#version`, no `texture2D` in GLSL3-only places, and the expected uniforms;
   - `threeRenderer.scene.test.ts`: the stage objects per tier;
   - `threeRenderer.motion.test.ts`;
   - `e2e/world-engine.spec.ts`.
@@ -523,7 +523,7 @@ test('the grade pass has grain only at High', ...)
 
 In `world-engine.spec.ts`, add `every Holotable shader compiles` (`drawn().shaderErrors === 0`, through `renderer.debug.checkShaderErrors` and an `onShaderError` counter in test mode) on every tier. Extend `reduced motion freezes …` with `discAngle`, `sweep` and `dustDrift`.
 
-- [ ] **Step 2–4:** Run them and see them fail, implement it, run `COV` (`holoShaders`), `TSC`, `E2E e2e/world-engine.spec.ts e2e/world-visual.spec.ts`, then `SOAK` on three OSes.
+- [ ] **Step 2–4:** Run them and see them fail, implement it, run `COV` (`themes`), `TSC`, `E2E e2e/world-engine.spec.ts e2e/world-visual.spec.ts`, then `SOAK` on three OSes.
 - [ ] **Step 5: Commit** with the message `lumopolis: the Holotable stage: projector disc, outside-ring track, light shafts, dust and grade`
 
 ---
@@ -531,7 +531,8 @@ In `world-engine.spec.ts`, add `every Holotable shader compiles` (`drawn().shade
 ### Task 12: Hologram slabs and hex plates [XL]
 
 **Files:**
-- Modify: `holoShaders.ts`, to add `SLAB_*` and `PLATE_*`, plus `slabUniforms`, `plateUniforms`, and `slabState(focus, selected, hovered, related): number` (the §3.2 encoding) as pure functions.
+- Modify: `themes.ts`, section 4 (Shaders; first `holoShaders.ts`), to add `SLAB_*` and `PLATE_*`, plus `slabUniforms`, `plateUniforms`, and `slabState(focus, selected, hovered, related): number` (the §3.2 encoding) as pure functions.
+- Create: `themes.ts`, section 5 (Slabs and plates; first `holoSlab.ts`, merged by LB-1): the slab look, its per-instance attributes and the district plates as three.js objects.
 - Modify: `threeRenderer.ts` and `batching.ts`:
   - the `InstancedMesh` per look takes the slab material, with instance attributes `aState`, `aHeat`, `aStack` and `aLook`;
   - the `wire` look draws a pulsing wireframe with no fill;
@@ -543,7 +544,7 @@ In `world-engine.spec.ts`, add `every Holotable shader compiles` (`drawn().shade
   - slab signals at the districts tier (`slabSignals.ts`) draw through the plate shader.
 - Modify: `slabSignals.ts`, only if a signal needs a new field. The 100% coverage stays.
 - Test:
-  - `holoShaders.test.ts` (`slabState`, gains, stack fill);
+  - `themes.shaders.test.ts` (`slabState`, gains, stack fill; first `holoShaders.test.ts`) and `themes.slabs.test.ts` (section 5 of `themes.ts`; first `holoSlab.test.ts`);
   - `batching.test.ts`;
   - `slabSignals.test.ts`;
   - `threeRenderer.scene.test.ts`;
@@ -572,14 +573,14 @@ e2e:
 
 **Acceptance:**
 - Review Focus 3 holds at this stage, before the selection column exists.
-- Draw calls on the Termpolis repo overview: High ≤ 80, Low ≤ 55, Flat ≤ 40 (`drawn().drawCalls`).
+- Draw calls: Task 12 pins only its own share, the slabs and plates at no more than 24, 24 and 6 draw calls at High, Low and Flat at the districts tier, with 2 draws reserved for Task 13's ribbons. The overview total moved to Task 13 (see Task 13's **Required acceptance (coordinator ruling 2026-11-27)**).
 
 ---
 
 ### Task 13: Conduit ribbons, packets and the pulse head [XL]
 
 **Files:**
-- Modify: `holoShaders.ts`, to add `RIBBON_*` and `ribbonUniforms`.
+- Modify: `src/renderer/src/world/engine/themes.ts`, section 4 (Shaders), to add `RIBBON_*` and `ribbonUniforms`.
 - Create: `src/renderer/src/world/engine/ribbonGeometry.ts`. `buildRibbons(conduits: SceneConduit[], segments)` returns `{ solid: Float32Array…; dashed: … }`: position, side, `t`, edge index and width attributes. The control point is raised by `d * 0.22 + 4`. It is pure, with no `THREE` import.
 - Modify: `threeRenderer.ts`:
   - all conduits draw in two merged meshes (solid and dashed);
@@ -611,12 +612,17 @@ test('pulse runs one head per call and none idly; reduced motion shows the lit l
 - [ ] **Step 2–4:** Run them and see them fail, implement it, run `COV`, `TSC`, `E2E e2e/world-visual.spec.ts e2e/world-ask.spec.ts e2e/world-engine.spec.ts`, then `SOAK` on three OSes.
 - [ ] **Step 5: Commit** with the message `lumopolis: conduits draw as two merged light ribbons; dashes still mean a guess or a plan`
 
+**Required acceptance (coordinator ruling 2026-11-27):**
+- The Termpolis repo overview's total `drawn().drawCalls` is at most 80 at High, 55 at Low and 40 at Flat.
+- Why it lands here: Task 12 could not meet this total in plan order. The 385 per-edge conduit draws predate it, and this task is the one that merges them. So Task 12 pins only its own share (24, 24 and 6), with 2 ribbon draws reserved.
+- Task 13 is not done until the known-failure test, `it.fails('the overview of a city of 400 lines stays within 80, 55 and 40 draw calls at High, Low and Flat')` in `tests/renderer/world/threeRenderer.scene.test.ts`, is a plain `it` that passes.
+
 ---
 
 ### Task 14: Orbs, the selection mark and the verified ring [M]
 
 **Files:**
-- Modify: `holoShaders.ts`, to add `ORB_*` and `SELECT_*`.
+- Modify: `src/renderer/src/world/engine/themes.ts`, section 4 (Shaders), to add `ORB_*` and `SELECT_*`.
 - Modify: `threeRenderer.ts`:
   - instanced orbs, with an agent glyph (a ring) and a service glyph (a latitude/longitude sphere), fog, and heat;
   - `setSelected` draws a base ring (rotating, 0.5 Hz pulse at 4% scale), a hex outer ring and a column (alpha ≤ 0.35) in the D1 colour;
@@ -639,6 +645,8 @@ test('the legend explains the selection mark', ...)
 ```
 
 e2e: select the busiest building of the Termpolis repo in each palette. The white fraction stays under 0.5% (Review Focus 3).
+
+**Required acceptance (look spec §7, moved here from Task 10 by the coordinator's ruling of 2026-11-26).** The selection mark is 3:1 or better against the brightest lit holo slab, in every palette, and not only against the background. The D1 colour cannot do this alone: `#eafaff` against the brightest slab is about 1.7:1. So the mark needs a separator, for example a dark stroke in the theme background colour around the ring and column, and the measured colour pair is the mark's real outer colour against that slab. `contrast.test.ts` holds this as an `it.fails` (`the selection mark is 3:1 or more against the brightest lit slab`). Task 14 is not done until that test is a plain `it` that passes, and it reads the mark's colour off the renderer rather than off the palette token.
 
 - [ ] **Step 2–4:** Run them and see them fail, implement it, run `COV`, `TSC`, `E2E e2e/world-visual.spec.ts e2e/world-engine.spec.ts`, then `SOAK` on three OSes.
 - [ ] **Step 5: Commit** with the message `lumopolis: Holotable orbs and a selection mark that keeps the close-up readable`
@@ -672,6 +680,8 @@ test('the focus ring is visible on every toolbar control', ...)
 
 e2e: no two labels overlap, all labels are readable, and the counts are unchanged at every viewport in `world-responsive`.
 
+**Required acceptance (look spec §7, moved here from Task 10 by the coordinator's ruling of 2026-11-26).** The focus ring is 3:1 or better against the brightest lit holo slab, in every palette, and not only against the background. `attention` amber against the brightest slab is about 1.03:1, so the 2px amber ring needs a separator, for example a 1px outline in the theme background colour, wherever it can be drawn over the map (the canvas, the 2D map, the card over the scene). `contrast.test.ts` holds this as an `it.fails` (`the focus ring is 3:1 or more against the brightest lit slab`). Task 15 is not done until that test is a plain `it` that passes, and it reads the ring's real outer colour off the rendered style rather than off the palette token.
+
 - [ ] **Step 2–4:** Run them and see them fail, implement it, run `COV`, `TSC`, `E2E e2e/world-visual.spec.ts e2e/world-ask.spec.ts e2e/world-responsive.spec.ts`, then `SOAK` on three OSes.
 - [ ] **Step 5: Commit** with the message `lumopolis: Holotable labels, floor tags, card, legend and toolbar`
 
@@ -685,7 +695,7 @@ e2e: no two labels overlap, all labels are readable, and the counts are unchange
   - the export passes `quality: 'auto'`;
   - the watchdog and ladder come with the engine.
 - Modify: `scripts/checkWorldExportBundle.cjs` and `scripts/checkWorldStandalone.cjs`. Assert:
-  - the `HOLO_SLAB` marker is present in `world-export.js` and `dist-world/world-viewer.js`;
+  - the `HOLO_SLAB` marker (defined in `src/renderer/src/world/engine/themes.ts`, section 4, Shaders) is present in `world-export.js` and `dist-world/world-viewer.js`;
   - there are no `http://` or `https://` font or asset URLs;
   - there is no dynamic `import(`;
   - there is still one chunk per entry.
@@ -746,7 +756,7 @@ The e2e helpers in `world-visual` and `world-scenarios` that take overview metri
   - `e2e/world-engine.spec.ts` (reduced motion: every `visual` key equal over 800 ms);
   - `e2e/world-platform.spec.ts` (2D map keyboard route with the new palette; forced colours through `emulateMedia({ forcedColors: 'active' })`);
   - `tests/renderer/world/contrast.test.ts`;
-  - a new unit test that every periodic animation in `holoShaders` and `threeRenderer` has a frequency of 3 Hz or less (each periodic term is declared with its `HZ` constant, and the test reads them).
+  - a new unit test that every periodic animation in `themes.ts` section 4 (Shaders) and `threeRenderer` has a frequency of 3 Hz or less (each periodic term is declared with its `HZ` constant, and the test reads them).
 
 - [ ] **Steps 1–4:** Write the tests, see any of them fail, fix what fails, then run `COV`, `TSC`, `E2E e2e/world-engine.spec.ts e2e/world-platform.spec.ts`, then `SOAK` on three OSes.
 - [ ] **Step 5: Commit** with the message `lumopolis: the Holotable look passes reduced motion, contrast, keyboard and flash checks`

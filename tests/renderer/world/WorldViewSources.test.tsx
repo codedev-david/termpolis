@@ -17,7 +17,7 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
         load: vi.fn(), setLayers: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(),
         apply: vi.fn(async () => undefined), play: vi.fn(async () => undefined), cancelActions: vi.fn(),
         on: vi.fn(() => () => undefined),
-        getSelection: vi.fn(() => []), cameraRegion: vi.fn(() => []), resetView: vi.fn(), setPaused: vi.fn(), requestFrame: vi.fn(), setTitle: vi.fn(), dispose: vi.fn(), setQuality: vi.fn(),
+        getSelection: vi.fn(() => []), cameraRegion: vi.fn(() => []), resetView: vi.fn(), setPaused: vi.fn(), requestFrame: vi.fn(), setTitle: vi.fn(), dispose: vi.fn(), setQuality: vi.fn(), setWorking: vi.fn(),
         screenPoint: vi.fn(() => null),
         drawn: vi.fn(() => ({ layers: real.DEFAULT_LAYERS, processShells: 0, conduits: 0 })),
       }
@@ -547,7 +547,9 @@ describe('WorldView sign in needed', () => {
     const answer = hangNext(api)
     const signIn = screen.getByRole('button', { name: 'Sign in to GitHub' })
     signIn.focus()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
     fireEvent.click(signIn)
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(true) // the update under way: the disc sweeps
     const notice = screen.getByTestId('world-sign-in-needed')
     expect(signIn).toBeDisabled()
     expect(within(notice).getByRole('button', { name: 'Use a token' })).toBeDisabled()
@@ -562,6 +564,7 @@ describe('WorldView sign in needed', () => {
     expect(api.worldUpdateCancel).toHaveBeenCalledTimes(1)
     await answer(fail(STOPPED))
     await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
     expect(within(notice).getByRole('alert')).toHaveTextContent(STOPPED)
     expect(within(notice).getByRole('button', { name: 'Dismiss' })).toBeEnabled()
     // The focus Stop had goes back to the first choice.
@@ -931,6 +934,58 @@ describe('WorldView sign in needed', () => {
     fireEvent.click(screen.getByTestId('world-export-world'))
     await settle()
     expect(screen.getByTestId('world-export-saved-at')).toBeInTheDocument()
+  })
+
+  // Look spec §3.2: the disc sweeps over the saved map while a recompile after a repository update runs.
+  it('a recompile after a repository update shows the world at work until it settles', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    const api = gitBridge(ok({ changed: true }), { worldCompile: vi.fn(() => compile.promise) })
+    await openGit()
+    expect(api.worldCompile).toHaveBeenCalledWith('C:/data/r')
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(true)
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
+  })
+
+  it('a recompile that throws stops the world at work too', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    gitBridge(ok({ changed: true }), { worldCompile: vi.fn(() => compile.promise) })
+    await openGit()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(true)
+    await act(async () => { compile.reject(new Error('down')) })
+    await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
+  })
+
+  it('a recompile still going when another world opens leaves that world at rest', async () => {
+    const compile = deferred<Res<WorldDoc>>()
+    gitBridge(ok({ changed: true }), {
+      worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([GIT, FOLDER])),
+      worldCompile: vi.fn(() => compile.promise),
+    })
+    await openGit()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(true)
+    switchTo('kf')
+    await settle()
+    expect(screen.getByTestId('world-project')).toHaveTextContent('shop')
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
+    await act(async () => { compile.resolve(ok(minimal())) })
+    await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
+  })
+
+  it('a compile or labelling run reporting its progress shows the world at work until it reaches 100', async () => {
+    const p = progressHub()
+    gitBridge(ok({ changed: false }), { onWorldProgress: p.on })
+    await openGit()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
+    p.emit({ root: 'C:/data/r', projectKey: 'k', stage: 'labelling', pct: 65 })
+    await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(true)
+    p.emit({ root: 'C:/data/r', projectKey: 'k', stage: 'labelling', pct: 100 })
+    await settle()
+    expect(viewer().setWorking).toHaveBeenLastCalledWith(false)
   })
 
   it('Sign in retries interactively and the notice goes away', async () => {

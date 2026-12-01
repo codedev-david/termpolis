@@ -11,7 +11,7 @@
  */
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
-import { execFileSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
@@ -26,6 +26,34 @@ export async function expectPaneOpens(page: Page): Promise<void> {
   const pane = page.locator('[data-testid="world-view"]')
   await expect(pane.or(page.locator('[data-testid="world-view-opening"]'))).toBeVisible()
   await expect(pane).toBeVisible({ timeout: 60_000 })
+}
+
+/** The standalone viewer bundle the world-engine harness (tests/e2e/fixtures/world-harness.html) loads. */
+export const WORLD_VIEWER_BUNDLE = path.resolve('dist-world/world-viewer.js')
+const WORLD_VIEWER_SOURCES = ['src/renderer/src/world', 'src/shared/world'].map((d) => path.resolve(d))
+
+/** Newest mtime of any file under the given folders. */
+function newestSource(dirs: string[]): number {
+  let newest = 0
+  const walk = (dir: string): void => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else newest = Math.max(newest, fs.statSync(p).mtimeMs)
+    }
+  }
+  for (const d of dirs) walk(d)
+  return newest
+}
+
+/**
+ * Builds WORLD_VIEWER_BUNDLE when it is missing or older than any engine or validator source, so a spec on the harness
+ * never passes against a stale bundle (e2e/world-engine.spec.ts).
+ */
+export function ensureWorldViewerBundle(): void {
+  if (!fs.existsSync(WORLD_VIEWER_BUNDLE) || fs.statSync(WORLD_VIEWER_BUNDLE).mtimeMs < newestSource(WORLD_VIEWER_SOURCES)) {
+    execSync('npm run build:world-viewer', { cwd: path.resolve('.'), stdio: 'pipe', timeout: 180_000 })
+  }
 }
 
 /** Writes `files` under a new temp folder and makes it a git repository with every file staged. */
@@ -215,5 +243,37 @@ export function removeDirs(dirs: Array<string | undefined>): void {
     } catch {
       /* temp dir */
     }
+  }
+}
+
+/**
+ * A dense world for the white-out check of the Flat slabs' additive fallback (world-engine): one district of `side`
+ * x `side` tall buildings packed a floor's width apart (5 wide, 6 apart, as world.min's two), 6 to 14 floors each, so
+ * from the home view and from nearer in, along a low look, many floors lie behind one another on screen.
+ */
+export function denseWorld(side = 7): Record<string, unknown> {
+  const buildings: Array<Record<string, unknown>> = []
+  const positions: Record<string, [number, number, number]> = {}
+  for (let i = 0; i < side * side; i++) {
+    const id = `p${i}`
+    const floors = 6 + ((i * 5) % 9)
+    const files = Array.from({ length: floors }, (_, k) => `src/dense/${id}/f${k}.ts`)
+    buildings.push({
+      id, districtId: 'dd', name: `Part ${i}`, techLabel: 'TypeScript', process: 'main',
+      floors: files.map((f, k) => ({ name: `Floor ${k}`, tech: ['ts'], members: [f] })),
+      stack: ['ts'],
+      how: [{ text: `Part ${i} does its share.`, state: 'observed', evidence: [{ kind: 'file', ref: files[0] }] }],
+      why: [{ text: 'It keeps the map busy.', state: 'observed', evidence: [{ kind: 'file', ref: files[0] }] }],
+      status: 'built', members: files, claims: [], nameState: 'observed',
+    })
+    positions[id] = [(i % side) * 6, 0, Math.floor(i / side) * 6]
+  }
+  return {
+    version: 1, projectKey: 'd3e5e0000000000d', generatedAt: 1763251200000, sourceRevision: { head: '00000000', dirty: false },
+    districts: [{ id: 'dd', name: 'Dense', subtitle: 'Many tall parts close together', hue: 210, members: buildings.map((b) => b.id), nameState: 'observed' }],
+    buildings, edges: [], externals: [],
+    glossary: { ts: 'TypeScript: JavaScript with types.' },
+    cargo: {}, processes: { main: { label: 'Main process', color: '#8888ff' } }, tours: [],
+    layout: { seed: 7, positions }, runtimeNames: {}, layers: { plan: [] },
   }
 }

@@ -10,9 +10,10 @@ import { PNG } from 'pngjs'
  * channel is at least WHITE_MIN: saturated white, what a bloomed-out fog cloud or a knot of
  * lines turns into.
  *
- * Measured locally (SwiftShader, 1280x800 window), mean over background / lit / white:
+ * Measured locally (SwiftShader, 1280x800 window), mean over background / lit / white. The first column was
+ * measured under Neon (#03050a), the theme Holotable replaced; it has not been measured again under Holotable:
  *
- *   | case                         | neon                     | blueprint                | glass                    |
+ *   | case                         | neon (now holotable)     | blueprint                | glass                    |
  *   |------------------------------|--------------------------|--------------------------|--------------------------|
  *   | small, after fix round 1     | 11.6 / 8.23 % / 0.000 %  | 12.4 / 11.32 % / 0.000 % | 7.6 / 4.89 % / 0.004 %   |
  *   | big, after fix round 1       | 35.4 / 32.31 % / 0.000 % | 33.3 / 32.28 % / 0.000 % | 20.4 / 14.08 % / 0.002 % |
@@ -64,6 +65,18 @@ export function pngMetrics(buf: Buffer): PngMetrics {
   return { mean: sum / n, lit: lit / n, white: white / n, bgY }
 }
 
+/** The share of a PNG shot's pixels brighter than luminance `y`: how much of it is drawn over a background a margin under `y`. */
+export function brighterThan(buf: Buffer, y: number): number {
+  const png = PNG.sync.read(buf)
+  const n = png.width * png.height
+  let over = 0
+  for (let p = 0; p < n; p++) {
+    const i = p * 4
+    if (0.2126 * png.data[i] + 0.7152 * png.data[i + 1] + 0.0722 * png.data[i + 2] > y) over++
+  }
+  return over / n
+}
+
 /**
  * The colour of each `size` x `size` corner patch of a PNG shot, top left, top right, bottom left, bottom right: each
  * channel's median over the patch, so a star that lands in a corner does not move it.
@@ -95,8 +108,9 @@ export function hexRgb(hex: string): [number, number, number] {
 /**
  * A theme background as the 3D map draws it: the clear colour goes through the High tier's OutputPass, so ACESFilmic tone
  * mapping (exposure 1) and the sRGB encoding apply to it as to everything else in the frame. This mirrors three 0.160's
- * `ACESFilmicToneMapping` (tonemapping_pars_fragment) and its sRGB transfer, in bytes. Neon's #03050a draws as about
- * rgb(0, 0, 1): 9 levels from the theme colour, so the corners are held to this, not to the raw colour.
+ * `ACESFilmicToneMapping` (tonemapping_pars_fragment) and its sRGB transfer, in bytes. Holotable's #010409 draws as
+ * rgb(0, 0, 0): 9 levels from the theme colour (the old Neon's #03050a drew as rgb(0, 0, 1)), so the corners are held to
+ * this, not to the raw colour.
  */
 export function drawnBackground(hex: string, exposure = 1): [number, number, number] {
   const lin = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
@@ -115,3 +129,45 @@ export function drawnBackground(hex: string, exposure = 1): [number, number, num
 
 /** The most any channel of `a` lies from `b`'s. */
 export const levelsApart = (a: readonly number[], b: readonly number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+
+/** A box on a shot, [left, top, right, bottom] in its pixels (right and bottom exclusive). */
+export type PixelBox = readonly [number, number, number, number]
+
+/** What changed between two shots of the same view, inside a box and outside it. */
+export interface BoxChange {
+  /** The share of the box's pixels that changed visibly (any channel more than CORNER_MAX_LEVELS). */
+  inside: number
+  /** The share of the pixels outside the box that changed visibly. */
+  outside: number
+  /** The mean luminance inside the box, in `a`, then in `b`. */
+  meanA: number
+  meanB: number
+}
+
+/**
+ * How two shots of the same view, the same size, differ inside `box` (clamped to the shot) and outside it: the Flat
+ * check holds a district's looks to change its own box and to leave the rest of the canvas as it was.
+ */
+export function boxChange(a: Buffer, b: Buffer, box: PixelBox): BoxChange {
+  const pa = PNG.sync.read(a)
+  const pb = PNG.sync.read(b)
+  if (pa.width !== pb.width || pa.height !== pb.height) throw new Error(`shots differ in size: ${pa.width}x${pa.height} and ${pb.width}x${pb.height}`)
+  const [l, t, r, bt] = [Math.max(0, Math.floor(box[0])), Math.max(0, Math.floor(box[1])), Math.min(pa.width, Math.ceil(box[2])), Math.min(pa.height, Math.ceil(box[3]))]
+  if (r <= l || bt <= t) throw new Error(`the box ${box.join(',')} misses the ${pa.width}x${pa.height} shot`)
+  let inN = 0, inChanged = 0, outChanged = 0, sumA = 0, sumB = 0
+  const y = (d: Buffer, i: number): number => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+  for (let py = 0; py < pa.height; py++) {
+    for (let px = 0; px < pa.width; px++) {
+      const i = (py * pa.width + px) * 4
+      const changed = Math.max(Math.abs(pa.data[i] - pb.data[i]), Math.abs(pa.data[i + 1] - pb.data[i + 1]), Math.abs(pa.data[i + 2] - pb.data[i + 2])) > CORNER_MAX_LEVELS
+      if (px >= l && px < r && py >= t && py < bt) {
+        inN++
+        if (changed) inChanged++
+        sumA += y(pa.data, i)
+        sumB += y(pb.data, i)
+      } else if (changed) outChanged++
+    }
+  }
+  const outN = pa.width * pa.height - inN
+  return { inside: inChanged / inN, outside: outN === 0 ? 0 : outChanged / outN, meanA: sumA / inN, meanB: sumB / inN }
+}

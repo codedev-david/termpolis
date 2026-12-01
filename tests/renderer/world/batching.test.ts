@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { batchable, batchCapacity, batchRank, buildingNamesShown, districtAt, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, BACKDROP_ORDER, PLATFORM_ORDER, poolChanges, programOf, SLAB_INSET, SLAB_MIN_HEIGHT, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type SortItem } from '../../../src/renderer/src/world/engine/batching'
+import { batchable, batchCapacity, batchRank, buildingNamesShown, districtAt, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, slabKey, BACKDROP_ORDER, PLATFORM_ORDER, poolChanges, SLAB_INSET, SLAB_MIN_HEIGHT, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type SortItem } from '../../../src/renderer/src/world/engine/batching'
 
 describe('partDrawn', () => {
   it('draws floors from the floors tier in, and one block further out', () => {
@@ -61,6 +62,16 @@ describe('district slabs', () => {
     expect(slabs[1]).toMatchObject({ x: 15, z: 0, height: 4 })
     expect(slabs[2]).toEqual({ id: 'd:empty', x: 100, y: 0, z: 100, radius: 6 * SLAB_INSET, height: SLAB_MIN_HEIGHT })
     expect(slabsFor([], buildings)).toEqual([])
+  })
+  // A pin, not a new behaviour: it holds slabsFor to the invariant threeRenderer's districtBoxes reads every plate's
+  // height by after a whole draw, so a change that breaks it fails here before it shows as a missing box.
+  it('pin: gives every district a slab, in order: a one-file one, an empty one, and every one when there are no buildings (districtBoxes reads each plate height from them)', () => {
+    const ids = districts.map((d) => d.id)
+    // d:b holds one building (b3), d:empty none.
+    expect([...districtsOf(buildings, districts)].filter(([, d]) => d === 'd:b')).toHaveLength(1)
+    expect(slabsFor(districts, buildings).map((s) => s.id)).toEqual(ids)
+    expect(slabsFor(districts, []).map((s) => [s.id, s.height])).toEqual(ids.map((id) => [id, SLAB_MIN_HEIGHT]))
+    for (const sl of slabsFor(districts, buildings)) expect(Number.isFinite(sl.height) && sl.height >= SLAB_MIN_HEIGHT).toBe(true)
   })
   it('keeps a slab at least one floor tall', () => {
     expect(slabsFor([districts[0]], [{ id: 'low', pos: [0, 0, 0], height: 1 }])[0].height).toBe(SLAB_MIN_HEIGHT)
@@ -163,6 +174,13 @@ describe('batch keys', () => {
     expect(fillKey(fill)).not.toBe(fillKey({ ...fill, lineOpacity: 0.12 }))
     expect(packetKey('a', 1, true)).not.toBe(packetKey('b', 1, true))
     expect(packetKey('a', 1, true)).toBe('packet|a|1|true')
+  })
+  it('each Look keys its own slab pool, apart from every packet pool', () => {
+    const looks = ['solid', 'wire', 'amber', 'fog', 'fading'] as const
+    const keys = looks.map(slabKey)
+    expect(new Set(keys).size).toBe(looks.length)
+    expect(keys).toEqual(['slab|solid', 'slab|wire', 'slab|amber', 'slab|fog', 'slab|fading'])
+    for (const k of keys) expect(k.startsWith('packet|')).toBe(false)
   })
 })
 

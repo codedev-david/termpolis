@@ -14,12 +14,12 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
+import { createThreeRenderer, type MotionState, type PresentedFrame, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
-import { THEMES, type ThemeName } from './themes'
-import type { ZoomTier } from './viewMath'
+import { DEFAULT_THEME, normalizeTheme, THEMES, type ThemeName, type SlabBlend, PALETTES } from './themes'
+import type { Rect, ZoomTier } from './viewMath'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
 export interface WorldSelection { kind: SelectionKind; id: string }
@@ -34,7 +34,8 @@ export interface WorldViewer {
    */
   load(doc: WorldDoc, opts?: WorldLoadOptions): void
   setLayers(l: Partial<LayerState>): void
-  setTheme(t: ThemeName): void
+  /** A saved older name (`neon`) loads as its new one (Holotable); an unknown name is ignored. */
+  setTheme(t: ThemeName | 'neon'): void
   /**
    * Pixels on the right the legend covers now; the overview is fitted to the rest. Ignored without WebGL.
    * `from`: the view width from which that strip is kept clear (by default three times the strip).
@@ -110,6 +111,12 @@ export interface WorldViewer {
    * is drawn and kept. In 2D there is nothing to draw: the choice is only kept.
    */
   setQuality(q: WorldQuality): void
+  /**
+   * The world is working (a compile, a provisional world, or an Ask under way) or done: while it works the 3D map's
+   * projector disc sweeps (look spec §3.2), where its tier moves the scan lines and never under reduced motion.
+   * Nothing in 2D.
+   */
+  setWorking(on: boolean): void
   /** Starts a frame-time window for the e2e harness (__worldPerf.begin, look spec §6.1). Nothing in 2D. */
   perfBegin(): void
   /** Ends the window perfBegin started and gives its frame times (none in 2D, or with no window started). */
@@ -154,6 +161,8 @@ export type WorldDrawnVisual = MotionState
 const noVisual = (): WorldDrawnVisual => ({
   ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0,
   floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, framedAt: 0, restHeld: null,
+  floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0,
+  discAngle: 0, sweep: 0, dustDrift: 0,
 })
 
 /** The 3D map's frame times (look spec §6.1), and whether its tier is chosen for you (the quality is 'auto'). */
@@ -184,6 +193,8 @@ export interface WorldDrawn {
   contextLost: boolean
   /** The frame times the 3D map drew at (look spec §6.1; no frames in 2D, at the 'flat' tier). */
   perf: WorldPerf
+  /** Shader programs that failed to link (counted only with countShaderErrors; 0 in 2D). */
+  shaderErrors: number
   /**
    * The 3D map is drawn in software: no GPU draws it (a virtual machine, a remote session, a blocked driver), so the
    * page is composited by the CPU too (false in 2D). A host then draws its panels over the map opaque rather than
@@ -200,6 +211,16 @@ export interface WorldDrawn {
    * outline for a planned or changed part, fading or fog when all of them are); empty nearer in and in 2D.
    */
   slabLooks: SlabSignals[]
+  /** How the slabs blend now, each way once (slabBlendOf: 'max' at Flat where the GPU has MAX, else 'add'; empty in 2D). */
+  slabBlend: SlabBlend[]
+  /** The gain the slab materials draw with now, each value once (their tier's, times slabGainScale; empty in 2D). */
+  slabGain: number[]
+  /** Floors and blocks drawn now as hologram boxes (0 in 2D). */
+  boxes: number
+  /** At the districts tier, each district's box on screen, its plate, slab and outline inside it (client pixels; empty nearer in and in 2D). */
+  districtBoxes: Array<{ id: string; box: Rect | null }>
+  /** The camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, in 2D, and in production: only the e2e harness asks for the record). */
+  shown: PresentedFrame | null
   /** Ids of the buildings drawn as wireframes: planned parts not built yet (always empty in 2D). */
   wireframes: string[]
   /** The wireframes on screen at the tier drawn: drawn themselves, or under a district slab that stands for them (always empty in 2D). */
@@ -247,6 +268,16 @@ export interface WorldViewerOptions {
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
   firstFrameSlowdown?: () => number
+  /** Test only: passed to the renderer (RendererOptions.countShaderErrors). */
+  countShaderErrors?: boolean
+  /** Test only: passed to the renderer (RendererOptions.slabGainScale). */
+  slabGainScale?: number
+  /** Test only: passed to the renderer (RendererOptions.hideDistricts). */
+  hideDistricts?: readonly string[]
+  /** Test only: passed to the renderer (RendererOptions.starSeed). */
+  starSeed?: number
+  /** Test only: passed to the renderer (RendererOptions.recordShown). */
+  recordShown?: boolean
 }
 
 /**
@@ -313,7 +344,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   let doc: WorldDoc | null = null
   let layers: LayerState = { ...DEFAULT_LAYERS }
-  let themeName: ThemeName = 'neon'
+  let themeName: ThemeName = DEFAULT_THEME
   let revealProposal: string | undefined
   /** Parts an answer fogged; cleared by reset, resetView and load. */
   const fogged = new Set<string>()
@@ -391,6 +422,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.rightReserve !== undefined ? { rightReserve: opts.rightReserve } : {}),
         ...(opts.bottomReserve !== undefined ? { bottomReserve: opts.bottomReserve } : {}),
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
+        ...(opts.countShaderErrors ? { countShaderErrors: true } : {}),
+        ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
+        ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),
+        ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),
+        ...(opts.recordShown ? { recordShown: true } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
@@ -613,7 +649,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   // ---------------- 2D fallback ----------------
   // renderFallback tags each item with data-kind and data-id; clicks are wired from those.
   function drawFallback(d: WorldDoc): void {
-    container.innerHTML = renderFallback(d, title, { planned: layers.planned, proposal: layers.proposal, ...(revealProposal !== undefined ? { reveal: revealProposal } : {}) })
+    container.innerHTML = renderFallback(d, title, { planned: layers.planned, proposal: layers.proposal, ...(revealProposal !== undefined ? { reveal: revealProposal } : {}) }, PALETTES[themeName])
     for (const el of Array.from(container.querySelectorAll<HTMLElement>('[data-id]'))) el.style.cursor = 'pointer'
   }
 
@@ -1114,9 +1150,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (!disposed) r3?.setLabelScale(s)
     },
     setTheme(t) {
-      if (disposed || !THEMES[t]) return
-      themeName = t
-      r3?.setTheme(t, THEMES[t]) // redraws the current scene with the new palette
+      const known = normalizeTheme(t)
+      if (disposed || known === null) return
+      themeName = known
+      if (r3) r3.setTheme(known, THEMES[known]) // redraws the current scene with the new palette
+      else if (doc) drawFallback(doc) // the 2D map takes the palette too
     },
     apply: (a) => exec(a, { reducedMotion: reduced }),
     // A newer batch of actions ends a tour still under way, as a newer tour does.
@@ -1130,7 +1168,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     pickAt: (x, y) => (r3 ? r3.pick(x, y) : null),
     cameraState: () => (r3 ? r3.getCamera() : null),
     setCamera: (s, instant) => (r3 && !disposed ? r3.flyTo(s, instant || reduced) : Promise.resolve()),
-    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], perf: noPerf() }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
+    drawn: () => ({ layers: { ...layers }, ...withAuto(r3 ? r3.drawnCounts() : { processShells: 0, conduits: 0, changing: 0, tier: 'districts' as const, drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], perf: noPerf(), shaderErrors: 0, shown: null }), wireframes: r3 ? [...wireframes] : [], shownWireframes: shownWires(), outlined: r3 ? [...outlined] : [], fading: r3 ? [...fading] : [], hot: r3 ? [...hot] : [], fogged: [...fogged], highlighted: baseFocus ? [...baseFocus.ids, ...baseFocus.edgeIds] : [], visual: r3 ? r3.motionState() : noVisual() }),
     resetView() {
       cancelActions()
       deselect()
@@ -1154,6 +1192,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (disposed || q === quality) return
       quality = q
       if (r3) r3.setTier((gov as Governor).choose(q))
+    },
+    setWorking(on) {
+      r3?.setWorking(on) // none after dispose: r3 is gone
     },
     perfBegin() {
       r3?.perfBegin()

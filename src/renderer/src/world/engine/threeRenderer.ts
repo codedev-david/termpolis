@@ -10,8 +10,10 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { BACKDROP_ORDER, batchable, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, PLATFORM_ORDER, partDrawn, poolChanges, programOf, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
+import { BACKDROP_ORDER, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, partDrawn, poolChanges, slabKey, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
 import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSignals'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
@@ -22,8 +24,13 @@ import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
 import { type CachedLineShot, createLineShotCache, lineShotKey, reaim } from './lineShotCache'
 import { createFrameSampler, frameStats, type FrameStats } from './frameSampler'
-import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
-import type { Theme, ThemeName } from './themes'
+import { HEAT_COLOR, heatMix, type Look, type SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from './sceneModel'
+import {
+  DEFAULT_THEME, normalizeTheme, THEMES, type Theme, type ThemeName, hexNumber, labelHalo, memberGain, PALETTES,
+  plateColor, stageMarks, GRADE_FRAG, GRADE_VERT, gradeUniforms, HEX_SIDES, LOOK_CODE, MOTION_HZ, plateFocusTarget,
+  slabState, addSlabAttributes, createPlates, createSlabLook, pulseOf, slabsWritten, writeSlab, PLATE_REACH, type Plates, type SlabBlend, type SlabInstance,
+  createHoloStage,
+} from './themes'
 import { screenRect } from './screenRect'
 import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS, LOOK_SLICE_MS, LOOK_UNITS, RESIZE_MEASURE } from './bufferFit'
 
@@ -112,6 +119,53 @@ export interface RendererOptions {
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
    */
   onFrameWindow?: (stats: FrameStats, spanMs: number) => void
+  /**
+   * Test only (the e2e harness, through WorldView under the worldProbe test flag; never set in use): counts the shader
+   * programs that fail to link (drawnCounts().shaderErrors), each also logged as an error, so e2e can see that every
+   * Holotable shader compiles on the GPU it runs on.
+   */
+  countShaderErrors?: boolean
+  /**
+   * Test only (the e2e harness): scales the slab look's gain (createSlabLook's `scale`), so a spec can draw every slab
+   * as dim as a dimmed one (SLAB_DIM) and check what the plate and outline alone show under it at Flat.
+   */
+  slabGainScale?: number
+  /**
+   * Test only (the e2e harness): the districts whose plate, slab outline and seams and proposed-colour ring are not
+   * drawn, everything else as it is, their slabs' fill included, so a spec can tell what a district's plate and outline
+   * put on screen from a shot of the same view without them (the fill it tells by slabGainScale 0). A hidden district's
+   * slab is built and drawn in its pool as any other, so picking, its height, its signals and its box are as they were.
+   * The option is test only and production never sets it.
+   */
+  hideDistricts?: readonly string[]
+  /**
+   * Test only (the e2e harness): the stars are placed from this seed (mulberry32) in place of Math.random, spread the
+   * same way, so every load of a spec draws the same sky and shots from two loads differ only where the city does.
+   * Production never sets it: its sky is Math.random's, a new one each load.
+   */
+  starSeed?: number
+  /**
+   * Test only (the e2e harness): records the camera each presented frame was drawn with (drawnCounts().shown), so a
+   * shot can be told to be of a frame drawn with the camera it checks. Production never sets it: its frames copy no
+   * matrix and update none for the record, and shown stays null.
+   */
+  recordShown?: boolean
+}
+
+/**
+ * The camera a presented frame was drawn with, recorded as it was drawn: its number (`presented` then), where the camera
+ * stood and looked, its transform (matrixWorld) and its projection, each matrix's 16 elements in column order. What an
+ * e2e shot compares, so the pose it checks is the shot frame's, not the camera's after it. `since` is the first frame of
+ * the run this one ends that were all drawn with these same two matrices, so a shot taken while frames go on being
+ * presented can show the camera of every frame it may have caught.
+ */
+export interface PresentedFrame {
+  presented: number
+  since: number
+  pos: [number, number, number]
+  target: [number, number, number]
+  view: number[]
+  projection: number[]
 }
 
 export interface ThreeRenderer {
@@ -136,7 +190,11 @@ export interface ThreeRenderer {
   setPanels(els: readonly HTMLElement[]): void
   /** How many times their base size the map's labels are drawn (1, more on a big screen: uiScale). */
   setLabelScale(s: number): void
-  setTheme(name: ThemeName, theme: Theme): void
+  /**
+   * `name` may be a saved older name (`neon`); an unknown one is ignored. The colours drawn are always the named theme's
+   * (THEMES), so a name and a theme that disagree cannot mix two palettes.
+   */
+  setTheme(name: ThemeName | 'neon', theme: Theme): void
   setFocus(focus: RenderFocus | null): void
   /** The selected building or line (its card is open), or null. */
   setSelected(id: string | null): void
@@ -178,9 +236,14 @@ export interface ThreeRenderer {
    * How many process shells and conduits the last draw put up, and how many changes are still animating (as of
    * now: the changes run on the wall clock, so a count read between frames is not a frame old). `frames`: how many
    * frames have been drawn since the renderer was built (nothing is drawn while nothing changes). `software`: the
-   * context is drawn in software (softwareRenderer), as read when it was made or last came back.
+   * context is drawn in software (softwareRenderer), as read when it was made or last came back. `slabBlend`: how the
+   * slab materials blend now (slabBlendOf), each way once, and `slabGain` the gain they draw with (the e2e Flat check
+   * reads it to know a dimmed capture is dimmed). `boxes`: the floors and blocks drawn now as hologram boxes.
+   * `districtBoxes`: at the districts tier, each district's box on screen (districtBoxes), in client pixels. `shown`: the
+   * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, and
+   * always null unless RendererOptions.recordShown, test only, is set).
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -215,6 +278,11 @@ export interface ThreeRenderer {
    * ratio and budget, the composer (freed at Flat), the bloom's size and the dust. The frames after it are not counted.
    */
   setTier(tier: TierName): void
+  /**
+   * The world is working (a compile or an Ask under way) or done: while it works the projector disc's sweep turns,
+   * at the tiers whose scan lines move and never under reduced motion (look spec §3.2, §7).
+   */
+  setWorking(on: boolean): void
   /** Starts a frame-time window for the e2e harness (look spec §6.1): the counted gaps from now on. */
   perfBegin(): void
   /** Ends the window perfBegin started, and gives its frame times (no frames when none was started). */
@@ -222,34 +290,36 @@ export interface ThreeRenderer {
   dispose(): void
 }
 
-// Rendering constants per theme that the plain theme data does not carry (prototype values).
-interface Extras {
-  fill: number; fillOpacity: number; fillGlow: number; platformOpacity: number; ghost: number
+// Rendering constants per theme that the plain theme data does not carry (prototype values), exported for the tests.
+export interface Extras {
+  fill: number; fillOpacity: number; fillGlow: number; ghost: number
   seal: number; amber: number; grid: number; gridOpacity: number; bloom: number; fogTint: number
 }
-const EXTRAS: Record<ThemeName, Extras> = {
-  neon: { fill: 0x0b1220, fillOpacity: 0.88, fillGlow: 0.16, platformOpacity: 0.92, ghost: 0x93c5fd, seal: 0x4ade80, amber: 0xfbbf24, grid: 0x1e3a5f, gridOpacity: 0.35, bloom: 1.05, fogTint: 0xcbd5e1 },
-  blueprint: { fill: 0x0b2a4a, fillOpacity: 0.22, fillGlow: 0.06, platformOpacity: 0.45, ghost: 0xbfdbfe, seal: 0x99f6e4, amber: 0xfde68a, grid: 0x60a5fa, gridOpacity: 0.35, bloom: 0.75, fogTint: 0xe0f2fe },
-  glass: { fill: 0xcbd5e1, fillOpacity: 0.32, fillGlow: 0.28, platformOpacity: 0.8, ghost: 0xbfdbfe, seal: 0x6ee7b7, amber: 0xfcd34d, grid: 0x374151, gridOpacity: 0.4, bloom: 0.5, fogTint: 0xf1f5f9 },
+export const EXTRAS: Readonly<Record<ThemeName, Readonly<Extras>>> = {
+  holotable: { fill: 0x0b1220, fillOpacity: 0.88, fillGlow: 0.16, ghost: 0x93c5fd, seal: hexNumber(PALETTES.holotable.seal), amber: hexNumber(PALETTES.holotable.attention), grid: 0x1e3a5f, gridOpacity: 0.35, bloom: 0.6, fogTint: 0xcbd5e1 },
+  blueprint: { fill: 0x0b2a4a, fillOpacity: 0.22, fillGlow: 0.06, ghost: 0xbfdbfe, seal: 0x99f6e4, amber: 0xfde68a, grid: 0x60a5fa, gridOpacity: 0.35, bloom: 0.43, fogTint: 0xe0f2fe },
+  glass: { fill: 0xcbd5e1, fillOpacity: 0.32, fillGlow: 0.28, ghost: 0xbfdbfe, seal: 0x6ee7b7, amber: 0xfcd34d, grid: 0x374151, gridOpacity: 0.4, bloom: 0.29, fogTint: 0xf1f5f9 },
 }
 
 const STYLE_ID = 'lumopolis-world-style'
 const CSS = `
-.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1}
-.lw-district{font:700 calc(15px * var(--lw-s)) system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;text-shadow:0 0 .8em currentColor;white-space:nowrap;text-align:center}
-.lw-district span{display:block;font-size:.8em;letter-spacing:.08em;font-weight:500;opacity:.8;text-shadow:none}
-.lw-district.lw-on-solid{text-shadow:0 0 2px rgba(0,0,0,.95),0 0 .3em rgba(0,0,0,.9),0 0 .7em rgba(0,0,0,.75),0 0 1.1em rgba(0,0,0,.5)}
-.lw-bldg{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.17em .67em;border-radius:.5em;background:rgba(3,7,18,.65);border:1px solid rgba(148,163,184,.25);white-space:nowrap}
-.lw-floor{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.08em .5em;border-radius:.33em;background:rgba(3,7,18,.82);border-left:2px solid #38bdf8;white-space:nowrap;opacity:0}
-.lw-edge{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.17em .58em;border-radius:99px;background:rgba(3,7,18,.85);border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer}
+.lw-labels{position:absolute;top:0;left:0;z-index:0;pointer-events:none;--lw-s:1;--lw-halo:0 0 1px #000,0 0 2px #010409}
+.lw-district{font:700 calc(15px * var(--lw-s)) system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;text-shadow:var(--lw-halo),0 0 .8em currentColor;white-space:nowrap;text-align:center}
+.lw-district span{display:block;font-size:.8em;letter-spacing:.08em;font-weight:500;opacity:.8;text-shadow:var(--lw-halo)}
+.lw-district.lw-on-solid{text-shadow:var(--lw-halo),0 0 2px rgba(0,0,0,.95),0 0 .3em rgba(0,0,0,.9),0 0 .7em rgba(0,0,0,.75),0 0 1.1em rgba(0,0,0,.5)}
+.lw-bldg{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.17em .67em;border-radius:.5em;background:rgba(3,7,18,.65);border:1px solid rgba(148,163,184,.25);white-space:nowrap;text-shadow:var(--lw-halo)}
+.lw-floor{font:calc(12px * var(--lw-s)) system-ui,sans-serif;color:#e2e8f0;padding:.08em .5em;border-radius:.33em;background:rgba(3,7,18,.82);border-left:2px solid #38bdf8;white-space:nowrap;opacity:0;text-shadow:var(--lw-halo)}
+.lw-edge{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.17em .58em;border-radius:99px;background:rgba(3,7,18,.85);border:1px solid;white-space:nowrap;pointer-events:auto;cursor:pointer;text-shadow:var(--lw-halo)}
 .lw-edge:hover{background:rgba(30,41,59,.95)}
-.lw-proc{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.08em .58em;border-radius:.33em;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap}
+.lw-proc{font:calc(12px * var(--lw-s)) system-ui,sans-serif;padding:.08em .58em;border-radius:.33em;background:rgba(3,7,18,.8);border:1px dashed;white-space:nowrap;text-shadow:var(--lw-halo)}
 `
 
 const FLOOR_W = 5
 export { BUFFER_SETTLE_MS } from './bufferFit'
 /** A changed part's outline shell is this much larger than the building. */
-const OUTLINE_SCALE = 1.08
+export const OUTLINE_SCALE = 1.08
+/** No table yet: the stage marks of a renderer with no world drawn (the dust and the tier's share; no disc is built). */
+const NO_TABLE: Pick<SceneModel, 'districts' | 'orbs'> = { districts: [], orbs: [] }
 /** A removed part's opacity pulse: between 0.15 and 0.45. */
 const FADE_MID = 0.3
 const FADE_AMP = 0.15
@@ -330,6 +400,16 @@ const NEAR_PER_FAR = 1 / 30000
 /** The starfield's shell: its inner and outer radius at scale 1. */
 const STAR_INNER = 500
 const STAR_OUTER = 1400
+/** mulberry32: a small known PRNG, uniform in [0, 1) (the stars under RendererOptions.starSeed). */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), a | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 /**
  * The stars' inner radius is at least this many times the overview's distance from the middle, so the camera stays
  * inside the shell and no star comes between it and the city. An overview up to 400 away keeps the stars as they were.
@@ -360,6 +440,11 @@ const MAX_LINE_SCALE = 1.5
 /** The faintest a line gets in a very busy city, and the least of the theme's glow it keeps. */
 const MIN_TUBE_OPACITY = 0.07
 const MIN_BLOOM = 0.5
+/** The bloom's radius and threshold (look spec §3.3): only the hologram's brightest lines and roofs bloom, tightly. */
+const BLOOM_RADIUS = 0.5
+const BLOOM_THRESHOLD = 0.3
+/** The tone mapping's exposure, under 1 so the additive slabs of a busy, selected tower stay off white (look spec §3.3). */
+const EXPOSURE = 0.95
 /** The most line labels a hovered building shows at once, and a selection; none overlaps another. */
 const HOVER_EDGE_LABELS = 6
 const FOCUS_EDGE_LABELS = 10
@@ -396,6 +481,8 @@ export interface MotionState {
    * names its cause.
    */
   restHeld: RestHeld | null
+  /** How far the disc's cyan arcs have turned (radians), how far the working sweep has (turns), and how far the dust has risen. */
+  discAngle: number; sweep: number; dustDrift: number
 }
 export type RestHeld = 'flight' | 'looking' | 'settle' | 'changes' | 'names' | 'frame'
 /**
@@ -412,6 +499,8 @@ interface NodeRec {
 interface Packet { s: THREE.Mesh; t: number; sp: number }
 /** A part of a building that may be drawn in a batch: a floor's box and seams, or its block's box and outline. */
 interface BatchPart { mesh: THREE.Mesh; line: THREE.LineSegments; node: NodeRec; kind: PartKind; depth: number }
+/** What a floor or block carries for the slab shader (buildBuilding): its district's hue, heat, look, resting glow and the floors above it. */
+interface SlabData { hue: THREE.Color; heat: number; name: Look; look: number; glow: number; stack: number }
 /** A line's course for one set of end heights: on the roofs, or on the district slabs (the districts tier). */
 interface EdgeShape { curve: THREE.QuadraticBezierCurve3; path: THREE.Vector3[]; geo: THREE.BufferGeometry; pickGeo: THREE.BufferGeometry; label: THREE.Vector3 }
 interface EdgeRec {
@@ -427,10 +516,6 @@ interface EdgeRec {
 
 const hex = (c: number | string): string => '#' + new THREE.Color(c).getHexString()
 const posKey = (p: Vec3): string => `${p[0]},${p[1]},${p[2]}`
-/** A batch's per-instance colour lights the emissive (the glow) instead of tinting the fill (three.js's instanceColor goes to vColor). */
-const EMISSIVE_TINT = '#include <emissivemap_fragment>\n#ifdef USE_COLOR\n\ttotalEmissiveRadiance *= vColor;\n#endif'
-/** The batched outline's band on each face, in pixels from its edge: full colour at 0, none from EDGE_BAND[1]. */
-const EDGE_BAND: readonly [number, number] = [0, 1]
 /** How near its rest a moving floor must come before its batch stops being refilled every frame. */
 const EASED = 1e-3
 /**
@@ -535,6 +620,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // frame. Drawn in software that is the CPU's work, and with the rest of a frame it took the GPU process past
   // Chromium's GPU watchdog at 4K and 5K (two such ends leave the map in 2D for good).
   const renderer = new THREE.WebGLRenderer({ antialias: false })
+  /** The shader programs that failed to link (counted in test mode only: countShaderErrors). */
+  let shaderErrors = 0
+  if (opts.countShaderErrors) {
+    renderer.debug.checkShaderErrors = true
+    renderer.debug.onShaderError = (gl, program) => {
+      shaderErrors++
+      console.error('[world] a shader program did not link:', gl.getProgramInfoLog(program))
+    }
+  }
   /**
    * The largest drawing buffer the GPU takes, [across, down]: the smallest of its biggest render buffer, its biggest
    * texture (the glow's passes draw into textures the buffer's size) and its biggest viewport. A bigger buffer (a 4K or larger display at the screen's pixel ratio) is not drawn as asked: the browser
@@ -613,6 +707,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   renderer.setPixelRatio(shown.ratio)
   renderer.setSize(width, height)
   renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = EXPOSURE
   renderer.domElement.style.display = 'block'
   renderer.domElement.style.background = 'var(--world-bg)' // the theme's background until the first frame paints
   renderer.info.autoReset = false // a frame's draw calls add up across the composer's passes; reset once a frame
@@ -658,6 +753,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const labelRenderer = new CSS2DRenderer()
   labelRenderer.setSize(width, height)
   labelRenderer.domElement.className = 'lw-labels'
+  /** Every label's text halo (look spec §3.6): a 1px black edge, then 2px of the theme's background, so ink keeps 4.5:1 on a lit slab. */
+  const paintHalo = (name: ThemeName): void => { labelRenderer.domElement.style.setProperty('--lw-halo', labelHalo(PALETTES[name])) }
+  paintHalo(DEFAULT_THEME)
   undo.push(() => { labelRenderer.domElement.remove() })
   host.appendChild(labelRenderer.domElement)
 
@@ -854,13 +952,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let renderPass: RenderPass | null = null
   let bloom: UnrealBloomPass | null = null
   let outputPass: OutputPass | null = null
+  /** The grade (the vignette, and grain at High): the last pass, on the finished picture, as the spike draws it. */
+  let grade: ShaderPass | null = null
   /** The bloom's strength for the city drawn (a busy city glows less): kept, so a composer built later has it. */
-  let bloomStrength = 1.0
+  let bloomStrength = EXTRAS[DEFAULT_THEME].bloom
   const buildComposer = (): void => {
     composer = new EffectComposer(renderer)
     renderPass = new RenderPass(scene, camera)
     composer.addPass(renderPass)
-    const b = new UnrealBloomPass(new THREE.Vector2(width, height), bloomStrength, 0.55, 0.12)
+    const b = new UnrealBloomPass(new THREE.Vector2(width, height), bloomStrength, BLOOM_RADIUS, BLOOM_THRESHOLD)
     // At Low the bloom takes half the buffer's size (a quarter of its pixels, as tierBudget's targetsPixels counts
     // them): the composer gives each pass the buffer's size, when it is added and on every resize.
     const fullSize = b.setSize.bind(b)
@@ -872,16 +972,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     composer.addPass(b)
     outputPass = new OutputPass()
     composer.addPass(outputPass)
+    // After OutputPass, as the spike draws it: look spec §3.3's departure note (grain in linear light lifts black).
+    grade = new ShaderPass({ uniforms: { ...gradeUniforms(look) }, vertexShader: GRADE_VERT, fragmentShader: GRADE_FRAG })
+    composer.addPass(grade)
   }
   /** Frees the composer, its passes and their render targets (a tier without one, or the view closing). */
   const freeComposer = (): void => {
     bloom?.dispose()
     outputPass?.dispose()
+    grade?.dispose()
     renderPass?.dispose()
     composer?.dispose()
     composer = null
     renderPass = null
     outputPass = null
+    grade = null
     bloom = null
   }
   if (TIER_LOOK[look].composer) buildComposer()
@@ -895,10 +1000,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   {
     const n = 3500
     const p = new Float32Array(n * 3)
+    const random = opts.starSeed === undefined ? Math.random : mulberry32(opts.starSeed) // starSeed: test only
     for (let i = 0; i < n; i++) {
-      const r = STAR_INNER + Math.random() * (STAR_OUTER - STAR_INNER)
-      const th = Math.random() * Math.PI * 2
-      const ph = Math.acos(Math.random() * 2 - 1)
+      const r = STAR_INNER + random() * (STAR_OUTER - STAR_INNER)
+      const th = random() * Math.PI * 2
+      const ph = Math.acos(random() * 2 - 1)
       p[i * 3] = r * Math.sin(ph) * Math.cos(th)
       p[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.8 + 20
       p[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th)
@@ -928,29 +1034,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   stars.renderOrder = BACKDROP_ORDER // shows through the platforms
   scene.add(stars)
 
-  // Dust drifting upward through the city: the most any tier draws is built once, and each tier draws its share of it
-  // (TIER_LOOK: 1800 at High, 600 at Low, none at Flat), so a tier change builds nothing.
-  const DUST_MOST = Math.max(TIER_LOOK.high.dust, TIER_LOOK.low.dust, TIER_LOOK.flat.dust)
-  const dustPos = new Float32Array(DUST_MOST * 3)
-  for (let i = 0; i < DUST_MOST; i++) {
-    dustPos[i * 3] = (Math.random() - 0.5) * 200
-    dustPos[i * 3 + 1] = Math.random() * 60 - 2
-    dustPos[i * 3 + 2] = (Math.random() - 0.5) * 200
-  }
-  const dustGeo = new THREE.BufferGeometry()
-  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
-  const dustMat = new THREE.PointsMaterial({ color: 0x7dd3fc, size: 0.6, map: dotTex, transparent: true, opacity: 0.5, alphaTest: 0.02, depthWrite: false })
-  const dust = new THREE.Points(dustGeo, dustMat)
-  dust.renderOrder = BACKDROP_ORDER // shows through the platforms
-  scene.add(dust)
-  /** The dust points the tier draws (the first of them). */
-  let dustDrawn = 0
-  const fitDust = (): void => {
-    dustDrawn = TIER_LOOK[look].dust
-    dustGeo.setDrawRange(0, dustDrawn)
-    dust.visible = dustDrawn > 0
-  }
-  fitDust()
+  // The Holotable palette of the theme drawn: the stage's colours.
+  let palette = PALETTES[DEFAULT_THEME]
+  // The Holotable stage (themes.ts, its stage section): its dust goes up here, with the backdrop; the disc, the track, the beams and the
+  // shafts go up after the batch layer. Its marks read only the plates and the orbs of the world drawn (none yet).
+  const holo = createHoloStage(dotTex, stageMarks(NO_TABLE, palette, 'high'))
+  scene.add(holo.dust)
+  /**
+   * The tier's share of the stage, from the tier's own stage marks (with the grade's vignette and grain). What a tier
+   * draws of the stage does not depend on the world (the plates only place it), so they are the marks of no table.
+   */
+  const fitStage = (): void => { holo.fit(stageMarks(NO_TABLE, palette, look), look, grade) }
+  fitStage()
 
   const fogTex = (() => {
     const c = document.createElement('canvas')
@@ -976,7 +1071,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1)
   const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_BOX)
   // A district's slab: a hexagonal prism standing on y = 0, turned as its platform is.
-  const UNIT_HEX = new THREE.CylinderGeometry(1, 1, 1, 6).translate(0, 0.5, 0)
+  const UNIT_HEX = new THREE.CylinderGeometry(1, 1, 1, HEX_SIDES).translate(0, 0.5, 0)
   const UNIT_HEX_EDGES = new THREE.EdgesGeometry(UNIT_HEX)
   const shared = new Set<THREE.BufferGeometry>([...Object.values(GEO), UNIT_BOX, UNIT_EDGES, UNIT_HEX, UNIT_HEX_EDGES])
 
@@ -987,9 +1082,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const changeLayer = new THREE.Group()
   scene.add(changeLayer)
   const changes = createChangeAnimator(changeLayer, shared)
-  let themeName: ThemeName = 'neon'
-  let theme: Theme = { background: '#03050a', district: '#0a0f1c', conduit: '#60a5fa', glow: '#22d3ee', text: '#e2e8f0', fogDensity: 0.006 }
-  let extras = EXTRAS.neon
+  let theme: Theme = THEMES[DEFAULT_THEME]
+  let extras = EXTRAS[DEFAULT_THEME]
   scene.background = new THREE.Color(theme.background)
   const fog = new THREE.FogExp2(theme.background, theme.fogDensity)
   scene.fog = fog
@@ -1032,6 +1126,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let restAt: number | null = null
   /** The last frame moved a name (showNames), for restHeld. */
   let namesMoved = false
+  /** The camera the last presented frame was drawn with (drawnCounts' `shown`). */
+  let shownFrame: PresentedFrame | null = null
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -1096,6 +1192,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let slabMeshes: THREE.InstancedMesh[] = []
   let slabLines: THREE.LineSegments[] = []
   let slabLooks: SlabSignals[] = []
+  /**
+   * The hologram slab look every floor, block and district slab draws with (look spec §3.2): one set of uniforms. Its
+   * Flat slabs blend by MAX, which WebGL 2 has and WebGL 1 (the context createWorldViewer falls back to) only with
+   * EXT_blend_minmax: without it they add, on a cut gain (slabBlend).
+   */
+  const hologram = createSlabLook(look, HEAT_COLOR, renderer.capabilities.isWebGL2 || renderer.extensions.has('EXT_blend_minmax'), opts.slabGainScale)
+  /** The districts drawn with no plate, no slab outline and no ring (opts.hideDistricts, test only). */
+  const hiddenDistricts = new Set(opts.hideDistricts ?? [])
+  /** The districts' hex plates (one instanced quad), and the specs they were built from; none for a world with no district. */
+  let plates: Plates | null = null
+  let plateSpecs: Array<{ id: string; pos: Vec3; radius: number; color: string; gain: number }> = []
   /** Each building's district, and each district's slab height (conduit ends at the districts tier). */
   let districtOf = new Map<string, string>()
   let slabHeight = new Map<string, number>()
@@ -1156,8 +1263,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const e of edges.values()) for (const g of [e.tall.geo, e.tall.pickGeo, e.low.geo, e.low.pickGeo]) g.dispose()
     for (const im of slabMeshes) im.dispose()
     slabMeshes = []
+    plates?.dispose() // out of the world first, so the clear below frees none of it again
+    plates = null
+    plateSpecs = []
     slabLines = []
     slabLooks = []
+    // A draw that throws before buildSlabs leaves no height behind: the last world's (or none) would make a stale or NaN box.
+    slabHeight = new Map()
     farPickables = []
     appliedTier = null
     world.traverse((o) => {
@@ -1193,17 +1305,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     g.position.set(d.pos[0], d.pos[1], d.pos[2])
     world.add(g)
     const col = hueColor(d.hue)
-    const pg = new THREE.CylinderGeometry(d.radius, d.radius * 1.05, 1.2, 6)
-    const plat = new THREE.Mesh(pg, new THREE.MeshStandardMaterial({
-      color: new THREE.Color(theme.district), metalness: 0.7, roughness: 0.35, transparent: true, opacity: extras.platformOpacity,
-    }))
-    plat.position.y = -0.6
-    plat.renderOrder = PLATFORM_ORDER // under its buildings, dimmed ones too
-    g.add(plat)
-    platformSides.set(d.id, pg.parameters.radialSegments)
-    const rim = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({ color: col }))
-    rim.position.y = -0.6
-    g.add(rim)
+    // Its hex plate (look spec §3.2): drawn with the others in one instanced quad (draw), coloured as the stage's plate
+    // marks are, its district's hue lit by the share of the members it shows.
+    plateSpecs.push({ id: d.id, pos: d.pos, radius: d.radius, color: plateColor(d.hue), gain: memberGain(d.members) })
+    platformSides.set(d.id, HEX_SIDES)
     // Light pooling: the district's lamp, as in the prototype, reaching the whole of a big platform.
     const light = new THREE.PointLight(col, 40, Math.max(40, d.radius * 2.4))
     light.position.set(0, 8, 0)
@@ -1271,6 +1376,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const heat = heatMix(b.heat)
     const glowColor = col.clone().lerp(new THREE.Color(HEAT_COLOR), heat.toward) // heat 0: the district colour itself
     const captions = text.floors[b.id] ?? []
+    // What the slab shader reads of this building per instance (fillBoxes): its district's hue, its heat, its look's
+    // code and its resting glow, over which a change's pulse brightens it.
+    const slabOf = { hue: col, heat: Math.min(1, Math.max(0, b.heat)), name: b.look, look: LOOK_CODE[b.look], glow: ghost ? 0.05 : extras.fillGlow * heat.glow }
     for (let k = 0; k < b.floors; k++) {
       const geo = new THREE.BoxGeometry(FLOOR_W, fh * 0.85, FLOOR_W)
       const mat = trackBase(new THREE.MeshStandardMaterial({
@@ -1281,6 +1389,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const mesh = new THREE.Mesh(geo, mat)
       mesh.userData.nodeId = b.id
       mesh.userData.size = [FLOOR_W, fh * 0.85, FLOOR_W]
+      mesh.userData.slab = { ...slabOf, stack: b.floors - 1 - k } // the floors above it dim its fill (stackFill)
       pickables.push(mesh)
       const fl = new THREE.Group()
       fl.add(mesh)
@@ -1353,6 +1462,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     block.scale.set(FLOOR_W, Math.max(0.01, b.height - fh * 0.15), FLOOR_W)
     block.position.y = b.height / 2
     block.userData.size = [1, 1, 1]
+    block.userData.slab = { ...slabOf, stack: 0 }
     block.visible = false
     const outline = new THREE.LineSegments(UNIT_EDGES, n.mats[1])
     outline.scale.copy(block.scale)
@@ -1637,12 +1747,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     scene.add(grid)
 
     for (const d of model.districts) buildDistrict(d, text)
+    if (plateSpecs.length > 0) {
+      plates = createPlates(plateSpecs.filter((p) => !hiddenDistricts.has(p.id)), look, { heat: HEAT_COLOR, ghost: hex(extras.ghost), fogTint: hex(extras.fogTint) })
+      world.add(plates.mesh)
+    }
     // Again, now the district names are in the page: the fit keeps their measured widths clear.
     fitOverview(model)
     for (const b of model.buildings) buildBuilding(b, hueColor(hueAt(model, b.pos)), text)
     for (const o of model.orbs) buildOrb(o, text)
     districtOf = districtsOf(model.buildings, model.districts)
     buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
+    // What each plate shows of its district from far away (applyTier's uFar): the slab signals.
+    plates?.setSignals(new Map(slabLooks.map((sg) => [sg.id, { heat: sg.heat, look: LOOK_CODE[slabLook(sg)], outline: sg.outline }])))
     const heightAt = new Map<string, number>()
     const idAt = new Map<string, string>()
     for (const b of model.buildings) { heightAt.set(posKey(b.pos), b.height); idAt.set(posKey(b.pos), b.id) }
@@ -1677,6 +1793,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fog.density = fogTarget
     applyFocus()
     applyTier()
+    holo.build(stageMarks(model, palette, 'high'), model.districts.map((d) => d.radius), look)
+    fitStage()
     wake()
   }
 
@@ -1699,25 +1817,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       byLook.set(k, [...(byLook.get(k) ?? []), i])
     })
     const rim = UNIT_HEX_EDGES.attributes.position as THREE.BufferAttribute
-    const heatColor = new THREE.Color(HEAT_COLOR)
+    // A hidden district (test only) has its fill drawn and no outline, seams or ring.
+    const outlined = (i: number): boolean => !hiddenDistricts.has(slabs[i].id)
     for (const [look, idx] of byLook) {
       const fading = look === 'fading'
-      const m = trackBase(new THREE.MeshStandardMaterial({
-        color: extras.fill, emissive: 0xffffff, emissiveIntensity: 1, metalness: 0.5, roughness: 0.3, transparent: true,
-        opacity: look === 'fog' ? extras.fillOpacity * 0.6 : extras.fillOpacity, depthWrite: writesDepth(true, 1, fading),
-        // The outline and the seams lie on the slab's own faces: its fill steps back in depth so they win the depth
-        // test instead of flickering through it (a polygon offset moves faces only, never lines).
-        polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-      }))
-      m.onBeforeCompile = (sh) => {
-        sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <emissivemap_fragment>', EMISSIVE_TINT)
-      }
-      m.customProgramCacheKey = () => 'lw-slab'
-      const im = new THREE.InstancedMesh(UNIT_HEX, m, idx.length)
+      // The hologram slab (look spec §3.2), its edges the outline and seam lines below; it writes no depth.
+      const sg = addSlabAttributes(UNIT_HEX.clone(), idx.length, false)
+      const im = new THREE.InstancedMesh(sg, hologram.material(false), idx.length)
       im.userData.slabIds = idx.map((i) => slabs[i].id)
       // The outline, and a seam round the slab at every floor (slabSeams): six segments each.
       const seams = idx.map((i) => slabSeams(slabs[i].height))
-      const count = idx.reduce((n, _, j) => n + rim.count + seams[j].length * 12, 0)
+      const count = idx.reduce((n, i, j) => n + (outlined(i) ? rim.count + seams[j].length * 12 : 0), 0)
       const pos = new Float32Array(count * 3)
       const cols = new Float32Array(pos.length)
       let o = 0
@@ -1726,9 +1836,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         bm.compose(bv.set(sl.x, sl.y, sl.z), bq, bsc.set(sl.radius, sl.height, sl.radius))
         im.setMatrixAt(j, bm)
         const col = hueColor(hue.get(sl.id) as number) // a slab is a district's (slabsFor): it has a hue
-        // The glow a building of this district would have at the slab's heat (buildBuilding's).
-        const heat = heatMix(slabLooks[i].heat)
-        im.setColorAt(j, bc.copy(col).lerp(heatColor, heat.toward).multiplyScalar(extras.fillGlow * heat.glow))
+        // Its district's hue, warmed by its hottest building's heat in the shader, in its look.
+        im.setColorAt(j, col)
+        writeSlab(sg, j, { state: 0, heat: slabLooks[i].heat, stack: 0, look: LOOK_CODE[look] })
+        if (!outlined(i)) return
         // A fogged district's outline washes toward the fog tint, as a fogged building's does.
         const line = look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col
         const put = (x: number, y: number, z: number): void => {
@@ -1742,16 +1853,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         }
         // The hexagon's corners as CylinderGeometry lays them (x = sin, z = cos of the angle).
         for (const h of seams[j]) {
-          for (let k = 0; k < 6; k++) {
+          for (let k = 0; k < HEX_SIDES; k++) {
             for (const c of [k, k + 1]) {
-              const a = (c / 6) * Math.PI * 2
+              const a = (c / HEX_SIDES) * Math.PI * 2
               put(sl.x + Math.sin(a) * sl.radius, sl.y + h, sl.z + Math.cos(a) * sl.radius)
             }
           }
         }
       })
+      slabsWritten(sg)
       im.computeBoundingSphere()
-      // On the platforms (drawn before it) and under the lines (LINE_ORDER, after it).
+      // On the plates (drawn before it) and under the lines (LINE_ORDER, after it).
       im.renderOrder = LINE_ORDER / 2
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
@@ -1759,12 +1871,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const lm = trackBase(new THREE.LineBasicMaterial({ vertexColors: true, transparent: fading, depthWrite: !fading }))
       const lines = new THREE.LineSegments(g, lm)
       lines.renderOrder = LINE_ORDER / 2
-      if (fading) fadeMats.push(m, lm) // pulses out with the buildings it stands for
+      if (fading) fadeMats.push(lm) // pulses out with the buildings it stands for (the slab with the look's uFade)
       slabMeshes.push(im)
       slabLines.push(lines)
     }
     // A planned or changed part under a slab: the proposed-colour outline its buildings wear, round the slab.
-    const ringed = slabs.filter((_, i) => slabLooks[i].outline)
+    const ringed = slabs.filter((_, i) => slabLooks[i].outline && outlined(i))
     if (ringed.length > 0) {
       const pos = new Float32Array(ringed.length * rim.count * 3)
       let o = 0
@@ -1813,6 +1925,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       n.group.visible = ownTier(n.id, tier, districtOf) !== 'districts'
     }
     for (const o of [...slabMeshes, ...slabLines]) o.visible = far
+    plates?.setFar(far)
     for (const e of edges.values()) {
       const sh = far ? e.low : e.tall
       e.curve = sh.curve
@@ -1857,7 +1970,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         m.opacity = f ? (on ? Math.min(1, base * 1.9) : base * 0.06) : base
       }
     }
-    regroup = true // the opacities the batches are keyed by
+    regroup = true // the slab states the batches carry
+    aimPlates()
+  }
+
+  /** Where each plate's focus goes (plateFocusTarget): lit when a part on it is in focus or hovered, selected with its part. */
+  function aimPlates(): void {
+    if (!plates) return
+    const on = (id: string | null): string | undefined => (id === null ? undefined : districtOf.get(id) ?? id)
+    const lit = new Set<string | undefined>([on(hoveredId)])
+    for (const id of focus?.ids ?? []) lit.add(on(id))
+    const sel = on(selectedId)
+    plates.setTargets((id) => plateFocusTarget(focus !== null, lit.has(id), sel === id))
   }
 
   function placeRing(): void {
@@ -3597,6 +3721,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     solids = out
     return out
   }
+  /**
+   * Each district's box on screen from far away (left, top, right, bottom; null partly behind the camera): its plate's
+   * quad with the halo (PLATE_REACH of its radius) up to its slab's outline (OUTLINE_SCALE of the slab's height), so
+   * everything drawn for the district lies inside it. What drawnCounts gives e2e to tell the district's pixels from the rest.
+   */
+  function districtBoxes(): Array<{ id: string; box: Rect | null }> {
+    camera.updateMatrixWorld()
+    // After a whole draw every plate has its slab's height: both are made from the same districts, and slabsFor gives
+    // every district a slab (batching.test.ts, the pin "gives every district a slab, in order"). A draw that threw
+    // before its slabs were made (clearWorld emptied the heights) gives no box rather than a stale or NaN one.
+    return plateSpecs.flatMap((p) => {
+      const h = slabHeight.get(p.id)
+      return h === undefined ? [] : [{ id: p.id, box: screenBox(p.radius * PLATE_REACH, h * OUTLINE_SCALE, slabToWorld.makeTranslation(p.pos[0], p.pos[1], p.pos[2])) }]
+    })
+  }
   function layLabels(): Map<string, Nudge> {
     camera.updateMatrixWorld()
     const want: { o: CSS2DObject; id: string; tier: number; group?: string; nudge?: boolean | 'vertical'; pin?: boolean | 'edge'; rec?: LabelRec }[] = []
@@ -3679,12 +3818,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // part moves (refill); between those, a frame only moves the packets.
   const batchLayer = new THREE.Group()
   scene.add(batchLayer)
+
+  // ---------------- the Holotable stage (look spec §3.2-3.4: themes.ts, its stage section) ----------------
+  scene.add(holo.group)
+  /** A compile or an Ask is under way (setWorking). */
+  let working = false
   renderer.setTransparentSort(transparentOrder as unknown as (a: unknown, b: unknown) => number)
   const instPool = new Map<string, THREE.InstancedMesh>()
   const bm = new THREE.Matrix4()
   const bs = new THREE.Matrix4()
   const bc = new THREE.Color()
   const bv = new THREE.Vector3()
+  /** The slab record each floor's refill writes through (writeSlab copies it out): one for every floor, every frame. */
+  const bslab: SlabInstance = { state: 0, heat: 0, stack: 0, look: 0 }
   const bq = new THREE.Quaternion()
   const bsc = new THREE.Vector3()
   interface BoxBatch { im: THREE.InstancedMesh; parts: BatchPart[] }
@@ -3699,47 +3845,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const p of ps) p.mesh.visible = p.line.visible = p.kind === 'floor'
   }
 
-  /**
-   * A box batch's material: the source fill's look, with the per-instance colour lighting the
-   * emissive (the glow) instead of tinting the fill, and the outline drawn where a face meets its
-   * box's edge, in the instance's `lineColor`. Each face draws half a pixel of it, so where two faces
-   * meet the line is about one pixel wide, as a GL line is (and as bright: a wider band blooms).
-   */
-  function boxMaterial(src: THREE.MeshStandardMaterial, lineOpacity: number): THREE.MeshStandardMaterial {
-    const m = new THREE.MeshStandardMaterial({
-      color: src.color, emissive: 0xffffff, emissiveIntensity: 1, metalness: src.metalness, roughness: src.roughness,
-      transparent: src.transparent, opacity: src.opacity, depthWrite: src.depthWrite, fog: src.fog,
-      // A box that writes no depth (dimmed or fading) shows its far edges through itself, as its own
-      // outline (a GL line on every edge) does: its back faces draw, but only their edges.
-      side: src.depthWrite ? THREE.FrontSide : THREE.DoubleSide,
-    })
-    m.onBeforeCompile = (sh) => {
-      sh.uniforms.lineOpacity = { value: lineOpacity }
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec3 lineColor;\nvarying vec3 vLineColor;\nvarying vec3 vBoxPos;\nvarying vec3 vBoxNormal;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLineColor = lineColor;\nvBoxPos = position;\nvBoxNormal = normal;')
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float lineOpacity;\nvarying vec3 vLineColor;\nvarying vec3 vBoxPos;\nvarying vec3 vBoxNormal;')
-        .replace('#include <color_fragment>', '')
-        .replace('#include <emissivemap_fragment>', EMISSIVE_TINT)
-        .replace('#include <opaque_fragment>', [
-          'vec3 boxAxis = abs( vBoxNormal );',
-          'vec3 boxPx = ( 0.5 - abs( vBoxPos ) ) / max( fwidth( vBoxPos ), vec3( 1e-6 ) );',
-          'float edgePx = 1e6;',
-          'if ( boxAxis.x < 0.5 ) edgePx = min( edgePx, boxPx.x );',
-          'if ( boxAxis.y < 0.5 ) edgePx = min( edgePx, boxPx.y );',
-          'if ( boxAxis.z < 0.5 ) edgePx = min( edgePx, boxPx.z );',
-          `float edge = 1.0 - smoothstep( ${EDGE_BAND[0].toFixed(2)}, ${EDGE_BAND[1].toFixed(2)}, edgePx );`,
-          'outgoingLight = mix( outgoingLight, vLineColor, edge );',
-          'diffuseColor.a = mix( gl_FrontFacing ? diffuseColor.a : 0.0, lineOpacity, edge );',
-          '#include <opaque_fragment>',
-        ].join('\n'))
-    }
-    m.customProgramCacheKey = () => 'lw-box-batch'
-    return m
-  }
-
-  function instanced(key: string, geo: () => THREE.BufferGeometry, make: () => THREE.Material, n: number, rank: number): THREE.InstancedMesh {
+  function instanced(key: string, geo: (cap: number) => THREE.BufferGeometry, make: () => THREE.Material, n: number, rank: number): THREE.InstancedMesh {
     let im = instPool.get(key)
     const have = im ? im.instanceMatrix.count : 0
     const cap = batchCapacity(n, have)
@@ -3748,6 +3854,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const mat = im ? dropBatch(im) : make()
       const g = geo()
       im = new THREE.InstancedMesh(g, mat, cap)
+      if (im) dropBatch(im)
+      const g = geo(cap)
+      im = new THREE.InstancedMesh(g, make(), cap)
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       im.frustumCulled = false // its instances move: it is never culled as a whole
       // three.js sorts see-through objects by their bounding sphere's centre, which an InstancedMesh
@@ -3755,7 +3864,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // and transparentOrder draws them by rank instead.
       im.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity)
       im.setColorAt(0, bc)
-      if (g !== UNIT_BOX && !shared.has(g)) g.setAttribute('lineColor', new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage))
       instPool.set(key, im)
       batchLayer.add(im)
     }
@@ -3811,17 +3919,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (filled || !reduced) movePackets()
   }
 
-  /** Which batch each drawn part and packet goes in, and which parts draw themselves (not batchable). */
+  /**
+   * Which batch each drawn part and packet goes in. Every drawn floor and block is a hologram slab in its look's pool
+   * (slabKey), an open building's and a pulsing (wire, fading) one's too: the look's motion is in the shared uniforms
+   * (drawFrame) and the floors' moves refill their pool, so one draw call draws a look.
+   */
   function regroupBatches(): void {
-    const moving = new Set<THREE.Material>([...ghostMats, ...fadeMats])
     const boxes: Array<{ key: string; depth: number; part: BatchPart }> = []
     for (const p of parts) {
-      if (!partDrawn(p.kind, ownTier(p.node.id, tier, districtOf), p.node.exploded)) { p.mesh.visible = p.line.visible = false; continue }
-      const f = p.mesh.material as THREE.MeshStandardMaterial
-      const l = p.line.material as THREE.LineBasicMaterial
-      if (!batchable(p.node.exploded, moving.has(f) || moving.has(l))) { p.mesh.visible = p.line.visible = true; continue }
       p.mesh.visible = p.line.visible = false
-      boxes.push({ key: fillKey({ color: f.color.getHex(), metalness: f.metalness, roughness: f.roughness, opacity: f.opacity, lineOpacity: l.opacity, depthWrite: f.depthWrite, fog: f.fog }), depth: 0, part: p })
+      if (!partDrawn(p.kind, ownTier(p.node.id, tier, districtOf), p.node.exploded)) continue
+      boxes.push({ key: slabKey((p.mesh.userData.slab as SlabData).name), depth: 0, part: p })
     }
     const packets: Array<{ key: string; depth: number; obj: THREE.Mesh }> = []
     for (const e of edges.values()) {
@@ -3838,9 +3946,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       instPool.delete(k)
     }
     boxBatches = [...boxGroups].map(([key, idx]) => {
-      const src = boxes[idx[0]].part
-      const f0 = src.mesh.material as THREE.MeshStandardMaterial
-      const im = instanced(key, () => UNIT_BOX.clone(), () => boxMaterial(f0, (src.line.material as THREE.Material).opacity), idx.length, batchRank('fill', f0.opacity))
+      const im = instanced(key, (cap) => addSlabAttributes(UNIT_BOX.clone(), cap, true), () => hologram.material(true), idx.length, batchRank('fill', 1))
       return { im, parts: idx.map((i) => boxes[i].part) }
     })
     packetBatches = [...packetGroups].map(([key, idx]) => {
@@ -3862,18 +3968,24 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     for (const b of boxBatches) {
       for (const p of b.parts) p.depth = bv.setFromMatrixPosition(p.mesh.matrixWorld).distanceToSquared(camera.position)
       b.parts.sort((x, y) => y.depth - x.depth)
-      const lc = b.im.geometry.attributes.lineColor as THREE.InstancedBufferAttribute
+      const g = b.im.geometry
       b.parts.forEach((p, k) => {
         const [w, h, d] = p.mesh.userData.size as number[]
         b.im.setMatrixAt(k, bm.multiplyMatrices(p.mesh.matrixWorld, bs.makeScale(w, h, d)))
-        const f = p.mesh.material as THREE.MeshStandardMaterial
-        b.im.setColorAt(k, bc.copy(f.emissive).multiplyScalar(f.emissiveIntensity))
-        const c = (p.line.material as THREE.LineBasicMaterial).color
-        lc.setXYZ(k, c.r, c.g, c.b)
+        const sl = p.mesh.userData.slab as SlabData
+        // Its district's hue, brighter while a change pulses its glow (changeAnimation lights the emissive).
+        b.im.setColorAt(k, bc.copy(sl.hue).multiplyScalar(pulseOf((p.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity, sl.glow)))
+        const id = p.node.id
+        bslab.state = slabState(focus !== null, id === selectedId, id === hoveredId, focus?.ids.has(id) === true)
+        bslab.heat = sl.heat
+        bslab.stack = sl.stack
+        bslab.look = sl.look
+        bslab.line = (p.line.material as THREE.LineBasicMaterial).color
+        writeSlab(g, k, bslab)
       })
       b.im.instanceMatrix.needsUpdate = true
       ;(b.im.instanceColor as THREE.InstancedBufferAttribute).needsUpdate = true
-      lc.needsUpdate = true
+      slabsWritten(g)
     }
   }
 
@@ -4120,7 +4232,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // The looping motions (unless reduced): the seals' rings, the packets, the fog, the wireframe and fading pulses,
     // the selection ring and the dust never stop, so a city with any of them never sleeps (drawn in software, it
     // draws them at the pace loopGap sets: see animate).
-    const looping = flowing || (!reduced && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || dustDrawn > 0 || selRing?.visible === true))
+    // The stage's dust, its arcs, shafts and beams where the tier's marks move them, and its sweep while the world works.
+    const looping = flowing || (!reduced && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || selRing?.visible === true || holo.looping(working)))
     for (const s of seals) s.rotation.z += mdt * 0.8
     if (!reduced) {
       for (const e of edges.values()) {
@@ -4145,6 +4258,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // A part the proposal takes away pulses between FADE_MIN and FADE_MAX at 0.5 Hz; reduced motion holds it at the middle.
     const fade = reduced ? FADE_MID : FADE_MID + FADE_AMP * Math.sin(t * Math.PI)
     for (const m of fadeMats) m.opacity = fade * m.userData.f
+    // The slabs' and the plates' share of it: the wireframe's pulse and the fading look's (its peak 1), and the scan
+    // lines' time where the tier's move (look spec §5), held at 0 at Flat and under reduced motion.
+    const fadeShare = fade / (FADE_MID + FADE_AMP)
+    hologram.tick(TIER_LOOK[look].scanLinesMoving ? t : 0, gp, fadeShare)
+    if (plates) {
+      plates.pulse(gp, fadeShare)
+      if (plates.tick(dt, reduced)) moving = true
+    }
     if (selRing && selRing.visible) selRing.rotation.z += mdt * 0.5
     if (pulseAnim) {
       const pa = pulseAnim
@@ -4170,11 +4291,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fog.density += (fogTarget - fog.density) * easeShare(FOG_RATE, dt)
       moving = true
     }
-    if (dustDrawn > 0 && !reduced) {
-      const dp = dustGeo.attributes.position.array as Float32Array
-      for (let i = 1; i < dustDrawn * 3; i += 3) { dp[i] += dt * 1.1; if (dp[i] > 58) dp[i] = -2 }
-      dustGeo.attributes.position.needsUpdate = true
-    }
+    holo.tick(dt, working, reduced)
+    // The grain's pattern steps MOTION_HZ.grain times a second, never per frame, and holds still under reduced motion.
+    if (grade) grade.uniforms.uSeed.value = reduced ? 0 : Math.floor(clock.elapsedTime * MOTION_HZ.grain)
     // The slow opening turn (it loops until a hand, a key or a flight ends it), or the glide after a hand lets go (damping).
     // The turn takes the frame's time, so it keeps its speed at any frame rate (the 60 fps turn of one call before).
     // So does the glide: OrbitControls spends a share of what is left of it on each update, and that share is the time
@@ -4218,6 +4337,17 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     else renderer.render(scene, camera)
     freeRetired()
     presented++
+    if (opts.recordShown) {
+      camera.updateMatrixWorld() // as render() left it: the record is this frame's camera
+      const view = Array.from(camera.matrixWorld.elements)
+      const projection = Array.from(camera.projectionMatrix.elements)
+      const was = shownFrame
+      const same = was !== null && view.every((v, i) => v === was.view[i]) && projection.every((v, i) => v === was.projection[i])
+      shownFrame = {
+        presented, since: same ? was.since : presented,
+        pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z], view, projection,
+      }
+    }
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
@@ -4320,11 +4450,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       compactSizes = new WeakMap()
       wake()
     },
-    setTheme(name, th) {
-      themeName = name
+    setTheme(name) {
+      const known = normalizeTheme(name) // a saved neon is Holotable now (D2)
+      if (known === null) return
+      const th = THEMES[known] // the named theme's colours, whatever theme object came with the name
       theme = th
+      palette = PALETTES[known]
       host.style.setProperty('--world-bg', th.background) // behind the canvas, painted before any frame is
-      extras = EXTRAS[themeName]
+      paintHalo(known)
+      extras = EXTRAS[known]
       fogTarget = fogFor()
       fog.density = fogTarget
       if (lastModel && lastText) draw(lastModel, lastText, allLabels)
@@ -4337,7 +4471,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       retier()
       wake()
     },
-    setSelected(id) { selectedId = id; placeRing(); retier(); wake() },
+    setSelected(id) { selectedId = id; placeRing(); retier(); refill = true; aimPlates(); wake() },
     setExploded(id) {
       // Only a building opens: an orb (external) has no floors, so it never thickens the fog.
       const n = id === null ? undefined : nodes.get(id)
@@ -4384,7 +4518,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     },
     pick,
     setCursor(pointer) { renderer.domElement.style.cursor = pointer ? 'pointer' : 'default' },
-    setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; wake() },
+    setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; refill = true; aimPlates(); wake() },
     visibleIds,
     isShown: (id) => { const n = nodes.get(id); return n !== undefined && (n.group.visible || districtOf.has(id)) },
     screenPoint,
@@ -4395,11 +4529,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       tickChanges()
       return {
         processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
-        perf: perfNow(),
+        perf: perfNow(), shaderErrors, shown: shownFrame,
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
         slabs: slabMeshes.reduce((n, im) => n + (im.visible ? im.count : 0), 0),
         slabLooks: tier === 'districts' ? slabLooks.map((sg) => ({ ...sg })) : [],
+        slabBlend: hologram.blend(),
+        slabGain: hologram.gain(),
+        boxes: boxBatches.reduce((n, b) => n + b.parts.length, 0),
+        districtBoxes: tier === 'districts' ? districtBoxes() : [],
       }
     },
     motionState: () => {
@@ -4418,6 +4556,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const top = open?.floors[open.floors.length - 1]
       let lineLabels = 0
       for (const e of edges.values()) if (e.label.visible) lineLabels++
+      const stageMotion = holo.motion()
       return {
         ringAngle: seals[0]?.rotation.z ?? 0,
         fogDrift: fogSprites[0]?.userData.a ?? 0,
@@ -4425,7 +4564,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         selectionRingAngle: selRing?.rotation.z ?? 0,
         bloom: bloom !== null,
         stars: starGeo.getAttribute('position').count,
-        dust: dustDrawn,
+        dust: stageMotion.dust,
         platformSides: Object.fromEntries(platformSides),
         platformLights,
         floorOrder,
@@ -4438,6 +4577,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         framedAt: framingQuiet() ? restAt : null,
         restHeld: restHeld(),
         lineLabels,
+        discAngle: stageMotion.discAngle,
+        sweep: stageMotion.sweep,
+        dustDrift: stageMotion.dustDrift,
       }
     },
     keepGhosts(ids) {
@@ -4463,6 +4605,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
       movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now
+      changes.start(groups, mats, performance.now())
+      plates?.wave(rise.map((id) => districtOf.get(id) ?? id))
       refill = true
       wake()
     },
@@ -4490,12 +4634,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
       const owed = timers.settle !== null
       disarm('settle')
+      hologram.setTier(t)
+      plates?.setTier(t)
       if (TIER_LOOK[t].composer && !composer) buildComposer()
       else if (!TIER_LOOK[t].composer && composer) freeComposer()
-      fitDust()
+      fitStage()
       fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
       if (owed) armSettle()
       newWindow()
+      wake()
+    },
+    setWorking(on) {
+      if (disposed || on === working) return
+      working = on
       wake()
     },
     perf: () => perfNow(),
@@ -4558,7 +4709,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       freeRetired()
       if (grid) { grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
       starGeo.dispose(); starMat.dispose()
-      dustGeo.dispose(); dustMat.dispose()
+      holo.dispose()
       fogTex.dispose()
       dotTex.dispose()
       for (const g of shared) g.dispose()
