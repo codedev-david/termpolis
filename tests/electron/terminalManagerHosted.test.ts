@@ -289,3 +289,33 @@ describe('terminalManager: how a hosted terminal has lumopolis (#29)', () => {
     expect(tm.terminalLumopolis('hl-cmd')?.way).toBe('none')
   })
 })
+
+describe('terminalManager: the answers of a terminal in the pty host (TERMQUERY)', () => {
+  it('a palette that came before the terminal goes with its spawn; one after goes to it; null forgets it', async () => {
+    const { resolvePalette } = await import('../../src/shared/terminalQueries')
+    const host = hostUp()
+    const before = resolvePalette({ background: '#010203' })
+    const after = resolvePalette({ background: '#040506' })
+    tm.setTerminalPalette('pa', before)
+    void tm.spawnTerminal('pa', 'pwsh.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    const spawn = host.sent[0] as Extract<PtyHostRequest, { kind: 'spawn' }>
+    expect(spawn.answers).toEqual({ palette: before })
+    tm.setTerminalPalette('pa', after)
+    expect(host.sent.filter((m) => m.kind === 'answers')).toEqual([{ kind: 'answers', key: spawn.key, palette: after }])
+    tm.setTerminalPalette('nobody', after) // kept for later, sent to nobody now
+    expect(host.sent.filter((m) => m.kind === 'answers')).toHaveLength(1)
+
+    tm.setTerminalPalette('pa', null)
+    tm.killTerminal('pa')
+    void tm.spawnTerminal('pa', 'pwsh.exe', 'C:/', vi.fn(), undefined, undefined, undefined, PREP)
+    const again = host.sent.filter((m) => m.kind === 'spawn').at(-1) as Extract<PtyHostRequest, { kind: 'spawn' }>
+    expect(again.answers).toBeUndefined()
+  })
+
+  it('the mouse setting reaches the host\'s models', () => {
+    const host = hostUp()
+    tm.setAppMouseControl(true)
+    tm.setAppMouseControl(false)
+    expect(host.sent.filter((m) => m.kind === 'app-mouse')).toEqual([{ kind: 'app-mouse', allow: true }, { kind: 'app-mouse', allow: false }])
+  })
+})
