@@ -7,7 +7,7 @@ import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { seededRandom, seedOf } from '../../../src/renderer/src/world/engine/seededRandom'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, conduit, DEFAULT_OPTS, district, orb, resizeHost, sceneOf, smallText, withHarness, worldOf } from './threeHarness'
+import { bldg, conduit, DEFAULT_OPTS, district, labelsOf, orb, resizeHost, sceneOf, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -85,6 +85,8 @@ const gridSize = (scene: THREE.Object3D): number => {
   return Math.round((g.boundingBox as THREE.Box3).max.x * 2)
 }
 const gridLines = (scene: THREE.Object3D): number[] => Array.from(gridOf(scene).geometry.getAttribute('position').array)
+/** Where the district names stand in the drawn world (on the overview camera's side, turned with a turned city). */
+const districtNames = (scene: THREE.Object3D): number[][] => labelsOf(worldOf(scene), 'district').map((o) => o.position.toArray().map((v) => Math.round(v * 1e4) / 1e4))
 
 /** Draws the wide city in a new renderer: `before` runs before the draw, `after` once it is drawn. */
 function wideOpen(before: (r: ReturnType<typeof createThreeRenderer>) => void, after: (r: ReturnType<typeof createThreeRenderer>) => void): { size: number; lines: number[] } {
@@ -278,6 +280,68 @@ describe('the same world draws the same picture on every open', () => {
     r.setBottomReserve(2) // and again at that size: the refitted grid is kept
     expect(grid.geometry).toBe(refit)
     r.dispose()
+  })
+  it("a second open in the same view starts from the side a new view would: the portrait hold of the open before does not carry over", () => {
+    let observed: ((entries?: Array<{ target: Element }>) => void) | null = null
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (entries?: Array<{ target: Element }>) => void) { observed = cb }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const resized = (w: number, ht: number): void => {
+      resizeHost(h.host, w, ht)
+      ;(observed as unknown as (entries?: Array<{ target: Element }>) => void)([{ target: h.host }])
+    }
+    /** Where the overview puts the camera, and the district names (on the camera's side, turned with a portrait city). */
+    const view = (r: ReturnType<typeof createThreeRenderer>): unknown => {
+      void r.overview(true)
+      const round = (v: number[]): number[] => v.map((x) => Math.round(x * 1e4) / 1e4)
+      return { camera: round([...r.getCamera().pos, ...r.getCamera().target]), names: districtNames(sceneOf()), grid: gridSize(sceneOf()) }
+    }
+    // 800 by 760 (1.05 wide) is landscape to a new view, and stays portrait for a view that was portrait (PORTRAIT_HOLD).
+    resizeHost(h.host, 800, 760)
+    const fresh = createThreeRenderer(h.host, DEFAULT_OPTS)
+    fresh.draw(wideCity(), smallText(), false)
+    const want = view(fresh)
+    fresh.dispose()
+    resizeHost(h.host, 360, 900)
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    r.draw(wideCity(), smallText(), false)
+    const tall = (view(r) as { names: number[][] }).names
+    expect(tall).not.toEqual((want as { names: number[][] }).names) // a tall view looks from the portrait side, the city turned
+    resized(800, 760)
+    expect((view(r) as { names: number[][] }).names).toEqual(tall) // within one open the view holds that side (a divider dragged through the band)
+    r.draw(wideCity(), smallText(), false) // the next open
+    expect(view(r)).toEqual(want)
+    r.dispose()
+  })
+
+  it('the district names measured again at a new label size are fitted again, as if the size had come before the draw', () => {
+    let s = 1
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('lw-district') ? Math.round(150 * s) : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('lw-district') ? Math.round(40 * s) : 0
+    })
+    const open = (before: (r: ReturnType<typeof createThreeRenderer>) => void, after: (r: ReturnType<typeof createThreeRenderer>) => void): unknown => {
+      s = 1
+      const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+      before(r)
+      r.draw(wideCity(), smallText(), false)
+      after(r)
+      void r.overview(true)
+      const round = (v: number[]): number[] => v.map((x) => Math.round(x * 1e4) / 1e4)
+      const out = { camera: round([...r.getCamera().pos, ...r.getCamera().target]), lines: gridLines(sceneOf()) }
+      r.dispose()
+      return out
+    }
+    const twice = (r: ReturnType<typeof createThreeRenderer>): void => { s = 2; r.setLabelScale(2) }
+    const plain = open(() => {}, () => {})
+    const before = open(twice, () => {})
+    expect(before).not.toEqual(plain) // names twice the size take more room: the overview stands further off
+    expect(open(() => {}, twice)).toEqual(before)
   })
 })
 
