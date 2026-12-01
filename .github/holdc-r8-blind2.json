@@ -1,0 +1,99 @@
+[
+ {
+  "id": "proof-13",
+  "file": "src/main/agentProof.ts",
+  "find": "!validPid(pid) || pid === shellPid || token.epoch !== s.epoch",
+  "replace": "!validPid(pid) || token.epoch !== s.epoch",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "b-2s",
+  "file": "src/main/switchGate.ts",
+  "find": "const b = typedAt === null ? null : lastBufferMark(out.raw)",
+  "replace": "const b = lastBufferMark(out.raw)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "tm-1",
+  "file": "src/main/terminalManager.ts",
+  "find": "const spawnValue = randomBytes(16).toString('hex')",
+  "replace": "const spawnValue = randomBytes(16).toString('hex'); registerSpawn(id, spawnValue)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "tm-2",
+  "file": "src/main/terminalManager.ts",
+  "find": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }",
+  "replace": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }; promptFilters.set(id, marking)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "tm-3",
+  "file": "src/main/terminalManager.ts",
+  "find": "own()",
+  "occurrence": 1,
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "tm-4",
+  "file": "src/main/terminalManager.ts",
+  "find": "own()",
+  "occurrence": 2,
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "tm-5",
+  "file": "src/main/terminalManager.ts",
+  "find": "own()",
+  "occurrence": 2,
+  "replace": "void Promise.resolve().then(own)",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerHosted.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ }
+]
