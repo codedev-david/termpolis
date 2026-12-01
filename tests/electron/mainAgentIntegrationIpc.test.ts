@@ -88,7 +88,6 @@ const H = vi.hoisted(() => {
     bootAgentIntegration: vi.fn((_rt: unknown) => ({ status, changes: bootChanges })),
     disconnectAgentIntegration: vi.fn((_paths: unknown): Array<Record<string, string>> => []),
     getAgentIntegrationStatus: vi.fn((_paths: unknown) => status),
-    agentMemoryHookAsync: vi.fn(async (_paths: unknown) => ({ connected: true, primerHook: true })),
     setAgentIntegration: vi.fn((_rt: unknown, _req: unknown) => setResult),
     isFolderTrustAllowed: vi.fn((_paths: unknown, _cwd: string, _root?: string | null) => true),
     trustFolderForAgents: vi.fn(() => ({ changed: false, keys: [] as string[] })),
@@ -343,7 +342,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -414,10 +412,6 @@ vi.mock('fs', () => {
     statSync: vi.fn(() => ({ isDirectory: () => false, mtimeMs: 0, size: 0 })),
     mkdirSync: H.mkdirSync, appendFileSync: vi.fn(),
     renameSync: vi.fn(), unlinkSync: vi.fn(), watch: vi.fn(),
-    // index.ts reads fs.promises as it loads (the world export's file operations), so the mock carries it too.
-    // readdir answers an empty folder, as the real one does for a folder with nothing in it: the first terminal's sweep of
-    // leftover integration temp files (terminalSpawnPrep.ts) lists the data folder through it.
-    promises: { readFile: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), unlink: vi.fn(), stat: vi.fn(), readdir: vi.fn(async () => []) },
   }
   return { ...impl, default: impl }
 })
@@ -431,7 +425,6 @@ vi.mock('../../src/main/agentIntegrationManager', () => ({
   bootAgentIntegration: H.bootAgentIntegration,
   disconnectAgentIntegration: H.disconnectAgentIntegration,
   getAgentIntegrationStatus: H.getAgentIntegrationStatus,
-  agentMemoryHookAsync: H.agentMemoryHookAsync,
   isAgentIntegrationGranted: () => true, // the saved-notes pass asks it; this suite never runs one
   setAgentIntegration: H.setAgentIntegration,
   isFolderTrustAllowed: H.isFolderTrustAllowed,
@@ -641,24 +634,6 @@ describe('agents:integration-status', () => {
   it('turns a failure into err() instead of rejecting the IPC promise', async () => {
     H.getAgentIntegrationStatus.mockImplementationOnce(() => { throw new Error('EACCES: ledger unreadable') })
     expect(await invoke(IPC.status)).toEqual({ success: false, error: 'EACCES: ledger unreadable' })
-  })
-})
-
-// ===========================================================================
-// agents:integration-memory-hook
-// ===========================================================================
-describe('agents:integration-memory-hook', () => {
-  it('returns the ledger\'s two answers for freshly resolved paths as ok(), without the full status', async () => {
-    H.getAgentIntegrationStatus.mockClear()
-    expect(await invoke(IPC.memoryHook)).toEqual({ success: true, data: { connected: true, primerHook: true } })
-    expect(H.resolveAgentIntegrationPaths).toHaveBeenCalledWith(homedir(), H.userData, process.env)
-    expect(H.agentMemoryHookAsync).toHaveBeenCalledWith(H.agentPaths)
-    expect(H.getAgentIntegrationStatus).not.toHaveBeenCalled()
-  })
-
-  it('turns a failure into err() instead of rejecting the IPC promise', async () => {
-    H.agentMemoryHookAsync.mockImplementationOnce(async () => { throw new Error('EACCES: ledger unreadable') })
-    expect(await invoke(IPC.memoryHook)).toEqual({ success: false, error: 'EACCES: ledger unreadable' })
   })
 })
 
@@ -1040,7 +1015,10 @@ describe('Settings ▸ Accounts wiring', () => {
     H.getTerminalSize.mockReturnValueOnce({ cols: 120, rows: 30 })
     expect(io.size('t-sw')).toEqual({ cols: 120, rows: 30 })
     io.write('t-sw', '/exit')
-    expect(mockWriteToTerminal).toHaveBeenLastCalledWith('t-sw', '/exit')
+    // The switch's own keys, marked so: not recorded as a write to the shell's line (shellLine.ts, 1.63.4).
+    expect(mockWriteToTerminal).toHaveBeenLastCalledWith('t-sw', '/exit', true)
+    // The record of every other write: none for a terminal nothing has typed into.
+    expect(io.lastWrite!('t-sw')).toBeNull()
     expect(typeof io.now()).toBe('number')
     // macOS and Linux: whether the shell is the PTY's foreground again (terminalManager.ts).
     H.isShellInForeground.mockReturnValueOnce(true)

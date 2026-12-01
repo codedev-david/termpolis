@@ -389,8 +389,6 @@ vi.mock('../../src/main/gitCommand', async (importOriginal) => {
 })
 vi.mock('../../src/main/gitHooks', () => ({
   installHooks: M.installHooks, uninstallHooks: M.uninstallHooks, hookStatus: M.hookStatus,
-  // hookPathsFor bakes the node it finds into the hook paths (M1); these arms never reach a real install.
-  shieldNodePath: () => '/usr/bin/node',
 }))
 vi.mock('../../src/main/importTrust', () => ({
   initImportTrust: vi.fn(),
@@ -502,7 +500,7 @@ vi.mock('../../src/main/headlessExec', async (importOriginal) => {
 })
 vi.mock('../../src/main/contextPrimer', () => ({ buildContextPrimer: M.buildContextPrimer }))
 vi.mock('../../src/main/memoryCorrectionStore', () => ({
-  initMemoryCorrections: vi.fn(), correctMemory: M.correctMemory, applyCorrections: vi.fn((x: unknown) => x), applyEntryCorrections: vi.fn((x: unknown) => x), correctedMemoryIds: vi.fn(() => []),
+  initMemoryCorrections: vi.fn(), correctMemory: M.correctMemory, applyCorrections: vi.fn((x: unknown) => x), correctedMemoryIds: vi.fn(() => []),
 }))
 vi.mock('../../src/main/recallBench', () => ({
   buildProbes: M.buildProbes, runBench: M.runBench, checkRegression: M.checkRegression,
@@ -532,7 +530,6 @@ vi.mock('../../src/main/mcpGatewayRuntime', () => ({
   setGatewayPrompt: M.setGatewayPrompt,
   getGatewayPolicy: M.getGatewayPolicy,
   setGatewayPolicy: M.setGatewayPolicy,
-  setBuiltinTransports: vi.fn(),
 }))
 vi.mock('../../src/main/mcpGateway/policy', () => ({ remember: M.remember }))
 vi.mock('../../src/main/mcpIpc', () => ({ registerMcpIpc: vi.fn() }))
@@ -627,7 +624,6 @@ vi.mock('../../src/main/workflow/demoCleanup', () => ({
 // ---- memory brain ----
 const MEMC = vi.hoisted(() => ({
   initSwarmMemory: vi.fn(),
-  routerClassify: vi.fn(async () => null), // no vote: the word rules route alone
   memoryWrite: vi.fn(async () => ({ id: 'mem-1' })),
   memorySearch: vi.fn(async () => [] as unknown[]),
   memoryRelated: vi.fn(() => []),
@@ -681,7 +677,6 @@ const MEMC = vi.hoisted(() => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn<() => any>(() => 'host'),
-  onMemoryChanged: vi.fn<() => any>(() => () => {}),
   memoryHostPid: vi.fn<() => any>(() => 4242),
   memoryKnownHashes: vi.fn(async () => [] as string[]),
   weaveNeighboursBatch: vi.fn(async () => ({})),
@@ -1415,21 +1410,13 @@ describe('headroom proxy wiring', () => {
     M.setProxyAgentRoute.mockClear()
     // an unrouted pane: told to leave the subagent alone
     onTask({ terminal: 'nope', key: 3, task: 'find the callers', asked: 'opus' })
-    await vi.waitFor(() => expect(M.setProxyAgentRoute).toHaveBeenCalledWith('nope', 3, null, null, false, false))
+    await vi.waitFor(() => expect(M.setProxyAgentRoute).toHaveBeenCalledWith('nope', 3, null, null, false))
     const mr = await import('../../src/main/messageRouter')
-    // A home pane's subagent reaches the proxy marked as one, so struggling is held under its effort (R2-I1).
-    mr.registerTerminal('home-2', false)
-    mr.setTerminalHome('home-2', 'opus')
-    onTask({ terminal: 'home-2', key: 5, task: 'find every caller of routePrompt', asked: 'opus' })
-    await vi.waitFor(() => expect(M.setProxyAgentRoute).toHaveBeenCalledWith('home-2', 5, expect.anything(), expect.anything(), true, true))
-    mr.forgetTerminal('home-2')
-    // MODELHOME: a step down from a terminal's home reaches the proxy flagged as one (setRoute's down).
-    mr.registerTerminal('home-1', false)
-    mr.setTerminalHome('home-1', 'opus')
+    // a pin stops routing the pane: the proxy is told so
     M.setProxyRoute.mockClear()
-    await mr.routePrompt({ terminalId: 'home-1', prompt: 'fix the failing terminalManager test' })
-    expect(M.setProxyRoute).toHaveBeenLastCalledWith('home-1', 'sonnet', expect.anything(), true, true)
-    mr.forgetTerminal('home-1')
+    mr.pinTerminal('pin-1')
+    expect(M.setProxyRoute).toHaveBeenCalledWith('pin-1', null, null, false)
+    mr.forgetTerminal('pin-1')
     expect(() => onTask(undefined)).not.toThrow()
   })
 
@@ -1574,8 +1561,7 @@ describe('MCP tool table — operator verbs', () => {
       const [req] = M.runHeadless.mock.calls.at(-1)!
       // Spread-if-present, not `agent: opts.agent`: an explicit `undefined` would override
       // runHeadless's own default agent.
-      // A read-only run is isolated, and says why when it can't be (SEC-1).
-      expect(req).toEqual({ task: 'summarise the repo', isolated: true, isolationReason: true })
+      expect(req).toEqual({ task: 'summarise the repo' })
     })
 
     it('forwards write:false, and clamps timeoutMs:0 up to the floor — falsy is not the same as absent', async () => {
@@ -1583,19 +1569,13 @@ describe('MCP tool table — operator verbs', () => {
       const [req] = M.runHeadless.mock.calls.at(-1)!
       // `!== undefined` rather than truthiness: dropping write:false would let a CI job commit.
       // And 0 is deliver's "no limit", so the verb may no longer start an unbounded run.
-      expect(req).toEqual({ task: 'p', agent: 'codex', model: 'o3', cwd: '/repo', write: false, timeoutMs: 10_000, isolated: true, isolationReason: true })
+      expect(req).toEqual({ task: 'p', agent: 'codex', model: 'o3', cwd: '/repo', write: false, timeoutMs: 10_000 })
     })
 
     it('clamps a timeout past an hour down to the ceiling', async () => {
       await mcp().agentExec({ prompt: 'p', timeoutMs: 24 * 3_600_000 })
       const [req] = M.runHeadless.mock.calls.at(-1)!
-      expect(req).toEqual({ task: 'p', timeoutMs: 3_600_000, isolated: true, isolationReason: true })
-    })
-
-    it('leaves a write run unisolated, as the person asked for one that changes the repo', async () => {
-      await mcp().agentExec({ prompt: 'p', agent: 'codex', write: true })
-      const [req] = M.runHeadless.mock.calls.at(-1)!
-      expect(req).toEqual({ task: 'p', agent: 'codex', write: true })
+      expect(req).toEqual({ task: 'p', timeoutMs: 3_600_000 })
     })
 
     it('refuses an unknown agent before anything runs', async () => {
@@ -1627,31 +1607,6 @@ describe('MCP tool table — operator verbs', () => {
       vi.mocked(applyCorrections).mockImplementationOnce(((rows: Array<{ id: string }>) => rows.filter((r) => r.id !== 'gone')) as never)
       MEMC.memorySearch.mockResolvedValueOnce([{ id: 'gone' }, { id: 'kept' }] as never)
       expect(await search({ query: 'q' })).toEqual([{ id: 'kept' }])
-    })
-
-    // HOLD-B #50: someone waits on a headless run (a terminal, a git hook, the other computer of a linked job), so its reads go
-    // ahead of the memory host's background work, as an Ask's do, and stop when the run is cancelled. Rerank stays as it was.
-    it('reads on the interactive lane with the signal of the run, rerank left as it was', async () => {
-      const ctl = new AbortController()
-      M.runHeadless.mockImplementationOnce(async (_req: any, deps: any) => ({ primer: await deps.primer('/work/termpolis', ctl.signal) }))
-      await mcp().agentExec({ prompt: 'p' })
-      const [search, opts] = M.buildContextPrimer.mock.calls.at(-1)!
-      expect(opts.signal).toBe(ctl.signal)
-      MEMC.memorySearch.mockClear()
-      MEMC.memorySearch.mockResolvedValueOnce([] as never)
-      await search({ query: 'q', limit: 4, signal: ctl.signal })
-      const [sent] = MEMC.memorySearch.mock.calls.at(-1)! as [Record<string, unknown>]
-      expect(sent).toMatchObject({ query: 'q', lane: 'interactive', signal: ctl.signal })
-      expect(sent).not.toHaveProperty('rerank')
-      MEMC.memoryList.mockClear()
-      MEMC.memoryList.mockResolvedValueOnce([] as never)
-      await opts.recent({ limit: 3, project: 'termpolis' })
-      expect(MEMC.memoryList.mock.calls.at(-1)![0]).toMatchObject({ lane: 'interactive', signal: ctl.signal })
-      // A run with no signal (the CLI verb) sends none.
-      M.runHeadless.mockImplementationOnce(async (_req: any, deps: any) => ({ primer: await deps.primer('/work/termpolis') }))
-      await mcp().agentExec({ prompt: 'p' })
-      const [, plain] = M.buildContextPrimer.mock.calls.at(-1)!
-      expect(plain).not.toHaveProperty('signal')
     })
 
     it('falls back to a generic primer query when there is no cwd', async () => {
@@ -1926,12 +1881,7 @@ describe('linked machines wiring', () => {
     claude.dispose()
     expect(M.unlinkSync).toHaveBeenCalledWith(file)
 
-    // HOLD-A N1: with the registration an isolated run pins the kept server to, the same entry claude's file holds.
-    const entryEnv = Object.fromEntries(Object.entries(server.env as Record<string, string>).filter(([k]) => k !== 'TERMPOLIS_LINKED_JOB'))
-    expect(deps.linkedJobMcp('0123456789ab', 'codex')).toEqual({
-      codexHasTermpolis: true,
-      codexServer: { command: server.command, args: server.args, ...(Object.keys(entryEnv).length > 0 ? { env: entryEnv } : {}) },
-    })
+    expect(deps.linkedJobMcp('0123456789ab', 'codex')).toEqual({ codexHasTermpolis: true })
     expect(M.codexHasTermpolisServer).toHaveBeenCalledWith(M.agentPaths)
     M.codexHasTermpolisServer.mockReturnValueOnce(false)
     expect(deps.linkedJobMcp('0123456789ab', 'codex')).toBeNull()
@@ -2194,13 +2144,6 @@ describe('agent:second-opinion', () => {
     M.runSecondOpinion.mockResolvedValueOnce({ ok: false } as never)
     expect(await invoke('agent:second-opinion', { agent: 'codex', content: 'd' }))
       .toEqual({ success: false, error: 'second opinion failed' })
-  })
-
-  it('isolates every review with prepareIsolatedLaunch before it starts (SEC-1)', async () => {
-    M.runSecondOpinion.mockResolvedValueOnce({ ok: true, feedback: '' } as never)
-    await invoke('agent:second-opinion', { agent: 'codex', content: 'd' })
-    const { prepareIsolatedLaunch } = await import('../../src/main/readOnlyIsolation')
-    expect(M.runSecondOpinion.mock.calls.at(-1)![2]).toBe(prepareIsolatedLaunch)
   })
 
   it('defaults missing content to an empty string rather than sending undefined', async () => {
@@ -2655,6 +2598,10 @@ describe('the direct typing line, main side', () => {
     M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'claude ' })
     M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'review this' })
     expect(M.writeToTerminal).not.toHaveBeenCalled()
+    // What the host wrote is the last write to the shell's line, stamped where the output ended (shellLine.ts, 1.63.4): text with no
+    // Enter after it, so a switch types nothing there.
+    const { lastForeignWrite } = await import('../../src/main/shellLine')
+    expect(lastForeignWrite('dt-1')).toEqual({ at: expect.any(Number), enter: false })
     // The watchers ran: the agent session was noticed and the draft is staged.
     expect(await invoke('aiSecurity:input-pending', { id: 'dt-1' })).toEqual({ success: true, data: true })
     M.hostInput!({ kind: 'via-main', key: 4, id: 'dt-1', data: '\r' })

@@ -16,6 +16,7 @@ test.setTimeout(60_000)
 
 test.beforeAll(async () => {
   ensureE2eBuild()
+  const { execSync } = await import('child_process')
 
   // Clear session so we start fresh on the Welcome screen
   const os = await import('os')
@@ -32,8 +33,9 @@ test.beforeAll(async () => {
     }
   }
 
-  // No Electron is killed first: e2eLaunchArgs gives this spec its own --user-data-dir, so its own
-  // single-instance lock, and `taskkill /IM electron.exe` also killed any other run's app on the machine.
+  // Kill any existing Electron instances right before launch to release single-instance lock
+  try { execSync('taskkill /F /IM electron.exe', { stdio: 'pipe' }) } catch { /* no instances running */ }
+  await new Promise(r => setTimeout(r, 2000))
 
   app = await electron.launch({
     args: e2eLaunchArgs('stress-test'),
@@ -335,7 +337,7 @@ test.describe.serial('Stress Tests', () => {
   test('7. swarm dashboard spam: open and close 10 times', async () => {
     for (let i = 0; i < 10; i++) {
       // Open swarm dashboard with Ctrl+Shift+S
-      await page.keyboard.press('ControlOrMeta+Shift+S')
+      await page.keyboard.press('Control+Shift+S')
       await page.waitForTimeout(300)
 
       // Close with Escape
@@ -357,7 +359,7 @@ test.describe.serial('Stress Tests', () => {
   test('8. command palette spam: open and close 10 times', async () => {
     for (let i = 0; i < 10; i++) {
       // Open command palette with Ctrl+K
-      await page.keyboard.press('ControlOrMeta+K')
+      await page.keyboard.press('Control+K')
       await page.waitForTimeout(300)
 
       // Close with Escape

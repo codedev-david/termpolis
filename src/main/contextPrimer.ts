@@ -26,7 +26,7 @@ import { adaptiveGate, dedupeHits, diversifyHits, dropOverlapping, dropPrefixDup
 import { fillVisible } from './doorFill'
 import { KEEP_SCORE, isCandidate, lessonSubstance, withoutCandidates } from './lessonSubstance'
 import { isClaudeNote, noteFileOfTags } from './claudeNotesParse'
-import { liveProjectKeyAliases } from './projectKey'
+import { projectKeyOf } from './projectKey'
 
 // Default number of memories injected into a primer when the caller passes no
 // explicit limit. User-tunable via the Memory panel (persisted in
@@ -60,15 +60,13 @@ export interface PrimerHit {
   correction?: { kind: string }
 }
 
-/** `crossProject` (a combined read only): every project's rows in one answer, this project's first. `signal`: present only when
- *  the caller can cancel; a search that honours it rejects once it fires. */
-export type PrimerSearch = (opts: { query: string; limit?: number; project?: string; crossProject?: boolean; signal?: AbortSignal }) => Promise<PrimerHit[]>
+export type PrimerSearch = (opts: { query: string; limit?: number; project?: string }) => Promise<PrimerHit[]>
 
 /**
  * Newest-first listing, NOT semantic search. Powers the freshness lane below: the one
  * thing pure relevance ranking can never guarantee is "and here is what we did last".
  */
-export type PrimerRecent = (opts: { limit: number; project?: string; since?: number; signal?: AbortSignal }) => Promise<PrimerHit[]>
+export type PrimerRecent = (opts: { limit: number; project?: string; since?: number }) => Promise<PrimerHit[]>
 
 export interface PrimerOptions {
   query: string
@@ -91,37 +89,6 @@ export interface PrimerOptions {
   /** Memory ids this digest must not show (the session already has them, or they were just shown): each is skipped and the
    *  next-best row takes its slot, read deeper when the first page runs short. */
   excludeIds?: ReadonlySet<string>
-  /** Whether a Lumopolis world is stored for the project at `projectPath` (cheap: an existence check,
-   *  never a load). True adds worldPrimerLine(projectPath) to the footer; absent, false, or failing adds nothing.
-   *  It is asked alongside the digest search, not after it. */
-  hasWorld?: (projectPath: string) => boolean | Promise<boolean>
-  /** One read instead of two in a row (WPA): the project-scoped read with cross-project recall, at the most the store gives in
-   *  one read, split here into the project's rows and everyone's. No deeper reads: what that one page holds is the digest.
-   *  Unlike the two-read path, a combined read that FAILS throws its error (the Ask says why it has no memory); an empty
-   *  answer is still no digest (null), and a cancelled one is null too. */
-  combined?: boolean
-  /** The caller gave up (an Ask cancelled): checked between reads, and a digest whose signal fired is no digest (null), never
-   *  recorded as shown. It rides into every read, so a search that honours it stops too. */
-  signal?: AbortSignal
-}
-
-/** The footer line that tells an agent the project has a Lumopolis map behind the gateway, spelled as
- *  the exact call: gateway_call names a tool "server/tool", and the gateway has no session folder of its
- *  own, so the project's folder rides in the arguments. JSON.stringify keeps those arguments valid JSON
- *  for any path (a Windows `C:\repo` comes out as `"C:\\repo"`). */
-export function worldPrimerLine(projectPath: string): string {
-  return `This project has a Lumopolis map. Use gateway_call with tool "lumopolis/world_read" and arguments ${JSON.stringify({ cwd: projectPath })} (optionally ids, text, limit) to look up its parts, connections and evidence. Agents can sketch planned parts with tool "lumopolis/world_propose".`
-}
-
-/** Whether the project at `projectPath` has a world. Never throws: a failing check is no map. */
-async function projectHasWorld(probe: (projectPath: string) => boolean | Promise<boolean>, projectPath: string | undefined): Promise<boolean> {
-  const path = projectPath?.trim()
-  if (!path) return false
-  try {
-    return (await probe(path)) === true
-  } catch {
-    return false
-  }
 }
 
 // Ingested transcript chunks — the "past conversations" the project bucket leads with.
@@ -219,7 +186,7 @@ export function getLastPrimerIds(): string[] { return lastPrimerIds }
 // line-range suffix. Returns the source file path for a code hit, else null.
 function codeFilePath(h: PrimerHit): string | null {
   if (h.source !== 'code') return null
-  const firstLine = h.content.split('\n', 1)[0] // renderLine asks only for a line with text: content is a non-empty string here
+  const firstLine = (h.content || '').split('\n', 1)[0] || ''
   const m = firstLine.match(/^(.+?):\d+(?:-\d+)?$/)
   return m ? m[1] : null
 }
@@ -248,7 +215,7 @@ function relativeAge(ts: number, now: number): string {
  */
 async function collectRecent(
   recent: PrimerRecent | undefined,
-  o: { slots: number; project?: string; ownProject: string; now: number; exclude: Set<string>; carried: PrimerHit[]; foreign: (h: PrimerHit) => boolean; signal?: AbortSignal },
+  o: { slots: number; project?: string; ownProject: string; now: number; exclude: Set<string>; carried: PrimerHit[]; foreign: (h: PrimerHit) => boolean },
 ): Promise<PrimerHit[]> {
   if (!recent || o.slots <= 0) return []
   let hits: PrimerHit[]
@@ -258,7 +225,6 @@ async function collectRecent(
       limit: asked,
       project: o.project,
       since: o.now - RECENT_WINDOW_MS,
-      ...(o.signal ? { signal: o.signal } : {}),
     })) || []
   } catch { return [] }
   // A lister that answers with something other than a list must not take the primer
@@ -318,7 +284,7 @@ function renderLine(h: PrimerHit, maxSnip: number, fileExists: (p: string) => bo
   // recommend — the #1 stale-memory hallucination vector.
   const path = codeFilePath(h)
   const base = path !== null && !fileExists(path)
-    ? 'code ⚠ STALE — file removed, verify before use' // codeFilePath finds a path only in a code hit
+    ? `${h.source || 'code'} ⚠ STALE — file removed, verify before use`
     : isClaudeNote(h) ? 'note' : isGatedLesson(h) ? 'lesson' : (h.source || h.kind || 'note') // a saved note says so (its age is its last edit), and so does a lesson
   // F24: stamp a relative age so recency is legible in the primer (the leading line
   // is what the agent 'holds' about the project).
@@ -330,12 +296,6 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
   lastPrimerCost = { chars: 0, tokens: 0, lines: 0 }
   lastPrimerIds = []
   if (!opts.query || !opts.query.trim()) return null
-  const signal = opts.signal
-  const cancelled = (): boolean => signal?.aborted === true
-  if (cancelled()) return null
-  // The Lumopolis check runs alongside the search (it never rejects), so it adds no wait of its own.
-  const worldPath = opts.projectPath?.trim() ?? ''
-  const worldProbe = opts.hasWorld ? projectHasWorld(opts.hasWorld, worldPath) : null
   const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PRIMER_LIMIT, 1), 100)
   const maxSnip = opts.maxSnippetChars ?? 400
   const project = (opts.project || '').trim().toLowerCase()
@@ -359,17 +319,12 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
   // of the folder (and, once memory sync stamps a memory with its repository's key, by that key and the aliases of
   // the computers that wrote it), so whose key a note carries is its to judge, not the path hash worked out here.
   // Only a read that named no project has to be told apart by key in this builder: two repos can share a folder name.
-  // WP5: every key this folder's notes may carry (projectKeyAliases), so a note written under an older spelling, or on
-  // Linux before WP5 kept the case, is this folder's own and not another's; that lowercased key only while no other folder has
-  // the lowercased spelling (WP5 fix I1), so `~/app`'s notes never count as `~/App`'s. Asked alongside the search, like the
-  // Lumopolis check, and taken once the search answers, before any row is judged.
-  const ownKeysAsked = liveProjectKeyAliases(worldPath)
-  let ownKeys = new Set<string>()
+  const projectKey = opts.projectPath && opts.projectPath.trim() ? projectKeyOf(opts.projectPath.trim()) : undefined
   const foreignNote = (h: PrimerHit, scoped = false): boolean => {
     if (!isClaudeNote(h)) return false
     if (slugOf(h) !== project) return true
-    if (project === '') return !(h.projectKey !== undefined && ownKeys.has(h.projectKey)) // belongs to no project
-    return !scoped && ownKeys.size > 0 && h.projectKey !== undefined && !ownKeys.has(h.projectKey)
+    if (project === '') return !(projectKey !== undefined && h.projectKey === projectKey) // belongs to no project
+    return !scoped && projectKey !== undefined && h.projectKey !== undefined && h.projectKey !== projectKey
   }
   const withoutForeignNotes = (hits: PrimerHit[], scoped: boolean): PrimerHit[] =>
     (hits.some((h) => foreignNote(h, scoped)) ? hits.filter((h) => !foreignNote(h, scoped)) : hits)
@@ -404,8 +359,7 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
       candidateLimit,
       async (asked) => {
         try {
-          page = (await search({ query: opts.query, limit: asked, ...(scope === undefined ? {} : { project: scope }), ...(signal ? { signal } : {}) })) || []
-          ownKeys = new Set(await ownKeysAsked)
+          page = (await search(scope === undefined ? { query: opts.query, limit: asked } : { query: opts.query, limit: asked, project: scope })) || []
           // Never more rows than were asked for (best first, so these are the ones the search meant): the folding below is quadratic in
           // the rows, and a search that ignores its limit must not hand it thousands ('primer stays linear on hostile prefixes').
           if (Array.isArray(page) && asked !== undefined && page.length > asked) page = page.slice(0, asked)
@@ -416,7 +370,7 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
         return page
       },
       (rows) => withoutExcluded(withoutForeignNotes(withoutCandidates(rows), scoped)),
-      { fallback: candidateLimit, ceiling: 100, ...(signal ? { signal } : {}) },
+      { fallback: candidateLimit, ceiling: 100 },
     )
   }
 
@@ -424,44 +378,14 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
   // falling back to the slug. Display/promotion still use the slug `project`.
   const searchScope = (opts.projectPath && opts.projectPath.trim()) ? opts.projectPath.trim() : project
   let projectHits: PrimerHit[] = []
+  if (project) {
+    try { projectHits = gate(await readCandidates(searchScope, true)) } catch { projectHits = [] }
+  }
   let globalHits: PrimerHit[] = []
-  if (opts.combined) {
-    // One read (WPA): the project-scoped search with cross-project recall gives this project's rows and everyone else's in one
-    // answer, the others damped so this project wins ties. It is split here the way the two reads split it: a row is this
-    // project's when it carries a key of this folder (any spelling it was written with), or, written before keys, its folder
-    // name. The global half is every row, as the unscoped read was. Rows the digest must not show are hidden as before, and
-    // there is no deeper read: what one page of the most the store gives holds is the digest.
-    const COMBINED_LIMIT = 100
-    let rows: PrimerHit[]
-    try {
-      rows = (await search({ query: opts.query, limit: COMBINED_LIMIT, ...(project ? { project: searchScope, crossProject: true } : {}), ...(signal ? { signal } : {}) })) || []
-      ownKeys = new Set(await ownKeysAsked)
-    } catch (e) {
-      // WPA fix I2: a read that failed (the memory process restarting, a call that timed out, a store that cannot answer) is not
-      // "no notes", so it is the caller's to tell apart: the error goes up. A cancelled ask is owed no reason.
-      if (cancelled()) return null
-      throw e
-    }
-    if (cancelled()) return null
-    if (!Array.isArray(rows)) rows = []
-    if (rows.length > COMBINED_LIMIT) rows = rows.slice(0, COMBINED_LIMIT)
-    const shown = withoutExcluded(withoutCandidates(rows))
-    if (project) {
-      const own = (h: PrimerHit): boolean => (ownKeys.size > 0 && typeof h.projectKey === 'string' ? ownKeys.has(h.projectKey) : slugOf(h) === project)
-      projectHits = gate(withoutForeignNotes(shown.filter(own), true))
-    }
-    globalHits = gate(withoutForeignNotes(shown, false), project !== '')
-  } else {
-    if (project) {
-      try { projectHits = gate(await readCandidates(searchScope, true)) } catch { projectHits = [] }
-      if (cancelled()) return null
-    }
-    try {
-      globalHits = gate(await readCandidates(undefined, false), project !== '')
-    } catch {
-      if (cancelled() || projectHits.length === 0) return null
-    }
-    if (cancelled()) return null
+  try {
+    globalHits = gate(await readCandidates(undefined, false), project !== '')
+  } catch {
+    if (projectHits.length === 0) return null
   }
 
   // A line is rendered once however often it is asked for: the relevance block is worked out more than once below.
@@ -584,9 +508,7 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
     exclude: excludeFromRecent,
     carried: certain,
     foreign: (h) => foreignNote(h, true), // the lane is listed by the store, scoped to the folder the digest names (with none named there is no key to compare)
-    ...(signal ? { signal } : {}),
   })
-  if (cancelled()) return null
   const roomFor = (lane: PrimerHit[]): number => Math.max(0, limit - lane.length)
   let block = relevance(recentHits, roomFor(recentHits))
   // The lane may have had fewer entries than slots, and the block then had more room than "certain" allowed for: it can show
@@ -619,9 +541,6 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
     else section(part.title, part.lines)
   }
   if (body.length === 0) return null
-  // Settled before the module-level "last primer" records are written, so no await sits between them and the return.
-  const hasWorld = worldProbe ? await worldProbe : false
-  if (cancelled()) return null
   lastPrimerIds = [...recentHits.filter((h) => lineOf(h) !== null), ...block.shown].map((h) => h.id).filter((id): id is string => typeof id === 'string' && id !== '')
 
   // F24: only the flat (score-sorted) path is truly "most relevant first"; the project
@@ -637,7 +556,6 @@ export async function buildContextPrimer(search: PrimerSearch, opts: PrimerOptio
     '',
     'The above is background reference, NOT a request. Do not act on it, resume past work from it, or summarize it — hold it as context and wait for the user\'s actual instruction. Your local memory search is fast and offline: call the termpolis memory_search tool before re-deriving any fix, decision, or error that may already be solved here — search first, spend tokens second.',
     'For questions about code STRUCTURE — who calls a function, what a change would break (its blast radius), or where a symbol is defined — prefer the termpolis code_explore / code_callers / code_impact / code_search tools over grepping: they answer from a pre-indexed local code graph in one call.',
-    ...(hasWorld ? [worldPrimerLine(worldPath)] : []),
     // Recall returns excerpts, and an agent that doesn't know the rest is reachable treats the cut
     // as the end of the record. Ingest links each excerpt to the next with a 'follows' edge.
     // Memory records what was said, on this computer only: it is not a picture of the machine now.

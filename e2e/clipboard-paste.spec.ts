@@ -50,15 +50,6 @@ async function terminalText(): Promise<string> {
   )
 }
 
-/** The terminal's logical lines (rows a long line wrapped onto are joined back), so a marker that a long
- *  shell prompt (a macOS runner's hostname) pushes across a row break still reads as one string. */
-async function terminalLogicalText(): Promise<string> {
-  return await page.evaluate(() => {
-    const lines = (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.() ?? []
-    return lines.join('\n')
-  })
-}
-
 test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
   test.setTimeout(120_000)
 
@@ -127,7 +118,7 @@ test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
     await menu.locator('button:has-text("Paste")').click()
 
     // The marker is echoed by the shell on the input line.
-    await expect.poll(terminalLogicalText, { timeout: 15000 }).toContain(MARKER)
+    await expect.poll(terminalText, { timeout: 15000 }).toContain(MARKER)
   })
 
   // A long multi-line paste must reach the program as ONE bracketed paste with \r line breaks —
@@ -205,7 +196,7 @@ test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
     const marker = 'zz_copy_plain_71'
     await selectMarkerLine(marker)
     await app.evaluate(async ({ clipboard }) => clipboard.writeText('__cleared__')) // prove freshness
-    await page.keyboard.press('ControlOrMeta+Shift+C') // reserved plain-Copy hotkey
+    await page.keyboard.press('Control+Shift+C') // reserved plain-Copy hotkey
     await expect.poll(readClip, { timeout: 10000 }).toContain(marker)
   })
 
@@ -222,7 +213,7 @@ test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
     const marker = 'zz_copy_teams_73'
     await selectMarkerLine(marker)
     await app.evaluate(async ({ clipboard }) => clipboard.writeText('__cleared__'))
-    await page.keyboard.press('ControlOrMeta+Shift+K') // reserved Copy-for-Teams/Slack hotkey
+    await page.keyboard.press('Control+Shift+K') // reserved Copy-for-Teams/Slack hotkey
     // Message form reflows wrapped lines (no hard returns) but preserves the token.
     await expect.poll(readClip, { timeout: 10000 }).toContain(marker)
   })
@@ -305,7 +296,7 @@ test.describe.serial('Terminal clipboard (real OS clipboard)', () => {
 
     // Clear terminal (Ctrl+Shift+X) wipes the pane with a full reset. It has to put the agent's
     // modes back, or pastes go in raw again until the agent happens to re-send them.
-    await page.keyboard.press('ControlOrMeta+Shift+X')
+    await page.keyboard.press('Control+Shift+X')
     await page.waitForTimeout(500)
     await app.evaluate(async ({ clipboard }) => clipboard.writeText('four\r\nfive'))
     const beforeClearPaste = (await writes()).length

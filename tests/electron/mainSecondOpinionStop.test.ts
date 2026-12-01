@@ -37,7 +37,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll, t
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import type { McpToolHandlers } from '../../src/main/mcpServer'
-import { SYNC_TASKKILL_TIMEOUT_MS, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, taskkillPath } from '../../src/main/processTree'
+import { SYNC_TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, taskkillPath } from '../../src/main/processTree'
 import { STOP_SETTLE_MS } from '../../src/main/secondOpinionDeliver'
 import { SECOND_OPINION_TIMEOUT_MS, powershellPath } from '../../src/main/secondOpinion'
 
@@ -229,7 +229,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -349,7 +348,7 @@ class FakeAgent extends EventEmitter {
   }
 }
 
-/** What an asynchronous taskkill spawn returns: processTree listens for 'error' and 'exit', and unrefs it. */
+/** What an asynchronous taskkill spawn returns: processTree listens for 'error' and unrefs it. */
 class FakeTaskkill extends EventEmitter {
   readonly unref = vi.fn()
 }
@@ -644,16 +643,13 @@ describe('will-quit stops every run before it returns', () => {
 
   it('ends a sign-in the sheet left running, its process tree with it', async () => {
     const { startSignInSession, signInSessionCount } = await import('../../src/main/signInSession')
-    const order: string[] = []
-    const kill = vi.fn(() => { order.push('pty') })
-    const killTree = vi.fn(async () => true)
-    const killTreeNow = vi.fn(() => { order.push('tree') })
+    const kill = vi.fn()
+    let killTree = vi.fn()
     startSignInSession({
       accountId: 'acc_1', agent: 'claude', key: 'claude:quit', file: 'claude', args: [], env: {}, cwd: '/', mode: 'sign-in', label: 'b',
     }, {
       spawn: () => ({ pid: 4242, write: () => undefined, kill, onData: () => undefined, onExit: () => undefined }),
-      killTree,
-      killTreeNow,
+      killTree: (killTree = vi.fn()),
       send: () => undefined,
       openExternal: () => undefined,
       now: () => Date.now(),
@@ -664,38 +660,8 @@ describe('will-quit stops every run before it returns', () => {
     expect(signInSessionCount()).toBe(1)
     quit()
     expect(signInSessionCount()).toBe(0)
-    // At quit the tree is ended synchronously, while the CLI is still the PTY's live root, and only then the PTY.
-    expect(killTreeNow).toHaveBeenCalledWith(4242)
-    expect(killTree).not.toHaveBeenCalled()
-    expect(order).toEqual(['tree', 'pty'])
-  })
-
-  it('on POSIX: SIGKILL to the process group of a labelling run the proc host reported and never answered', async () => {
-    const procClient = await import('../../src/main/procClient')
-    type Msg = Parameters<Parameters<import('../../src/main/procClient').ProcTransport['onMessage']>[0]>[0]
-    let deliver: (m: Msg) => void = () => undefined
-    const sent: Array<{ id: number }> = []
-    // Boot's spawner forks a utility process, which this file's electron mock cannot: start clean.
-    procClient._resetProcClientForTests()
-    procClient.setProcSpawner(() => ({
-      pid: 4242,
-      postMessage: (m) => { sent.push(m as { id: number }) },
-      onMessage: (cb) => { deliver = cb },
-      onExit: () => undefined,
-      kill: () => undefined,
-    }))
-    try {
-      const run = procClient.execCaptureOffThread('claude', ['-p'], { tree: true, timeout: 60_000 })
-      void run.catch(() => undefined)
-      deliver({ kind: 'tree', id: sent[0].id, pid: PID_B })
-      expect(groupKills(PID_B)).toEqual([])
-
-      quit()
-
-      expect(groupKills(PID_B)).toEqual([[-PID_B, 'SIGKILL']])
-    } finally {
-      procClient._resetProcClientForTests()
-    }
+    expect(killTree).toHaveBeenCalledWith(4242)
+    expect(kill).toHaveBeenCalled()
   })
 })
 
@@ -731,7 +697,7 @@ describe('the deadline stops the whole tree, not only the process Termpolis spaw
       const tmp = (theAgentSpawn()[2].env as NodeJS.ProcessEnv).TP_SO_FILE
 
       vi.advanceTimersByTime(SECOND_OPINION_TIMEOUT_MS)
-      expect(taskkillSpawns()).toEqual([[TASKKILL, ['/pid', String(PID_A), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: TASKKILL_TIMEOUT_MS }]])
+      expect(taskkillSpawns()).toEqual([[TASKKILL, ['/pid', String(PID_A), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }]])
       expect(H.spawnSync).not.toHaveBeenCalled()
       vi.advanceTimersByTime(STOP_SETTLE_MS)
       expect(await review.result).toEqual({ success: false, error: TIMED_OUT })

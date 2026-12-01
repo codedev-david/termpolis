@@ -7,7 +7,7 @@
 // proxy then rewrites the `model` of that session's main requests until the next message. What it
 // leaves alone:
 //   * requests with no tools: Claude Code's own small calls (titles, summaries) on its fast model;
-//   * anything it does not recognise (Fable is routed since MODELHOME: a home like the others).
+//   * fable, and anything it does not recognise.
 // A rewritten request the API refuses (400/404: the model is not on this account, a beta it lacks) is
 // sent again as it came, and that model is not tried again for that terminal.
 //
@@ -27,7 +27,7 @@
 
 import { modelFamily, type ModelFamily } from '../headroom/effectiveUnits'
 import { armOf } from '../headroom/elisionPolicy'
-import { cheaper, type RouteFamily } from '../../shared/switchEconomics'
+import type { RouteFamily } from '../../shared/switchEconomics'
 import { bumpEffort, effortOrDefault, effortRank, isEffort, type EffortLevel } from '../../shared/effortLevels'
 
 export const ROUTE_HEADER = 'x-termpolis-terminal'
@@ -57,22 +57,13 @@ export const DEFAULT_MODEL_IDS: Readonly<Record<RouteFamily, string>> = {
   opus: 'claude-opus-5-5',
   sonnet: 'claude-sonnet-5-5',
   haiku: 'claude-haiku-5-5',
-  fable: 'claude-fable-5-2',
 }
 
-const ROUTE_FAMILIES: readonly ModelFamily[] = ['opus', 'sonnet', 'haiku', 'fable']
+const ROUTE_FAMILIES: readonly ModelFamily[] = ['opus', 'sonnet', 'haiku']
 
 /** What a terminal's (or a subagent's) requests run on. null fields leave the request's own. */
-export interface RouteTarget {
-  family: RouteFamily | null
-  effort: EffortLevel | null
-  /** MODELHOME: a step down from the terminal's home model. It applies only to a request that asks for a
-   *  pricier model than "family"; any other request goes out as it asked (still routed). */
-  down?: boolean
-}
-/** `home`: a home pane's subagent. Struggling raises it no higher than the effort the pane's own
- *  conversation runs at (review R2-I1). */
-type AgentTarget = RouteTarget & { off?: boolean; home?: true }
+export interface RouteTarget { family: RouteFamily | null; effort: EffortLevel | null }
+type AgentTarget = RouteTarget & { off?: boolean }
 
 /** A subagent's task, for main to route. */
 export interface AgentAsk { terminal: string; key: number; task: string; asked: RouteFamily; effort: EffortLevel | null }
@@ -92,10 +83,7 @@ export interface ConvInfo {
 }
 
 const routes = new Map<string, RouteTarget>()
-/** Each terminal's main conversation. `effort`: the effort it runs at, what its requests ask for or that
- *  model's default when they name none; a home pane's subagent is raised no higher (review R2-I1). */
-type MainConv = { session: string | null; family: ModelFamily; key: number; effort?: EffortLevel }
-const mains = new Map<string, MainConv>()
+const mains = new Map<string, { session: string | null; family: ModelFamily; key: number }>()
 const seenIds = new Map<RouteFamily, string>()
 const refused = new Set<string>()
 const refusedEffort = new Set<string>()
@@ -121,13 +109,12 @@ function capped<K, V>(m: Map<K, V>, k: K, v: V): void {
 
 /** Route a terminal's main requests to `family` and `effort` until told otherwise. Both null with `on`
  *  keeps the terminal routed with nothing to change (struggling can still raise its effort, its
- *  subagents are still routed); both null without it stops routing the terminal. MODELHOME: "down" marks
- *  a step down from home (RouteTarget.down). */
-export function setRoute(terminal: unknown, family: unknown, effort?: unknown, on?: unknown, down?: unknown): void {
+ *  subagents are still routed); both null without it stops routing the terminal. */
+export function setRoute(terminal: unknown, family: unknown, effort?: unknown, on?: unknown): void {
   if (typeof terminal !== 'string' || !TERMINAL_RE.test(terminal)) return
   const f = isRouteFamily(family) ? family : null
   const e = isEffort(effort) ? effort : null
-  if (f || e || on === true) routes.set(terminal, down === true && f ? { family: f, effort: e, down: true } : { family: f, effort: e })
+  if (f || e || on === true) routes.set(terminal, { family: f, effort: e })
   else routes.delete(terminal)
 }
 
@@ -143,12 +130,12 @@ export function routeTargetOf(terminal: string): RouteTarget | undefined {
 export function setAgentAsker(fn: ((q: AgentAsk) => void) | null): void { asker = fn }
 
 /** Main's answer for a subagent. `on` false = leave that subagent alone. */
-export function setAgentRoute(terminal: unknown, key: unknown, family: unknown, effort: unknown, on: unknown = true, home: unknown = false): void {
+export function setAgentRoute(terminal: unknown, key: unknown, family: unknown, effort: unknown, on: unknown = true): void {
   if (typeof terminal !== 'string' || !TERMINAL_RE.test(terminal) || typeof key !== 'number' || !Number.isInteger(key) || key <= 0) return
   const id = `${terminal}:${key}`
   const target: AgentTarget = on === false
     ? { family: null, effort: null, off: true }
-    : { family: isRouteFamily(family) ? family : null, effort: isEffort(effort) ? effort : null, ...(home === true ? { home: true as const } : {}) }
+    : { family: isRouteFamily(family) ? family : null, effort: isEffort(effort) ? effort : null }
   capped(agents, id, target)
   const w = waiters.get(id)
   waiters.delete(id)
@@ -313,8 +300,6 @@ function isMain(terminal: string, session: string | null, asked: ModelFamily, ke
   return main
 }
 
-const lower = (a: EffortLevel, b: EffortLevel): EffortLevel => (effortRank(a) <= effortRank(b) ? a : b)
-
 /** What to send for one /v1/messages request. Total: anything unexpected sends the body as it came.
  *  `conv` is what wireCompress's parse of the same body found (readConversation); without it a
  *  subagent on the session's own model counts as main, and struggling is not seen. */
@@ -328,22 +313,10 @@ export function planRequest(body: string, headers: Record<string, string | strin
   if (!terminal || !m || !asked || !hasTools(body)) return plain
   const key = conv?.key ?? 0
   const main = isMain(terminal, header(headers, SESSION_HEADER), asked, key, conv?.continued === true)
-  if (!isRouteFamily(asked)) {
-    // A main on a model the router does not route: its effort is unknown now, so a home pane's subagent is
-    // not raised against the one it had before (review R3-M1).
-    if (main) delete (mains.get(terminal) as MainConv).effort
-    return { ...plain, main }
-  }
+  if (!isRouteFamily(asked)) return { ...plain, main }
   let target: RouteTarget | undefined
   const agent = !main && key > 0
-  if (main) {
-    // Recorded only from a request that could be read (key > 0): one too big or not JSON may be a
-    // subagent on the session's own model, which must not set the terminal's effort (review R3-M2).
-    if (key > 0) (mains.get(terminal) as MainConv).effort = effortOrDefault(asked, askedEffort) // isMain has set it
-    target = routes.get(terminal)
-    // MODELHOME: a step down never moves the session up, nor sideways: asked at or below it, it runs as asked.
-    if (target?.down && target.family && !cheaper(target.family, asked)) target = { family: null, effort: null }
-  }
+  if (main) target = routes.get(terminal)
   else if (agent) {
     const id = `${terminal}:${key}`
     const a = agents.get(id)
@@ -371,11 +344,7 @@ export function planRequest(body: string, headers: Record<string, string | strin
   const level = escalation(terminal, conv, body.length)
   const have = effortOrDefault(used, askedEffort)
   const base: EffortLevel = target.effort ?? (used === asked ? have : effortOrDefault(used, null))
-  // A home pane's subagent is raised no higher than the pane's own conversation runs at: struggling
-  // never makes it think harder than the terminal does. Not raised at all while that is unknown (a main
-  // on a model the router does not route).
-  const ceiling = agent && (target as AgentTarget).home ? lower(ESCALATE_CAP, mains.get(terminal)?.effort ?? base) : ESCALATE_CAP
-  const want = level > 0 ? bumpEffort(base, level, ceiling) : base
+  const want = level > 0 ? bumpEffort(base, level, ESCALATE_CAP) : base
   let effortChanged = false
   if (want !== have && !refusedEffort.has(terminal)) {
     const next = withEffort(out, want)
@@ -401,8 +370,7 @@ export function noteRefused(terminal: string | null, family: ModelFamily | null,
   if (!isRouteFamily(family)) return
   refused.add(`${terminal}:${family}`)
   const r = routes.get(terminal)
-  // A refused step down (MODELHOME) runs on home as the session asked: its effort was the step's, not home's.
-  if (r?.family === family) routes.set(terminal, { family: null, effort: r.down ? null : r.effort })
+  if (r?.family === family) routes.set(terminal, { family: null, effort: r.effort })
 }
 
 /** A status that means the API would not take the rewritten request. */

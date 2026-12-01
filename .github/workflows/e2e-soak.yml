@@ -8,10 +8,6 @@ name: E2E soak
 #   - the whole suite on macOS, where Tests runs only a smoke of it, or on any OS for one ref
 #     against another: the same specs on main and on a branch, side by side, before an upgrade
 #     like Electron 43.
-#   - with suite=export-page, Tests' export-page job instead (playwright.export.config.ts, the exported
-#     Lumopolis page in each browser that runner has), as many copies over, with no retry, so a test
-#     that only passes on its retry fails the copy.
-run-name: "E2E soak ${{ inputs.suite }} ${{ inputs.os }} @ ${{ inputs.ref }}"
 on:
   workflow_dispatch:
     inputs:
@@ -20,11 +16,11 @@ on:
         required: false
         default: main
       os:
-        description: Runner (ubuntu-24.04 matches Tests e2e-full; ubuntu-latest is 26.04, where Playwright has no chromium yet)
+        description: Runner
         required: false
-        default: ubuntu-24.04
+        default: ubuntu-latest
         type: choice
-        options: [ubuntu-24.04, ubuntu-latest, windows-latest, macos-latest]
+        options: [ubuntu-latest, windows-latest, macos-latest]
       copies:
         description: How many times to run each shard, as a JSON list
         required: false
@@ -33,17 +29,6 @@ on:
         description: Spec files to run (space-separated, e.g. e2e/chrome-smoke.spec.ts). Empty = all.
         required: false
         default: ''
-      suite:
-        description: e2e = the main suite (playwright.config.ts, sharded); export-page = Tests' export-page job (playwright.export.config.ts), no retries
-        required: false
-        default: e2e
-        type: choice
-        options: [e2e, export-page]
-      skip_heavy:
-        description: Leave out the heavy Lumopolis specs (HEAVY_SPECS in playwright.config.ts), as Tests' e2e-windows shards 1-4 do, so that with no specs, shard N here runs exactly the tests of Tests' e2e-windows N
-        required: false
-        default: false
-        type: boolean
       display:
         description: Linux only. wayland = a headless Weston compositor and no X server at all, so the app can only start as a native Wayland client (Electron 38+'s default in a Wayland session).
         required: false
@@ -52,99 +37,7 @@ on:
         options: [x11, wayland]
 
 jobs:
-  # The bundled embedding model, downloaded once for every shard and copy, as in Tests' model job: the export specs
-  # (world-export.spec.ts) export a smart Ask page with it and fail in CI without it. The job always runs; it fetches
-  # the model only when the run can take world-export in, and its key is empty when it does not (a drag soak, say).
-  model:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      key: ${{ steps.model.outputs.key }}
-      sha: ${{ steps.sha.outputs.sha }}
-    steps:
-      # The ref is read once, here, and every other job checks out this one commit. A job checking out a branch name
-      # itself reads the branch when it starts, so a push after the dispatch would put two commits in one run.
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref }}
-          sparse-checkout: .github
-          path: _ref
-      - id: sha
-        shell: bash
-        env:
-          REF_IN: ${{ inputs.ref }}
-        run: |
-          sha=$(git -C _ref rev-parse HEAD)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Testing $REF_IN at $sha" >> "$GITHUB_STEP_SUMMARY"
-      # Playwright reads each spec argument as a regular expression over the file path, so world-export runs when any
-      # argument matches its path as one (and every spec runs with none given); export-page always needs the model.
-      # Arguments that are not specs (-g dragging) match nothing, or, like a lone `.`, make the model needed: never the
-      # other way. A token bash cannot read as an ERE also counts as needing it.
-      - name: Does this run need the model
-        id: need
-        shell: bash
-        env:
-          SPECS: ${{ inputs.specs }}
-          SUITE: ${{ inputs.suite }}
-        run: |
-          need=false
-          read -ra toks <<<"$SPECS"
-          if [ "${#toks[@]}" -eq 0 ] || [ "$SUITE" = export-page ]; then
-            need=true
-          else
-            for tok in "${toks[@]}"; do
-              set +e
-              [[ e2e/world-export.spec.ts =~ $tok ]]
-              rc=$?
-              set -e
-              if [ "$rc" -ne 1 ]; then need=true; echo "needed for: $tok"; break; fi
-            done
-          fi
-          echo "need=$need"
-          echo "need=$need" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v6
-        if: steps.need.outputs.need == 'true'
-        with:
-          ref: ${{ steps.sha.outputs.sha }}
-      # The download itself is cached under a hash of the script, which pins each model's hub revision (the files are
-      # byte-identical for a given script), so Hugging Face is asked only on a miss: a hub or Xet outage fails a run
-      # only when the script changed and nothing is cached for it yet.
-      - name: Restore the downloaded models
-        id: download
-        if: steps.need.outputs.need == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
-          enableCrossOsArchive: true
-      - name: Download bundled embedding model
-        if: steps.need.outputs.need == 'true' && steps.download.outputs.cache-hit != 'true'
-        run: bash scripts/download-embedding-model.sh
-      - name: Cache the download
-        if: steps.need.outputs.need == 'true' && steps.download.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: resources/models
-          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
-          enableCrossOsArchive: true
-      - name: Hash the embedding model
-        id: model
-        if: steps.need.outputs.need == 'true'
-        shell: bash
-        run: echo "key=bge-small-$(cd resources/models && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # Cross-OS: a Windows or macOS soak restores it too. A key that already exists is left as it is.
-      - name: Cache the embedding model
-        if: steps.need.outputs.need == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: resources/models
-          key: ${{ steps.model.outputs.key }}
-          enableCrossOsArchive: true
-
   e2e:
-    if: inputs.suite != 'export-page'
-    needs: model
     runs-on: ${{ inputs.os }}
     timeout-minutes: 75
     strategy:
@@ -155,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.model.outputs.sha }}
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -169,54 +62,16 @@ jobs:
             npm cache clean --force || true
             sleep 10
           done
-      # Linux and macOS, as in Tests (e2e-full, e2e-smoke-macos, e2e-lumopolis-macos; e2e-windows
-      # installs none). Electron is the only browser a spec launches, but the step also brings the
-      # ffmpeg a recorded launch needs (world-platform records its video on Linux and macOS): without
-      # it the window of a recording launch never loaded on a Mac (beforeAll timed out at 120 s, try
-      # and retry, on main 28d88a03 as on a branch). On Linux it also installs the system libraries
-      # (--with-deps) that Electron's Chromium loads.
+      # Linux only, as in Tests. Electron is the only browser a spec launches; on Linux the step
+      # stays for the system libraries --with-deps installs, which Electron's Chromium loads too.
       - name: Install Playwright browsers
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
       - name: Install gdb
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends gdb || true
-      # e2e/world-platform.spec.ts types `lumopolis` in bash and in zsh, and fails when zsh is missing, as test.yml's
-      # e2e job knows. Same step as there: install zsh and make compinit's folders as a desktop has them.
-      - name: Install zsh
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y --no-install-recommends zsh
-          insecure=$(zsh -fc 'autoload -Uz compaudit; compaudit' 2>/dev/null || true)
-          echo "compaudit: ${insecure:-nothing insecure}"
-          if [ -n "$insecure" ]; then echo "$insecure" | xargs sudo chmod g-w,o-w; fi
-      # The model job's download, by the exact hash of its files (no key when the run cannot take world-export in).
-      - name: Restore the embedding model
-        if: needs.model.outputs.key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
       - name: Build
         run: npm run build
-      # node-pty forks through its prebuilt spawn-helper on macOS, which npm can extract without
-      # +x; every terminal then fails to start ("posix_spawnp failed") and specs that open one in
-      # a project folder never get past the New Terminal dialog. Same step as test.yml/release.yml.
-      - name: Fix spawn-helper permissions (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
-      # As in Tests' macOS jobs: a fresh macOS runner spends the whole job indexing its own checkout for Spotlight,
-      # and mds_stores and the mdworkers then hold most of a core of the 3. Without this step the typing e2e
-      # (world-view test 5) missed its 50 ms p95 in every macOS soak copy, on main as on a branch (p95 52 to 76 ms),
-      # while Tests passes it. It changes the runner only, not what the app does.
-      - name: Turn off Spotlight indexing (macOS runner)
-        if: runner.os == 'macOS'
-        run: |
-          sudo -n mdutil -a -i off || true
-          mdutil -a -s || true
       - name: Allow the Chromium sandbox
         if: runner.os == 'Linux'
         run: |
@@ -241,12 +96,6 @@ jobs:
         shell: bash
         env:
           TERMPOLIS_E2E_PREBUILT: '1'
-          # world-responsive's reduced form on macOS, as Tests' e2e-lumopolis-macos runs it (its full form runs on
-          # Linux and Windows). Empty elsewhere, which the spec reads as off.
-          RESPONSIVE_REDUCED: ${{ inputs.os == 'macos-latest' && '1' || '' }}
-          # skip_heavy: Tests' e2e-windows shards 1-4 set this, so a test's shard and its neighbours there are only
-          # reproduced with it set. Empty is off (playwright.config.ts reads only '1').
-          TERMPOLIS_E2E_SKIP_HEAVY: ${{ inputs.skip_heavy && '1' || '' }}
         run: |
           run=(npx playwright test ${{ inputs.specs }} --shard=${{ matrix.shard }}/4 --reporter=list)
           if [ "$RUNNER_OS" = Linux ] && [ "${{ inputs.display }}" = wayland ]; then
@@ -266,79 +115,4 @@ jobs:
           path: |
             test-results/
             e2e/screenshots/docs/
-          retention-days: 7
-      # The 3D map's frame times on their own (e2e/world-perf.spec.ts, look spec 6.2), so the runs of a soak can be
-      # compared without the rest of test-results/. Nothing is uploaded when the soak ran no world-perf test.
-      - name: Upload Lumopolis frame times
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: soak-perf-${{ inputs.os }}-shard${{ matrix.shard }}-copy${{ matrix.copy }}
-          path: test-results/world-perf/
-          if-no-files-found: ignore
-          retention-days: 30
-
-  # Tests' export-page job, with the browsers it runs on this runner, each copy with no retry (--retries=0).
-  export-page:
-    if: inputs.suite == 'export-page'
-    needs: model
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        copy: ${{ fromJSON(inputs.copies) }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.model.outputs.sha }}
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install dependencies
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            npm install && break
-            echo "npm install failed (attempt $i), cleaning cache and retrying..."
-            npm cache clean --force || true
-            sleep 10
-          done
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-      - name: Install Playwright browsers (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          npx playwright install --with-deps firefox webkit
-          npx playwright install-deps chromium
-      - name: Install Playwright browsers
-        if: runner.os != 'Linux'
-        run: npx playwright install firefox webkit
-      - name: Build the world viewer and the export runtime
-        run: npm run build:world-viewer
-      # The projects test.yml's export-page job runs on each OS: Edge only on Windows, the image's Chrome on macOS.
-      - name: Exported page e2e
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            Windows) projects=(--project=electron --project=msedge --project=firefox --project=webkit); wrap=() ;;
-            macOS) projects=(--project=electron --project=chrome --project=firefox --project=webkit); wrap=() ;;
-            *) projects=(--project=electron --project=firefox --project=webkit); wrap=(xvfb-run --auto-servernum) ;;
-          esac
-          "${wrap[@]}" npx playwright test -c playwright.export.config.ts ${{ inputs.specs }} "${projects[@]}" --retries=0 --reporter=list
-      - name: Upload results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: soak-export-page-${{ inputs.os }}-copy${{ matrix.copy }}
-          path: |
-            test-results/export-page/
-            !test-results/export-fixture/
-          if-no-files-found: ignore
           retention-days: 7

@@ -21,15 +21,13 @@
 
 import * as fs from 'fs'
 import * as path from 'path'
-import { AsyncLocalStorage } from 'async_hooks'
 import { BertTokenizer } from './bertTokenizer'
-import { BGE_QUERY_PREFIX } from '../shared/world/askIndex'
 
 export const EMBED_DIM = 384
 
 // bge retrieval models expect this instruction prefix on QUERY text only —
 // stored passages are embedded verbatim. Mixing it up tanks recall.
-// The query prefix lives in shared/world/askIndex.ts, the one source the exported page also reads.
+const QUERY_PREFIX = 'Represent this sentence for searching relevant passages: '
 
 const MODEL_DIR_NAME = 'bge-small-en-v1.5'
 const ONNX_MODEL_FILE = 'model_quantized.onnx'
@@ -155,18 +153,6 @@ function resolveOnnxModel(dir: string): string | undefined {
   return undefined
 }
 
-/**
- * Where the embedding model sits, for the Lumopolis export (it copies the model into a smart Ask page): the folder
- * holding tokenizer.json and tokenizer_config.json, and the ONNX model file. Undefined when either is missing. Uses
- * the same resolvers, test override included, as the embedder itself, so the export and Ask find one model.
- */
-export function resolveEmbedderAssets(): { dir: string; model: string } | undefined {
-  const dir = (assetDirResolver ?? resolveAssetDir)()
-  if (!dir) return undefined
-  const model = resolveOnnxModel(dir)
-  return model ? { dir, model } : undefined
-}
-
 function meanPoolNormalize(
   hidden: Float32Array,
   mask: number[][],
@@ -265,49 +251,13 @@ export interface WorkerTransport {
 let workerTransport: WorkerTransport | null = null
 let workerTried = false
 let workerSpawner: (() => WorkerTransport | null) | null = null
-let workerBackgroundOnly = false
-/** The bound on an embed someone waits on (main's plain worker), its wait for the worker and its run together, and on any one run. */
 const WORKER_TIMEOUT_MS = 10_000
-/** How long a background embed may take on the worker before the worker is given up. A busy machine was measured at up to
- *  25 s for one ingest passage (a Windows runner drawing the map in software), and nothing waits on a background embed, so
- *  the 10 s bound would drop the worker (and put every later passage back on the calling thread) for no gain. */
-export const BACKGROUND_WORKER_TIMEOUT_MS = 60_000
-/** How long a worker that failed (timed out, or crashed) rests before the next embed starts a new one (the calling thread embeds meanwhile). */
-export const WORKER_RETRY_MS = 5 * 60_000
-/** Failures in a row (timeouts, or null answers from a worker that crashed or exited), with no answer between them, after
- *  which the worker is retired for the session. */
-export const WORKER_MAX_TIMEOUTS = 3
-/** Failures since a worker last answered. */
-let workerTimeouts = 0
-/** When a rested worker may be started again; 0 when none is resting. */
-let workerRetryAt = 0
-/** The embed the worker is on: the next waits for it, so each one's give-up clock starts when the worker starts it, not
- *  while it waits behind other passages (RESP review M-1: three ingest passes at once queued a passage past 60 s). */
-let workerTurn: Promise<void> = Promise.resolve()
 
-/** Set the worker spawner (the app wires this to a real worker_thread; tests inject a mock). With `backgroundOnly`, only the
- *  embeds run inside runAsBackgroundEmbeds go to the worker; the rest stay on the calling thread (the memory host: see there). */
-export function setWorkerSpawner(fn: (() => WorkerTransport | null) | null, opts: { backgroundOnly?: boolean } = {}): void {
+/** Set the worker spawner (the app wires this to a real worker_thread; tests inject a mock). */
+export function setWorkerSpawner(fn: (() => WorkerTransport | null) | null): void {
   workerSpawner = fn
   workerTransport = null
   workerTried = false
-  workerBackgroundOnly = opts.backgroundOnly === true
-  workerTimeouts = 0
-  workerRetryAt = 0
-  workerTurn = Promise.resolve() // an embed still out on the old worker falls out through `workerTransport !== w`
-}
-
-const backgroundEmbeds = new AsyncLocalStorage<true>()
-
-/** Runs `fn` with every embed it starts (across its awaits) marked as background work: bulk ingest, the notes pass. Under a
- *  backgroundOnly spawner those embeds run on the worker, so the calling thread stays free for the calls someone waits on. */
-export function runAsBackgroundEmbeds<T>(fn: () => Promise<T>): Promise<T> {
-  return backgroundEmbeds.run(true, fn)
-}
-
-/** Whether the code running now is inside runAsBackgroundEmbeds. */
-export function inBackgroundEmbeds(): boolean {
-  return backgroundEmbeds.getStore() === true
 }
 
 function resetWorker(): void {
@@ -315,89 +265,37 @@ function resetWorker(): void {
   workerTransport = null
   workerTried = false
   workerSpawner = null
-  workerBackgroundOnly = false
-  workerTimeouts = 0
-  workerRetryAt = 0
-  workerTurn = Promise.resolve()
 }
 
 async function ensureWorker(): Promise<WorkerTransport | null> {
-  if (workerRetryAt > 0 && Date.now() >= workerRetryAt) { workerRetryAt = 0; workerTried = false } // rested: start a new one
   if (workerTried) return workerTransport
   workerTried = true
   try { workerTransport = workerSpawner ? workerSpawner() : null } catch { workerTransport = null }
   return workerTransport
 }
 
-const WORKER_MISS = { ok: false, vec: null } as const
-
-/** `p`, or `fallback` once `ms` have passed. */
-async function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+/** Embed one (already-prepared) text via the worker, with a timeout. `ok=false` means
+ *  the worker is unavailable/failed and the caller must fall back to in-process. */
+async function tryWorkerEmbed(text: string): Promise<{ ok: boolean; vec: number[] | null }> {
+  const w = await ensureWorker()
+  if (!w) return { ok: false, vec: null }
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([p, new Promise<T>((r) => { timer = setTimeout(() => r(fallback), Math.max(0, ms)) })])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-/** Embed one (already-prepared) text via the worker. `ok=false` means the worker is unavailable or failed, or the caller's
- *  deadline passed, and the caller must fall back to in-process. Embeds go to the worker one at a time (`workerTurn`), so a
- *  run's `timeoutMs` counts from when the worker starts it. A background embed (`deadline` null) waits its turn however long,
- *  as each one ahead has its own bound. One someone waits on (main's plain worker: an Ask's query) is answered in process at
- *  its `deadline`, which covers its wait and its run together (RESP fix-1 F-3); a run it gave up on stays on the worker's
- *  turn until the worker answers or its own bound passes, so the next embed's clock still starts when the worker is free.
- *  Once the deadline has passed, before the turn or when it comes, the text is not posted at all: its caller is answered in
- *  process, and nobody would read the worker's answer (RESP fix-2 R2-1). */
-async function tryWorkerEmbed(w: WorkerTransport, text: string, timeoutMs: number, deadline: number | null): Promise<{ ok: boolean; vec: number[] | null }> {
-  if (deadline !== null && Date.now() >= deadline) return WORKER_MISS
-  const before = workerTurn
-  let done!: () => void
-  workerTurn = new Promise<void>((r) => { done = r })
-  const myTurn = before.then(() => true)
-  if (!(await (deadline === null ? myTurn : within(myTurn, deadline - Date.now(), false)))) {
-    void before.then(done) // the next embed's turn still comes after the one ahead
-    return WORKER_MISS
-  }
-  if (deadline !== null && Date.now() >= deadline) { done(); return WORKER_MISS } // the turn came at the deadline
-  const run = runOnWorker(w, text, timeoutMs).finally(done)
-  return deadline === null ? run : within(run, deadline - Date.now(), WORKER_MISS)
-}
-
-/** One embed on the worker, bounded by `timeoutMs`. A timeout, a throw, or a null answer (embedWorker's failAll answers the
- *  embed in flight with null when the thread errors or exits) is a failure of the worker: it is given up at once, so nothing
- *  more is posted to a dead thread, and rested (RESP fix-1 F-1). */
-async function runOnWorker(w: WorkerTransport, text: string, timeoutMs: number): Promise<{ ok: boolean; vec: number[] | null }> {
-  if (workerTransport !== w) return WORKER_MISS // given up while this one waited: in process
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let vec: number[] | null = null
-  try {
-    vec = await Promise.race([
+    const vec = await Promise.race([
       w.embed(text),
-      new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('worker timeout')), timeoutMs) }),
+      new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('worker timeout')), WORKER_TIMEOUT_MS) }),
     ])
+    // F9: a worker that RESOLVES null (crash/exit/model-absent — embedWorker's failAll
+    // resolves pending with null) is a MISS, not a success. Report ok:false so embedBatch
+    // falls through to the in-process backend instead of silently returning a null vector
+    // (which swarmMemory would read as "embedder dead" → whole session keyword-only).
+    return { ok: vec !== null, vec }
   } catch {
-    vec = null
+    try { w.dispose?.() } catch { /* ignore */ }
+    workerTransport = null // disable on failure/timeout → fall back to in-process
+    return { ok: false, vec: null }
   } finally {
-    clearTimeout(timer)
-  }
-  if (vec !== null) { workerTimeouts = 0; return { ok: true, vec } }
-  failWorker(w)
-  // F9: a null is a MISS, not a success: embedBatch falls through to the in-process backend instead of returning a null
-  // vector (which swarmMemory would read as "embedder dead", the whole session keyword-only).
-  return WORKER_MISS
-}
-
-/** Give up a worker that failed: dispose it and rest it, so the next embed after WORKER_RETRY_MS starts a new one; retired for
- *  the session after WORKER_MAX_TIMEOUTS failures in a row. A worker already replaced (a new spawner) is only disposed. */
-function failWorker(w: WorkerTransport): void {
-  try { w.dispose?.() } catch { /* ignore */ }
-  if (workerTransport !== w) return
-  workerTransport = null
-  if (++workerTimeouts < WORKER_MAX_TIMEOUTS) workerRetryAt = Date.now() + WORKER_RETRY_MS
-  else {
-    workerRetryAt = 0
-    console.warn(`[termpolis][embed] embedding worker given up after ${workerTimeouts} failures in a row: embeds run on the calling thread`)
+    if (timer) clearTimeout(timer)
   }
 }
 
@@ -451,24 +349,15 @@ function noteWorkerStatus(usedWorker: boolean): void {
  */
 export async function embedBatch(texts: string[], opts?: EmbedOptions): Promise<(number[] | null)[]> {
   if (!Array.isArray(texts) || texts.length === 0) return []
-  const prepared = opts?.isQuery ? texts.map((t) => BGE_QUERY_PREFIX + t) : texts
+  const prepared = opts?.isQuery ? texts.map((t) => QUERY_PREFIX + t) : texts
   // BB11: try the off-thread worker first (single-text protocol). If it embeds every
   // text we're done; any miss disables it for this call and we use the in-process path.
-  // A backgroundOnly worker (the memory host) takes only the background embeds.
-  // A blank text is never sent to the worker: it answers null for one, which would read as a crash. Its slot is null, as
-  // the worker and embedText give a blank, and the rest of the batch still goes to the worker (RESP fix-2 R2-2). A batch of
-  // blanks only stays here, as before.
-  const background = inBackgroundEmbeds()
-  const isBlank = (p: unknown): boolean => typeof p !== 'string' || !p.trim()
-  const worker = !prepared.every(isBlank) && (!workerBackgroundOnly || background) ? await ensureWorker() : null
+  const worker = await ensureWorker()
   if (worker) {
     const out: (number[] | null)[] = []
     let ok = true
-    const timeoutMs = background ? BACKGROUND_WORKER_TIMEOUT_MS : WORKER_TIMEOUT_MS
-    const deadline = background ? null : Date.now() + WORKER_TIMEOUT_MS // one bound for the whole call
     for (const p of prepared) {
-      if (isBlank(p)) { out.push(null); continue }
-      const r = await tryWorkerEmbed(worker, p, timeoutMs, deadline)
+      const r = await tryWorkerEmbed(p)
       if (!r.ok) { ok = false; break }
       out.push(r.vec)
     }

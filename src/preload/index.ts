@@ -81,7 +81,7 @@ const api: TermpolisAPI = {
     return () => ipcRenderer.removeListener('router:message', handler)
   },
   routerConfigure: (opts: { mode?: string; tuning?: unknown }) => ipcRenderer.invoke('router:configure', opts),
-  routerHome: (opts: { terminalId: string; model: string }) => ipcRenderer.invoke('router:home', opts),
+  routerPin: (opts: { terminalId: string; pinned?: boolean }) => ipcRenderer.invoke('router:pin', opts),
   routerLearn: (opts: { prompt: string; label: string }) => ipcRenderer.invoke('router:learn', opts),
 
   getAvailableShells: () =>
@@ -283,48 +283,6 @@ const api: TermpolisAPI = {
   codeGraphImpact: (name: string) => ipcRenderer.invoke('code-graph:impact', { name }),
   codeGraphCallers: (name: string) => ipcRenderer.invoke('code-graph:callers', { name }),
   codeGraphBuild: (repoRoot: string) => ipcRenderer.invoke('code-graph:build', { repoRoot }),
-  // Lumopolis (the world view): compiled in a utility process; main pushes progress and updates.
-  worldGet: (root: string) => ipcRenderer.invoke('world:get', { root }),
-  worldCompile: (root: string) => ipcRenderer.invoke('world:compile', { root }),
-  worldRelayout: (root: string) => ipcRenderer.invoke('world:relayout', { root }),
-  worldSettingsGet: () => ipcRenderer.invoke('world:settings-get'),
-  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }) => ipcRenderer.invoke('world:settings-set', patch),
-  worldAsk: (req) => ipcRenderer.invoke('world:ask', req),
-  worldAskCancel: (askId: string) => ipcRenderer.invoke('world:ask-cancel', { askId }),
-  worldDesignDraft: (description: string, cancelKey?: string, model?: string) => ipcRenderer.invoke('world:design-draft', { description, ...(cancelKey === undefined ? {} : { cancelKey }), ...(model === undefined ? {} : { model }) }),
-  worldDesignRefine: (key: string, message: string, summary: string, model?: string) => ipcRenderer.invoke('world:design-refine', { key, message, summary, ...(model === undefined ? {} : { model }) }),
-  worldDesignCancel: (key: string) => ipcRenderer.invoke('world:design-cancel', { key }),
-  worldDesignGet: (key: string) => ipcRenderer.invoke('world:design-get', { key }),
-  worldSourcesList: () => ipcRenderer.invoke('world:sources-list'),
-  worldMapProject: (root: string) => ipcRenderer.invoke('world:map-project', { root }),
-  // The `lumopolis` shell command's OSC 7377 payload, from terminal terminalId's own output: main checks it and answers the folder.
-  worldTerminalOpen: (args: { terminalId: string; payload: string; cwd?: string }) => ipcRenderer.invoke('world:terminal-open', args),
-  worldTerminalTypable: (terminalId: string) => ipcRenderer.invoke('world:terminal-typable', { terminalId }),
-  worldOpenFolder: () => ipcRenderer.invoke('world:open-folder'),
-  worldPickFolder: () => ipcRenderer.invoke('world:pick-folder'),
-  // `access` is how the person chose to sign in; a token travels only in this one request.
-  worldClone: (url: string, ref?: string, access?: import('../shared/world/repoAccess').RepoAccess) =>
-    ipcRenderer.invoke('world:clone', { url, ...(ref === undefined ? {} : { ref }), ...(access === undefined ? {} : { access }) }),
-  worldCloneCancel: (url: string, ref?: string) => ipcRenderer.invoke('world:clone-cancel', ref === undefined ? { url } : { url, ref }),
-  worldUpdateCancel: (key: string) => ipcRenderer.invoke('world:update-cancel', { key }),
-  worldCompileCancel: (root: string) => ipcRenderer.invoke('world:compile-cancel', { root }),
-  worldRemoveSource: (key: string) => ipcRenderer.invoke('world:remove-source', { key }),
-  worldAnnotate: (key: string, itemId: string, text: string) => ipcRenderer.invoke('world:annotate', { key, itemId, text }),
-  worldTouchSource: (key: string) => ipcRenderer.invoke('world:touch-source', { key }),
-  worldUpdateSource: (key: string, access?: import('../shared/world/repoAccess').RepoAccess) =>
-    ipcRenderer.invoke('world:update-source', access === undefined ? { key } : { key, access }),
-  worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => ipcRenderer.invoke('world:build-it', req),
-  // Lumopolis export: the renderer names the world (a folder or a design key); main loads, titles and saves it.
-  worldExportInfo: (req: { root?: string; designKey?: string }) => ipcRenderer.invoke('world:export-info', req),
-  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string }) => ipcRenderer.invoke('world:export', req),
-  worldExportCancel: (exportId: string) => ipcRenderer.invoke('world:export-cancel', { exportId }),
-  worldDocument: (req: { documentId?: string; root?: string; designKey?: string; title: string; picturePng?: string }) => ipcRenderer.invoke('world:document', req),
-  worldDocumentCancel: (documentId: string) => ipcRenderer.invoke('world:document-cancel', { documentId }),
-  worldShowFile: (path: string) => ipcRenderer.invoke('world:show-file', { path }),
-  worldOpenFile: (path: string) => ipcRenderer.invoke('world:open-file', { path }),
-  onWorldExportProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldExportProgressEvent) => cb(e); ipcRenderer.on('world:export-progress', h); return () => ipcRenderer.removeListener('world:export-progress', h) },
-  onWorldProgress: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldProgressEvent) => cb(e); ipcRenderer.on('world:progress', h); return () => ipcRenderer.removeListener('world:progress', h) },
-  onWorldUpdated: (cb) => { const h = (_: unknown, e: import('../shared/world/types').WorldUpdatedEvent) => cb(e); ipcRenderer.on('world:updated', h); return () => ipcRenderer.removeListener('world:updated', h) },
   // Brain export / import (portable .zip)
   brainExport: () => ipcRenderer.invoke('brain:export'),
   brainImport: () => ipcRenderer.invoke('brain:import'),
@@ -334,7 +292,6 @@ const api: TermpolisAPI = {
     ipcRenderer.invoke('memory:prepare-codex-context', { cwd, ...(accountId ? { accountId } : {}) }),
   // Agent integration: consent-gated writes into Claude Code / Codex / Gemini configs.
   agentIntegrationStatus: () => ipcRenderer.invoke('agents:integration-status'),
-  agentIntegrationMemoryHook: () => ipcRenderer.invoke('agents:integration-memory-hook'),
   agentIntegrationSet: (req) => ipcRenderer.invoke('agents:integration-set', req),
   agentFolderTrustAllowed: (terminalId: string, fallbackCwd: string) =>
     ipcRenderer.invoke('agents:folder-trust-allowed', { terminalId, fallbackCwd }),
@@ -409,10 +366,6 @@ const api: TermpolisAPI = {
   platformInfo: (ipcRenderer.sendSync?.('app:platform-info-sync') as PlatformInfo | undefined)
     ?? { platform: process.platform, windowsPty: null, homedir: '' },
 
-  // Whether the launch intro may play this time. Main decides once per process (first start, not an
-  // update restart); read once here, so a stubbed bridge with no sendSync reads as "off".
-  launchIntro: ipcRenderer.sendSync?.('launch-intro:should-play') === true,
-
   listAISessions: () => ipcRenderer.invoke('aiSessions:list'),
   digestAISession: (filePath: string) => ipcRenderer.invoke('aiSessions:digest', filePath),
   readActiveConversation: (cwd: string, agentType: string) =>
@@ -447,6 +400,7 @@ const api: TermpolisAPI = {
 
   // Settings ▸ Processes. Main re-scans before a kill and refuses any target that changed.
   processesScanStuck: () => ipcRenderer.invoke('processes:scan-stuck'),
+  processesCancelScan: () => ipcRenderer.invoke('processes:cancel-scan'),
   processesKillStuck: (targets, opts) =>
     ipcRenderer.invoke('processes:kill-stuck', { targets, stuckOnly: opts?.stuckOnly === true }),
 }
@@ -461,19 +415,12 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   agents: process.env.TERMPOLIS_TEST_AGENTS === '1',
   timing: process.env.TERMPOLIS_TEST_TIMING === '1',
   promptTrace: process.env.TERMPOLIS_TEST_PROMPT_TRACE === '1',
-  worldProbe: process.env.TERMPOLIS_TEST_WORLD_PROBE === '1',
 })
 
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   maximize: () => ipcRenderer.send('window:maximize'),
   close: () => ipcRenderer.send('window:close'),
-  /** Whether the window can be seen, each time it is minimised, hidden, restored or shown. Returns an unsubscribe. */
-  onShown: (cb: (shown: boolean) => void) => {
-    const handler = (_e: unknown, shown: boolean): void => cb(shown === true)
-    ipcRenderer.on('window:shown', handler)
-    return () => ipcRenderer.removeListener('window:shown', handler)
-  },
 })
 
 // Global hotkey listeners from main process

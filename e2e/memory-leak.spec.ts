@@ -76,8 +76,12 @@ function mb(bytes: number): string {
 
 test.beforeAll(async () => {
   ensureE2eBuild()
-  // No Electron is killed first: e2eLaunchArgs gives this spec its own --user-data-dir, so its own
-  // single-instance lock, and `taskkill /IM electron.exe` also killed any other run's app on the machine.
+  const { execSync } = await import('child_process')
+
+  // Kill any stale Electron processes that might block launch
+  try { execSync('taskkill /F /IM electron.exe', { stdio: 'pipe' }) } catch { /* none running */ }
+  // Brief pause after killing processes
+  await new Promise(r => setTimeout(r, 2000))
 
   // Clear session so we start fresh on the Welcome screen
   const os = await import('os')
@@ -233,7 +237,7 @@ test.describe.serial('Memory Leak Detection', () => {
 
     // Open/close swarm dashboard 10 times via Ctrl+Shift+S
     for (let i = 0; i < 10; i++) {
-      await page.keyboard.press('ControlOrMeta+Shift+S')
+      await page.keyboard.press('Control+Shift+S')
       await page.waitForTimeout(800)
 
       // Verify it opened
@@ -242,7 +246,7 @@ test.describe.serial('Memory Leak Detection', () => {
 
       // Close it
       if (isOpen) {
-        await page.keyboard.press('ControlOrMeta+Shift+S')
+        await page.keyboard.press('Control+Shift+S')
         await page.waitForTimeout(800)
       }
     }

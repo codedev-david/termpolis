@@ -21,13 +21,8 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { scanPushRange, scanStagedDiff } from '../../src/main/commitScan'
-import { gitSubcommand, guardGitArgs } from '../../src/main/gitSafety'
-import { scanOf } from './_gitArgv'
-
-const EMPTY_SCAN = await scanOf()
 
 const require_ = createRequire(import.meta.url)
 const HOOK_PATH = join(process.cwd(), 'src', 'mcp-adapter', 'termpolis-githook.cjs')
@@ -62,7 +57,6 @@ const hook = require_(HOOK_PATH) as {
   settingsPath: () => string
   formatBlock: (res: ScanRes, mode: string) => string
   redactSample: (s: string) => string
-  runGit: (args: string[], cwd?: string) => string
   GIT_ARGS: Record<string, string[]>
 }
 
@@ -72,8 +66,8 @@ const AWS_KEY = 'AKIA' + 'A'.repeat(16)
 const AWS_KEY_2 = 'AKIA' + 'B'.repeat(16)
 const OPENAI_KEY = 'sk-' + 'a'.repeat(24)
 
-const STAGED = 'diff --no-textconv --submodule=short --ignore-submodules=dirty --cached --no-color --no-ext-diff'
-const UNPUSHED = 'log --no-ext-diff --no-textconv --submodule=short -p --no-color --not --remotes'
+const STAGED = 'diff --cached --no-color --no-ext-diff'
+const UNPUSHED = 'log -p --no-color --not --remotes'
 
 /** A fake git that answers only the exact argv the scanner is expected to run, and
  *  records every call so we can prove pre-push never peeks at the staged diff. */
@@ -116,24 +110,11 @@ afterEach(() => {
 
 describe('termpolis-githook — CLI contract', () => {
   it('pre-commit scans exactly what `git commit` will capture', () => {
-    expect(hook.GIT_ARGS['pre-commit'].join(' ')).toBe(STAGED)
+    expect(hook.GIT_ARGS['pre-commit']).toEqual(['diff', '--cached', '--no-color', '--no-ext-diff'])
   })
 
   it('pre-push scans exactly what `git push` will send', () => {
-    expect(hook.GIT_ARGS['pre-push'].join(' ')).toBe(UNPUSHED)
-  })
-
-  it('both modes run the subcommand and options the in-app gate runs once guardGitArgs has added its display flags', async () => {
-    // The in-app gate (commitScan.ts through safeGitAsync) and the hook must scan the same bytes: same diff options,
-    // so --no-textconv on both (a .docx a person's own textconv would turn into text shows as "Binary files differ"
-    // in both). The read-only prefix and filter overrides before the subcommand are left out: the hook runs inside the
-    // person's own `git commit`, which has already run their config.
-    const inApp: string[][] = []
-    const git = async (args: string[]): Promise<string> => { inApp.push(args); return '' }
-    await scanStagedDiff({ git })
-    await scanPushRange({ git })
-    const run = inApp.map((a) => { const g = guardGitArgs(a, process.platform === 'win32', EMPTY_SCAN); return g.slice(gitSubcommand(g)!.index) })
-    expect(run).toEqual([hook.GIT_ARGS['pre-commit'], hook.GIT_ARGS['pre-push']])
+    expect(hook.GIT_ARGS['pre-push']).toEqual(['log', '-p', '--no-color', '--not', '--remotes'])
   })
 
   it('exits 1 on a staged AWS key so git ABORTS the commit', () => {
@@ -196,7 +177,7 @@ describe('termpolis-githook — CLI contract', () => {
       [UNPUSHED]: 'commit abc123\n+const answer = 42\n',
     })
     expect(hook.main(['pre-push'], { git: g.git, readSettings: () => ON, stderr: capture().stderr })).toBe(0)
-    expect(g.calls).toEqual([UNPUSHED.split(' ')])
+    expect(g.calls).toEqual([['log', '-p', '--no-color', '--not', '--remotes']])
   })
 
   it('pre-push blocks a secret that is already in history but not yet on a remote', () => {
@@ -266,50 +247,6 @@ describe('termpolis-githook — FAIL OPEN on every internal error', () => {
   it('still blocks when git hands back a Buffer instead of a string', () => {
     const g = () => Buffer.from(`+AWS_ACCESS_KEY_ID=${AWS_KEY}\n`) as unknown as string
     expect(hook.main(['pre-commit'], { git: g, readSettings: () => ON, stderr: capture().stderr })).toBe(1)
-  })
-})
-
-// #1. runGit starts git by the full path binPath.cjs finds, never the bare name (the real-commit proof with a planted
-// git is in gitHookE2E.test.ts; these run in this process so the lines count toward coverage).
-describe('termpolis-githook — runGit starts git by its full path', () => {
-  const dirs: string[] = []
-  const savedPath = process.env.PATH
-  afterEach(() => {
-    process.env.PATH = savedPath
-    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-  })
-  const repo = (): string => {
-    const d = mkdtempSync(join(tmpdir(), 'tp-rungit-'))
-    dirs.push(d)
-    expect(spawnSync('git', ['init', '-q'], { cwd: d }).status).toBe(0)
-    return d
-  }
-
-  it('runs the real git in the folder given, or in the current folder when none is', () => {
-    expect(hook.runGit(['rev-parse', '--is-inside-work-tree'], repo()).trim()).toBe('true')
-    expect(hook.runGit(['rev-parse', '--is-inside-work-tree']).trim()).toBe('true') // the test runs in the checkout
-  })
-
-  // M5: the shield is off for that commit, so the hook says so in one line before it fails open.
-  it('throws when the only git found lies inside the repository, and the hook then fails open with one line saying so', () => {
-    const d = repo()
-    mkdirSync(join(d, 'bin'))
-    writeFileSync(join(d, 'bin', process.platform === 'win32' ? 'git.exe' : 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-    process.env.PATH = join(d, 'bin') // fixed, found first, and refused: it is inside `d`
-    expect(() => hook.runGit(['rev-parse', '--git-dir'], d)).toThrow('git not found')
-    const err = capture()
-    expect(hook.main(['pre-commit'], { cwd: d, readSettings: () => ON, stderr: err.stderr })).toBe(0)
-    expect(err.text).toBe('Termpolis Commit Shield skipped: no git outside this repository\n')
-    // A stderr that cannot be written (a closed pipe) still fails open.
-    const broken = (): void => { throw new Error('EPIPE') }
-    expect(hook.main(['pre-commit'], { cwd: d, readSettings: () => ON, stderr: broken })).toBe(0)
-  })
-
-  it('any other git failure still fails open without a word (only a missing git is named)', () => {
-    const err = capture()
-    const exploded = (): string => { throw Object.assign(new Error('git exploded'), { code: 'ENOENT' }) }
-    expect(hook.main(['pre-commit'], { git: exploded, readSettings: () => ON, stderr: err.stderr })).toBe(0)
-    expect(err.text).toBe('')
   })
 })
 

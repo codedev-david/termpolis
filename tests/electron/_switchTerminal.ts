@@ -5,6 +5,7 @@
 // or none, as David's Git Bash. It answers what the switch types the way each program would, and
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
+import { writeEnds } from '../../src/main/shellLine'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
 import { screenOf } from '../../src/shared/terminalScreen'
@@ -125,6 +126,10 @@ export interface TermScript {
    *  main retains per terminal (terminalOutputBuffer.ts); 'kept': that window and the screen main keeps live
    *  for a terminal an agent runs in, which is what index.ts hands the switch (F-R2-2). */
   main?: 'window' | 'kept'
+  /** What main hands the switch of the last write anything but the switch made to the terminal (shellLine.ts, 1.63.4). Default: the
+   *  record, with the launch line's Enter as that write until userTypes() makes another. 'none': no such read (lastWrite absent);
+   *  'never': the read says nothing has written to the terminal. */
+  lastWrite?: 'none' | 'never'
   /** The agent has worked this many characters before the switch starts. Claude Code 2.1.316 paints its
    *  box once, on its first frame, and every redraw after it changes only the rows that differ, so a replay
    *  of the last 32 KB holds no box after a minute of work. */
@@ -165,6 +170,8 @@ export class FakeTerminal {
   osAsked = 0
   /** The clock at each write, in step with writes. */
   writeClocks: number[] = []
+  /** The last write the user (anything but the switch) made, and where the output ended then: what main records (shellLine.ts). */
+  userWrite: { at: number; enter: boolean } | null = null
   /** Output on its way (exitOutputLateMs): it reaches `out` once the clock passes `at`. */
   late: { at: number; text: string; mode?: 'agent' | 'shell' } | null = null
   /** Redraws of the agent's screen on their way (the 'flicker' relaunch): at `at`, it shows `state`. */
@@ -185,6 +192,8 @@ export class FakeTerminal {
     this.agentState = s.start
     this.out = this.prompt() + this.launchLine() + '\r\n'
     this.launchedAt = this.prompt().length
+    // The launch line was typed at the prompt and entered: its Enter is the last write main recorded, where its echo ended.
+    this.userWrite = { at: this.launchedAt + this.launchLine().length, enter: true }
     if (this.mode === 'shell') this.goneAt = s.teardownMs ?? 0
     if (s.start === 'gone-hint' || s.start === 'gone-quiet') {
       this.out += this.frame()
@@ -469,6 +478,16 @@ export class FakeTerminal {
     }
   }
 
+  /** Keys the user types (not the switch): they go where the switch's would, and main records them as the last write (shellLine.ts). */
+  userTypes(data: string): void {
+    const enter = writeEnds(data)
+    if (enter !== null) this.userWrite = { at: this.out.length, enter }
+    const n = this.writes.length
+    this.type(data.replace(/\x1b\[[IO]/g, ''))
+    this.writes.length = n
+    this.writeClocks.length = n
+  }
+
   /** The slow shell has read the typed line: it draws it. */
   private flushSlowEcho(): void {
     if (this.slowEcho) this.out += this.slowEcho.text
@@ -502,6 +521,7 @@ export class FakeTerminal {
       size,
       ...(this.s.main === 'kept' ? { screen: () => { const screen = screenOf(this.out, size()); return { lines: screen.lines(), title: screen.title } } } : {}),
       write: (_id, data) => this.type(data),
+      ...(this.s.lastWrite === 'none' ? {} : { lastWrite: () => (this.s.lastWrite === 'never' ? null : this.userWrite) }),
       sleep: async (ms) => {
         this.clock += ms
         for (const r of this.redraws.filter((x) => x.at <= this.clock)) {

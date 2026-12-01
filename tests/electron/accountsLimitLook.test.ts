@@ -46,7 +46,7 @@ function register(over: Partial<AccountsIpcDeps> = {}): void {
       outputFrom: (id, from) => term.io().outputFrom(id, from),
       end: (id) => term.io().end(id),
       size: () => ({ cols: 80, rows: 24 }),
-      write: (id, data) => term.io().write(id, data),
+      write: (id, data) => term.io().write(id, data), lastWrite: (id) => term.io().lastWrite?.(id) ?? null,
       sleep: (ms) => term.io().sleep(ms),
       now: () => clock,
     },
@@ -93,7 +93,7 @@ describe('accounts:limit-look never asks the OS who runs in the terminal', () =>
   it('reads the screen and the cheap foreground, however often it looks', async () => {
     const shellAlone = vi.fn(async () => true as boolean | null)
     const atShell = vi.fn(() => false as boolean | null)
-    register({ switchIO: { output: (id) => term.io().output(id), outputFrom: (id, from) => term.io().outputFrom(id, from), end: (id) => term.io().end(id), size: () => ({ cols: 80, rows: 24 }), write: (id, data) => term.io().write(id, data), sleep: (ms) => term.io().sleep(ms), now: () => clock, atShell, shellAlone } })
+    register({ switchIO: { output: (id) => term.io().output(id), outputFrom: (id, from) => term.io().outputFrom(id, from), end: (id) => term.io().end(id), size: () => ({ cols: 80, rows: 24 }), write: (id, data) => term.io().write(id, data), lastWrite: (id) => term.io().lastWrite?.(id) ?? null, sleep: (ms) => term.io().sleep(ms), now: () => clock, atShell, shellAlone } })
     await launch('claude')
     for (let i = 0; i < 6; i++) {
       clock += 2000
@@ -734,7 +734,7 @@ describe('a terminal an agent was started in has its screen kept (F-R2-2)', () =
     outputFrom: (id, from) => term.io().outputFrom(id, from),
     end: (id) => term.io().end(id),
     size: () => ({ cols: 80, rows: 24 }),
-    write: (id, data) => term.io().write(id, data),
+    write: (id, data) => term.io().write(id, data), lastWrite: (id) => term.io().lastWrite?.(id) ?? null,
     sleep: (ms) => term.io().sleep(ms),
     now: () => clock,
   })
