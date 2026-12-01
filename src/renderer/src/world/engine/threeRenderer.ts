@@ -53,19 +53,23 @@ const CK_PARS = [
   '}',
   '',
 ].join('\n')
-const CK_APPLY = '#include <colorspace_fragment>\nif ( ckFlat > 0.5 ) { gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); gl_FragColor = sRGBTransferOETF( gl_FragColor ); }'
+// A material three leaves untoned (toneMapped false: the GridHelper's lines) gets the sRGB encoding only, as three's
+// own chunks give it on a canvas in sRGB; ACES on it darkened the grid (#1e3a5f drew as about #032b5a).
+const ckApply = (toned: boolean): string =>
+  `#include <colorspace_fragment>\nif ( ckFlat > 0.5 ) { ${toned ? 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); ' : ''}gl_FragColor = sRGBTransferOETF( gl_FragColor ); }`
 /** Adds the Flat conversion to a material's fragment shader (only one with three's colour-space chunk). */
-function ckCompile(sh: { uniforms: Record<string, { value: unknown }>; fragmentShader: string }): void {
+function ckCompile(sh: { uniforms: Record<string, { value: unknown }>; fragmentShader: string }, toned = true): void {
   if (!ck.on || !sh.fragmentShader.includes('#include <colorspace_fragment>')) return
   sh.uniforms.ckFlat = ck.flat
   sh.uniforms.ckExposure = ck.exposure
-  sh.fragmentShader = sh.fragmentShader.replace('void main() {', `${CK_PARS}void main() {`).replace('#include <colorspace_fragment>', CK_APPLY)
+  sh.fragmentShader = sh.fragmentShader.replace('void main() {', `${CK_PARS}void main() {`).replace('#include <colorspace_fragment>', ckApply(toned))
 }
-const ckKey = (): string => (ck.on ? '|ck' : '')
+const ckKey = (toned = true): string => (ck.on ? (toned ? '|ck' : '|ck-untoned') : '')
 {
+  type CkMat = { onBeforeCompile: () => void; toneMapped: boolean }
   const proto = THREE.Material.prototype as unknown as { onBeforeCompile: (sh: never) => void; customProgramCacheKey: () => string }
-  proto.onBeforeCompile = function (sh: never): void { ckCompile(sh) }
-  proto.customProgramCacheKey = function (this: { onBeforeCompile: () => void }): string { return this.onBeforeCompile.toString() + ckKey() }
+  proto.onBeforeCompile = function (this: CkMat, sh: never): void { ckCompile(sh, this.toneMapped !== false) }
+  proto.customProgramCacheKey = function (this: CkMat): string { return this.onBeforeCompile.toString() + ckKey(this.toneMapped !== false) }
 }
 const ckEncode = (c: THREE.Color, out: THREE.Color): THREE.Color => {
   const v = { r: 0, g: 0, b: 0 }
