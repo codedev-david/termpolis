@@ -195,6 +195,7 @@ static napi_value js_active_count(napi_env env, napi_callback_info info) {
   napi_value args[1];
   RunJob* job;
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+  struct data *JobObjectBasicAccountingInformation = (void*)3;
   if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok) return NULL;
   job = unwrap_job(env, argc, args);
   if (job == NULL) return NULL;
