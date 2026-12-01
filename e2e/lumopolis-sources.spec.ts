@@ -309,10 +309,19 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
       const mainLag = await app.evaluate((_e, from) => ((globalThis as unknown as { __mainLag?: Array<{ at: number; ms: number }> }).__mainLag ?? []).filter((l) => l.at >= from), tClick).catch((e) => String(e))
       const mEv = await app.evaluate((_e, from) => ((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
       const rEv = await page.evaluate((from) => ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
+      const mainLag2 = await app.evaluate((_e, from) => ((globalThis as unknown as { __mainLag2?: Array<{ at: number; ms: number }> }).__mainLag2 ?? []).filter((l) => l.at >= from), tClick).catch((e) => String(e))
       const tLag = Date.now()
       console.log('[build diag] ' + JSON.stringify({ tClick, tClicked, tAssert, tGone, tLag, d, mainLag }))
       console.log('[build diag main] ' + JSON.stringify(mEv))
       console.log('[build diag renderer] ' + JSON.stringify(rEv))
+      console.log('[build diag lag2] ' + JSON.stringify(mainLag2))
+      // What follows the close: the same timelines read again 8 s on, so the stall after an early close is seen too.
+      await new Promise((r) => setTimeout(r, 8000))
+      const mEv2 = await app.evaluate((_e, from) => ((globalThis as unknown as { __mEv?: Array<[number, string, number?]> }).__mEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
+      const rEv2 = await page.evaluate((from) => ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ?? []).filter((l) => l[0] >= from - 1000), tClick).catch((e) => String(e))
+      const lag2b = await app.evaluate((_e, from) => ((globalThis as unknown as { __mainLag2?: Array<{ at: number; ms: number }> }).__mainLag2 ?? []).filter((l) => l.at >= from), tClick).catch((e) => String(e))
+      const long2 = await page.evaluate((from) => ((globalThis as unknown as { __longTasks?: Array<{ at: number; ms: number }> }).__longTasks ?? []).filter((l) => l.at >= from - 1000), tClick).catch((e) => String(e))
+      console.log('[build diag late] ' + JSON.stringify({ tRead: Date.now(), mEv: mEv2, rEv: rEv2, lag2: lag2b, long: long2 }))
     }
 
     // The pane is on the build folder's world: the linked plan alone, every part still a wireframe.

@@ -5,6 +5,38 @@ import './threadpoolEnv'
 // and library paths) before any shell or agent can inherit it (see snapEnv.ts). Nothing outside a snap.
 import { snapEnvCleanup } from './snapEnv'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
+
+// DIAG v3 (wip, never lands): every ipcMain.handle channel's sync cost and total, and a fine main-loop lag probe.
+;(() => {
+  const push = (e: [number, string, number?]): void => {
+    const g = globalThis as unknown as { __mEv?: Array<[number, string, number?]> }
+    const a = (g.__mEv ??= [])
+    a.push(e)
+    if (a.length > 6000) a.shift()
+  }
+  const im = ipcMain as unknown as { handle: (ch: string, fn: (...a: unknown[]) => unknown) => void }
+  const real = im.handle.bind(ipcMain)
+  im.handle = (ch, fn) => real(ch, (...a: unknown[]) => {
+    const t = performance.now()
+    let r: unknown
+    try { r = fn(...a) } catch (e) { push([Date.now(), 'ipc ' + ch + ' threw', Math.round(performance.now() - t)]); throw e }
+    const s = performance.now() - t
+    return Promise.resolve(r).finally(() => {
+      const tot = performance.now() - t
+      if (tot >= 3 || s >= 2) push([Date.now(), 'ipc ' + ch + ' sync=' + Math.round(s), Math.round(tot)])
+    })
+  })
+  const lag: Array<{ at: number; ms: number }> = []
+  let last = Date.now()
+  const t = setInterval(() => {
+    const now = Date.now()
+    const late = now - last - 20
+    if (late > 15) { lag.push({ at: now, ms: late }); if (lag.length > 6000) lag.shift() }
+    last = now
+  }, 20)
+  ;(t as unknown as { unref?: () => void }).unref?.()
+  ;(globalThis as unknown as { __mainLag2: typeof lag }).__mainLag2 = lag
+})()
 import { initMainSentry } from './sentry'
 import { gpuPolicy } from './gpuPolicy'
 import {

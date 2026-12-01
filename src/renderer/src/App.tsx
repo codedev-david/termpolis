@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
@@ -108,6 +108,9 @@ async function readScreen(terminalId: string): Promise<string | null> {
 }
 
 export default function App() {
+  // DIAG v3 (wip, never lands): App's render, commit and every child's layout effects, 5 ms+.
+  const __a0 = performance.now()
+  useLayoutEffect(() => { const ms = performance.now() - __a0; if (ms >= 5) ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'app.render+commit+layout', Math.round(ms)]) })
   // useShallow: App is the ROOT — a bare useTerminalStore() re-ran this whole component (and every
   // non-memoized child: StatusBar, TitleBar, …) on EVERY store write, including the ~twice-a-second
   // cwd churn from each live shell. Select exactly the fields used; actions are stable references and

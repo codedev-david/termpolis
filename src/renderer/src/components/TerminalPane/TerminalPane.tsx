@@ -1058,6 +1058,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
   useEffect(() => {
     if (!containerRef.current) return
+    const __t0 = performance.now()
+    queueMicrotask(() => { ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'tp.mount to effects end', Math.round(performance.now() - __t0)]) })
     let disposed = false
     // This mount's hold on fits while its replay parses at the pty's size (landReplay). Published
     // through the ref so the font and visibility effects respect it too. Declared first: the
@@ -1227,6 +1229,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     // 3. Open terminal (attach to DOM) — must come before WebGL
     term.open(containerRef.current)
+    ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'tp.open (from mount)', Math.round(performance.now() - __t0)])
     // A hidden pane's renderer is paused, but xterm still repaints its whole viewport on every scroll through the
     // selection path; hold that while the pane is hidden (the kill switch off = 1.54.4's behaviour).
     const hiddenSelectionHold = skipHiddenRender ? holdHiddenSelectionRepaints(term) : null

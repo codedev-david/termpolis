@@ -123,7 +123,9 @@ async function launchAgentProfileSteps(
   // The account it launches on, first: its proxy step-aside, folder trust and Codex prepare are
   // that account's profile's. None for an agent with no accounts, and every call is today's.
   // (Asked first, in a sheet, when it is the preferred account that is out of usage and another is free.)
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.start'])
   const picked = await launchAccountAsked(profile.command, deps.accountId)
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.account'])
   if (picked.cancelled) {
     setLaunchingAgent(null)
     return
@@ -161,6 +163,9 @@ async function launchAgentProfileSteps(
   // two minutes (116 s in this machine's own log). launchPrimed is set later, before the command
   // is typed, which is the only point anything reads it. Until the command is typed the terminal
   // holds only its shell: agentLaunchPending keeps useAutoPrimer's gate shut till then.
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.created'])
+  const __ta = performance.now()
+  queueMicrotask(() => { ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.add to microtask', Math.round(performance.now() - __ta)]) })
   addTerminal({
     id,
     name: agentTerminalName(profile.name, cwd),
@@ -174,6 +179,7 @@ async function launchAgentProfileSteps(
     agentLaunchPending: true,
   })
   launch.id = id
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.add sync', Math.round(performance.now() - __ta)])
   // Claude: seed project memory invisibly at launch via a system-prompt file
   // (--append-system-prompt-file) instead of typing a visible primer into the
   // terminal. The prepare call is the relevance gate — it returns null when
@@ -263,6 +269,7 @@ async function launchAgentProfileSteps(
   })
 
   const primer = await primerPromise
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.primer ' + String(typeof primer === 'object' && primer ? primer.count : primer)])
   const codex = await codexPromise
   if (primer === 'failed') {
     useTerminalStore.getState().setMemoryNotice(`⚠️ Memory recall unavailable for "${label}" this session`)
@@ -325,6 +332,7 @@ async function launchAgentProfileSteps(
   // Deterministically index the picked repo for EVERY agent (Claude/Codex/Gemini) — the
   // folder was chosen explicitly, so don't wait on cwd-tracking (agent TUIs don't emit OSC 633).
   // Deduped against the per-terminal effect, and it surfaces a "🧭 Code graph: N symbols" notice.
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.index'])
   void autoIndexRepo(cwd)
   // These timers fire seconds after the call returns. In unit tests jsdom may
   // tear down before they run — guard each writeToTerminal call so a gone-away
@@ -362,6 +370,7 @@ async function launchAgentProfileSteps(
   }
   if (built.sessionId) useTerminalStore.getState().updateTerminal(id, { agentSessionId: built.sessionId })
   await shellReady
+  ((globalThis as unknown as { __rEv?: Array<[number, string, number?]> }).__rEv ??= []).push([Date.now(), 'la.shellReady'])
   await claudeTrusted
   writeIfAlive('\r')
   await waitForShellReady({
