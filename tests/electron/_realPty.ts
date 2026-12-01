@@ -8,6 +8,7 @@ import { existsSync } from 'fs'
 import { delimiter } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
+import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { killProcessTree } from '../../src/main/processTree'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
@@ -101,6 +102,10 @@ export function machineScale(): Promise<number> {
 
 const KEEP = 400_000
 
+/** A terminal's query for where its cursor is (DSR 6). xterm.js, Termpolis's terminal, answers each one; .NET on Linux and macOS asks it
+ *  before each key PowerShell reads and waits a second for the answer, and reads its own input wrongly when none comes. */
+const CURSOR_QUERY = '\x1b[6n'
+
 /** The line bash runs before each prompt in Termpolis's own terminals (shellIntegration.ts), reporting the folder as OSC 7. */
 export const POSIX_PROMPT_REPORT = `printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
 
@@ -119,6 +124,10 @@ export class RealTerminal {
   private t0 = Date.now()
   private proc: PtyProcess
   private dead = false
+  /** The screen fed as the output comes, for the cursor a query is answered with. */
+  private model: TerminalScreen
+  /** The start of a cursor query cut at the end of a chunk, held for the rest. */
+  private queryHead = ''
 
   constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }) {
     this.exited = new Promise<number>((resolve) => { this.onExited = resolve })
@@ -130,13 +139,41 @@ export class RealTerminal {
     // PROMPT_COMMAND (David's rc has one) is replaced, not chained: a test's shell is the same on every machine.
     const env = shell.family === 'posix' ? { ...opts.env, PROMPT_COMMAND: POSIX_PROMPT_REPORT } : opts.env
     this.proc = pty.spawn(shell.file, shell.args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    this.model = new TerminalScreen({ cols: this.cols, rows: this.rows })
     this.proc.onData((d) => {
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
       if (this.raw.length > KEEP) this.raw = this.raw.slice(-KEEP)
+      this.answerCursorQueries(d)
     })
     this.proc.onExit((e) => { this.exitCode = e.exitCode; this.onExited(e.exitCode) })
+  }
+
+  /** Answers each cursor query in `d` as xterm.js does, with where the cursor is once the output before the query is drawn: 1-based
+   *  row and column (a cursor waiting to wrap at the last column reports that column, as a VT does). The harness answered none
+   *  before, and every PowerShell row on Linux and macOS stalled a second on each key and read garbage, never reaching the engine
+   *  (a fixture fault). ConPTY answers its own on Windows and sends none on, so there this changes nothing. */
+  private answerCursorQueries(d: string): void {
+    let s = this.queryHead + d
+    this.queryHead = ''
+    for (let at = s.indexOf(CURSOR_QUERY); at >= 0; at = s.indexOf(CURSOR_QUERY)) {
+      this.model.write(s.slice(0, at + CURSOR_QUERY.length))
+      s = s.slice(at + CURSOR_QUERY.length)
+      // TerminalScreen keeps its cursor private; the harness reads it as a test reads a fake's state.
+      const c = this.model as unknown as { x: number; y: number }
+      const answer = `\x1b[${c.y + 1};${c.x + 1}R`
+      this.trace.push(`+${Date.now() - this.t0} A ${JSON.stringify(answer)}`)
+      if (!this.dead) this.proc.write(answer)
+    }
+    for (let k = CURSOR_QUERY.length - 1; k > 0; k--) {
+      if (s.endsWith(CURSOR_QUERY.slice(0, k))) {
+        this.queryHead = s.slice(-k)
+        s = s.slice(0, -k)
+        break
+      }
+    }
+    this.model.write(s)
   }
 
   /** The shell's process id: what the OS is asked about (shellAlone.ts). */
