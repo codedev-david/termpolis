@@ -1,0 +1,409 @@
+[
+ {
+  "id": "p45-case-folded-compare",
+  "file": "src/main/winJob.ts",
+  "find": "if (real !== expected) throw",
+  "replace": "if (real.toLowerCase() !== expected.toLowerCase()) throw",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "a native/ link to a NATIVE/ folder beside it"
+  ]
+ },
+ {
+  "id": "nit-isabsolute-deleted",
+  "file": "src/main/winJob.ts",
+  "find": "if (!path.isAbsolute(real)) throw",
+  "replace": "if (false) throw",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "a real path that is not absolute is refused before dlopen"
+  ]
+ },
+ {
+  "id": "p43-failureof-catch-rethrows",
+  "file": "src/main/winJob.ts",
+  "find": "return 'an error whose code could not be read'",
+  "replace": "throw new Error('x')",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "a load error whose code getter throws"
+  ]
+ },
+ {
+  "id": "p43-reasons-catch-rethrows",
+  "file": "src/main/winJob.ts",
+  "find": "return 'an error whose code could not be read'",
+  "replace": "return 'an error without a code'",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "each failure names its reason"
+  ]
+ },
+ {
+  "id": "p44-monotonic-is-date",
+  "file": "tests/electron/winJob.process.test.ts",
+  "find": "const monotonic = (): number => performance.now()",
+  "replace": "const monotonic = (): number => Date.now()",
+  "tests": [
+   "tests/electron/winJob.process.test.ts",
+   "-t",
+   "by default the waits read performance.now"
+  ]
+ },
+ {
+  "id": "p44-dead-default-date",
+  "file": "tests/electron/winJob.process.test.ts",
+  "find": "clock: () => number = monotonic): Promise<number | null>",
+  "replace": "clock: () => number = Date.now): Promise<number | null>",
+  "tests": [
+   "tests/electron/winJob.process.test.ts",
+   "-t",
+   "by default the waits read performance.now"
+  ]
+ },
+ {
+  "id": "p44-empty-default-date",
+  "file": "tests/electron/winJob.process.test.ts",
+  "find": "clock: () => number = monotonic): Promise<{",
+  "replace": "clock: () => number = Date.now): Promise<{",
+  "tests": [
+   "tests/electron/winJob.process.test.ts",
+   "-t",
+   "by default the waits read performance.now"
+  ]
+ },
+ {
+  "id": "p46-no-console-mirror",
+  "file": "src/main/index.ts",
+  "find": "captureConsole(console, 'main')",
+  "replace": "void captureConsole",
+  "tests": [
+   "tests/electron/mainIpcAppLog.test.ts",
+   "-t",
+   "a console.warn in the main process reaches the log"
+  ]
+ },
+ {
+  "id": "p41-initializer-not-skipped",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (open > 0 && tokens[open - 1].text === '=') j = open",
+  "replace": "if (false) j = open",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "follows a brace initializer"
+  ]
+ },
+ {
+  "id": "p41-nested-initializer-inner-brace",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "else if (tokens[j].text === open && --depth === 0) return j",
+  "replace": "else if (tokens[j].text === open) return j",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "follows a nested brace initializer"
+  ]
+ },
+ {
+  "id": "p41-block-brace-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (!body) problems.push(",
+  "replace": "if (false) problems.push(",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "compound literal"
+  ]
+ },
+ {
+  "id": "p41-block-brace-any-nested",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": ": opener === 'if'",
+  "replace": ": true",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "follows a compound literal"
+  ]
+ },
+ {
+  "id": "p41-block-brace-any-file-scope",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "? LOCAL_FUNCTIONS.includes(opener) || opener === 'NAPI_MODULE_INIT'",
+  "replace": "? true",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a compound literal at file scope"
+  ]
+ },
+ {
+  "id": "p41-props-pin-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "|| props !== PROPS_PIN)",
+  "replace": "|| false)",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "computed pointer|getter slot|kept in a variable"
+  ]
+ },
+ {
+  "id": "p41-one-descriptor-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (named('napi_property_descriptor') !== 1 ||",
+  "replace": "if (",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a second property list, never handed to N-API"
+  ]
+ },
+ {
+  "id": "p41-props-count-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (named('props') !== 4)",
+  "replace": "if (false)",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "written through a cast of the property list"
+  ]
+ },
+ {
+  "id": "p41-define-pin-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "JSON.stringify(defines) !== JSON.stringify(DEFINE_PIN)",
+  "replace": "false",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a second property list handed to napi_define_properties"
+  ]
+ },
+ {
+  "id": "p41-external-pin-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "JSON.stringify(externals) !== JSON.stringify(EXTERNAL_PIN)",
+  "replace": "false",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a computed pointer as the finalizer"
+  ]
+ },
+ {
+  "id": "f4a1-paren-not-skipped",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "while (p >= 0 && (tokens[p].text === '*' || tokens[p].text === '(')) p--",
+  "replace": "while (p >= 0 && tokens[p].text === '*') p--",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a shadow declared in brackets"
+  ]
+ },
+ {
+  "id": "f4a1-any-name-declares",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "(tokens[p].kind === 'name' && DECLARES.has(tokens[p].text))",
+  "replace": "(tokens[p].kind === 'name')",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "declares nothing"
+  ]
+ },
+ {
+  "id": "f4a4-occurrence-check-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (named(fn) !== 2 || definitions !== 1) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a direct call to a method"
+  ]
+ },
+ {
+  "id": "f4a4-definition-check-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (named(fn) !== 2 || definitions !== 1) {",
+  "replace": "if (named(fn) !== 2) {",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a method defined without static"
+  ]
+ },
+ {
+  "id": "f4a3-realpath-difference",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "if (sameFolder && win32.basename(long).toLowerCase() !== name.toLowerCase()) return",
+  "replace": "if (long !== here) return",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "has no 8.3 component"
+  ]
+ },
+ {
+  "id": "f4a3-same-folder-off",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "const sameFolder = win32.dirname(long).toLowerCase() === real(parent).toLowerCase()",
+  "replace": "const sameFolder = true",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "has no 8.3 component"
+  ]
+ },
+ {
+  "id": "f4a3-link-counts",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "if (/~\\d/.test(name) && !isLink(here)) {",
+  "replace": "if (/~\\d/.test(name)) {",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "has no 8.3 component"
+  ]
+ },
+ {
+  "id": "f4a3-precondition-no-throw",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "if (winjobNativeTestsRequired(platform, env)) throw",
+  "replace": "if (false) throw",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "a missing precondition fails the test"
+  ]
+ },
+ {
+  "id": "f4a3-precondition-any-os",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "if (winjobNativeTestsRequired(platform, env)) throw",
+  "replace": "if (env.GITHUB_ACTIONS === 'true') throw",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "a missing precondition skips"
+  ]
+ },
+ {
+  "id": "f4a2-label-check-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "else problems.push(`a \":\" that closes no \"?\" in its statement, a label or a bit-field (token ${k})`)",
+  "replace": "else void k",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a label in front of a declaration"
+  ]
+ },
+ {
+  "id": "f4a2-open-question-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if ((t.text === ';' || t.text === '{' || t.text === '}') && questions > 0) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a label after a"
+  ]
+ },
+ {
+  "id": "f4a2-comma-stops-at-colon",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "} else if (depth === 0 && (t === ';' || t === '{')) break",
+  "replace": "} else if (depth === 0 && (t === ';' || t === '{' || t === ':')) break",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "follows a .: in an initializer"
+  ]
+ },
+ {
+  "id": "f4a2-declared-elsewhere-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "for (const k of declaredAt[fn] ?? []) if (k !== defs[0])",
+  "replace": "for (const k of declaredAt[fn] ?? []) if (false)",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a parameter that redeclares a local function"
+  ]
+ },
+ {
+  "id": "f4a2-declared-not-recorded",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (declared && LOCAL_FUNCTIONS.includes(name)) (declaredAt[name] ??= []).push(k)",
+  "replace": "void 0",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a block-scope declaration of a local function"
+  ]
+ },
+ {
+  "id": "f4a2-definition-pin-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (defs.length !== 1) problems.push(`${fn} must be defined once",
+  "replace": "if (false) problems.push(`${fn} must be defined once",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "defined with another signature"
+  ]
+ },
+ {
+  "id": "f4a2-prototype-allowed",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "for (const k of declaredAt[fn] ?? []) if (k !== defs[0])",
+  "replace": "for (const k of declaredAt[fn] ?? []) if (k !== defs[0] && tokens[k + 1]?.text !== '(')",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a file-scope prototype of a local function"
+  ]
+ },
+ {
+  "id": "f4a2-fsutil-ungated",
+  "file": "tests/electron/winJob.test.ts",
+  "find": "if (!winjobNativeTestsRequired(platform, env)) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/electron/winJob.test.ts",
+   "-t",
+   "runs fsutil only on Windows under GitHub Actions"
+  ]
+ },
+ {
+  "id": "f4a2-depth-check-off",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "k >= before && depthAt[k - before] === 0 &&",
+  "replace": "k >= before &&",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "a local function defined inside a block"
+  ]
+ },
+ {
+  "id": "f4a2-attribute-allowed",
+  "file": "tests/electron/winjobStatic.test.ts",
+  "find": "if (t.text === '[' && next === '[') problems.push(",
+  "replace": "if (false) problems.push(",
+  "tests": [
+   "tests/electron/winjobStatic.test.ts",
+   "-t",
+   "an attribute$"
+  ]
+ }
+]
