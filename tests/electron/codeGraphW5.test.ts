@@ -23,9 +23,11 @@ const hang = vi.hoisted(() => ({
   on: null as string | null,
   fail: null as string | null,
   gone: null as string | null,
+  goneBut: null as string | null,
   holdAccess: null as { hit: () => void; release: Promise<void> } | null,
   holdReal: null as { hit: () => void; release: Promise<void> } | null,
   holdDir: null as { at: string; hit: () => void; release: Promise<void> } | null,
+  holdStat: null as { at: string; hit: () => void; release: Promise<void> } | null,
   throwReal: false,
   asIs: null as string | null,
   noDir: null as string | null,
@@ -47,11 +49,15 @@ vi.mock('fs/promises', async (importOriginal) => {
     })()
   }) as typeof m.realpath
   // Under `hang.fail`, a folder that is there but whose stat is denied: a spelling not known to be the same folder.
-  // Under `hang.gone`, a folder that is not there (on Windows and macOS a case spelling of a folder always is).
+  // Under `hang.gone`, a folder that is not there (on Windows and macOS a case spelling of a folder always is); a stat
+  // under `hang.goneBut` is let through (the saved graphs' folder, on a drive taken out: W7-5).
   const under = (at: string | null, p: unknown): boolean => at !== null && String(p).startsWith(at)
   const fail = (code: string): Promise<never> => Promise.reject(Object.assign(new Error(code), { code }))
+  // `hang.holdStat` holds the stat of each path under its `at` (a claim's check of a spelling) until it is released.
   const stat = (async (p: string, ...r: unknown[]) => {
-    return hung(p) ? new Promise(() => {}) : under(hang.gone, p) ? fail('ENOENT')
+    const hold = hang.holdStat
+    if (hold !== null && under(hold.at, p)) { hold.hit(); await hold.release }
+    return hung(p) ? new Promise(() => {}) : under(hang.gone, p) && !under(hang.goneBut, p) ? fail('ENOENT')
       : under(hang.fail, p) ? fail('EACCES') : (m.stat as any)(p, ...r)
   }) as typeof m.stat
   // `hang.holdAccess` holds the check that a folder is gone until it is released.
@@ -101,6 +107,8 @@ import {
   graphSweeping,
   activeProjectKey,
   activateAfter,
+  oneFolder,
+  _savesUnderWay,
   CODE_GRAPH_VERSION,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
@@ -119,9 +127,11 @@ afterEach(() => {
   hang.on = null
   hang.fail = null
   hang.gone = null
+  hang.goneBut = null
   hang.holdAccess = null
   hang.holdReal = null
   hang.holdDir = null
+  hang.holdStat = null
   hang.throwReal = false
   hang.asIs = null
   hang.noDir = null
@@ -152,6 +162,8 @@ const names = (key: string): string[] => codeSymbols('', 50, key).map((s) => s.n
 const savedPath = (key: string): string => path.join(gdir, `code-graph-${key}.json`)
 const saved = (key: string): { version?: number; root?: string; symbols: Array<{ name: string }>; imports: Array<[string, string[]]> } =>
   JSON.parse(fs.readFileSync(savedPath(key), 'utf8'))
+/** The device of `at`, as a saved graph records it (W7-4). */
+const devOf = (at: string): string => String(fs.statSync(at, { bigint: true }).dev)
 /** A saved symbol record as a build writes one. */
 const rec = (file: string, name: string, line = 1) =>
   ({ id: `${file}#${name}@${line}`, name, kind: 'function', file, startLine: line, endLine: line, lang: 'typescript', refs: [] })
@@ -393,6 +405,96 @@ describe('W5-5: a legacy graph whose key names more than one folder is set aside
     await codeGraphReady()
     await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(root))
     expect({ names: names(key), stale: graphStale(key) }).toEqual({ names: ['alpha'], stale: true })
+  })
+})
+
+describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves nothing behind', () => {
+  /** `proj` built and saved once; the spies are restored by the caller. */
+  async function savedProj(): Promise<string> {
+    const root = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const key = graphKeyForRoot(root)
+    initCodeGraph(gdir)
+    await buildCodeGraph({ root, listFiles: async () => [path.join(root, 'a.ts')], readFile: read }, key)
+    await vi.waitFor(() => expect(fs.existsSync(savedPath(key))).toBe(true))
+    return key
+  }
+  const eperm = (): Promise<never> => Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+  const temps = (): string[] => fs.readdirSync(gdir).filter((n) => n.endsWith('.tmp'))
+
+  it('two saves of one key asked for at once run one after the other: write, rename, write, rename', async () => {
+    const key = await savedProj()
+    const write = vi.spyOn(fs.promises, 'writeFile')
+    const rename = vi.spyOn(fs.promises, 'rename')
+    try {
+      await Promise.all([persistCodeGraph(key), persistCodeGraph(key)])
+      const order = [
+        ...write.mock.invocationCallOrder.map((n) => [n, 'write'] as const),
+        ...rename.mock.invocationCallOrder.map((n) => [n, 'rename'] as const),
+      ].sort((a, b) => a[0] - b[0]).map(([, what]) => what)
+      expect(order).toEqual(['write', 'rename', 'write', 'rename'])
+    } finally {
+      write.mockRestore()
+      rename.mockRestore()
+    }
+    expect(temps()).toEqual([])
+  })
+
+  it('a save whose rename fails (EPERM) leaves no temp file, and the graph saved before it stays', async () => {
+    const key = await savedProj()
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    try {
+      await persistCodeGraph(key)
+    } finally {
+      rename.mockRestore()
+    }
+    expect({ temps: temps(), names: saved(key).symbols.map((s) => s.name) }).toEqual({ temps: [], names: ['alpha'] })
+  })
+
+  it('pin: a save that fails does not stop the next save of its key: that one lands', async () => {
+    const key = await savedProj()
+    fs.rmSync(savedPath(key))
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    try {
+      await Promise.all([persistCodeGraph(key), persistCodeGraph(key)])
+    } finally {
+      rename.mockRestore()
+    }
+    expect(saved(key).symbols.map((s) => s.name)).toEqual(['alpha'])
+  })
+
+  it('a save asked for while an earlier save of its key is under way waits for it, after a save before both has settled', async () => {
+    const key = await savedProj()
+    const realWrite = fs.promises.writeFile
+    let release: (() => void) | undefined
+    let n = 0
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((...a: Parameters<typeof realWrite>) =>
+      ++n === 2 ? new Promise<void>((r) => { release = () => r(realWrite(...a)) }) : realWrite(...a)) as typeof realWrite)
+    try {
+      const first = persistCodeGraph(key)
+      const second = persistCodeGraph(key) // its write is held
+      await first
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+      const third = persistCodeGraph(key)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(write).toHaveBeenCalledTimes(2) // the third waits for the second
+      release!()
+      await Promise.all([second, third])
+      expect({ writes: write.mock.calls.length, temps: temps() }).toEqual({ writes: 3, temps: [] })
+    } finally {
+      release?.()
+      write.mockRestore()
+    }
+  })
+
+  it('once its saves have settled, a key keeps no entry in the saves under way', async () => {
+    const key = await savedProj()
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    try {
+      await Promise.all([persistCodeGraph(key), persistCodeGraph(key), persistCodeGraph(key)])
+    } finally {
+      rename.mockRestore()
+    }
+    expect(_savesUnderWay()).toBe(0)
   })
 })
 
@@ -1158,7 +1260,8 @@ describe('W6-4: a saved graph whose folder is gone is forgotten, not rebuilt at 
     const gone = path.join(base, 'gone')
     const key = graphKeyForRoot(gone)
     const a = path.join(gone, 'a.ts')
-    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: gone, symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    // Saved with the device its folder was on (W7-4: a graph with none is kept until its file is old).
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: gone, dev: devOf(base), symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
     const first = vi.fn(async (_root: string) => {})
     initCodeGraph(gdir, { rebuild: first })
     await vi.waitFor(() => expect(fs.existsSync(savedPath(key))).toBe(false))
@@ -1220,5 +1323,266 @@ describe('W6-5: temp files an earlier process left are removed at load', () => {
     // The denied stat rejects at once; the other orphan's real stat and unlink finish only after that.
     await vi.waitFor(() => expect(fs.existsSync(orphan)).toBe(false))
     expect(fs.existsSync(denied)).toBe(true)
+  })
+})
+
+// WP6 fix round 7.
+describe("W7-1: a watched folder's full re-sweep never moves the active project", () => {
+  /** P built by the user (P is active), and a watched folder C beside it. */
+  async function pThenC(): Promise<{ c: string; keyP: string; keyC: string }> {
+    const p = folder('p', { 'p.ts': fn('pFn') })
+    const c = folder('c', { 'c.ts': fn('cFn') })
+    const keyP = graphKeyForRoot(p)
+    initCodeGraph(gdir)
+    await buildCodeGraph({ root: p, listFiles: async () => [path.join(p, 'p.ts')], readFile: read }, keyP)
+    return { c, keyP, keyC: graphKeyForRoot(c) }
+  }
+
+  it("C's watcher re-sweeps it (more than 2048 changes, or a clone into its .cache): C is built, and a search with no project answers from P", async () => {
+    const { c, keyP, keyC } = await pThenC()
+    await reindexWatchedChange(c, [], read)
+    expect({ built: names(keyC), active: activeProjectKey(), search: codeSymbols('', 50).map((s) => s.name) })
+      .toEqual({ built: ['cFn'], active: keyP, search: ['pFn'] })
+  })
+
+  it("an edit to C, which has no graph, builds all of C: a search with no project answers from P", async () => {
+    const { c, keyP, keyC } = await pThenC()
+    await reindexWatchedChange(c, ['c.ts'], read)
+    expect({ built: names(keyC), active: activeProjectKey(), search: codeSymbols('', 50).map((s) => s.name) })
+      .toEqual({ built: ['cFn'], active: keyP, search: ['pFn'] })
+  })
+
+  it('reindexRepoGraph of C builds it as a background build: the active project stays P', async () => {
+    const { c, keyP, keyC } = await pThenC()
+    expect(await reindexRepoGraph(c)).toEqual({ files: 1, symbols: 1, edges: 0 })
+    expect({ built: names(keyC), active: activeProjectKey() }).toEqual({ built: ['cFn'], active: keyP })
+  })
+})
+
+describe('W7-2: an edit still being read when a build ends with nothing installed is not lost', () => {
+  /** A git folder `proj` with a.ts, a user build of it whose listing is held by `g` and then gives `list()`, and b.ts
+   *  made there and reported by its watcher, whose read of b.ts is held by `r`. */
+  async function editRead(list: () => Promise<string[]>) {
+    const root = folder('proj', { 'a.ts': fn('alpha') })
+    const key = graphKeyForRoot(root)
+    initCodeGraph(gdir)
+    const g = gate()
+    const build = buildCodeGraph({ root, listFiles: async () => { g.hit(); await g.release; return list() }, readFile: read }, key)
+    await g.reached
+    fs.writeFileSync(path.join(root, 'b.ts'), fn('beta'))
+    execFileSync('git', ['add', '-A'], { cwd: root })
+    const r = gate()
+    const watched = reindexWatchedChange(root, ['b.ts'], async (f) => { r.hit(); await r.release; return read(f) })
+    await r.reached // the edit was decided while the build fills, and is being read
+    return { root, key, g, build, r, watched }
+  }
+
+  it('the build lists nothing and ends while b.ts is read: the edit then starts the full build of the folder', async () => {
+    const { root, key, g, build, r, watched } = await editRead(async () => [])
+    g.open()
+    await build // nothing installed, and no edit had reached its fill yet: it replays none
+    expect(names(key)).toEqual([])
+    r.open()
+    await watched
+    expect({ names: names(key), listed: listing.calls }).toEqual({ names: ['alpha', 'beta'], listed: [root] })
+  })
+
+  it('pin: an edit applied while the build still fills reaches its graph: no second build', async () => {
+    const { root, key, g, build, r, watched } = await editRead(async () => [path.join(base, 'proj', 'a.ts')])
+    r.open()
+    await watched
+    g.open()
+    await build
+    await new Promise((res) => setTimeout(res, 50))
+    expect({ names: names(key), listed: listing.calls }).toEqual({ names: ['alpha', 'beta'], listed: [] })
+  })
+})
+
+describe('W7-4: a saved graph is removed only when its folder was removed from a volume that is there', () => {
+  /** A saved graph of this format of the folder `at`, which is not there, recording the device `dev` (none if undefined). */
+  function savedGone(at: string, dev: string | undefined): string {
+    const key = graphKeyForRoot(at)
+    const a = path.join(at, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: at, ...(dev === undefined ? {} : { dev }), symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    return key
+  }
+  /** Loads the saved graphs with a rebuild of `at` that builds nothing (and calls `then`), and lets the load decide. */
+  async function loadAndSettle(at: string, then: () => void = () => {}): Promise<void> {
+    const rebuild = vi.fn(async (_root: string) => { then() })
+    initCodeGraph(gdir, { rebuild })
+    await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(at))
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  /** `proj` built and saved. */
+  async function builtProj(): Promise<{ root: string; key: string }> {
+    const root = folder('proj', { 'a.ts': fn('alpha') })
+    const key = graphKeyForRoot(root)
+    initCodeGraph(gdir)
+    await buildCodeGraph({ root, listFiles: async () => [path.join(root, 'a.ts')], readFile: read }, key)
+    await vi.waitFor(() => expect(fs.existsSync(savedPath(key))).toBe(true))
+    return { root, key }
+  }
+
+  it('a build saves the device its folder is on with the graph', async () => {
+    const { root, key } = await builtProj()
+    expect((saved(key) as { dev?: string }).dev).toBe(devOf(root))
+  })
+
+  it("its folder is gone and the folder above it is on another device (an unmounted volume's mount point, there and empty): kept", async () => {
+    const mount = path.join(base, 'mnt')
+    fs.mkdirSync(mount)
+    const gone = path.join(mount, 'proj')
+    const key = savedGone(gone, String(BigInt(devOf(mount)) + 1n))
+    await loadAndSettle(gone)
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it('the drive or share it was on is not there (no folder above it is): kept', async () => {
+    const gone = path.join(base, 'gone')
+    const key = savedGone(gone, devOf(base))
+    await loadAndSettle(gone, () => { hang.gone = path.parse(gone).root })
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it('its folder is gone and the folder above it cannot be read (EACCES): kept, as a root it cannot read is no proof the folder was removed', async () => {
+    const locked = path.join(base, 'locked')
+    const gone = path.join(locked, 'proj')
+    const key = savedGone(gone, devOf(base)) // the device the graph recorded: removed, were the folder above readable
+    await loadAndSettle(gone, () => { hang.gone = gone; hang.fail = locked })
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it('a graph with no device recorded (saved before this round) whose folder is gone: kept', async () => {
+    const gone = path.join(base, 'gone')
+    const key = savedGone(gone, undefined)
+    await loadAndSettle(gone)
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it('pin: its folder was removed from the device recorded with it: the saved graph is removed', async () => {
+    const gone = path.join(base, 'gone')
+    const key = savedGone(gone, devOf(base))
+    await loadAndSettle(gone)
+    expect(fs.existsSync(savedPath(key))).toBe(false)
+  })
+
+  it('pin: a project built and saved, then deleted: the next load removes its saved graph', async () => {
+    const { root, key } = await builtProj()
+    fs.rmSync(root, { recursive: true, force: true })
+    await loadAndSettle(root)
+    expect(fs.existsSync(savedPath(key))).toBe(false)
+  })
+
+  it('pin: the device is the volume\'s: two folders of one volume record one device', () => {
+    const a = folder('a', {}, false)
+    expect({ same: devOf(a) === devOf(gdir), zero: devOf(a) === '0' }).toEqual({ same: true, zero: false })
+  })
+})
+
+describe('W7-3: oneFolder asks the disk whether two spellings are one folder', () => {
+  it('two spellings of one folder are one folder; two folders are not', async () => {
+    const a = folder('one', {}, false)
+    const b = folder('two', {}, false)
+    const again = `${a}${path.sep}..${path.sep}${path.basename(a)}`
+    expect({ same: await oneFolder(a, again), apart: await oneFolder(a, b) }).toEqual({ same: true, apart: false })
+  })
+})
+
+describe('W7-5: a legacy graph has no device recorded: kept while its folder is gone, until its file is 30 days old', () => {
+  const DAY = 24 * 3_600_000
+  /** A legacy graph (no format, no root, no device) of the folder `gone`, which is not there, saved `age` ago. */
+  function legacyGone(age: number): { gone: string; key: string } {
+    const gone = path.join(base, 'gone')
+    const key = graphKeyForRoot(gone)
+    const a = path.join(gone, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    const t = (Date.now() - age) / 1000
+    fs.utimesSync(savedPath(key), t, t)
+    return { gone, key }
+  }
+
+  it('pin: saved a day ago: kept', async () => {
+    const { key } = legacyGone(DAY)
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it('saved 31 days ago, its folder gone from a volume that is there: removed, and the next load has nothing of it', async () => {
+    const { key } = legacyGone(31 * DAY)
+    const rebuild = vi.fn(async (_root: string) => {})
+    initCodeGraph(gdir, { rebuild })
+    await vi.waitFor(() => expect(fs.existsSync(savedPath(key))).toBe(false))
+    initCodeGraph(gdir, { rebuild })
+    await codeGraphReady()
+    expect({ names: names(key), built: rebuild.mock.calls.length }).toEqual({ names: [], built: 0 })
+  })
+
+  it('pin: saved 31 days ago, the drive or share it was on not there: kept', async () => {
+    const { gone, key } = legacyGone(31 * DAY)
+    hang.gone = path.parse(gone).root
+    hang.goneBut = gdir // its age can be read: only the drive decides
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+
+  it("saved 31 days ago, its folder on a volume not mounted whose mount point is there and empty (POSIX): removed, as no device was recorded to tell", async () => {
+    const mount = path.join(base, 'mnt')
+    fs.mkdirSync(mount)
+    const gone = path.join(mount, 'proj')
+    const key = graphKeyForRoot(gone)
+    const a = path.join(gone, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ symbols: [rec(a, 'alpha')], imports: [[a, []]] }))
+    const t = (Date.now() - 31 * DAY) / 1000
+    fs.utimesSync(savedPath(key), t, t)
+    initCodeGraph(gdir)
+    await vi.waitFor(() => expect(fs.existsSync(savedPath(key))).toBe(false)) // one build once the volume is back
+  })
+
+  it('pin: saved 29 days ago, its folder gone from a volume that is there: kept', async () => {
+    const { key } = legacyGone(29 * DAY)
+    initCodeGraph(gdir)
+    await codeGraphReady()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(fs.existsSync(savedPath(key))).toBe(true)
+  })
+})
+
+describe('W7-6: an Import Memory mid-build never makes a case-variant sibling the active project', () => {
+  it("the build's claim passes after a reload gave the key to a sibling: the sibling is never active, and the build is refused", async () => {
+    // `proj` is built; `Proj` (the same folder) claimed the key first; `PROJ` (another folder) is named by the reload.
+    const lower = folder('proj', { 'a.ts': fn('alpha') }, false)
+    const mid = path.join(base, 'Proj')
+    const sib = path.join(base, 'PROJ')
+    if (process.platform === 'linux') {
+      fs.symlinkSync(lower, mid) // one folder under two spellings, as on a disk that folds case
+      fs.mkdirSync(sib)
+      fs.writeFileSync(path.join(sib, 'a.ts'), fn('upper'))
+      foldCase()
+    }
+    const key = graphKeyForRoot(lower)
+    expect([graphKeyForRoot(mid), graphKeyForRoot(sib)]).toEqual([key, key])
+    initCodeGraph(gdir)
+    await openedInPane(mid) // `Proj` claims the key
+    const gs = gate()
+    hang.holdStat = { at: mid, hit: gs.hit, release: gs.release } // the claim's check that `Proj` is `proj`, held
+    const gl = gate()
+    const build = buildCodeGraph({ root: lower, listFiles: async () => { gl.hit(); await gl.release; return [path.join(lower, 'a.ts')] }, readFile: read }, key)
+    await gs.reached
+    hang.holdStat = null
+    const a = path.join(sib, 'a.ts')
+    fs.writeFileSync(savedPath(key), JSON.stringify({ version: CODE_GRAPH_VERSION, root: sib, symbols: [rec(a, 'upper')], imports: [[a, []]] }))
+    initCodeGraph(gdir) // Import Memory: the reloaded graph names `PROJ`
+    await codeGraphReady()
+    hang.fail = sib // `PROJ` is there, and not known to be `proj`
+    gs.open() // the claim passes: `Proj` is `proj`
+    await gl.reached // the build lists its folder
+    expect({ active: activeProjectKey(), search: codeSymbols('', 50).map((s) => s.name) }).toEqual({ active: '', search: [] })
+    gl.open()
+    expect((await build).caseVariantOf).toBe('PROJ')
+    expect({ active: activeProjectKey(), names: names(key) }).toEqual({ active: '', names: ['upper'] })
   })
 })
