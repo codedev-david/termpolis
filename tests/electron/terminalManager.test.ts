@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { join } from 'path'
 
 // --- Mocks ---
 
@@ -34,7 +35,12 @@ vi.mock('child_process', async (importOriginal) => {
   return { ...actual, execSync: vi.fn() }
 })
 // What the OS says runs in a terminal is shellAlone.test.ts's; here, only whose question it gets.
-vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true) }))
+vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })) }))
+// The agent proof as it is, its two OS-weighing calls watched: which shell pid terminalManager hands each (the contract proof-13 rests on).
+vi.mock('../../src/main/agentProof', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/agentProof')>()
+  return { ...real, observeHolder: vi.fn(real.observeHolder), announceClaim: vi.fn(real.announceClaim) }
+})
 
 const { existsSync, writeFileSync } = await import('fs')
 const { execSync } = await import('child_process')
@@ -55,11 +61,20 @@ const {
   getTerminalPid,
   getTerminalSize,
   terminalShellAlone,
+  shellAloneSince,
   computeWindowsPty,
   isShellInForeground,
   terminalLumopolis,
+  terminalPromptState,
+  terminalShellKind,
+  terminalInputHolder,
+  terminalBaselineReady,
+  noteTerminalWritten,
+  announceAgent,
+  BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
-const { shellAlone } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+const { observeHolder, announceClaim, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
 
 afterAll(async () => {
   const { rmSync } = await vi.importActual<typeof import('fs')>('fs')
@@ -99,7 +114,7 @@ describe('terminalManager', () => {
 
     expect(pty.spawn).toHaveBeenCalledWith(
       '/bin/bash',
-      ['--login'],
+      ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')],
       expect.objectContaining({
         name: 'xterm-256color',
         cols: 80,
@@ -118,15 +133,37 @@ describe('terminalManager', () => {
 
     expect(pty.spawn).toHaveBeenCalledWith(
       '/bin/bash',
-      ['--login'],
+      ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')],
       expect.objectContaining({ cwd: homedir() })
     )
   })
 
-  // 3. spawnTerminal passes --login for bash/zsh, empty for others
-  it('spawnTerminal passes --login args for bash', () => {
+  // 3. spawnTerminal passes --login for zsh, its rcfile for bash (which reads the login files for it), empty for others
+  it('spawnTerminal hands bash its rcfile in place of --login, and tells the rcfile it is a login shell (HOLD-C R8 H8-5)', () => {
     spawnTerminal('t3a', '/bin/bash', '/tmp', vi.fn())
-    expect(pty.spawn).toHaveBeenCalledWith('/bin/bash', ['--login'], expect.any(Object))
+    expect(pty.spawn).toHaveBeenCalledWith('/bin/bash', ['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')], expect.any(Object))
+    const env = vi.mocked(pty.spawn).mock.calls[0][2]?.env as Record<string, string>
+    expect(env.TERMPOLIS_BASH_LOGIN).toBe('1')
+    expect(env.TERMPOLIS_PROMPT_NONCE).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  // The real-shell tests' harness starts its bash with integrationLaunch too (realPtyHarness.test.ts): the two cannot drift apart.
+  it('spawnTerminal starts bash with exactly what integrationLaunch builds, its login flag included (HOLD-C R8)', async () => {
+    const { integrationLaunch } = await import('../../src/main/shellIntegration')
+    spawnTerminal('t3h', '/bin/bash', '/tmp', vi.fn())
+    const [, args, opts] = vi.mocked(pty.spawn).mock.calls[0]
+    const want = integrationLaunch('bash', ['--login'], join(USER_DATA, 'termpolis-bash.rc'))
+    expect(args).toEqual(want.args)
+    expect(want.login).toBe(true)
+    expect((opts?.env as Record<string, string>).TERMPOLIS_BASH_LOGIN).toBe('1')
+  })
+
+  it('spawnTerminal keeps --login, and sets no login flag, for bash started as sh (it reads no rcfile)', () => {
+    spawnTerminal('t3s', '/bin/sh', '/tmp', vi.fn())
+    const [file, args, opts] = vi.mocked(pty.spawn).mock.calls[0]
+    expect(file).toBe('/bin/sh')
+    expect(args).not.toContain('--rcfile')
+    expect(opts?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_BASH_LOGIN')
   })
 
   it('spawnTerminal passes --login args for zsh', () => {
@@ -154,9 +191,10 @@ describe('terminalManager', () => {
   it('spawnTerminal dot-sources the integration script for PowerShell', () => {
     spawnTerminal('si1', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '/tmp', vi.fn())
     const args = vi.mocked(pty.spawn).mock.calls[0][1] as string[]
-    expect(args[0]).toBe('-NoExit')
-    expect(args[1]).toBe('-Command')
-    expect(args[2]).toContain('termpolis-shell-integration.ps1')
+    expect(args[0]).toBe('-NoProfile') // the script runs the profiles, once the nonce is out of the environment (HOLD-C R8 H8-5)
+    expect(args[1]).toBe('-NoExit')
+    expect(args[2]).toBe('-Command')
+    expect(args[3]).toContain('termpolis-shell-integration.ps1')
   })
 
   it('keeps the integration script in Termpolis\'s data folder, never the temp dir', async () => {
@@ -165,15 +203,16 @@ describe('terminalManager', () => {
     const { join } = await vi.importActual<typeof import('path')>('path')
     spawnTerminal('si-dir', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '/tmp', vi.fn())
     const args = vi.mocked(pty.spawn).mock.calls[0][1] as string[]
-    expect(args[2]).toBe(`. '${join(USER_DATA, 'termpolis-shell-integration.ps1')}'`)
-    expect(args[2]).not.toContain(join(tmpdir(), 'termpolis-shell-integration.ps1'))
+    expect(args[3]).toBe(`. '${join(USER_DATA, 'termpolis-shell-integration.ps1')}'`)
+    expect(args[3]).not.toContain(join(tmpdir(), 'termpolis-shell-integration.ps1'))
   })
 
-  it('spawnTerminal gives bash a prompt hook without touching its argv', () => {
+  it('spawnTerminal gives bash a prompt hook, and its rcfile in place of --login', () => {
     spawnTerminal('si2', '/bin/bash', '/tmp', vi.fn())
     const call = vi.mocked(pty.spawn).mock.calls[0]
-    // --login must survive: losing it would stop the user's profile from loading.
-    expect(call[1]).toEqual(['--login'])
+    // --login goes only because the rcfile reads the login files when TERMPOLIS_BASH_LOGIN says so: the profile still loads.
+    expect(call[1]).toEqual(['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')])
+    expect((call[2]?.env as Record<string, string>).TERMPOLIS_BASH_LOGIN).toBe('1')
     expect((call[2]?.env as Record<string, string>).PROMPT_COMMAND).toContain(']7;file://')
   })
 
@@ -315,12 +354,97 @@ describe('terminalManager', () => {
   it('asks what runs in a terminal of the shell it started there, by its pid', async () => {
     spawnTerminal('alone-1', '/bin/zsh', '/tmp', vi.fn())
     expect(await terminalShellAlone('alone-1')).toBe(true)
-    expect(shellAlone).toHaveBeenCalledWith(12345, '/bin/zsh')
+    expect(shellAlone).toHaveBeenCalledWith(12345, '/bin/zsh', process.platform, false)
+    // A fresh read when the switch asks before a key (HOLD-C R4, H4-2), never one shared from the last moments.
+    expect(await terminalShellAlone('alone-1', true)).toBe(true)
+    expect(shellAlone).toHaveBeenLastCalledWith(12345, '/bin/zsh', process.platform, true)
   })
 
   it('has no answer for a terminal it has no process for', async () => {
     expect(await terminalShellAlone('no-such-terminal')).toBeNull()
     expect(shellAlone).not.toHaveBeenCalled()
+  })
+
+  // HOLD-C R1 F2: the usage-limit look never asks the OS (endpoint security reads a process query on a timer as discovery), but it
+  // reads the last answer an ask that something needed got (a switch, the model switch, a submit): with when it was asked, for that
+  // terminal's own shell, and only an answer the OS gave.
+  it('keeps the OS\'s last answer for the terminal\'s shell, with when it was asked, and gives it only for an ask since the time named', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(5000)
+    spawnTerminal('alone-2', '/bin/zsh', '/tmp', vi.fn())
+    expect(shellAloneSince('alone-2', 0)).toBeNull()
+    vi.mocked(shellAlone).mockResolvedValueOnce(true)
+    await terminalShellAlone('alone-2')
+    expect(shellAloneSince('alone-2', 5000)).toBe(true)
+    expect(shellAloneSince('alone-2', 5001)).toBeNull()
+    // "Still running" is kept too; "can't tell" keeps the answer before it.
+    now.mockReturnValue(6000)
+    vi.mocked(shellAlone).mockResolvedValueOnce(false)
+    await terminalShellAlone('alone-2')
+    expect(shellAloneSince('alone-2', 5500)).toBe(false)
+    now.mockReturnValue(7000)
+    vi.mocked(shellAlone).mockResolvedValueOnce(null)
+    await terminalShellAlone('alone-2')
+    expect(shellAloneSince('alone-2', 5500)).toBe(false)
+    expect(shellAloneSince('no-such-terminal', 0)).toBeNull()
+    now.mockRestore()
+  })
+
+  // HOLD-C R5 H5-1W/U: who holds the terminal's input is asked of the OS for that terminal's own shell, its pts named where the pty has one.
+  it('terminalBaselineReady is true at once off Windows: only Windows proves an agent by its console baseline', async () => {
+    const was = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      spawnTerminal('bl-unix', '/bin/zsh', '/tmp', vi.fn())
+      expect(await terminalBaselineReady('bl-unix', 5000)).toBe('ready')
+      killTerminal('bl-unix')
+    } finally {
+      Object.defineProperty(process, 'platform', was)
+    }
+  })
+
+  it('asks the OS who holds the terminal\'s input, for its own shell and pts; null with no such terminal or no pid', async () => {
+    spawnTerminal('holder-1', '/bin/zsh', '/tmp', vi.fn())
+    vi.mocked(inputHolder).mockClear()
+    // Stamped with the proof epoch the ask began at (HOLD-C R8 H8-1): an answer from before a prompt moves no proof on.
+    expect(await terminalInputHolder('holder-1')).toEqual({ shell: true, epoch: 0 })
+    expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', null, process.platform)
+    const pts = mockPty as unknown as { ptsName?: string }
+    try {
+      pts.ptsName = '/dev/pts/7'
+      await terminalInputHolder('holder-1')
+      expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', '/dev/pts/7', process.platform)
+      // A pty whose pts can't be read is asked with none (the OS then can't tell on Unix).
+      Object.defineProperty(pts, 'ptsName', { configurable: true, get: () => { throw new Error('gone') } })
+      await terminalInputHolder('holder-1')
+      expect(vi.mocked(inputHolder)).toHaveBeenLastCalledWith(12345, '/bin/zsh', null, process.platform)
+    } finally {
+      delete pts.ptsName
+    }
+    vi.mocked(inputHolder).mockClear()
+    expect(await terminalInputHolder('no-such-terminal')).toBeNull()
+    mockPty.pid = 0
+    try {
+      expect(await terminalInputHolder('holder-1')).toBeNull()
+    } finally {
+      mockPty.pid = 12345
+    }
+    expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+  })
+
+  it('gives no answer the OS gave for a shell the terminal no longer runs, or one asked before it started', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(5000)
+    spawnTerminal('alone-3', '/bin/zsh', '/tmp', vi.fn())
+    let answer!: (alone: boolean) => void
+    vi.mocked(shellAlone).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const asked = terminalShellAlone('alone-3')
+    // The terminal is closed and opened again under the same id while the OS answers: that answer was for the shell before.
+    killTerminal('alone-3')
+    spawnTerminal('alone-3', '/bin/zsh', '/tmp', vi.fn())
+    answer(true)
+    await asked
+    expect(shellAloneSince('alone-3', 0)).toBeNull()
+    killTerminal('alone-3')
+    now.mockRestore()
   })
 
   // 6. killTerminal handles non-existent terminal gracefully
@@ -732,11 +856,202 @@ describe('terminalManager', () => {
       // PowerShell is the one shell with no environment-side prompt hook, so the
       // directory reporter has to be dot-sourced from argv. -NoExit is what keeps the
       // session interactive after the script runs.
-      expect(call[1][0]).toBe('-NoExit')
-      expect(call[1][1]).toBe('-Command')
-      expect(call[1][2]).toContain('termpolis-shell-integration.ps1')
+      expect(call[1][0]).toBe('-NoProfile')
+      expect(call[1][1]).toBe('-NoExit')
+      expect(call[1][2]).toBe('-Command')
+      expect(call[1][3]).toContain('termpolis-shell-integration.ps1')
       const env = (call[2]?.env as Record<string, string>)
       expect(env.PATH).toContain('C:\\Windows\\System32\\WindowsPowerShell\\v1.0')
+    })
+
+    // HOLD-C R4 (H4-3): each integrated shell is given its own nonce, and only a prompt mark carrying it is read as the shell's.
+    it('a shell is started with its own prompt nonce, and only a mark that carries it reaches the terminal as one', () => {
+      const onData = vi.fn()
+      spawnTerminal('sv-pn', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', onData)
+      const env = lastCall()[2]!.env as Record<string, string>
+      const nonce = env.TERMPOLIS_PROMPT_NONCE
+      expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+      const out = mockPty.onData.mock.calls.at(-1)![0]
+      out('$ \x1b]7378;' + nonce + '\x07')
+      out('\x1b]7378;' + '0'.repeat(32) + '\x07')
+      const seen = onData.mock.calls.map((c) => c[0]).join('')
+      // Its own mark becomes the verified one; any other is never passed on as a mark.
+      expect(seen.startsWith('$ \x1b]7378;' + 'v'.repeat(32) + '\x07')).toBe(true)
+      expect(seen).not.toContain('\x1b]7378;' + '0'.repeat(32))
+    })
+
+    // HOLD-C R5 (Opus R5 1, H5-2): bash is given the nonce too (R4 gave it none, so its marks were void and no shell key could go out),
+    // and cmd's is in its PROMPT, out of the environment. A line is entered only by an accepted mark, never a line feed (HOLD-C R6: ConPTY
+    // can bring the line break before a prompt after its mark); cmd's own PROMPT carries its folder.
+    it('Git Bash is started with its prompt nonce and a mark that carries it is read as the shell\'s (Opus R5 1); cmd gets none (R7 H7-3)', () => {
+      spawnTerminal('sv-pn-bash', 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\tmp', vi.fn())
+      const env = lastCall()[2]!.env as Record<string, string>
+      const nonce = env.TERMPOLIS_PROMPT_NONCE
+      expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+      // The rcfile takes the nonce before ~/.bashrc runs (HOLD-C R8 H8-5): PROMPT_COMMAND only keeps it out of the environment.
+      expect(env.PROMPT_COMMAND).toContain('builtin unset TERMPOLIS_PROMPT_NONCE')
+      expect(env.PROMPT_COMMAND).not.toContain('${TERMPOLIS_PROMPT_NONCE-}')
+      expect(lastCall()[1][0]).toBe('--rcfile')
+      expect(env.PROMPT_COMMAND).toContain(String.raw`\e]7378;${'$'}{__termpolis_pn}${'$'}{__termpolis_ht}\a`)
+      expect(env.PROMPT_COMMAND).not.toContain(nonce)
+      expect(terminalShellKind('sv-pn-bash')).toBe('bash')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 0, entered: false, hooked: false, continuation: false })
+      const out = mockPty.onData.mock.calls.at(-1)![0]
+      out('R5-ok\x1b]7378;' + nonce + ';H\x07\r\n$ ')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false, hooked: true, continuation: false })
+      out('ls\r\n')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: false, hooked: true, continuation: false })
+      out('\x1b]7378;' + nonce + ';C\x07')
+      expect(terminalPromptState('sv-pn-bash')).toEqual({ marks: 1, entered: true, hooked: true, continuation: false })
+      // A continuation mark (R7 H7-2) is the latest: the shell waits for the rest of a line.
+      out('for x in 1; do\r\n> \x1b]7378;' + nonce + ';2\x07')
+      expect(terminalPromptState('sv-pn-bash')).toMatchObject({ continuation: true })
+
+      spawnTerminal('sv-pn-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
+      const cenv = lastCall()[2]!.env as Record<string, string>
+      expect(cenv).not.toHaveProperty('TERMPOLIS_PROMPT_NONCE')
+      expect(cenv.PROMPT).not.toContain('7378')
+      expect(terminalShellKind('sv-pn-cmd')).toBe('cmd')
+      // A terminal it doesn't know, or one with integration off: no state, so no key.
+      expect(terminalPromptState('nope')).toBeNull()
+      expect(terminalShellKind('nope')).toBeNull()
+    })
+
+    // HOLD-C R8 H8-7 (e), Windows soak 46323573837: a launch types its agent only once the prompt's console reading has the shell alone.
+    describe('terminalBaselineReady: a launch waits for the console baseline at the prompt', () => {
+      const ALONE = { shell: true, pids: [12345], own: 1 }
+      const markOf = (nonce: string, suffix = ''): string => `\x1b]7378;${nonce}${suffix}\x07`
+      function pwsh(id: string): { out: (s: string) => void; nonce: string } {
+        spawnTerminal(id, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', vi.fn())
+        const nonce = (lastCall()[2]!.env as Record<string, string>).TERMPOLIS_PROMPT_NONCE
+        return { out: mockPty.onData.mock.calls.at(-1)![0], nonce }
+      }
+      const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+
+      it('resolves ready once the prompt\'s own reading shows the shell alone, and asks the OS nothing itself', async () => {
+        let answer!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
+        const { out, nonce } = pwsh('bl-1')
+        vi.mocked(inputHolder).mockClear()
+        let done: string | null = null
+        void terminalBaselineReady('bl-1', 5000).then((v) => { done = v })
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBeNull()
+        expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+        out(`PS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBeNull()
+        answer(ALONE)
+        await new Promise((r) => setTimeout(r, 120))
+        expect(done).toBe('ready')
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
+        killTerminal('bl-1')
+      })
+
+      it('timeout after its cap where the reading shows more than the shell, or a line was already accepted at the prompt', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-2')
+        out(markOf(nonce, ';H'))
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('timeout')
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('ready')
+        out(markOf(nonce, ';C'))
+        expect(await terminalBaselineReady('bl-2', 150)).toBe('timeout')
+        killTerminal('bl-2')
+      })
+
+      // The launch's own Enter (its flush) written after the prompt came: that prompt is not where the agent's line lands, the next one is.
+      it('waits past a write made after the prompt for the next prompt and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-4')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('ready')
+        writeToTerminal('bl-4', '\r')
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('timeout')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-4', 150)).toBe('ready')
+        killTerminal('bl-4')
+      })
+
+      // Windows soak 46326630435 (agy announce 409): on Windows the launch's Enter goes down the direct typing line, written by the pty host
+      // and only told to main after (index.ts handleTerminalWrite, written). Uncounted, the wait took the prompt before that Enter for the
+      // one the agent's line lands at, and the Enter's own prompt then reset the agent proof.
+      it('a write the pty host made itself counts like one main made: it waits past it for the next prompt and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-5')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
+        const writes = mockPty.write.mock.calls.length
+        noteTerminalWritten('bl-5')
+        expect(mockPty.write.mock.calls.length).toBe(writes)
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('timeout')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
+        noteTerminalWritten('no-such-terminal')
+        killTerminal('bl-5')
+      })
+
+      it('a Try again after the user typed at the card waits for a prompt printed after the user\'s last key, and its reading', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-6')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
+        // The user types a half line, by the direct typing line and by main's: no prompt since, so no reading for it.
+        noteTerminalWritten('bl-6')
+        writeToTerminal('bl-6', 'dir')
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
+        // They run it: the shell answers and prints its prompt, read with the shell alone.
+        writeToTerminal('bl-6', '\r')
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
+        out(`output\r\nPS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
+        killTerminal('bl-6')
+      })
+
+      // agentProof.ts announceClaim refuses the shell's own pid twice over: by name, and (Windows) by the baseline holding it, which holds
+      // only because terminalManager weighs the baseline's answer (observeHolder) and the announce (announceClaim) against one pid, the pty's.
+      it("the baseline's answer and the announce are weighed against the same shell pid, the pty's own; the shell's pid is never the agent", async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-pid')
+        const spawn = (lastCall()[2]!.env as Record<string, string>)[TERMINAL_SPAWN_ENV]
+        vi.mocked(observeHolder).mockClear()
+        vi.mocked(announceClaim).mockClear()
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-pid', 150)).toBe('ready')
+        out(markOf(nonce, ';C'))
+        expect(await announceAgent('bl-pid', spawn, 600)).toBe('ok')
+        vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        expect(await announceAgent('bl-pid', spawn, 12345)).toBe('unproven')
+        const observed = vi.mocked(observeHolder).mock.calls.map((c) => c[3])
+        const announced = vi.mocked(announceClaim).mock.calls.map((c) => c[3])
+        expect(observed.length).toBeGreaterThanOrEqual(2)
+        expect(announced).toEqual([12345, 12345])
+        expect([...new Set(observed)]).toEqual([12345])
+        killTerminal('bl-pid')
+      })
+
+      it('gone for no such terminal and for one that ends while it waits; ready at once for a shell given no nonce (cmd)', async () => {
+        expect(await terminalBaselineReady('bl-none')).toBe('gone')
+        pwsh('bl-3')
+        const waiting = terminalBaselineReady('bl-3', 5000)
+        killTerminal('bl-3')
+        expect(await waiting).toBe('gone')
+        spawnTerminal('bl-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
+        expect(await terminalBaselineReady('bl-cmd', 5000)).toBe('ready')
+        killTerminal('bl-cmd')
+        expect(BASELINE_WAIT_MS).toBe(10_000)
+      })
     })
 
     it('PowerShell 7 (pwsh.exe) launches with shell integration', () => {
@@ -744,8 +1059,8 @@ describe('terminalManager', () => {
       spawnTerminal('sv-ps7', ps7, 'C:\\tmp', vi.fn())
       const call = lastCall()
       expect(call[0]).toBe(ps7)
-      expect(call[1][0]).toBe('-NoExit')
-      expect(call[1][2]).toContain('termpolis-shell-integration.ps1')
+      expect(call[1][1]).toBe('-NoExit')
+      expect(call[1][3]).toContain('termpolis-shell-integration.ps1')
       const env = (call[2]?.env as Record<string, string>)
       // System32 still injected — pwsh needs it for net/wmi helpers
       expect(env.PATH).toContain('C:\\Windows\\System32')
@@ -755,12 +1070,14 @@ describe('terminalManager', () => {
       // Deliberately NOT --login: users with broken .bash_profile->/.bashrc
       // chains would land in a login shell missing /usr/bin. We sidestep
       // that by launching as interactive non-login + injecting usr\\bin.
+      // Its rcfile reads ~/.bashrc as bash would have (HOLD-C R8 H8-5), and is told it is no login shell.
       const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
       spawnTerminal('sv-gitbash', gitBash, 'C:\\tmp', vi.fn())
       const call = lastCall()
       expect(call[0]).toBe(gitBash)
-      expect(call[1]).toEqual([])
+      expect(call[1]).toEqual(['--rcfile', join(USER_DATA, 'termpolis-bash.rc').replace(/\\/g, '/')])
       const env = (call[2]?.env as Record<string, string>)
+      expect(env).not.toHaveProperty('TERMPOLIS_BASH_LOGIN')
       expect(env.PATH).toContain('C:\\Program Files\\Git\\usr\\bin')
       // And System32 stays reachable for win32-native binaries
       expect(env.PATH).toContain('C:\\Windows\\System32')
