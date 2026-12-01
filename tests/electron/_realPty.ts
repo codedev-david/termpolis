@@ -8,6 +8,7 @@ import { existsSync } from 'fs'
 import { delimiter } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
+import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { writeEnds } from '../../src/main/shellLine'
 import { killProcessTree } from '../../src/main/processTree'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
@@ -102,6 +103,17 @@ export function machineScale(): Promise<number> {
 
 const KEEP = 400_000
 
+/** A terminal's query for where its cursor is (DSR 6). xterm.js, Termpolis's terminal, answers each one; .NET on Linux and macOS asks it
+ *  before each key PowerShell reads and waits a second for the answer, and reads its own input wrongly when none comes. */
+const CURSOR_QUERY = '\x1b[6n'
+/** A cursor position report, the answer to one: ESC [ row ; column R. */
+const CURSOR_ANSWER = /^\x1b\[\d+;\d+R$/
+
+/** How many cursor queries `s` holds whole. */
+function queriesIn(s: string): number {
+  return s.split(CURSOR_QUERY).length - 1
+}
+
 /** The line bash runs before each prompt in Termpolis's own terminals (shellIntegration.ts), reporting the folder as OSC 7. */
 export const POSIX_PROMPT_REPORT = `printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
 
@@ -110,6 +122,9 @@ export class RealTerminal {
   raw = ''
   total = 0
   exitCode: number | null = null
+  /** Settles with the exit code when the shell's process exits (node-pty's exit event). */
+  readonly exited: Promise<number>
+  private onExited: (code: number) => void = () => {}
   readonly cols: number
   readonly rows: number
   /** Every write and every chunk of output, with the time since the start: for a failed test. */
@@ -117,8 +132,19 @@ export class RealTerminal {
   private t0 = Date.now()
   private proc: PtyProcess
   private dead = false
+  /** The screen fed as the output comes, for the cursor a query is answered with. */
+  private model: TerminalScreen
+  /** The start of a cursor query cut at the end of a chunk, held for the rest. */
+  private queryHead = ''
+  /** The cursor queries the shell sent, counted from its output apart from the answering, and the answers written to it, counted
+   *  where the harness writes to the pty: a harness that answers none, or one twice, shows in cursorQueryFault(). */
+  cursorQueries = 0
+  cursorAnswers = 0
+  /** The output's last few characters, so a query cut across two chunks is counted once. */
+  private countTail = ''
 
   constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }) {
+    this.exited = new Promise<number>((resolve) => { this.onExited = resolve })
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
@@ -126,14 +152,63 @@ export class RealTerminal {
     // started with --noprofile --norc, sent none, so a loaded machine's slow shell read as a stalled one (MODELS-R3-6). The host's own
     // PROMPT_COMMAND (David's rc has one) is replaced, not chained: a test's shell is the same on every machine.
     const env = shell.family === 'posix' ? { ...opts.env, PROMPT_COMMAND: POSIX_PROMPT_REPORT } : opts.env
-    this.proc = pty.spawn(shell.file, shell.args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    const spawned = pty.spawn(shell.file, shell.args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    // Every write to the pty passes here, where a cursor answer is counted.
+    this.proc = {
+      get pid() { return spawned.pid },
+      onData: (cb) => spawned.onData(cb),
+      onExit: (cb) => spawned.onExit(cb),
+      kill: () => spawned.kill(),
+      write: (data) => {
+        if (CURSOR_ANSWER.test(data)) this.cursorAnswers++
+        spawned.write(data)
+      },
+    }
+    this.model = new TerminalScreen({ cols: this.cols, rows: this.rows })
     this.proc.onData((d) => {
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
       if (this.raw.length > KEEP) this.raw = this.raw.slice(-KEEP)
+      // Three characters kept: a whole query can't sit in them, so none is counted twice.
+      const seen = this.countTail + d
+      this.cursorQueries += queriesIn(seen)
+      this.countTail = seen.slice(-(CURSOR_QUERY.length - 1))
+      this.answerCursorQueries(d)
     })
-    this.proc.onExit((e) => { this.exitCode = e.exitCode })
+    this.proc.onExit((e) => { this.exitCode = e.exitCode; this.onExited(e.exitCode) })
+  }
+
+  /** Answers each cursor query in `d` as xterm.js does, with where the cursor is once the output before the query is drawn: 1-based
+   *  row and column (a cursor waiting to wrap at the last column reports that column, as a VT does). The harness answered none
+   *  before, and every PowerShell row on Linux and macOS stalled a second on each key and read garbage, never reaching the engine
+   *  (a fixture fault). ConPTY answers its own on Windows and sends none on, so there this changes nothing. */
+  private answerCursorQueries(d: string): void {
+    let s = this.queryHead + d
+    this.queryHead = ''
+    for (let at = s.indexOf(CURSOR_QUERY); at >= 0; at = s.indexOf(CURSOR_QUERY)) {
+      this.model.write(s.slice(0, at + CURSOR_QUERY.length))
+      s = s.slice(at + CURSOR_QUERY.length)
+      // TerminalScreen keeps its cursor private; the harness reads it as a test reads a fake's state.
+      const c = this.model as unknown as { x: number; y: number }
+      const answer = `\x1b[${c.y + 1};${c.x + 1}R`
+      this.trace.push(`+${Date.now() - this.t0} A ${JSON.stringify(answer)}`)
+      if (!this.dead) this.proc.write(answer)
+    }
+    for (let k = CURSOR_QUERY.length - 1; k > 0; k--) {
+      if (s.endsWith(CURSOR_QUERY.slice(0, k))) {
+        this.queryHead = s.slice(-k)
+        s = s.slice(0, -k)
+        break
+      }
+    }
+    this.model.write(s)
+  }
+
+  /** A FIXTURE FAULT, named with both counts, when the shell's cursor queries did not each get exactly one answer; null when they did. */
+  cursorQueryFault(): string | null {
+    if (this.cursorAnswers === this.cursorQueries) return null
+    return `FIXTURE FAULT: the shell asked for its cursor position ${this.cursorQueries} times and the harness answered ${this.cursorAnswers}`
   }
 
   /** The shell's process id: what the OS is asked about (shellAlone.ts). */
@@ -184,7 +259,9 @@ export class RealTerminal {
       if (test()) return
       await sleep(100)
     }
-    throw new Error(`gave up waiting for ${what} after ${ms} ms; the screen:\n${this.screen()}`)
+    // A wait that ran out on a shell left without its cursor answers says nothing of the engine: named as the fixture's fault.
+    const fault = this.cursorQueryFault()
+    throw new Error(`${fault ? fault + '; ' : ''}gave up waiting for ${what} after ${ms} ms; the screen:\n${this.screen()}`)
   }
 
   kill(): void {

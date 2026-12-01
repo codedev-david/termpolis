@@ -790,10 +790,22 @@ describe('plain, and typing at a terminal main holds nothing for', () => {
   })
 
   it('enters nothing at a terminal with no output held', async () => {
-    const t = new FakeTerminal(claude({ start: 'gone-hint' }))
+    // Nothing has written to the terminal (lastWrite null), so its line is not held, and with no output held nothing is entered.
+    const t = new FakeTerminal(claude({ start: 'gone-hint', lastWrite: 'never' }))
     const io = { ...t.io(), output: () => null }
     const typed = await typeAtPrompt(io, 't1', 'posix', 'claude --resume x', 0, io.now() + 3000)
     expect(typed.outcome).toBe('didnt-start')
+  })
+
+  // 1.63.4 design rule (lineHeld): a line not proven empty is held, and nothing at all is typed over it. The launch line's Enter is
+  // the last write and no prompt shows after it here (no output held), so the line is not proven empty: held, with no key sent.
+  it('types no key at a terminal with no output held after the launch line\'s Enter: its line is not proven empty', async () => {
+    const t = new FakeTerminal(claude({ start: 'gone-hint' }))
+    const io = { ...t.io(), output: () => null }
+    const typed = await typeAtPrompt(io, 't1', 'posix', 'claude --resume x', 0, io.now() + 3000)
+    expect(typed.outcome).toBe('held')
+    expect(t.writes).toEqual([])
+    expect(t.ran).toEqual([])
   })
 })
 
