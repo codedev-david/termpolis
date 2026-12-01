@@ -3933,9 +3933,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     idleLeft = SETTLE_FRAMES
     if (!drawing) {
       // DIAGNOSTIC (wip/look-a2-1-wakes, never landed): each outside wake, its source and whether it ended a rest.
-      const g = globalThis as unknown as { __wakeLog?: { src: string; frame: number; rest: number | null; t: number }[] }
+      const g = globalThis as unknown as { __wakeLog?: { src: string; frame: number; rest: number | null; t: number; dpr: number }[] }
       if (!g.__wakeLog) g.__wakeLog = []
-      g.__wakeLog.push({ src, frame: frameNo, rest: restAt, t: Math.round(performance.now()) })
+      g.__wakeLog.push({ src, frame: frameNo, rest: restAt, t: Math.round(performance.now()), dpr: devicePixelRatio })
       if (g.__wakeLog.length > 400) g.__wakeLog.splice(0, g.__wakeLog.length - 400)
       changed = true
       restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so

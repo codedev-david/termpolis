@@ -244,6 +244,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [resolvedRoot, setResolvedRoot] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [doc, setDoc] = useState<WorldDoc | null>(null)
+  // DIAGNOSTIC (wip/look-a2-1-wakes, never landed): each world the pane shows.
+  useEffect(() => { const g = globalThis as unknown as { __docLog?: unknown[] }; if (!g.__docLog) g.__docLog = []; g.__docLog.push({ src: 'doc', prov: doc ? doc.provisional === true : null, nodes: (doc as unknown as { nodes?: unknown[] } | null)?.nodes?.length ?? null, t: Math.round(performance.now()) }) }, [doc])
   const [mapping, setMapping] = useState(false)
   const [progress, setProgress] = useState<{ stage: string; pct: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -580,6 +582,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (mine(e)) setProgress({ stage: e.stage, pct: e.pct })
     })
     const offUpdated = window.termpolis.onWorldUpdated((e) => {
+      // DIAGNOSTIC (wip/look-a2-1-wakes, never landed)
+      { const g = globalThis as unknown as { __docLog?: unknown[] }; if (!g.__docLog) g.__docLog = []; g.__docLog.push({ src: 'updated', statusOnly: (e as { statusOnly?: unknown }).statusOnly ?? null, mine: mine(e), t: Math.round(performance.now()) }) }
       const at = rootRef.current
       if (!mine(e) || at === null) return
       // A saved world ends the run that made it; a run that goes on reports its progress again.
