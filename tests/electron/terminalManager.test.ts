@@ -36,6 +36,11 @@ vi.mock('child_process', async (importOriginal) => {
 })
 // What the OS says runs in a terminal is shellAlone.test.ts's; here, only whose question it gets.
 vi.mock('../../src/main/shellAlone', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/main/shellAlone')>()), shellAlone: vi.fn(async () => true), inputHolder: vi.fn(async () => ({ shell: true })) }))
+// The agent proof as it is, its two OS-weighing calls watched: which shell pid terminalManager hands each (the contract proof-13 rests on).
+vi.mock('../../src/main/agentProof', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/agentProof')>()
+  return { ...real, observeHolder: vi.fn(real.observeHolder), announceClaim: vi.fn(real.announceClaim) }
+})
 
 const { existsSync, writeFileSync } = await import('fs')
 const { execSync } = await import('child_process')
@@ -65,9 +70,11 @@ const {
   terminalInputHolder,
   terminalBaselineReady,
   noteTerminalWritten,
+  announceAgent,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
 const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+const { observeHolder, announceClaim, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
 
 afterAll(async () => {
   const { rmSync } = await vi.importActual<typeof import('fs')>('fs')
@@ -1009,6 +1016,29 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
         killTerminal('bl-6')
+      })
+
+      // agentProof.ts announceClaim refuses the shell's own pid twice over: by name, and (Windows) by the baseline holding it, which holds
+      // only because terminalManager weighs the baseline's answer (observeHolder) and the announce (announceClaim) against one pid, the pty's.
+      it("the baseline's answer and the announce are weighed against the same shell pid, the pty's own; the shell's pid is never the agent", async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-pid')
+        const spawn = (lastCall()[2]!.env as Record<string, string>)[TERMINAL_SPAWN_ENV]
+        vi.mocked(observeHolder).mockClear()
+        vi.mocked(announceClaim).mockClear()
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-pid', 150)).toBe('ready')
+        out(markOf(nonce, ';C'))
+        expect(await announceAgent('bl-pid', spawn, 600)).toBe('ok')
+        vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        expect(await announceAgent('bl-pid', spawn, 12345)).toBe('unproven')
+        const observed = vi.mocked(observeHolder).mock.calls.map((c) => c[3])
+        const announced = vi.mocked(announceClaim).mock.calls.map((c) => c[3])
+        expect(observed.length).toBeGreaterThanOrEqual(2)
+        expect(announced).toEqual([12345, 12345])
+        expect([...new Set(observed)]).toEqual([12345])
+        killTerminal('bl-pid')
       })
 
       it('gone for no such terminal and for one that ends while it waits; ready at once for a shell given no nonce (cmd)', async () => {
