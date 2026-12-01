@@ -4296,7 +4296,7 @@ describe('TerminalPane', () => {
         render(<TerminalPane {...defaultProps} />)
         await act(async () => {})
         await settle(screen)
-        expect(rows(screen)).toEqual(['prompt>']) // the replay was parsed...
+        expect(rows(screen)).toEqual(['prompt> ']) // the replay was parsed (its space is a written cell, kept)...
         expect(mockWriteToTerminal).not.toHaveBeenCalled() // ...and nothing answered it
       })
 
@@ -4306,7 +4306,7 @@ describe('TerminalPane', () => {
         await act(async () => {})
         act(() => { mockOnTerminalDataCb?.('term-1', `PS> ${QUERIES}`, 120) })
         await settle(screen)
-        expect(rows(screen)).toEqual(['PS>'])
+        expect(rows(screen)).toEqual(['PS> '])
         expect(mockWriteToTerminal).not.toHaveBeenCalled()
       })
 
