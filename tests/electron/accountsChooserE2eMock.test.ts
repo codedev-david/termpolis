@@ -463,7 +463,12 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         // The second profile has no link: it can't see the first one's rollouts.
         const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
         for (const l of h.links) unlinkDir(l)
-        const t = await openShell(shell, h)
+        // DIAGNOSTIC (wip/holdc-64, 1.63.4): Windows PowerShell 5.1 with pwsh 7's module folder first on PSModulePath, as a vitest started
+        // from pwsh (CI-1's shell: pwsh) hands it: PSReadLine 2.3 loads, with its history predictions on.
+        const keptModulePath = process.env.PSModulePath
+        if (process.platform === 'win32' && shell.shellType === 'powershell') process.env.PSModulePath = String.raw`C:\Program Files\PowerShell\Modules;` + (keptModulePath ?? '')
+        let t: RealTerminal
+        try { t = await openShell(shell, h) } finally { if (keptModulePath === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = keptModulePath }
         const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
         if ('refused' in built) throw new Error(built.refused)
         const start = launch(t, built.line, 'codex')
@@ -473,8 +478,13 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
           io: t.io(), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
+        // DIAGNOSTIC: PSReadLine's inline prediction (dim italic, ESC[97m ESC[2m ESC[3m) was drawn in this run: the second resume line
+        // was typed with the first one's rest drawn after the cursor.
+        const ghost = t.raw.split('[97m[2m[3m').length - 1
+        console.log(`PATHC-1634 ${shell.shellType} outcome ${JSON.stringify(outcome)} ghost ${ghost}`)
         expect(outcome.kind, debug(t)).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
+        if (process.platform === 'win32' && shell.shellType === 'powershell') expect(ghost, 'no prediction drawn: PSReadLine 2.3 did not load').toBeGreaterThan(0)
       }, 120_000)
 
       it('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {
