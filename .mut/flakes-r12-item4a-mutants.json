@@ -1,0 +1,46 @@
+[
+  {
+    "id": "i4a-bare-include",
+    "find": "include: [`${rootSrc}**/*.ts`, `${rootSrc}**/*.tsx`],",
+    "replace": "include: ['src/**/*.ts', 'src/**/*.tsx'],",
+    "tests": [
+      "tests/scripts/coverageInclude.test.ts",
+      "-t",
+      "takes a root src file"
+    ],
+    "file": "vitest.config.ts"
+  },
+  {
+    "id": "i4a-tsx-dropped",
+    "find": "include: [`${rootSrc}**/*.ts`, `${rootSrc}**/*.tsx`],",
+    "replace": "include: [`${rootSrc}**/*.ts`],",
+    "tests": [
+      "tests/scripts/coverageInclude.test.ts",
+      "-t",
+      "takes a root src file"
+    ],
+    "file": "vitest.config.ts"
+  },
+  {
+    "id": "i4a-backslashes-kept",
+    "find": "import.meta.url)).replace(/\\\\/g, '/')",
+    "replace": "import.meta.url))",
+    "tests": [
+      "tests/scripts/coverageInclude.test.ts",
+      "-t",
+      "takes a root src file"
+    ],
+    "file": "vitest.config.ts"
+  },
+  {
+    "id": "i4a-unanchored-prefix",
+    "find": "fileURLToPath(new URL('./src/', import.meta.url))",
+    "replace": "'src/'",
+    "tests": [
+      "tests/scripts/coverageInclude.test.ts",
+      "-t",
+      "takes a root src file"
+    ],
+    "file": "vitest.config.ts"
+  }
+]
