@@ -228,6 +228,26 @@ describe('code-graph observability', () => {
     expect(useTerminalStore.getState().memoryNotice).toMatch(/Code graph: 42 symbols/)
   })
 
+  it('says so in the notice when the graph could not be saved (1.63.5)', async () => {
+    const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
+    useTerminalStore.getState().setMemoryNotice('')
+    mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { codeGraph: { symbols: 42, edges: 99, saveError: 'ENOSPC' } } })) })
+    _resetAutoIndexedRoots()
+    await autoIndexRepo('/repo/root')
+    expect(useTerminalStore.getState().memoryNotice).toBe(
+      `🧭 Code graph: 42 symbols indexed in "root". Couldn't save the code graph (ENOSPC). Searches use the current graph for now; it will be saved again on the next update.`,
+    )
+  })
+
+  it('pin: the notice of a saved graph is unchanged', async () => {
+    const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
+    useTerminalStore.getState().setMemoryNotice('')
+    mockApi({ memoryIngestCode: vi.fn(async () => ({ success: true, data: { codeGraph: { symbols: 42, edges: 99 } } })) })
+    _resetAutoIndexedRoots()
+    await autoIndexRepo('/repo/root')
+    expect(useTerminalStore.getState().memoryNotice).toBe('🧭 Code graph: 42 symbols indexed in "root"')
+  })
+
   it('does not notice when the graph has zero symbols', async () => {
     const { useTerminalStore } = await import('../../src/renderer/src/store/terminalStore')
     useTerminalStore.getState().setMemoryNotice('untouched')
