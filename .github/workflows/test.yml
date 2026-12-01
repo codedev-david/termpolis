@@ -113,8 +113,26 @@ jobs:
       key: ${{ steps.model.outputs.key }}
     steps:
       - uses: actions/checkout@v6
+      # The download itself is cached under a hash of the script, which pins each model's hub revision (the files are
+      # byte-identical for a given script), so Hugging Face is asked only on a miss: a hub or Xet outage fails a run
+      # only when the script changed and nothing is cached for it yet.
+      - name: Restore the downloaded models
+        id: download
+        uses: actions/cache/restore@v4
+        with:
+          path: resources/models
+          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
+          enableCrossOsArchive: true
       - name: Download bundled embedding model
+        if: steps.download.outputs.cache-hit != 'true'
         run: bash scripts/download-embedding-model.sh
+      - name: Cache the download
+        if: steps.download.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: resources/models
+          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
+          enableCrossOsArchive: true
       - name: Hash the embedding model
         id: model
         shell: bash

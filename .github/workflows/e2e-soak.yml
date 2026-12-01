@@ -47,24 +47,73 @@ on:
 
 jobs:
   # The bundled embedding model, downloaded once for every shard and copy, as in Tests' model job: the export specs
-  # (world-export.spec.ts) export a smart Ask page with it and fail in CI without it.
+  # (world-export.spec.ts) export a smart Ask page with it and fail in CI without it. The job always runs; it fetches
+  # the model only when the run can take world-export in, and its key is empty when it does not (a drag soak, say).
   model:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       key: ${{ steps.model.outputs.key }}
     steps:
+      # Playwright reads each spec argument as a regular expression over the file path, so world-export runs when any
+      # argument matches its path as one (and every spec runs with none given); export-page always needs the model.
+      # Arguments that are not specs (-g dragging) match nothing, or, like a lone `.`, make the model needed: never the
+      # other way. A token bash cannot read as an ERE also counts as needing it.
+      - name: Does this run need the model
+        id: need
+        shell: bash
+        env:
+          SPECS: ${{ inputs.specs }}
+          SUITE: ${{ inputs.suite }}
+        run: |
+          need=false
+          read -ra toks <<<"$SPECS"
+          if [ "${#toks[@]}" -eq 0 ] || [ "$SUITE" = export-page ]; then
+            need=true
+          else
+            for tok in "${toks[@]}"; do
+              set +e
+              [[ e2e/world-export.spec.ts =~ $tok ]]
+              rc=$?
+              set -e
+              if [ "$rc" -ne 1 ]; then need=true; echo "needed for: $tok"; break; fi
+            done
+          fi
+          echo "need=$need"
+          echo "need=$need" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
+        if: steps.need.outputs.need == 'true'
         with:
           ref: ${{ inputs.ref }}
+      # The download itself is cached under a hash of the script, which pins each model's hub revision (the files are
+      # byte-identical for a given script), so Hugging Face is asked only on a miss: a hub or Xet outage fails a run
+      # only when the script changed and nothing is cached for it yet.
+      - name: Restore the downloaded models
+        id: download
+        if: steps.need.outputs.need == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: resources/models
+          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
+          enableCrossOsArchive: true
       - name: Download bundled embedding model
+        if: steps.need.outputs.need == 'true' && steps.download.outputs.cache-hit != 'true'
         run: bash scripts/download-embedding-model.sh
+      - name: Cache the download
+        if: steps.need.outputs.need == 'true' && steps.download.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: resources/models
+          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
+          enableCrossOsArchive: true
       - name: Hash the embedding model
         id: model
+        if: steps.need.outputs.need == 'true'
         shell: bash
         run: echo "key=bge-small-$(cd resources/models && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # Cross-OS: a Windows or macOS soak restores it too. A key that already exists is left as it is.
       - name: Cache the embedding model
+        if: steps.need.outputs.need == 'true'
         uses: actions/cache/save@v4
         with:
           path: resources/models
@@ -119,8 +168,9 @@ jobs:
           insecure=$(zsh -fc 'autoload -Uz compaudit; compaudit' 2>/dev/null || true)
           echo "compaudit: ${insecure:-nothing insecure}"
           if [ -n "$insecure" ]; then echo "$insecure" | xargs sudo chmod g-w,o-w; fi
-      # The model job's download, by the exact hash of its files.
+      # The model job's download, by the exact hash of its files (no key when the run cannot take world-export in).
       - name: Restore the embedding model
+        if: needs.model.outputs.key != ''
         uses: actions/cache/restore@v4
         with:
           path: resources/models
