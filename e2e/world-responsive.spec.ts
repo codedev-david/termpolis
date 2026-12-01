@@ -37,6 +37,8 @@ import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
+import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
+import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 
@@ -81,7 +83,7 @@ let shimDir: string
 let shims: Record<string, string>
 let current: Viewport | null = null
 
-interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number } }
+interface Probe { pickAt(x: number, y: number): { kind: string; id: string } | null; drawn(): { changing: number; frames: number; presented: number; software: boolean; buildings: number; visual: { framedAt: number | null; restHeld: string | null } } }
 
 test.beforeAll(async () => {
   ensureE2eBuild()
@@ -203,13 +205,50 @@ async function emulate(v: Viewport): Promise<void> {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: v.width, height: v.height, deviceScaleFactor: v.dpr, mobile: false })
   // The page answers once its frame is drawn: a 5K frame drawn in software, at the size left or the size asked for,
   // can take longer than 10 s on its own.
-  await expect.poll(() => sizeNow(v), { timeout: 10_000 * Math.max(frameCost(current), frameCost(v)) }).toBe('ok')
+  const limit = 10_000 * Math.max(frameCost(current), frameCost(v))
+  await expect.poll(() => sizeNow(v), { timeout: limit }).toBe('ok')
+  // The window's size follows the override at once; the map's renderer hears of it only from its ResizeObserver, at the
+  // page's next rendering step, which a 5K frame drawn in software holds off for ~400 ms. Until then a rest read is the
+  // old size's (CI-1 46483029173: a rest read before the resize, ended by the resize's re-aim during the still check).
+  await expect.poll(viewTaken, { message: `the map's renderer takes the ${v.name} size`, timeout: limit }).toBe('ok')
+  // A new pixel ratio at the same CSS size reaches the renderer by its media query's change (onRatio, which wakes the
+  // loop), and nothing on the page reads back the ratio it applied (the buffer is cut to the tier's pixel budget): a
+  // rendering step reports media query changes before its animation frame callbacks, so two frames' callbacks mean it
+  // has been heard.
+  if (current && current.dpr !== v.dpr) await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 }
+
+/**
+ * 'ok' when the map's renderer has applied its host's size (resizeNow sets the canvas's CSS size to it, the observer
+ * having woken the loop first, so a rest read after it is found by a frame drawn at this size), or when no map is up;
+ * otherwise both sizes.
+ */
+const viewTaken = (): Promise<string> =>
+  page.evaluate(() => {
+    const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
+    const c = host?.querySelector('canvas')
+    if (!host || !c) return 'ok'
+    const w = Math.max(1, host.clientWidth)
+    const h = Math.max(1, host.clientHeight)
+    return c.style.width === `${w}px` && c.style.height === `${h}px` ? 'ok' : `canvas ${c.style.width} by ${c.style.height}, host ${w}x${h}`
+  })
+
+/** The mark setViewport leaves on the map's probe: the frames drawn before a size change, and the size. */
+type ResizeMark = { frames: number; name: string }
 
 async function setViewport(v: Viewport): Promise<void> {
   if (current === v) return
+  const frames = await page.evaluate(() => (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn().frames ?? null)
   await emulate(v)
   current = v
+  // settled() reads it back: its rest must be found by a frame drawn after the change. The mark rides on the probe, so a
+  // map opened again since (a new renderer, its frames counted from 0) carries none.
+  if (frames !== null) {
+    await page.evaluate((m) => {
+      const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
+      if (p) p.e2eResized = m
+    }, { frames, name: v.name })
+  }
 }
 
 async function shoot(name: string): Promise<void> {
@@ -238,9 +277,9 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  window each sample of the layout waits for a frame, and the label pass and the steady samples after a move take
  *  frames, not time. One wait takes at most a share of the test's time left (settleBudget), so a pane that never
  *  settles still leaves the test its other states. */
-async function still(state: string): Promise<void> {
+async function still(state: string, beforeSample?: () => Promise<void>): Promise<void> {
   const log: string[] = []
-  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
+  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log, beforeSample)
   expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
 }
 
@@ -348,7 +387,61 @@ async function settled(compileMs = 120_000): Promise<void> {
     test.info().annotations.push({ type: 'world changes', description: summary })
     console.log(`[world changes] ${test.info().title}: ${summary}`) // the soak's list reporter prints a test's output, not its annotations
   }
-  await still('the world')
+  // Round 15: the framing at rest, as the renderer reads it (motionState's framedAt): no flight, re-aim or search under
+  // way, the names placed, no change running, and a frame presented since that found it so. A change's end above is not
+  // enough: the framing it began (a newer world re-aims the camera) can still be under way. Then the pane still, and the
+  // rest the same one throughout (nothing moved the camera or a name after it began: a late re-aim is a rest of its own).
+  // Each read also says, in the same task, whether the renderer had taken its host's size then (viewTaken's test).
+  type Rest = { at: number | null; held: string | null; frames: number; taken: string }
+  const rest = async (): Promise<Rest | null> => page.evaluate(() => {
+    const d = (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn()
+    if (!d) return null
+    const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
+    const c = host?.querySelector('canvas')
+    const w = Math.max(1, host?.clientWidth ?? 0)
+    const h = Math.max(1, host?.clientHeight ?? 0)
+    const taken = !host || !c || (c.style.width === `${w}px` && c.style.height === `${h}px`) ? 'ok' : `canvas ${c.style.width} by ${c.style.height}, host ${w}x${h}`
+    return { at: d.visual.framedAt, held: d.visual.restHeld, frames: d.frames, taken }
+  })
+  const f0 = Date.now()
+  let at = null as Rest | null
+  const rested = await expect
+    .poll(async () => (at = await rest())?.at ?? null, { timeout: compileMs })
+    .not.toBeNull()
+    .then(() => true, () => false)
+  // At the limit, what held the rest off as the renderer reads it (motionState's restHeld): a flight, a search or check
+  // (looking), a resize's settle, a change, the names, or a frame still to come; never a bare timeout.
+  if (!rested) at = await rest()
+  expect(rested, `the framing never came to rest in ${compileMs} ms: held off by ${at ? at.held ?? 'nothing (at rest on the last look)' : 'no world drawn'} at frame ${at?.frames}`).toBe(true)
+  console.log(`[world framed] ${test.info().title}: at rest after ${Date.now() - f0} ms more, frame ${at?.at} of ${at?.frames}`)
+  // After a size change (setViewport's mark, taken off here) the rest is one a frame drawn at the new size found, never
+  // the rest from before it: a resize wakes the loop, which ends that rest (CI-1 46483029173 read one, at 5120x2880).
+  const mark = await page.evaluate(() => {
+    const p = (window as unknown as { __termpolis_world?: { e2eResized?: ResizeMark } }).__termpolis_world
+    const m = p?.e2eResized ?? null
+    if (p) delete p.e2eResized
+    return m
+  })
+  const restFrame = at?.at ?? null
+  if (mark && restFrame !== null) {
+    expect(restFrame, `the rest read at ${mark.name} is from frame ${restFrame}, drawn before the size change (frame ${mark.frames} had been drawn by then): a stale rest, the renderer had not yet taken the new size`).toBeGreaterThan(mark.frames)
+    // A frame drawn after the change is not enough: anything else that wakes the loop (the page's own layout of the
+    // pane) can end the old rest and find a new one before the renderer hears of the size (sabotage run 46506326842 let
+    // one through in 2 of 5 tries). The rest counts only if the renderer had taken the size when it was read.
+    console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
+    expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
+  }
+  // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
+  let broke = null as Rest | null
+  const holds = async (): Promise<void> => {
+    if (broke) return
+    const now = await rest()
+    if (now?.at !== at?.at) broke = now
+  }
+  await still('the world', holds)
+  await holds()
+  const why = broke ? (broke.held ? `held off by ${broke.held}` : `a rest of its own began at frame ${broke.at}`) : ''
+  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest)`).toBeNull()
 }
 
 /** Whether the stored world of `root` is still the first map drawn from the file listing (or no world yet): a
@@ -767,8 +860,8 @@ async function answerProblems(): Promise<string[]> {
 /** WorldLegend's LEGEND_ASIDE_PX: from this canvas width (in the legend's own pixels) the opened legend's strip is kept clear. */
 const LEGEND_ASIDE_PX = 600
 
-/** threeRenderer's BUFFER_SETTLE_MS: how long the view's size holds before its drawing buffer is fitted to it (the e2e run does not load three). */
-const BUFFER_SETTLE_MS = 150
+/** How long after the divider's mouse-up the page's work is still the drag's (a debounce, a timer, an idle callback it left). */
+const DRAG_AFTER_MS = 1500
 
 /**
  * What of the city lies under the opened legend's panel: the building names on show whose boxes meet it, and the
@@ -1331,17 +1424,31 @@ test.describe.serial('Lumopolis at every screen size', () => {
 
   test('dragging the pane divider with a line card open stays smooth', async () => {
     // Look plan Task 5 (WP2 M-a): a line's close-up is searched once and only re-aimed on each resize, so the drag never
-    // waits on a search. Each resize's own work is timed in the app (perf.resizeWorstMs, from the window's start), and no
-    // frame of the page spends over 200 ms on its own work while the divider moves: 300 px in 40 steps over 2 s, as a
-    // hand drags it. The drawing buffer is fitted only once the size holds (threeRenderer's BUFFER_SETTLE_MS): in
-    // software rendering a fit waits on the GPU's frames for 250 ms and more, so work that starts that long after the
-    // last move is the drag held still, not the drag; the buffer is checked fitted to the narrowed view after it.
-    // The page's own work is what a long animation frame names (look plan Task 5 deviation, PENDING SIGN-OFF): its
-    // scripts (the pointer's events, the resize observer, the frame's drawing, each with the layout it forced) and its
-    // rendering (style, layout and paint). A frame drawn in software also holds the page while the GPU process draws the
-    // frame before it, 100 to 330 ms on every CI system, with no script in it: the soaks 45862505941 and 45862510698 timed
-    // those tasks as long with the hand held still as during the drag (323 ms still on Windows, 204 ms on Linux), so a
-    // long task alone is not the drag's and is only logged.
+    // waits on a search, while the divider moves 300 px in 40 steps over 2 s, as a hand drags it. The rules and their
+    // limits are dragVerdict's and DRAG_LIMITS' (e2e/helpers/dragTrace.ts, unit-tested in tests/scripts/dragTrace.test.ts),
+    // with the numbers behind each in look plan A2.1 note (10). Each one is judged on the thread's clock,
+    // from a trace of the drag (ownTimes): a resize's or a task's own time is the thread time of the work that holds it plus
+    // the waits the trace names inside it (the GPU process, an IPC, a blocking call: on the Windows runner SwiftShader's
+    // frame presentation takes the CPU from the page, so a task of 200 ms on the wall is 10 to 50 ms of its own), and each
+    // is also held to a ceiling on the wall, for a wait the trace does not name. From the first move to DRAG_AFTER_MS after
+    // the mouse-up (a debounce, a timer, an idle callback the drag left is the drag's too): every resize the renderer timed
+    // is named (RESIZE_MEASURE, counted against RendererPerf.resizeCount), at least 80% of them are timed on the thread's
+    // clock (in the trace, in the work around each; one the trace dropped is timed on the wall), and each
+    // takes under 16 ms of its own and 50 ms on the wall; no long task but a buffer fit's runs over 200 ms of its own or
+    // 350 ms on the wall; a fit is named (BUFFER_FIT_MEASURE: the buffer fitted once the size holds, BUFFER_SETTLE_MS, then
+    // the fence and the wake), each one the trace places in one task it holds (one it drops, names at another length, or
+    // holds across two tasks or in none fails the drag, Round 11), and each takes no more than 200 ms of thread time in its
+    // measure, 1000 ms on the wall beyond its waits on the GPU (in software its GL calls wait for the GPU process, 50 ms to
+    // 5.2 s on the macOS runner) and 2 s on the wall on Windows and ubuntu, 8 s on macOS, and the drag's fits no more than
+    // DRAG_LIMITS.fitCpuTotal ms of thread time in all; only a fit's measured time is the fit's, so the rest of the task
+    // that holds it is held to a resize's limits, under 16 ms of its own and 50 ms on the wall (note (k), Round 11); and
+    // the page handles the drag's pointer moves, and its release, no more than 5 s
+    // apart on Windows, 7 s on macOS and 2 s on ubuntu. The trace loses no events, and holds the page's marker once, on
+    // one thread (Round 6, approved 2026-11-28). Long animation frames cannot time this (look plan Task 5 deviation, PENDING
+    // SIGN-OFF): the app's pages are file:// pages, whose long animation frames name no scripts. The frame drawn right after
+    // a fit once waited inside the page for the GPU process to make the new buffer; the fit now puts in a fence that frame
+    // waits for. On ubuntu-24.04 a shader program freed with a batch outgrown was built again for its replacement; the
+    // renderer now keeps the program's material.
     test.setTimeout(600_000)
     const v = VIEWPORTS.find((x) => x.name === '1920x1080') as Viewport
     await setViewport(v)
@@ -1408,28 +1515,32 @@ test.describe.serial('Lumopolis at every screen size', () => {
       w.__longTasks = []
       w.__moves = []
       window.addEventListener('pointermove', () => { w.__moves.push(performance.now()) }, { capture: true })
+      window.addEventListener('pointerup', () => { (window as unknown as { __upAt: number }).__upAt = performance.now() }, { capture: true, once: true })
       w.__longObs = new PerformanceObserver((list) => { for (const t of list.getEntries()) w.__longTasks.push({ start: t.startTime, ms: t.duration }) })
       w.__longObs.observe({ type: 'longtask', buffered: false })
-      // A long animation frame's own work, each piece where it began: the scripts that ran before it rendered (each named
-      // by what called it), then its rendering (requestAnimationFrame callbacks with the frame's drawing, the resize
-      // observer, style, layout and paint), up to its end.
-      type Loaf = PerformanceEntry & { renderStart: number; scripts: Array<{ startTime: number; duration: number; invokerType: string; invoker: string }> }
-      const lw = window as unknown as { __frames: Array<{ ms: number; work: Array<{ start: number; ms: number; what: string }> }>; __loafObs?: PerformanceObserver }
-      lw.__frames = []
-      lw.__loafObs = new PerformanceObserver((list) => {
-        for (const e of list.getEntries() as Loaf[]) {
-          const end = e.startTime + e.duration
-          const work = e.scripts.filter((x) => e.renderStart <= 0 || x.startTime < e.renderStart)
-            .map((x) => ({ start: x.startTime, ms: x.duration, what: `${x.invokerType} ${x.invoker}`.slice(0, 60) }))
-          if (e.renderStart > 0) work.push({ start: e.renderStart, ms: end - e.renderStart, what: 'rendering' })
-          lw.__frames.push({ ms: e.duration, work })
-        }
-      })
-      lw.__loafObs.observe({ type: 'long-animation-frame', buffered: false })
+      ;(window as unknown as { __benchAt: number }).__benchAt = performance.now()
       w.__worldPerf.begin()
     })
-    // The frames are timed only where the page can time them: a page without long animation frames would see none.
-    expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')), 'the page times its long animation frames').toBe(true)
+    // The tasks are timed only where the page can time them: a page without long tasks would see none.
+    expect(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('longtask')), 'the page times its long tasks').toBe(true)
+    // A trace of the drag, for the page's own time in each resize and each long task (ownTimes).
+    const trace = await page.context().newCDPSession(page)
+    const traced: TraceEvent[] = []
+    trace.on('Tracing.dataCollected', (e) => { traced.push(...(e.value as unknown as TraceEvent[])) })
+    // Whether the trace lost events (its buffer full): it may have dropped any task or wait, which the drag fails.
+    const traceDone = new Promise<boolean>((resolve) => trace.once('Tracing.tracingComplete', (e) => resolve(!!(e as { dataLossOccurred?: boolean }).dataLossOccurred)))
+    await trace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: DRAG_TRACE } } as never)
+    // The page's marker for this drag (look plan A2.1 note (10), Round 6, approved 2026-11-28): a name of its own, its
+    // \`:from\` measure named in a task of its own once the trace runs, from an instant to the same instant, before the
+    // first move, and its \`:to\` measure from that instant to the drag's end, named last. The thread that names both is
+    // the page's (ownTimes), whatever else the trace holds (another renderer's measures, a second page), and only the
+    // work between them counts as traced.
+    const marker = `world-drag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    const markFrom = await page.evaluate((m) => {
+      const t = performance.now()
+      performance.measure(`${m}:from`, { start: t, end: t })
+      return t
+    }, marker)
     const box = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
     if (!box) throw new Error('the divider has no box')
     const x = box.x + box.width / 2
@@ -1442,33 +1553,80 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await page.waitForTimeout(50)
     }
     await page.mouse.up()
-    const after = await page.evaluate((settleMs) => {
-      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __frames: Array<{ ms: number; work: Array<{ start: number; ms: number; what: string }> }>; __moves: number[]; __longObs?: PerformanceObserver; __loafObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; tier: string } } } }
+    // The page's work after the drag is the drag's too, up to DRAG_AFTER_MS after the mouse-up.
+    await page.waitForTimeout(DRAG_AFTER_MS)
+    const after = await page.evaluate(([fitName, resizeName, afterMs]) => {
+      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __benchAt: number; __longObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; resizeCount: number; tier: string } } } }
+      // The tasks the observer has not handed over yet are taken too: one that ended just now is still the drag's.
+      for (const t of w.__longObs?.takeRecords() ?? []) w.__longTasks.push({ start: t.startTime, ms: t.duration })
       w.__longObs?.disconnect()
-      w.__loafObs?.disconnect()
       const perf = w.__termpolis_world.drawn().perf
-      // A task is the drag's when it starts within the settle time of a move (the move's resize and the frames after it);
-      // later, the hand held still and the buffer was fitted.
-      const sinceMove = (t: number): number => t - Math.max(-Infinity, ...w.__moves.filter((m) => m <= t))
-      const tasks = w.__longTasks.map((t) => ({ ms: t.ms, still: sinceMove(t.start) >= settleMs }))
-      // A piece of a frame's work is the drag's when a move came while it ran (the pointer's events are handled in the
-      // frame's rendering, the resize observer after them) or within the settle time before it began. The buffer's fit
-      // runs from a timer once the size has held, with no move in it, and is the hand held still: in software a move can
-      // come 500 to 900 ms after the last, the page being slow to take it, so the fit can run between two moves.
-      const during = (x: { start: number; ms: number }): boolean => w.__moves.some((m) => m > x.start - settleMs && m <= x.start + x.ms)
-      const longFrames = w.__frames.map((f) => {
-        const drag = f.work.filter(during)
-        return { ms: drag.reduce((n, x) => n + x.ms, 0), all: f.ms, still: drag.length === 0, what: drag.filter((x) => x.ms >= 50).map((x) => `${x.what} ${x.ms.toFixed(0)}`).join('; ') }
-      })
-      const gaps = w.__moves.slice(1).map((m, i) => m - w.__moves[i])
-      return { resizeWorstMs: perf.resizeWorstMs, tier: perf.tier, tasks, longFrames, moves: w.__moves.length, widestGap: Math.max(0, ...gaps), frames: w.__worldPerf.end().frames }
-    }, BUFFER_SETTLE_MS)
-    const show = (xs: Array<{ ms: number }>): string => xs.map((t) => t.ms.toFixed(0)).join(', ') || 'none'
-    console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.frames} frames, tier ${after.tier}, ${after.moves} moves (widest gap ${after.widestGap.toFixed(0)} ms), long tasks of the drag ${show(after.tasks.filter((t) => !t.still))}, once it held still ${show(after.tasks.filter((t) => t.still))}; long frames of the drag, own work of all ${after.longFrames.filter((f) => !f.still).map((f) => `${f.ms.toFixed(0)}/${f.all.toFixed(0)}${f.what ? ` (${f.what})` : ''}`).join(', ') || 'none'}`)
+      const upAt = (window as unknown as { __upAt: number }).__upAt
+      const fits = performance.getEntriesByName(fitName, 'measure').map((m) => ({ start: m.startTime, end: m.startTime + m.duration }))
+      const first = w.__moves[0]
+      // A task from the first move to DRAG_AFTER_MS after the mouse-up is the drag's; one that holds a fit's measure (to 1
+      // ms) is the fit, as the page tags it: the check asks the trace where it holds the task (look plan A2.1 note (10),
+      // Round 7) and logs the tasks it tags otherwise.
+      const tasks = w.__longTasks.filter((x) => x.start + x.ms > first && x.start < upAt + afterMs)
+        .map((x) => ({ start: x.start, ms: x.ms, fit: fits.some((f) => f.start >= x.start - 1 && f.end <= x.start + x.ms + 1) }))
+      // The resizes named in the frame-time window, as the renderer counts them (resizeCount).
+      const resizes = performance.getEntriesByName(resizeName, 'measure').filter((m) => m.startTime >= w.__benchAt).map((m) => ({ start: m.startTime, ms: m.duration }))
+      return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames }
+    }, [BUFFER_FIT_MEASURE, RESIZE_MEASURE, DRAG_AFTER_MS] as const)
+    // The fits named in the long tasks' window (fitsNamed), and the widest gap between the moves the page handled, the
+    // release's after the last one included (widestGap).
+    const named = fitsNamed(after.fits, after.moves[0], after.upAt + DRAG_AFTER_MS)
+    const gap = widestGap(after.moves, after.upAt)
+    // Each span handed to the check, recorded into the trace under a name of its own (pageMeasure), from its start to its
+    // end on the page's clock, while the trace runs (look plan A2.1 note (10), Round 11): the browser puts a measure on
+    // the trace's clock as it does every User Timing measure (blink.user_timing), so the check finds each span by its
+    // name beside the work that holds it, and no number of the page's is put on the trace's clock. Then the marker's
+    // `:to`, named last.
+    const spans = [
+      ...after.resizes.map((x, k) => ({ name: pageMeasure(marker, 'resize', k), start: x.start, end: x.start + x.ms })),
+      ...after.tasks.map((x, k) => ({ name: pageMeasure(marker, 'task', k), start: x.start, end: x.start + x.ms })),
+      ...named.map((x, k) => ({ name: pageMeasure(marker, 'fit', k), start: x.start, end: x.start + x.ms })),
+    ]
+    await page.evaluate(([xs, m, t]) => {
+      for (const x of xs) performance.measure(x.name, { start: x.start, end: x.end })
+      performance.measure(`${m}:to`, { start: t, end: performance.now() })
+    }, [spans, marker, markFrom] as const)
+    await trace.send('Tracing.end')
+    const dataLoss = await traceDone
+    await trace.detach().catch(() => {})
+    const verdict = dragVerdict({ events: traced, resizes: after.resizes, resizeCount: after.resizeCount, tasks: after.tasks, fits: named, widestGap: gap, platform: process.platform, marker, dataLoss })
+    const { own, others, fits } = verdict
+    const show = (xs: Array<{ wall: number }>): string => xs.map((x) => x.wall.toFixed(0)).join(', ') || 'none'
+    const pairs = (xs: OwnTime[], over: number): string => xs.filter((x) => x.wall > over).map((x) => `${x.wall.toFixed(1)}/${x.own.toFixed(1)}${x.waited >= 0.05 ? ` (${x.waited.toFixed(1)} waited)` : ''}${x.matched ? '' : ' (not traced)'}${x.by && x.own >= 4 ? ` [in ${x.by}]` : ''}`).join(', ') || 'none'
+    const threads = (xs: OwnTime[]): string => xs.map((x) => `${x.wall.toFixed(0)}/${x.cpu.toFixed(0)}${x.waited >= 0.5 ? ` (${x.waited.toFixed(0)} waited, ${x.gpu.toFixed(0)} on the GPU)` : ''}${x.matched ? '' : ' (not traced)'}`).join(', ') || 'none'
+    console.log(`[world-responsive] divider drag with a line card open: worst resize ${after.resizeWorstMs.toFixed(1)} ms, ${after.resizes.length} of ${after.resizeCount} resizes named, ${after.frames} frames, tier ${after.tier}, ${after.moves.length} moves (widest gap ${gap.toFixed(0)} ms, the release's included), ${named.length} fits named; long tasks from the first move to ${DRAG_AFTER_MS} ms after the mouse-up ${show(others)}, the fits ${show(fits)}`)
+    console.log(`[world-responsive] divider drag on the thread's clock: ${own.traced} of ${after.resizes.length} resizes found by name in the trace on ${own.thread} (recorded: ${own.recorded.resize} resizes, ${own.recorded.task} of ${after.tasks.length} long tasks, ${own.recorded.fit} of ${named.length} fits), ${own.resizes.filter((x) => x.matched).length} and ${others.filter((x) => x.matched).length} of ${others.length} long tasks timed on it; wall/own ms of the resizes over 4 ms ${pairs(own.resizes, 4)}; of the long tasks ${pairs(others, 0)}; wall/thread ms of the fits' tasks ${threads(fits)}`)
+    // The thread time of all the fits' tasks (fitCpuTotal), and the begin/end pairs the trace logs on the page's thread, by name.
+    const be = Object.entries(own.pairs).sort((p, q) => q[1] - p[1]).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'
+    // A begin or an end it leaves in doubt (an end of another name than the open begin's, one with none open, a begin never ended) is charged as a wait to the edge of the trace.
+    const doubt = own.unpaired.map((u) => `${u.kind} ${u.name || '(unnamed)'} at ${u.at.toFixed(1)}`).join(', ') || 'none'
+    console.log(`[world-responsive] divider drag trace: ${dataLoss ? 'events lost' : 'no events lost'}; the marker ${own.marker.held ? 'held' : 'not held'} (${own.marker.from} from, ${own.marker.to} to, on ${own.marker.threads.join(', ') || 'no thread'})`)
+    console.log(`[world-responsive] divider drag fits: ${own.fitCpu.toFixed(1)} ms of the thread in all, ${own.fitsTraced} of ${named.length} fits in a task the trace holds; begin/end pairs on the page's thread: ${be}; unpaired: ${doubt}`)
+    // The long tasks the trace tags otherwise than the page (its 1 ms), and the worst a fit's measure lies outside every
+    // task the trace holds (Round 7); each fit's wall, thread and GPU-waited ms in its measure, and why the trace does not
+    // place one (dropped, unmatched, straddles, untasked: each fails the drag, Round 11); and each task that holds fits,
+    // on the wall and of its own, the fits' measured time (less the grain each) taken off, and what is left of it, held to
+    // a resize's limits (Round 11, note (k)); and each look check after a settle (LOOK_CHECK_MEASURE) on the wall and on
+    // the thread, logged apart: a task like any other, under the same limits.
+    const retagged = verdict.retagged.map((t) => `${t.start.toFixed(1)}+${t.ms.toFixed(0)} ms (the page: ${t.page ? 'a fit\'s' : 'no fit\'s'})`).join(', ') || 'none'
+    const unplaced = own.fits.filter((f) => f.reason).map((f) => `${f.start.toFixed(2)}+${f.ms.toFixed(2)} ms ${f.reason as string}`).join(', ') || 'none'
+    console.log(`[world-responsive] divider drag tags: long tasks the trace tags otherwise ${retagged}; a fit's measure at most ${own.fitSkew.toFixed(3)} ms outside a task the trace holds; fits not placed ${unplaced}`)
+    const fitEach = own.fits.map((f) => `${f.wall.toFixed(2)}/${f.cpu.toFixed(2)}/${f.gpu.toFixed(2)}${f.reason ? ` (${f.reason})` : ''}`).join(', ') || 'none'
+    console.log(`[world-responsive] divider drag fit measures: wall/thread/GPU-waited ms ${fitEach}`)
+    const rests = own.fitTasks.map((t) => `${t.wall.toFixed(1)}/${t.own.toFixed(1)} less ${t.off.toFixed(2)} of ${t.fits} = ${t.restWall.toFixed(1)}/${t.restOwn.toFixed(1)}`).join(', ') || 'none'
+    const worst = own.fitTasks.length ? `${Math.max(...own.fitTasks.map((t) => t.restWall)).toFixed(1)}/${Math.max(...own.fitTasks.map((t) => t.restOwn)).toFixed(1)}` : 'none'
+    console.log(`[world-responsive] divider drag remainders after the fits: worst wall/own ms ${worst}; each task's wall/own less the fits' = what is left ${rests}`)
+    const looks = own.looks.map((x) => `${x.wall.toFixed(1)}/${Number.isNaN(x.own) ? 'in no task' : x.own.toFixed(1)}`).join(', ') || 'none'
+    // Round 13 (LR13-1): the slices' thread time, each a work-unit-capped step of the search (LOOK_UNITS), as a diagnostic.
+    const lookOwn = own.looks.filter((x) => !Number.isNaN(x.own)).map((x) => x.own)
+    console.log(`[world-responsive] divider drag look checks: wall/own ms ${looks}; worst own (thread CPU) ${lookOwn.length ? Math.max(...lookOwn).toFixed(1) : 'none'} ms of ${own.looks.length}`)
     expect((await paneState()).pane, 'the drag narrowed the pane').toBeLessThan((width as number) - 200)
-    softly(after.resizeWorstMs, 'the drag resized the view, timed').toBeGreaterThan(0)
-    softly(after.resizeWorstMs, 'each resize during the drag takes under 16 ms of its own').toBeLessThan(16)
-    softly(after.longFrames.filter((f) => !f.still && f.ms > 200).map((f) => Math.round(f.ms)), 'no frame of the page spends over 200 ms on its own work during the drag').toEqual([])
+    for (const c of verdict.checks) softly(c.fails, c.rule).toEqual([])
     await glideDone('the divider dragged')
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {

@@ -30,6 +30,8 @@ export interface ChangeAnimator {
   stop(): void
   /** How many rises, pulses and fades are running. */
   active(): number
+  /** How many rises are running: each changes its part's height, frame by frame. */
+  rising(): number
 }
 
 const materialsOf = (o: THREE.Object3D): THREE.Material[] => {
@@ -115,5 +117,6 @@ export function createChangeAnimator(layer: THREE.Object3D, shared: Set<THREE.Bu
       fades = []
     },
     active: () => rises.length + pulses.length + fades.length,
+    rising: () => rises.length,
   }
 }

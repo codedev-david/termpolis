@@ -205,6 +205,78 @@ describe('createCameraRig', () => {
     expect(w.cam).toEqual(deps.home())
   })
 
+  it('Round 13 (LR13-3): a card closed mid-flight or mid-glide stops the camera where it is, and the framing ends', async () => {
+    for (const mid of ['flight', 'glide']) {
+      const { w, rig, run } = rigWith()
+      const landed = vi.fn()
+      void rig.frame('routes', mid === 'glide').then(landed)
+      if (mid === 'glide') {
+        w.reserve = 30
+        rig.refit()
+      }
+      run(160)
+      expect(rig.flying(), mid).toBe(true)
+      const here = w.cam
+      rig.cardClosed()
+      expect(rig.flying(), mid).toBe(false)
+      expect(rig.mode(), mid).toBe('free')
+      expect(rig.framing(), mid).toBeNull()
+      run(2000)
+      expect(w.cam, mid).toBe(here)
+      await Promise.resolve()
+      expect(landed, mid).toHaveBeenCalled() // its promise settled where it stopped
+    }
+  })
+
+  it('Round 13 (LR13-3): taken stops a flight where it is and frees a framing, as a drag; the card stays around a framing taken', () => {
+    const { w, rig, run } = rigWith()
+    void rig.frame('routes', false)
+    run(160)
+    const here = w.cam
+    rig.taken()
+    expect(rig.mode()).toBe('free')
+    expect(rig.framing()).toBeNull()
+    expect(rig.flying()).toBe(false)
+    expect(rig.withCard()).toBe(true)
+    run(1000)
+    expect(w.cam).toBe(here)
+    void rig.overview(true)
+    rig.taken() // at the overview: free, and the picture without the card
+    expect(rig.mode()).toBe('free')
+    expect(rig.withCard()).toBe(false)
+  })
+
+  it('Round 13 (LR13-4): reissue asks an open framing for its shot again and glides there; a shot gone ends the framing where the camera is; nothing else moves', () => {
+    const { w, rig, run, deps } = rigWith()
+    void rig.frame('routes', false)
+    run(160)
+    w.reserve = 50 // the world under it changed: its shot is elsewhere now
+    rig.reissue()
+    run(FRAME_FLIGHT_S * 1000 + GLIDE_S * 1000 + 64)
+    expect(w.cam).toEqual(deps.shot('routes'))
+    expect(rig.mode()).toBe('framing')
+    // The framing's line gone from the world: no shot, and the framing ends where the camera is.
+    const gone = rigWith()
+    void gone.rig.frame('routes', false)
+    gone.run(160)
+    const here = gone.w.cam
+    gone.deps.shot = () => null
+    gone.rig.reissue()
+    expect(gone.rig.mode()).toBe('free')
+    expect(gone.rig.framing()).toBeNull()
+    expect(gone.rig.flying()).toBe(false)
+    gone.run(1000)
+    expect(gone.w.cam).toBe(here)
+    // No framing open: nothing asked, nothing moved.
+    const free = rigWith()
+    const shot = vi.spyOn(free.deps, 'shot')
+    free.rig.reissue()
+    void free.rig.overview(true)
+    free.rig.reissue()
+    expect(shot).not.toHaveBeenCalled()
+    expect(free.rig.mode()).toBe('overview')
+  })
+
   it('a panel change on a framing does the framing again; a free camera stays', () => {
     const { w, rig, run, deps } = rigWith()
     void rig.frame('routes', true)
@@ -382,6 +454,30 @@ describe('createCameraRig', () => {
     w.t = dur * 2
     run(16)
     expect(rig.flight()).toEqual({ active: false, t: 0, eased: 0 })
+  })
+
+  it("heading() is the flight's end while one is under way, else where the camera stands; a glide to it leaves either as it is", () => {
+    const { w, deps, rig, run } = rigWith()
+    expect(rig.heading()).toEqual(pose(5, 5, 5))
+    void rig.frame('routes', false)
+    run(100)
+    const mid = w.cam
+    expect(rig.heading()).toEqual(deps.shot('routes'))
+    // A framing whose shot is where the camera is headed: the refit re-aims the flight to the end it already had.
+    const shot = vi.spyOn(deps, 'shot').mockImplementation(() => rig.heading())
+    rig.refit()
+    run(16)
+    const along = w.cam
+    expect(along).not.toEqual(mid)
+    run(FRAME_FLIGHT_S * 1000)
+    expect(rig.flying()).toBe(false)
+    expect(w.cam).toEqual(pose(18, 9, 11, 6, 0, 0)) // the end of the first flight, not the pose the refit was asked at
+    expect(rig.heading()).toEqual(w.cam)
+    // A still camera: the refit leaves it where it stands, no flight started.
+    rig.refit()
+    expect(rig.flying()).toBe(false)
+    expect(w.cam).toEqual(pose(18, 9, 11, 6, 0, 0))
+    shot.mockRestore()
   })
 
   it('stop ends a flight where the camera is and settles it; step without a flight does nothing', async () => {
