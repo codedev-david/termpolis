@@ -659,6 +659,8 @@ let mainWindow: BrowserWindow | null = null
 
 // Buffer terminal output for MCP read_output (capped at 32KB per terminal)
 const terminalOutputBuffers: OutputBuffers = new Map()
+// Where a terminal's output ends: what each write to its line is stamped with (shellLine.ts, 1.63.4).
+setLineOutputEnd((id) => readOutputFrom(terminalOutputBuffers, id, 0).nextOffset)
 
 // Track terminals created via MCP (swarm) so we can enforce agent commands
 const mcpCreatedTerminals = new Set<string>()
@@ -735,6 +737,7 @@ import {
 import { relaunchLockReason, locks as relaunchLocks } from './accountSwitch'
 import { onFirstPrompt } from './primerSessionGuard'
 import { isTerminalAnswer } from '../shared/terminalAnswers'
+import { lastForeignWrite, noteForeignWrite, setLineOutputEnd } from './shellLine'
 import { AGENT_INTEGRATION_IPC, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
 import {
   repairWindowsShortcuts,
@@ -1227,6 +1230,8 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // position, device attributes, a colour) are no keys: the agent starting under the lock asked for
   // them and may wait on them (SW5-2).
   if (!written && !isTerminalAnswer(data) && relaunchLockReason(id, Date.now(), key)) return
+  // The pty host wrote it to the PTY itself (direct typing): recorded here, as writeToTerminal records every other (shellLine.ts).
+  if (written) noteForeignWrite(id, data)
   // The launch patterns below read what was typed or pasted, so a paste's bracketed-paste
   // markers come off first (see stripPasteMarkers). `data` itself still goes to the PTY as is.
   const typed = typeof data === 'string' ? stripPasteMarkers(data) : data
@@ -3367,7 +3372,10 @@ registerAccountsIpc(ipcMain, {
     reported: (terminalId) => reportedFamilies(terminalOutputBuffers, terminalId),
     // David's wrapper restarted Claude Code here on another profile since this was last asked (SW3-3).
     restarted: (terminalId) => takeRestarted(terminalOutputBuffers, terminalId),
-    write: (terminalId, data) => writeToTerminal(terminalId, data),
+    // A switch's own keys: not recorded as a write to the shell's line (shellLine.ts), which they are typed only once it is proven empty.
+    write: (terminalId, data) => writeToTerminal(terminalId, data, true),
+    // The last write anything else made to it, and where the output stood then (shellLine.ts, 1.63.4).
+    lastWrite: (terminalId) => lastForeignWrite(terminalId),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     atShell: (terminalId) => isShellInForeground(terminalId),

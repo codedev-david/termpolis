@@ -18,7 +18,7 @@ import { EXIT_COMMAND, carryForSwitch, relaunchCommand } from '../shared/account
 import type { AgyStepOutcome, AgyStepRequest } from '../shared/accountSwitch'
 import { familyOf } from '../shared/agentAccounts'
 import {
-  LOCK_MS, OUTCOME_MS, atIdleBox, exitConfirmed, liveness, livenessNow, locks, look, relaunchLockReason, typeAtPrompt, typeIntoBox, watchOutcome,
+  LINE_HELD_WHY, LOCK_MS, OUTCOME_MS, atIdleBox, exitConfirmed, liveness, livenessNow, locks, look, relaunchLockReason, typeAtPrompt, typeIntoBox, watchOutcome,
 } from './accountSwitch'
 import type { AgentStartRecord, OsMemo, SwitchIO } from './accountSwitch'
 
@@ -87,8 +87,9 @@ async function exitAgy(io: SwitchIO, id: string, start: AgentStartRecord | undef
   return { kind: 'exited', conversationId: shown.hint?.id ?? null }
 }
 
-const NOT_TYPED: Readonly<Record<'agent-alive' | 'didnt-start' | 'mismatch', string>> = {
+const NOT_TYPED: Readonly<Record<'agent-alive' | 'didnt-start' | 'mismatch' | 'held', string>> = {
   'agent-alive': 'agy is running in this terminal again',
+  held: LINE_HELD_WHY,
   'didnt-start': 'the line never showed in the terminal, so nothing was entered',
   mismatch: 'a shell of another kind runs in this terminal now (one started inside it)',
 }

@@ -8,6 +8,7 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
+import { forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
 import { integrationScriptState, INTEGRATION_SCRIPT_NAME, type SpawnPrep } from './terminalSpawnPrep'
 import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
@@ -312,6 +313,8 @@ export function spawnTerminal(
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
   })
+  // A new shell: nothing has written to its line yet (shellLine.ts).
+  forgetForeignWrites(id)
   processes.set(id, entry)
   return Promise.resolve()
 }
@@ -347,6 +350,8 @@ function spawnHosted(
     try { coalescer.dispose() } catch {}
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
   })
+  // A new shell: nothing has written to its line yet (shellLine.ts).
+  forgetForeignWrites(id)
   processes.set(id, entry)
   const started = proc.spawned.then(
     (pid) => { shell.pid = pid },
@@ -463,7 +468,10 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
   void readConsoleProcessList(pid).then(finish, () => finish(null))
 }
 
-export function writeToTerminal(id: string, data: string): void {
+/** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
+ *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
+export function writeToTerminal(id: string, data: string, own = false): void {
+  if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 

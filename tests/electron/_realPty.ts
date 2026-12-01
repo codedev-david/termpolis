@@ -8,6 +8,7 @@ import { existsSync } from 'fs'
 import { delimiter } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
+import { writeEnds } from '../../src/main/shellLine'
 import { killProcessTree } from '../../src/main/processTree'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
@@ -140,7 +141,17 @@ export class RealTerminal {
     return this.proc.pid
   }
 
+  /** The last write the test made as the user, recorded as main records every write but a switch's (shellLine.ts). */
+  lastLine: { at: number; enter: boolean } | null = null
+
+  /** The user's keys: recorded as the last write to the shell's line. */
   write(data: string): void {
+    const enter = writeEnds(data)
+    if (enter !== null) this.lastLine = { at: this.total, enter }
+    this.send(data)
+  }
+
+  private send(data: string): void {
     this.trace.push(`+${Date.now() - this.t0} W ${JSON.stringify(data.slice(0, 80))}`)
     if (!this.dead) this.proc.write(data)
   }
@@ -157,7 +168,8 @@ export class RealTerminal {
       outputFrom: (_id, from) => this.raw.slice(Math.max(0, this.raw.length - (this.total - from))),
       end: () => this.total,
       size: () => ({ cols: this.cols, rows: this.rows }),
-      write: (_id, data) => { writes.push(data); this.write(data) },
+      write: (_id, data) => { writes.push(data); this.send(data) },
+      lastWrite: () => this.lastLine,
       sleep,
       now: () => Date.now(),
     }

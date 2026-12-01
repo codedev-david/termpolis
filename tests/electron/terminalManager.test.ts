@@ -321,6 +321,27 @@ describe('terminalManager', () => {
     expect(mockPty.write).not.toHaveBeenCalled()
   })
 
+  // 8b. 1.63.4: the chokepoint. Every write but a switch's own is recorded as the last write to the shell's line (shellLine.ts),
+  // and a new shell under the id starts with none.
+  it('writeToTerminal records every write but a switch\'s own, and a new shell starts with no record', async () => {
+    const { lastForeignWrite } = await import('../../src/main/shellLine')
+    spawnTerminal('t8b', '/bin/bash', '/tmp', vi.fn())
+    expect(lastForeignWrite('t8b')).toBeNull()
+    writeToTerminal('t8b', 'git com')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: false })
+    // The switch's own Enter goes to the PTY and leaves the record as it was.
+    writeToTerminal('t8b', '\r', true)
+    expect(mockPty.write).toHaveBeenLastCalledWith('\r')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: false })
+    writeToTerminal('t8b', '\r')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: true })
+    // A terminal's answer to a query is no input to the line.
+    writeToTerminal('t8b', '\x1b[12;1R')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: true })
+    spawnTerminal('t8b', '/bin/bash', '/tmp', vi.fn())
+    expect(lastForeignWrite('t8b')).toBeNull()
+  })
+
   // 9. resizeTerminal calls pty.resize() with correct args
   it('resizeTerminal resizes the pty with the given cols and rows', () => {
     spawnTerminal('t9', '/bin/bash', '/tmp', vi.fn())
