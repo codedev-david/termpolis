@@ -1,0 +1,112 @@
+[
+  {
+    "id": "of1-corr-reset-no-wait",
+    "find": "return was ? offMainFiles.idleUnder(join(was, 'memory-corrections.jsonl')) : Promise.resolve()",
+    "replace": "return Promise.resolve()",
+    "tests": [
+      "tests/electron/storeResetWaits.test.ts",
+      "-t",
+      "the correction store"
+    ],
+    "file": "src/main/memoryCorrectionStore.ts"
+  },
+  {
+    "id": "of1-corr-reset-wrong-path",
+    "find": "offMainFiles.idleUnder(join(was, 'memory-corrections.jsonl'))",
+    "replace": "offMainFiles.idleUnder(join(was, 'memory-corrections.json'))",
+    "tests": [
+      "tests/electron/storeResetWaits.test.ts",
+      "-t",
+      "the correction store"
+    ],
+    "file": "src/main/memoryCorrectionStore.ts"
+  },
+  {
+    "id": "of1-mem-reset-no-wait",
+    "find": "return was ? offMainFiles.idleUnder(was) : Promise.resolve()",
+    "replace": "return Promise.resolve()",
+    "tests": [
+      "tests/electron/storeResetWaits.test.ts",
+      "-t",
+      "the memory store"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "of1-idle-under-no-await",
+    "find": "      const chains = [...this.chains].filter(([key]) => under(key)).map(([, tail]) => tail)\n      if (chains.length === 0) return\n      await Promise.all(chains)",
+    "replace": "      const chains = [...this.chains].filter(([key]) => under(key)).map(([, tail]) => tail)\n      if (chains.length === 0) return\n      void Promise.all(chains); return",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "waits for every write in flight inside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-nothing-under",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return false",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "waits for every write in flight inside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-parent-counts",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return !isAbsolute(rel)",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-other-root-counts",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return rel.split(/[\\\\/]/)[0] !== '..'",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-prefix-match",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return p.startsWith(dir)",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-soon-dropped",
+    "find": "      this.releaseSoon(under)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "writes a writeSoon inside the folder now"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-soon-all",
+    "find": "      if (only && !only(path)) continue\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "writes a writeSoon inside the folder now"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  }
+]
