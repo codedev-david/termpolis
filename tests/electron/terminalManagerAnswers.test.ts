@@ -81,8 +81,12 @@ let killSpy: ReturnType<typeof vi.spyOn> | null = null
 let host: ReturnType<typeof createAnswerHostHandler>
 let posted: AnswerHostRequest[]
 let baseline = 0
+/** Says 'ready' for the host wired last; with `hold`, only this does. */
+let sayReady: () => void = () => {}
 
-function wireHost(): void {
+/** The host behind an in-process wire. It says 'ready' a turn after it starts, or with `hold` only when the test does;
+ *  the log records each request when it reaches the host, so a request queued before 'ready' is logged when it goes. */
+function wireHost(hold = false): void {
   posted = []
   let onMsg: ((m: AnswerHostReply) => void) | null = null
   host = createAnswerHostHandler(createTerminalAnswerer, (r) => onMsg?.(structuredClone(r)))
@@ -93,7 +97,11 @@ function wireHost(): void {
       if (m.kind === 'data') h.log.push(`model data ${m.items.map(([, d]) => d).join('')}`)
       host.handle(structuredClone(m))
     },
-    onMessage: (cb) => { onMsg = cb; setTimeout(() => cb({ kind: 'ready' }), 0) },
+    onMessage: (cb) => {
+      onMsg = cb
+      sayReady = () => cb({ kind: 'ready' })
+      if (!hold) setTimeout(sayReady, 0)
+    },
     onExit: () => {},
     kill: () => {},
   }))
@@ -155,6 +163,9 @@ describe('a terminal in main: its model answers, no pane needed', () => {
 
   it('a resize reaches the model behind the output before it and ahead of the pty resize', async () => {
     const p = await open('r1')
+    // The host is up (it says 'ready' a turn after it starts): what follows is posted as it happens. A resize before
+    // 'ready' is the next test.
+    await settled()
     const line = `${E}[1;1H${'x'.repeat(100)}${E}[6n`
     p.feed(line)
     tm.resizeTerminal('r1', 120, 30)
@@ -170,13 +181,37 @@ describe('a terminal in main: its model answers, no pane needed', () => {
     ])
   })
 
+  it('a resize before the host is up waits, in order, with the output around it: each answer uses the size it was asked at', async () => {
+    // A terminal opened and resized at once, before the host has started (or while a restarted one comes up): nothing
+    // reaches a model until 'ready', so the pty is resized first, and the queue keeps output, resize, output in order.
+    client._resetAnswerHostClientForTests()
+    wireHost(true)
+    const p = await open('r0')
+    const line = `${E}[1;1H${'x'.repeat(100)}${E}[6n`
+    p.feed(line)
+    tm.resizeTerminal('r0', 120, 30)
+    p.feed(line)
+    await settled()
+    expect(posted).toEqual([])
+    expect(writes(p)).toEqual([])
+    expect(h.log).toEqual(['pty.resize 120x30'])
+    sayReady()
+    await vi.waitFor(async () => { await settled(); expect(writes(p)).toHaveLength(2) })
+    // At 80 columns the 100 x's wrap to row 2 col 21; at 120 they fit on row 1.
+    expect(writes(p)).toEqual([`${E}[2;21R`, `${E}[1;101R`])
+    expect(h.log).toEqual(['pty.resize 120x30', `model data ${line}`, 'model resize 120x30', `model data ${line}`])
+    expect(posted.map((m) => m.kind)).toEqual(['open', 'data', 'resize', 'data'])
+  })
+
   it('the mouse setting reaches the models', async () => {
     const p = await open('m1')
     tm.setAppMouseControl(true)
     p.feed(`${E}[?1000h${E}[?1000$p`)
     await vi.waitFor(async () => { await settled(); expect(writes(p)).toEqual([`${E}[?1000;1$y`]) })
     tm.setAppMouseControl(false)
-    p.feed(`${E}[?1000$p`)
+    // A tracker set while programs had the mouse stays set, as in the pane's xterm; once they may not, setting it again
+    // is swallowed, so the program reads it as reset.
+    p.feed(`${E}[?1000l${E}[?1000h${E}[?1000$p`)
     await vi.waitFor(async () => { await settled(); expect(writes(p).at(-1)).toBe(`${E}[?1000;2$y`) })
     expect(posted.filter((m) => m.kind === 'app-mouse')).toEqual([{ kind: 'app-mouse', allow: true }, { kind: 'app-mouse', allow: false }])
   })

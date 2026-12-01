@@ -94,7 +94,12 @@ const FG = 256
 const BG = 257
 const CURSOR = 258
 
-interface ColorEvent { type: number; index: number; color?: [number, number, number] }
+/** xterm 5.5's IColorEvent (common/Types.ts): a report, a set (always with its colour: OSC 4/10/11/12 push one only once
+ *  the spec parses), or a restore (no index: the 256 ansi colours). */
+type ColorEvent =
+  | { type: typeof REPORT; index: number }
+  | { type: typeof SET; index: number; color: [number, number, number] }
+  | { type: typeof RESTORE; index?: number }
 interface InputHandlerLike { onColor(cb: (events: ColorEvent[]) => void): { dispose(): void } }
 
 /** What arrives while a snapshot waits for the parser to finish a sequence, in order. */
@@ -157,17 +162,21 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   const core = (term as unknown as { _core: { _inputHandler: InputHandlerLike } })._core
   core._inputHandler.onColor((events) => {
     for (const ev of events) {
-      if (ev.type === REPORT) {
-        const c = colorOf(ev.index)
-        if (c) send(colorReply(identOf(ev.index), c))
-      } else if (ev.type === SET && ev.color) {
-        overrides.set(ev.index, [ev.color[0], ev.color[1], ev.color[2]])
-      } else if (ev.type === RESTORE) {
-        if (ev.index === undefined) {
-          for (const k of [...overrides.keys()]) if (k < 256) overrides.delete(k)
-        } else {
-          overrides.delete(ev.index)
-        }
+      switch (ev.type) {
+        case REPORT:
+          // Every index xterm reports has a colour: OSC 4 takes 0-255 only, and the theme has all 256 (isAnswerPalette).
+          send(colorReply(identOf(ev.index), colorOf(ev.index)))
+          break
+        case SET:
+          overrides.set(ev.index, [ev.color[0], ev.color[1], ev.color[2]])
+          break
+        case RESTORE:
+          if (ev.index === undefined) {
+            for (const k of [...overrides.keys()]) if (k < 256) overrides.delete(k)
+          } else {
+            overrides.delete(ev.index)
+          }
+          break
       }
     }
   })
