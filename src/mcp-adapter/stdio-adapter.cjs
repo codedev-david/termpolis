@@ -443,5 +443,5 @@ if (require.main === module) startAdapter()
 
 module.exports = {
   applyDefaultProjectScope, nestedDelegationRefusal, delegatedJobRefusal, filterDelegatedToolList, DELEGATED_JOB_TOOLS,
-  callServer, announceAgent,
+  callServer, announceAgent, probeHealth,
 }
