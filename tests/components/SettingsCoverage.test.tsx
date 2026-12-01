@@ -26,8 +26,6 @@ const h = vi.hoisted(() => {
   const state = {
     defaultShell: 'bash',
     setDefaultShell: vi.fn(),
-    autocompleteEnabled: true,
-    setAutocompleteEnabled: vi.fn(),
     allowAppMouseControl: true,
     setAllowAppMouseControl: vi.fn(),
     terminals: [{ id: 't1', cwd: 'C:/repos/alpha' }] as Array<{ id: string; cwd: string }>,

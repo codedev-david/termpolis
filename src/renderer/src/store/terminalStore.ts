@@ -125,11 +125,6 @@ interface TerminalStore {
   viewMode: ViewMode
   defaultShell: ShellType
   showSettings: boolean
-  // Legacy input-history autocomplete dropdown. The dropdown was removed from the
-  // terminal UI in v1.16.3 (it popped "similar past commands" while typing); this
-  // flag now defaults off and is no longer surfaced in Settings. Kept only so the
-  // dormant useCompletionDropdown hook still type-checks.
-  autocompleteEnabled: boolean
   // When false, Termpolis swallows apps' mouse-tracking requests so a click-drag
   // selects text (and right-click Copy works) instead of being captured by the TUI
   // (Claude Code, vim, lazygit…). Set true to let apps use the mouse instead.
@@ -204,7 +199,6 @@ interface TerminalStore {
   renameWorkspace: (id: string, name: string) => void
   updateWorkspace: (id: string) => void
   removeWorkspace: (id: string) => void
-  setAutocompleteEnabled: (enabled: boolean) => void
   setAllowAppMouseControl: (enabled: boolean) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   setKeybinding: (action: keyof KeybindingMap, binding: string) => void
@@ -277,7 +271,6 @@ export const useTerminalStore = create<TerminalStore>((set) => ({
   viewMode: 'tabs',
   defaultShell: navigator.platform.startsWith('Win') ? 'powershell' : navigator.platform.startsWith('Mac') ? 'zsh' : 'bash',
   showSettings: false,
-  autocompleteEnabled: false, // removed from the UI in v1.16.3; dropdown no longer renders
 
   allowAppMouseControl: false, // selection-friendly by default (Termpolis is built around copying AI output)
   sidebarCollapsed: false,
@@ -398,8 +391,6 @@ export const useTerminalStore = create<TerminalStore>((set) => ({
   removeWorkspace: (id) => set(s => ({
     workspaces: s.workspaces.filter(w => w.id !== id),
   })),
-
-  setAutocompleteEnabled: (enabled) => set({ autocompleteEnabled: enabled }),
 
   setAllowAppMouseControl: (enabled) => set({ allowAppMouseControl: enabled }),
 

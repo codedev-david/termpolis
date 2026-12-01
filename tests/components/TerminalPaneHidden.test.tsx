@@ -73,7 +73,6 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => {
   return { useTerminalStore: fn }
 })
 
-vi.mock('../../src/renderer/src/completions/completionEngine', () => ({ getCompletions: vi.fn(() => Promise.resolve([])) }))
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({ getSuggestion: vi.fn(() => Promise.resolve(null)) }))
 vi.mock('../../src/renderer/src/lib/promptParser', () => ({
   parsePromptFromOutput: vi.fn(() => ({ cwd: null, gitBranch: undefined })),
@@ -82,13 +81,6 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
   DIFF_PATTERN: /^diff --git /m,
   ERROR_PATTERN: /command not found|not recognized/i,
   COMPACTION_PATTERN: /compacting conversation/i,
-}))
-vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
-  useCompletionDropdown: vi.fn(() => ({
-    suggestions: [], selectedIndex: 0, dropdownPosition: { x: 0, y: 0 }, dropdownVisible: false,
-    dismissDropdown: vi.fn(), triggerCompletions: vi.fn(), acceptSuggestion: vi.fn(), handleDropdownKeyIntercept: vi.fn(() => false),
-    isDropdownVisibleRef: { current: false }, suggestionsRef: { current: [] }, autocompleteEnabledRef: { current: true },
-  })),
 }))
 // ONE shared processAgentDetection: the counter of side-effect passes (every call is one pass, or one chunk with the switch off).
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
@@ -113,7 +105,6 @@ vi.mock('../../src/renderer/src/hooks/useSessionRecording', () => ({
 vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
   createVoiceEngine: () => ({ transcribe: vi.fn(), warm: vi.fn(async () => {}), dispose: vi.fn() }),
 }))
-vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({ CompletionDropdown: () => <div /> }))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({ CommandFixBanner: () => <div /> }))
 vi.mock('../../src/renderer/src/components/StatusBar/TerminalStatusBar', () => ({ TerminalStatusBar: () => <div /> }))
 vi.mock('../../src/renderer/src/components/DiffViewer/DiffViewer', () => ({ DiffViewer: () => <div /> }))
@@ -312,7 +303,7 @@ beforeEach(() => {
     terminals: Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, isSwarm: false })),
     activeTerminalId: activeId,
     addTerminal: vi.fn(), removeTerminal: vi.fn(), focusActiveTerminal: vi.fn(), setShowSettings: vi.fn(),
-    focusNonce: 0, autocompleteEnabled: true, allowAppMouseControl: false, voiceSettings: { enabled: false },
+    focusNonce: 0, allowAppMouseControl: false, voiceSettings: { enabled: false },
     keybindings: { ...DEFAULT_KEYBINDINGS }, customKeybindings: [],
   }))
 })

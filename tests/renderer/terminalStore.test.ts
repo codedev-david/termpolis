@@ -286,13 +286,6 @@ describe('terminalStore', () => {
     })
   })
 
-  describe('setAutocompleteEnabled', () => {
-    it('toggles autocomplete', () => {
-      useTerminalStore.getState().setAutocompleteEnabled(false)
-      expect(useTerminalStore.getState().autocompleteEnabled).toBe(false)
-    })
-  })
-
   describe('setSidebarCollapsed', () => {
     it('toggles sidebar collapsed state', () => {
       useTerminalStore.getState().setSidebarCollapsed(true)
