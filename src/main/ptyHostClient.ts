@@ -9,7 +9,8 @@
 //
 // The transport is injected (ptyHostTransport.ts forks the real one), so everything here runs in the unit suite.
 
-import type { DirectSpawn, PtyHostReply, PtyHostRequest, PtyHostSpawnOptions } from './ptyHost'
+import type { DirectSpawn, PtyHostReply, PtyHostRequest, PtyHostSpawnOptions, SpawnAnswers } from './ptyHost'
+import type { AnswerPalette } from '../shared/terminalQueries'
 
 export const NO_PTY_HOST_ENV = 'TERMPOLIS_NO_PTY_HOST'
 
@@ -109,6 +110,11 @@ class HostPtyImpl implements HostPty {
     if (!this.exited) this.send({ kind: 'gate', key: this.key, until })
   }
 
+  /** The colours this terminal's model answers a colour query with (TERMQUERY). */
+  setPalette(palette: AnswerPalette): void {
+    if (!this.exited) this.send({ kind: 'answers', key: this.key, palette })
+  }
+
   /** @internal */ _spawned(pid: number): void {
     this.pid = pid
     this.resolveSpawned(pid)
@@ -141,6 +147,8 @@ class HostPtyImpl implements HostPty {
 
 let spawner: (() => PtyHostTransport) | null = null
 let transport: PtyHostTransport | null = null
+/** The app's mouse setting, for the host's models (TERMQUERY). */
+let appMouse = false
 let ready = false
 let dead = false
 let readyTimer: ReturnType<typeof setTimeout> | null = null
@@ -205,6 +213,17 @@ export function gateHostPty(p: unknown, until: number): void {
   if (isHostPty(p)) (p as HostPtyImpl).gate(until)
 }
 
+/** A hosted terminal's colours, for its model's answers; a pty in main has its own route (answerHostClient.ts). */
+export function setHostPtyPalette(p: unknown, palette: AnswerPalette): void {
+  if (isHostPty(p)) (p as HostPtyImpl).setPalette(palette)
+}
+
+/** Whether programs may have the mouse, for every model in the host: sent now if the host is up, and again when it is. */
+export function setPtyHostAppMouse(allow: boolean): void {
+  appMouse = allow === true
+  if (ready) post({ kind: 'app-mouse', allow: appMouse })
+}
+
 /** Wired by the app at start-up (Windows); tests inject their own. */
 export function setPtyHostSpawner(fn: (() => PtyHostTransport) | null): void {
   spawner = fn
@@ -245,7 +264,7 @@ export function ptyHostTerminalCount(): number {
 
 /** Start a pty in the host. Only call when ptyHostReady(). exitOnSpawnError: a spawn the host could not make also
  *  reaches onData (its message) and onExit (-1), besides rejecting `spawned`. */
-export function spawnInPtyHost(file: string, args: string[] | string, opts: PtyHostSpawnOptions, { exitOnSpawnError = false, direct }: { exitOnSpawnError?: boolean; direct?: DirectSpawn } = {}): HostPty {
+export function spawnInPtyHost(file: string, args: string[] | string, opts: PtyHostSpawnOptions, { exitOnSpawnError = false, direct, answers }: { exitOnSpawnError?: boolean; direct?: DirectSpawn; answers?: SpawnAnswers } = {}): HostPty {
   const t = transport
   if (!t || !ready || dead) throw new Error('pty host not ready')
   const key = nextKey++
@@ -255,7 +274,7 @@ export function spawnInPtyHost(file: string, args: string[] | string, opts: PtyH
   }
   const p = new HostPtyImpl(key, send, exitOnSpawnError)
   live.set(key, { pty: p })
-  send(direct ? { kind: 'spawn', key, file, args, opts, direct } : { kind: 'spawn', key, file, args, opts })
+  send({ kind: 'spawn', key, file, args, opts, ...(direct ? { direct } : {}), ...(answers ? { answers } : {}) })
   return p
 }
 
@@ -268,6 +287,7 @@ function onReply(t: PtyHostTransport, m: PtyHostReply): void {
   if (m.kind === 'ready') {
     ready = true
     if (readyTimer) { clearTimeout(readyTimer); readyTimer = null }
+    if (appMouse) post({ kind: 'app-mouse', allow: true })
     for (const l of [...readyListeners]) { try { l() } catch (e) { console.error('[pty host] ready listener threw:', e) } }
     return
   }
@@ -326,6 +346,7 @@ export function _resetPtyHostClientForTests(): void {
   ready = false
   dead = false
   nextKey = 1
+  appMouse = false
   live.clear()
   inputListeners.length = 0
   readyListeners.length = 0

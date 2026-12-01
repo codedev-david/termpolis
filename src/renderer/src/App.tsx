@@ -73,6 +73,7 @@ import * as redundancyLib from './lib/redundancyDetector'
 import * as efficiencyLib from './lib/efficiencyAnalyzer'
 import { requestSettingsTab } from './lib/settingsNav'
 import { watchAccounts } from './lib/accountsState'
+import { syncTerminalAnswers } from './lib/terminalAnswerSync'
 import { hasManyAccounts, terminalAgent } from './lib/accountSwitchFlow'
 import { agentOfCommand, agentOfName, canSwitchAccount } from './lib/accountsView'
 import { launchTerminalArgs } from './lib/accountLaunch'
@@ -931,6 +932,8 @@ export default function App() {
   // The accounts the chips, the switch dialog and the sidebar show, and main's word on each
   // terminal's account (a switch, or a change typed by hand).
   useEffect(() => watchAccounts(), [])
+  // TERMQUERY: each terminal's colours and the mouse setting, for the models in main that answer its queries.
+  useEffect(() => syncTerminalAnswers(), [])
   // A switch waiting for a busy agent's turn to end runs once it is done.
   useEffect(() => (window.accounts ? installSwitchQueue() : undefined), [])
 
