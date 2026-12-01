@@ -9,7 +9,7 @@ import {
   bldg, boxCanvas, cameraOf, DEFAULT_OPTS, district, emptyText, floorsOf, makeHost, orb, packetBatches, rendererOf, sceneOf,
   smallCity, smallText, stagePart, withHarness, withData, worldOf,
 } from './threeHarness'
-import { MOTION_HZ } from '../../../src/renderer/src/world/engine/themes'
+import { linearRgb, MOTION_HZ, PALETTES, SELECT_PULSE_SCALE, selectPulse } from '../../../src/renderer/src/world/engine/themes'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -22,8 +22,17 @@ const h = withHarness()
 /** The packets of the lines: the small shapes riding them (GEO's sphere, as no cargo shape is set). */
 const packets = (world: THREE.Object3D): THREE.Mesh[] =>
   world.children.filter((c) => (c as THREE.Mesh).isMesh && (c as THREE.Mesh).geometry.type === 'SphereGeometry' && ((c as THREE.Mesh).geometry as THREE.SphereGeometry).parameters.radius === 0.6) as THREE.Mesh[]
-const pulseBalls = (world: THREE.Object3D): THREE.Mesh[] =>
-  world.children.filter((c) => (c as THREE.Mesh).isMesh && (c as THREE.Mesh).geometry.type === 'SphereGeometry' && (((c as THREE.Mesh).geometry as THREE.SphereGeometry).parameters.widthSegments === 16)) as THREE.Mesh[]
+/** The solid and the dashed ribbon, which draw every line (look spec §3.2). */
+const ribbonsOf = (world: THREE.Object3D): { solid: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; dashed: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> } => {
+  const find = (kind: string): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> =>
+    world.children.find((c) => c.userData.ribbon === kind) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+  return { solid: find('solid'), dashed: find('dashed') }
+}
+/** Where the pulse head is on each ribbon: [its slot there, how far along], -1 for none. */
+const heads = (world: THREE.Object3D): { solid: number; dashed: number; t: number } => {
+  const { solid, dashed } = ribbonsOf(world)
+  return { solid: solid.material.uniforms.uHeadEdge.value as number, dashed: dashed.material.uniforms.uHeadEdge.value as number, t: solid.material.uniforms.uHeadT.value as number }
+}
 const sealOf = (world: THREE.Object3D): THREE.Mesh =>
   world.getObjectsByProperty('type', 'Mesh').find((m) => (m as THREE.Mesh).geometry instanceof THREE.TorusGeometry && ((m as THREE.Mesh).geometry as THREE.TorusGeometry).parameters.radius === 1.1) as THREE.Mesh
 const selRingOf = (world: THREE.Object3D): THREE.Mesh =>
@@ -60,54 +69,75 @@ describe('threeRenderer motion', () => {
     r.dispose()
   })
 
-  it('a pulse runs balls along each line in turn and settles when the last lands; stopPulses settles it early', async () => {
+  it('pulse runs one head per call and none idly: along each line in turn, in its own ribbon, settling when the last lands; stopPulses settles it early', async () => {
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
     r.draw(smallCity(), smallText(), false)
     r.setFocus({ ids: new Set(['a']), edgeIds: new Set() })
     h.frames.step()
     const world = worldOf(sceneOf())
-    const balls = pulseBalls(world)
-    expect(balls).toHaveLength(10)
+    // idle: no head anywhere
+    expect(r.motionState().pulseHead).toBeNull()
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
     let done = false
     const p = r.pulse(['nope', 'e1', 'e2'], false).then(() => { done = true })
     await Promise.resolve()
     h.frames.run(10, 50)
-    expect(balls[0].visible).toBe(true)
-    // the lead ball's colour is the line's packet colour
-    expect((balls[0].material as THREE.MeshBasicMaterial).color.getHexString()).toBe('60a5fa')
-    const t0 = balls[0].position.clone()
+    // e1 (solid, slot 0 of the solid ribbon) first; the dashed ribbon has none
+    const first = r.motionState().pulseHead
+    expect(first?.edge).toBe('e1')
+    expect(heads(world).solid).toBe(0)
+    expect(heads(world).dashed).toBe(-1)
+    expect(heads(world).t).toBeCloseTo(first?.t ?? -1)
     h.frames.step(50)
-    expect(balls[0].position.distanceTo(t0)).toBeGreaterThan(0)
-    for (let i = 0; i < 120 && !done; i++) { h.frames.step(50); await Promise.resolve(); await Promise.resolve() }
+    expect(r.motionState().pulseHead?.t).toBeGreaterThan(first?.t ?? 2)
+    const seen = new Set<string>()
+    for (let i = 0; i < 120 && !done; i++) {
+      h.frames.step(50)
+      await Promise.resolve(); await Promise.resolve()
+      const ph = r.motionState().pulseHead
+      if (ph) {
+        seen.add(ph.edge)
+        expect(ph.t).toBeLessThanOrEqual(1.25) // its tail runs out just past the line's end
+        // one head at a time: in its own ribbon only
+        expect([heads(world).solid, heads(world).dashed].filter((x) => x >= 0)).toHaveLength(1)
+        if (ph.edge === 'e2') expect(heads(world)).toMatchObject({ solid: -1, dashed: 0 })
+      }
+    }
     await p
     expect(done).toBe(true)
-    for (const b of balls) expect(b.visible).toBe(false)
-    // cut short: the promise settles, the balls hide
+    expect([...seen]).toEqual(['e1', 'e2'])
+    expect(r.motionState().pulseHead).toBeNull()
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
+    // cut short: the promise settles, the head goes
     let early = false
     const q = r.pulse(['e1', 'e2'], false).then(() => { early = true })
     await Promise.resolve()
     h.frames.run(5, 50)
+    expect(r.motionState().pulseHead?.edge).toBe('e1')
     r.stopPulses()
     await q
     expect(early).toBe(true)
-    for (const b of balls) expect(b.visible).toBe(false)
+    expect(r.motionState().pulseHead).toBeNull()
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
     // an instant pulse does nothing
     await r.pulse(['e1'], true)
+    expect(r.motionState().pulseHead).toBeNull()
     r.dispose()
   })
 
-  it('a pulse on a line with no packets (none drawn) runs white', async () => {
+  it('the pulse head is the palette attention colour, in the shader: no mesh of its own is drawn for it', async () => {
     const r = createThreeRenderer(h.host, DEFAULT_OPTS)
     r.draw(smallCity(), smallText(), false)
     h.frames.step()
     const world = worldOf(sceneOf())
-    // strip e1's packets as a line without cargo would have them
-    for (const p of packets(world).slice(0, 3)) p.removeFromParent()
+    const before = world.children.length
+    const { solid, dashed } = ribbonsOf(world)
     const p = r.pulse(['e1'], false)
     await Promise.resolve()
     h.frames.run(3, 50)
-    const balls = pulseBalls(world)
-    expect((balls[0].material as THREE.MeshBasicMaterial).color.getHexString()).toBe('60a5fa')
+    expect(world.children.length).toBe(before)
+    const attention = linearRgb(PALETTES.holotable.attention)
+    for (const m of [solid, dashed]) (m.material.uniforms.uHead.value as number[]).forEach((x, k) => expect(x).toBeCloseTo(attention[k], 5))
     r.stopPulses()
     await p
     r.dispose()
@@ -305,10 +335,64 @@ describe('threeRenderer motion', () => {
     expect(selRingOf(world).visible).toBe(true)
     ps.forEach((p, k) => expect(p.position.equals(at[k])).toBe(true))
     expect(fadeFill.opacity).toBeCloseTo(0.3, 10)
-    // a pulse under reduced motion settles at once
+    // a pulse under reduced motion settles at once, and no head travels (the viewer's focus lights the line)
     await r.pulse(['e1'], false)
-    expect(pulseBalls(world).every((b) => !b.visible)).toBe(true)
+    expect(r.motionState().pulseHead).toBeNull()
+    expect(heads(world)).toEqual({ solid: -1, dashed: -1, t: 0 })
     r.dispose()
+  })
+
+  it('the selection pulse is 0.5 Hz and freezes under reduced motion', () => {
+    expect(MOTION_HZ.selectPulse).toBe(0.5)
+    expect(SELECT_PULSE_SCALE).toBe(0.04)
+    // 4% at 0.5 Hz: at rest at 0 and 2 s, widest at 0.5 s, narrowest at 1.5 s
+    expect(selectPulse(0)).toBe(1)
+    expect(selectPulse(0.5)).toBeCloseTo(1.04, 10)
+    expect(selectPulse(1.5)).toBeCloseTo(0.96, 10)
+    expect(selectPulse(2)).toBeCloseTo(1, 10)
+    for (const reducedMotion of [false, true]) {
+      const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      r.setSelected('a')
+      const ring = selRingOf(worldOf(sceneOf()))
+      const seen: number[] = []
+      for (let i = 0; i < 80; i++) {
+        h.frames.step(50) // four seconds of frames, 50 ms apart
+        expect(ring.scale.y).toBe(ring.scale.x)
+        expect(ring.scale.z).toBe(ring.scale.x)
+        seen.push(ring.scale.x)
+      }
+      if (reducedMotion) {
+        expect(new Set(seen)).toEqual(new Set([1]))
+        expect(ring.rotation.z).toBe(0)
+      } else {
+        // 0.5 Hz: the same scale two seconds on, and its mirror about 1 one second on (half a period), from any frame
+        for (let i = 0; i < 40; i++) {
+          expect(seen[i + 40]).toBeCloseTo(seen[i], 6)
+          expect(seen[i + 20]).toBeCloseTo(2 - seen[i], 6)
+        }
+        expect(Math.max(...seen)).toBeGreaterThan(1.03) // the whole 4% swing, and no more
+        expect(Math.min(...seen)).toBeLessThan(0.97)
+        expect(seen.every((s) => Math.abs(s - 1) <= SELECT_PULSE_SCALE + 1e-12)).toBe(true)
+      }
+      r.dispose()
+    }
+    // The orbs' grid scrolls where the scan lines move (High and Low), and holds still at Flat.
+    for (const quality of ['high', 'flat'] as const) {
+      const r = createThreeRenderer(h.host, { quality, reducedMotion: false })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      r.setSelected('a') // keeps the frames coming
+      h.frames.run(10, 50)
+      // Flat has no render pass: its scene is the one the renderer drew last (sceneOf would find the High one's pass).
+      const gl = rendererOf()
+      const scene = quality === 'high' ? sceneOf() : (gl.renders[gl.renders.length - 1].scene as THREE.Scene)
+      const orbs = worldOf(scene).children.find((c) => c.userData.orbs !== undefined) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+      if (quality === 'high') expect(orbs.material.uniforms.uTime.value).toBeGreaterThan(0)
+      else expect(orbs.material.uniforms.uTime.value).toBe(0)
+      r.dispose()
+    }
   })
 
   it('motionState reports what is drawn: the selection ring turns, line labels count, no world reads zero', () => {

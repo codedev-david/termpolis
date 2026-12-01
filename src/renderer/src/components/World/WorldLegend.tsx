@@ -5,7 +5,7 @@
 // Layout and colours are inline styles so the panel looks the same whatever CSS the build ships.
 import type { CSSProperties } from 'react'
 import type { WorldDoc } from '../../../../shared/world/types'
-import { SOLID_PANEL, useUiZoom } from './worldPane'
+import { useUiZoom } from './worldPane'
 
 export interface WorldLegendProps {
   doc: WorldDoc
@@ -16,7 +16,7 @@ export interface WorldLegendProps {
   onToggle(): void
   /** The ask bar's reserve at the stage's foot, in the legend's own pixels: an expanded legend stops above it and scrolls. */
   bottom?: number
-  /** The map is drawn in software (WorldDrawn.software): the legend is opaque, with no blur of the map behind it (SOLID_PANEL). */
+  /** The map is drawn in software or at Low or Flat: the legend is opaque, with no blur of the map behind it (worldChrome). */
   solid?: boolean
 }
 
@@ -72,13 +72,23 @@ export const legendMaxHeight = (bottom: number): string => `calc(100% - ${Math.m
 const PANEL: CSSProperties = {
   // Never wider than the pane less its edges (the 28 px of padding and 2 of border are outside the width).
   position: 'absolute', top: EDGE, right: EDGE, width: WIDTH, maxWidth: `calc(100% - ${EDGE * 2 + 30}px)`, overflowY: 'auto', overflowX: 'hidden',
-  background: 'rgba(8,12,22,.82)', backdropFilter: 'blur(10px)', border: '1px solid rgba(148,163,184,.18)',
-  borderRadius: 12, padding: '10px 14px', fontSize: 12, color: '#e2e8f0', zIndex: 2,
+  borderRadius: 6, padding: '10px 14px', fontSize: 12, color: '#e2e8f0', zIndex: 2,
 }
-const HEAD: CSSProperties = { display: 'block', margin: '8px 0 4px', fontSize: 12, fontWeight: 600 }
+const HEAD: CSSProperties = { display: 'block', margin: '8px 0 4px' }
 const ROW: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0', fontSize: 12, overflowWrap: 'anywhere' }
 const SWATCH: CSSProperties = { width: 20, height: 10, borderRadius: 3, flex: 'none', boxSizing: 'border-box' }
 const MUTED: CSSProperties = { color: '#94a3b8', fontSize: 12, margin: '0 0 4px' }
+
+/** The selection mark drawn small (look spec §3.5): the base ring, the hex ring round it and the light column up from it. */
+function SelectionMark(): JSX.Element {
+  return (
+    <svg aria-hidden="true" width={20} height={14} viewBox="0 0 20 14" style={{ flex: 'none' }}>
+      <rect data-part="column" x={7} y={0} width={6} height={10} fill="#eafaff" opacity={0.3} />
+      <polygon data-part="hex" points="1,10 5,7.5 15,7.5 19,10 15,12.5 5,12.5" fill="none" stroke="#eafaff" strokeWidth={1} opacity={0.7} />
+      <ellipse data-part="ring" cx={10} cy={10} rx={6} ry={1.8} fill="none" stroke="#eafaff" strokeWidth={1.4} />
+    </svg>
+  )
+}
 
 function Item({ swatch, children }: { swatch: CSSProperties; children: string }): JSX.Element {
   return (
@@ -124,7 +134,7 @@ export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid 
   const { shown: cargo, more } = busiestCargo(doc)
   const procs = usedKeys(doc.processes, new Set(doc.buildings.map((b) => b.process)))
   return (
-    <section aria-label="Lumopolis legend" data-testid="world-legend" style={{ ...PANEL, ...(solid ? { background: SOLID_PANEL, backdropFilter: 'none' } : {}), maxHeight: legendMaxHeight(bottom), ...(open ? {} : { width: CHIP_WIDTH, padding: '8px 12px', boxSizing: 'border-box' }), ...zoom }}>
+    <section aria-label="Lumopolis legend" data-testid="world-legend" className="world-panel" data-solid={solid ? '' : undefined} style={{ ...PANEL, maxHeight: legendMaxHeight(bottom), ...(open ? {} : { width: CHIP_WIDTH, padding: '8px 12px', boxSizing: 'border-box' }), ...zoom }}>
       <button
         type="button"
         data-testid="world-legend-toggle"
@@ -139,7 +149,7 @@ export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid 
         <div data-testid="world-legend-body">
           {cargo.length > 0 && (
             <>
-              <b style={HEAD}>What&apos;s moving on the lines</b>
+              <b className="world-overline" style={HEAD}>What&apos;s moving on the lines</b>
               {cargo.map((k) => (
                 <div key={k} style={ROW} data-testid="world-legend-cargo">
                   <CargoShape shape={doc.cargo[k].shape} color={doc.cargo[k].color} />
@@ -149,18 +159,22 @@ export function WorldLegend({ doc, processes, open, onToggle, bottom = 0, solid 
               {more > 0 && <p style={MUTED} data-testid="world-legend-cargo-more">+{more} more on fewer lines</p>}
             </>
           )}
-          <b style={HEAD}>Lines</b>
+          <b className="world-overline" style={HEAD}>Lines</b>
           <Item swatch={{ height: 4, borderRadius: 2, background: '#94a3b8' }}>Solid: a built connection</Item>
           <Item swatch={{ height: 0, borderRadius: 0, borderTop: '3px dashed #94a3b8' }}>Dashed: planned, or a guess the code does not show</Item>
           <Item swatch={{ height: 6, borderRadius: 3, background: '#94a3b8' }}>Thicker: busier</Item>
-          <b style={HEAD}>Buildings</b>
+          <b className="world-overline" style={HEAD}>Buildings</b>
           <Item swatch={{ border: '2px solid #4ade80', borderRadius: 99 }}>Green ring: tests pass</Item>
           <Item swatch={{ border: '2px solid #fbbf24' }}>Amber: no tests</Item>
           <Item swatch={{ border: '2px dashed #93c5fd' }}>Wireframe: planned only</Item>
           <Item swatch={{ background: 'radial-gradient(#cbd5e1aa, transparent 70%)' }}>Fog: partly unknown</Item>
+          <div style={ROW} data-testid="world-legend-selection">
+            <SelectionMark />
+            <span>Selected part</span>
+          </div>
           {processes && procs.length > 0 && (
             <>
-              <b style={HEAD}>What runs where</b>
+              <b className="world-overline" style={HEAD}>What runs where</b>
               <p style={MUTED}>Each bubble is a separate program. If one stalls or crashes, the others keep running.</p>
               {procs.map((k) => (
                 <div key={k} style={ROW} data-testid="world-legend-process">

@@ -8,6 +8,7 @@ export { loadBookmarks, MAX_BOOKMARKS, removeBookmark, saveBookmark } from './bo
 export type { Bookmark } from './bookmarks'
 export { DEFAULT_LAYERS } from './sceneModel'
 export type { LayerState } from './sceneModel'
-export { DEFAULT_THEME, normalizeTheme, PALETTES, THEMES } from './themes'
+export { DEFAULT_THEME, DISPLAY_FONT, focusRing, focusRingInset, MONO_FONT, normalizeTheme, PALETTES, PANEL_BLUR, PANEL_BORDER, PANEL_FILL, PANEL_SOLID, THEMES } from './themes'
 export type { HoloPalette, Theme, ThemeName } from './themes'
+export type { TierName } from './tierBudget'
 export { validateWorld } from '../../../../shared/world/validate'

@@ -40,6 +40,8 @@ import os from 'os'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
+import type { WorldDoc } from '../src/shared/world/types'
+import { conduitStyle } from '../src/renderer/src/world/engine/sceneModel'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles } from './helpers/world'
 
@@ -836,6 +838,26 @@ test.describe.serial('Lumopolis can be seen', () => {
     await checkWorld('termpolis', path.resolve('.'), ['holotable'])
   })
 
+  test('3b. the busiest Termpolis building, selected, keeps the close-up under the white limit in every palette (review focus 3)', async () => {
+    test.setTimeout(300_000)
+    // Test 3 left this repository's world open. Its busiest building has the most lines meeting at it: selected, the
+    // selection mark, its column and its lit lines all crowd one close-up, the case where the light could pile to white.
+    const { connected, names } = await world(path.resolve('.'))
+    expect(connected.length, 'the Termpolis world has no connected building').toBeGreaterThan(0)
+    const id = connected[0]
+    for (const theme of THEMES) {
+      await (await toolbarControl(page, 'world-theme')).selectOption(theme)
+      await closeMore(page)
+      await page.evaluate((part) => (window as unknown as { __termpolis_world: { apply(a: { type: 'openCard'; id: string }): Promise<void> } }).__termpolis_world.apply({ type: 'openCard', id: part }), id)
+      await expect(card()).toBeVisible()
+      await expect(card().locator('h3').first()).toHaveText(names[id])
+      await page.waitForTimeout(1500) // the flight lands and the bloom settles
+      const m = await measure(`termpolis-${theme}-busiest-selected.png`)
+      console.log(`[world-visual] termpolis ${theme} busiest selected (${id}): white ${(m.white * 100).toFixed(3)}%, lit ${(m.lit * 100).toFixed(2)}%`)
+      expect(m.white, `termpolis/${theme}: ${(m.white * 100).toFixed(2)}% of the close-up on ${id} is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
+    }
+  })
+
   /** The world compiler's building cap (src/main/world/group.ts), read from its source: group.ts imports main-process modules. */
   function compilerBuildingCap(): number {
     const m = /export const DEFAULT_MAX_BUILDINGS = (\d+)/.exec(fs.readFileSync(path.resolve('src/main/world/group.ts'), 'utf8'))
@@ -867,8 +889,12 @@ test.describe.serial('Lumopolis can be seen', () => {
     expect(far.buildings).toBe(compilerBuildingCap())
     expect(far.districts).toBeGreaterThan(1)
     expect(far.slabs).toBe(far.districts)
-    // Every conduit is still its own draw call (lines are not batched).
-    expect(far.drawCalls).toBeGreaterThanOrEqual(far.conduits)
+    // The conduits draw as the two merged ribbons (look spec 3.2): every line is in one of them, and the lines cost one
+    // draw call per ribbon that holds a line, never more than two, however many lines there are.
+    const lines = await page.evaluate(() => (window as unknown as { __termpolis_world: { drawn(): { visual: { ribbons: { solid: string[]; dashed: string[] }; ribbonDraws: number } } } }).__termpolis_world.drawn().visual)
+    expect(far.conduits).toBeGreaterThan(2)
+    expect(lines.ribbons.solid.length + lines.ribbons.dashed.length).toBe(far.conduits)
+    expect(lines.ribbonDraws).toBe(Number(lines.ribbons.solid.length > 0) + Number(lines.ribbons.dashed.length > 0))
     expect(far.drawCalls, `${far.drawCalls} draw calls at the overview`).toBeLessThan(150)
     expect(far.drawCalls).toBeGreaterThan(0)
 
@@ -896,6 +922,7 @@ interface Visual {
   platformSides: Record<string, number>; platformLights: number
   floorOrder: Record<string, string[]>; orbs: string[]; exploded: string | null; explodeGap: number
   flight: { active: boolean; t: number; eased: number }; lineLabels: number
+  ribbons: { solid: string[]; dashed: string[] }; pulseHead: { edge: string; t: number } | null
 }
 interface MotionDoc { buildings: { id: string; floors: { name: string }[] }[]; externals: { id: string }[]; edges: { id: string }[]; districts: { id: string }[] }
 type Cam = { pos: number[]; target: number[] }
@@ -951,6 +978,24 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await toOverview()
   })
 
+  test('a dash means only a guess or a plan: the dashed ribbon holds exactly the lines the claims call one (look spec 3.2)', async () => {
+    await toOverview()
+    // motionDoc is the whole saved world (worldGet), typed here only by the fields the other tests read.
+    const doc = motionDoc as unknown as WorldDoc
+    const byId = new Map(doc.edges.map((e) => [e.id, e]))
+    const proposed = new Set(doc.buildings.filter((b) => b.status === 'proposed').map((b) => b.id))
+    const { ribbons } = await visual()
+    const drawn = [...ribbons.solid, ...ribbons.dashed]
+    // Every line of the world is drawn, in one ribbon only, and none that the world does not hold.
+    expect(drawn.length).toBeGreaterThan(0)
+    expect(new Set(drawn).size).toBe(drawn.length)
+    expect(drawn.filter((id) => !byId.has(id))).toEqual([])
+    // Dashed: a line touching a planned part, or whose claims are none of them seen, or mostly inferred.
+    const guess = drawn.filter((id) => conduitStyle(doc, byId.get(id)!, undefined, proposed).dashed)
+    expect([...ribbons.dashed].sort()).toEqual([...guess].sort())
+    test.info().annotations.push({ type: 'ribbons', description: `${ribbons.solid.length} solid, ${ribbons.dashed.length} dashed` })
+  })
+
   test('the first double-click on a building explodes it floor by floor, and selects no page text', async () => {
     await toOverview()
     await toBuildingsTier()
@@ -965,6 +1010,48 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
     await expect.poll(async () => (await visual()).exploded, { timeout: 5000 }).toBe(at.id)
     await expect.poll(async () => (await visual()).explodeGap, { timeout: 5000 }).toBeGreaterThan(0)
     expect(await page.evaluate(() => getSelection()?.toString() ?? '')).toBe('')
+  })
+
+  test('the exploded floors carry "NN name count" tags on an opaque plate, every label is in local fonts, and the toolbar shows the amber ring (look spec 3.6, 3.7, 7)', async () => {
+    expect((await visual()).exploded).not.toBeNull()
+    type Tag = { text: string; plate: string; opacity: number }
+    const tags = (): Promise<Tag[]> =>
+      page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.lw-labels > .lw-floor')].map((el) => {
+        const c = getComputedStyle(el)
+        return { text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(), plate: c.backgroundColor, opacity: Number(c.opacity) }
+      }).filter((t) => t.opacity > 0.5))
+    await expect.poll(async () => (await tags()).length, { timeout: 5000 }).toBeGreaterThan(0)
+    for (const t of await tags()) {
+      // the floor's number (two digits), its name and its files
+      expect(t.text).toMatch(/^\d{2} \S.* \d+$/)
+      // the plate is opaque: nothing of the lit slab behind shows through the tag
+      expect(t.plate).toMatch(/^rgb\(/)
+    }
+    // Every label on show is set in the system stacks (DISPLAY_FONT, MONO_FONT): no web font is loaded for them.
+    const fonts = await page.evaluate(() => {
+      const families = new Set([...document.querySelectorAll<HTMLElement>('.lw-labels > *')].map((el) => getComputedStyle(el).fontFamily))
+      const loaded = [...(document as unknown as { fonts: Iterable<{ family: string }> }).fonts].map((f) => f.family.replace(/["']/g, ''))
+      return { families: [...families], loaded }
+    })
+    expect(fonts.families.length).toBeGreaterThan(0)
+    for (const f of fonts.families) {
+      expect(f).not.toMatch(/url\(/)
+      expect(f).toMatch(/^(Bahnschrift|"Cascadia Mono")/)
+      for (const name of fonts.loaded) expect(f.split(',').map((s) => s.trim().replace(/["']/g, ''))).not.toContain(name)
+    }
+    // The keyboard on a toolbar control: the 2px amber ring with the theme's background round it (holotable here).
+    const first = page.getByRole('toolbar', { name: 'Lumopolis controls' }).locator('button:visible').first()
+    await first.focus()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    const ring = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement
+      const c = getComputedStyle(el)
+      return { inToolbar: !!el.closest('[role="toolbar"]'), visible: el.matches(':focus-visible'), style: c.outlineStyle, width: c.outlineWidth, color: c.outlineColor, shadow: c.boxShadow }
+    })
+    expect(ring).toEqual({ inToolbar: true, visible: true, style: 'solid', width: '2px', color: 'rgb(255, 174, 66)', shadow: 'rgb(1, 4, 9) 0px 0px 0px 4px' })
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    expect((await visual()).exploded).not.toBeNull()
   })
 
   test('an exploded building stays exploded through a live change, and the change toast is in plain view at 1920x1080 and in a small window', async () => {

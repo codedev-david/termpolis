@@ -530,6 +530,7 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.pickAt(1, 2)).toBeNull()
     expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, framedAt: 0, restHeld: null } })
     expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, discAngle: 0, sweep: 0, dustDrift: 0 }, shaderErrors: 0, shown: null })
+    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], slabBlend: [], slabGain: [], boxes: 0, districtBoxes: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, discAngle: 0, sweep: 0, dustDrift: 0, ribbons: { solid: [], dashed: [] }, ribbonDraws: 0, pulseHead: null }, shaderErrors: 0 })
   })
 
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
@@ -620,7 +621,7 @@ const MOTION = {
 /** The stand-in renderer's frame times. */
 const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34, resizeCount: 21 }
   floorOrder: { b1: ['ui', 'logic'] }, orbs: ['x-api'], exploded: 'b1', explodeGap: 2.5, flight: { active: true, t: 0.5, eased: 0.5 }, lineLabels: 3,
-  discAngle: 0.25, sweep: 0.5, dustDrift: 7,
+  discAngle: 0.25, sweep: 0.5, dustDrift: 7, ribbons: { solid: ['e1'], dashed: [] }, ribbonDraws: 1, pulseHead: { edge: 'e1', t: 0.5 },
 }
 
 /** The stand-in renderer's frame times. */
@@ -2708,5 +2709,29 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
     expect(flat.viewer.perf().auto).toBe(false)
     flat.viewer.setQuality('auto')
     expect(flat.viewer.perf().auto).toBe(true)
+  })
+})
+
+describe('the tier drawn, told to the host (look spec §3.7: the panels blur the map only at High)', () => {
+  it('tells the host the tier it draws at when made, then each change and only a change', () => {
+    const tiers: TierName[] = []
+    const { viewer, made, r } = mount3d({ reducedMotion: true, onTier: (t) => { tiers.push(t) } })
+    expect(tiers).toEqual(['high'])
+    viewer.setQuality('high') // the tier drawn already: nothing to tell
+    expect(r.setTier.mock.calls).toEqual([['high']])
+    expect(tiers).toEqual(['high'])
+    viewer.setQuality('low')
+    expect(tiers).toEqual(['high', 'low'])
+    made.onContextLost()
+    made.onContextRestored() // back one tier down
+    expect(tiers).toEqual(['high', 'low', 'flat'])
+    viewer.dispose()
+  })
+
+  it('with no onTier the tier still changes', () => {
+    const { viewer, r } = mount3d({ reducedMotion: true })
+    viewer.setQuality('low')
+    expect(r.setTier.mock.calls).toEqual([['low']])
+    viewer.dispose()
   })
 })

@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import type * as THREE from 'three'
 import type { RendererOptions, SceneText, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import type { SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from '../../../src/renderer/src/world/engine/sceneModel'
+import type { OrbGlyph, SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from '../../../src/renderer/src/world/engine/sceneModel'
 
 /**
  * Counts what a real renderer would issue a draw call for: every visible mesh, line, point cloud and
@@ -373,7 +373,7 @@ export const DEFAULT_OPTS: RendererOptions = {
 }
 
 export function emptyText(over: Partial<SceneText> = {}): SceneText {
-  return { labels: {}, floors: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
+  return { labels: {}, floors: {}, floorFiles: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
 }
 
 export const district = (id: string, pos: Vec3, radius = 20, over: Partial<SceneDistrict> = {}): SceneDistrict =>
@@ -387,7 +387,7 @@ export const conduit = (id: string, from: Vec3, to: Vec3, over: Partial<SceneCon
   dashed: false, width: 0.3, color: '#60a5fa', cargo: 'memory', ...over,
 })
 
-export const orb = (id: string, pos: Vec3, fog = false): SceneOrb => ({ id, pos, fog })
+export const orb = (id: string, pos: Vec3, fog = false, glyph: OrbGlyph = 'service', heat = 0): SceneOrb => ({ id, pos, fog, glyph, heat })
 
 /**
  * A small city: district d1 holding buildings a (3 floors, ringed) and b (2 floors), district d2 holding
@@ -413,6 +413,7 @@ export function smallText(over: Partial<SceneText> = {}): SceneText {
   return emptyText({
     labels: { a: 'Alpha', b: 'Beta', c: 'Gamma', x: 'External' },
     floors: { a: ['a0', 'a1', 'a2'], b: ['b0', 'b1'] },
+    floorFiles: { a: [4, 12, 1], b: [2, 3] },
     districts: { d1: 'first', d2: 'second' },
     edges: { e1: 'calls', e2: 'reads' },
     importance: { a: 1, b: 2, c: 0, x: 1 },
