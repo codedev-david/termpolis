@@ -593,4 +593,43 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const floor = SOFTWARE_FLOOR_P95_MS[OS_NAME]?.big
     if (floor !== undefined) expect(flat.p95, `big at Flat: the orbit p95 ${flat.p95} ms is over the ${OS_NAME} software floor ${floor} ms`).toBeLessThanOrEqual(floor)
   })
+
+  // DIAG colour-key (lead's ruling on key perf, never merged): the big world held at High, Low and Flat in turn, each
+  // opened fresh, a warm-up orbit, then today's drawing (direct) and the colour key orbit by orbit in turn, 3 pairs, in
+  // the same open on the same runner. Each orbit logs the programs three holds and the highest program id before and
+  // after it (an id that rises inside a timed orbit is a compile in it).
+  test('diag: the colour key against today at High, Low and Flat (big, 3 pairs per tier)', async () => {
+    test.setTimeout(1_500_000)
+    type FG = { __dgKey: (on: boolean) => { programs: number | null }; __dgFlatInfo: () => { programs: number | null; maxProgramId: number; look: string } }
+    const info = (): Promise<{ programs: number | null; maxProgramId: number; look: string }> => page.evaluate(() => (window as unknown as FG).__dgFlatInfo())
+    const rows: Array<Record<string, unknown>> = []
+    for (const tier of ['high', 'low', 'flat']) {
+      await page.evaluate((q) => (window as unknown as { termpolis: { worldSettingsSet(p: { quality: string }): Promise<unknown> } }).termpolis.worldSettingsSet({ quality: q }), tier)
+      await openOn(`key ${tier}`, bigDir)
+      await page.evaluate(() => (window as unknown as FG).__dgKey(false))
+      await page.waitForTimeout(500)
+      await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+      await orbit()
+      await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+      for (let pair = 0; pair < 3; pair++) {
+        for (const m of ['direct', 'key']) {
+          await page.evaluate((on) => (window as unknown as FG).__dgKey(on), m === 'key')
+          // The switch rebuilds every material on its next draw; that compile is paid here, outside the timed orbit.
+          await page.waitForTimeout(500)
+          const before = await info()
+          await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+          await orbit()
+          const st = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+          const after = await info()
+          const d = await drawn()
+          rows.push({ tier, drawnTier: d.perf.tier, auto: d.perf.auto, look: after.look, pair, mode: m, frames: st.frames, p50: st.p50, p95: st.p95, worst: st.worst,
+            programs: after.programs, maxIdBefore: before.maxProgramId, maxIdAfter: after.maxProgramId })
+          console.log(`[key-tiers] ${JSON.stringify(rows[rows.length - 1])}`)
+        }
+      }
+      await page.evaluate(() => (window as unknown as FG).__dgKey(true))
+    }
+    fs.writeFileSync(path.join(OUT, `${OS_NAME}-key-tiers.json`), `${JSON.stringify({ os: OS_NAME, rows }, null, 2)}\n`)
+    for (const r of rows) expect(r.drawnTier, `held at ${r.tier} but drawn at ${r.drawnTier}`).toBe(r.tier)
+  })
 })
