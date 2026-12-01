@@ -47,15 +47,30 @@ export function diffWorlds(prev: WorldDoc | null, next: WorldDoc): WorldDiff {
   return { added, removed, changed, turnedSolid }
 }
 
-/** Where the parts are and what they hold: everything of a world but its test status (statuses, claims) and names. */
+/** `v` with every object's keys in sorted order (arrays keep theirs): the same record written in any key order is one. */
+const keysSorted = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(keysSorted)
+    : typeof v === 'object' && v !== null
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, keysSorted((v as Record<string, unknown>)[k])]))
+      : v
+const byId = <T extends { id: string }>(xs: readonly T[]): T[] => [...xs].sort((a, z) => (a.id < z.id ? -1 : 1)) // ids are unique
+const sorted = (xs: readonly string[]): string[] => [...xs].sort()
+
+/**
+ * Where the parts are and what they hold: everything of a world but its test status (statuses, claims) and names.
+ * Every list of parts is a set keyed by id, and a place a record keyed by id, so the order a compile wrote them in
+ * never counts (LOOK-A2.1 r3: a compile that adds a part writes the kept places first and the new one after them; the
+ * status-only recompile after it writes them in id order). Only a building's floors keep their order, bottom first.
+ */
 const partsOf = (d: WorldDoc): string =>
   JSON.stringify([
     d.projectKey,
-    d.layout,
-    d.districts.map((x) => [x.id, x.members]),
-    d.buildings.map((b) => [b.id, b.districtId, b.members, b.floors]),
-    d.edges.map((e) => [e.id, e.from, e.to]),
-    d.externals.map((x) => x.id)
+    keysSorted(d.layout),
+    byId(d.districts).map((x) => [x.id, sorted(x.members)]),
+    byId(d.buildings).map((b) => [b.id, b.districtId, sorted(b.members), b.floors.map((f) => keysSorted({ ...f, members: sorted(f.members) }))]),
+    byId(d.edges).map((e) => [e.id, e.from, e.to]),
+    sorted(d.externals.map((x) => x.id))
   ])
 
 /**
