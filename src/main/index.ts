@@ -143,7 +143,10 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
+import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
+import { setAnswerHostSpawner, startAnswerHost, shutdownAnswerHost } from './answerHostClient'
+import { createAnswerHostTransport } from './answerHostTransport'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -1479,6 +1482,18 @@ const directTyping = installDirectTyping({
   lockUntil: (id) => relaunchLocks.get(id)?.until ?? 0,
   gate: (id, until) => gateTerminal(id, until),
   bufferTotal: (id) => terminalOutputBuffers.get(id)?.total ?? 0,
+})
+
+// TERMQUERY: what a terminal's model answers with, from the renderer: each terminal's theme colours (null once it is
+// gone), and the app's mouse setting. The models live off this thread (pty host, answer host); these only pass along.
+ipcMain.on(TERMINAL_ANSWERS_IPC.palette, (_e, msg: unknown) => {
+  const m = msg as { id?: unknown; palette?: unknown } | null
+  if (!m || typeof m.id !== 'string') return
+  if (m.palette === null) setTerminalPalette(m.id, null)
+  else if (isAnswerPalette(m.palette)) setTerminalPalette(m.id, m.palette)
+})
+ipcMain.on(TERMINAL_ANSWERS_IPC.appMouse, (_e, allow: unknown) => {
+  setAppMouseControl(allow === true)
 })
 
 ipcMain.on('terminal:resize', timedIpc('terminal:resize', (_, { id, cols, rows }) => {
@@ -4523,6 +4538,10 @@ if (!gotTheLock) {
       setPtyHostSpawner(() => createPtyHostTransport())
       startPtyHost()
     }
+    // TERMQUERY: the answer host, for the models of terminals whose pty is in this process. Linux and macOS: every
+    // terminal, so it starts now. Windows: only a terminal opened without the pty host, so it starts with the first.
+    setAnswerHostSpawner(() => createAnswerHostTransport())
+    if (process.platform !== 'win32') startAnswerHost()
     // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
     // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
     void primeInteractiveShellPath()
@@ -6165,6 +6184,7 @@ async function semanticPoolOptions(
     try { shutdownProcHost() } catch {}
     // The terminal host goes too: killAll above already asked it to end every shell, and its going ends any left.
     try { shutdownPtyHost() } catch {}
+    try { shutdownAnswerHost() } catch {}
     shutdownStep('hosts')
     try { stopProxy() } catch { /* ignore */ }
     try { saveProxyTotalsToDisk(join(app.getPath('userData'), 'headroom')) } catch { /* ignore */ }

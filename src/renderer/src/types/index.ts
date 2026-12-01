@@ -15,6 +15,7 @@ import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
 import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
 import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
+import type { AnswerPalette } from '../../../shared/terminalQueries'
 
 export type ShellType = 'bash' | 'zsh' | 'cmd' | 'powershell' | 'gitbash'
 
@@ -519,6 +520,11 @@ export interface TermpolisAPI {
    *  while main holds the terminal for it. */
   writeToTerminal: (id: string, data: string, t?: number, key?: string) => void
   resizeTerminal: (id: string, cols: number, rows: number) => void
+  /** TERMQUERY: a terminal's theme colours, for the model in main's hosts that answers its colour queries; null once
+   *  the terminal is gone. */
+  setTerminalAnswerPalette: (id: string, palette: AnswerPalette | null) => void
+  /** TERMQUERY: the app's "programs may use the mouse" setting, which mouse-mode queries are answered by. */
+  setTerminalAnswerAppMouse: (allow: boolean) => void
   /** `end` is where the chunk ends in the terminal's output stream — absent for output main
    *  never buffered (a Strict-Mode banner). Comparable with readTerminalBuffer's `nextOffset`. */
   onTerminalData: (cb: (id: string, data: string, end?: number) => void) => () => void

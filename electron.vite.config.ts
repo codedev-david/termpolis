@@ -84,6 +84,9 @@ export default defineConfig({
           // v1.56: the terminal process host (perf155 P14). node-pty's spawn (ConPTY + CreateProcess on Windows) blocks the
           // thread that calls it for 0.1-1.6 s, and main echoes every keystroke; terminals open from HERE instead.
           ptyHost: resolve(__dirname, 'src/main/ptyHost.ts'),
+          // TERMQUERY: the models that answer the queries of terminals whose pty is in main (Linux, macOS, and Windows
+          // without the pty host). Each parses all its terminal's output, which must not cost main's thread.
+          answerHost: resolve(__dirname, 'src/main/answerHost.ts'),
           // Remote bridge, forked by remoteBridgeSupervisor. Its whole input is
           // an untrusted network, so a crash there must not take the app down, and
           // main stays free to pump PTY.
@@ -110,7 +113,8 @@ export default defineConfig({
     // unit suite can catch that: vitest interops the import happily, and only the built
     // child is ESM. Bundling it converts the require at build time and removes both the
     // resolution and the interop from the runtime.
-    plugins: [externalizeDepsPlugin({ exclude: ['pngjs', '@xterm/headless'] }), disconnectAgentsBundle()]
+    // @xterm/addon-unicode11 is CommonJS too (its "module" build is not what Node resolves): bundled for the same reason.
+    plugins: [externalizeDepsPlugin({ exclude: ['pngjs', '@xterm/headless', '@xterm/addon-unicode11'] }), disconnectAgentsBundle()]
   },
   preload: {
     build: {
