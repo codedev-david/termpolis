@@ -5,14 +5,21 @@
 // Termpolis terminal starts it (its integration: PROMPT_COMMAND for bash, the dot-sourced prompt wrapper for PowerShell, none for zsh),
 // in each edit mode a user can choose, with the cursor at the draft's end and at its start, on both ways typeAtPrompt is entered (the
 // box gone: sacrifice; the box maybe still drawn: a probe first). Every case prints one MATRIX line, the table the 1.63.4 notes read.
+//
+// Three more cases per shell and mode (1.63.4). An Enter is no proof the line is empty: a command left open by it (an open block or
+// quote in PowerShell, an open quote or a trailing backslash in bash and zsh) is still on the line, and must neither be joined by the
+// switch's line nor lost; the user's own closing line then completes it, whole. On an empty line the switch must still type its line
+// and enter it, with no line clear typed. And where the shell drops part of the line (a key bound to do nothing), the switch takes
+// back what it typed with a Backspace for each character, and the user's next command runs clean.
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { RealTerminal, cleanEnv, loadPty, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
 import { typeAtPrompt } from '../../src/main/accountSwitch'
+import { LINE_CLEAR } from '../../src/shared/accountSwitch'
 import { POWERSHELL_INTEGRATION_SCRIPT, integrationArgs, integrationEnv } from '../../src/main/shellIntegration'
 
 const pty = loadPty()
@@ -56,7 +63,7 @@ const SHELLS: Shell[] = process.platform === 'win32'
     ]
 
 /** The shell started as a Termpolis terminal starts it, in a fresh folder that also holds the marker the draft makes. */
-async function open(shell: Shell, mode: string): Promise<{ t: RealTerminal; dir: string }> {
+async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: RealTerminal; dir: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'tp-draft-'))
   scratch.push(dir)
   const home = join(dir, 'home')
@@ -89,8 +96,33 @@ async function open(shell: Shell, mode: string): Promise<{ t: RealTerminal; dir:
   const ready = shell.kind === 'powershell' ? `${setup}; 'mode' + ':' + 'set'` : `${setup}; echo mode:''set`
   t.write(ready + '\r')
   await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'mode:set'), 30_000, 'the edit mode set')
+  if (swallow) {
+    // A capital Q bound to do nothing, in the mode's insert keymap: the shell drops it from what is typed.
+    const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -Function Ignore'
+      : shell.kind === 'bash' ? `bind -m emacs '"Q": redraw-current-line'; bind -m vi-insert '"Q": redraw-current-line'`
+      : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
+    t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
+    await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'swallow:set'), 30_000, 'the key bound')
+  }
   await sleep(1200)
   return { t, dir }
+}
+
+/** The screen's last row that holds anything. */
+const lastRow = (t: RealTerminal): string => t.screen().split('\n').map((l) => l.trim()).filter((l) => l !== '').pop() ?? ''
+
+/** A command left open by an Enter, and the user's line that closes it; the whole command writes `ran-marker` in the terminal's
+ *  folder, with `content` in it. */
+interface Open { name: string; first: string; rest: string; content: RegExp }
+const OPEN: Record<'powershell' | 'posix', Open[]> = {
+  powershell: [
+    { name: 'open block', first: 'if (', rest: '$true) { Set-Content -NoNewline -Path ran-marker -Value abc }', content: /^abc$/ },
+    { name: 'open quote', first: 'Set-Content -NoNewline -Path ran-marker -Value "abc', rest: 'def"', content: /^abc\r?\ndef$/ },
+  ],
+  posix: [
+    { name: 'open quote', first: `printf '%s' "abc`, rest: '" > ran-marker', content: /^abc\r?\n$/ },
+    { name: 'trailing backslash', first: `printf '%s' abc \\`, rest: 'def > ran-marker', content: /^abcdef$/ },
+  ],
 }
 
 const debug = (t: RealTerminal, writes: string[]): string => `${t.screen()}\n---- the switch wrote ----\n${JSON.stringify(writes)}\n---- trace tail ----\n${t.trace.slice(-60).join('\n')}`
@@ -136,6 +168,95 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             expect(draftWas, `the user's draft after the switch\n${debug(t, writes)}`).toBe('kept')
           }, 150_000)
         }
+      }
+
+      const family = shell.kind === 'powershell' ? 'powershell' : 'posix'
+      for (const sacrifice of [true, false]) {
+        const path = sacrifice ? 'sacrifice' : 'probe'
+
+        for (const left of OPEN[family]) {
+          it.skipIf(!shell.file)(`${shell.name} ${mode} mode, a command left open by an Enter (${left.name}), ${sacrifice ? 'box gone' : 'box maybe drawn'}: the switch types nothing, and the user's closing line completes it whole`, async () => {
+            const { t, dir } = await open(shell, mode)
+            const marker = join(dir, 'ran-marker')
+            const mark = t.total
+            t.write(left.first)
+            await t.until(() => t.screen().includes(left.first), 15_000, 'the first line echoed')
+            t.write('\r')
+            await t.until(() => /^(?:(?:[a-z]+ )*[a-z]*>{1,2})$/.test(lastRow(t)), 15_000, 'the continuation prompt')
+            await sleep(1500)
+            const writes: string[] = []
+            let outcome = 'threw'
+            try {
+              outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
+            } catch (e) {
+              outcome = `threw ${(e as Error).message}`
+            }
+            await sleep(3000)
+            // The user's own line, which closes the command.
+            t.write(left.rest)
+            await sleep(500)
+            t.write('\r')
+            const end = Date.now() + 10_000
+            while (!existsSync(marker) && Date.now() < end) await sleep(200)
+            await sleep(500)
+            const content = existsSync(marker) ? readFileSync(marker, 'utf8') : null
+            const result = content === null ? 'LOST' : left.content.test(content) ? 'whole' : 'JOINED'
+            console.log(`MATRIX ${process.platform} | ${shell.name} | ${mode} | ${left.name} | ${path} | typeAtPrompt ${outcome} | command ${result} | wrote ${JSON.stringify(writes)}`)
+            expect(content, `what the user's command wrote after the switch\n${debug(t, writes)}`).toMatch(left.content)
+            expect(outcome, debug(t, writes)).toBe('held')
+            expect(writes, debug(t, writes)).toEqual([])
+          }, 150_000)
+        }
+
+        it.skipIf(!shell.file)(`${shell.name} ${mode} mode, an empty line, ${sacrifice ? 'box gone' : 'box maybe drawn'}: the switch types its line and enters it, with no line clear`, async () => {
+          const { t, dir } = await open(shell, mode)
+          const switched = join(dir, 'switched')
+          const line = shell.kind === 'powershell' ? 'New-Item -ItemType File -Path switched | Out-Null' : 'touch ./switched'
+          const writes: string[] = []
+          let outcome = 'threw'
+          try {
+            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+          } catch (e) {
+            outcome = `threw ${(e as Error).message}`
+          }
+          const end = Date.now() + 10_000
+          while (!existsSync(switched) && Date.now() < end) await sleep(200)
+          const cleared = writes.some((w) => w.includes(LINE_CLEAR[family]))
+          console.log(`MATRIX ${process.platform} | ${shell.name} | ${mode} | empty line | ${path} | typeAtPrompt ${outcome} | line ${existsSync(switched) ? 'ran' : 'NOT RUN'}${cleared ? ' CLEARED' : ''} | wrote ${JSON.stringify(writes)}`)
+          expect(outcome, debug(t, writes)).toBe('entered')
+          expect(existsSync(switched), `the switch's line ran\n${debug(t, writes)}`).toBe(true)
+          expect(cleared, `a line clear was typed on an empty line\n${debug(t, writes)}`).toBe(false)
+        }, 150_000)
+
+        it.skipIf(!shell.file)(`${shell.name} ${mode} mode, a shell that drops part of the line, ${sacrifice ? 'box gone' : 'box maybe drawn'}: what was typed is taken back with Backspaces, and the user's next command runs clean`, async () => {
+          const { t, dir } = await open(shell, mode, true)
+          // The capital Q comes after the first part, which the shell shows; the rest never shows whole.
+          const line = shell.kind === 'powershell' ? 'New-Item -ItemType File -Path switchedQ | Out-Null' : 'touch ./switched-Q'
+          const after = join(dir, 'after')
+          const writes: string[] = []
+          let outcome = 'threw'
+          try {
+            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+          } catch (e) {
+            outcome = `threw ${(e as Error).message}`
+          }
+          await sleep(2000)
+          // The user's next command, on the line the switch left.
+          t.write(shell.kind === 'powershell' ? 'New-Item -ItemType File -Path after | Out-Null' : 'touch ./after')
+          await sleep(500)
+          t.write('\r')
+          const end = Date.now() + 10_000
+          while (!existsSync(after) && Date.now() < end) await sleep(200)
+          await sleep(500)
+          const stray = readdirSync(dir).filter((f) => f.startsWith('switched') || (f !== 'after' && f.includes('after')))
+          const tookBack = writes[writes.length - 1] === '\x7f'.repeat(line.length)
+          console.log(`MATRIX ${process.platform} | ${shell.name} | ${mode} | part dropped | ${path} | typeAtPrompt ${outcome} | next command ${existsSync(after) && stray.length === 0 ? 'clean' : `NOT CLEAN ${JSON.stringify(stray)}`}${tookBack ? ' backspaced' : ''} | wrote ${JSON.stringify(writes)}`)
+          expect(outcome, debug(t, writes)).toBe('didnt-start')
+          expect(tookBack, `the last write takes back every character typed\n${debug(t, writes)}`).toBe(true)
+          expect(writes.some((w) => w.includes(LINE_CLEAR[family])), debug(t, writes)).toBe(false)
+          expect(stray, debug(t, writes)).toEqual([])
+          expect(existsSync(after), `the user's next command ran\n${debug(t, writes)}`).toBe(true)
+        }, 150_000)
       }
     }
   }
