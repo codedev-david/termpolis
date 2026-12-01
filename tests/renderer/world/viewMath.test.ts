@@ -1114,27 +1114,34 @@ describe('poseMoved (look plan A2.1 Round 15): the frame loop finds the camera m
     expect(poseMoved(p, pose({ pos: by(p.pos, 'x', 10 * POSE_STILL), turn: turned(10 * TURN_STILL), zoom: 4.4 }), 0)).toBe(false)
   })
 
-  it("stillWatch(now, tail): moving while the step since the last call, counted tail times over (the glide still to come), is past the thresholds", () => {
+  it("stillWatch(now, tail, from): moving while the step from `from` (the pose before the loop's own update), counted tail times over (the glide still to come), is past the thresholds", () => {
     const watch = stillWatch()
     const p = pose()
     const at = (k: number): Pose => pose({ target: by(p.target, 'x', k * 0.04 * POSE_STILL) })
-    expect(watch(p, 19)).toBe(true) // the first
-    expect(watch(at(1), 30), '0.04 a call, 1.2 to come').toBe(true)
-    expect(watch(at(2), 19), '0.76 to come').toBe(false)
-    expect(watch(at(3), 19), 'the step since the last call, not since the pose found moving (0.08 x 19 = 1.52)').toBe(false)
-    expect(watch(at(4), 0), 'no tail: no glide').toBe(false)
-    expect(watch(at(4), 30), 'no step: nothing to come').toBe(false)
-    expect(watch(at(5), 30)).toBe(true)
+    expect(watch(p, 19, p)).toBe(true) // the first
+    expect(watch(at(1), 30, at(0)), '0.04 an update, 1.2 to come').toBe(true)
+    expect(watch(at(2), 19, at(1)), '0.76 to come').toBe(false)
+    expect(watch(at(4), 19, at(3)), 'the step from `from`, not the step since the last call (0.08 x 19 = 1.52)').toBe(false)
+    expect(watch(at(5), 0, at(4)), 'no tail: no glide').toBe(false)
+    expect(watch(at(5), 30), 'no from: no update, nothing to come').toBe(false)
+    expect(watch(at(6), 30, at(5))).toBe(true)
   })
 
-  it("stillWatch(now, tail) keeps a copy of the last pose: the caller's vectors moving on are measured from it", () => {
+  it('stillWatch: a move made outside the update (from: the pose after it) counts once, from the pose found moving, whatever the tail', () => {
     const watch = stillWatch()
-    const live = pose()
-    expect(watch(live, 19)).toBe(true)
+    const p = pose()
+    expect(watch(p)).toBe(true)
+    const step = (k: number): Pose => pose({ pos: by(p.pos, 'x', k * 0.6 * POSE_STILL) })
+    expect(watch(step(1), 19.8, step(1)), '0.6, no glide after it (0.6 x 19.8 = 11.9 counted so)').toBe(false)
+    expect(watch(step(2), 19.8, step(2)), '1.2 from the pose found moving').toBe(true)
+    // `from` is read when called: the caller's vectors moving on after it are measured from the pose found moving.
+    const live = step(2)
+    const from = step(2)
     live.target.x += 0.1 * POSE_STILL
-    expect(watch(live, 19)).toBe(true) // 1.9 to come
+    expect(watch(live, 19, from), '1.9 to come').toBe(true)
+    from.target.x = live.target.x
     live.target.x += 0.01 * POSE_STILL
-    expect(watch(live, 19)).toBe(false) // 0.19 to come, 0.01 from the pose found moving
+    expect(watch(live, 19, from), '0.19 to come, 0.01 from the pose found moving').toBe(false)
   })
 
   it('the thresholds, in world units, radians and a share of the zoom', () => {
