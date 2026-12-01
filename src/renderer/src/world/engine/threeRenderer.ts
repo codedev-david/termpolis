@@ -1532,6 +1532,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     clearWorld()
     solids = null
     if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()); grid = null }
+    // Each draw starts from the side a new view would take: the portrait hold (overviewDir's wasPortrait) is for a
+    // resize within one open, so a divider dragged through the band does not flip the city, and never carries the
+    // side of the open before into this one.
+    portrait = false
     fitOverview(model) // first: the overview the grid starts from
     scale = worldScale(model) // the world's own size sizes the lines, packets and pulses below
     busy = busyness(model.conduits.length)
@@ -3470,10 +3474,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (!(v > 0) || v === labelScale) return
       labelScale = v
       labelRenderer.domElement.style.setProperty('--lw-s', String(v))
-      // Every label is measured again at its new size.
+      // Every label is measured again at its new size, and the overview fitted again to the district names at it.
       sizes = new WeakMap()
       compactSizes = new WeakMap()
-      wake()
+      reframe()
     },
     setTheme(name, th) {
       themeName = name

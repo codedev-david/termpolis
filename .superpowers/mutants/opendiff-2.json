@@ -1,0 +1,29 @@
+[
+  {
+    "id": "od-draw-portrait-reset",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    portrait = false\n    fitOverview(model) // first",
+    "replace": "    fitOverview(model) // first",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-draw-portrait-true",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    portrait = false\n    fitOverview(model) // first",
+    "replace": "    portrait = true\n    fitOverview(model) // first",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  },
+  {
+    "id": "od-labelscale-refit",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "      compactSizes = new WeakMap()\n      reframe()\n",
+    "replace": "      compactSizes = new WeakMap()\n      wake()\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.opendiff.test.ts"
+    ]
+  }
+]
