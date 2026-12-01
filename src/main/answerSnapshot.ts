@@ -177,26 +177,32 @@ export function parserIdle(term: Terminal): boolean {
   return ih._parser.currentState === GROUND && ih._parser._parseStack.state === 0 && ih._stringDecoder._interim === 0
 }
 
-/** How much of `data` to parse before the parser can next be idle: the length up to and including the first character
- *  that takes the parser to ground from where it is now (by its own transition table), or the whole of `data`. Parsing
- *  that much and looking again finds the first idle point at or after where the parser is now, without parsing past it.
- *  A character the table sends to ground that xterm then sends on (ESC ending an OSC starts an escape) only makes one
- *  look early. */
+/** How much of `data` to parse before the parser can next be idle: the length up to and including the unit that hands
+ *  the parser a character taking it to ground from where it is now (by its own transition table), or the whole of
+ *  `data`. Parsing that much and looking again finds the first idle point at or after where the parser is now, without
+ *  parsing past it. A character the table sends to ground that xterm then sends on (ESC ending an OSC starts an escape)
+ *  only makes one look early. */
 export function charsToIdle(term: Terminal, data: string): number {
   const ih = coreOf(term)._inputHandler
   let state = ih._parser.currentState
   if (state === GROUND) return data.length === 0 ? 0 : 1 // idle but for a held surrogate half: one more unit settles it
   const table = ih._parser._transitions.table
-  for (let i = 0; i < data.length; i++) {
-    let code = data.charCodeAt(i)
-    let end = i + 1
-    if (code >= 0xd800 && code <= 0xdbff && end < data.length) {
-      const low = data.charCodeAt(end)
-      if (low >= 0xdc00 && low <= 0xdfff) { code = 0x10000; end++ }
-    }
+  const toGround = (code: number): boolean => {
     state = table[state << INDEX_STATE_SHIFT | (code < NON_ASCII_PRINTABLE ? code : NON_ASCII_PRINTABLE)] & STATE_MASK
-    if (state === GROUND) return end
-    i = end - 1
+    return state === GROUND
+  }
+  // The parser sees only what xterm's decoder hands it, unit by unit: a high half not until the unit after it (held
+  // across writes too), a BOM never, any other unit as it comes. Every code from 0xa0 up is one class to the table, so a
+  // pair moves the parser as its high half alone does.
+  let held = ih._stringDecoder._interim
+  for (let i = 0; i < data.length; i++) {
+    const unit = data.charCodeAt(i)
+    const high = held
+    held = 0
+    if (high) {
+      if (toGround(high) || toGround(unit)) return i + 1
+    } else if (unit >= 0xd800 && unit <= 0xdbff) held = unit
+    else if (unit !== 0xfeff && toGround(unit)) return i + 1
   }
   return data.length
 }
