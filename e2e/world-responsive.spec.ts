@@ -1672,9 +1672,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await page.mouse.move(x2, y2)
       await page.mouse.down()
       let stepAt = 0
+      let step2 = 0
       for (let k = 1; k <= 40; k++) {
         await page.mouse.move(x2 - (300 * k) / 40, y2)
-        if (k === 20) stepAt = await page.evaluate(() => { const t = performance.now(); (window as unknown as { __dgStepDown: () => boolean }).__dgStepDown(); return t })
+        if (k === 15 || k === 30) {
+          const t = await page.evaluate(() => { const t = performance.now(); (window as unknown as { __dgStepDown: () => boolean }).__dgStepDown(); return t })
+          if (k === 15) stepAt = t
+          else step2 = t
+        }
         await page.waitForTimeout(50)
       }
       await page.mouse.up()
@@ -1690,16 +1695,18 @@ test.describe.serial('Lumopolis at every screen size', () => {
       }, t0)
       const ps = r.progs as DiagProg[]
       const at = (t: number): string => (t - stepAt).toFixed(0)
-      tl.push(`tier step: ${r.tier0} -> ${r.tier1}, asked at move 20 (@0); programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length}, freed ${ps.filter((p) => p.op === 'free').length}; up @${at(upAt)}`)
+      tl.push(`tier step: ${r.tier0} -> ${r.tier1}, asked at moves 15 (@0) and 30 (@${at(step2)}); programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length}, freed ${ps.filter((p) => p.op === 'free').length}; up @${at(upAt)}`)
       tl.push(`tier step: setTier ${r.ms.filter((m) => m.name === 'dg:settier').map((m) => `@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none'}`)
       const fr = r.ms.filter((m) => m.name === 'dg:batch-render')
-      tl.push(`tier step: batch+render frames over 8 ms ${fr.filter((m) => m.ms > 8).map((m) => `@${at(m.start)}+${m.ms.toFixed(0)}`).join(', ') || 'none'}; worst before the step ${Math.max(0, ...fr.filter((m) => m.start < stepAt).map((m) => m.ms)).toFixed(1)}, after ${Math.max(0, ...fr.filter((m) => m.start >= stepAt).map((m) => m.ms)).toFixed(1)}`)
+      tl.push(`tier step: batch+render frames over 8 ms ${fr.filter((m) => m.ms > 8).map((m) => `@${at(m.start)}+${m.ms.toFixed(0)}`).join(', ') || 'none'}; worst before the steps ${Math.max(0, ...fr.filter((m) => m.start < stepAt).map((m) => m.ms)).toFixed(1)}, between ${Math.max(0, ...fr.filter((m) => m.start >= stepAt && m.start < step2).map((m) => m.ms)).toFixed(1)}, after the second ${Math.max(0, ...fr.filter((m) => m.start >= step2).map((m) => m.ms)).toFixed(1)}`)
       tl.push(`tier step: long tasks ${r.lts.map((x) => `@${at(x.start)}+${x.ms.toFixed(0)}`).join(', ') || 'none'}`)
+      const made2 = ps.filter((p) => p.op === 'made' && p.t >= step2)
+      tl.push(`tier step: programs made after the second step ${made2.length}, in frames ${[...new Set(made2.map((p) => at(p.t)))].join(', ') || 'none'}`)
       tl.push(...progLines(ps, stepAt))
     } catch (e) {
       tl.push(`tier step: failed ${String(e).slice(0, 300)}`)
     }
-    console.log(tl.slice(0, 4).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+    console.log(tl.slice(0, 5).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('tier-diag.txt'), tl.join(String.fromCharCode(10)))
     await closeCard()
   })
