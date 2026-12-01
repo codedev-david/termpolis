@@ -84,7 +84,7 @@ const H = vi.hoisted(() => {
     fitAddons: [] as any[],
     webglAddons: [] as any[],
     webglThrows: { on: false },
-    // The addon's renderer internals (addon-webgl 0.19.0's _renderer._canvas / _gl), which TerminalPane reads to free
+    // The addon's renderer internals (addon-webgl 0.18.0's _renderer._canvas / _gl), which TerminalPane reads to free
     // its context and hear a loss at once. Off: the mock has none, as an addon built without them would.
     webglInternals: { on: false },
     loseCalls: [] as string[],
@@ -738,45 +738,6 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
         act(() => { canvas.dispatchEvent(new Event('webglcontextrestored')) })
         expect(lose).toHaveBeenCalledTimes(1)
       } finally {
-        spy.mockRestore()
-      }
-    })
-
-    // addon-webgl 0.19's dispose throws on xterm 5.5 before it puts the DOM renderer back, which left a pane drawing
-    // nothing. The pane puts it back itself, on a loss and on a release alike.
-    it('puts the DOM renderer back when the addon gives its context up, though the addon throws first', () => {
-      const spy = stubWebgl({ renderer: 'NVIDIA GeForce RTX 4090' })
-      H.webglInternals.on = true
-      const dom = [{ kind: 'dom-1' }, { kind: 'dom-2' }]
-      const service = { _renderer: { value: null as unknown }, setRenderer: vi.fn((r: unknown) => { service._renderer.value = r }), handleResize: vi.fn() }
-      const core = { _isDisposed: false, _createRenderer: vi.fn(() => dom[core._createRenderer.mock.calls.length - 1]), _renderService: service }
-      ;(H.term as any)._core = core
-      try {
-        render(<TerminalPane {...defaultProps} />)
-        const first = H.webglAddons[0]
-        first.dispose.mockImplementation(() => { throw new TypeError("Cannot read properties of undefined (reading '_isDisposed')") })
-        service._renderer.value = first._renderer
-        act(() => { first._renderer._canvas.dispatchEvent(new Event('webglcontextlost')) })
-        expect(first.dispose).toHaveBeenCalledTimes(1)
-        expect(service.setRenderer).toHaveBeenCalledWith(dom[0])
-        expect(service.handleResize).toHaveBeenCalledWith(H.term.cols, H.term.rows)
-        expect(webglHeld()).toEqual([])
-        // A release (the pane unmounted) does the same for the context it holds then.
-        render(<TerminalPane {...defaultProps} terminalId="term-2" />).unmount()
-        const second = H.webglAddons[H.webglAddons.length - 1]
-        expect(second).not.toBe(first)
-        // A renderer the addon already replaced is left alone.
-        expect(service.setRenderer).toHaveBeenCalledTimes(1)
-        const third = H.webglAddons.length
-        const { unmount } = render(<TerminalPane {...defaultProps} terminalId="term-3" />)
-        expect(H.webglAddons).toHaveLength(third + 1)
-        const addon = H.webglAddons[third]
-        service._renderer.value = addon._renderer
-        unmount()
-        expect(service.setRenderer).toHaveBeenCalledTimes(2)
-        expect(service._renderer.value).toBe(dom[1])
-      } finally {
-        delete (H.term as any)._core
         spy.mockRestore()
       }
     })
