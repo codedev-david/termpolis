@@ -257,7 +257,7 @@ describe("Round 15, the lead's survivor rest-no-quiet: the frames of a search th
     })
   })
 
-  it('a hand step of 1e-4 written outright after the same search has no glide after it: counted once, under POSE_STILL, its frame finds the rest', () => {
+  it('an outright 1e-4 write (instantaneous, not a hand) after the same search has no glide after it: counted once, under POSE_STILL, its frame finds the rest', () => {
     handAfterSearch(1e-4, (r, at) => {
       expect(held(r)).toBeNull()
       expect(framed(r)).toBe(true)
