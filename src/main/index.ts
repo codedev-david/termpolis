@@ -145,7 +145,7 @@ import {
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
 import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
 import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
-import { setAnswerHostSpawner, startAnswerHost, shutdownAnswerHost } from './answerHostClient'
+import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { createAnswerHostTransport } from './answerHostTransport'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
@@ -4540,8 +4540,7 @@ if (!gotTheLock) {
     }
     // TERMQUERY: the answer host, for the models of terminals whose pty is in this process. Linux and macOS: every
     // terminal, so it starts now. Windows: only a terminal opened without the pty host, so it starts with the first.
-    setAnswerHostSpawner(() => createAnswerHostTransport())
-    if (process.platform !== 'win32') startAnswerHost()
+    bootAnswerHost(() => createAnswerHostTransport(), process.platform)
     // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
     // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
     void primeInteractiveShellPath()
