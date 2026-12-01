@@ -2312,7 +2312,7 @@ function namedMemories(ids: string[], opts: SearchOptions): MemorySearchResult[]
     const e = found.get(id)
     if (!e || !namedInScope(e, opts)) continue
     if ((usageMap.get(id) ?? 0) <= SUPPRESS_THRESHOLD || isSuperseded(id) || isCandidate(e)) continue
-    out.push({ ...e, score: 1 })
+    out.push({ ...e, score: 0.95 })
   }
   return out
 }
