@@ -1,0 +1,14 @@
+[
+  { "id": "ck-ignore-tonemapped", "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "ckCompile(sh, this.toneMapped !== false)", "replace": "ckCompile(sh, true)",
+    "tests": ["tests/renderer/world/threeRenderer.colourKey.test.ts"] },
+  { "id": "ck-swap-branches", "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "${toned ? 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); ' : ''}", "replace": "${toned ? '' : 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); '}",
+    "tests": ["tests/renderer/world/threeRenderer.colourKey.test.ts"] },
+  { "id": "ck-shared-program-key", "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "(toned ? '|ck' : '|ck-untoned')", "replace": "'|ck'",
+    "tests": ["tests/renderer/world/threeRenderer.colourKey.test.ts"] },
+  { "id": "ck-dg-hook-back", "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    const ckDirect = !composer\n", "replace": "    const ckDirect = !composer\n    ;(window as unknown as { __dgKey?: number }).__dgKey = 1\n",
+    "tests": ["tests/renderer/world/threeRenderer.colourKey.test.ts"] }
+]
