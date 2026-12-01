@@ -67,6 +67,28 @@ export function summarize(evs: Ev[], loafs: Loaf[], measures: Measure[], moves: 
   const t0 = (moves[0] ?? anchorAt) - 500
   const t1 = (moves[moves.length - 1] ?? anchorAt) + 2000
   lines.push(`diag: main thread ${pid}:${tid} (${threads.get(`${pid}:${tid}`)}), gpu pid ${gpuPid} (${procs.get(gpuPid ?? -1)}), ${evs.length} events, ${loafs.length} long frames, ${measures.length} dg measures, ${moves.length} moves, page->trace +${off.toFixed(1)} ms`)
+  /** The main thread's trace events from page time a to b (each at least minUs long), nested, at most cap of them. */
+  const nested = (a: number, b: number, minUs: number, cap: number): void => {
+    const s = (a + off) * 1000
+    const e = (b + off) * 1000
+    const inF = main.filter((x) => x.ts < e && x.ts + (x.dur as number) > s && (x.dur as number) >= minUs)
+    const stack: Ev[] = []
+    let n = 0
+    for (const x of inF) {
+      while (stack.length && stack[stack.length - 1].ts + (stack[stack.length - 1].dur as number) <= x.ts) stack.pop()
+      const depth = stack.length
+      stack.push(x)
+      if (depth > 9 || n >= cap) continue
+      n++
+      lines.push(`diag:   ${'  '.repeat(depth)}${label(x)} @${(x.ts / 1000 - off - a).toFixed(0)}+${((x.dur as number) / 1000).toFixed(1)}${typeof x.tdur === 'number' ? ` cpu ${(x.tdur / 1000).toFixed(1)}` : ''} [${x.cat}]`)
+    }
+  }
+  // Each slow resize (the app's own timing of one, 12 ms and over): its steps and what the main thread did in it.
+  for (const r of measures.filter((m) => m.name === 'dg:resize' && m.dur >= 12)) {
+    const steps = measures.filter((m) => m.name.startsWith('dg:rs-') && m.start >= r.start - 0.5 && m.start < r.start + r.dur)
+    lines.push(`diag: RESIZE @${(r.start - (moves[0] ?? 0)).toFixed(0)} ${r.dur.toFixed(1)} ms: ${steps.map((m) => `${m.name.slice(6)} ${m.dur.toFixed(1)}`).join(', ')}`)
+    nested(r.start, r.start + r.dur, 500, 30)
+  }
   for (const f of loafs) {
     if (f.dur < minMs) continue
     const end = f.start + f.dur
@@ -79,17 +101,7 @@ export function summarize(evs: Ev[], loafs: Loaf[], measures: Measure[], moves: 
     if (ms.length) lines.push(`diag:   dg ${ms.map((m) => `${m.name} @${(m.start - f.start).toFixed(0)}+${m.dur.toFixed(1)}`).join(', ')}`)
     const s = (f.start + off) * 1000
     const e = (end + off) * 1000
-    const inF = main.filter((x) => x.ts < e && x.ts + (x.dur as number) > s && (x.dur as number) >= 2000)
-    const stack: Ev[] = []
-    let n = 0
-    for (const x of inF) {
-      while (stack.length && stack[stack.length - 1].ts + (stack[stack.length - 1].dur as number) <= x.ts) stack.pop()
-      const depth = stack.length
-      stack.push(x)
-      if (depth > 7 || n >= 45) continue
-      n++
-      lines.push(`diag:   ${'  '.repeat(depth)}${label(x)} @${(x.ts / 1000 - off - f.start).toFixed(0)}+${((x.dur as number) / 1000).toFixed(1)}${typeof x.tdur === 'number' ? ` cpu ${(x.tdur / 1000).toFixed(1)}` : ''} [${x.cat}]`)
-    }
+    nested(f.start, end, 2000, 45)
     if (gpuPid !== undefined) {
       const g = complete.filter((x) => x.pid === gpuPid && x.ts < e && x.ts + (x.dur as number) > s && (x.dur as number) >= 15000)
         .sort((a, b) => (b.dur as number) - (a.dur as number)).slice(0, 8)

@@ -2602,19 +2602,28 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
   }
   const resizeNow = (drawn: boolean): void => {
+    let q = performance.now()
+    const step = (n: string): void => { dg(n, q); q = performance.now() }
     solids = null
     ;[width, height] = size()
+    step('dg:rs-size')
     applyView()
+    step('dg:rs-view')
     const held = fitBufferFor(drawn)
+    step('dg:rs-fitfor')
     labelRenderer.setSize(width, height)
+    step('dg:rs-labels')
     panelBoxes = null
     // The city is fitted again to the new shape; a camera at the overview moves to the new one, a
     // framing on screen is done again for it.
     if (!lastModel) return
     fitOverview(lastModel)
+    step('dg:rs-overview')
     fogTarget = fogFor()
     rig.resized()
+    step('dg:rs-rig')
     if (held) settleCheck()
+    step('dg:rs-check')
   }
   // One observer watches the host and the panels over it (setPanels): any change has the panels'
   // boxes measured again; the host's own changes resize the view.
