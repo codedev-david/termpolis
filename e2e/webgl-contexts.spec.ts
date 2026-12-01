@@ -339,18 +339,37 @@ test.describe('WebGL contexts', () => {
     const target = ids[1]
     const before = (await readContexts(page)).find((c) => c.terminalId === target && !c.contextLost && c.attached)
     expect(before, 'the pane holds a context').toBeTruthy()
-    const elapsed = await page.evaluate(async ([id, tid]) => {
-      const rec = (window as unknown as { __webglRecord: { lose: (id: number, ms: number | null) => boolean } }).__webglRecord
+    // Where the time goes, logged with it: the lost event, the canvas leaving the pane (the DOM renderer put back), the
+    // DOM rows written, and the frames between.
+    const timing = await page.evaluate(async ([id, tid]) => {
+      const rec = (window as unknown as { __webglRecord: { lose: (id: number, ms: number | null) => boolean; read: () => Array<{ id: number; lostAt: number[] }> } }).__webglRecord
+      const pane = document.querySelector(`[data-terminal-id="${tid}"]`) as HTMLElement
+      const canvases = Array.from(pane.querySelectorAll('canvas'))
+      const marks: { detached: number; written: number } = { detached: -1, written: -1 }
       const t0 = performance.now()
+      const watch = new MutationObserver(() => {
+        const t = performance.now() - t0
+        if (marks.detached < 0 && canvases.some((c) => !c.isConnected)) marks.detached = t
+        const rows = pane.querySelector('.xterm-rows')
+        if (marks.written < 0 && rows && (rows.textContent ?? '').trim().length > 0) marks.written = t
+      })
+      watch.observe(pane, { childList: true, subtree: true, characterData: true })
+      const frames: number[] = []
       rec.lose(id as number, null)
+      let elapsed = -1
       for (;;) {
         await new Promise((r) => requestAnimationFrame(r))
-        const rows = document.querySelector(`[data-terminal-id="${tid}"] .xterm-rows`)
-        if (rows && (rows.textContent ?? '').trim().length > 0) return performance.now() - t0
-        if (performance.now() - t0 > 8000) return -1
+        frames.push(Math.round(performance.now() - t0))
+        const rows = pane.querySelector('.xterm-rows')
+        if (rows && (rows.textContent ?? '').trim().length > 0) { elapsed = performance.now() - t0; break }
+        if (performance.now() - t0 > 8000) break
       }
+      watch.disconnect()
+      const lostAt = rec.read().find((e) => e.id === id)?.lostAt ?? []
+      return { elapsed, event: lostAt.length ? Math.round(lostAt[0] - t0) : -1, detached: Math.round(marks.detached), written: Math.round(marks.written), frames }
     }, [before!.id, target] as const)
-    console.log(`R2: the DOM renderer drew ${elapsed.toFixed(0)} ms after the loss`)
+    const elapsed = timing.elapsed
+    console.log(`R2: the DOM renderer drew ${elapsed.toFixed(0)} ms after the loss (lost event ${timing.event} ms, canvas off ${timing.detached} ms, rows written ${timing.written} ms, frames at ${timing.frames.join(',')})`)
     expect(elapsed, 'the pane drew on the DOM at all').toBeGreaterThanOrEqual(0)
     expect(elapsed, 'the DOM renderer drew within 250 ms of the loss').toBeLessThanOrEqual(250)
     await expect.poll(async () => (await glPanes(page)).includes(target), { message: 'the pane is granted a new context after the backoff', timeout: 8000 }).toBe(true)
