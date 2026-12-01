@@ -974,7 +974,7 @@ describe('the gate', () => {
     }
   })
 
-  it('typeAtPrompt: a probe refused at a suggestion with no buffer mark gets no take-back, and the card says what was left (option (b))', async () => {
+  it('typeAtPrompt: a probe refused at a suggestion with no buffer mark gets no take-back, not even asked of the gate, and the card says what was left (option (b))', async () => {
     const DIM = `${E}[2m`
     const OFF = `${E}[0m`
     const LINE = 'claude --resume ' + NEW_ID
@@ -993,11 +993,21 @@ describe('the gate', () => {
         },
       })
       const io: SwitchIO = shell === undefined ? p.io : { ...p.io, shell: () => shell }
-      const r = await typeAtPrompt(io, 'probe', 'posix', LINE, 0, Infinity, false, gateOf(io), {})
+      const gate = gateOf(io)
+      const asked: string[] = []
+      const counted: SwitchGate = {
+        write: (kind, data, opts) => { asked.push(data); return gate.write(kind, data, opts) },
+        proveLaunch: (until) => gate.proveLaunch(until),
+        get wrote() { return gate.wrote }, get lastAt() { return gate.lastAt }, get lastRefusal() { return gate.lastRefusal },
+        get typed() { return gate.typed }, get left() { return gate.left },
+      }
+      const r = await typeAtPrompt(io, 'probe', 'posix', LINE, 0, Infinity, false, counted, {})
       expect(r, String(shell)).toEqual({ outcome: 'unauthorized', refusal: code, left: LINE.slice(0, ECHO_PROBE_CHARS) })
       // The probe went; the line clear after it met the suggestion the probe drew, so nothing more was typed.
       expect(p.keys, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS)])
       expect(p.keys.join('')).not.toContain('\x7f')
+      // A take-back would meet the same refusal (TAKE_BACK_FUTILE): the gate is not asked for one, so it is not waited out again.
+      expect(asked, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS), LINE_CLEAR.posix])
     }
   })
 
