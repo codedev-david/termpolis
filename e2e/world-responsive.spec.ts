@@ -391,10 +391,17 @@ async function settled(compileMs = 120_000): Promise<void> {
   // way, the names placed, no change running, and a frame presented since that found it so. A change's end above is not
   // enough: the framing it began (a newer world re-aims the camera) can still be under way. Then the pane still, and the
   // rest the same one throughout (nothing moved the camera or a name after it began: a late re-aim is a rest of its own).
-  type Rest = { at: number | null; held: string | null; frames: number }
+  // Each read also says, in the same task, whether the renderer had taken its host's size then (viewTaken's test).
+  type Rest = { at: number | null; held: string | null; frames: number; taken: string }
   const rest = async (): Promise<Rest | null> => page.evaluate(() => {
     const d = (window as unknown as { __termpolis_world?: Probe }).__termpolis_world?.drawn()
-    return d ? { at: d.visual.framedAt, held: d.visual.restHeld, frames: d.frames } : null
+    if (!d) return null
+    const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
+    const c = host?.querySelector('canvas')
+    const w = Math.max(1, host?.clientWidth ?? 0)
+    const h = Math.max(1, host?.clientHeight ?? 0)
+    const taken = !host || !c || (c.style.width === `${w}px` && c.style.height === `${h}px`) ? 'ok' : `canvas ${c.style.width} by ${c.style.height}, host ${w}x${h}`
+    return { at: d.visual.framedAt, held: d.visual.restHeld, frames: d.frames, taken }
   })
   const f0 = Date.now()
   let at = null as Rest | null
@@ -418,6 +425,11 @@ async function settled(compileMs = 120_000): Promise<void> {
   const restFrame = at?.at ?? null
   if (mark && restFrame !== null) {
     expect(restFrame, `the rest read at ${mark.name} is from frame ${restFrame}, drawn before the size change (frame ${mark.frames} had been drawn by then): a stale rest, the renderer had not yet taken the new size`).toBeGreaterThan(mark.frames)
+    // A frame drawn after the change is not enough: anything else that wakes the loop (the page's own layout of the
+    // pane) can end the old rest and find a new one before the renderer hears of the size (sabotage run 46506326842 let
+    // one through in 2 of 5 tries). The rest counts only if the renderer had taken the size when it was read.
+    console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
+    expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
   }
   // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
   let broke = null as Rest | null

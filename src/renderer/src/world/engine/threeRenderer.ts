@@ -4213,7 +4213,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
     labelRenderer.render(scene, camera)
-    restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
+    restAt = !moving ? restAt ?? frameNo : null
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
   /**
