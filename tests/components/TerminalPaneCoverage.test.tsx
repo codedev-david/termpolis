@@ -789,6 +789,26 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
       }
     })
 
+    // When a focused pane needs a context and all 12 are held, the holder used longest ago gives one up. Typing into a
+    // pane counts as using it: the pane opened first but typed into last keeps its context.
+    it('a pane typed into counts as used most recently when a context is taken back', () => {
+      const spy = stubWebgl({ renderer: 'NVIDIA GeForce RTX 4090' })
+      try {
+        for (let i = 0; i < 12; i++) render(<TerminalPane {...defaultProps} terminalId={`full-${i}`} />)
+        expect(webglHeld()).toHaveLength(12)
+        const typeInto0 = H.dataCbs[0]
+        act(() => { typeInto0('x') })
+        setStore({ activeTerminalId: 'focus-me' })
+        render(<TerminalPane {...defaultProps} terminalId="focus-me" />)
+        expect(webglHeld()).toContain('focus-me')
+        expect(webglHeld()).toContain('full-0')
+        expect(webglHeld()).not.toContain('full-1')
+        expect(webglHeld()).toHaveLength(12)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
     it('a hidden active pane takes no focus, and no context', () => {
       const spy = stubWebgl({ renderer: 'NVIDIA GeForce RTX 4090' })
       try {
