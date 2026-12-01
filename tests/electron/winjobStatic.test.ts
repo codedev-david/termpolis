@@ -1212,7 +1212,7 @@ ${TAG}`,
   })
   // R1: the use pin is read over tokens, so comments and line breaks around a pinned use change nothing.
   it('pin: comments and line breaks around a pinned use add no problem (the pin is read over tokens)', () => {
-    const commented = mutate('return number_of(env, result);', 'return /* a */ number_of /* b\n */ (env, // c\n result);')
+    const commented = mutate('return number_of(env, result);', 'return /* a */ number_of /* b\n */ ( // c\n env, result);')
     expect(auditC(commented).filter((p) => !base.has(p))).toEqual([])
   })
 })
