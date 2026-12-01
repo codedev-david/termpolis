@@ -146,6 +146,15 @@ describe('preload: termpolis API', () => {
     expect(mockIpcRenderer.send).toHaveBeenCalledWith('terminal:resize', { id: 'id1', cols: 120, rows: 40 })
   })
 
+  it('the terminal answers: a palette (or null) by id, and the mouse setting as a boolean (TERMQUERY)', () => {
+    exposed.termpolis.setTerminalAnswerPalette('id1', null)
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-palette', { id: 'id1', palette: null })
+    exposed.termpolis.setTerminalAnswerAppMouse(true)
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-app-mouse', true)
+    exposed.termpolis.setTerminalAnswerAppMouse('yes')
+    expect(mockIpcRenderer.send).toHaveBeenLastCalledWith('terminal:answer-app-mouse', false)
+  })
+
   it('onTerminalData registers listener and returns cleanup', () => {
     const cb = vi.fn()
     const cleanup = exposed.termpolis.onTerminalData(cb)

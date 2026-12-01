@@ -48,6 +48,8 @@ const M = vi.hoisted(() => ({
   stopMcpServer: vi.fn(),
   // terminal
   spawnTerminal: vi.fn(),
+  setTerminalPalette: vi.fn(),
+  setAppMouseControl: vi.fn(),
   writeToTerminal: vi.fn(),
   noteTerminalWritten: vi.fn(),
   // The direct typing line (1.61.0): what the pty host hands main, and what main tells it back.
@@ -343,6 +345,8 @@ vi.mock('../../src/main/terminalManager', () => ({
   getTerminalPid: vi.fn(() => 0),
   getTerminalSize: M.getTerminalSize,
   computeWindowsPty: vi.fn(() => undefined),
+  setTerminalPalette: M.setTerminalPalette,
+  setAppMouseControl: M.setAppMouseControl,
 }))
 vi.mock('../../src/main/shellDetector', () => ({
   detectAvailableShells: M.detectAvailableShells,
@@ -2693,6 +2697,33 @@ describe('the direct typing line, main side', () => {
     mark({}, { id: 'dt-1', n: 'x' })
     expect(M.ptyHostSync).toHaveBeenCalledTimes(1)
     expect(M.ptyHostSync).toHaveBeenCalledWith('dt-1', 3)
+  })
+})
+
+// ===========================================================================
+// TERMQUERY: what each terminal's model answers with comes from the renderer and is only passed on: a terminal's theme
+// colours (null when it is gone; anything else that is not a palette is dropped), and the app's mouse setting.
+// ===========================================================================
+describe('the terminal answers IPC', () => {
+  it('passes a palette or null on by terminal id, drops junk, and passes the mouse setting on as a boolean', async () => {
+    const { resolvePalette } = await import('../../src/shared/terminalQueries')
+    const pal = resolvePalette({ background: '#0a0b0c' })
+    const palette = await ipcOn('terminal:answer-palette')
+    M.setTerminalPalette.mockClear()
+    palette({}, { id: 'qa-1', palette: pal })
+    palette({}, { id: 'qa-1', palette: null })
+    palette({}, { id: 'qa-1', palette: { foreground: 'red' } })
+    palette({}, { id: 7, palette: pal })
+    palette({}, null)
+    palette({}, { id: 'qa-1' })
+    expect(M.setTerminalPalette.mock.calls).toEqual([['qa-1', pal], ['qa-1', null]])
+
+    const mouse = await ipcOn('terminal:answer-app-mouse')
+    M.setAppMouseControl.mockClear()
+    mouse({}, true)
+    mouse({}, 'yes')
+    mouse({}, false)
+    expect(M.setAppMouseControl.mock.calls).toEqual([[true], [false], [false]])
   })
 })
 
