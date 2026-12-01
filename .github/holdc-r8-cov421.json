@@ -1,0 +1,37 @@
+[
+ {
+  "id": "l421-inproc",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "void currentKey().then(() => announceAgent())",
+  "replace": "void currentKey()",
+  "tests": [
+   "tests/electron/stdioAdapterInProcess.test.ts"
+  ]
+ },
+ {
+  "id": "l421-four",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "void currentKey().then(() => announceAgent())",
+  "replace": "void currentKey()",
+  "tests": [
+   "tests/electron/stdioAdapterInProcess.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mcpAdapterProjectScope.test.ts",
+   "tests/electron/mcpToolPolicy.test.ts"
+  ]
+ },
+ {
+  "id": "l421-four-without-217",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "void currentKey().then(() => announceAgent())",
+  "replace": "void currentKey()",
+  "tests": [
+   "tests/electron/stdioAdapterInProcess.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/mcpAdapterProjectScope.test.ts",
+   "tests/electron/mcpToolPolicy.test.ts",
+   "-t",
+   "^(?!.*announces once the health check finds the app, after its key is settled)"
+  ]
+ }
+]
