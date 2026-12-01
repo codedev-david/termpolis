@@ -1474,6 +1474,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (several thick clouds side by side bloom into a white wall).
    */
   function fogCloud(n: NodeRec, h: number, thick: boolean): void {
+    const dgF = window as unknown as { __dgFog?: number }
+    dgF.__dgFog = (dgF.__dgFog || 0) + 1
     const count = thick ? 6 : 3
     const color = new THREE.Color(extras.fogTint).multiplyScalar(thick ? 0.8 : 0.6)
     for (let i = 0; i < count; i++) {
@@ -1877,6 +1879,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (bloom) bloom.strength = bloomStrength
     if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()) }
     const gridSize = Math.max(700, Math.ceil((overviewDist * 4) / 100) * 100)
+    // DIAG (the open-1 two-state probe): every draw of the world, its grid's size and the global random stream's next value.
+    ;((window as unknown as { __dgBuilds?: unknown[] }).__dgBuilds = (window as unknown as { __dgBuilds?: unknown[] }).__dgBuilds || []).push({ at: Math.round(performance.now()), overviewDist: Math.round(overviewDist * 100) / 100, gridSize, rnd: Math.random() })
     grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
     grid.position.y = -1.3
     const gm = grid.material as THREE.Material
