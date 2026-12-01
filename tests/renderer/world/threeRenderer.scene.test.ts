@@ -1289,7 +1289,8 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
       r.dispose()
       return { ...out, shown }
     }
-    // A presented frame updates the camera's matrix 4 times in this harness whatever the option (pinned as measured).
+    // 4 is not slack: the frame's own 2 (layLabels; CSS2DRenderer.render for the parentless camera, three's 4x4 recompute
+    // that main has too) and the 2 drawnCounts() calls above (districtBoxes). Before the option the record made it 5 and 2 copies.
     // The record adds one update and its two copies, and only when asked for.
     expect({ off: perFrame(false), on: perFrame(true) }).toEqual({
       off: { updates: [4, 4, 4], copies: [0, 0, 0], shown: 'null' },
