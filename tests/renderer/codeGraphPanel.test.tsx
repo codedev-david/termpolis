@@ -56,6 +56,24 @@ describe('CodeGraphPanel', () => {
     expect(api.codeGraphBuild).toHaveBeenCalledWith('/repo')
   })
 
+  it('rebuild says when the graph could not be saved (1.63.5)', async () => {
+    setApi({ codeGraphBuild: vi.fn().mockResolvedValue({ success: true, data: { files: 12, symbols: 50, edges: 120, saveError: 'EACCES' } }) })
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toContain('Indexed 50 symbols'))
+    expect(screen.getByTestId('code-graph-status').textContent).toBe(
+      'Indexed 50 symbols across 12 files (120 edges). It could not be saved (EACCES), so it is built again next time.',
+    )
+  })
+
+  it('pin: rebuild of a saved graph says only what it indexed', async () => {
+    setApi()
+    render(<CodeGraphPanel cwd="/repo/sub" />)
+    fireEvent.click(screen.getByTestId('code-graph-rebuild'))
+    await waitFor(() => expect(screen.getByTestId('code-graph-status').textContent).toContain('Indexed 50 symbols'))
+    expect(screen.getByTestId('code-graph-status').textContent).toBe('Indexed 50 symbols across 12 files (120 edges).')
+  })
+
   it('shows an empty state when the graph has no symbols yet', async () => {
     setApi({ codeGraphStats: vi.fn().mockResolvedValue({ success: true, data: { files: 0, symbols: 0, edges: 0 } }) })
     render(<CodeGraphPanel cwd="/repo" />)
