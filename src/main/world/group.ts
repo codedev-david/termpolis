@@ -17,13 +17,17 @@
 // 4. Buildings are capped by merging the smallest into its densest neighbour (link weight over
 //    the neighbour's size) in the same district, never into a process building or channel service;
 //    with no link, its nearest plain building in path order. Those fixed buildings go last.
-//    Passing over a link whose merge would dissolve a recognisable part is deferred until after 2.0
-//    (groupcap R6): every map-wide rule for it tried in five review rounds had a constructed case
-//    where one edit regroups most of the map, so this step stays the plan's rule.
+//    Passing over a denser link whose merge would dissolve a recognisable part is deferred until
+//    after 2.0 (groupcap R6): every map-wide rule for it tried in five review rounds had a
+//    constructed case where one edit regroups most of the map. Only an exact tie is broken
+//    (GROUPCAP-3): when the pick shares the top link weight with another candidate and taking the
+//    building would bury the pick's leading family, the first such candidate that keeps its own lead
+//    takes it instead.
 // 5. Names: a process building is named after its process; any other after its front door, the
 //    member reaching most of the building that is no test or type declaration (.d.ts, .d.mts,
 //    .d.cts), then most imported from outside it, skipping names that would pass for the district
-//    or a main/renderer/preload entry.
+//    or a main/renderer/preload entry. When one name family leads those members, the first of its
+//    members in that order names it, provided the family leads the whole building too.
 // 6. Ids are slugs of member paths (a name with no letter or digit a slug keeps, such as an emoji or
 //    a non-Latin script, is 'u' plus a short hash of the name, never 'root', which is the repository
 //    root's alone). A base no other building shares is used as is; colliding bases get '--' plus the
@@ -866,6 +870,79 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     }
     return c
   })
+  // Per building: how many members each stage-3 family holds (no map for a one-file building) and its top two families,
+  // kept up to date through the cap's merges for the exact-tie rule below.
+  const bFam: (Map<number, number> | undefined)[] = new Array(nb)
+  const f1 = new Int32Array(nb).fill(-1)
+  const c1 = new Int32Array(nb)
+  const f2 = new Int32Array(nb).fill(-1)
+  const c2 = new Int32Array(nb)
+  const famCount = (x: number, f: number): number => {
+    if (f < 0) return 0
+    const m = bFam[x]
+    return m ? (m.get(f) ?? 0) : f === f1[x] ? c1[x] : 0
+  }
+  const famKeys = (x: number): Iterable<number> => bFam[x]?.keys() ?? (f1[x] >= 0 ? [f1[x]] : [])
+  // x's top two families among cand, ties to the lower family number.
+  const retop = (x: number, cand: Iterable<number>): void => {
+    let a = -1
+    let ca = 0
+    let z = -1
+    let cz = 0
+    for (const f of cand) {
+      if (f < 0 || f === a || f === z) continue
+      const v = famCount(x, f)
+      if (v > ca || (v === ca && a >= 0 && f < a)) {
+        z = a
+        cz = ca
+        a = f
+        ca = v
+      } else if (v > cz || (v === cz && z >= 0 && f < z)) {
+        z = f
+        cz = v
+      }
+    }
+    f1[x] = a
+    c1[x] = ca
+    f2[x] = z
+    c2[x] = cz
+  }
+  for (let b = 0; b < nb; b++) {
+    const m = bFiles[b]
+    if (m.length === 1) {
+      f1[b] = family[m[0]]
+      c1[b] = 1
+      continue
+    }
+    const c = new Map<number, number>()
+    for (let j = 0; j < m.length; j++) c.set(family[m[j]], (c.get(family[m[j]]) ?? 0) + 1)
+    bFam[b] = c
+    retop(b, c.keys())
+  }
+  // x is a recognisable part when its top family passes the contract's arithmetic (a third or more of x, and more than any
+  // other family) and still passes it after any one-file edit: losing one of its own files needs 3(c1-1) >= |x|-1 and
+  // c1-1 > c2, gaining a rival's file needs c1 > c2+1, so 3*c1 >= |x|+2 and c1 >= c2+2. A lead on the edge is no part, so
+  // an edit that tips it never moves where the cap sends a building.
+  const dominated = (x: number): boolean => c1[x] * 3 >= bSize[x] + 2 && c1[x] >= c2[x] + 2
+  // Does o's top family still pass the contract's arithmetic once b joins o? Nothing to keep when o is no part.
+  const keeps = (b: number, o: number): boolean => {
+    if (!dominated(o)) return true
+    const F = f1[o]
+    const own = c1[o] + famCount(b, F)
+    const small = (bFam[b]?.size ?? 1) <= (bFam[o]?.size ?? 1) ? b : o
+    let rival = 0
+    const look = (g: number): void => {
+      if (g < 0 || g === F) return
+      const v = famCount(o, g) + famCount(b, g)
+      if (v > rival) rival = v
+    }
+    // Every family of the side with fewer, and the top two of both: any family that could beat F is among them.
+    for (const g of famKeys(small)) look(g)
+    look(f1[b])
+    look(f2[b])
+    look(f2[o])
+    return own * 3 >= bSize[o] + bSize[b] && own > rival
+  }
   const bAdj = new Links(nb)
   imports.forEach((targets, i) => {
     for (let j = 0; j < targets.length; j++) {
@@ -920,6 +997,26 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
       const d = t < 0 ? 1 : w * bSize[t] - (near.get(t) as number) * bSize[o]
       if (d > 0 || (d === 0 && bMin[o] < bMin[t])) t = o
     })
+    // Exact ties only, and no new constant: when the pick shares the top link weight with another candidate and taking b
+    // would bury the pick's leading family, the first other candidate of that same weight, in the order above (smaller,
+    // then path), that keeps its own lead takes b. A link of less weight is never preferred, so this passes over nothing
+    // the plan's rule would not have weighed equally; with no such candidate the pick stands.
+    if (t >= 0) {
+      let W = 0
+      near.forEach((w, o) => {
+        if (!fixed(o) && w > W) W = w
+      })
+      const isTop = (w: number): boolean => w === W
+      if (isTop(near.get(t) as number) && !keeps(b, t)) {
+        let best = -1
+        near.forEach((w, o) => {
+          if (o === t || fixed(o) || !isTop(w)) return
+          if (best >= 0 && (bSize[o] > bSize[best] || (bSize[o] === bSize[best] && bMin[o] > bMin[best]))) return
+          if (keeps(b, o)) best = o
+        })
+        if (best >= 0) t = best
+      }
+    }
     if (t < 0) {
       // Nearest in path order, skipping fixed buildings while a plain one is left.
       const at = files[bMin[b]]
@@ -957,6 +1054,27 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
         if (v > top) top = v
       })
     bTop[t] = top
+    // t's family counts take b's (the larger map absorbs the smaller); only families either side held can change its top two.
+    const ob1 = f1[b]
+    const ob2 = f2[b]
+    const ot1 = f1[t]
+    const ot2 = f2[t]
+    let mt = bFam[t]
+    let mb = bFam[b]
+    if (!mt) {
+      mt = new Map<number, number>()
+      if (f1[t] >= 0) mt.set(f1[t], c1[t])
+    }
+    if (!mb) {
+      mb = new Map<number, number>()
+      if (f1[b] >= 0) mb.set(f1[b], c1[b])
+    }
+    const big = mt.size >= mb.size ? mt : mb
+    const small = big === mt ? mb : mt
+    small.forEach((c, f) => big.set(f, (big.get(f) ?? 0) + c))
+    bFam[t] = big
+    bFam[b] = undefined
+    retop(t, [ob1, ob2, ot1, ot2, ...small.keys()])
     bAdj.fold(b, t)
     heap.push([key(t), t, bStamp[t]])
   }
@@ -988,6 +1106,7 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   // A plain building is named after its front door: the non-test member whose imports reach most
   // of the building, then the one most imported from outside it, then most imported overall, then
   // path order; names that would pass for the district or a main/renderer/preload entry are skipped.
+  // When one family leads the members able to name it, the building takes that family's first member in the same order.
   // One slot per file rather than a set and a key array per member (fix round 4): the walk that last reached a file,
   // the imports each member gets from inside its building, and each member's sort keys.
   const mark = new Int32Array(n)
@@ -997,6 +1116,17 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   const outside = new Int32Array(n)
   let walk = 0
   const stack: number[] = []
+  // Does family fam pass the contract's arithmetic over all of members m: a third or more, and more than any other family?
+  const honest = (m: number[], fam: number): boolean => {
+    const c = new Map<number, number>()
+    for (let j = 0; j < m.length; j++) c.set(family[m[j]], (c.get(family[m[j]]) ?? 0) + 1)
+    const own = c.get(fam) ?? 0
+    let rival = 0
+    c.forEach((v, f) => {
+      if (f !== fam && v > rival) rival = v
+    })
+    return own * 3 >= m.length && own > rival
+  }
   const frontDoor = (b: number, dName: string): number => {
     const own = (members.get(b) as string[]).map((f) => index.get(f) as number)
     for (let k = 0; k < own.length; k++) {
@@ -1035,10 +1165,40 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     }
     const rank = (x: number, y: number): number =>
       plain[y] - plain[x] || reach[y] - reach[x] || outside[y] - outside[x] || importers[y].length - importers[x].length || x - y
-    const pick = own.sort(rank).find((i) => {
+    const named = (i: number): boolean => {
       const k = memberKey(files[i])
       return k !== dName && !ENTRY_PROCESSES.has(k)
+    }
+    const sorted = own.sort(rank)
+    const mainPick = sorted.find(named)
+    // The name says which part the building is: a family that leads the members able to name it (no test and no
+    // declaration, which name it only when nothing else can) by the contract's arithmetic, a third or more and more than
+    // any other, names it with its first member in the order above. The fallback is the order above itself: rank and
+    // named are called, not copied, so with no lead, or no member of the lead able to name it, the pick is the plan's.
+    // A rename happens only when the new name is honest about the whole building, tests and declarations included.
+    const able = (i: number): boolean => plain[i] === 1 && named(i)
+    const count = new Map<number, number>()
+    let nAble = 0
+    for (const i of own) {
+      if (!able(i)) continue
+      nAble++
+      count.set(family[i], (count.get(family[i]) ?? 0) + 1)
+    }
+    let lead = -1
+    let a1 = 0
+    let a2 = 0
+    count.forEach((v, f) => {
+      if (v > a1) {
+        a2 = a1
+        a1 = v
+        lead = f
+      } else if (v > a2) a2 = v
     })
+    let pick = mainPick
+    if (lead >= 0 && a1 * 3 >= nAble && a1 > a2) {
+      const alt = sorted.find((i) => family[i] === lead && able(i))
+      if (alt !== undefined && honest(own, lead)) pick = alt
+    }
     return pick === undefined ? -1 : pick
   }
   // Each building's own anchor file: its entry, else its front door, else its first member. A colliding id takes its tag and
