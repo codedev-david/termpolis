@@ -1,0 +1,140 @@
+# Page snapshot
+
+```yaml
+- generic [ref=e3]:
+  - generic [ref=e4]:
+    - generic [ref=e6]: Termpolis
+    - generic [ref=e7]:
+      - button "Minimize" [ref=e8] [cursor=pointer]: –
+      - button "Maximize" [ref=e9] [cursor=pointer]: □
+      - button "Close" [ref=e10] [cursor=pointer]: ✕
+  - generic [ref=e11]:
+    - complementary [ref=e12]:
+      - generic [ref=e13]:
+        - button "Settings" [ref=e14] [cursor=pointer]
+        - button "Split View" [ref=e16] [cursor=pointer]
+        - button "Git Panel" [ref=e18] [cursor=pointer]
+        - button "Swarm Dashboard (Ctrl+Shift+S)" [ref=e20] [cursor=pointer]
+        - button "Open Lumopolis" [ref=e22] [cursor=pointer]
+        - button "Collapse sidebar" [ref=e24] [cursor=pointer]
+      - generic [ref=e26]:
+        - button "Lumopolis" [ref=e28] [cursor=pointer]:
+          - generic [ref=e30]: Lumopolis
+        - generic [ref=e32]:
+          - button "AI Agents" [ref=e33] [cursor=pointer]: AI Agents
+          - button "Add custom AI profile" [ref=e35] [cursor=pointer]
+        - generic [ref=e37]:
+          - textbox "What's the task? (optional)" [ref=e38]
+          - generic [ref=e40]:
+            - button "Claude Code" [ref=e41] [cursor=pointer]:
+              - generic [ref=e43]: Claude Code
+            - generic "Claude Code installed" [ref=e44]
+          - generic [ref=e47]:
+            - button "OpenAI Codex OpenAI Codex" [ref=e48] [cursor=pointer]:
+              - img "OpenAI Codex" [ref=e49]
+              - generic [ref=e50]: OpenAI Codex
+            - button "OpenAI Codex not installed — click for setup instructions" [ref=e51] [cursor=pointer]
+          - generic [ref=e54]:
+            - button "Gemini / Antigravity CLI Gemini / Antigravity CLI" [ref=e55] [cursor=pointer]:
+              - img "Gemini / Antigravity CLI" [ref=e56]
+              - generic [ref=e57]: Gemini / Antigravity CLI
+            - button "Gemini / Antigravity CLI not installed — click for setup instructions" [ref=e58] [cursor=pointer]
+        - generic [ref=e61]:
+          - generic [ref=e62]:
+            - button "Workspaces" [ref=e63] [cursor=pointer]: Workspaces
+            - button "What are workspaces?" [ref=e65] [cursor=pointer]
+          - button "+ Save Workspace" [ref=e67] [cursor=pointer]
+        - generic [ref=e70]:
+          - button "Workflows (0)" [ref=e71] [cursor=pointer]:
+            - text: Workflows
+            - generic [ref=e73]: (0)
+          - generic [ref=e74]:
+            - button "Start Workflow" [ref=e75] [cursor=pointer]
+            - button "What are workflows?" [ref=e77] [cursor=pointer]
+        - button "Terminals (1)" [ref=e80] [cursor=pointer]:
+          - text: Terminals
+          - generic [ref=e82]: (1)
+        - generic [ref=e84] [cursor=pointer]:
+          - generic "Alt+1" [ref=e85]: "1"
+          - generic [ref=e86]: PS
+          - generic "Platform — Alt+1 to switch" [ref=e87]: Platform
+          - button "Git changes on master — 9 staged" [ref=e88]
+          - button "Edit terminal" [ref=e90]: ✎
+          - button "Close Platform" [ref=e91]: ✕
+      - button "+ Add Terminal" [ref=e93] [cursor=pointer]
+    - main [ref=e94]:
+      - generic [ref=e97]:
+        - generic [ref=e101]:
+          - textbox "Terminal input" [ref=e102]
+          - generic [ref=e103]:
+            - generic [ref=e105]: PS C:\Users\runneradmin\AppData\Local\Temp\termpolis platform ordLwX\My Proje
+            - generic [ref=e107]: ct>
+        - generic [ref=e148]:
+          - generic "Shell" [ref=e149]: PowerShell
+          - 'generic "Working directory: C:\\Users\\runneradmin\\AppData\\Local\\Temp\\termpolis platform ordLwX\\My Project" [ref=e151]':
+            - generic [ref=e153]: C:\Users\runneradmin\AppData\Local\Temp\termpolis platform ordLwX\My Project
+          - button "Map My Project in Lumopolis" [ref=e154] [cursor=pointer]
+    - separator "Resize Lumopolis" [ref=e156]
+    - region "Lumopolis" [ref=e157]:
+      - toolbar "Lumopolis controls" [ref=e158]:
+        - generic [ref=e159]: Lumopolis
+        - combobox "Worlds" [ref=e161]:
+          - option "Switch world…" [selected]
+          - option "Home"
+          - option "My Project"
+        - button "Bookmarks" [ref=e163] [cursor=pointer]
+        - button "More" [ref=e165] [cursor=pointer]: More
+        - button "Close Lumopolis" [ref=e167] [cursor=pointer]
+      - generic [ref=e169]:
+        - generic [ref=e170]:
+          - generic [ref=e171]:
+            - generic [ref=e172]:
+              - heading "Lumopolis" [level=1] [ref=e173]: Lumopolis
+              - paragraph [ref=e175]: Where AI Worlds Become Human Understanding.
+            - generic [ref=e176]:
+              - button "Map this project The project open in the active terminal" [ref=e177] [cursor=pointer]:
+                - generic [ref=e178]: Map this project
+                - generic [ref=e180]: The project open in the active terminal
+              - button "Open a folder… Any folder on this computer" [ref=e181] [cursor=pointer]:
+                - generic [ref=e182]: Open a folder…
+                - generic [ref=e184]: Any folder on this computer
+              - button "Open a git repository… Cloned into Termpolis, read-only" [ref=e185] [cursor=pointer]:
+                - generic [ref=e186]: Open a git repository…
+                - generic [ref=e188]: Cloned into Termpolis, read-only
+              - button "Design something new Describe an app and see it planned" [ref=e189] [cursor=pointer]:
+                - generic [ref=e190]: Design something new
+                - generic [ref=e192]: Describe an app and see it planned
+            - generic [ref=e193]:
+              - heading "Recent worlds" [level=2] [ref=e194]
+              - list "Recent worlds" [ref=e195]:
+                - listitem [ref=e196]:
+                  - button "Open My Project" [ref=e197] [cursor=pointer]:
+                    - generic [ref=e199]:
+                      - generic [ref=e200]: My Project
+                      - generic "C:/Users/runneradmin/AppData/Local/Temp/termpolis platform ordLwX" [ref=e201]
+                    - generic [ref=e202]: just now
+          - dialog "Design something new" [ref=e204]:
+            - heading "Design something new" [level=2] [ref=e205]
+            - paragraph [ref=e206]: Lumopolis drafts a planned world from your description. Nothing is written until you choose Build it.
+            - generic [ref=e207]:
+              - textbox "Describe the app you want" [disabled] [ref=e208]:
+                - /placeholder: Describe the app you want…
+                - text: A small pet shop
+              - button "Describe by voice" [disabled] [ref=e209]
+            - status [ref=e211]: Drafting your design…
+            - paragraph [ref=e212]: Drafting your design…
+            - generic [ref=e213]:
+              - button "Cancel" [ref=e214] [cursor=pointer]
+              - button "Design it" [disabled] [ref=e215]
+        - status [ref=e216]
+  - generic [ref=e217]:
+    - generic [ref=e218]:
+      - text: © 2026 Termpolis · Apache 2.0 License
+      - generic [ref=e219]: · v43.7.9
+    - generic [ref=e220]:
+      - generic "MCP server for AI agent integration" [ref=e221]: "MCP: localhost:9315"
+      - link "Sponsor" [ref=e223] [cursor=pointer]:
+        - /url: https://github.com/sponsors/codedev-david
+        - text: Sponsor
+      - button "Help / Support" [ref=e225] [cursor=pointer]
+```

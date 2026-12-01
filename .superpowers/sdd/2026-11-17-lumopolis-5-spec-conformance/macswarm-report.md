@@ -1,0 +1,12 @@
+# macswarm report (interim, soak 45484856561 still running shard 4 at time of writing)
+
+## Root cause
+The product is right; the specs were wrong. App shortcuts go through `primaryModifier()` (src/renderer/src/lib/platform.ts): on macOS it needs metaKey and NOT ctrlKey, so Control+Shift+S is ignored there. docs/DOCUMENTATION.md already lists Cmd+Shift+S (swarm dashboard) for Mac and the Electron menu/global hotkeys do not claim it (global one is Ctrl+Alt+S on Mac). No product or docs change. The four failing specs pressed `Control+Shift+S` (evidence: runs 45478174516/45478182148, "text=Swarm Dashboard" not found; launch-command and mcp-unavailable failed at the same press).
+
+## Changes (commit eff72202, branch refs/batch/macswarm)
+75 key presses in 26 e2e specs changed from `Control+...` to `ControlOrMeta+...` (Playwright built-in). Kept as Control on purpose: Ctrl+C and Ctrl+U (shell interrupt / line clear), Ctrl+Shift+Q (docs: Ctrl on Mac), Ctrl+V already platform-aware, and e2e/manual/. No assertion, timeout or retry touched. No shared helper or product code changed, so no Windows/Linux soak was run (ControlOrMeta is Control there).
+
+## Soak 45484856561 (macos-latest, copies [1,2], whole suite)
+Swarm shard 2 (both copies): all four target specs pass (swarm-mcp-unavailable 1 confirmed in log; shard 2 conclusion success on both copies). Remaining Mac failures, both unrelated to the shortcut:
+1. e2e/clipboard-paste.spec.ts:97 "right-click Paste injects the real OS clipboard" (shards 1/1 and 1/2, both tries). Marker is pasted, but the runner's long zsh prompt (hostname) wraps it across two rows ("...marker_42" split as "ma" / "rker_42"), and the helper read rows joined with newline. Fix (small, test-only, not yet soaked): read logical lines via the existing `__termpolis_terminal_lines` hook (wrapped rows rejoined). Uncommitted in worktree at the time of writing.
+2. e2e/session-restore.spec.ts:439 test 13 "a workspace restores the AI AGENT" (shard 3/2 only, both tries; passed in 3/1). On Mac the restored terminal is PowerShell; the typed `node e2e/mocks/mock-claude.cjs` line gets the auto-primer bracketed paste ("Termpolis: memory ...") injected into the same input line before Enter runs, PSReadLine mangles it (ParserError: Missing '(' after 'if'), so the mock never starts. Cause is a timing race in src/renderer/src/hooks/useAutoPrimer.ts (primer sent while the shell is still just the shell). Not clear/small: NOT fixed. Needs a product decision.
