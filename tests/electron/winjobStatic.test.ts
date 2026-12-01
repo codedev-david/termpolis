@@ -26,7 +26,9 @@
 //          with no `##`, no line splice, no digraph or trigraph, no escapes, and no merged string that spells a
 //          name on the deny list;
 //        - binding.gyp is exactly the reviewed object: no include folders, defines past the fixed four, forced
-//          includes or flags (node-gyp's own node and Windows SDK header folders are the toolchain's);
+//          includes or flags but /we4047 and /we4024, which make MSVC refuse a pointer passed as a number, so a
+//          shadowed information class also fails the build (node-gyp's own node and Windows SDK header folders are
+//          the toolchain's);
 //        - each job information class is the one named constant its call needs, never a number or a cast;
 //        - OpenProcess asks for exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE;
 //      and the deny list below still runs over the raw text (comments included) and over winJob.ts.
@@ -542,17 +544,20 @@ const flat = (text: string): string => lex(text).tokens.map(spell).join('')
 
 // binding.gyp, exactly as reviewed. node-gyp adds node's own header folders; this file may add nothing a compiler
 // reads: no include folder that could put another windows.h or node_api.h first, no define past the fixed four
-// (a define can rename any name), no forced include, flag, library or second source.
+// (a define can rename any name), no forced include, library or second source, and no flag but the two that make
+// MSVC warnings C4047 and C4024 errors (R4a fix 3, R1 part B): a pointer passed where the information class, a
+// number, goes (a shadowed JobObjectBasicAccountingInformation) then fails the build, whatever the audit sees.
 const GYP = {
   targets: [
     {
       target_name: 'termpolis_winjob',
       defines: ['NAPI_VERSION=8', 'WIN32_LEAN_AND_MEAN', 'UNICODE', '_UNICODE'],
+      msvs_settings: { VCCLCompilerTool: { AdditionalOptions: ['/we4047', '/we4024'] } },
       conditions: [["OS=='win'", { sources: ['winjob.c'] }, { type: 'none' }]],
     },
   ],
 }
-const GYP_KEYS = new Set(['targets', 'target_name', 'defines', 'conditions', 'sources', 'type'])
+const GYP_KEYS = new Set(['targets', 'target_name', 'defines', 'msvs_settings', 'VCCLCompilerTool', 'AdditionalOptions', 'conditions', 'sources', 'type'])
 
 /** Everything that makes binding.gyp other than the reviewed one; [] when nothing does. */
 function auditGyp(raw: string): string[] {
@@ -605,7 +610,7 @@ describe('the addon source (an allow-list)', () => {
     }
   })
 
-  it('binding.gyp builds winjob.c alone, with the fixed defines and nothing else (no flags, libraries or includes)', () => {
+  it('binding.gyp builds winjob.c alone, with the fixed defines, C4047 and C4024 as errors, and nothing else (no other flags, libraries or includes)', () => {
     const gypText = readText(join(NATIVE, 'binding.gyp'))
     expect(auditGyp(gypText)).toEqual([])
     const gyp = JSON.parse(gypText.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'))
@@ -682,6 +687,10 @@ describe('the allow-list catches each way round it (self-check)', () => {
   const QUERY_CLASS = 'JobObjectBasicAccountingInformation, &accounting'
   const ACCOUNTING = 'JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;'
   const COUNT_PARAMS = 'js_active_count(napi_env env, napi_callback_info info)'
+  // What the use pin (R1) says about a use no review pinned, and about a pinned use that is gone.
+  const ASSIGN = '  result = AssignProcessToJobObject(job->handle, process) ? 0 : GetLastError();'
+  const UNPINNED = (name: string): RegExp => new RegExp(`an unpinned use of ${name}: `)
+  const MISSING = (name: string): RegExp => new RegExp(`a pinned use of ${name} is missing: `)
   // Each case: what it is, the text it replaces, its replacement, and (optionally) what a problem it adds must say.
   const cases: Array<[string, string, string, RegExp?]> = [
     // Round 3: what the line scan let through.
@@ -762,12 +771,40 @@ ${TAG}`,
     // Round 4a, fix 2 (I-1): no label at all, so none can start a statement that hides a declarator after a comma.
     ['a label in front of a declaration (Opus R4a I-1)', '  DWORD pid;', '  code: DWORD pid, JobObjectBasicAccountingInformation = 3;',
       /a ":" that closes no "\?" in its statement/],
-    ['an attribute', IN_CLOSE, `[[nodiscard]] ${IN_CLOSE}`, /a "\[\[", an attribute/],
-    // Pins (they pass at base): "::" lexes as two ":" tokens, and the lexer refuses a character literal outright.
+    // Pins (they pass at base): an attribute with a name was refused before the "[[" rule (nodiscard is off the
+    // list), "::" lexes as two ":" tokens, and the lexer refuses a character literal outright. The empty attribute
+    // "[[]]" is the red for the "[[" rule (accepted at e0048b17, refused since 7599f93f).
+    ['pin: an attribute (refused before the "[[" rule too)', IN_CLOSE, `[[nodiscard]] ${IN_CLOSE}`],
+    ['pin: an empty attribute (the red for the "[[" rule at e0048b17)', IN_CLOSE, `[[]] ${IN_CLOSE}`, /a "\[\[", an attribute/],
     ['pin: an attribute with a scoped name (C23 "::")', IN_CLOSE, `[[msvc::noop]] ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
     ['pin: a ":" in a character literal', IN_CLOSE, `data = ':'; ${IN_CLOSE}`, /a character literal/],
     ['a bit-field', IN_CLOSE, `struct RunJob { DWORD pid : 3; } *tagged = NULL; ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
     ['a label after a "?" left open in an earlier statement', IN_CLOSE, `job ? 1; code: ${IN_CLOSE}`, /a "\?" with no ":" in its statement/],
+    // Round 4a, fix 3 (R1): every use of a protected name (a Win32, N-API or C name, or the file's own function,
+    // type or constant) is pinned by its token context, so a declaration the checks above cannot parse (after
+    // "struct <tag>" or a struct body, or with no type at all) is still a use no review pinned. The reviewer's
+    // inputs (Opus R4a fix 2 B-1 and I-1), each accepted by the audit at 7599f93f:
+    ['a struct-tag pointer that shadows the information class (review B-1)', ACCOUNTING,
+      `${ACCOUNTING}\n  struct data *JobObjectBasicAccountingInformation = (void*)3;`, UNPINNED('JobObjectBasicAccountingInformation')],
+    ['an anonymous-struct pointer that shadows the information class', ACCOUNTING,
+      `${ACCOUNTING}\n  struct { HANDLE handle; } *JobObjectBasicAccountingInformation = (void*)3;`, UNPINNED('JobObjectBasicAccountingInformation')],
+    ['a struct-tag shadow of the information class after a comma', ACCOUNTING,
+      `${ACCOUNTING}\n  struct data *tagged, *JobObjectBasicAccountingInformation = (void*)3;`, UNPINNED('JobObjectBasicAccountingInformation')],
+    ['a struct-tag pointer that shadows napi_ok', ACCOUNTING, `${ACCOUNTING}\n  struct data *napi_ok = NULL;`, UNPINNED('napi_ok')],
+    ['a struct-prefixed block-scope declaration of a local function (Q4)', ACCOUNTING, `${ACCOUNTING}\n  struct data number_of(void);`,
+      UNPINNED('number_of')],
+    ['an implicit-int file-scope declaration of a local function (P4)', TAG, `number_of(napi_env env, double value);\n${TAG}`,
+      UNPINNED('number_of')],
+    ['a static anonymous-struct file-scope declaration of a local function (P3)', TAG,
+      `static struct { HANDLE handle; } number_of(void);\n${TAG}`, UNPINNED('number_of')],
+    ['a second implicit-int body with a struct-typed function parameter (P8)', 'static void finalize_job(',
+      'close_job(RunJob* job, struct { HANDLE handle; } number_of(void)) { number_of(); }\nstatic void finalize_job(', UNPINNED('number_of')],
+    ['an anonymous-struct file-scope declaration of a Win32 call (P18)', TAG, `struct { HANDLE handle; } CloseHandle(void);\n${TAG}`,
+      UNPINNED('CloseHandle')],
+    // A pinned use that is gone, and one moved: the count of CloseHandle stays the same, its context does not.
+    ['a pinned use removed (the process handle never closed)', '  CloseHandle(process);\n', '', MISSING('CloseHandle')],
+    ['a pinned use moved (the process handle closed before the assign)', `${ASSIGN}\n  CloseHandle(process);`,
+      `  CloseHandle(process);\n${ASSIGN}`, UNPINNED('CloseHandle')],
     // ...while a ?: in an initializer is read as part of the declaration, so a declarator after it is still seen.
     ['pin: a shadow declared after a comma that follows a ?: in an initializer', '  DWORD pid;',
       '  DWORD pid = 1 ? 2 : 3, JobObjectBasicAccountingInformation = 3;', /shadow\): JobObjectBasicAccountingInformation/],
@@ -821,13 +858,16 @@ ${TAG}`,
     ['a computed pointer as the finalizer, with the finalizer moved to the hint',
       [[EXTERNAL, `${EXTERNAL}\n  void* data = NULL;`], [CREATE_EXTERNAL, 'napi_create_external(env, job, data, finalize_job, &external)']], /napi_create_external must be called once/],
   ]
-  // B-1: a pinned definition's exact tokens inside a block (a nested function, a GCC extension) is not its definition.
-  slotCases.push(['a local function defined inside a block (a nested function)',
-    [['static void close_job(RunJob* job) {', '{ static void close_job(RunJob* job) {'], ['static void finalize_job(', '} static void finalize_job(']],
-    /close_job must be defined once, at file scope/])
   it.each(slotCases)('%s', (_what, edits, says) => {
     const added = auditC(mutateAll(edits)).filter((p) => !base.has(p))
     expect(added.some((p) => says.test(p)), JSON.stringify(added)).toBe(true)
+  })
+  // B-1: a pinned definition's exact tokens inside a block (a nested function, a GCC extension) is not its definition.
+  // A pin (refused at e0048b17 too, by the "{"-after-")" rule), so it asserts only that the audit refuses it.
+  it('pin: a local function defined inside a block (a nested function) is refused', () => {
+    const nested = mutateAll([['static void close_job(RunJob* job) {', '{ static void close_job(RunJob* job) {'],
+      ['static void finalize_job(', '} static void finalize_job(']])
+    expect(auditC(nested).filter((p) => !base.has(p)).length).toBeGreaterThan(0)
   })
 
   // Round 4a (F4a-1): the declaration look-back steps over "(" as well as "*", so a declarator in brackets counts. A
@@ -853,10 +893,15 @@ ${TAG}`,
   it.each(colonPins)('pin: %s adds no problem', (_what, statement) => {
     expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
   })
+  // R1: the use pin is read over tokens, so comments and line breaks around a pinned use change nothing.
+  it('pin: comments and line breaks around a pinned use add no problem (the pin is read over tokens)', () => {
+    const commented = mutate('return number_of(env, result);', 'return /* a */ number_of /* b\n */ (env, // c\n result);')
+    expect(auditC(commented).filter((p) => !base.has(p))).toEqual([])
+  })
 })
 
 // binding.gyp may add nothing a compiler reads: no include folders, defines past the fixed four, forced includes,
-// flags or other settings, at any depth.
+// flags past the two warnings made errors, or other settings, at any depth.
 describe('binding.gyp adds no include folders, defines or forced includes (self-check)', () => {
   const real = readText(join(NATIVE, 'binding.gyp'))
   it('the real binding.gyp passes', () => {
@@ -864,16 +909,21 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
   })
   const SOURCES = '{ "sources": ["winjob.c"] }'
   const DEFINES = '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE"]'
+  const WARNINGS = '"AdditionalOptions": ["/we4047", "/we4024"]'
   // Each case: what it is, the text it replaces, its replacement, and what its problems must say (each of them).
   const OTHER = /binding\.gyp is not the reviewed one/
   const gypCases: Array<[string, string, string, RegExp[]]> = [
     ['an include_dirs entry', SOURCES, '{ "sources": ["winjob.c"], "include_dirs": ["."] }', [/binding\.gyp sets include_dirs/, OTHER]],
     ['an include_dirs entry on the target', DEFINES, `${DEFINES},\n      "include_dirs": ["shadow"]`, [/binding\.gyp sets include_dirs/, OTHER]],
     ['a fifth define', DEFINES, '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "JobObjectBasicAccountingInformation=3"]', [OTHER]],
+    // msvs_settings is a key the reviewed file has now (part B), so only ForcedIncludeFiles and the compare say so.
     ['a forced include through msvs_settings', SOURCES, '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }',
-      [/binding\.gyp sets msvs_settings/, /binding\.gyp sets ForcedIncludeFiles/, OTHER]],
+      [/binding\.gyp sets ForcedIncludeFiles/, OTHER]],
     ['a forced include through cflags', SOURCES, '{ "sources": ["winjob.c"], "cflags": ["/FIx.h"] }', [/binding\.gyp sets cflags/, OTHER]],
     ['a second source', SOURCES, '{ "sources": ["winjob.c", "other.c"] }', [OTHER]],
+    ['a third compiler option (a forced include)', WARNINGS, '"AdditionalOptions": ["/we4047", "/we4024", "/FIx.h"]', [OTHER]],
+    ['C4047 left a warning', WARNINGS, '"AdditionalOptions": ["/we4024"]', [OTHER]],
+    ['both warnings turned off', WARNINGS, '"AdditionalOptions": ["/wd4047", "/wd4024"]', [OTHER]],
   ]
   it.each(gypCases)('%s', (_what, find, replace, says) => {
     expect(real.indexOf(find), `"${find}" must be in binding.gyp`).toBeGreaterThanOrEqual(0)
