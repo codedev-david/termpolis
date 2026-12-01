@@ -4,6 +4,7 @@
 // entry from loading it under that name.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdirSync, writeFileSync, rmSync } from 'fs'
+import { spawnSync } from 'child_process'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -176,6 +177,55 @@ describe('verifyWorldChunk', () => {
       const err = vi.spyOn(console, 'error').mockImplementation(() => {})
       expect(check.main([join(dir, 'nope')])).toBe(2)
       expect(err.mock.calls[0][0]).toMatch(/does not exist/)
+    })
+
+    it('pin: with no argument, main checks out/renderer under the working directory', () => {
+      // CI runs the check as `node scripts/verifyWorldChunk.cjs out/renderer` from the repo root;
+      // with no argument it must look in the same place.
+      const build = dir
+      dir = join(build, 'out', 'renderer')
+      mkdirSync(join(dir, 'assets'), { recursive: true })
+      goodBuild()
+      dir = build
+      vi.spyOn(process, 'cwd').mockReturnValue(build)
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      expect(check.main([])).toBe(0)
+      expect(log.mock.calls[0][0]).toMatch(/^OK: renderer[\\/]assets[\\/]lumopolis-world\.js/)
+    })
+  })
+
+  describe('cli', () => {
+    it('run by node, it exits with what main returns', () => {
+      goodBuild()
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const exit = vi.fn()
+      check.cli(true, [dir], exit)
+      expect(exit.mock.calls).toEqual([[0]])
+      check.cli(true, [join(dir, 'nope')], exit)
+      expect(exit.mock.calls).toEqual([[0], [2]])
+      expect(err.mock.calls[0][0]).toMatch(/does not exist/)
+    })
+
+    it('required by a test or a script, it neither checks nor exits', () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const exit = vi.fn()
+      check.cli(false, [join(dir, 'nope')], exit)
+      expect(exit).not.toHaveBeenCalled()
+      expect(log).not.toHaveBeenCalled()
+      expect(err).not.toHaveBeenCalled()
+    })
+
+    it('pin: `node scripts/verifyWorldChunk.cjs <dir>` exits 0 for a good build and 2 for no build', () => {
+      goodBuild()
+      const script = require.resolve('../../scripts/verifyWorldChunk.cjs')
+      const ok = spawnSync(process.execPath, [script, dir], { encoding: 'utf8' })
+      expect(ok.status).toBe(0)
+      expect(ok.stdout).toMatch(/^OK: /)
+      const none = spawnSync(process.execPath, [script, join(dir, 'nope')], { encoding: 'utf8' })
+      expect(none.status).toBe(2)
+      expect(none.stderr).toMatch(/does not exist/)
     })
   })
 })
