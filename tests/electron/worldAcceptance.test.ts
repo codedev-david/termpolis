@@ -59,6 +59,7 @@ beforeAll(async () => {
     }
   )
   compileMs = performance.now() - started
+  for (const b of world.buildings) console.log('WAALL ' + b.id + ' ' + b.districtId + ' ' + b.members.length + ' ' + b.members.join(' '))
   // The numbers the task report quotes.
   console.log(
     JSON.stringify(
