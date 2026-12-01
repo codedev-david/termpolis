@@ -21,7 +21,7 @@ const since = (t: RealTerminal, from: number): string => t.raw.slice(Math.max(0,
 const marks = (t: RealTerminal, from: number): string[] => [...since(t, from).matchAll(OSC)].map((m) => `${m[1]}:${m[2]}:${m[3]}`)
 
 /** The Gallery's package of version `v` ('latest': its newest), laid out as a module folder PSReadLine\<version>; the folder's root. */
-function fetchVersion(v: string): string {
+function fetchVersion(v: string): { root: string; ver: string } {
   const root = mkdtempSync(join(tmpdir(), `psrl-${v}-`))
   const tmp = join(root, 'x')
   mkdirSync(tmp, { recursive: true })
@@ -34,10 +34,12 @@ function fetchVersion(v: string): string {
   console.log(`[${v}] the Gallery package's ModuleVersion: ${ver}`)
   mkdirSync(join(root, 'PSReadLine'), { recursive: true })
   renameSync(tmp, join(root, 'PSReadLine', ver))
-  return root
+  return { root, ver }
 }
 
-const VERSIONS = ['runner', '1.2', '2.0.0', '2.1.0', '2.2.0', 'latest', 'pwsh7']
+// 2.2.0 was never released (the Gallery answers its URL with its newest, v3 got 2.4.5): 2.2.2 is the first 2.2 release, the first with
+// ListView.
+const VERSIONS = ['runner', '1.2', '2.0.0', '2.1.0', '2.2.2', 'latest', 'pwsh7']
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
 
 describe.runIf(process.platform === 'win32' && !!pty && !!ps)('PSReadLine buffer query under ConPTY (probe)', () => {
@@ -47,7 +49,11 @@ describe.runIf(process.platform === 'win32' && !!pty && !!ps)('PSReadLine buffer
       // pwsh 7 with its own bundled PSReadLine, its defaults untouched; Windows PowerShell 5.1 otherwise, a Gallery version first on its path.
       const shell = v === 'pwsh7' ? { ...ps!, file: PWSH, args: ['-NoLogo', '-NoProfile'] } : ps!
       if (v === 'pwsh7' && !existsSync(PWSH)) throw new Error('no pwsh 7 on the runner at ' + PWSH)
-      const env = v === 'runner' || v === 'pwsh7' ? base : { ...base, PSModulePath: `${fetchVersion(v)};${base.PSModulePath ?? ''}` }
+      // In v3 every Windows PowerShell case loaded the inbox 2.0.0: the module path is now set under the key the environment already has (a
+      // second key of other casing may lose to it), and a case whose loaded PSReadLine is not the version asked for fails.
+      const got = v === 'runner' || v === 'pwsh7' ? null : fetchVersion(v)
+      const key = Object.keys(base).find((k) => k.toLowerCase() === 'psmodulepath') ?? 'PSModulePath'
+      const env = got ? { ...base, [key]: `${got.root};${base[key] ?? ''}` } : base
       const t = new RealTerminal(pty as PtyModule, shell, { cwd: mkdtempSync(join(tmpdir(), 'psrl-probe-')), env })
       terms.push(t)
       await t.until(() => t.total > 0, 30_000, 'start')
@@ -59,13 +65,17 @@ describe.runIf(process.platform === 'win32' && !!pty && !!ps)('PSReadLine buffer
       }
       const log = (s: string) => console.log(`[${v}] ${s}`)
       await run(`'psrl:' + (Get-Module PSReadLine).Version + ':' + (Get-Module PSReadLine).ModuleBase + ':build ' + [Environment]::OSVersion.Version.Build + ':ps ' + $PSVersionTable.PSVersion`, 'ver')
-      log('VERSION ' + t.screen().split('\n').filter((l) => l.includes('psrl:')).slice(-1).join(''))
+      // What a line printed, not the run's own ':done' tag line (v3 logged the tag line in place of the value).
+      const out = (p: string): string => t.screen().split('\n').filter((l) => l.startsWith(p) && !l.endsWith(':done')).slice(-1).join('')
+      const verLine = out('psrl:')
+      log('VERSION ' + verLine)
+      if (got) expect(verLine, 'the PSReadLine loaded').toMatch(new RegExp(`^psrl:${got.ver.replace(/\./g, '\\.')}:`))
       await run(`'f12:' + ((Get-PSReadLineKeyHandler -Bound | Where-Object { $_.Key -match 'F12' } | ForEach-Object { $_.Key + '=' + $_.Function }) -join ',')`, 'bound')
-      log('BOUND F12 ' + t.screen().split('\n').filter((l) => l.startsWith('f12:')).slice(-1).join(''))
+      log('BOUND F12 ' + out('f12:'))
       await run(`try { $o = Get-PSReadLineOption; 'dflt:' + $o.PredictionSource + ':' + $o.PredictionViewStyle } catch { 'dflt:none' }`, 'dflt')
-      log('DEFAULTS ' + t.screen().split('\n').filter((l) => l.startsWith('dflt:')).slice(-1).join(''))
+      log('DEFAULTS ' + out('dflt:'))
       await run(`try { Set-PSReadLineOption -PredictionSource History -ErrorAction Stop; 'pred:on' } catch { 'pred:none ' + $_.Exception.GetType().Name }`, 'pred')
-      log('PREDICTION ' + t.screen().split('\n').filter((l) => l.startsWith('pred:')).slice(-1).join(''))
+      log('PREDICTION ' + out('pred:'))
       const handler = (name: string) => `{ $l = $null; $c = $null; [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$l, [ref]$c); [Console]::Write("$([char]27)]7399;B;${name};$c;$($l.Length)$([char]7)") }`
       await run(`Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock ${handler('cas12')}`, 'k1')
       await run(`Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ScriptBlock ${handler('cs12')}`, 'k2')
@@ -74,19 +84,22 @@ describe.runIf(process.platform === 'win32' && !!pty && !!ps)('PSReadLine buffer
       const keys: Array<[string, string]> = [['cas12', '\x1b[24;8~'], ['cs12', '\x1b[24;6~']]
       for (const [name, text, move] of cases) {
         for (const [kn, key] of keys) {
+          // What the shell drew for the typed text: the grey rest of an inline prediction, where one was drawn.
+          const typedAt = t.total
           t.write(text + move)
           await sleep(1500)
+          const drawnAfterTyping = JSON.stringify(since(t, typedAt)).slice(0, 400)
           const shown = t.screen().split('\n').filter((l) => l.includes(text.slice(0, 5))).slice(-1)[0]
           const at = t.total
           t.write(key)
           await sleep(1500)
-          log(`CASE ${name} key ${kn}: marks=${JSON.stringify(marks(t, at))} shown=${JSON.stringify(shown)} rawAfterKey=${JSON.stringify(since(t, at)).slice(0, 300)}`)
+          log(`CASE ${name} key ${kn}: marks=${JSON.stringify(marks(t, at))} shown=${JSON.stringify(shown)} rawAfterKey=${JSON.stringify(since(t, at)).slice(0, 300)} drawnAfterTyping=${drawnAfterTyping}`)
           t.write('\x1b[F' + '\x7f'.repeat(text.length + 4))
           await sleep(800)
         }
       }
       await run(`try { Set-PSReadLineOption -PredictionViewStyle ListView -ErrorAction Stop; 'list:on' } catch { 'list:none ' + $_.Exception.GetType().Name }`, 'list')
-      log('LISTVIEW ' + t.screen().split('\n').filter((l) => l.startsWith('list:')).slice(-1).join(''))
+      log('LISTVIEW ' + out('list:'))
       t.write('probe-gh')
       await sleep(1500)
       const at = t.total
