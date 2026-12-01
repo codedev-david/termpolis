@@ -791,7 +791,7 @@ const takeBack = (text: string): string => '\x7f'.repeat(text.length)
 /** The refusals a take-back, itself a shell key, would meet as well: the line not what the gate typed, no verified prompt, a shell
  *  Termpolis types nothing into, or the lease or its deadline gone. Trying it would only wait out the gate again. */
 const TAKE_BACK_FUTILE: ReadonlySet<Refusal> = new Set<Refusal>([
-  'screen-mismatch', 'after-cursor', 'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh', 'mark-stale', 'accepted-after-prompt', 'continuation', 'no-hook', 'cmd-unsupported', 'no-marks', 'lease', 'deadline',
+  'screen-mismatch', 'after-cursor', 'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh', 'no-buffer-report', 'mark-stale', 'accepted-after-prompt', 'continuation', 'no-hook', 'cmd-unsupported', 'no-marks', 'lease', 'deadline',
 ])
 
 /** Types an account line at the shell's prompt (step 8): the line cleared, a sacrificial Enter and
