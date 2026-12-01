@@ -1,0 +1,57 @@
+[
+  {
+    "id": "movepose-always",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (write() !== false) poseVersion++",
+    "replace": "    write(); poseVersion++",
+    "tests": [
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+      "-t",
+      "review.one-shot|the.real.cast"
+    ]
+  },
+  {
+    "id": "owner-no-poseset-frame",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true\n    poseSet()",
+    "replace": "    if (cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true",
+    "tests": [
+      "tests/renderer/world/threeRenderer.pickFocus.test.ts",
+      "-t",
+      "review.one-shot|the.real.cast"
+    ]
+  },
+  {
+    "id": "tail-whole-step",
+    "file": "src/renderer/src/world/engine/viewMath.ts",
+    "find": "  const at = noPose()\n  return (now, tail = 0, from = now) => {\n    const gliding = tail > 0 && poseMoved(from, now, tail)\n",
+    "replace": "  const at = noPose()\n  const last = noPose()\n  return (now, tail = 0, from = now) => {\n    const gliding = tail > 0 && poseMoved(last, now, tail)\n    keepPose(last, now)\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r16glide.test.ts",
+      "tests/renderer/world/viewMath.test.ts",
+      "tests/renderer/world/threeRenderer.r15wake.test.ts"
+    ]
+  },
+  {
+    "id": "tail-dropped",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "zoom: camera.zoom }, glide, loopFrom) && !turning) moving = true",
+    "replace": "zoom: camera.zoom }, 0, loopFrom) && !turning) moving = true",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r16glide.test.ts",
+      "tests/renderer/world/viewMath.test.ts",
+      "tests/renderer/world/threeRenderer.r15wake.test.ts"
+    ]
+  },
+  {
+    "id": "from-after-update",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    keepPose(loopFrom, { pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })\n    loopUpdate = true\n    try {\n      controls.update(dt)\n    } finally {\n      loopUpdate = false\n    }\n",
+    "replace": "    loopUpdate = true\n    try {\n      controls.update(dt)\n    } finally {\n      loopUpdate = false\n    }\n    keepPose(loopFrom, { pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })\n",
+    "tests": [
+      "tests/renderer/world/threeRenderer.r16glide.test.ts",
+      "tests/renderer/world/viewMath.test.ts",
+      "tests/renderer/world/threeRenderer.r15wake.test.ts"
+    ]
+  }
+]
