@@ -245,8 +245,8 @@ beforeEach(async () => {
   expect(memoryList({ agentId: 'claude-notes' })).toHaveLength(6)
 })
 
-afterEach(() => {
-  _resetForTests()
+afterEach(async () => {
+  await _resetForTests() // waits for the store's writes still on the thread pool, so the rm below never races one
   teardownWorld()
   fs.rmSync(storeDir, { recursive: true, force: true })
 })
