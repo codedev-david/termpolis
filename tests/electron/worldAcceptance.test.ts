@@ -218,6 +218,7 @@ describe('Lumopolis acceptance on the Termpolis repository', () => {
     for (const p of PROTOTYPE_PARTS) {
       const { b, own, rival, rivalCount } = shares(p)
       const why = `${p} in ${b.id} "${b.name}": ${own}/${b.members.length} own, largest other ${rival} (${rivalCount})`
+      console.log("WADIAG " + why + " MEMBERS " + b.members.join(" "))
       expect(own * 3, why).toBeGreaterThanOrEqual(b.members.length)
       expect(own, why).toBeGreaterThan(rivalCount)
     }
