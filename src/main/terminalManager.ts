@@ -297,7 +297,6 @@ export function spawnTerminal(
     ? `${process.env.TERMPOLIS_TEST_SHIM_DIR}${sep}`
     : ''
   const spawnValue = randomBytes(16).toString('hex')
-  registerSpawn(id, spawnValue)
   const baseEnv = {
     ...process.env,
     PATH: `${testShimPath}${extraPathStr}${basePath}${winAppsSuffix}`,
@@ -358,14 +357,20 @@ export function spawnTerminal(
     } else if (kind === 'accepted') acceptedSeen(id)
   })
   const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
-  promptFilters.set(id, marking)
+  // This spawn's proof and marks take the id only with its entry (HOLD-C R8, the blind review of mutant proof-13): a spawn that fails to
+  // start, under an id a live terminal still holds (a workflow agent step run again), must not leave that terminal's prompts counting
+  // for no one and its agent's announce refused.
+  const own = (): void => {
+    registerSpawn(id, spawnValue)
+    promptFilters.set(id, marking)
+  }
   const args = launch.args
 
   const spawnOpts = { name: 'xterm-256color', cols: SPAWN_COLS, rows: SPAWN_ROWS, cwd: resolvedCwd, env }
   const facts: LumopolisFacts = { lumopolis: integrate ? lumopolisWay(shellKind, scriptPath) : 'none', startedAt: Date.now() }
   // Windows, once the pty host is up (perf155 P14): the shell starts there, and ConPTY's CreateProcess blocks that
   // process instead of this thread. Until then, or with TERMPOLIS_NO_PTY_HOST=1, or after the host died, here as always.
-  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct, facts, marks)
+  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct, facts, marks, own)
 
   let proc: pty.IPty
   try {
@@ -394,6 +399,7 @@ export function spawnTerminal(
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id); clearAgentProof(id) } }
   })
+  own()
   processes.set(id, entry)
   return Promise.resolve()
 }
@@ -415,6 +421,7 @@ function spawnHosted(
   direct: { base: number; until?: number } | undefined,
   facts: LumopolisFacts,
   marks: PromptMarkFilter,
+  own: () => void,
 ): Promise<void> {
   const spec: DirectSpawn | undefined = direct
     ? (direct.until !== undefined ? { id, base: direct.base, until: direct.until } : { id, base: direct.base })
@@ -431,6 +438,7 @@ function spawnHosted(
     try { coalescer.push(marks.flush()); coalescer.dispose() } catch {}
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) { processes.delete(id); promptFilters.delete(id); clearAgentProof(id) } }
   })
+  own()
   processes.set(id, entry)
   const started = proc.spawned.then(
     (pid) => { shell.pid = pid },
