@@ -95,22 +95,15 @@ export default defineConfig({
       // gate still holds, and a missing table reads as "coverage did not run" rather than
       // "coverage was withheld". Thresholds are still enforced either way.
       reportOnFailure: true,
-      include: [
-        'src/renderer/src/lib/**/*.ts',
-        'src/renderer/src/components/**/*.tsx',
-        'src/renderer/src/store/**/*.ts',
-        'src/main/**/*.ts',
-        'src/preload/**/*.ts',
-        // Code shared by main, renderer and the remote-bridge utilityProcess. Listed
-        // explicitly: it is under none of the trees above, so without this line moving a
-        // file into src/shared/ silently drops it from the gate.
-        'src/shared/**/*.ts',
-        // Lumopolis engine (pure modules). Listed explicitly for the same reason as src/shared:
-        // without it the 100% engine threshold below matched no files and passed vacuously.
-        'src/renderer/src/world/**/*.ts',
-        // The exported page's runtime (dist-world/world-export.js): plain TypeScript, no React.
-        'src/world-export/**/*.ts',
-      ],
+      // Every TypeScript file under src is measured (FLAKES R12 item 4). The old list named eight trees, so 41 files
+      // outside them (hooks/, completions/, corrections/, themes/, the renderer's App.tsx and main.tsx, and .ts files
+      // under components/, World's replyGate.ts among them) were never in the global gate, and per-glob 100%
+      // thresholds such as components/World/** and introManifest.ts checked only part of what they name, or nothing.
+      // Measured before the change (run 46589520918, Windows): with all 41 in, the global gate reads
+      // 99.1 / 98.8 / 98.1 / 98.2 (lines / statements / branches / functions) against 97 / 96 / 95 / 96.
+      // .cjs files are not here yet: in-process v8 coverage does not see the ones that run as child processes, so
+      // they wait for the subprocess mechanism (item 4, .cjs).
+      include: ['src/**/*.ts', 'src/**/*.tsx'],
       exclude: [
         '**/*.d.ts',
         '**/node_modules/**',
