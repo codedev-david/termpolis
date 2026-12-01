@@ -990,21 +990,59 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
     return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null }
   }
+  let dgScissor: number | null = null
   // DIAG (lead, item 4 / oversize): the buffer drawn f times the view's width with the canvas kept at the view's box (a
   // hold fitted to the divider's max width); f <= 1 fits it back to the view.
-  ;(globalThis as unknown as { __dgOversize: (f: number) => string }).__dgOversize = (f: number): string => {
+  // sc: the canvas laid out at the buffer's own CSS width inside its box (the parent clips it), and every frame drawn
+  // into a viewport and scissor the box's size, on the canvas and on every composer and bloom target (fill cost only:
+  // the full-screen passes still sample their whole textures, so the picture is not checked here).
+  ;(globalThis as unknown as { __dgOversize: (f: number, sc?: boolean) => string }).__dgOversize = (f: number, sc?: boolean): string => {
+    dgScissor = null
+    renderer.setScissorTest(false)
+    renderer.setViewport(0, 0, width, height)
     if (f <= 1) fitBuffer()
     else {
       breakChain()
       const w = Math.round(width * f)
       renderer.setSize(w, height, false)
       composer?.setSize(w, height)
-      renderer.domElement.style.width = `${width}px`
+      renderer.domElement.style.width = `${sc ? w : width}px`
       renderer.domElement.style.height = `${height}px`
+      if (sc) {
+        const par = renderer.domElement.parentElement
+        if (par) par.style.overflow = 'hidden'
+        dgScissor = width / w
+      }
     }
     wake()
     const gl = renderer.getContext()
-    return `buffer ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, css ${renderer.domElement.clientWidth}x${renderer.domElement.clientHeight}, ratio ${renderer.getPixelRatio()}, look ${look}`
+    return `buffer ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, css ${renderer.domElement.clientWidth}x${renderer.domElement.clientHeight}, ratio ${renderer.getPixelRatio()}, look ${look}, scissor ${dgScissor === null ? 'off' : dgScissor.toFixed(3)}`
+  }
+  function dgApplyScissor(): void {
+    if (dgScissor === null) return
+    const frac = dgScissor
+    renderer.setViewport(0, 0, width, height)
+    renderer.setScissor(0, 0, width, height)
+    renderer.setScissorTest(true)
+    const seen = new Set<unknown>()
+    const fix = (t: unknown): void => {
+      if (!(t instanceof THREE.WebGLRenderTarget) || seen.has(t)) return
+      seen.add(t)
+      const w = Math.max(1, Math.round(t.width * frac))
+      t.viewport.set(0, 0, w, t.height)
+      t.scissor.set(0, 0, w, t.height)
+      t.scissorTest = true
+    }
+    const c = composer as unknown as ({ renderTarget1?: unknown; renderTarget2?: unknown; passes: unknown[] } | null)
+    if (!c) return
+    fix(c.renderTarget1)
+    fix(c.renderTarget2)
+    for (const pass of c.passes) {
+      for (const v of Object.values(pass as Record<string, unknown>)) {
+        if (Array.isArray(v)) v.forEach(fix)
+        else fix(v)
+      }
+    }
   }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
@@ -4361,6 +4399,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     batchFrame()
     renderer.info.reset()
     ph('render')
+    dgApplyScissor()
     if (composer) composer.render()
     else renderer.render(scene, camera)
     freeRetired()
