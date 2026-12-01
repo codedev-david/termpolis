@@ -54,7 +54,23 @@ jobs:
     timeout-minutes: 15
     outputs:
       key: ${{ steps.model.outputs.key }}
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
+      # The ref is read once, here, and every other job checks out this one commit. A job checking out a branch name
+      # itself reads the branch when it starts, so a push after the dispatch would put two commits in one run.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: .github
+          path: _ref
+      - id: sha
+        shell: bash
+        env:
+          REF_IN: ${{ inputs.ref }}
+        run: |
+          sha=$(git -C _ref rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing $REF_IN at $sha" >> "$GITHUB_STEP_SUMMARY"
       # Playwright reads each spec argument as a regular expression over the file path, so world-export runs when any
       # argument matches its path as one (and every spec runs with none given); export-page always needs the model.
       # Arguments that are not specs (-g dragging) match nothing, or, like a lone `.`, make the model needed: never the
@@ -84,7 +100,7 @@ jobs:
       - uses: actions/checkout@v6
         if: steps.need.outputs.need == 'true'
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ steps.sha.outputs.sha }}
       # The download itself is cached under a hash of the script, which pins each model's hub revision (the files are
       # byte-identical for a given script), so Hugging Face is asked only on a miss: a hub or Xet outage fails a run
       # only when the script changed and nothing is cached for it yet.
@@ -133,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.model.outputs.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -266,7 +282,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.model.outputs.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22

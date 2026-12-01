@@ -59,7 +59,21 @@ jobs:
     outputs:
       os: ${{ steps.m.outputs.os }}
       shards: ${{ steps.m.outputs.shards }}
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
+      # The ref is read once, here, and every other job checks out this one commit. A job checking out a branch name
+      # itself reads the branch when it starts, so a push after the dispatch would put two commits in one run.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: .github
+      - id: sha
+        env:
+          REF_IN: ${{ inputs.ref }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing $REF_IN at $sha" >> "$GITHUB_STEP_SUMMARY"
       - id: m
         env:
           OS_IN: ${{ inputs.os }}
@@ -71,12 +85,13 @@ jobs:
           echo "shards=$(seq -s, 0 $((n-1)) | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
 
   static:
+    needs: plan
     if: inputs.task == 'static'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -108,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
