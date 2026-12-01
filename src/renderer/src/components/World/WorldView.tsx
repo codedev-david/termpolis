@@ -207,6 +207,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   /** The graphics were lost twice while open: the 2D map shows from then on. */
   const [glGone, setGlGone] = useState(false)
   const webgl = webglFound && !glGone
+  /**
+   * Bumped when the 3D map's lost context did not come back in time ('stale'): the viewer is made again, on a new
+   * canvas with a new context, and a loss of that one shows the 2D map (priorLosses).
+   */
+  const [glEpoch, setGlEpoch] = useState(0)
   /** The 3D map is drawn in software (WorldDrawn.software): the card and the legend over it are opaque, not blurred glass. */
   const [software, setSoftware] = useState(false)
   // With no WebGL at all (a blocklisted GPU, hardware acceleration off) the page is composited in software too, so the
@@ -708,6 +713,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       // Test only: under the e2e harness's worldProbe flag, window.__worldFirstFrameSlowdown stages a slower first frame,
       // and window.__worldStartTier the tier an Auto map starts at (so a run can watch software step down from High).
       ...(exposesWorldProbe() ? probeOptions() : {}),
+      ...(glEpoch > 0 ? { priorLosses: 1 } : {}),
       renderCard: (html, fromClick) => {
         if (html !== null) armedRef.current = false
         setCard(html)
@@ -730,8 +736,14 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           setGlPaused(false)
           // The context may come back on another GPU, or in software.
           setSoftware(v.drawn().software)
-        }
-        else { setNotice(g === 'watchdog' ? GRAPHICS_WATCHDOG : GRAPHICS_FLAT); setGlGone(true); setGlPaused(false) }
+        } else if (g === 'stale') {
+          // Given up waiting: a new viewer, on a fresh context, takes this one's place at once and loads the world
+          // again, so the notice and the 2D map go as a restore takes them.
+          if (!map2dRef.current) { fallbackIdRef.current = null; setCard(null) }
+          setNotice((n) => (n === GRAPHICS_LOST ? null : n))
+          setGlPaused(false)
+          setGlEpoch((e) => e + 1)
+        } else { setNotice(g === 'watchdog' ? GRAPHICS_WATCHDOG : GRAPHICS_FLAT); setGlGone(true); setGlPaused(false) }
       },
     })
     const offSelect = v.on('select', (sel) => { if (sel) armedRef.current = false })
@@ -744,7 +756,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       setViewer(null)
       loadedRef.current = null
     }
-  }, [webgl])
+  }, [webgl, glEpoch])
 
   // The Quality menu's choice reaches the viewer as it is read from the settings and as it is picked.
   useEffect(() => { viewer?.setQuality(quality) }, [viewer, quality])

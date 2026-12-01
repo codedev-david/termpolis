@@ -462,6 +462,7 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   timing: process.env.TERMPOLIS_TEST_TIMING === '1',
   promptTrace: process.env.TERMPOLIS_TEST_PROMPT_TRACE === '1',
   worldProbe: process.env.TERMPOLIS_TEST_WORLD_PROBE === '1',
+  webglProbe: process.env.TERMPOLIS_TEST_WEBGL_PROBE === '1',
 })
 
 contextBridge.exposeInMainWorld('windowControls', {

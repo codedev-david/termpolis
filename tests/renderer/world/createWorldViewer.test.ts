@@ -5,7 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RenderPick, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { WorldDoc } from '../../../src/shared/world/types'
-import { CANVAS_DESCRIPTION, createWorldViewer, FIRST_FRAME_MS_HW, FIRST_FRAME_MS_SW, forgetWebGL, hasWebGL, type WorldGraphics, type WorldQuality, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
+import { CANVAS_DESCRIPTION, createWorldViewer, FIRST_FRAME_MS_HW, FIRST_FRAME_MS_SW, forgetWebGL, hasWebGL, RESTORE_WAIT_MS, WORLD_MAP_WEBGL_ID, type WorldGraphics, type WorldQuality, type WorldSelection } from '../../../src/renderer/src/world/engine/createWorldViewer'
+import { resetWebglBudget, webglHeld } from '../../../src/renderer/src/lib/webglBudget'
+import { forgetHardwareWebgl, hasHardwareWebgl } from '../../../src/renderer/src/lib/webglSupport'
 import type { FrameStats } from '../../../src/renderer/src/world/engine/frameSampler'
 import type { TierName } from '../../../src/renderer/src/world/engine/tierBudget'
 import { ACTION_GAP_MS } from '../../../src/renderer/src/world/engine/actionQueue'
@@ -50,6 +52,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   forgetWebGL() // a context found by one test is not trusted by the next
+  forgetHardwareWebgl()
+  resetWebglBudget()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -2559,5 +2563,145 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
     expect(flat.viewer.perf().auto).toBe(false)
     flat.viewer.setQuality('auto')
     expect(flat.viewer.perf().auto).toBe(true)
+  })
+})
+
+// CTXEVICT: the map in the WebGL context budget, and a lost context that never comes back.
+describe('the 3D map and the WebGL context budget', () => {
+  it('holds its place in the budget while it has a context: left on a loss, joined again on a restore, left on dispose', () => {
+    const { viewer, made } = mount3d({ reducedMotion: true })
+    expect(webglHeld()).toEqual([WORLD_MAP_WEBGL_ID])
+    made.onContextLost()
+    expect(webglHeld()).toEqual([])
+    made.onContextRestored()
+    expect(webglHeld()).toEqual([WORLD_MAP_WEBGL_ID])
+    viewer.dispose()
+    expect(webglHeld()).toEqual([])
+  })
+
+  it('leaves the budget when a second loss drops it to the 2D map', () => {
+    const { viewer, made } = mount3d({ reducedMotion: true })
+    made.onContextLost()
+    made.onContextRestored()
+    made.onContextLost()
+    expect(webglHeld()).toEqual([])
+    viewer.dispose()
+  })
+
+  it('takes no place in the budget when the renderer could not be made, or WebGL is not there', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation(() => { throw new Error('no context') })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const v = createWorldViewer(host, { reducedMotion: true })
+    expect(webglHeld()).toEqual([])
+    v.dispose()
+    forgetWebGL()
+    getContext.mockReturnValue(null)
+    const flat = createWorldViewer(host, { reducedMotion: true })
+    expect(webglHeld()).toEqual([])
+    flat.dispose()
+  })
+
+  it("a loss forgets the terminals' GPU probe as well: the next pane asks the GPU again", () => {
+    const { viewer, made } = mount3d({ reducedMotion: true })
+    expect(hasHardwareWebgl()).toBe(true) // a context, no debug renderer: hardware, kept
+    getContext.mockReturnValue(null)
+    expect(hasHardwareWebgl()).toBe(true) // the kept answer
+    made.onContextLost()
+    expect(hasHardwareWebgl()).toBe(false) // asked again
+    viewer.dispose()
+  })
+
+  it(`a lost context not back within RESTORE_WAIT_MS (${RESTORE_WAIT_MS} ms) is given up ('stale'), and kept lost if it comes back after`, () => {
+    vi.useFakeTimers()
+    const graphics: WorldGraphics[] = []
+    const { viewer, made, r } = mount3d({ reducedMotion: true, onGraphics: (g) => { graphics.push(g) } })
+    made.onContextLost()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS - 1)
+    expect(graphics).toEqual(['lost'])
+    vi.advanceTimersByTime(1)
+    expect(graphics).toEqual(['lost', 'stale'])
+    // Chromium brings the context back after all: it is lost again at once, and this viewer neither draws nor counts.
+    const loseContext = vi.fn()
+    getContext.mockReturnValue({ getExtension: (n: string) => (n === 'WEBGL_lose_context' ? { loseContext } : null) } as never)
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'))
+    expect(loseContext).toHaveBeenCalledTimes(1)
+    made.onContextRestored()
+    expect(graphics).toEqual(['lost', 'stale'])
+    expect(r.setTier).not.toHaveBeenCalled()
+    expect(webglHeld()).toEqual([])
+    vi.advanceTimersByTime(RESTORE_WAIT_MS * 4)
+    expect(graphics).toEqual(['lost', 'stale'])
+    viewer.dispose()
+  })
+
+  it('a restore inside the wait is not given up: no stale, then or later', () => {
+    vi.useFakeTimers()
+    const graphics: WorldGraphics[] = []
+    const { viewer, made } = mount3d({ reducedMotion: true, onGraphics: (g) => { graphics.push(g) } })
+    made.onContextLost()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS - 1)
+    made.onContextRestored()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS * 2)
+    expect(graphics).toEqual(['lost', 'restored'])
+    viewer.dispose()
+  })
+
+  it('no stale after the viewer is disposed, or dropped to the 2D map, during the wait', () => {
+    vi.useFakeTimers()
+    const a: WorldGraphics[] = []
+    const one = mount3d({ reducedMotion: true, onGraphics: (g) => { a.push(g) } })
+    one.made.onContextLost()
+    one.viewer.dispose()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS * 2)
+    expect(a).toEqual(['lost'])
+    document.body.innerHTML = ''
+    createThreeRenderer.mockReset()
+    const b: WorldGraphics[] = []
+    const two = mount3d({ reducedMotion: true, priorLosses: 0, onGraphics: (g) => { b.push(g) } })
+    two.made.onContextLost()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS - 1)
+    two.made.onContextRestored()
+    two.made.onContextLost() // the 2D map, while a second wait would be running
+    vi.advanceTimersByTime(RESTORE_WAIT_MS * 2)
+    expect(b).toEqual(['lost', 'restored', 'flat'])
+    two.viewer.dispose()
+  })
+
+  it('a loss reported after dispose waits for nothing', () => {
+    vi.useFakeTimers()
+    const graphics: WorldGraphics[] = []
+    const { viewer, made } = mount3d({ reducedMotion: true, onGraphics: (g) => { graphics.push(g) } })
+    viewer.dispose()
+    made.onContextLost()
+    vi.advanceTimersByTime(RESTORE_WAIT_MS * 2)
+    expect(graphics).not.toContain('stale')
+  })
+
+  it('a viewer made after one went stale (priorLosses 1) drops to the 2D map on its first loss', () => {
+    const graphics: WorldGraphics[] = []
+    const { viewer, made, r } = mount3d({ reducedMotion: true, priorLosses: 1, onGraphics: (g) => { graphics.push(g) } })
+    expect(graphics).toEqual([])
+    expect(webglHeld()).toEqual([WORLD_MAP_WEBGL_ID])
+    made.onContextLost()
+    expect(graphics).toEqual(['flat'])
+    expect(r.dispose).toHaveBeenCalledTimes(1)
+    expect(webglHeld()).toEqual([])
+    viewer.dispose()
+  })
+
+  it('a viewer made after one went stale, with no context to be had now, shows the 2D map at once', () => {
+    const graphics: WorldGraphics[] = []
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const v = createWorldViewer(host, { reducedMotion: true, priorLosses: 1, onGraphics: (g) => { graphics.push(g) } })
+    expect(graphics).toEqual(['flat'])
+    v.dispose()
+    // A first viewer with no WebGL is the 2D map from the start, with nothing to report.
+    const first: WorldGraphics[] = []
+    const w = createWorldViewer(host, { reducedMotion: true, onGraphics: (g) => { first.push(g) } })
+    expect(first).toEqual([])
+    w.dispose()
   })
 })

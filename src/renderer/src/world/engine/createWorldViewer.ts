@@ -19,6 +19,8 @@ import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
 import { THEMES, type ThemeName } from './themes'
+import { loseOnRestore, registerWebglMember, type WebglHandle } from '../../lib/webglBudget'
+import { forgetHardwareWebgl } from '../../lib/webglSupport'
 import type { ZoomTier } from './viewMath'
 
 export type SelectionKind = 'building' | 'edge' | 'district' | 'tech'
@@ -124,9 +126,21 @@ export interface WorldViewer {
  * What became of the 3D map's graphics: 'lost' (the WebGL context was lost: nothing is drawn until it comes back),
  * 'restored' (it came back and the world was built again), 'flat' (lost a second time: the viewer shows the 2D map),
  * 'watchdog' (the 3D map never presented a frame, or the GPU could not hold even its smallest drawing buffer: the
- * viewer shows the 2D map; look spec §5.3).
+ * viewer shows the 2D map; look spec §5.3), 'stale' (the lost context did not come back within RESTORE_WAIT_MS: the
+ * viewer will not draw again, and the host makes a new one, on a new canvas, with priorLosses 1).
  */
-export type WorldGraphics = 'lost' | 'restored' | 'flat' | 'watchdog'
+export type WorldGraphics = 'lost' | 'restored' | 'flat' | 'watchdog' | 'stale'
+
+/**
+ * How long a lost context is waited for before the viewer gives it up ('stale'). Chromium restores a context it
+ * evicted past its limit only when another is freed, which may be never; a context lost for good otherwise strands
+ * the 3D map behind the paused notice. Given up, the context is kept lost even if it does come back later (no
+ * second context drawing nothing), and the host's new viewer asks for a fresh one.
+ */
+export const RESTORE_WAIT_MS = 2500
+
+/** The map's name in the WebGL context budget (lib/webglBudget.ts), where it holds before every terminal. */
+export const WORLD_MAP_WEBGL_ID = 'world-map'
 
 /**
  * How long the 3D map may take to present its first frame before the viewer shows the 2D map instead (look spec
@@ -247,6 +261,11 @@ export interface WorldViewerOptions {
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
   firstFrameSlowdown?: () => number
+  /**
+   * Contexts the viewer this one replaces lost ('stale'): with 1, the next loss shows the 2D map at once, as a second
+   * loss of one viewer does, and a new viewer that cannot make a context at all shows it too ('flat').
+   */
+  priorLosses?: number
 }
 
 /**
@@ -350,7 +369,27 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   let r3: ThreeRenderer | null = null
   /** WebGL contexts lost so far: the first is waited out, the second drops to the 2D map. */
-  let losses = 0
+  let losses = opts.priorLosses ?? 0
+  /** The wait for a lost context to come back (RESTORE_WAIT_MS). */
+  let restoreWait: ReturnType<typeof setTimeout> | undefined
+  /** The wait ran out ('stale'): a restore after it is not this viewer's to use (loseOnRestore loses it again). */
+  let stale = false
+  /**
+   * The 3D map's place in the WebGL context budget, while it holds a live context: joined before the context is made
+   * (so a terminal past the cap gives its context up first), left when the context is lost or freed.
+   */
+  let budget: WebglHandle | null = null
+  const joinBudget = (): void => {
+    if (budget) return
+    // Nothing to do on acquire or release: the map makes its context itself and frees it on dispose (forceContextLoss).
+    budget = registerWebglMember(WORLD_MAP_WEBGL_ID, { acquire: () => undefined, release: () => undefined, rank: 'pinned' })
+    budget.setVisible(true)
+  }
+  const leaveBudget = (): void => {
+    const b = budget
+    budget = null
+    b?.unregister()
+  }
   /** A lost context's event came and its restore has not: the watchdog waits it out. */
   let lossPending = false
   /** Fits that left the drawing buffer shrunk after all its steps (onBufferShrunk). */
@@ -364,6 +403,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let gov: Governor | null = null
   if (hasWebGL()) {
     const before = new Set(Array.from(container.children))
+    joinBudget()
     try {
       r3 = createThreeRenderer(container, {
         quality: quality === 'auto' && opts.startTier ? opts.startTier : quality,
@@ -377,12 +417,31 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         },
         // A loss forgets the context found before (hasWebGL), so the next open probes again: after repeated losses Chromium
         // blocks WebGL for the page, and a cached yes would show the 3D legend over the 2D map (RESP review I-2).
-        onContextLost: () => { lossPending = true; forgetWebGL(); if (++losses === 1) graphics('lost'); else dropToFlat() },
+        // The terminals' probe forgets too: the GPU may have been reset or switched. The first loss is waited out for
+        // RESTORE_WAIT_MS, then given up ('stale'), the context kept lost on its canvas should it come back after all.
+        onContextLost: () => {
+          lossPending = true
+          forgetWebGL()
+          forgetHardwareWebgl()
+          leaveBudget()
+          if (++losses !== 1) { dropToFlat(); return }
+          graphics('lost')
+          // A restore, the 2D map and dispose each clear the wait; a loss reported after dispose finds no renderer.
+          restoreWait = setTimeout(() => {
+            if (!r3) return
+            stale = true
+            loseOnRestore(r3.canvas)
+            graphics('stale')
+          }, RESTORE_WAIT_MS)
+        },
         // The context came back: one tier lower than before it was lost (look spec §5.1; Flat stays Flat), as a second
         // loss goes on to the 2D map.
         onContextRestored: () => {
+          if (stale) return
           lossPending = false
+          clearTimeout(restoreWait)
           if (!r3) return
+          joinBudget()
           r3.setTier((gov as Governor).onContextRestored())
           graphics('restored')
         },
@@ -402,7 +461,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       forgetWebGL() // WebGL may be gone for good now: the next open probes for it
       for (const el of Array.from(container.children)) if (!before.has(el)) el.remove()
     }
+    if (!r3) leaveBudget()
   }
+  // A viewer made to replace one whose context went stale, with no context to be had now: the 2D map, as a second
+  // loss gives, rather than a 3D legend over nothing.
+  if (!r3 && losses > 0) graphics('flat')
 
   // ---------------- doc lookups ----------------
   const planBuildings = (d: WorldDoc) => d.layers.plan.flatMap((p) => p.buildings)
@@ -793,10 +856,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     const gone = r3
     if (!gone || disposed) return
     clearTimeout(watch)
+    clearTimeout(restoreWait)
     cancelActions()
     unwireCanvas()
     r3 = null
     try { gone.dispose() } catch { /* the lost context may refuse to be freed: it is off the page either way */ }
+    leaveBudget()
     redraw()
     graphics(state)
   }
@@ -1169,6 +1234,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (disposed) return
       disposed = true
       clearTimeout(watch)
+      clearTimeout(restoreWait)
       cancelActions()
       unwireCanvas()
       if (motionQuery && typeof motionQuery.removeEventListener === 'function') motionQuery.removeEventListener('change', onMotionChange)
@@ -1179,6 +1245,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       toast.dispose()
       r3?.dispose()
       r3 = null
+      leaveBudget()
       if (container.querySelector('section.world-fallback')) container.innerHTML = ''
       doc = null
     },

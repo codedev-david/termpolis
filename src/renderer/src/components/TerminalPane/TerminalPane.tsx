@@ -16,7 +16,7 @@ import { createPaneEffects, trackPaneEffects, paneEffectsSnapshot, type PaneEffe
 import { subscribeTerminalOutput } from '../../lib/paneRouting'
 import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
-import { registerWebglPane, setWebglPaneVisible } from '../../lib/webglBudget'
+import { loseOnRestore, registerWebglPane, setWebglFocus, setWebglPaneVisible, touchWebglPane, webglPaneLost } from '../../lib/webglBudget'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
 import { computeMenuPosition, type MenuPosition } from '../../lib/contextMenuPosition'
 import { buildTerminalOptions } from '../../lib/terminalOptions'
@@ -71,7 +71,7 @@ import { useSessionRecording } from '../../hooks/useSessionRecording'
 import type { ShellType } from '../../types'
 import '@xterm/xterm/css/xterm.css'
 
-import { hasHardwareWebgl } from '../../lib/webglSupport'
+import { forgetHardwareWebgl, hasHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
 import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
@@ -119,6 +119,15 @@ const LAST_SELECTION_TTL_MS = 60_000
 // during a drag, so each throttled sample refines the banked one, and the drag's mouseup still
 // captures the exact final selection. This is a safety net for when that mouseup sample misses.
 const SELECTION_SNAP_THROTTLE_MS = 100
+
+/**
+ * The canvas and context of a loaded WebGL addon. xterm keeps them private (WebglAddon._renderer, a WebglRenderer with
+ * _canvas and _gl, in @xterm/addon-webgl 0.19.0; tests/renderer/webglAddonInternals.test.ts pins the version): the
+ * pane needs the canvas to hear a loss at once and the context to free it on release. Undefined if they move.
+ */
+function webglInternals(a: WebglAddon): { _canvas?: HTMLCanvasElement; _gl?: WebGL2RenderingContext } | undefined {
+  return (a as unknown as { _renderer?: { _canvas?: HTMLCanvasElement; _gl?: WebGL2RenderingContext } })._renderer
+}
 
 function buildCopySnapshot(term: Terminal | null): CopySnapshot | null {
   const selection = term?.getSelection() ?? ''
@@ -1251,25 +1260,53 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // budget hands contexts to the panes actually on screen and takes them back from the
     // ones you looked at longest ago. Writes still reach xterm either way: only the GPU
     // renderer is leased, so a background agent's buffer, search and export stay live.
+    //
+    // A lost context (Chromium evicting one past its limit, a GPU reset) drops the pane to the DOM renderer in the
+    // same task: xterm's own handler waits 3 s for a restore with the pane blank. The budget is told (it stops
+    // counting the context and offers a new one after a backoff), the hardware probe forgets its answer, and the
+    // abandoned canvas is kept from coming back to life off the page. Releasing a context frees it at once
+    // (loseContext): xterm's dispose only drops it, and a dropped context holds one of Chromium's slots until
+    // garbage collection.
     let releaseWebglPane: (() => void) | null = null
     if (hasHardwareWebgl()) {
       try {
         let addon: WebglAddon | null = null
+        let unwatch: (() => void) | null = null
+        const drop = (a: WebglAddon): void => { try { a.dispose() } catch { /* already disposed */ } }
+        const lost = (a: WebglAddon): void => {
+          if (addon !== a) return
+          unwatch?.()
+          unwatch = null
+          addon = null
+          drop(a)
+          forgetHardwareWebgl()
+          webglPaneLost(terminalId)
+        }
         releaseWebglPane = registerWebglPane(terminalId, {
           acquire: () => {
             if (addon) return
             const a = new WebglAddon()
-            a.onContextLoss(() => {
-              try { a.dispose() } catch { /* already disposed */ }
-              if (addon === a) addon = null
-            })
+            a.onContextLoss(() => lost(a))
             term.loadAddon(a)
             addon = a
+            const canvas = webglInternals(a)?._canvas
+            if (canvas) {
+              const onLost = (): void => {
+                loseOnRestore(canvas)
+                lost(a)
+              }
+              canvas.addEventListener('webglcontextlost', onLost)
+              unwatch = () => canvas.removeEventListener('webglcontextlost', onLost)
+            }
           },
           release: () => {
             const a = addon
             addon = null
-            if (a) { try { a.dispose() } catch { /* already disposed */ } }
+            if (!a) return
+            unwatch?.()
+            unwatch = null
+            try { webglInternals(a)?._gl?.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* already lost */ }
+            drop(a)
           },
         })
       } catch { /* WebGL load failed late — DOM renderer stays */ }
@@ -1648,6 +1685,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // Pass data to PTY
       echo.write(data)
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
+      touchWebglPane(terminalId) // the pane typed into counts as used most recently when contexts are handed out
 
       // Record input if recording
       recording.appendRecordingEntry('input', data)
@@ -2170,6 +2208,11 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   // here re-runs this effect so the caret returns to the input line even when the
   // active terminal didn't change (re-selecting the same one, or voice ending).
   const focusNonce = useTerminalStore(s => s.focusNonce)
+  // The active terminal on screen holds a GPU context before every other pane (the open map aside): one past the
+  // budget's cap gets one from the pane used longest ago, which goes to the DOM renderer in the same task.
+  useEffect(() => {
+    if (isActiveTerminal && isVisible) setWebglFocus(terminalId)
+  }, [isActiveTerminal, isVisible, terminalId])
   useEffect(() => {
     if (!isActiveTerminal || !isVisible) return
     const term = termRef.current

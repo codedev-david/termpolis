@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { hasHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
+import { forgetHardwareWebgl, hasHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
 
 /**
  * Builds a fake WebGL2 context. `loseContext` is the assertion target for the leak fix:
@@ -22,7 +22,8 @@ function stubContext(gl: unknown) {
   return vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => gl) as any)
 }
 
-afterEach(() => { vi.restoreAllMocks() })
+// The probe keeps its answer: each test starts from none.
+afterEach(() => { vi.restoreAllMocks(); forgetHardwareWebgl() })
 
 describe('hasHardwareWebgl', () => {
   it('accepts a real GPU renderer', () => {
@@ -84,12 +85,60 @@ describe('hasHardwareWebgl', () => {
     expect(hasHardwareWebgl()).toBe(true)
   })
 
-  it('does not leak a context per call across repeated probes', () => {
+  // Twenty panes mounting at once each probed, and made twenty contexts in a burst against Chromium's 16. The first
+  // probe that made a context answers for every pane after it.
+  it('makes one context for repeated probes, and keeps the answer', () => {
     const { gl, loseContext } = fakeGl({ renderer: 'NVIDIA GeForce RTX 4080' })
-    stubContext(gl)
-    hasHardwareWebgl()
-    hasHardwareWebgl()
-    hasHardwareWebgl()
-    expect(loseContext).toHaveBeenCalledTimes(3)
+    const spy = stubContext(gl)
+    expect(hasHardwareWebgl()).toBe(true)
+    expect(hasHardwareWebgl()).toBe(true)
+    expect(hasHardwareWebgl()).toBe(true)
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(loseContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a software answer too', () => {
+    const { gl } = fakeGl({ renderer: 'Google SwiftShader' })
+    const spy = stubContext(gl)
+    expect(hasHardwareWebgl()).toBe(false)
+    expect(hasHardwareWebgl()).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  // A lost context may mean a reset or switched GPU: the next pane asks again.
+  it('probes again after forgetHardwareWebgl, and keeps the new answer', () => {
+    const hw = fakeGl({ renderer: 'NVIDIA GeForce RTX 4080' })
+    const spy = stubContext(hw.gl)
+    expect(hasHardwareWebgl()).toBe(true)
+    forgetHardwareWebgl()
+    const sw = fakeGl({ renderer: 'Google SwiftShader' })
+    spy.mockImplementation((() => sw.gl) as any)
+    expect(hasHardwareWebgl()).toBe(false)
+    expect(hasHardwareWebgl()).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(sw.loseContext).toHaveBeenCalledTimes(1)
+  })
+
+  // No context made, nothing learned: a host with no WebGL2 now, or a getContext that threw, is asked again.
+  it('keeps no answer from a probe that made no context', () => {
+    const spy = stubContext(null)
+    expect(hasHardwareWebgl()).toBe(false)
+    const { gl } = fakeGl({ renderer: 'NVIDIA GeForce RTX 4080' })
+    spy.mockImplementation((() => gl) as any)
+    expect(hasHardwareWebgl()).toBe(true)
+    spy.mockImplementation((() => { throw new Error('getContext blew up') }) as any)
+    forgetHardwareWebgl()
+    expect(hasHardwareWebgl()).toBe(false)
+    spy.mockImplementation((() => gl) as any)
+    expect(hasHardwareWebgl()).toBe(true)
+  })
+
+  it('keeps no answer when reading the renderer throws', () => {
+    const { gl } = fakeGl({ renderer: 'NVIDIA GeForce RTX 4080' })
+    gl.getParameter.mockImplementationOnce(() => { throw new Error('lost mid-probe') })
+    const spy = stubContext(gl)
+    expect(hasHardwareWebgl()).toBe(false)
+    expect(hasHardwareWebgl()).toBe(true)
+    expect(spy).toHaveBeenCalledTimes(2)
   })
 })

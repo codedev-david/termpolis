@@ -11,6 +11,7 @@ const TEST_FLAG_ENV = {
   timing: 'TERMPOLIS_TEST_TIMING',
   promptTrace: 'TERMPOLIS_TEST_PROMPT_TRACE',
   worldProbe: 'TERMPOLIS_TEST_WORLD_PROBE',
+  webglProbe: 'TERMPOLIS_TEST_WEBGL_PROBE',
 } as const
 
 /**
@@ -38,6 +39,11 @@ export function tracesPromptParses(): boolean {
 /** E2E only: expose the Lumopolis map's read-only probe (window.__termpolis_world, set by WorldView). */
 export function exposesWorldProbe(): boolean {
   return testFlag('worldProbe')
+}
+
+/** E2E only: expose the WebGL context budget's books (window.__termpolis_webgl, set by App). */
+export function exposesWebglProbe(): boolean {
+  return testFlag('webglProbe')
 }
 
 export function resolveAgentCommand(command: string): string {

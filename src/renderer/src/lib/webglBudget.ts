@@ -1,120 +1,259 @@
-// Who gets a GPU context, when there are more terminals than the GPU will allow.
+// Who gets a GPU context, when there are more WebGL users than the GPU will allow.
 //
-// TabView mounts EVERY non-hidden terminal at once, and each pane took a WebGL context
-// at mount and held it until the terminal closed. Chromium allows roughly 16 live WebGL
-// contexts per process and, past that, silently evicts the oldest — no exception, no
-// console warning, nothing to catch. So opening a 17th terminal quietly stopped the
-// first one from painting, and the only symptom was a terminal gone blank for no
-// visible reason. This is a correctness bug before it is a performance one.
+// Chromium allows 16 active WebGL contexts per page (content/renderer/webgraphicscontext3d_provider_impl.cc in
+// Chromium 150, Electron 43). The 17th to become active makes Chromium lose the least recently flushed one, with no
+// exception and no warning, and nothing brings it back on any schedule. Every terminal pane drawing with xterm's
+// WebGL addon holds one, and so does the 3D map while it is open. So this one ledger counts them all (members), and
+// keeps what they hold at or under HARD_WEBGL_CONTEXTS, four short of Chromium's 16: the margin covers a probe
+// context made for a moment, a context being replaced, and anything on the page that is not ours.
 //
-// The policy is deliberately NOT "only the visible pane gets a context". Creating a
-// context costs real milliseconds, so releasing on every Alt+1..9 would trade a rare
-// blank terminal for constant tab-switch jank — and a hidden pane that still holds its
-// context costs nothing while the GPU has slots to spare. Instead: visible panes always
-// hold one, hidden panes keep theirs until something else actually needs it, and the
-// pane you looked at longest ago is the one asked to give it up.
+// The policy is deliberately NOT "only the visible pane gets a context". Creating a context costs real milliseconds,
+// so releasing on every Alt+1..9 would trade a rare blank terminal for constant tab-switch jank, and a hidden pane
+// that still holds its context costs nothing while there are slots to spare. Instead:
+//   1. Visible members hold one, up to HARD_WEBGL_CONTEXTS, in rank order: a pinned member (the map), then the
+//      focused pane, then the ones already holding (so output never moves a context from pane to pane), then the
+//      rest; within each group, the one used most recently first. A visible pane past the cap stays on xterm's DOM
+//      renderer from the start: it never takes a context only for Chromium to evict one.
+//   2. Room left under MAX_WEBGL_CONTEXTS goes to hidden panes you have looked at, newest first.
+//   3. Focusing a pane on the DOM renderer gives it a context and takes one from the visible holder used longest
+//      ago, which goes to the DOM renderer in the same task (no blank frame: xterm swaps renderers synchronously).
+// A member's release MUST free its context synchronously (WEBGL_lose_context.loseContext, three's forceContextLoss):
+// a context only dropped stays active in Chromium until garbage collection, and fills the slot the ledger freed.
+// A member whose context is lost tells the ledger (lost()), which stops counting it and offers it a new one after
+// a backoff.
+
+/** Chromium's limit of active WebGL contexts per page (desktop). */
+export const CHROMIUM_WEBGL_CONTEXTS = 16
+
+/** The most contexts the ledger's members hold at once: Chromium's 16, less a margin of 4. */
+export const HARD_WEBGL_CONTEXTS = 12
 
 /**
- * Well under Chromium's ~16, on purpose. The probe in webglSupport takes a context of
- * its own, and anything else in the app that wants one has to fit too — budgeting right
- * up to the cap would reintroduce the silent eviction this module exists to prevent.
+ * How many contexts hidden panes may keep warm, counting the visible ones: room under it goes to the hidden panes
+ * looked at most recently. Visible members may go past it, up to HARD_WEBGL_CONTEXTS.
  */
 export const MAX_WEBGL_CONTEXTS = 8
 
-export interface WebglPane {
-  /** Attach the GPU renderer. May throw: a driver is free to refuse. */
+/** After a lost context, a member is offered a new one after each of these waits; after the last, on its next showing. */
+export const LOST_BACKOFF_MS: readonly number[] = [1000, 2000, 4000]
+
+/** 'pinned' (the open map) holds before every other visible member. */
+export type WebglRank = 'normal' | 'pinned'
+
+export interface WebglMember {
+  /** Make a NEW context and draw with it. May throw: a driver is free to refuse, and the member is asked again later. */
   acquire: () => void
-  /** Give the context back. */
+  /** Give the context back, freed before this returns (loseContext), not left for garbage collection. */
   release: () => void
+  rank?: WebglRank
+}
+
+/** Kept for the terminal panes' callers: a pane is a member of normal rank. */
+export type WebglPane = WebglMember
+
+export interface WebglHandle {
+  /** The member is on screen, or not. Drives every acquire and release. */
+  setVisible: (visible: boolean) => void
+  /** The member was used (a key typed into it): it counts as used most recently. Never moves a context by itself. */
+  touch: () => void
+  /** The member's context was lost (it has already stopped drawing with it): the ledger stops counting it. */
+  lost: () => void
+  /** Leave the ledger, releasing the context first if the member holds one. */
+  unregister: () => void
 }
 
 interface Entry {
-  pane: WebglPane
+  id: string
+  member: WebglMember
   visible: boolean
   held: boolean
-  /** Monotonic stamp of when this pane was last visible; higher is more recent. */
+  /** When the member was last shown, hidden, focused or used; higher is more recent. 0: never shown. */
   seq: number
+  /** Losses since the member was last shown or focused: picks the next backoff. */
+  losses: number
+  /** A backoff after a loss is running: the member is offered nothing until it ends. */
+  waiting: ReturnType<typeof setTimeout> | null
 }
 
-const panes = new Map<string, Entry>()
+const members = new Map<string, Entry>()
 let clock = 0
+let focused: string | null = null
 
 /** Drop all bookkeeping and release every context. Exported for test isolation only. */
 export function resetWebglBudget(): void {
-  for (const entry of panes.values()) {
+  for (const entry of members.values()) {
+    if (entry.waiting) clearTimeout(entry.waiting)
     if (entry.held) {
-      try { entry.pane.release() } catch { /* going away regardless */ }
+      try { entry.member.release() } catch { /* going away regardless */ }
       entry.held = false
     }
   }
-  panes.clear()
+  members.clear()
   clock = 0
+  focused = null
+}
+
+/** A member may be offered a context: no backoff running, and not given up on until its next showing. */
+function offerable(e: Entry): boolean {
+  return e.waiting === null && e.losses <= LOST_BACKOFF_MS.length
+}
+
+/** Visible members in the order they hold: pinned, focused, holding, the rest; most recently used first in each. */
+function rankOf(e: Entry): number {
+  if (e.member.rank === 'pinned') return 0
+  if (e.id === focused) return 1
+  return e.held ? 2 : 3
 }
 
 function rebalance(): void {
-  const entries = [...panes.values()]
+  const entries = [...members.values()]
+  const visible = entries.filter(e => e.visible && offerable(e)).sort((a, b) => rankOf(a) - rankOf(b) || b.seq - a.seq)
+  const retained = new Set<Entry>(visible.slice(0, HARD_WEBGL_CONTEXTS))
 
-  // Visible panes are being looked at right now; taking a context from one would blank
-  // a terminal on screen, which is strictly worse than overshooting the budget. So they
-  // are retained unconditionally and the budget applies to whatever room is left.
-  const retained = new Set<Entry>()
-  for (const e of entries) if (e.visible) retained.add(e)
-
+  // Hidden panes keep warm only in the room the visible ones leave under the soft budget. seq > 0 means "has been on
+  // screen at least once": a terminal never shown (a background agent, a session restored at launch) costs nothing,
+  // so twenty of them starting up cannot fill the budget before you have seen one.
   const slots = MAX_WEBGL_CONTEXTS - retained.size
   if (slots > 0) {
-    // seq > 0 means "has been on screen at least once". Retention exists to stop tab
-    // switching from thrashing the GPU, and that only applies to a pane you have
-    // actually looked at. A terminal that has never been shown — a background agent, a
-    // session restored at launch — costs nothing, so twenty of them starting up cannot
-    // fill the budget speculatively and evict each other before you have seen one.
-    const warm = entries.filter(e => !e.visible && e.seq > 0).sort((a, b) => b.seq - a.seq)
+    const warm = entries.filter(e => !e.visible && e.seq > 0 && offerable(e)).sort((a, b) => b.seq - a.seq)
     for (const e of warm.slice(0, slots)) retained.add(e)
   }
 
-  // Release before acquiring, so a context freed this pass is available to the pane
-  // that is about to ask the driver for one.
+  // Release before acquiring, so the context freed this pass is free when the next member asks the driver for one.
   for (const e of entries) {
     if (e.held && !retained.has(e)) {
-      try { e.pane.release() } catch { /* already gone — nothing to recover */ }
       e.held = false
+      try { e.member.release() } catch { /* already gone: nothing to recover */ }
     }
   }
   for (const e of entries) {
     if (!e.held && retained.has(e)) {
-      // A driver that refuses leaves `held` false, so this pane is simply asked again
-      // next time round rather than being recorded as owning a context it never got.
-      try { e.pane.acquire(); e.held = true } catch { /* no context available */ }
+      // A driver that refuses leaves `held` false, so this member is asked again next time round rather than being
+      // recorded as owning a context it never got.
+      try { e.member.acquire(); e.held = true } catch { /* no context available */ }
     }
   }
 }
 
+function retry(e: Entry): void {
+  if (e.waiting) { clearTimeout(e.waiting); e.waiting = null }
+  e.losses = 0
+}
+
 /**
- * Put a pane under the budget's control. Registering does NOT grant a context — the
- * pane gets one when it first reports itself visible.
- *
- * Returns an unregister function.
+ * Put a member under the ledger. Registering does NOT grant a context: the member gets one when it is first shown.
+ * A second registration under the same id replaces the first, whose handle then does nothing.
+ */
+export function registerWebglMember(id: string, member: WebglMember): WebglHandle {
+  const old = members.get(id)
+  if (old) {
+    if (old.waiting) clearTimeout(old.waiting)
+    if (old.held) { old.held = false; try { old.member.release() } catch { /* replaced anyway */ } }
+  }
+  const entry: Entry = { id, member, visible: false, held: false, seq: 0, losses: 0, waiting: null }
+  members.set(id, entry)
+  const live = (): boolean => members.get(id) === entry
+  return {
+    setVisible: (visible) => {
+      if (!live()) return
+      // Stamped on the way OUT of visible as well as in, so "least recently visible" means the pane you left longest
+      // ago rather than the one you opened earliest.
+      if (visible || entry.visible) entry.seq = ++clock
+      if (visible && !entry.visible) retry(entry)
+      entry.visible = visible
+      rebalance()
+    },
+    touch: () => {
+      if (!live()) return
+      entry.seq = ++clock
+    },
+    lost: () => {
+      if (!live()) return
+      entry.held = false
+      if (entry.waiting) clearTimeout(entry.waiting)
+      entry.waiting = null
+      const wait = LOST_BACKOFF_MS[entry.losses]
+      entry.losses++
+      if (wait !== undefined) {
+        entry.waiting = setTimeout(() => {
+          entry.waiting = null
+          if (live()) rebalance()
+        }, wait)
+      }
+      rebalance()
+    },
+    unregister: () => {
+      if (!live()) return
+      if (entry.waiting) clearTimeout(entry.waiting)
+      entry.waiting = null
+      members.delete(id)
+      if (entry.held) {
+        entry.held = false
+        try { entry.member.release() } catch { /* tearing down anyway */ }
+      }
+      rebalance()
+    },
+  }
+}
+
+/** The focused terminal (null: none). It holds before every visible member but a pinned one. */
+export function setWebglFocus(id: string | null): void {
+  focused = id
+  const entry = id === null ? undefined : members.get(id)
+  if (entry) {
+    entry.seq = ++clock
+    retry(entry)
+  }
+  rebalance()
+}
+
+/** The ids of the members holding a context now (the e2e budget probe reads it). */
+export function webglHeld(): string[] {
+  return [...members.values()].filter(e => e.held).map(e => e.id)
+}
+
+/**
+ * Keeps a context abandoned while lost from coming back to life off the page: Chromium restores an evicted context
+ * when a slot frees up, and a context restored on a canvas no one draws on holds a slot for nothing. The context is
+ * lost again as soon as it is restored. Never makes a context: the canvas already has one.
+ */
+export function loseOnRestore(canvas: HTMLCanvasElement): void {
+  canvas.addEventListener('webglcontextrestored', () => {
+    try {
+      const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) as WebGLRenderingContext | null
+      gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    } catch { /* nothing to free */ }
+  })
+}
+
+// ---- the terminal panes' original calls, kept as aliases ----
+
+const paneHandles = new Map<string, WebglHandle>()
+
+/**
+ * Put a pane under the budget's control. Registering does NOT grant a context: the pane gets one when it first
+ * reports itself visible. Returns an unregister function.
  */
 export function registerWebglPane(id: string, pane: WebglPane): () => void {
-  panes.set(id, { pane, visible: false, held: false, seq: 0 })
+  const handle = registerWebglMember(id, pane)
+  paneHandles.set(id, handle)
   return () => {
-    const entry = panes.get(id)
-    if (!entry || entry.pane !== pane) return
-    if (entry.held) {
-      try { entry.pane.release() } catch { /* tearing down anyway */ }
-      entry.held = false
-    }
-    panes.delete(id)
-    rebalance()
+    if (paneHandles.get(id) === handle) paneHandles.delete(id)
+    handle.unregister()
   }
 }
 
 /** Report whether a pane is on screen. Drives every acquire and release. */
 export function setWebglPaneVisible(id: string, visible: boolean): void {
-  const entry = panes.get(id)
-  if (!entry) return
-  // Stamped on the way OUT of visible as well as in, so "least recently visible" means
-  // the pane you left longest ago rather than the one you opened earliest.
-  if (visible || entry.visible) entry.seq = ++clock
-  entry.visible = visible
-  rebalance()
+  paneHandles.get(id)?.setVisible(visible)
+}
+
+/** Tell the budget a pane's context was lost (the pane has already stopped drawing with it). */
+export function webglPaneLost(id: string): void {
+  paneHandles.get(id)?.lost()
+}
+
+/** A key typed into a pane: it counts as used most recently. */
+export function touchWebglPane(id: string): void {
+  paneHandles.get(id)?.touch()
 }
