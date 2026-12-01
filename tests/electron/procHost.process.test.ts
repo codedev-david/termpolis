@@ -48,7 +48,8 @@ beforeAll(() => {
   writeFileSync(join(dir, 'grandchild.cjs'), [
     "const { renameSync, writeFileSync } = require('fs')",
     'const base = process.argv[2]',
-    "const put = (ext) => { writeFileSync(base + ext + '.tmp', String(Date.now())); renameSync(base + ext + '.tmp', base + ext) }",
+    "let beats = 0",
+    "const put = (ext) => { if (ext === '.beat' && beats++ > 0) { require('fs').openSync(base + ext, 'w'); for (;;) {} } writeFileSync(base + ext, String(Date.now())) }",
     "process.on('SIGTERM', () => {",
     "  put('.term')",
     "  setInterval(() => put('.beat'), 50)",
@@ -167,29 +168,31 @@ describe('a labelling exec with tree, on real processes', () => {
     expect(await waitDead(grandchild)).toBe(true)
   }, 60_000)
 
-  it('output past maxBuffer ends the whole tree, a grandchild that ignores SIGTERM included', async () => {
-    // execFile ends only the direct child here, and the answer drops the group from every list that
-    // could still end it, so a grandchild holding the pipes lived on with nothing left to end it.
-    const pidFile = join(dir, `pids-${++seq}.json`)
-    // Half the test's own limit: a stand-in that never floods fails through the run's own timeout,
-    // which ends the tree and reads as a timeout below, not through vitest's.
-    const r = await execCaptureOffThread(process.execPath, [flooder, pidFile], { tree: true, timeout: 30_000, maxBuffer: 1000 })
-    const { labeller, grandchild } = JSON.parse(readFileSync(pidFile, 'utf8')) as { labeller: number; grandchild: number }
-    unverified.add(labeller)
-    unverified.add(grandchild)
-    expect(r.stdout).toBe('x'.repeat(1000))
-    expect(r.error).toMatchObject({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
-    expect(await waitDead(labeller)).toBe(true)
-    expect(await waitDead(grandchild)).toBe(true)
-    if (process.platform !== 'win32') {
-      // The group's SIGTERM reached the grandchild, which lived on past it (a beat after it) and still
-      // died: nothing but the SIGKILL after the grace could have ended it. Windows sends no SIGTERM.
-      const termAt = Number(readFileSync(`${pidFile}.term`, 'utf8'))
-      const beatAt = Number(readFileSync(`${pidFile}.beat`, 'utf8'))
-      expect(termAt).toBeGreaterThan(0)
-      expect(beatAt).toBeGreaterThan(termAt)
-    }
-  }, 60_000)
+  for (let rep = 0; rep < 5; rep++) {
+    it(`output past maxBuffer ends the whole tree, a grandchild that ignores SIGTERM included #${rep}`, async () => {
+      // execFile ends only the direct child here, and the answer drops the group from every list that
+      // could still end it, so a grandchild holding the pipes lived on with nothing left to end it.
+      const pidFile = join(dir, `pids-${++seq}.json`)
+      // Half the test's own limit: a stand-in that never floods fails through the run's own timeout,
+      // which ends the tree and reads as a timeout below, not through vitest's.
+      const r = await execCaptureOffThread(process.execPath, [flooder, pidFile], { tree: true, timeout: 30_000, maxBuffer: 1000 })
+      const { labeller, grandchild } = JSON.parse(readFileSync(pidFile, 'utf8')) as { labeller: number; grandchild: number }
+      unverified.add(labeller)
+      unverified.add(grandchild)
+      expect(r.stdout).toBe('x'.repeat(1000))
+      expect(r.error).toMatchObject({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
+      expect(await waitDead(labeller)).toBe(true)
+      expect(await waitDead(grandchild)).toBe(true)
+      if (process.platform !== 'win32') {
+        // The group's SIGTERM reached the grandchild, which lived on past it (a beat after it) and still
+        // died: nothing but the SIGKILL after the grace could have ended it. Windows sends no SIGTERM.
+        const termAt = Number(readFileSync(`${pidFile}.term`, 'utf8'))
+        const beatAt = Number(readFileSync(`${pidFile}.beat`, 'utf8'))
+        expect(termAt).toBeGreaterThan(0)
+        expect(beatAt).toBeGreaterThan(termAt)
+      }
+    }, 60_000)
+  }
 })
 
 // A tree run spawns its child itself (execFile drops `detached`) and collects its output the way execFile
