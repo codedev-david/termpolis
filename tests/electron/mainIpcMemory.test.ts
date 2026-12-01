@@ -279,6 +279,7 @@ const cg = vi.hoisted(() => ({
   graphLoaded: vi.fn(async (_key: string, _ms: number) => true),
   openedInPane: vi.fn(async (_root: string) => {}),
   activateAfter: vi.fn((_root: string) => vi.fn(async () => {})),
+  oneFolder: vi.fn(async (_a: string, _b: string) => false),
   GRAPH_LOAD_WAIT_MS: 3000,
   resolveCodeRefs: vi.fn(() => [{ symbol: 'foo', file: 'a.ts' }]),
   resolveToken: vi.fn(() => ({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })),
@@ -621,6 +622,7 @@ beforeEach(() => {
   cg.codeGraphStats.mockReturnValue({ symbols: 3, edges: 1 })
   cg.graphKeyForRoot.mockImplementation((r: string) => `key:${r}`)
   cg.activateAfter.mockImplementation((_root: string) => vi.fn(async () => {}))
+  cg.oneFolder.mockReset().mockImplementation(async () => false)
   cg.resolveCodeRefs.mockReturnValue([{ symbol: 'foo', file: 'a.ts' }])
   cg.resolveToken.mockReturnValue({ symbols: [{ id: 's1', name: 'foo', file: 'a.ts', extra: 'dropped' }], files: ['a.ts'] })
   ledger.metricsSummary.mockReturnValue({ recalls: 1 })
@@ -4857,5 +4859,88 @@ describe('W6: the background index of a first world, and the rebuild a load sche
     await bg
     const flags = cg.buildCodeGraph.mock.calls.map((c) => [(c as unknown as [{ root: string; background?: boolean }])[0].root, (c as unknown as [{ background?: boolean }])[0].background === true])
     expect(flags).toEqual([['/repos/sib2', false], ['/repos/SIB2', true]])
+  })
+})
+
+// WP6 fix round 7: two spellings of one folder (W7-3).
+describe('W7-3: a folder spelled two ways gets one background index', () => {
+  /** The next build is held until the function returned is called. */
+  function heldBuild(): () => void {
+    let finish!: (v: unknown) => void
+    cg.buildCodeGraph.mockImplementationOnce(() => new Promise((r) => { finish = r }) as any)
+    return () => finish({ symbols: 1, edges: 0 })
+  }
+  const unindexed = (): void => { cg.graphSnapshot.mockReturnValueOnce({ files: [], symbols: [], edges: [] }) }
+  const rootsBuilt = (): string[] => cg.buildCodeGraph.mock.calls.map((c) => (c as unknown as [{ root: string }])[0].root)
+  /** `C:\App` and `c:\app` share a key, as they do where names fold case (projectKey.ts). */
+  const oneKey = (): void => { cg.graphKeyForRoot.mockImplementation((r: string) => (r.toLowerCase() === 'c:\\app' ? 'key:app' : `key:${r}`)) }
+
+  it('W7-3: the second spelling of the folder building joins its build: one build, not two', async () => {
+    oneKey()
+    cg.oneFolder.mockResolvedValueOnce(true)
+    const finish = heldBuild()
+    unindexed()
+    await world.opts.snapshot('C:\\App')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    unindexed()
+    await world.opts.snapshot('c:\\app')
+    await vi.waitFor(() => expect(cg.oneFolder).toHaveBeenCalledWith('C:\\App', 'c:\\app'))
+    finish()
+    await new Promise((r) => setTimeout(r, 20))
+    expect({ builds: rootsBuilt(), activated: cg.activateAfter.mock.calls.length }).toEqual({ builds: ['C:\\App'], activated: 0 })
+  })
+
+  it("W7-3: the user's spelling joining a load's build of the folder takes the user's turn at once, and is the active project once that build ends", async () => {
+    oneKey()
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/in/brain.zip'] })
+    fsMock.readFileSync.mockReturnValueOnce(Buffer.from('ZIPDATA') as any)
+    await invoke('brain:import')
+    const rebuild = ((cg.initCodeGraph.mock.calls.at(-1) as unknown[])[1] as { rebuild: (root: string) => Promise<void> }).rebuild
+    cg.buildCodeGraph.mockClear()
+    let same!: (v: boolean) => void
+    cg.oneFolder.mockImplementationOnce(() => new Promise<boolean>((r) => { same = r }))
+    const finish = heldBuild()
+    const bg = rebuild('C:\\App')
+    unindexed()
+    await world.opts.snapshot('c:\\app')
+    await vi.waitFor(() => expect(cg.oneFolder).toHaveBeenCalledTimes(1))
+    expect(cg.activateAfter.mock.calls).toEqual([['c:\\app']]) // taken at the user's act, before the disk answers
+    const activate = cg.activateAfter.mock.results[0].value as ReturnType<typeof vi.fn>
+    same(true)
+    await new Promise((r) => setTimeout(r, 5))
+    expect(activate).not.toHaveBeenCalled()
+    finish()
+    await bg
+    await vi.waitFor(() => expect(activate).toHaveBeenCalledTimes(1))
+    expect(rootsBuilt()).toEqual(['C:\\App'])
+  })
+
+  it('pin: W7-3: two spellings the disk says are two folders get two builds, one after the other', async () => {
+    oneKey()
+    const finish = heldBuild()
+    unindexed()
+    await world.opts.snapshot('C:\\App')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    unindexed()
+    await world.opts.snapshot('c:\\app')
+    await new Promise((r) => setTimeout(r, 5))
+    expect(rootsBuilt()).toEqual(['C:\\App'])
+    finish()
+    await vi.waitFor(() => expect(rootsBuilt()).toEqual(['C:\\App', 'c:\\app']))
+  })
+
+  it.runIf(process.platform === 'linux')('pin: W7-3: on Linux /a/App and /a/app are two roots with two keys: two builds, and the disk is not asked', async () => {
+    const actual = await vi.importActual<typeof import('../../src/main/codeGraph')>('../../src/main/codeGraph')
+    cg.graphKeyForRoot.mockImplementation(actual.graphKeyForRoot)
+    cg.oneFolder.mockResolvedValue(true)
+    const finish = heldBuild()
+    unindexed()
+    await world.opts.snapshot('/a/App')
+    await vi.waitFor(() => expect(cg.buildCodeGraph).toHaveBeenCalledTimes(1))
+    unindexed()
+    await world.opts.snapshot('/a/app')
+    await vi.waitFor(() => expect(rootsBuilt()).toEqual(['/a/App', '/a/app'])) // beside each other: two folders
+    finish()
+    expect(cg.oneFolder).not.toHaveBeenCalled()
   })
 })
