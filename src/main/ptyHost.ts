@@ -216,7 +216,9 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
     options.answers.then((f) => {
       factory = f
       for (const [key, a] of answers) {
-        const waiting = a.waiting ?? []
+        // Every model here was opened before the factory came (openAnswers gives each a list then), and only a close or
+        // this load takes the list away, so it is there.
+        const waiting = a.waiting as NonNullable<Answers['waiting']>
         a.waiting = null
         makeModel(key, a)
         for (const w of waiting) {

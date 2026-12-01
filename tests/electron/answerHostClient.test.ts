@@ -9,7 +9,7 @@ import { type AnswererSnapshot, createTerminalAnswerer } from '../../src/main/te
 import {
   JOURNAL_MAX_CHARS, MAX_RESTARTS, RESTART_WINDOW_MS, SNAPSHOT_EVERY_CHARS, _resetAnswerHostClientForTests,
   answerJournalOverflows, answerSinkCount, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
-  startAnswerHost, type AnswerHostTransport,
+  bootAnswerHost, startAnswerHost, type AnswerHostTransport,
 } from '../../src/main/answerHostClient'
 import { type AnswerPalette, resolvePalette } from '../../src/shared/terminalQueries'
 
@@ -282,6 +282,58 @@ describe('answer host client', () => {
     made[2].reply({ kind: 'ready' })
     expect(made[2].posts[0]).toMatchObject({ kind: 'open', key: 1, at: { offset: fed - 2, ops: 1 }, replay: [{ t: 'd', s: 'ND' }] })
     expect((made[2].posts[0] as { seed?: string }).seed).toBeUndefined()
+  })
+
+  it('a journal that overflowed seeds a restart with its palette and its resize since: an op in the kept journal adds no output', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    startAnswerHost()
+    made[0].reply({ kind: 'ready' })
+    const pal = resolvePalette({ background: '#0a0b0c' })
+    const s = openAnswers({ cols: 80, rows: 24, write: vi.fn(), palette: pal })
+    const chunk = 'x'.repeat(JOURNAL_MAX_CHARS / 4)
+    for (let i = 0; i < 5; i++) { s.feed(chunk); runTurn() }
+    // after the overflow: kept in the journal, as an op, between the output before it and after it
+    s.resize(100, 30)
+    s.feed('END')
+    runTurn()
+    expect(answerJournalOverflows()).toBe(1)
+    made[0].exit(1)
+    made[1].reply({ kind: 'ready' })
+    const open = made[1].posts[0] as Extract<AnswerHostRequest, { kind: 'open' }>
+    expect({ ...open, seed: undefined }).toEqual({
+      kind: 'open', key: 1, cols: 100, rows: 30, palette: pal, appMouse: false,
+      at: { offset: JOURNAL_MAX_CHARS / 4 + 3, ops: 1 }, seed: undefined,
+    })
+    expect(open.seed).toBe('x'.repeat(JOURNAL_MAX_CHARS - 3) + 'END')
+  })
+
+  it('output a turn has batched when the host is shut down is dropped with it: nothing is posted, nothing throws', () => {
+    startAnswerHost()
+    made[0].reply({ kind: 'ready' })
+    const { s } = sink()
+    s.feed('x')
+    shutdownAnswerHost()
+    expect(made[0].killed).toBe(true)
+    expect(() => runTurn()).not.toThrow()
+    expect(made[0].posts).toEqual([{ kind: 'open', key: 1, cols: 80, rows: 24 }])
+  })
+
+  it('at app start it is wired everywhere, and started at once except on Windows, where the first terminal in main starts it', () => {
+    _resetAnswerHostClientForTests()
+    made = []
+    const spawn = (): Fake => { const t = fakeTransport(); made.push(t); return t }
+    bootAnswerHost(spawn, 'win32')
+    expect(made).toHaveLength(0)
+    openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    expect(made).toHaveLength(1)
+    for (const platform of ['linux', 'darwin'] as const) {
+      _resetAnswerHostClientForTests()
+      made = []
+      bootAnswerHost(spawn, platform)
+      expect(made).toHaveLength(1)
+      bootAnswerHost(spawn, platform) // already up: not started twice
+      expect(made).toHaveLength(1)
+    }
   })
 
   it(`gives up after ${MAX_RESTARTS} restarts in a minute: terminals then go unanswered, and the count resets after it`, () => {
@@ -586,6 +638,37 @@ describe('a restarted host answers exactly as a never-killed model would', () =>
     expect(snap!.term.altBuffer.rows).toHaveLength(24)
     expect(size).toBeLessThan(512 * 1024)
     expect(out).toEqual([])
+  })
+
+  it('a resize before the restarted host is up waits, in order, with the output around it: each answer uses the size it was asked at', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wire = (t: Fake) => {
+      const h = createAnswerHostHandler(createTerminalAnswerer, (r) => t.reply(structuredClone(r)))
+      t.postMessage = (m) => { t.posts.push(m); h.handle(structuredClone(m)) }
+      return h
+    }
+    startAnswerHost()
+    let host = wire(made[0])
+    made[0].reply({ kind: 'ready' })
+    const { s, write } = sink()
+    s.feed(`${E}[2;21H${E}[6n`)
+    runTurn()
+    await host.flushed()
+    made[0].exit(9)
+    host = wire(made[1])
+    // the restarted host has not said 'ready': output, a resize, output
+    s.feed(`${E}[999;999H${E}[6n`)
+    s.resize(120, 30)
+    s.feed(`${E}[999;999H${E}[6n`)
+    runTurn()
+    await host.flushed()
+    expect(made[1].posts).toEqual([])
+    expect(write.mock.calls.map((c) => c[0])).toEqual([`${E}[2;21R`])
+    made[1].reply({ kind: 'ready' })
+    await host.flushed()
+    expect(made[1].posts.map((m) => m.kind)).toEqual(['open', 'data', 'resize', 'data'])
+    expect(write.mock.calls.map((c) => c[0])).toEqual([`${E}[2;21R`, `${E}[24;80R`, `${E}[30;120R`])
+    s.close()
   })
 
   it('(j) queries in the replay are not answered again: one answer each, before the kill, and one per query after', async () => {
