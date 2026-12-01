@@ -588,7 +588,11 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let outlined: string[] = []
   let fading: string[] = []
   let hot: string[] = []
-  function redraw(): void {
+  /**
+   * Draws the world held now. `restyle` (a statusOnly load, LOOK-A2.1): the renderer recolours the world it drew in
+   * place when only the parts' looks changed (ThreeRenderer.restyle), so nothing under way stops; else it draws anew.
+   */
+  function redraw(restyle = false): void {
     const d = doc
     if (!d) return
     if (!r3) { drawFallback(d); return }
@@ -597,7 +601,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     outlined = model.buildings.filter((b) => b.outline).map((b) => b.id)
     fading = model.buildings.filter((b) => b.look === 'fading').map((b) => b.id)
     hot = model.buildings.filter((b) => b.heat > 0).map((b) => b.id)
-    r3.draw(model, sceneText(d), layers.allLineLabels)
+    const text = sceneText(d)
+    if (!restyle || !r3.restyle(model, text, layers.allLineLabels)) r3.draw(model, text, layers.allLineLabels)
     r3.setExploded(exploded)
     if (selection && kindOf(selection.id)) {
       const { focus } = focusFor(selection)
@@ -1042,7 +1047,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
         // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
-        redraw()
+        redraw(true)
         if (selection) renderCard(cardFor(selection))
         return
       }

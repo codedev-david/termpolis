@@ -24,6 +24,11 @@ export interface ChangeAnimator {
   /** Starts a rise for each object and a glow pulse for each standard material. */
   start(rise: THREE.Object3D[], pulse: THREE.Material[], now: number): void
   tick(now: number): void
+  /**
+   * Sets a material's resting glow (a restyle, LOOK-A2.1). A pulse running on it goes on, around the new glow, and
+   * ends there; with none, the glow is set at once.
+   */
+  setGlow(m: THREE.MeshStandardMaterial, glow: number): void
   /** Ends rises and pulses at once (their objects are about to be redrawn); kept parts go on fading. */
   settle(): void
   /** Ends everything at once and frees the kept parts. */
@@ -109,6 +114,13 @@ export function createChangeAnimator(layer: THREE.Object3D, shared: Set<THREE.Bu
         for (const { m, base } of f.mats) m.opacity = base * (1 - k)
         return true
       })
+    },
+    setGlow(m, glow) {
+      const p = pulses.find((x) => x.m === m)
+      if (p) {
+        m.emissiveIntensity += glow - p.base
+        p.base = glow
+      } else m.emissiveIntensity = glow
     },
     settle,
     stop() {

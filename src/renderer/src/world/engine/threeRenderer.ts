@@ -13,6 +13,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { BACKDROP_ORDER, batchable, batchCapacity, batchRank, buildingNamesShown, districtsOf, endHeight, fillKey, floorLabelsShown, focusHolds, groupBatches, heldTier, LINE_ORDER, ownTier, packetKey, PLATFORM_ORDER, partDrawn, poolChanges, programOf, slabSeams, slabsFor, tierPick, transparentOrder, writesDepth, type PartKind, type Slab } from './batching'
 import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSignals'
+import { deepEqual, restylable } from './restyleCheck'
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
@@ -117,6 +118,13 @@ export interface RendererOptions {
 export interface ThreeRenderer {
   readonly canvas: HTMLCanvasElement
   draw(model: SceneModel, text: SceneText, allEdgeLabels: boolean): void
+  /**
+   * The world drawn now in a new look, restyled in place (LOOK-A2.1): when `model` differs from the one drawn only in
+   * its buildings' looks between solid, amber and fog, their rings and their heat (restylable), those buildings and
+   * the slabs over them are recoloured and nothing else is made, dropped or moved, so a rise, a pulse or a framing
+   * under way goes on. Returns false, having changed nothing, for any other difference: then draw it.
+   */
+  restyle(model: SceneModel, text: SceneText, allEdgeLabels: boolean): boolean
   /**
    * The strip on the right the legend covers has changed (it opened or closed): fit the city to the rest.
    * `from`: the view width from which the strip is kept clear (by default three times the strip).
@@ -1114,6 +1122,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let fadeMats: THREE.Material[] = []
   let seals: THREE.Mesh[] = []
   let fogSprites: THREE.Sprite[] = []
+  /** Each building's seal ring and fog veil, by id (a restyle takes them away or adds them). */
+  const ringOf = new Map<string, THREE.Mesh>()
+  const veilOf = new Map<string, THREE.Sprite[]>()
   let pulseBalls: THREE.Mesh[] = []
   let selRing: THREE.Mesh | null = null
   let lastModel: SceneModel | null = null
@@ -1170,6 +1181,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     hoverLabels = []
     nodes = new Map(); edges = new Map(); pickables = []; boxFrame = -1; labels = []; districtRecs.clear(); ghostMats = []; fadeMats = []; seals = []; fogSprites = []; pulseBalls = []
     shellCount = 0
+    ringOf.clear()
+    veilOf.clear()
     selRing = null
     platformSides.clear()
     platformLights = 0
@@ -1224,8 +1237,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * thick cloud; a building whose claims are mostly inferred gets a light veil that keeps it legible
    * (several thick clouds side by side bloom into a white wall).
    */
-  function fogCloud(n: NodeRec, h: number, thick: boolean): void {
+  function fogCloud(n: NodeRec, h: number, thick: boolean): THREE.Sprite[] {
     const count = thick ? 6 : 3
+    const made: THREE.Sprite[] = []
     const color = new THREE.Color(extras.fogTint).multiplyScalar(thick ? 0.8 : 0.6)
     for (let i = 0; i < count; i++) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: fogTex, color, transparent: true, opacity: thick ? 0.2 : 0.1, depthWrite: false }))
@@ -1236,7 +1250,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       s.userData = { a, r, y: s.position.y, sp: 0.1 + Math.random() * 0.15 }
       n.group.add(s)
       fogSprites.push(s)
+      made.push(s)
     }
+    return made
   }
 
   /** A building's process shell: a wireframe dome over it, captioned with the process (only buildings carry one). */
@@ -1255,6 +1271,36 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     })
   }
 
+  /** A building's seal ring over its roof, added to its group and its materials (buildBuilding, restyleBuilding). */
+  function sealRing(n: NodeRec, height: number): THREE.Mesh {
+    const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: extras.seal, transparent: true }))
+    n.mats.push(ringMat)
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.1, 8, 40), ringMat)
+    ring.rotation.x = Math.PI / 2
+    ring.position.y = height + 1.4
+    n.group.add(ring)
+    seals.push(ring)
+    ringOf.set(n.id, ring)
+    return ring
+  }
+
+  /**
+   * A building's floors as its look, heat and district colour `col` draw them (buildBuilding, and restyleBuilding, so a
+   * restyled building is the one a draw makes): the fill's glow colour (heat 0: the district colour itself) and
+   * strength, the fill's opacity, and the seams' colour (a guessed-at building keeps its district's hue, washed toward
+   * the fog tint: still a building of that district, only less certain).
+   */
+  function floorLook(b: SceneBuilding, col: THREE.Color): { glow: THREE.Color; glowAt: number; opacity: number; seam: THREE.Color } {
+    const ghost = b.look === 'wire'
+    const heat = heatMix(b.heat)
+    return {
+      glow: col.clone().lerp(new THREE.Color(HEAT_COLOR), heat.toward),
+      glowAt: ghost ? 0.05 : extras.fillGlow * heat.glow,
+      opacity: ghost ? 0.07 : b.look === 'fog' ? extras.fillOpacity * 0.6 : extras.fillOpacity,
+      seam: b.look === 'amber' ? new THREE.Color(extras.amber) : ghost ? new THREE.Color(extras.ghost) : b.look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col,
+    }
+  }
+
   function buildBuilding(b: SceneBuilding, col: THREE.Color, text: SceneText): void {
     const g = new THREE.Group()
     g.position.set(b.pos[0], b.pos[1], b.pos[2])
@@ -1265,17 +1311,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       anchor: new THREE.Vector3(b.pos[0], b.pos[1] + b.height, b.pos[2]), orb: false, exploded: false,
     }
     const ghost = b.look === 'wire'
-    // A guessed-at building keeps its district's hue, washed toward the fog tint: still a building
-    // of that district, only less certain.
-    const lineColor = b.look === 'amber' ? extras.amber : ghost ? extras.ghost : b.look === 'fog' ? col.clone().lerp(new THREE.Color(extras.fogTint), 0.4) : col
-    const heat = heatMix(b.heat)
-    const glowColor = col.clone().lerp(new THREE.Color(HEAT_COLOR), heat.toward) // heat 0: the district colour itself
+    const look = floorLook(b, col)
     const captions = text.floors[b.id] ?? []
     for (let k = 0; k < b.floors; k++) {
       const geo = new THREE.BoxGeometry(FLOOR_W, fh * 0.85, FLOOR_W)
       const mat = trackBase(new THREE.MeshStandardMaterial({
-        color: extras.fill, emissive: glowColor, emissiveIntensity: ghost ? 0.05 : extras.fillGlow * heat.glow, metalness: 0.5, roughness: 0.3,
-        transparent: true, opacity: ghost ? 0.07 : b.look === 'fog' ? extras.fillOpacity * 0.6 : extras.fillOpacity, depthWrite: writesDepth(!ghost, 1, b.look === 'fading'),
+        color: extras.fill, emissive: look.glow, emissiveIntensity: look.glowAt, metalness: 0.5, roughness: 0.3,
+        transparent: true, opacity: look.opacity, depthWrite: writesDepth(!ghost, 1, b.look === 'fading'),
       }))
       n.mats.push(mat)
       const mesh = new THREE.Mesh(geo, mat)
@@ -1284,7 +1326,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       pickables.push(mesh)
       const fl = new THREE.Group()
       fl.add(mesh)
-      const em = trackBase(new THREE.LineBasicMaterial({ color: lineColor, transparent: true, opacity: ghost ? 0.6 : 1 }))
+      const em = trackBase(new THREE.LineBasicMaterial({ color: look.seam, transparent: true, opacity: ghost ? 0.6 : 1 }))
       n.mats.push(em)
       if (ghost) ghostMats.push(em)
       const seam = new THREE.LineSegments(new THREE.EdgesGeometry(geo), em)
@@ -1329,16 +1371,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       shell.position.y = b.height / 2
       g.add(shell)
     }
-    if (b.ring) {
-      const ringMat = trackBase(new THREE.MeshBasicMaterial({ color: extras.seal, transparent: true }))
-      n.mats.push(ringMat)
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.1, 8, 40), ringMat)
-      ring.rotation.x = Math.PI / 2
-      ring.position.y = b.height + 1.4
-      g.add(ring)
-      seals.push(ring)
-    }
-    if (b.look === 'fog') fogCloud(n, b.height, false)
+    if (b.ring) sealRing(n, b.height)
+    if (b.look === 'fog') veilOf.set(b.id, fogCloud(n, b.height, false))
     if (b.processShell !== undefined) processShell(n, b.processShell, text)
     const label = addLabel(g, 'bldg', [0, b.height + 3, 0], (el) => { el.textContent = text.labels[b.id] ?? b.id })
     n.labels.push(label)
@@ -1678,6 +1712,106 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     applyFocus()
     applyTier()
     wake()
+  }
+
+  /**
+   * The world drawn now in the looks `model` gives it (ThreeRenderer.restyle). Each building whose look, ring or heat
+   * changed is recoloured as buildBuilding would draw it, its ring and fog veil added or taken where buildBuilding puts
+   * them, and the slabs are built again in their place when what they show changed; nothing else is touched.
+   */
+  function restyle(model: SceneModel, text: SceneText, allEdgeLabels: boolean): boolean {
+    const was = lastModel
+    if (!was || !lastText || allEdgeLabels !== allLabels || !restylable(was, model, lastText, text)) return false
+    lastModel = model
+    lastText = text
+    model.buildings.forEach((b, i) => {
+      const before = was.buildings[i]
+      // restylable: the same ids in the same order, each drawn by the last draw.
+      if (before.look !== b.look || before.ring !== b.ring || before.heat !== b.heat) restyleBuilding(nodes.get(b.id) as NodeRec, before, b, hueColor(hueAt(model, b.pos)))
+    })
+    if (!deepEqual(slabSignals(slabLooks.map((sg) => sg.id), model.buildings, districtOf), slabLooks)) rebuildSlabs(model)
+    applyFocus() // the new opacities, under the focus there is; regroups the batches, which read the new glow and seams
+    wake()
+    return true
+  }
+
+  /** `o`, a child of `parent`, moved to `at` among its children: where a draw would have added it. */
+  function placeChild(parent: THREE.Object3D, o: THREE.Object3D, at: number): void {
+    const list = parent.children
+    list.splice(list.indexOf(o), 1)
+    list.splice(at, 0, o)
+  }
+
+  function restyleBuilding(n: NodeRec, before: SceneBuilding, b: SceneBuilding, col: THREE.Color): void {
+    const look = floorLook(b, col)
+    n.floors.forEach((_, k) => {
+      const fill = n.mats[2 * k] as THREE.MeshStandardMaterial // per floor: its fill, then its seams (buildBuilding)
+      fill.emissive.copy(look.glow)
+      changes.setGlow(fill, look.glowAt) // a pulse under way goes on round the new glow
+      fill.userData.base = look.opacity // applyFocus sets the opacity from it
+      ;(n.mats[2 * k + 1] as THREE.LineBasicMaterial).color.copy(look.seam)
+    })
+    // buildBuilding's order in the group: the floors, the flow column and its dots, the outline shell, the ring, the
+    // veil; and in its materials: each floor's fill and seams, the flow column's, the outline's, the ring's.
+    const ringAt = n.floors.length + (n.flow ? 1 + n.flow.dots.length : 0) + (b.outline ? 1 : 0)
+    if (before.ring !== b.ring) {
+      if (b.ring) {
+        const ring = sealRing(n, b.height)
+        placeChild(n.group, ring, ringAt)
+        n.mats.pop() // sealRing put its material last
+        n.mats.splice(2 * n.floors.length + (n.flow ? 1 : 0) + (b.outline ? 1 : 0), 0, ring.material as THREE.Material)
+      } else {
+        const ring = ringOf.get(b.id) as THREE.Mesh
+        const m = ring.material as THREE.Material
+        n.group.remove(ring)
+        ring.geometry.dispose()
+        m.dispose()
+        n.mats = n.mats.filter((x) => x !== m)
+        seals = seals.filter((x) => x !== ring)
+        ringOf.delete(b.id)
+      }
+    }
+    if ((before.look === 'fog') !== (b.look === 'fog')) {
+      if (b.look === 'fog') {
+        const veil = fogCloud(n, b.height, false)
+        veil.forEach((s, j) => placeChild(n.group, s, ringAt + (b.ring ? 1 : 0) + j))
+        veilOf.set(b.id, veil)
+      } else {
+        const veil = veilOf.get(b.id) as THREE.Sprite[]
+        for (const s of veil) {
+          n.group.remove(s)
+          s.material.dispose() // its map is the shared fog texture
+        }
+        fogSprites = fogSprites.filter((x) => !veil.includes(x))
+        veilOf.delete(b.id)
+      }
+    }
+  }
+
+  /** The slabs built again for `model`, where the last draw put them, shown at the tier laid out now. */
+  function rebuildSlabs(model: SceneModel): void {
+    const old: THREE.Object3D[] = [...slabMeshes, ...slabLines]
+    const at = world.children.indexOf(old[0]) // a district's slab is always there when slabLooks has one
+    const oldMats = new Set<THREE.Material>()
+    for (const o of old as Array<THREE.Mesh | THREE.LineSegments>) {
+      world.remove(o)
+      if (!shared.has(o.geometry)) o.geometry.dispose()
+      const m = o.material as THREE.Material
+      m.dispose()
+      oldMats.add(m)
+    }
+    for (const im of slabMeshes) im.dispose()
+    fadeMats = fadeMats.filter((m) => !oldMats.has(m))
+    ghostMats = ghostMats.filter((m) => !oldMats.has(m))
+    farPickables = farPickables.filter((o) => !old.includes(o))
+    slabMeshes = []
+    slabLines = []
+    buildSlabs(slabsFor(model.districts, model.buildings), model, districtOf)
+    const made: THREE.Object3D[] = [...slabMeshes, ...slabLines]
+    world.children.splice(world.children.length - made.length, made.length)
+    world.children.splice(at, 0, ...made)
+    for (const o of made) o.visible = appliedTier === 'districts'
+    farPickables.push(...slabMeshes)
   }
 
   /**
@@ -4269,6 +4403,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   return {
     canvas: renderer.domElement,
     draw,
+    restyle,
     setRightReserve(px, from) {
       if (px === reserve && from === reserveFrom) return
       reserve = px
