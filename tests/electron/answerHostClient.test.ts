@@ -1,15 +1,17 @@
 // Main's side of the answer host (TERMQUERY): cheap on main (output handed over in one batch a turn, nothing parsed),
 // ordered across the wire (a resize, palette or close goes after the output before it), and restartable (a host that
-// dies is started again, each terminal's model reseeded from its recent output and answering nothing twice).
+// dies is started again, each terminal's model rebuilt from its last snapshot and the journal since, answering nothing
+// twice).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHost'
 import { createAnswerHostHandler } from '../../src/main/answerHost'
-import { createTerminalAnswerer } from '../../src/main/terminalAnswerer'
+import { type AnswererSnapshot, createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import {
-  MAX_RESTARTS, RESTART_WINDOW_MS, SEED_TAIL_CHARS, _resetAnswerHostClientForTests, answerSinkCount, openAnswers,
-  setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost, startAnswerHost, type AnswerHostTransport,
+  JOURNAL_MAX_CHARS, MAX_RESTARTS, RESTART_WINDOW_MS, SNAPSHOT_EVERY_CHARS, _resetAnswerHostClientForTests,
+  answerJournalOverflows, answerSinkCount, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
+  startAnswerHost, type AnswerHostTransport,
 } from '../../src/main/answerHostClient'
-import { resolvePalette } from '../../src/shared/terminalQueries'
+import { type AnswerPalette, resolvePalette } from '../../src/shared/terminalQueries'
 
 const E = '\x1b'
 
@@ -135,11 +137,18 @@ describe('answer host client', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     made[0].exit(1)
     made[1].reply({ kind: 'ready' })
-    expect(made[1].posts).toEqual([{ kind: 'open', key: 1, cols: 90, rows: 20, palette: pal }, { kind: 'app-mouse', allow: true }])
+    // the host's setting first, then the model as it was made, and every change since, to replay
+    expect(made[1].posts).toEqual([
+      { kind: 'app-mouse', allow: true },
+      {
+        kind: 'open', key: 1, cols: 90, rows: 20, palette: pal, appMouse: true, at: { offset: 0, ops: 0 },
+        replay: [{ t: 'm', allow: false }, { t: 'm', allow: true }],
+      },
+    ])
     s.close()
   })
 
-  it('a host that dies is started again, each live terminal reseeded from its recent output, answering nothing twice', async () => {
+  it('a host that dies is started again, each live terminal rebuilt from its journal, answering nothing twice', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     // a real model on the far side of the wire
     const wire = (t: Fake) => {
@@ -161,34 +170,119 @@ describe('answer host client', () => {
     expect(made).toHaveLength(2)
     host = wire(made[1])
     made[1].reply({ kind: 'ready' })
-    expect(made[1].posts[0]).toEqual({ kind: 'open', key: 1, cols: 80, rows: 24, seed: `hello${E}[6nlost` })
+    expect(made[1].posts[0]).toEqual({
+      kind: 'open', key: 1, cols: 80, rows: 24, appMouse: false, at: { offset: 0, ops: 0 }, replay: [{ t: 'd', s: `hello${E}[6nlost` }],
+    })
     s.feed(`${E}[6n`)
     runTurn()
     await host.flushed()
-    // the seed's query is not answered again; the cursor is where the old model left it, plus what it never saw
+    // the replay's query is not answered again; the cursor is where the old model left it, plus what it never saw
     expect(write.mock.calls).toEqual([[`${E}[1;6R`], [`${E}[1;10R`]])
     s.close()
   })
 
-  it('the seed is the latest output only, about SEED_TAIL_CHARS of it', () => {
-    startAnswerHost()
-    const { s } = sink()
-    const chunk = 'x'.repeat(SEED_TAIL_CHARS / 4)
-    for (let i = 0; i < 10; i++) s.feed(chunk)
-    s.feed('END')
+  it('asks a model for a snapshot every SNAPSHOT_EVERY_CHARS of output, one at a time, and again after a restart', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    startAnswerHost()
+    made[0].reply({ kind: 'ready' })
+    const { s } = sink()
+    const asked = (t: Fake) => t.posts.filter((p) => p.kind === 'snapshot')
+    s.feed('x'.repeat(SNAPSHOT_EVERY_CHARS - 1))
+    runTurn()
+    expect(asked(made[0])).toEqual([])
+    s.feed('y')
+    runTurn()
+    expect(asked(made[0])).toEqual([{ kind: 'snapshot', key: 1, mark: SNAPSHOT_EVERY_CHARS }])
+    s.feed('z'.repeat(SNAPSHOT_EVERY_CHARS))
+    runTurn()
+    expect(asked(made[0])).toHaveLength(1) // its reply is still to come
+    made[0].reply({ kind: 'snapshot', key: 1, mark: SNAPSHOT_EVERY_CHARS, snap: null }) // could not be read
+    made[0].reply({ kind: 'snapshot', key: 7, mark: 0, snap: null }) // no such terminal
+    s.feed('w')
+    runTurn()
+    expect(asked(made[0]).at(-1)).toEqual({ kind: 'snapshot', key: 1, mark: 2 * SNAPSHOT_EVERY_CHARS + 1 })
+    // a host that dies owes nothing: the next one is asked once a full SNAPSHOT_EVERY_CHARS more has come
+    made[0].exit(1)
+    made[1].reply({ kind: 'ready' })
+    s.feed('v'.repeat(SNAPSHOT_EVERY_CHARS - 1))
+    runTurn()
+    expect(asked(made[1])).toEqual([])
+    s.feed('u')
+    runTurn()
+    expect(asked(made[1])).toEqual([{ kind: 'snapshot', key: 1, mark: 3 * SNAPSHOT_EVERY_CHARS + 1 }])
+  })
+
+  it('a snapshot drops the journal up to where it was taken, cutting an entry it falls inside; one that does not fit is ignored', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    startAnswerHost()
+    made[0].reply({ kind: 'ready' })
+    const { s } = sink()
+    s.feed('ab'); s.resize(90, 20); s.feed('cdef')
+    runTurn()
+    const snap = (offset: number, ops: number) => ({ offset, ops, mark: 'crafted' }) as unknown as AnswererSnapshot
+    const reply = (x: unknown) => made[0].reply({ kind: 'snapshot', key: 1, mark: 0, snap: x as AnswererSnapshot })
+    // inside 'ab' with the resize counted; between 'ab' and the resize with output that is not there; past the end;
+    // more ops than given; negative; not whole numbers; not a snapshot
+    for (const [o, n] of [[1, 1], [3, 0], [7, 1], [2, 2], [-1, 0], [1.5, 0], [2, 0.5]]) reply(snap(o, n))
+    for (const junk of [null, 'snap', { ops: 0 }]) reply(junk)
+    reply(snap(3, 1)) // fits: inside 'cdef', after the resize
+    reply(snap(2, 1)) // before where the journal now starts
+    s.feed('gh')
+    made[0].exit(1)
+    made[1].reply({ kind: 'ready' })
+    expect(made[1].posts[0]).toEqual({
+      kind: 'open', key: 1, cols: 80, rows: 24, appMouse: false, at: { offset: 3, ops: 1 }, restore: snap(3, 1),
+      replay: [{ t: 'd', s: 'defgh' }],
+    })
+    // a snapshot between ops, and one at the very end of the journal
+    const t = made[1]
+    s.setPalette(resolvePalette(null)); s.resize(70, 10)
+    t.reply({ kind: 'snapshot', key: 1, mark: 0, snap: snap(8, 2) })
+    t.exit(1)
+    made[2].reply({ kind: 'ready' })
+    expect((made[2].posts[0] as Extract<AnswerHostRequest, { kind: 'open' }>).replay).toEqual([{ t: 'r', cols: 70, rows: 10 }])
+    made[2].reply({ kind: 'snapshot', key: 1, mark: 0, snap: snap(8, 3) })
+    made[2].exit(1)
+    made[3].reply({ kind: 'ready' })
+    expect(made[3].posts[0]).toMatchObject({ at: { offset: 8, ops: 3 }, replay: [] })
+    expect(answerJournalOverflows()).toBe(0)
+  })
+
+  it('a model that gives no snapshot costs at most JOURNAL_MAX_CHARS of journal: the oldest goes, counted and logged once', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    startAnswerHost()
+    made[0].reply({ kind: 'ready' })
+    const { s } = sink()
+    s.resize(100, 30)
+    const chunk = 'x'.repeat(JOURNAL_MAX_CHARS / 4)
+    for (let i = 0; i < 5; i++) { s.feed(chunk); runTurn() }
+    s.feed('END')
+    runTurn()
+    expect(made[0].posts.filter((p) => p.kind === 'snapshot')).toEqual([{ kind: 'snapshot', key: 1, mark: chunk.length }])
+    expect(answerJournalOverflows()).toBe(1)
+    // a second terminal's journal overflowing counts again, but is not logged again
+    const two = sink().s
+    for (let i = 0; i < 5; i++) two.feed(chunk)
+    runTurn()
+    expect(answerJournalOverflows()).toBe(2)
+    expect(err.mock.calls.filter((c) => /gave no snapshot/.test(String(c[0])))).toHaveLength(1)
+    // a restart seeds the model with the output kept, exactly JOURNAL_MAX_CHARS of it, at the size it has now
     made[0].exit(1)
     made[1].reply({ kind: 'ready' })
     const open = made[1].posts[0] as Extract<AnswerHostRequest, { kind: 'open' }>
-    expect(open.seed!.endsWith('END')).toBe(true)
-    expect(open.seed!.length).toBeGreaterThanOrEqual(SEED_TAIL_CHARS)
-    expect(open.seed!.length).toBeLessThan(SEED_TAIL_CHARS + chunk.length)
-    // one chunk bigger than the window is kept whole: a seed is never cut mid-sequence
-    const big = 'y'.repeat(SEED_TAIL_CHARS * 2)
-    s.feed(big)
+    const fed = 5 * chunk.length + 3
+    expect({ ...open, seed: undefined }).toEqual({
+      kind: 'open', key: 1, cols: 100, rows: 30, appMouse: false, at: { offset: fed - JOURNAL_MAX_CHARS, ops: 1 }, seed: undefined,
+    })
+    expect(open.seed!.length).toBe(JOURNAL_MAX_CHARS)
+    expect(open.seed!.endsWith('xEND')).toBe(true)
+    // a snapshot taken at output already dropped is ignored; one at output kept makes the journal whole again
+    made[1].reply({ kind: 'snapshot', key: 1, mark: 0, snap: { offset: 10, ops: 1 } as unknown as AnswererSnapshot })
+    made[1].reply({ kind: 'snapshot', key: 1, mark: 0, snap: { offset: fed - 2, ops: 1 } as unknown as AnswererSnapshot })
     made[1].exit(1)
     made[2].reply({ kind: 'ready' })
-    expect((made[2].posts[0] as { seed?: string }).seed).toBe(big)
+    expect(made[2].posts[0]).toMatchObject({ kind: 'open', key: 1, at: { offset: fed - 2, ops: 1 }, replay: [{ t: 'd', s: 'ND' }] })
+    expect((made[2].posts[0] as { seed?: string }).seed).toBeUndefined()
   })
 
   it(`gives up after ${MAX_RESTARTS} restarts in a minute: terminals then go unanswered, and the count resets after it`, () => {
@@ -288,25 +382,53 @@ describe('answer host client', () => {
 })
 
 // The restart against its oracle: a model that was never killed and saw every byte. The state that decides an answer
-// may have been set long before the restart, more than the seed's SEED_TAIL_CHARS ago; the answers after the restart must
-// still be the oracle's, byte for byte. Output reaches the client in 4 KiB chunks, as a pty hands it over.
+// may have been set long before the restart, before the last snapshot or after it; the answers after the restart must
+// still be the oracle's, byte for byte, and the restore and the replay must write nothing. Output reaches the client in
+// 4 KiB chunks, as a pty hands it over.
 describe('a restarted host answers exactly as a never-killed model would', () => {
   const CR_LF = String.fromCharCode(13, 10)
-  /** More than the seed holds: plain lines that set no state of their own. */
+  /** More than SNAPSHOT_EVERY_CHARS: plain lines that set no state of their own. */
   const FILLER = Array.from({ length: 1600 }, (_, i) => `filler line ${i} ${'.'.repeat(40)}${CR_LF}`).join('')
   const chunks = (s: string): string[] => { const out: string[] = []; for (let i = 0; i < s.length; i += 4096) out.push(s.slice(i, i + 4096)); return out }
 
-  /** Feed `before`, kill the host, restart it, then feed `after`: the restarted host's replies to `after`, and the oracle's. */
-  const restartAgainstOracle = async (before: string, after: string): Promise<{ got: string[]; want: string[] }> => {
+  /** Output, a resize or a palette: given to the terminal and to the oracle alike. */
+  type Step = string | ['r', number, number] | ['p', AnswerPalette]
+  type Open = Extract<AnswerHostRequest, { kind: 'open' }>
+  interface Run {
+    got: string[]
+    want: string[]
+    /** The snapshot replies of the host that died: the mark asked at, and the snapshot. */
+    snaps: Array<{ mark: number; snap: AnswererSnapshot | null }>
+    /** What the restarted host was sent to rebuild the model. */
+    open: Open
+  }
+
+  /** Give `before`, kill the host, restart it, then give `after`: the restarted host's replies to `after`, and the
+   *  oracle's. With `settle`, each chunk is parsed before the next is fed, so a snapshot is asked for every
+   *  SNAPSHOT_EVERY_CHARS of output, not once. */
+  const restartAgainstOracle = async (before: Step[] | string, after: Step[] | string, settle = false): Promise<Run> => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    const snaps: Run['snaps'] = []
     const wire = (t: Fake) => {
-      const h = createAnswerHostHandler(createTerminalAnswerer, (r) => t.reply(r))
+      const h = createAnswerHostHandler(createTerminalAnswerer, (r) => {
+        const back = structuredClone(r)
+        if (back.kind === 'snapshot' && made[0] === t) snaps.push({ mark: back.mark, snap: back.snap })
+        t.reply(back)
+      })
       t.postMessage = (m) => { t.posts.push(m); h.handle(structuredClone(m)) }
       return h
     }
+    const steps = (x: Step[] | string): Step[] => (typeof x === 'string' ? [x] : x)
     const oracleOut: string[] = []
     const oracle = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { oracleOut.push(d) } })
-    for (const c of chunks(before)) oracle.feed(c)
+    const toOracle = (x: Step[] | string): void => {
+      for (const st of steps(x)) {
+        if (typeof st === 'string') for (const c of chunks(st)) oracle.feed(c)
+        else if (st[0] === 'r') oracle.resize(st[1], st[2])
+        else oracle.setPalette(st[1])
+      }
+    }
+    toOracle(before)
     await oracle.flushed()
     const oracleBefore = oracleOut.length
 
@@ -314,27 +436,46 @@ describe('a restarted host answers exactly as a never-killed model would', () =>
     let host = wire(made[0])
     made[0].reply({ kind: 'ready' })
     const { s, write } = sink()
-    for (const c of chunks(before)) { s.feed(c); runTurn() }
+    const toHost = async (x: Step[] | string): Promise<void> => {
+      for (const st of steps(x)) {
+        if (typeof st === 'string') {
+          for (const c of chunks(st)) {
+            s.feed(c)
+            runTurn()
+            if (settle) await host.flushed()
+          }
+        } else if (st[0] === 'r') s.resize(st[1], st[2])
+        else s.setPalette(st[1])
+      }
+    }
+    await toHost(before)
     await host.flushed()
+    const written = () => write.mock.calls.map((c) => c[0] as string)
+    expect(written()).toEqual(oracleOut) // every answer before the kill, once
     const gotBefore = write.mock.calls.length
     made[0].exit(9)
     runTurn()
     host = wire(made[1])
     made[1].reply({ kind: 'ready' })
     await host.flushed()
-    expect(write.mock.calls.length).toBe(gotBefore) // the seed answers nothing
+    expect(write.mock.calls.length).toBe(gotBefore) // the restore and the replay answer nothing
+    const open = made[1].posts.find((m): m is Open => m.kind === 'open' && m.key === 1)!
+    // rebuilt from the latest snapshot the dead host gave
+    expect(snaps.length).toBeGreaterThan(0)
+    expect(snaps.every((r) => r.snap !== null)).toBe(true)
+    expect(open.restore).toEqual(snaps.at(-1)!.snap)
 
-    s.feed(after)
-    runTurn()
+    await toHost(after)
     await host.flushed()
-    oracle.feed(after)
+    toOracle(after)
     await oracle.flushed()
-    const got = write.mock.calls.slice(gotBefore).map((c) => c[0] as string)
+    const got = written().slice(gotBefore)
     const want = oracleOut.slice(oracleBefore)
     s.close()
     oracle.dispose()
-    expect(FILLER.length).toBeGreaterThan(SEED_TAIL_CHARS)
-    return { got, want }
+    expect(FILLER.length).toBeGreaterThan(SNAPSHOT_EVERY_CHARS)
+    expect(answerJournalOverflows()).toBe(0)
+    return { got, want, snaps, open }
   }
 
   it('control: an absolute CUP after the clear, inside the window, gives the same cursor (10;23)', async () => {
@@ -361,6 +502,98 @@ describe('a restarted host answers exactly as a never-killed model would', () =>
   it('(c) modes set before the window are reported as set: DECRQM ?2004 (bracketed paste) and ?1 (cursor keys)', async () => {
     const { got, want } = await restartAgainstOracle(`${E}[?2004h${E}[?1h${FILLER}`, `${E}[?2004$p${E}[?1$p`)
     expect(want).toEqual([`${E}[?2004;1$y`, `${E}[?1;1$y`])
+    expect(got).toEqual(want)
+  })
+
+  it('(d) a resize between the snapshot and the kill, and one after the restart', async () => {
+    const { got, want, open } = await restartAgainstOracle(
+      [`${E}[2J${E}[5;20r${E}[?6h${FILLER}${E}[3;4Hx`, ['r', 100, 30], `${E}[2;2H`],
+      [`${E}[6n`, ['r', 60, 12], `${E}[999;999H${E}[6n${E}[?6n`],
+    )
+    expect(open.replay).toContainEqual({ t: 'r', cols: 100, rows: 30 })
+    expect(want).toHaveLength(3)
+    expect(got).toEqual(want)
+  })
+
+  it('(e) colours set by OSC before the snapshot and after it, and a palette change, are reported as the oracle does', async () => {
+    const { got, want, open } = await restartAgainstOracle(
+      [
+        `${E}]11;rgb:12/34/56${E}\\${FILLER}${E}]10;rgb:ab/cd/ef${E}\\${E}]4;3;rgb:01/02/03${E}\\`,
+        ['p', resolvePalette({ background: '#203040', foreground: '#405060' })],
+      ],
+      `${E}]11;?${E}\\${E}]10;?${E}\\${E}]4;3;?${E}\\${E}]4;5;?${E}\\`,
+    )
+    expect(open.restore!.overrides.length).toBeGreaterThan(0)
+    expect(want).toHaveLength(4)
+    expect(got).toEqual(want)
+  })
+
+  it('(f) cursors saved by DECSC on both screens are restored by DECRC as the oracle does', async () => {
+    const { got, want } = await restartAgainstOracle(
+      `${E}[7;9H${E}7${E}[?1049h${E}[3;4H${E}7${E}[1;1H${FILLER}`,
+      `${E}8${E}[6n${E}[?1049l${E}8${E}[6n`,
+    )
+    expect(want).toHaveLength(2)
+    expect(got).toEqual(want)
+  })
+
+  it('(g) tab stops, a pending wrap and a reflow: the cursor goes where the oracle\'s does', async () => {
+    const { got, want } = await restartAgainstOracle(
+      [`${E}[3g${E}[1;5H${E}H${E}[1;13H${E}H${FILLER}${'w'.repeat(130)}`, ['r', 50, 24], `${CR_LF}${'p'.repeat(50)}`],
+      `${E}[6nq${E}[6n\r\t${E}[6n\t${E}[6n`,
+    )
+    expect(want).toHaveLength(4)
+    expect(got).toEqual(want)
+  })
+
+  it('(h) every snapshot asked for inside a long OSC or DCS is taken where it ends, and nothing is dropped', async () => {
+    const long = (i: number): string => (i % 2 ? `${E}]0;${'t'.repeat(100_000)}${E}\\` : `${E}Pq${'#'.repeat(100_000)}${E}\\`)
+    const before = Array.from({ length: 4 }, (_, i) => `${long(i)}${E}[${i + 2};${i + 3}H`).join('')
+    const { got, want, snaps } = await restartAgainstOracle(before, `${E}[6n${E}]11;?${E}\\`, true)
+    expect(snaps.length).toBeGreaterThanOrEqual(3)
+    for (const { mark, snap } of snaps) {
+      // every mark fell inside a sequence: the snapshot is from past it, at the sequence's end
+      expect(snap!.offset).toBeGreaterThan(mark)
+      expect(before.slice(snap!.offset - 2, snap!.offset)).toBe(`${E}\\`)
+    }
+    expect(want).toHaveLength(2)
+    expect(got).toEqual(want)
+  })
+
+  it('(i) 300 lines, the snapshot at their end, the kill, a resize from 24 rows to 60, then CPR', async () => {
+    const lines = Array.from({ length: 299 }, (_, i) => `line ${i} ${'-'.repeat(200)}${CR_LF}`).join('')
+    const last = `line 299 ${'-'.repeat(SNAPSHOT_EVERY_CHARS - lines.length - 'line 299 '.length - 2)}${CR_LF}`
+    const before = lines + last
+    expect(before.length).toBe(SNAPSHOT_EVERY_CHARS)
+    const { got, want, snaps, open } = await restartAgainstOracle(before, [['r', 80, 60], `${E}[6n`])
+    expect(snaps.map((r) => [r.mark, r.snap!.offset])).toEqual([[SNAPSHOT_EVERY_CHARS, SNAPSHOT_EVERY_CHARS]])
+    expect(open.replay).toEqual([])
+    expect(want).toHaveLength(1)
+    expect(got).toEqual(want)
+    console.log(`[answers] snapshot after 300 lines at 80x24: ${JSON.stringify(open.restore).length} bytes`)
+  })
+
+  it('a snapshot of both screens full, every cell its own colours, stays small', async () => {
+    const out: string[] = []
+    const a = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { out.push(d) } })
+    const fill = (k: number): string => Array.from({ length: 24 * 80 }, (_, i) =>
+      `${E}[38;5;${(i + k) % 256};48;5;${(i * 7 + k) % 256}m${String.fromCharCode(0x21 + (i % 90))}`).join('')
+    a.feed(`${fill(0)}${E}[?1049h${E}[H${fill(1)}`)
+    const snap = await new Promise<AnswererSnapshot | null>((resolve) => a.snapshot(resolve))
+    a.dispose()
+    const size = JSON.stringify(snap).length
+    console.log(`[answers] snapshot of both screens full, every cell its own colours, at 80x24: ${size} bytes`)
+    expect(snap!.term.normal.rows).toHaveLength(24)
+    expect(snap!.term.altBuffer.rows).toHaveLength(24)
+    expect(size).toBeLessThan(512 * 1024)
+    expect(out).toEqual([])
+  })
+
+  it('(j) queries in the replay are not answered again: one answer each, before the kill, and one per query after', async () => {
+    const queries = `${E}[6n${E}[c${E}]11;?${E}\\${E}[>c${E}P$qm${E}\\`
+    const { got, want, open } = await restartAgainstOracle(`${FILLER}${queries}`, `${E}[6n${queries}`)
+    expect(open.replay!.some((e) => e.t === 'd' && e.s.includes(queries))).toBe(true)
+    expect(want).toHaveLength(6)
     expect(got).toEqual(want)
   })
 })

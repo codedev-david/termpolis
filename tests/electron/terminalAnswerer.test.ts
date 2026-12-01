@@ -5,8 +5,10 @@
 // are the terminal's theme as the pane's xterm resolves it, and mode reports follow the pane's mouse swallow.
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { createTerminalAnswerer, liveAnswerers, type TerminalAnswerer } from '../../src/main/terminalAnswerer'
-import { resolvePalette } from '../../src/shared/terminalQueries'
+import {
+  type AnswererSnapshot, type TerminalAnswerer, createTerminalAnswerer, isAnswererSnapshot, liveAnswerers,
+} from '../../src/main/terminalAnswerer'
+import { colorReply, resolvePalette } from '../../src/shared/terminalQueries'
 
 // Every headless screen's options as the model built it: what the scrollback pin reads. Otherwise the real xterm.
 const headless = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }))
@@ -19,6 +21,19 @@ vi.mock('@xterm/headless', async (importOriginal) => {
     }
   }
   return { ...actual, Terminal: Recorded }
+})
+
+// The real snapshot module, except that its state can be made unreadable.
+const unreadable = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/main/answerSnapshot', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/answerSnapshot')>()
+  return {
+    ...actual,
+    snapshotOf: (t: Parameters<typeof actual.snapshotOf>[0]) => {
+      if (unreadable.on) throw new Error('unreadable')
+      return actual.snapshotOf(t)
+    },
+  }
 })
 
 const E = '\x1b'
@@ -41,7 +56,12 @@ async function ask(a: TerminalAnswerer, writes: string[], data: string): Promise
 
 afterEach(() => {
   while (made.length) made.pop()!.dispose()
+  unreadable.on = false
+  vi.restoreAllMocks()
 })
+
+const snap = (a: TerminalAnswerer): Promise<AnswererSnapshot | null> => new Promise((resolve) => a.snapshot(resolve))
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('terminalAnswerer: the queries xterm answers, answered the way the pane answered them', () => {
   it.each([
@@ -200,5 +220,152 @@ describe('terminalAnswerer: seeding and lifetime', () => {
     a.feed(`${E}[5n${E}[c`)
     await a.flushed()
     expect(out).toEqual([`${E}[?1;2c`])
+  })
+})
+
+describe('terminalAnswerer: snapshots', () => {
+  it('counts the output parsed and every resize, palette and app-mouse change applied, whether or not it changed anything', async () => {
+    const { a } = answerer()
+    a.feed('abc')
+    a.resize(100, 30)
+    a.resize(0, 0)
+    a.setPalette(resolvePalette(null))
+    a.setAppMouse(true)
+    a.feed('de')
+    const s = await snap(a)
+    expect([s?.offset, s?.ops, s?.term.cols, s?.term.rows, s?.appMouse]).toEqual([5, 4, 100, 30, true])
+  })
+
+  it('asked mid-sequence, is taken where that sequence ends: what came meanwhile waits, then runs in order', async () => {
+    const { a, writes } = answerer()
+    const got: Array<AnswererSnapshot | null> = []
+    a.feed(`ab${E}]11;?`) // 8 units, inside an OSC
+    a.snapshot((s) => got.push(s))
+    a.resize(90, 20) // before the ST in the stream: applied first
+    a.feed(`${E}\\c${E}[6n`) // the ST ends the OSC at 10
+    a.resize(50, 10) // after the snapshot's point: waits, then applies
+    a.snapshot((s) => got.push(s))
+    await a.flushed()
+    expect(got.map((s) => [s?.offset, s?.ops])).toEqual([[10, 1], [15, 2]])
+    expect(got[0]?.term.cols).toBe(90)
+    expect(writes).toEqual([colorReply('11', resolvePalette(null).background), `${E}[1;4R`])
+    expect(await ask(a, writes, `${E}[999;999H${E}[6n`)).toEqual([`${E}[10;50R`])
+  })
+
+  it('asked twice before the sequence ends, both get the one snapshot; flushed() still resolves meanwhile', async () => {
+    const { a } = answerer()
+    const got: Array<AnswererSnapshot | null> = []
+    a.feed(`${E}P$q`)
+    a.snapshot((s) => got.push(s))
+    a.snapshot((s) => got.push(s))
+    await a.flushed()
+    await tick()
+    expect(got).toEqual([])
+    a.feed(`r${E}\\`)
+    await a.flushed()
+    expect(got).toHaveLength(2)
+    expect(got[0]).not.toBeNull()
+    expect(got[1]).toBe(got[0])
+    expect(got[0]?.offset).toBe(7)
+  })
+
+  it('a model disposed while it waits, or already disposed, gives null', async () => {
+    const { a } = answerer()
+    const got: Array<AnswererSnapshot | null> = []
+    a.feed(`${E}]11;?`)
+    a.snapshot((s) => got.push(s))
+    await a.flushed()
+    a.dispose()
+    a.dispose()
+    expect(got).toEqual([null])
+    expect(await snap(a)).toBeNull()
+  })
+
+  it('a state that cannot be read gives null and says so', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { a, writes } = answerer()
+    unreadable.on = true
+    expect(await snap(a)).toBeNull()
+    expect(err).toHaveBeenCalledWith('[answers] could not take a snapshot:', expect.any(Error))
+    expect(await ask(a, writes, `${E}[6n`)).toEqual([`${E}[1;1R`])
+  })
+
+  it('checks a snapshot from the wire for shape', async () => {
+    const { a } = answerer()
+    const s = (await snap(a)) as AnswererSnapshot
+    expect(isAnswererSnapshot(s)).toBe(true)
+    for (const bad of [
+      { offset: -1 }, { offset: 1.5 }, { ops: -1 }, { term: {} }, { palette: { foreground: 1 } }, { appMouse: 'yes' },
+      { overrides: {} }, { overrides: [[1.5, [0, 0, 0]]] }, { overrides: [[1, [0, 0]]] }, { overrides: [[1, [0, 0, 0.5]]] },
+      { overrides: [7] },
+    ]) {
+      expect(isAnswererSnapshot({ ...s, ...bad }), JSON.stringify(bad)).toBe(false)
+    }
+    for (const bad of [null, undefined, 'snap', 7]) expect(isAnswererSnapshot(bad)).toBe(false)
+    expect(isAnswererSnapshot({ ...s, overrides: [[1, [1, 2, 3]]] })).toBe(true)
+  })
+
+  it('counts from where a model it replaces left off, and ignores counts that are not', async () => {
+    const out: string[] = []
+    const ok = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => out.push(d), at: { offset: 100, ops: 3 } })
+    const bad = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => out.push(d), at: { offset: -1, ops: 1.5 } })
+    made.push(ok, bad)
+    for (const m of [ok, bad]) { m.feed('ab'); m.resize(70, 20) }
+    const o = await snap(ok)
+    const b = await snap(bad)
+    expect([o?.offset, o?.ops, b?.offset, b?.ops]).toEqual([102, 4, 2, 1])
+  })
+
+  it('a seed counts its output too, and an empty one, or one after dispose, does nothing', async () => {
+    const { a, writes } = answerer()
+    a.seed('')
+    a.seed(`abc${E}[6n`)
+    expect((await snap(a))?.offset).toBe(7)
+    expect(writes).toEqual([])
+    a.dispose()
+    expect(() => a.seed('x')).not.toThrow()
+  })
+})
+
+describe('terminalAnswerer: rebuilt from a snapshot', () => {
+  it('takes the size, palette, colours set, app-mouse setting and counts from the snapshot, over its own options', async () => {
+    const custom = resolvePalette({ background: '#102030', foreground: '#a0b0c0' })
+    const out: string[] = []
+    const A = createTerminalAnswerer({ cols: 60, rows: 20, palette: custom, appMouse: true, write: (d) => out.push(d) })
+    made.push(A)
+    A.feed(`${E}]10;rgb:11/22/33${E}\\${E}[3;7H`)
+    const s = (await snap(A)) as AnswererSnapshot
+    const writes: string[] = []
+    const B = createTerminalAnswerer({
+      cols: 80, rows: 24, palette: resolvePalette(null), appMouse: false, write: (d) => writes.push(d), restore: s,
+    })
+    made.push(B)
+    const q = `${E}[6n${E}]11;?${E}\\${E}]10;?${E}\\${E}[?1002h${E}[?1002$p`
+    expect(await ask(B, writes, q)).toEqual([
+      `${E}[3;7R`, colorReply('11', custom.background), colorReply('10', [0x11, 0x22, 0x33]), `${E}[?1002;1$y`,
+    ])
+    expect(await ask(B, writes, `${E}[999;999H${E}[6n`)).toEqual([`${E}[20;60R`])
+    const t = await snap(B)
+    expect([t?.offset, t?.ops]).toEqual([s.offset + q.length + `${E}[999;999H${E}[6n`.length, s.ops])
+  })
+
+  it('ignores a restore that is not a snapshot, and builds from its options', async () => {
+    const writes: string[] = []
+    const junk = { offset: 3 } as unknown as AnswererSnapshot
+    const a = createTerminalAnswerer({ cols: 10, rows: 5, write: (d) => writes.push(d), restore: junk })
+    made.push(a)
+    expect(await ask(a, writes, `${E}[999;999H${E}[6n`)).toEqual([`${E}[5;10R`])
+    expect((await snap(a))?.offset).toBe(`${E}[999;999H${E}[6n`.length)
+  })
+
+  it('a model disposed before its restore is parsed, or before a resize applies, never touches its screen', async () => {
+    const { a } = answerer()
+    const s = (await snap(a)) as AnswererSnapshot
+    const before = liveAnswerers()
+    const b = createTerminalAnswerer({ cols: 1, rows: 1, write: () => {}, restore: s })
+    b.resize(30, 10)
+    b.dispose()
+    await tick()
+    expect(liveAnswerers()).toBe(before)
   })
 })

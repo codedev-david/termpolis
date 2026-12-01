@@ -1,10 +1,11 @@
 // The answer host (TERMQUERY): the models of terminals whose pty lives in main, in their own process. One model per
 // terminal, fed in order; answers go back keyed to the terminal; a model that cannot be made costs that terminal its
-// answers and nothing else.
+// answers and nothing else. A model's snapshot goes back with the mark it was asked at, and a restarted host's model is
+// rebuilt from one, answering nothing until it is live.
 import { describe, it, expect, vi } from 'vitest'
-import { createAnswerHostHandler, type AnswerHostReply } from '../../src/main/answerHost'
+import { createAnswerHostHandler, type AnswerHostReply, type AnswerHostRequest } from '../../src/main/answerHost'
 import { createTerminalAnswerer, liveAnswerers, type TerminalAnswererOptions } from '../../src/main/terminalAnswerer'
-import { resolvePalette } from '../../src/shared/terminalQueries'
+import { colorReply, resolvePalette } from '../../src/shared/terminalQueries'
 
 const E = '\x1b'
 
@@ -12,8 +13,11 @@ function setup(factory = createTerminalAnswerer) {
   const replies: AnswerHostReply[] = []
   const host = createAnswerHostHandler(factory, (r) => replies.push(r))
   const answers = (key: number): string[] => replies.filter((r): r is Extract<AnswerHostReply, { kind: 'answer' }> => r.kind === 'answer' && r.key === key).map((r) => r.data)
-  return { host, replies, answers }
+  const snaps = (): Array<Extract<AnswerHostReply, { kind: 'snapshot' }>> =>
+    replies.filter((r): r is Extract<AnswerHostReply, { kind: 'snapshot' }> => r.kind === 'snapshot')
+  return { host, replies, answers, snaps }
 }
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('answer host', () => {
   it('answers each terminal from its own model, in order, keyed to it', async () => {
@@ -94,5 +98,87 @@ describe('answer host', () => {
     expect(err).toHaveBeenCalled()
     host.handle({ kind: 'close', key: 2 })
     err.mockRestore()
+  })
+})
+
+describe('answer host: snapshots', () => {
+  it('a snapshot asked inside a sequence is taken where it ends, and goes back keyed, with its mark', async () => {
+    const { host, snaps } = setup()
+    host.handle({ kind: 'open', key: 1, cols: 80, rows: 24 })
+    host.handle({ kind: 'data', items: [[1, `ab${E}]0;t`]] })
+    host.handle({ kind: 'snapshot', key: 1, mark: 7 })
+    host.handle({ kind: 'snapshot', key: 9, mark: 1 }) // no such terminal: no reply
+    await host.flushed()
+    await tick()
+    expect(snaps()).toEqual([])
+    host.handle({ kind: 'data', items: [[1, `${E}\\c`]] })
+    host.handle({ kind: 'resize', key: 1, cols: 70, rows: 20 })
+    await host.flushed()
+    const got = snaps()
+    expect(got.map((r) => [r.key, r.mark, r.snap?.offset, r.snap?.ops, r.snap?.term.cols])).toEqual([[1, 7, 9, 0, 80]])
+    host.handle({ kind: 'close', key: 1 })
+  })
+
+  it('a model closed or replaced while its snapshot is pending sends none, nor does the one replacing it', async () => {
+    const { host, snaps } = setup()
+    host.handle({ kind: 'open', key: 1, cols: 80, rows: 24 })
+    host.handle({ kind: 'open', key: 2, cols: 80, rows: 24 })
+    host.handle({ kind: 'data', items: [[1, `${E}]0;t`], [2, `${E}]0;t`]] })
+    host.handle({ kind: 'snapshot', key: 1, mark: 5 })
+    host.handle({ kind: 'snapshot', key: 2, mark: 5 })
+    host.handle({ kind: 'close', key: 1 })
+    host.handle({ kind: 'open', key: 2, cols: 80, rows: 24 })
+    host.handle({ kind: 'data', items: [[2, `${E}]0;t${E}\\`]] })
+    await host.flushed()
+    await tick()
+    expect(snaps()).toEqual([])
+    host.handle({ kind: 'close', key: 2 })
+  })
+
+  it('rebuilds a model from a snapshot and a replay, answering nothing until it is live, then as the first would', async () => {
+    const { host, answers, snaps } = setup()
+    const custom = resolvePalette({ background: '#112233' })
+    host.handle({ kind: 'open', key: 1, cols: 60, rows: 20, palette: custom })
+    host.handle({ kind: 'data', items: [[1, `${E}[3;7H${E}]10;rgb:11/22/33${E}\\`]] })
+    host.handle({ kind: 'snapshot', key: 1, mark: 0 })
+    await host.flushed()
+    const snap = snaps()[0].snap!
+    host.handle({ kind: 'app-mouse', allow: false })
+    const replay = [
+      { t: 'd', s: `x${E}[6n${E}[c` }, { t: 'r', cols: 50, rows: 10 }, { t: 'm', allow: true },
+      null, 7, { t: 'd', s: 5 }, { t: 'x' },
+    ] as unknown as Extract<AnswerHostRequest, { kind: 'open' }>['replay']
+    // the size, palette, app-mouse setting and counts named beside the snapshot give way to it
+    host.handle({ kind: 'open', key: 2, cols: 1, rows: 1, appMouse: false, at: { offset: 5, ops: 1 }, restore: structuredClone(snap), replay })
+    await host.flushed()
+    expect(answers(2)).toEqual([])
+    const q = `${E}[6n${E}]11;?${E}\\${E}]10;?${E}\\${E}[?1002h${E}[?1002$p`
+    host.handle({ kind: 'data', items: [[2, q]] })
+    await host.flushed()
+    expect(answers(2)).toEqual([
+      `${E}[3;8R`, colorReply('11', custom.background), colorReply('10', [0x11, 0x22, 0x33]), `${E}[?1002;1$y`,
+    ])
+    host.handle({ kind: 'snapshot', key: 2, mark: 0 })
+    await host.flushed()
+    const again = snaps()[1].snap!
+    expect([again.offset, again.ops, again.term.cols, again.term.rows]).toEqual([
+      snap.offset + `x${E}[6n${E}[c`.length + q.length, snap.ops + 2, 50, 10,
+    ])
+    host.handle({ kind: 'close', key: 1 })
+    host.handle({ kind: 'close', key: 2 })
+  })
+
+  it('without a snapshot, a model takes the app-mouse setting and counts it is opened with, and replays a palette', async () => {
+    const { host, answers, snaps } = setup()
+    host.handle({ kind: 'app-mouse', allow: true })
+    const pal = resolvePalette({ background: '#445566' })
+    host.handle({ kind: 'open', key: 3, cols: 80, rows: 24, appMouse: false, at: { offset: 100, ops: 2 }, replay: [{ t: 'p', palette: pal }] })
+    const q = `${E}[?1002h${E}[?1002$p${E}]11;?${E}\\`
+    host.handle({ kind: 'data', items: [[3, q]] })
+    host.handle({ kind: 'snapshot', key: 3, mark: 0 })
+    await host.flushed()
+    expect(answers(3)).toEqual([`${E}[?1002;2$y`, colorReply('11', pal.background)])
+    expect([snaps()[0].snap?.offset, snaps()[0].snap?.ops]).toEqual([100 + q.length, 3])
+    host.handle({ kind: 'close', key: 3 })
   })
 })
