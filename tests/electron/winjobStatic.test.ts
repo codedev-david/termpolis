@@ -1233,7 +1233,8 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
     ['an include_dirs entry', SOURCES, '{ "sources": ["winjob.c"], "include_dirs": ["."] }', [/binding\.gyp sets include_dirs/, OTHER]],
     ['an include_dirs entry on the target', DEFINES, `${DEFINES},\n      "include_dirs": ["shadow"]`, [/binding\.gyp sets include_dirs/, OTHER]],
     ['a fifth define', DEFINES, '"defines": ["NAPI_VERSION=8", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "JobObjectBasicAccountingInformation=3"]', [OTHER]],
-    // msvs_settings is a key the reviewed file has now (part B), so only ForcedIncludeFiles and the compare say so.
+    // msvs_settings is a key the reviewed file has now (part B): the key rule names ForcedIncludeFiles, not
+    // msvs_settings (the exact list is asserted below), and the compare refuses the second msvs_settings.
     ['a forced include through msvs_settings', SOURCES, '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }',
       [/binding\.gyp sets ForcedIncludeFiles/, OTHER]],
     ['a forced include through cflags', SOURCES, '{ "sources": ["winjob.c"], "cflags": ["/FIx.h"] }', [/binding\.gyp sets cflags/, OTHER]],
@@ -1241,12 +1242,25 @@ describe('binding.gyp adds no include folders, defines or forced includes (self-
     ['a third compiler option (a forced include)', WARNINGS, '"AdditionalOptions": ["/we4047", "/we4024", "/FIx.h"]', [OTHER]],
     ['C4047 left a warning', WARNINGS, '"AdditionalOptions": ["/we4024"]', [OTHER]],
     ['both warnings turned off', WARNINGS, '"AdditionalOptions": ["/wd4047", "/wd4024"]', [OTHER]],
+    // The key rule inside the reviewed msvs_settings itself: a key beside AdditionalOptions, and a tool beside the compiler's.
+    ['a forced include beside the two warning options', WARNINGS, `${WARNINGS}, "ForcedIncludeFiles": ["x.h"]`,
+      [/binding\.gyp sets ForcedIncludeFiles/, OTHER]],
+    ['a linker tool beside the compiler tool', WARNINGS, `${WARNINGS} }, "VCLinkerTool": { "AdditionalDependencies": ["x.lib"]`,
+      [/binding\.gyp sets VCLinkerTool/, /binding\.gyp sets AdditionalDependencies/, OTHER]],
   ]
   it.each(gypCases)('%s', (_what, find, replace, says) => {
     expect(real.indexOf(find), `"${find}" must be in binding.gyp`).toBeGreaterThanOrEqual(0)
     expect(real.indexOf(find, real.indexOf(find) + 1)).toBe(-1)
     const problems = auditGyp(real.replace(find, replace))
     for (const re of says) expect(problems.some((p) => re.test(p)), `${re}: ${JSON.stringify(problems)}`).toBe(true)
+  })
+  // The forced include through msvs_settings, exactly: since part B the key rule names only ForcedIncludeFiles (at
+  // 7599f93f it named msvs_settings too), and the compare refuses the file once.
+  it('a forced include through msvs_settings is refused as ForcedIncludeFiles and by the compare, nothing else', () => {
+    const problems = auditGyp(real.replace(SOURCES,
+      '{ "sources": ["winjob.c"], "msvs_settings": { "VCCLCompilerTool": { "ForcedIncludeFiles": ["x.h"] } } }'))
+    expect(problems.filter((p) => !OTHER.test(p))).toEqual(['binding.gyp sets ForcedIncludeFiles'])
+    expect(problems.filter((p) => OTHER.test(p))).toHaveLength(1)
   })
 })
 
