@@ -7,7 +7,7 @@
 // The spec can't run here (Electron 43 and Playwright run in CI only); this is what stands in for
 // running it against the mocks.
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -15,7 +15,7 @@ import { spawnSync } from 'child_process'
 import { ACCOUNT_IDS, EMAILS, chooserShimEnv, makeChooserHome, readMockLog, removeChooserHome, seedRegistry, setClaudeSignIn, setCodexSignIn, setMockControl } from '../../e2e/helpers/chooserFixture'
 import { CHECK_TIMEOUT_MS, claudeSignedInNow, codexSignedInNow } from '../../src/main/accountIdentity'
 import type { ChooserHome, MockEvent } from '../../e2e/helpers/chooserFixture'
-import { RealTerminal, cleanEnv, loadPty, prependPath, shellsHere, sleep } from './_realPty'
+import { PWSH_FILES, RealTerminal, cleanEnv, loadPty, prependPath, pwshHere, shellsHere, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
 import { accountEnv, accountLine } from '../../src/shared/agentAccounts'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
@@ -73,11 +73,18 @@ function world(): { h: ChooserHome; accounts: Record<keyof typeof ACCOUNT_IDS, A
 }
 
 /** A shell with the mock agents first on PATH and a test home, ready at its prompt: with Termpolis's shell integration, as a
- *  terminal of Termpolis's has it, unless `bare`. */
-async function openShell(shell: ShellSpec, h: ChooserHome, bare = false): Promise<RealTerminal> {
+ *  terminal of Termpolis's has it, unless `bare`. `extra.env` replaces those variables whatever their case (Windows names them in
+ *  any); `extra.psPrelude` is run by PowerShell before its first prompt (RealTerminal). */
+async function openShell(shell: ShellSpec, h: ChooserHome, bare = false, extra: { env?: Record<string, string>; psPrelude?: string } = {}): Promise<RealTerminal> {
   const shim = chooserShimEnv()
   const env = prependPath(shim.TERMPOLIS_TEST_SHIM_DIR, cleanEnv({ TERMPOLIS_TEST_AGENT_HOME: h.home, HOME: h.home, USERPROFILE: h.home, TERMPOLIS_LIMIT_CHOOSER: '1' }))
-  const t = new RealTerminal(pty as PtyModule, shell, { cwd: h.project, env, bare })
+  // Every Windows PowerShell 5.1 here loads the PSReadLine its row names: the in-box 2.0 unless a row says otherwise.
+  const pinned: Record<string, string> = shell.file.toLowerCase() === PS51.toLowerCase() ? { PSModulePath: PS51_MODULES } : {}
+  for (const [k, v] of Object.entries({ ...pinned, ...extra.env })) {
+    for (const key of Object.keys(env)) if (key.toLowerCase() === k.toLowerCase()) delete env[key]
+    env[k] = v
+  }
+  const t = new RealTerminal(pty as PtyModule, shell, { cwd: h.project, env, bare, psPrelude: extra.psPrelude })
   terminals.push(t)
   // Ready: it has drawn something and has been quiet for a moment.
   await t.until(() => t.total > 0, 30_000, 'the shell to start')
@@ -120,6 +127,26 @@ async function untilLimit(t: RealTerminal, start: LiveStart): Promise<ReturnType
 const debug = (t: RealTerminal): string => `${t.screen()}\n---- raw tail ----\n${JSON.stringify(t.raw.slice(-600))}\n---- trace ----\n${t.trace.slice(-40).join('\n')}`
 
 const eventsOf = (h: ChooserHome, agent: MockEvent['agent']): MockEvent[] => readMockLog(h).filter((e) => e.agent === agent)
+
+/** Path (c): the second Codex profile has no link to the first one's sessions, so the switch's resume line finds nothing and the
+ *  engine types a fresh start after it, into the same shell: its resume line typed once, then a switch to the fresh line. */
+async function pathC(shell: ShellSpec, open: (h: ChooserHome) => Promise<RealTerminal>): Promise<{ t: RealTerminal; h: ChooserHome; outcome: Awaited<ReturnType<typeof runAccountSwitch>> }> {
+  const { h, accounts } = world()
+  // The second profile has no link: it can't see the first one's rollouts.
+  const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
+  for (const l of h.links) unlinkDir(l)
+  const t = await open(h)
+  const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
+  if ('refused' in built) throw new Error(built.refused)
+  const start = launch(t, built.line, 'codex')
+  await untilBox(t, 'the mock Codex composer')
+  prompt(t, start, 'a first turn')
+  await sleep(2500)
+  const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
+    io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
+  })
+  return { t, h, outcome }
+}
 
 /** Whether the process `pid` still runs: a signal 0 to that one process, no listing of any other. */
 const running = (pid: number): boolean => {
@@ -612,20 +639,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
       }, 120_000)
 
       it.skipIf(cmd)('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
-        const { h, accounts } = world()
-        // The second profile has no link: it can't see the first one's rollouts.
-        const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
-        for (const l of h.links) unlinkDir(l)
-        const t = await openShell(shell, h)
-        const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
-        if ('refused' in built) throw new Error(built.refused)
-        const start = launch(t, built.line, 'codex')
-        await untilBox(t, 'the mock Codex composer')
-        prompt(t, start, 'a first turn')
-        await sleep(2500)
-        const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
-          io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
-        })
+        const { t, h, outcome } = await pathC(shell, (home) => openShell(shell, home))
         expect(outcome.kind, debug(t)).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
@@ -710,4 +724,81 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
     terminals.push(next)
     await next.until(() => next.screen().includes(`${EMAILS.agyTwo} (Google AI Pro)`), 30_000, 'the new email in agy\'s header')
   }, 120_000)
+})
+
+// The key-handler slice (HOLD-C R8, path c on PowerShell). PSReadLine 2.2 and later draws the rest of a history line after the cursor
+// (its InlineView prediction, dim italic), so the fresh line path (c) types after its resume line, which starts as that line did,
+// shows text after the cursor that the gate can't tell from a draft of the person's. Each row pins the PSReadLine it runs (every
+// Windows PowerShell 5.1 row sets PSModulePath: otherwise which one loads depends on the shell vitest was started from, pwsh 7's
+// putting its own first) and checks the version loaded before anything is typed: a row on another is the fixture's fault.
+const PS51 = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+/** Windows PowerShell 5.1's own modules, PSReadLine 2.0.0 among them on every supported Windows the runner images are. */
+const PS51_MODULES = 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules'
+/** pwsh 7's modules: its PSReadLine (2.2 or later) loads into Windows PowerShell 5.1 too when this folder comes first. */
+const PWSH7_MODULES = 'C:\\Program Files\\PowerShell\\7\\Modules'
+/** InlineView's prediction colour at PSReadLine's defaults: bright white, dim, italic. */
+const GHOST = '\x1b[97m\x1b[2m\x1b[3m'
+
+interface PsRow { name: string; spec: () => ShellSpec | null; modulePath?: string; psrl: 'in-box 2.0' | '2.2 or later' }
+const ps51 = (): ShellSpec | null => existsSync(PS51) ? { shellType: 'powershell', family: 'powershell', file: PS51, args: ['-NoLogo', '-NoProfile'] } : null
+const psRows: PsRow[] = [
+  ...(process.platform === 'win32' ? [
+    { name: 'pin: powershell-5.1 with its in-box PSReadLine 2.0, which draws no prediction', spec: ps51, modulePath: PS51_MODULES, psrl: 'in-box 2.0' as const },
+    { name: 'powershell-5.1 with PSReadLine 2.2 or later (pwsh 7\'s modules first on PSModulePath)', spec: ps51, modulePath: `${PWSH7_MODULES};${PS51_MODULES}`, psrl: '2.2 or later' as const },
+  ] : []),
+  { name: 'pwsh-7', spec: pwshHere, psrl: '2.2 or later' },
+]
+
+/** PowerShell lines run before the first prompt: PSReadLine loaded (as the host would, from PSModulePath), its history kept in this
+ *  test's home, and a line naming the version and prediction defaults loaded. A 2.2-or-later row whose defaults predict nothing
+ *  (2.2.x's) turns history prediction on, as 2.3's defaults do. */
+function psrlPrelude(home: string, row: PsRow): string {
+  const hist = join(home, 'ps_history.txt').split("'").join("''")
+  return [
+    'Import-Module PSReadLine',
+    `Set-PSReadLineOption -HistorySavePath '${hist}'`,
+    '$__tp_o = Get-PSReadLineOption',
+    "Write-Host ('PSRL' + '-PROBE v=' + (Get-Module PSReadLine).Version + ' src=' + $__tp_o.PredictionSource + ' view=' + $__tp_o.PredictionViewStyle + ' path0=' + $env:PSModulePath.Split([IO.Path]::PathSeparator)[0])",
+    ...(row.psrl === '2.2 or later' ? ["if ($__tp_o.PredictionSource -eq 'None') { Set-PSReadLineOption -PredictionSource History -PredictionViewStyle InlineView }"] : []),
+    'Remove-Variable __tp_o',
+  ].join('\n')
+}
+
+/** The probe line, checked against the row: a FIXTURE FAULT on another version, or on none printed. */
+async function psrlChecked(t: RealTerminal, row: PsRow): Promise<string> {
+  const PROBE = /PSRL-PROBE v=(\S*) src=(\S*) view=(\S*) path0=([^\r\n\x1b]*)/
+  try {
+    await t.until(() => PROBE.test(t.raw), 30_000, 'the PSReadLine probe line')
+  } catch (err) {
+    throw new Error(`FIXTURE FAULT: no PSReadLine probe line (${(err as Error).message})`)
+  }
+  const m = PROBE.exec(t.raw)!
+  const [major, minor] = m[1].split('.').map(Number)
+  const ok = row.psrl === 'in-box 2.0' ? major === 2 && minor === 0 : major > 2 || (major === 2 && minor >= 2)
+  const seen = `PSReadLine ${m[1] || '(none)'} src=${m[2]} view=${m[3]} path0=${m[4]}`
+  if (!ok) throw new Error(`FIXTURE FAULT: ${seen}, not ${row.psrl}`)
+  return seen
+}
+
+describe.skipIf(!pty)('PowerShell with PSReadLine predictions: path (c) types its resume line once, then the fresh one, on a real PTY (the key-handler slice)', { retry: 2 }, () => {
+  for (const row of psRows) {
+    it(row.name, async () => {
+      const spec = row.spec()
+      if (!spec) throw new Error(`FIXTURE FAULT: ${row.name}: no such shell on this runner (pwsh looked for at ${(PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []).join(', ')})`)
+      let probe = ''
+      const { t, h, outcome } = await pathC(spec, async (home) => {
+        const opened = await openShell(spec, home, false, { psPrelude: psrlPrelude(home.home, row), env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
+        probe = await psrlChecked(opened, row)
+        return opened
+      })
+      console.log(`PSRL ROW ${row.name}: ${probe}; outcome ${JSON.stringify(outcome)}`)
+      expect(t.cursorQueryFault(), debug(t)).toBeNull()
+      expect(outcome.kind, `${probe}\n${JSON.stringify(outcome)}\n${debug(t)}`).toBe('fresh')
+      expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
+      // The rows past 2.2 are only a test of the slice when the prediction was drawn; 2.0 draws none.
+      const ghosts = t.raw.split(GHOST).length - 1
+      if (row.psrl === '2.2 or later') expect(ghosts, `${probe}\n${debug(t)}`).toBeGreaterThan(0)
+      else expect(ghosts, `${probe}\n${debug(t)}`).toBe(0)
+    }, 120_000)
+  }
 })
