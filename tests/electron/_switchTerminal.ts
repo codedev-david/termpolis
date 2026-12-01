@@ -5,6 +5,7 @@
 // or none, as David's Git Bash. It answers what the switch types the way each program would, and
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
+import { writeEnds } from '../../src/main/shellLine'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
 import { screenOf } from '../../src/shared/terminalScreen'
@@ -479,9 +480,10 @@ export class FakeTerminal {
 
   /** Keys the user types (not the switch): they go where the switch's would, and main records them as the last write (shellLine.ts). */
   userTypes(data: string): void {
-    this.userWrite = { at: this.out.length, enter: /[\r\n\u0003]$/.test(data) }
+    const enter = writeEnds(data)
+    if (enter !== null) this.userWrite = { at: this.out.length, enter }
     const n = this.writes.length
-    this.type(data)
+    this.type(data.replace(/\x1b\[[IO]/g, ''))
     this.writes.length = n
     this.writeClocks.length = n
   }

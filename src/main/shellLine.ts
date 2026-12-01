@@ -19,8 +19,12 @@ export interface LastWrite {
   enter: boolean
 }
 
-/** Focus reports (ESC [ I, ESC [ O): xterm sends one each time the pane gains or loses focus, for an app that asked (ConPTY asks
- *  in every Windows terminal, so clicking the account menu sends one), and ConPTY takes them itself. No key of the user's. */
+/** A write made of focus reports and nothing else (ESC [ I, ESC [ O, any number of them): xterm sends one each time the pane gains
+ *  or loses focus, to whatever turned focus reporting on (DECSET 1004). Ignored on every OS, because none edits the shell's line:
+ *  on Windows ConPTY turns 1004 on in every terminal and takes the reports itself (so clicking the account menu sends one each
+ *  time); on macOS and Linux they go only to a program that turned 1004 on, which reads them as focus news, never as text for the
+ *  line. A write with anything else in it (a character before or after a report, or an ESC [ cut off from its letter by the next
+ *  write) is input like any other, and recorded. */
 const FOCUS_ONLY = /^(?:\x1b\[[IO])+$/
 
 const last = new Map<string, LastWrite>()

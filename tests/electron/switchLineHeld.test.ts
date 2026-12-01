@@ -133,6 +133,35 @@ describe('shellLine: the last write to each terminal but a switch\'s', () => {
     expect(lastForeignWrite('a')).toEqual({ at: 0, enter: false })
   })
 
+  // Focus-only means exactly that: a write made of focus reports and nothing else, in any number. Anything with them is input.
+  it.each([
+    ['a focus report, then a character', `${E}[Ox`, false],
+    ['a character, then a focus report', `x${E}[I`, false],
+    ['a focus report, then an Enter', `${E}[O\r`, true],
+    ['an ESC [ with no letter (cut off by the next write)', `${E}[`, false],
+    ['the letter that ended it, alone', 'O', false],
+    ['a focus report with more after its ESC [', `${E}[OI`, false],
+  ])('records a write with anything but focus reports in it: %s', (_name, data, enter) => {
+    noteForeignWrite('a', 'x\r')
+    noteForeignWrite('a', data)
+    expect(lastForeignWrite('a')).toEqual({ at: 0, enter })
+  })
+
+  it('leaves the record as it was for focus reports alone, in any number', () => {
+    noteForeignWrite('a', 'x\r')
+    for (const data of [`${E}[O`, `${E}[I`, `${E}[O${E}[I`, `${E}[I${E}[O${E}[I${E}[O`]) noteForeignWrite('a', data)
+    expect(lastForeignWrite('a')).toEqual({ at: 0, enter: true })
+  })
+
+  it('holds the line where an ESC [ cut off from its letter by the next write came last: neither part is a focus report', () => {
+    end = 5
+    noteForeignWrite('a', 'x\r')
+    end = 9
+    noteForeignWrite('a', `${E}[`)
+    noteForeignWrite('a', 'O')
+    expect(lastForeignWrite('a')).toEqual({ at: 9, enter: false })
+  })
+
   it('says what a write does to the line: nothing, text left on it, or an Enter', () => {
     expect(writeEnds('')).toBeNull()
     expect(writeEnds(`${E}[O`)).toBeNull()
