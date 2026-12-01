@@ -603,7 +603,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
   let tier: TierName = start === 'auto' ? 'high' : start
   const r = {
     canvas,
-    draw: vi.fn(), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setFocus: vi.fn(), setSelected: vi.fn(), setExploded: vi.fn(),
+    draw: vi.fn(), restyle: vi.fn(() => false), setTheme: vi.fn(), setRightReserve: vi.fn(), setBottomReserve: vi.fn(), setCardReserve: vi.fn(), setPanels: vi.fn(), setLabelScale: vi.fn(), setFocus: vi.fn(), setSelected: vi.fn(), setExploded: vi.fn(),
     getCamera: vi.fn(() => ({ pos: [1, 2, 3] as [number, number, number], target: [4, 5, 6] as [number, number, number] })), flyTo: vi.fn(async () => undefined),
     frame: vi.fn(async () => undefined), overview: vi.fn(async () => undefined), pulse: vi.fn(async () => undefined),
     stopPulses: vi.fn(), pick: vi.fn(() => hit), setCursor: vi.fn(), setHovered: vi.fn(), visibleIds: vi.fn(() => ['b1']), isShown: vi.fn((id: string) => id !== 'b1'),
@@ -1993,6 +1993,53 @@ describe('load with statusOnly', () => {
     viewer.load(restatused(), { animateFrom: before, statusOnly: true })
     expect(host.querySelector('section.world-fallback')?.innerHTML).not.toBe(list)
     expect(toastText(host)).toBeNull()
+  })
+
+  // LOOK-A2.1 (Round 16, M6): the late CI world is recoloured in place (ThreeRenderer.restyle), so a framing's rest,
+  // a flight or a rise under way is not stopped by a world built anew; the renderer says when it cannot, and the
+  // viewer then draws the world anew (restyleCheck.test.ts holds which worlds it can, threeRenderer.restyle.test.ts
+  // that a restyled world is the one a draw makes).
+  it('a statusOnly load of the same parts is restyled in place: the renderer is asked to restyle, and nothing is drawn anew', () => {
+    const before = rich()
+    const { r, viewer } = setup3dMoving(before)
+    r.restyle.mockReturnValue(true)
+    r.draw.mockClear()
+    r.restyle.mockClear()
+    viewer.load(restatused(), { animateFrom: before, statusOnly: true })
+    expect(r.restyle).toHaveBeenCalledTimes(1)
+    expect(r.draw).not.toHaveBeenCalled()
+    const [model] = r.restyle.mock.calls[0] as unknown as [{ buildings: Array<{ id: string; look: string }> }]
+    expect(model.buildings.find((b) => b.id === 'b2')?.look).toBe('amber')
+  })
+
+  it('a statusOnly load the renderer cannot restyle is drawn anew, with the very world, text and line labels it was offered', () => {
+    const before = rich()
+    const { r, viewer } = setup3dMoving(before)
+    r.restyle.mockReturnValue(false)
+    r.draw.mockClear()
+    r.restyle.mockClear()
+    viewer.load(restatused(), { animateFrom: before, statusOnly: true })
+    expect(r.restyle).toHaveBeenCalledTimes(1)
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    const offered = r.restyle.mock.calls[0] as unknown[]
+    const drawn = r.draw.mock.calls[0] as unknown[]
+    expect(drawn.length).toBe(3)
+    drawn.forEach((arg, i) => expect(arg).toBe(offered[i]))
+    expect(drawnStatus(r, 'b2')).toBe('amber')
+  })
+
+  it('pin: an ordinary load, and a statusOnly load whose parts changed, never ask for a restyle', () => {
+    const before = rich()
+    const { r, viewer } = setup3dMoving(before)
+    r.restyle.mockReturnValue(true)
+    r.draw.mockClear()
+    viewer.load(restatused())
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    const grown = restatused()
+    grown.buildings.push(building('n1'))
+    viewer.load(grown, { animateFrom: before, statusOnly: true })
+    expect(r.draw).toHaveBeenCalledTimes(2)
+    expect(r.restyle).not.toHaveBeenCalled()
   })
 })
 
