@@ -737,7 +737,9 @@ const PS51_MODULES = 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules'
 /** pwsh 7's modules: its PSReadLine (2.2 or later) loads into Windows PowerShell 5.1 too when this folder comes first. */
 const PWSH7_MODULES = 'C:\\Program Files\\PowerShell\\7\\Modules'
 /** InlineView's prediction colour at PSReadLine's defaults: bright white, dim, italic. */
-const GHOST = '\x1b[97m\x1b[2m\x1b[3m'
+/** PSReadLine's inline prediction style (bright white, dim, italic): ConPTY splits it into three sequences, Linux's and macOS's PTYs
+ *  carry pwsh's own single one (46729852849 drew it there as ESC[97;2;3m). */
+const GHOST = /\x1b\[97m\x1b\[2m\x1b\[3m|\x1b\[97;2;3m/g
 
 interface PsRow { name: string; spec: () => ShellSpec | null; modulePath?: string; psrl: 'in-box 2.0' | '2.2 or later' }
 const ps51 = (): ShellSpec | null => existsSync(PS51) ? { shellType: 'powershell', family: 'powershell', file: PS51, args: ['-NoLogo', '-NoProfile'] } : null
@@ -803,7 +805,7 @@ describe.skipIf(!pty)('PowerShell with PSReadLine predictions: path (c) types it
       expect(outcome.kind, `${probe}\n${JSON.stringify(outcome)}\n${debug(t)}`).toBe('fresh')
       expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       // The rows past 2.2 are only a test of the slice when the prediction was drawn; 2.0 draws none.
-      const ghosts = t.raw.split(GHOST).length - 1
+      const ghosts = (t.raw.match(GHOST) ?? []).length
       if (row.psrl === '2.2 or later') expect(ghosts, `${probe}\n${debug(t)}`).toBeGreaterThan(0)
       else expect(ghosts, `${probe}\n${debug(t)}`).toBe(0)
     }, 120_000)
