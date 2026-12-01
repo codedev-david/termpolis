@@ -2386,10 +2386,11 @@ describe('the first-frame watchdog (look spec 5.3)', () => {
     createThreeRenderer.mockReset()
     forgetWebGL()
 
+    // A restore inside the RESTORE_WAIT_MS wait: the restore steps once, and the watchdog counts from it.
     const b = unpresented()
     b.made.onContextLost()
     b.set({ contextLost: true })
-    vi.advanceTimersByTime(60_000)
+    vi.advanceTimersByTime(RESTORE_WAIT_MS - 1)
     expect(b.graphics).toEqual(['lost']) // the loss is the context-loss ladder's to handle
     b.made.onContextRestored()
     b.set({ contextLost: false })
@@ -2401,6 +2402,23 @@ describe('the first-frame watchdog (look spec 5.3)', () => {
     vi.advanceTimersByTime(FIRST_FRAME_MS_HW)
     expect(b.graphics).toEqual(['lost', 'restored', 'watchdog'])
     b.viewer.dispose()
+    vi.useRealTimers()
+    createThreeRenderer.mockReset()
+    forgetWebGL()
+
+    // None: the ladder gives the context up ('stale'; the host makes a new viewer), and the watchdog still waits it
+    // out. In a minute nothing steps and nothing more is said, a restore after the wait included.
+    const c = unpresented()
+    c.made.onContextLost()
+    c.set({ contextLost: true })
+    vi.advanceTimersByTime(60_000)
+    expect(c.graphics).toEqual(['lost', 'stale'])
+    c.made.onContextRestored()
+    c.set({ contextLost: false })
+    vi.advanceTimersByTime(60_000)
+    expect(c.r.setTier).not.toHaveBeenCalled()
+    expect(c.graphics).toEqual(['lost', 'stale'])
+    c.viewer.dispose()
   })
 
   it('never fires once a frame has presented, nor after dispose', () => {
