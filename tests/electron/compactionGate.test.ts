@@ -39,6 +39,16 @@ import { join } from 'node:path'
 // than slurped with readFileSync — counting only the latter would score every forced compaction as
 // "never read the file" and quietly invert this suite's central assertion.
 const shardReads = { count: 0 }
+// DIAG (FLAKES R12 item 3, never lands): time each synchronous fs call the store makes, per test.
+const cgDiag = (() => {
+  const ms: Record<string, number> = {}, n: Record<string, number> = {}, max: Record<string, number> = {}
+  return {
+    add(k: string, t: number) { const d = performance.now() - t; ms[k] = (ms[k] ?? 0) + d; n[k] = (n[k] ?? 0) + 1; max[k] = Math.max(max[k] ?? 0, d) },
+    reset() { for (const o of [ms, n, max]) for (const k of Object.keys(o)) delete o[k] },
+    line() { return Object.keys(ms).sort().map((k) => `${k} n=${n[k]} ms=${ms[k].toFixed(0)} max=${max[k].toFixed(1)}`).join(' | ') },
+  }
+})()
+let cgStart = 0
 vi.mock('fs', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs')>()
   return {
@@ -50,8 +60,12 @@ vi.mock('fs', async (importOriginal) => {
     },
     openSync: (p: never, ...rest: never[]) => {
       if (String(p).includes('swarm-memory.jsonl')) shardReads.count++
-      return (real.openSync as (...a: never[]) => number)(p, ...rest)
+      const t = performance.now()
+      try { return (real.openSync as (...a: never[]) => number)(p, ...rest) } finally { cgDiag.add('open', t) }
     },
+    fsyncSync: (...a: never[]) => { const t = performance.now(); try { return (real.fsyncSync as (...x: never[]) => void)(...a) } finally { cgDiag.add('fsync', t) } },
+    closeSync: (...a: never[]) => { const t = performance.now(); try { return (real.closeSync as (...x: never[]) => void)(...a) } finally { cgDiag.add('close', t) } },
+    appendFileSync: (...a: never[]) => { const t = performance.now(); try { return (real.appendFileSync as (...x: never[]) => void)(...a) } finally { cgDiag.add('append', t) } },
   }
 })
 
@@ -78,6 +92,8 @@ const shardLines = () => readFileSync(shardPath(), 'utf8').split('\n').filter((l
 const write = (content: string) => memoryWrite({ agentId: 'a', kind: 'fact', content })
 
 beforeEach(() => {
+  cgDiag.reset()
+  cgStart = performance.now()
   _resetForTests()
   dir = mkdtempSync(join(tmpdir(), 'cg-'))
   _setEmbedFnForTests(async () => null) // the gate is about LINES, not vectors
@@ -86,7 +102,8 @@ beforeEach(() => {
   shardReads.count = 0
 })
 
-afterEach(() => {
+afterEach((ctx) => {
+  console.log(`[cg-diag] ${process.platform} ${ctx.task.name.slice(0, 60)} | wall ${(performance.now() - cgStart).toFixed(0)} ms | ${cgDiag.line()}`)
   _setEmbedFnForTests(null)
   _resetForTests()
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
