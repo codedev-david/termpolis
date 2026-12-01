@@ -632,4 +632,38 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     fs.writeFileSync(path.join(OUT, `${OS_NAME}-key-tiers.json`), `${JSON.stringify({ os: OS_NAME, rows }, null, 2)}\n`)
     for (const r of rows) expect(r.drawnTier, `held at ${r.tier} but drawn at ${r.drawnTier}`).toBe(r.tier)
   })
+
+  test('diag: key cost bench at Flat (the drawing alone, camera still, grid on and off)', async () => {
+    test.setTimeout(1_200_000)
+    type Bench = { error?: string; buffer: number[]; out: Record<string, { ms: number; switches: number; calls: number; programs: number | null }> }
+    type FB = { __dgBench: (modes: string[], frames: number, warm: number, noGrid: boolean) => Bench; __dgFlatInfo: () => { look: string } }
+    await page.evaluate((q) => (window as unknown as { termpolis: { worldSettingsSet(p: { quality: string }): Promise<unknown> } }).termpolis.worldSettingsSet({ quality: q }), 'flat')
+    await openOn('key bench', bigDir)
+    await page.waitForTimeout(1000)
+    const modes = ['today', 'key', 'key-nob']
+    const rows: Array<Record<string, unknown>> = []
+    for (let round = 0; round < 10; round++) {
+      for (const noGrid of [false, true]) {
+        const order = round % 2 === 0 ? modes : [...modes].reverse()
+        const b = await page.evaluate((a) => (window as unknown as FB).__dgBench(a.order, 15, 3, a.noGrid), { order, noGrid })
+        expect(b.error, 'the bench draws direct Flat').toBeUndefined()
+        for (const m of modes) rows.push({ round, noGrid, mode: m, buffer: b.buffer, ...b.out[m] })
+        console.log(`[key-bench] round ${round} noGrid ${noGrid} ${modes.map((m) => `${m} ${b.out[m].ms.toFixed(2)} ms sw ${b.out[m].switches} calls ${b.out[m].calls}`).join(' | ')}`)
+      }
+    }
+    const med = (xs: number[]): number => { const s = [...xs].sort((a, c) => a - c); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2 }
+    const summary: Record<string, unknown> = {}
+    for (const noGrid of [false, true]) {
+      const at = (m: string): Array<Record<string, unknown>> => rows.filter((r) => r.noGrid === noGrid && r.mode === m)
+      const ms = (m: string): number[] => at(m).map((r) => r.ms as number)
+      const diff = (m: string): number[] => at(m).map((r, i) => (r.ms as number) - (at('today')[i].ms as number))
+      summary[noGrid ? 'noGrid' : 'grid'] = Object.fromEntries(modes.map((m) => [m, {
+        medMs: med(ms(m)), minMs: Math.min(...ms(m)), maxMs: Math.max(...ms(m)),
+        medDiffVsToday: med(diff(m)), minDiff: Math.min(...diff(m)), maxDiff: Math.max(...diff(m)),
+        switches: at(m)[0].switches, calls: at(m)[0].calls,
+      }]))
+    }
+    console.log(`[key-bench] summary ${JSON.stringify(summary)}`)
+    fs.writeFileSync(path.join(OUT, `${OS_NAME}-key-bench.json`), `${JSON.stringify({ os: OS_NAME, summary, rows }, null, 2)}\n`)
+  })
 })

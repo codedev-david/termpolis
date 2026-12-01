@@ -33,7 +33,7 @@ import { BUFFER_FIT_MEASURE, BUFFER_SETTLE_MS, LOOK_CHECK_MEASURE, LOOK_SHOT_MS,
 // materials apply ACES and sRGB themselves, behind one shared uniform (ckFlat), where three's own chunks would; the
 // clear colour and the fog colour are given sRGB-encoded for that frame, as three gives them for a canvas in sRGB.
 // ck.on false is today's drawing (the e2e A/B and parity switch it with window.__dgKey).
-const ck = { on: (globalThis as unknown as { __dgKeyStart?: boolean }).__dgKeyStart !== false, flat: { value: 0 }, exposure: { value: 1 } }
+const ck = { on: (globalThis as unknown as { __dgKeyStart?: boolean }).__dgKeyStart !== false, nob: false, flat: { value: 0 }, exposure: { value: 1 } }
 const CK_PARS = [
   'uniform float ckFlat;',
   'uniform float ckExposure;',
@@ -55,8 +55,10 @@ const CK_PARS = [
 ].join('\n')
 // A material three leaves untoned (toneMapped false: the GridHelper's lines) gets the sRGB encoding only, as three's
 // own chunks give it on a canvas in sRGB; ACES on it darkened the grid (#1e3a5f drew as about #032b5a).
-const ckApply = (toned: boolean): string =>
-  `#include <colorspace_fragment>\nif ( ckFlat > 0.5 ) { ${toned ? 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); ' : ''}gl_FragColor = sRGBTransferOETF( gl_FragColor ); }`
+// DIAG (ck.nob, the cost bench only): the same conversion without the ckFlat test, for Flat alone.
+const ckApply = (toned: boolean): string => ck.nob
+  ? `#include <colorspace_fragment>\n${toned ? 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); ' : ''}gl_FragColor = sRGBTransferOETF( gl_FragColor );`
+  : `#include <colorspace_fragment>\nif ( ckFlat > 0.5 ) { ${toned ? 'gl_FragColor.rgb = ckACES( gl_FragColor.rgb ); ' : ''}gl_FragColor = sRGBTransferOETF( gl_FragColor ); }`
 /** Adds the Flat conversion to a material's fragment shader (only one with three's colour-space chunk). */
 function ckCompile(sh: { uniforms: Record<string, { value: unknown }>; fragmentShader: string }, toned = true): void {
   if (!ck.on || !sh.fragmentShader.includes('#include <colorspace_fragment>')) return
@@ -64,7 +66,7 @@ function ckCompile(sh: { uniforms: Record<string, { value: unknown }>; fragmentS
   sh.uniforms.ckExposure = ck.exposure
   sh.fragmentShader = sh.fragmentShader.replace('void main() {', `${CK_PARS}void main() {`).replace('#include <colorspace_fragment>', ckApply(toned))
 }
-const ckKey = (toned = true): string => (ck.on ? (toned ? '|ck' : '|ck-untoned') : '')
+const ckKey = (toned = true): string => (ck.on ? (toned ? '|ck' : '|ck-untoned') + (ck.nob ? '|nob' : '') : '')
 {
   type CkMat = { onBeforeCompile: () => void; toneMapped: boolean }
   const proto = THREE.Material.prototype as unknown as { onBeforeCompile: (sh: never) => void; customProgramCacheKey: () => string }
@@ -1065,6 +1067,70 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const rt = (t: THREE.WebGLRenderTarget | undefined): unknown => t ? { w: t.width, h: t.height, made: props.get(t.texture).__webglTexture !== undefined, type: t.texture.type } : null
     const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
     return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null, maxProgramId: Math.max(0, ...((renderer.info.programs || []) as unknown as Array<{ id: number }>).map((x) => x.id)), ck: ck.on }
+  }
+  // DIAG colour-key cost (lead's ruling 7, never merged): one round of the Flat drawing alone, outside the frame loop,
+  // the camera still. Each mode in `modes` ('today', 'key', 'key-nob': the key without its ckFlat test) is set, drawn
+  // `warm` times untimed (its programs found again), then `frames` times, each draw waited on by a 1-pixel read. Per
+  // mode: ms per frame, three's draw calls, and the gl.useProgram calls three made in one frame (its state cache skips a
+  // program already in use, so that count is the program switches). `noGrid` hides the GridHelper for the round.
+  ;(globalThis as unknown as { __dgBench: (modes: string[], frames: number, warm: number, noGrid: boolean) => unknown }).__dgBench = (modes: string[], frames: number, warm: number, noGrid: boolean): unknown => {
+    if (look !== 'flat' || composer) return { error: `not direct Flat (${look}, composer ${!!composer})` }
+    const gl = renderer.getContext()
+    const px = new Uint8Array(4)
+    const gridWas = grid ? grid.visible : null
+    if (grid && noGrid) grid.visible = false
+    const setMode = (m: string): void => {
+      const on = m !== 'today'
+      const nob = m === 'key-nob'
+      if (ck.on === on && ck.nob === nob) return
+      ck.on = on
+      ck.nob = nob
+      scene.traverse((o) => {
+        const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+        if (Array.isArray(mm)) mm.forEach((x) => { x.needsUpdate = true })
+        else if (mm) mm.needsUpdate = true
+      })
+    }
+    const drawOnce = (): void => {
+      renderer.info.reset()
+      ck.flat.value = ck.on ? 1 : 0
+      renderer.toneMapping = ck.on ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping
+      renderer.outputColorSpace = ck.on ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace
+      const bg = scene.background
+      if (ck.on) {
+        if (bg instanceof THREE.Color) scene.background = ckEncode(bg, ckBgEnc)
+        ckFogTrue.copy(fog.color)
+        ckEncode(ckFogTrue, fog.color)
+      }
+      renderer.render(scene, camera)
+      if (ck.on) {
+        scene.background = bg
+        fog.color.copy(ckFogTrue)
+      }
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+    }
+    const out: Record<string, unknown> = {}
+    const g = gl as unknown as { useProgram: (p: WebGLProgram | null) => void }
+    const useProgram = g.useProgram
+    try {
+      for (const m of modes) {
+        setMode(m)
+        for (let i = 0; i < warm; i++) drawOnce()
+        let switches = 0
+        g.useProgram = (p: WebGLProgram | null): void => { switches++; useProgram.call(gl, p) }
+        try { drawOnce() } finally { g.useProgram = useProgram }
+        const calls = renderer.info.render.calls
+        const t0 = performance.now()
+        for (let i = 0; i < frames; i++) drawOnce()
+        out[m] = { ms: (performance.now() - t0) / frames, switches, calls, programs: renderer.info.programs ? renderer.info.programs.length : null }
+      }
+    } finally {
+      setMode('key')
+      if (grid && gridWas !== null) grid.visible = gridWas
+      breakChain()
+      wake()
+    }
+    return { buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], grid: gridWas, noGrid, out }
   }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
