@@ -1,0 +1,35 @@
+[
+  {
+    "id": "of1-idle-under-parent-counts",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return !isAbsolute(rel)",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-other-root-counts",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return rel.split(/[\\\\/]/)[0] !== '..'",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  },
+  {
+    "id": "of1-idle-under-prefix-match",
+    "find": "return rel.split(/[\\\\/]/)[0] !== '..' && !isAbsolute(rel)",
+    "replace": "return p.startsWith(dir)",
+    "tests": [
+      "tests/electron/offMainFiles.test.ts",
+      "-t",
+      "does not wait for a path outside the folder"
+    ],
+    "file": "src/main/offMainFiles.ts"
+  }
+]
