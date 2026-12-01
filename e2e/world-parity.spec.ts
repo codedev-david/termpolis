@@ -20,6 +20,14 @@ const OS_NAME = process.platform === 'win32' ? 'windows' : process.platform === 
 const TIERS = ['high', 'low', 'flat'] as const
 const OPENS = 2
 const SHOTS = 2
+// The colour key against today's drawing in the same open may differ by no more than the base's own variance within an
+// open (wip/drag-parity-base: ubuntu 46645434816, windows 46645448622). macOS's is provisional, the largest of the
+// others, until its base run (46645464586) lands. Flat is 0 everywhere: the lead's ruling, never raised.
+const KEY_TOL: Record<string, Record<string, number>> = {
+  linux: { high: 0, low: 35, flat: 0 },
+  windows: { high: 0, low: 0, flat: 0 },
+  macos: { high: 0, low: 35, flat: 0 },
+}
 const HIDE = '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }'
 
 let app: ElectronApplication
@@ -103,6 +111,7 @@ test('pin: the map draws the same pixels at High, Low and Flat on every open (co
   test.setTimeout(900_000)
   const lines: string[] = []
   const result: Record<string, unknown> = { os: OS_NAME }
+  const keyMisses: string[] = []
   for (const tier of TIERS) {
     const shots: Buffer[] = []
     const today: Buffer[] = []
@@ -136,10 +145,14 @@ test('pin: the map draws the same pixels at High, Low and Flat on every open (co
     const within = shots.slice(1).map((b) => diff(shots[0], b))
     const vsToday = today.map((b, i) => diff(b, shots[i * (SHOTS + 1)]))
     const todayRepeat = today.length > 1 ? diff(today[0], today[1]) : null
+    vsToday.forEach((d, i) => {
+      if (d.maxDelta > KEY_TOL[OS_NAME][tier]) keyMisses.push(`${tier} open${i + 1}: colour key vs today max ${d.maxDelta} over ${KEY_TOL[OS_NAME][tier]} (${d.differing} px)`)
+    })
     result[tier] = { drawnTier, within, vsToday, todayRepeat, key }
     lines.push(`${tier} (drawn ${drawnTier}): within ${JSON.stringify(within.map((d) => [d.maxDelta, d.differing]))} vsToday ${JSON.stringify(vsToday.map((d) => [d.maxDelta, d.differing, d.over2]))} todayRepeat ${todayRepeat ? JSON.stringify([todayRepeat.maxDelta, todayRepeat.differing]) : '-'}`)
     expect(drawnTier, `the map opened at ${drawnTier}, not ${tier}`).toBe(tier)
   }
   fs.writeFileSync(path.join(OUT, `${OS_NAME}-parity.json`), `${JSON.stringify(result, null, 2)}\n`)
   console.log(lines.map((l) => `[parity] ${l}`).join('\n'))
+  expect(keyMisses, 'the colour key draws what today draws, within the base variance').toEqual([])
 })
