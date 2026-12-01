@@ -116,8 +116,11 @@ function main(argv) {
   return 0
 }
 
-module.exports = { worldChunkName, retryAddress, staticImports, dynamicImports, entryChunk, verify, main }
-
-if (require.main === module) {
-  process.exit(main(process.argv.slice(2)))
+/** Run by node (isMain), checks the build and exits with main's code; required by a test, does nothing. */
+function cli(isMain, argv, exit) {
+  if (isMain) exit(main(argv))
 }
+
+module.exports = { worldChunkName, retryAddress, staticImports, dynamicImports, entryChunk, verify, main, cli }
+
+cli(require.main === module, process.argv.slice(2), process.exit)
