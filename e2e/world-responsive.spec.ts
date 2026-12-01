@@ -1536,7 +1536,10 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x0 - 260, y, button: 'left', buttons: 0, clickCount: 1 })
       await split(null)
     }
-    test.info().annotations.push({ type: 'divider-lost-button-up', description: out.map((o) => `${o.c}: pane ${o.live.toFixed(1)} -> ${o.after.toFixed(1)} after a move with no button held; the page heard ${o.seen}`).join('; ') })
+    const heard = out.map((o) => `${o.c}: pane ${o.live.toFixed(1)} -> ${o.after.toFixed(1)} after a move with no button held; the page heard ${o.seen}`).join('; ')
+    test.info().annotations.push({ type: 'divider-lost-button-up', description: heard })
+    // In the run's log too (the list reporter prints no annotations): which exit each OS gave the page.
+    console.log(`[divider-lost-button-up] ${process.platform}: ${heard}`)
     return out
   }
 
