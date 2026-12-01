@@ -1,0 +1,134 @@
+[
+  {
+    "id": "proof-7",
+    "file": "src/main/agentProof.ts",
+    "find": "h.pids.includes(shellPid) && h.pids.length <= h.own",
+    "replace": "h.pids.includes(shellPid)",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "but counts more on the console than the shell"
+    ]
+  },
+  {
+    "id": "proof-9",
+    "file": "src/main/agentProof.ts",
+    "find": "token.epoch === s.epoch && !token.accepted && aloneOnConsole",
+    "replace": "!token.accepted && aloneOnConsole",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "asked at an earlier prompt, no line accepted there"
+    ]
+  },
+  {
+    "id": "proof-22",
+    "file": "src/main/agentProof.ts",
+    "find": "if (!h || h.shell || !view) return null",
+    "replace": "if (!h || !view) return null",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "proves no claim"
+    ]
+  },
+  {
+    "id": "proof-24",
+    "file": "src/main/agentProof.ts",
+    "find": "].filter((p) => group.some((r) => r.pid === p))",
+    "replace": "]",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "leading another group in the foreground"
+    ]
+  },
+  {
+    "id": "proof-25",
+    "file": "src/main/agentProof.ts",
+    "find": "    if (live.length !== 1) return null\n    const pid = live[0]",
+    "replace": "    if (live.length < 1) return null\n    const pid = live[0]",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "two live claims in the foreground group"
+    ]
+  },
+  {
+    "id": "proof-31",
+    "file": "src/main/agentProof.ts",
+    "find": "  if (live.length !== 1) return null\n  const claim",
+    "replace": "  if (live.length < 1) return null\n  const claim",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "two claims live on the console, both announces"
+    ]
+  },
+  {
+    "id": "proof-33",
+    "file": "src/main/agentProof.ts",
+    "find": "base.includes(p) || claim.snapshot!.includes(p)",
+    "replace": "claim.snapshot!.includes(p)",
+    "tests": [
+      "tests/electron/agentProof.test.ts",
+      "-t",
+      "away at the announce and back since"
+    ]
+  },
+  {
+    "id": "gate-8",
+    "file": "src/main/switchGate.ts",
+    "find": "const head = io.conpty === true ? m.tail : ''",
+    "replace": "const head = m.tail ?? ''",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "the prompt line its mark carries is no part of the rule"
+    ]
+  },
+  {
+    "id": "gate-9",
+    "file": "src/main/switchGate.ts",
+    "find": "if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'",
+    "replace": "if (head === null) return 'screen-mismatch'",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "a hooked mark carrying an empty prompt line"
+    ]
+  },
+  {
+    "id": "b-21",
+    "file": "src/main/switchGate.ts",
+    "find": "const afterOnly = line !== null && draft !== null && buf",
+    "replace": "const afterOnly = line !== null && buf",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "never after-cursor, whatever the line reads"
+    ]
+  },
+  {
+    "id": "p1-14",
+    "file": "src/main/switchGate.ts",
+    "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+    "replace": "return b && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "never empties it, nor one since the key"
+    ]
+  },
+  {
+    "id": "p1-15",
+    "file": "src/main/switchGate.ts",
+    "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+    "replace": "return b && since(b.at) && b.length === 0 ? '' : draft",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "never empties it, nor one since the key"
+    ]
+  }
+]

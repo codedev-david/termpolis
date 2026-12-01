@@ -1,0 +1,412 @@
+[
+ {
+  "id": "proof-7",
+  "file": "src/main/agentProof.ts",
+  "find": "h.pids.includes(shellPid) && h.pids.length <= h.own",
+  "replace": "h.pids.includes(shellPid)",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-9",
+  "file": "src/main/agentProof.ts",
+  "find": "token.epoch === s.epoch && !token.accepted && aloneOnConsole",
+  "replace": "!token.accepted && aloneOnConsole",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-13",
+  "file": "src/main/agentProof.ts",
+  "find": "!validPid(pid) || pid === shellPid || token.epoch !== s.epoch",
+  "replace": "!validPid(pid) || token.epoch !== s.epoch",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-22",
+  "file": "src/main/agentProof.ts",
+  "find": "if (!h || h.shell || !view) return null",
+  "replace": "if (!h || !view) return null",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-23",
+  "file": "src/main/agentProof.ts",
+  "find": "    if (h.fg === undefined) return null\n",
+  "replace": "\n",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-24",
+  "file": "src/main/agentProof.ts",
+  "find": "].filter((p) => group.some((r) => r.pid === p))",
+  "replace": "]",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-25",
+  "file": "src/main/agentProof.ts",
+  "find": "    if (live.length !== 1) return null\n    const pid = live[0]",
+  "replace": "    if (live.length < 1) return null\n    const pid = live[0]",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-31",
+  "file": "src/main/agentProof.ts",
+  "find": "  if (live.length !== 1) return null\n  const claim",
+  "replace": "  if (live.length < 1) return null\n  const claim",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "proof-33",
+  "file": "src/main/agentProof.ts",
+  "find": "base.includes(p) || claim.snapshot!.includes(p)",
+  "replace": "claim.snapshot!.includes(p)",
+  "tests": [
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/terminalManagerBranches.test.ts",
+   "tests/electron/mainIpcTerminal.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "gate-8",
+  "file": "src/main/switchGate.ts",
+  "find": "const head = io.conpty === true ? m.tail : ''",
+  "replace": "const head = m.tail ?? ''",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "gate-9",
+  "file": "src/main/switchGate.ts",
+  "find": "if (head === null || (io.conpty === true && head === '')) return 'screen-mismatch'",
+  "replace": "if (head === null) return 'screen-mismatch'",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "gate-10",
+  "file": "src/main/switchGate.ts",
+  "find": "line.oneLine && line.text.startsWith(head) :",
+  "replace": "line.oneLine :",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "gate-15",
+  "file": "src/main/switchGate.ts",
+  "find": "ch === '\\r' || ch === '\\n' || ch === '\\x15' || ch === '\\x1b' || ch === '\\x03'",
+  "replace": "ch === '\\r' || ch === '\\n'",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "spawn-16",
+  "file": "src/main/shellIntegration.ts",
+  "find": "kind === 'bash' ? [...added, ...own] : [...own, ...added]",
+  "replace": "[...own, ...added]",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/shellIntegration.test.ts",
+   "tests/electron/realPtyHarness.test.ts",
+   "tests/electron/shellIntegrationSpawn.test.ts"
+  ]
+ },
+ {
+  "id": "b-2",
+  "file": "src/main/switchGate.ts",
+  "find": "const b = draft === null || typedAt === null ? null : lastBufferMark(out.raw)",
+  "replace": "const b = typedAt === null ? null : lastBufferMark(out.raw)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "b-4",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at >= m.at - 1) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "b-12",
+  "file": "src/main/switchGate.ts",
+  "find": "(line.after === '' || bufEnds)",
+  "replace": "(line.after === '' || buf !== null)",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "b-21",
+  "file": "src/main/switchGate.ts",
+  "find": "const afterOnly = line !== null && draft !== null && buf",
+  "replace": "const afterOnly = line !== null && buf",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "b-44",
+  "file": "src/main/accountSwitch.ts",
+  "find": "'screen-mismatch', 'after-cursor', 'after-cursor-zsh',",
+  "replace": "'screen-mismatch', 'after-cursor-zsh',",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/limitLook.test.ts",
+   "tests/lib/accountSwitchCopy.test.ts"
+  ]
+ },
+ {
+  "id": "b-44z",
+  "file": "src/main/accountSwitch.ts",
+  "find": "'after-cursor', 'after-cursor-zsh', 'after-cursor-fish',",
+  "replace": "'after-cursor', 'after-cursor-fish',",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/limitLook.test.ts",
+   "tests/lib/accountSwitchCopy.test.ts"
+  ]
+ },
+ {
+  "id": "b-44f",
+  "file": "src/main/accountSwitch.ts",
+  "find": "'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh',",
+  "replace": "'after-cursor-zsh', 'after-cursor-pwsh',",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/limitLook.test.ts",
+   "tests/lib/accountSwitchCopy.test.ts"
+  ]
+ },
+ {
+  "id": "b-44p",
+  "file": "src/main/accountSwitch.ts",
+  "find": "'after-cursor-fish', 'after-cursor-pwsh', 'mark-stale',",
+  "replace": "'after-cursor-fish', 'mark-stale',",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/limitLook.test.ts",
+   "tests/lib/accountSwitchCopy.test.ts"
+  ]
+ },
+ {
+  "id": "p1-12",
+  "file": "src/main/switchGate.ts",
+  "find": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at > m.at) ? b : null",
+  "replace": "const buf = fresh && (io.shell?.(id) === 'zsh' ? !takenAfter(out.raw, b!.at) : b!.at >= m.at) ? b : null",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "p1-14",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return b && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ },
+ {
+  "id": "p1-15",
+  "file": "src/main/switchGate.ts",
+  "find": "return b && since(b.at) && !takenAfter(out.raw, b.at) && b.length === 0 ? '' : draft",
+  "replace": "return b && since(b.at) && b.length === 0 ? '' : draft",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/holdcR7Probes.test.ts",
+   "tests/electron/agentProof.test.ts",
+   "tests/electron/accountSwitch.test.ts",
+   "tests/electron/switchExitEvidence.test.ts",
+   "tests/electron/accountsSwitchIpc.test.ts",
+   "tests/electron/accountsChooserE2eMock.test.ts",
+   "tests/electron/limitLook.test.ts"
+  ]
+ }
+]
