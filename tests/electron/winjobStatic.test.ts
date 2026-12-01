@@ -31,9 +31,12 @@
 //          with no `##`, no line splice, no digraph or trigraph, no escapes, and no merged string that spells a
 //          name on the deny list;
 //        - binding.gyp is exactly the reviewed object: no include folders, defines past the fixed four, forced
-//          includes or flags but /we4047 and /we4024, which make MSVC refuse a pointer passed as a number, so a
-//          shadowed information class also fails the build (node-gyp's own node and Windows SDK header folders are
-//          the toolchain's);
+//          includes or flags but /we4047 and /we4024 (node-gyp's own node and Windows SDK header folders are the
+//          toolchain's). The two flags make MSVC refuse a pointer used as a number, such as a
+//          `struct data *napi_ok = NULL;` shadow compared with a status or a pointer passed as an exit code; a
+//          pointer passed as an information class needs no flag, since that already fails as C2440;
+//        - every number is a plain integer (hex or decimal, an optional u/l/ll suffix) or a plain decimal such as
+//          1.0, so no pp-number like `0x0e+CloseHandle` can hide a name from the audit (MSVC reads it as 0x0e +);
 //        - each job information class is the one named constant its call needs, never a number or a cast;
 //        - OpenProcess asks for exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE;
 //      and the deny list below still runs over the raw text (comments included) and over winJob.ts.
@@ -859,8 +862,9 @@ const flat = (text: string): string => lex(text).tokens.map(spell).join('')
 // binding.gyp, exactly as reviewed. node-gyp adds node's own header folders; this file may add nothing a compiler
 // reads: no include folder that could put another windows.h or node_api.h first, no define past the fixed four
 // (a define can rename any name), no forced include, library or second source, and no flag but the two that make
-// MSVC warnings C4047 and C4024 errors (R4a fix 3, R1 part B): a pointer passed where the information class, a
-// number, goes (a shadowed JobObjectBasicAccountingInformation) then fails the build, whatever the audit sees.
+// MSVC warnings C4047 and C4024 errors (R4a fix 3, R1 part B): a pointer used as a number (a shadowed napi_ok
+// compared with a status, or a shadowed kRunCancelledExitCode passed as TerminateJobObject's exit code) then fails
+// the build, whatever the audit sees. A pointer passed as the information class needs no flag: that is C2440.
 const GYP = {
   targets: [
     {
@@ -1005,6 +1009,7 @@ describe('the allow-list catches each way round it (self-check)', () => {
   const ASSIGN = '  result = AssignProcessToJobObject(job->handle, process) ? 0 : GetLastError();'
   const UNPINNED = (name: string): RegExp => new RegExp(`an unpinned use of ${name}: `)
   const MISSING = (name: string): RegExp => new RegExp(`a pinned use of ${name} is missing: `)
+  const NOT_PLAIN = (number: string): RegExp => new RegExp(`a number that is not a plain integer or decimal literal: ${number}$`)
   // Each case: what it is, the text it replaces, its replacement, and (optionally) what a problem it adds must say.
   const cases: Array<[string, string, string, RegExp?]> = [
     // Round 3: what the line scan let through.
@@ -1119,10 +1124,39 @@ ${TAG}`,
     ['a pinned use removed (the process handle never closed)', '  CloseHandle(process);\n', '', MISSING('CloseHandle')],
     ['a pinned use moved (the process handle closed before the assign)', `${ASSIGN}\n  CloseHandle(process);`,
       `  CloseHandle(process);\n${ASSIGN}`, UNPINNED('CloseHandle')],
+    // R4a fix 4 (review BLOCKING 1): a pp-number runs on through `e+`, so `0x0e+CloseHandle` was one number token and
+    // hid the call from every name check, while MSVC builds it as `0x0e + CloseHandle(...)`.
+    ['a call hidden in a hex pp-number (0x0e+CloseHandle, the job handle closed twice)', '    CloseHandle(job->handle);\n',
+      '    CloseHandle(job->handle);\n    0x0e+CloseHandle(job->handle);\n', NOT_PLAIN('0x0e\\+CloseHandle')],
+    ['a call hidden in a decimal pp-number (1e+CloseHandle)', '    CloseHandle(job->handle);\n',
+      '    CloseHandle(job->handle);\n    1e+CloseHandle(job->handle);\n', NOT_PLAIN('1e\\+CloseHandle')],
+    ['a call hidden in a pp-number that starts with a point (.0e+CloseHandle)', '    CloseHandle(job->handle);\n',
+      '    CloseHandle(job->handle);\n    .0e+CloseHandle(job->handle);\n', NOT_PLAIN('\\.0e\\+CloseHandle')],
+    ['a call hidden in a hex pp-number (0x0e+TerminateJobObject in finalize_job)', '  RunJob* job = (RunJob*)data;\n  (void)env;',
+      '  RunJob* job = (RunJob*)data;\n  0x0e+TerminateJobObject(job->handle, 1);\n  (void)env;', NOT_PLAIN('0x0e\\+TerminateJobObject')],
+    // R4a fix 4 (review IMPORTANT 1): the pin is a multiset, so a use repeated in a pinned context, or one of several
+    // uses in the same context removed, is refused; a compare of sets would let both through.
+    ['pin: a pinned use repeated in its own context (the job freed twice)', '  HeapFree(GetProcessHeap(), 0, job);\n}',
+      '  HeapFree(GetProcessHeap(), 0, job);\n  HeapFree(GetProcessHeap(), 0, job);\n}', UNPINNED('HeapFree')],
+    ['pin: one of several pinned uses in the same context removed (a limits failure that carries on)',
+      '    return throw_win32(env, "ERR_WINJOB_LIMITS", "SetInformationJobObject failed", error);\n', '', MISSING('throw_win32')],
     // ...while a ?: in an initializer is read as part of the declaration, so a declarator after it is still seen.
     ['pin: a shadow declared after a comma that follows a ?: in an initializer', '  DWORD pid;',
       '  DWORD pid = 1 ? 2 : 3, JobObjectBasicAccountingInformation = 3;', /shadow\): JobObjectBasicAccountingInformation/],
   ]
+
+  // R4a fix 4: the number rule allows each plain form winjob.c uses (and the plain suffixes) and nothing else.
+  const numberProblems = (text: string): string[] => lex(text).problems.filter((p) => p.startsWith('a number'))
+  it('pin: every plain integer and decimal form is allowed', () => {
+    for (const plain of ['0', '8', '4294967295', '0x20005450', '0x7465726d706f6c69ULL', '1.0', '4294967295.0', '1u', '1l', '1ll', '1ull', '1LLU', '0XFFul']) {
+      expect(numberProblems(`x = ${plain};`), plain).toEqual([])
+    }
+  })
+  it('refuses any other number (an exponent, a float suffix, a lone point, a stray letter)', () => {
+    for (const other of ['1e5', '1e+5', '1E-5', '0x1p3', '0x0e+x', '1.0f', '1.', '.5', '1.0e+0', '1lul', '0xg', '1_000']) {
+      expect(numberProblems(`x = ${other};`), other).toEqual([`a number that is not a plain integer or decimal literal: ${other}`])
+    }
+  })
 
   it.each(cases)('%s', (_what, find, replace, says) => {
     const added = auditC(mutate(find, replace)).filter((p) => !base.has(p))
