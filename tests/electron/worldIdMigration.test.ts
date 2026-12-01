@@ -52,7 +52,7 @@ describe('idRenames', () => {
     expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-root': 'b-u123abc', 'd-src-a-b': 'd-src-a-b--afd7a8' })
   })
 
-  it('moves an id between collision forms both ways, and leaves a part whose plain name changed with the same files', () => {
+  it('moves an id between collision forms both ways, and a part whose plain name changed with the same files (FLOORSTAB)', () => {
     const prev = doc({
       buildings: [B('b-src-q--x-2', 'd', ['q/b/x.ts']), B('b-src-main--a', 'd', ['m/a.ts']), B('b-old-name', 'd', ['n.ts'])]
     })
@@ -61,7 +61,11 @@ describe('idRenames', () => {
       { id: 'b-src-main', districtId: 'd', members: ['m/a.ts'] },
       { id: 'b-new-name', districtId: 'd', members: ['n.ts'] }
     ])
-    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-src-q--x-2': 'b-src-q--x--0a1b2c', 'b-src-main--a': 'b-src-main' })
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({
+      'b-src-q--x-2': 'b-src-q--x--0a1b2c',
+      'b-src-main--a': 'b-src-main',
+      'b-old-name': 'b-new-name'
+    })
   })
 
   it('pairs nothing when two vanished or two new parts share a key, or a vanished part has no match', () => {
@@ -221,5 +225,93 @@ describe('copyClaims', () => {
     const out = copyClaims(byItem, new Map([['b-root', 'b-u1'], ['b-x-2', 'b-x--abcdef']]))
     expect({ ...out }).toEqual({ ...byItem, 'b-u1': [c('both'), c('old')], 'b-x--abcdef': [c('alone')] })
     expect(byItem['b-u1']).toEqual([c('both')]) // the input is left as it was
+  })
+})
+
+// FLOORSTAB: a building whose files mostly stay but whose id moves (a new file re-anchored it) is the same part, so it
+// keeps its id's state: floors, position, notes, names. It takes the previous building holding most of its surviving files,
+// when that is more than half of them, that building's id is gone, and no other new building claimed it first.
+describe('idRenames: a building that keeps most of its files under a new id (FLOORSTAB)', () => {
+  const z = (n: number): string[] => Array.from({ length: n }, (_, i) => `src/zbig/f${i}.ts`)
+
+  it('moves a building whose id changed when it gained a file to its new id', () => {
+    const prev = doc({ buildings: [B('b-src-zbig', 'd', z(3)), B('b-m', 'd', ['src/m/a.ts'])] })
+    const g = grouping([
+      { id: 'b-src', districtId: 'd', members: [...z(3), 'src/zc/extra.ts'] },
+      { id: 'b-m', districtId: 'd', members: ['src/m/a.ts'] }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-src-zbig': 'b-src' })
+  })
+
+  it('needs more than half of the surviving files: exactly half moves nothing', () => {
+    const prev = doc({
+      buildings: [B('b-p', 'd', ['a.ts', 'b.ts']), B('b-q', 'd', ['c.ts', 'd.ts']), B('b-r', 'd', ['e.ts', 'f.ts']), B('b-s', 'd', ['g.ts'])]
+    })
+    const g = grouping([
+      { id: 'b-half', districtId: 'd', members: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'new.ts'] },
+      { id: 'b-most', districtId: 'd', members: ['e.ts', 'f.ts', 'g.ts'] }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-r': 'b-most' })
+  })
+
+  it('gives each previous id to one building only, the one that took most of its files', () => {
+    const prev = doc({ buildings: [B('b-old', 'd', z(10))] })
+    const g = grouping([
+      { id: 'b-a', districtId: 'd', members: z(10).slice(0, 4) },
+      { id: 'b-b', districtId: 'd', members: z(10).slice(4) }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-old': 'b-b' })
+  })
+
+  it('gives a previous id two new buildings take alike to the first of them', () => {
+    const prev = doc({ buildings: [B('b-old', 'd', ['a.ts', 'b.ts', 'c.ts', 'd.ts'])] })
+    const g = grouping([
+      { id: 'b-two', districtId: 'd', members: ['c.ts', 'd.ts'] },
+      { id: 'b-one', districtId: 'd', members: ['a.ts', 'b.ts'] }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-old': 'b-one' })
+  })
+
+  it('moves a district whose id changed with most of its files, by the same rule', () => {
+    const prev = doc({
+      buildings: [B('b-x', 'd-src-y', ['src/x/f0.ts']), B('b-y', 'd-src-y', ['src/y/f0.ts', 'src/y/f1.ts']), B('b-a', 'd-src-a', ['src/a/f0.ts'])],
+      districts: [D('d-src-y', ['b-x', 'b-y']), D('d-src-a', ['b-a'])]
+    })
+    const g = grouping([
+      { id: 'b-x', districtId: 'd-src-x', members: ['src/x/f0.ts'] },
+      { id: 'b-x2', districtId: 'd-src-x', members: ['src/x/f2.ts'] },
+      { id: 'b-y', districtId: 'd-src-x', members: ['src/y/f0.ts', 'src/y/f1.ts'] },
+      { id: 'b-a', districtId: 'd-src-a', members: ['src/a/f0.ts'] }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'd-src-y': 'd-src-x' })
+  })
+
+  it('never moves a building that is still there: a part split from it is a new part', () => {
+    const prev = doc({ buildings: [B('b-p', 'd', ['a.ts', 'b.ts', 'c.ts', 'd.ts']), B('b-src-zbig', 'd', z(3))] })
+    const g = grouping([
+      { id: 'b-p', districtId: 'd', members: ['a.ts', 'b.ts'] },
+      { id: 'b-split', districtId: 'd', members: ['c.ts', 'd.ts', 'e.ts'] },
+      { id: 'b-src', districtId: 'd', members: [...z(3), 'x.ts'] }
+    ])
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-src-zbig': 'b-src' })
+  })
+
+  it('pairs the same files first, then the rest by most files, and moves the lines between moved ends', () => {
+    const prev = doc({
+      buildings: [B('b-x-2', 'd', ['x.ts']), B('b-src-zbig', 'd', z(3))],
+      edges: [E('b-x-2', 'b-src-zbig')]
+    })
+    const g = grouping(
+      [
+        { id: 'b-x--0a1b2c', districtId: 'd', members: ['x.ts'] },
+        { id: 'b-src', districtId: 'd', members: [...z(2), 'y.ts'] }
+      ],
+      [{ from: 'b-x--0a1b2c', to: 'b-src' }]
+    )
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({
+      'b-x-2': 'b-x--0a1b2c',
+      'b-src-zbig': 'b-src',
+      [edgeId({ from: 'b-x-2', to: 'b-src-zbig' })]: edgeId({ from: 'b-x--0a1b2c', to: 'b-src' })
+    })
   })
 })

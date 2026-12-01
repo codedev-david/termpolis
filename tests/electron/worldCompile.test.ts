@@ -32,6 +32,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWorldStore } from '../../src/main/world/worldStore'
+import { renameDoc } from '../../src/main/world/idMigration'
 /** A cited field, as the model must answer it. */const F = (value: unknown, ev = 'E1'): { value: unknown; evidence: string[] } => ({ value, evidence: [ev] })
 
 const ROOT = '/repo'
@@ -2360,5 +2361,64 @@ describe('FLOORSTAB: a file that stays keeps its floor through a compile', () =>
     expect(again.buildings.map((b) => b.id)).not.toContain(was.id)
     expect(now.members).toEqual(expect.arrayContaining(zbig))
     expectHeld(was, now)
+    // It is the same part under a new id, so it stays where it stood on the map too.
+    expect(now.districtId).toBe(was.districtId)
+    expect(again.layout.positions[now.id]).toEqual(doc.layout.positions[was.id])
+  })
+
+  it('a district that an add re-anchors keeps its place, and so do the buildings it already had', async () => {
+    // Eleven four-file folders, x (two files) and y (three) are 13 folders for 12 districts, so x, which imports y, folds
+    // into d-src-y. Two more files in x make y the smaller, so y folds into x: the same district takes the id d-src-x.
+    // src/zz goes in the same compile and frees a lower slot on the map, which a district new to the map would take.
+    const files: Record<string, string> = {}
+    for (const c of 'abcdefghijk') for (let i = 0; i < 4; i++) files[`src/${c}${c}/f${i}.ts`] = SRC
+    for (const f of ['src/x/f1.ts', 'src/y/f0.ts', 'src/y/f1.ts', 'src/y/f2.ts']) files[f] = SRC
+    files['src/x/f0.ts'] = "import { v } from '../y/f0'\n"
+    const imports = { 'src/x/f0.ts': ['../y/f0'] }
+    const before: Record<string, string> = { ...files }
+    for (let i = 0; i < 4; i++) before[`src/zz/f${i}.ts`] = SRC
+    const after: Record<string, string> = { ...files, 'src/x/f2.ts': SRC, 'src/x/f3.ts': SRC }
+    const doc = await compileWorld({ snap: snapOf(before, imports), projectKey: 'anchor', head: HEAD, previous: null }, mkDeps(before, { glob: async () => [] }))
+    const again = await compileWorld({ snap: snapOf(after, imports), projectKey: 'anchor', head: HEAD, previous: doc }, mkDeps(after, { glob: async () => [] }))
+    expectValid(again)
+    const ids = (d: WorldDoc): string[] => d.districts.map((x) => x.id)
+    expect(ids(doc)).toContain('d-src-y')
+    expect(ids(doc)).not.toContain('d-src-x')
+    expect(ids(again)).toContain('d-src-x')
+    expect(ids(again)).not.toContain('d-src-y')
+    expect(again.layout.positions['d-src-x']).toEqual(doc.layout.positions['d-src-y'])
+    const had = doc.buildings.filter((b) => b.districtId === 'd-src-y')
+    expect(had.map((b) => b.members).flat().sort()).toEqual(['src/x/f0.ts', 'src/x/f1.ts', 'src/y/f0.ts', 'src/y/f1.ts', 'src/y/f2.ts'])
+    for (const b of had) {
+      expect(again.buildings.find((x) => x.id === b.id)?.districtId).toBe('d-src-x')
+      expect(again.layout.positions[b.id]).toEqual(doc.layout.positions[b.id])
+    }
+  })
+
+  it('a building whose plain id changed with the same files keeps its place, notes and floors, and is labelled again', async () => {
+    const person = { text: 'Confirmed by a person', state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'confirmed in Lumopolis' }] }
+    // Two files in a sub-folder of their district are one building (b-src-app-core); in the district's own folder each
+    // file would be a building of its own.
+    const files: Record<string, string> = { 'src/app/core/head.ts': SRC, 'src/app/core/tail.ts': SRC, 'src/other.ts': SRC }
+    const doc = await compileFloors(files, null)
+    const was = holding(doc, 'src/app/core/head.ts')
+    expect([...was.members].sort()).toEqual(['src/app/core/head.ts', 'src/app/core/tail.ts'])
+    // The same world, saved when the part had another plain name, with its floors named by a model.
+    const OLD = 'b-old-name'
+    const renamed = renameDoc(doc, new Map([[was.id, OLD]]))
+    const floors = was.floors.map((f, i) => ({ ...f, name: `Storey ${'AB'[i]}` }))
+    expect(floors.length).toBe(2)
+    const old: WorldDoc = { ...renamed, buildings: renamed.buildings.map((b) => (b.id === OLD ? { ...b, name: 'Launcher', floors } : b)) }
+    const copyAnnotations = vi.fn(async (_renames: Record<string, string>) => undefined)
+    const again = await compileFloors(files, old, [], { annotations: async () => ({ [OLD]: [person] }), copyAnnotations })
+    expectValid(again)
+    expect(copyAnnotations).toHaveBeenCalledWith({ [OLD]: was.id })
+    const now = holding(again, 'src/app/core/head.ts')
+    expect(now.id).toBe(was.id)
+    expect(now.claims.slice(-1)[0]).toEqual(person)
+    expect(again.layout.positions[was.id]).toEqual(old.layout.positions[OLD])
+    expect(now.floors).toEqual(floors)
+    // Labelled again: the name it had under the old id is not carried over.
+    expect(now.name).toBe(was.name)
   })
 })
