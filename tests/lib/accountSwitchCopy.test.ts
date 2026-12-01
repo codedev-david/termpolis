@@ -70,3 +70,24 @@ describe('the after-cursor copy (HOLD-C R8 option (b))', () => {
     for (const [other, w] of Object.entries(WAY)) if (other !== code) expect(card.now, other).not.toContain(w)
   })
 })
+
+// HOLD-C R8, the key-handler slice (the lead's condition 4): PowerShell offered to say what its line is and didn't answer within the prompt
+// report's ceiling. The after-cursor family's words, PowerShell's way out, pinned word for word.
+describe('the no-buffer-report copy (HOLD-C R8 key-handler slice)', () => {
+  const SAYS = "Termpolis can't switch this agent: the shell is showing text after the cursor, such as a suggestion from your history, and "
+    + "PowerShell didn't say in time whether it is part of the line. Press Try again. If it's refused again, quit the agent and start it again "
+    + 'on the other account. To let Termpolis switch it for you, turn off PSReadLine predictions (Set-PSReadLineOption -PredictionSource None).'
+  const run = {
+    agent: 'claude' as const,
+    from: endpoint({ id: 'acc_a', agent: 'claude', label: 'personal' } as never),
+    to: endpoint({ id: 'acc_b', agent: 'claude', label: 'codedev' } as never),
+  }
+
+  it('says why the switch stopped and what to do, in the after-cursor family\'s words', () => {
+    expect(REFUSAL_SAYS['no-buffer-report']).toBe(SAYS)
+    expect(refusalWords({ refusal: 'no-buffer-report' })).toBe(SAYS)
+    const card = cardFor({ kind: 'unknown-exit', refusal: 'no-buffer-report' }, run, false)!
+    expect(card.now).toContain(SAYS)
+    expect(REFUSAL_SAYS['no-buffer-report']).toContain(REFUSAL_SAYS['after-cursor-pwsh']!.slice(-100))
+  })
+})

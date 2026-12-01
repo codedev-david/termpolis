@@ -381,6 +381,9 @@ export type SwitchRefusal =
   | 'after-cursor-fish'
   /** As 'after-cursor', in PowerShell (PSReadLine's predictions). */
   | 'after-cursor-pwsh'
+  /** As 'after-cursor-pwsh', where PSReadLine offered to say what its line is (HOLD-C R8, the key-handler slice) and its answer, a
+   *  buffer mark, did not come within the prompt report's ceiling (switchGate.ts MARK_WAIT_MS). */
+  | 'no-buffer-report'
   /** A shell that prints no accepted mark (bash before 4.4, macOS's own /bin/bash among them; PowerShell without PSReadLine). */
   | 'no-hook'
   /** The shell's screen never stayed quiet long enough to be read. */
@@ -437,6 +440,10 @@ export const REFUSAL_SAYS: Readonly<Partial<Record<SwitchRefusal, string>>> = {
   'after-cursor-zsh': `${AFTER_CURSOR} To let Termpolis switch it for you, use zsh 5.3 or later on this computer.`,
   'after-cursor-fish': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off autosuggestions (set -g fish_autosuggestion_enabled 0).`,
   'after-cursor-pwsh': `${AFTER_CURSOR} To let Termpolis switch it for you, turn off PSReadLine predictions (Set-PSReadLineOption -PredictionSource None).`,
+  // HOLD-C R8, the key-handler slice (the lead's condition 4): the after-cursor family's words, for PowerShell's answer not coming in time.
+  'no-buffer-report': "Termpolis can't switch this agent: the shell is showing text after the cursor, such as a suggestion from your history, "
+    + "and PowerShell didn't say in time whether it is part of the line. Press Try again. If it's refused again, quit the agent and start it "
+    + 'again on the other account. To let Termpolis switch it for you, turn off PSReadLine predictions (Set-PSReadLineOption -PredictionSource None).',
 }
 
 /** The sentences a card adds for a gate's refusal and for what its keys left typed (H7-6); '' for neither. */

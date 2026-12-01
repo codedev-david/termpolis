@@ -35,6 +35,8 @@ import {
   ZSH_LUMOPOLIS_FUNCTION,
   FISH_INTEGRATION_SCRIPT,
   lumopolisWay,
+  BUFFER_CHORD,
+  BUFFER_CHORD_KEYS,
 } from '../../src/main/shellIntegration'
 import { LUMOPOLIS_READY_SEQUENCE } from '../../src/shared/world/lumopolisCommand'
 
@@ -402,6 +404,67 @@ describe('POWERSHELL_INTEGRATION_SCRIPT', () => {
   it("calls through to the user's own prompt and survives it throwing", () => {
     expect(POWERSHELL_INTEGRATION_SCRIPT).toContain('__termpolis_inner_prompt')
     expect(POWERSHELL_INTEGRATION_SCRIPT).toMatch(/catch/)
+  })
+})
+
+// HOLD-C R8, the key-handler slice: the handler that answers the buffer chord, and the rules the lead set for it, each pinned on its own.
+// Their behaviour runs for real in the chord rows of tests/electron/accountsChooserE2eMock.test.ts (Windows PowerShell 5.1 and pwsh 7).
+describe('POWERSHELL_INTEGRATION_SCRIPT: the buffer chord handler (HOLD-C R8 key-handler slice)', () => {
+  const S = POWERSHELL_INTEGRATION_SCRIPT
+  const at = (text: string): number => {
+    const i = S.indexOf(text)
+    expect(i, text).toBeGreaterThanOrEqual(0)
+    return i
+  }
+  const BIND = `Set-PSReadLineKeyHandler -Chord '${BUFFER_CHORD}' -BriefDescription TermpolisBuffer`
+
+  it('the chord is xterm\'s Ctrl+Alt+Shift+F12, its parts compared sorted and in lower case', () => {
+    expect(BUFFER_CHORD).toBe('Ctrl+Alt+Shift+F12')
+    expect(BUFFER_CHORD_KEYS).toBe('\x1b[24;8~')
+    expect(S).toContain("-join '+') -eq 'alt+ctrl+f12+shift') { return \"$($k.Function)\" }")
+    expect(S).toContain('foreach ($k in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore))')
+  })
+
+  it('registered once, here only: in full language, with PSReadLine\'s line reader and both its commands, and nothing bound to the chord', () => {
+    expect(S.split('Set-PSReadLineKeyHandler -Chord').length - 1).toBe(1)
+    const gate = at("if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path Function:\\PSConsoleHostReadLine) -and\n" +
+      '        (Get-Command Set-PSReadLineKeyHandler -ErrorAction Ignore) -and (Get-Command Get-PSReadLineKeyHandler -ErrorAction Ignore)) {')
+    const free = at('if ($null -eq (__termpolis_chord_owner)) {')
+    const bind = at(BIND)
+    expect(gate).toBeLessThan(free)
+    expect(free).toBeLessThan(bind)
+    // After PSReadLine's line reader is wrapped (the accepted marks), so ";HB" is only ever said with ";H".
+    expect(at('function global:PSConsoleHostReadLine')).toBeLessThan(gate)
+    for (const other of [BASH_RCFILE, ZSH_ZSHRC, ZSH_ZSHENV, ZSH_ZPROFILE, ZSH_ZLOGIN, FISH_INTEGRATION_SCRIPT, FISH_VENDOR_SCRIPT, CMD_LUMOPOLIS_MACROS]) {
+      expect(other).not.toMatch(/F12|PSReadLineKeyHandler|__termpolis_bk|;HB/)
+    }
+  })
+
+  it('never takes the person\'s binding: nothing removed, and the chord bound only while no handler has it', () => {
+    expect(S).not.toMatch(/Remove-PSReadLineKeyHandler/)
+    expect(S.slice(at('if ($null -eq (__termpolis_chord_owner)) {'), at(BIND))).toBe('if ($null -eq (__termpolis_chord_owner)) {\n        ')
+  })
+
+  it('reports only: the handler reads the line and writes the buffer mark under the prompt marks\' nonce, and changes nothing', () => {
+    const block = S.slice(at(BIND), at("$global:__termpolis_bk = (__termpolis_chord_owner) -eq 'TermpolisBuffer'"))
+    expect(block).toContain('[Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$l, [ref]$c)')
+    expect(block).toContain('[Console]::Write("$([char]27)]7378;$script:__termpolis_pn;B;$c;$($l.Length)$([char]7)")')
+    expect(block.match(/PSConsoleReadLine\]::\w+/g)).toEqual(['PSConsoleReadLine]::GetBufferState'])
+    expect(block).not.toMatch(/Insert|Replace|Delete|Revert|Accept|SetCursor|Undo|Kill|Clear/)
+  })
+
+  it('the prompt mark says ";HB" only while the chord is still the handler\'s, its $Error trimmed back; anything wrong refuses (no ";HB")', () => {
+    expect(S).toContain("try { if ((__termpolis_chord_owner) -eq 'TermpolisBuffer') { $h = ';HB' } } catch { }")
+    expect(S.split("$h = ';HB'").length - 1).toBe(1)
+    expect(at('if ($global:__termpolis_bk) {')).toBeLessThan(at("$h = ';HB'"))
+    expect(S).toContain('while ($global:Error.Count -gt $en) { $global:Error.RemoveAt(0) }')
+    expect(S).toContain('$h = "$h;$t"')
+    // The registration's own: off until proven, off on any throw, $Error back to its count, its variable gone.
+    expect(at('$global:__termpolis_bk = $false\n  $__termpolis_en = $global:Error.Count')).toBeLessThan(at(BIND))
+    expect(S).toContain('} catch { $global:__termpolis_bk = $false }\n  while ($global:Error.Count -gt $__termpolis_en) { $global:Error.RemoveAt(0) }\n' +
+      '  Remove-Variable __termpolis_en -ErrorAction SilentlyContinue\n')
+    // No program runs in it: $LASTEXITCODE is never set by it.
+    expect(S.slice(at('$global:__termpolis_bk = $false'), at('Remove-Variable __termpolis_en'))).not.toMatch(/LASTEXITCODE|&\s*\$|Start-Process|\.exe/)
   })
 })
 

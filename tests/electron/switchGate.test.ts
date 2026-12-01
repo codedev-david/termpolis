@@ -16,7 +16,7 @@ import { runAgyStep } from '../../src/main/agySwitch'
 import { noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
 import { promptLatest } from '../../src/main/mcpServer'
-import { ACCEPT_MARK, BUF_MARK_HEAD, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
+import { ACCEPT_MARK, BUFFER_CHORD_KEYS, BUF_MARK_HEAD, CONT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, PROMPT_MARK_ST, PROMPT_NONCE_CHARS, createPromptMarkFilter, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
 import { FRESH_TRIES, MARK_WAIT_MS, QUIET_MS, SETTLE_MAX_MS, afterCursorFor, afterMark, lineEntered, markFloor, markLatest, nextDraft, promptRule, shellUnhooked, switchGate } from '../../src/main/switchGate'
 import { CLEAR_BOX_KEYS, EXIT_COMMAND, LINE_CLEAR, NO_HOOK_WHY, REFUSAL_SAYS } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome } from '../../src/shared/accountSwitch'
@@ -30,6 +30,13 @@ import type { TermScript } from './_switchTerminal'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import { mulberry32 } from './_transcriptFixture'
+import { Terminal as HeadlessTerminal } from '@xterm/headless'
+import { plain } from '../../src/main/accountSwitch'
+import { appendOutput, readOutput, readOutputFrom, replayPreamble } from '../../src/main/terminalOutputBuffer'
+import type { OutputBuffers } from '../../src/main/terminalOutputBuffer'
+import { signInText } from '../../src/shared/signInScreens'
+import { screenOf } from '../../src/shared/terminalScreen'
+import { stripAnsi } from '../../src/renderer/src/lib/exportTerminal'
 
 const E = '\x1b'
 const ESC = '\x1b'
@@ -1540,12 +1547,12 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
 
   it('a mark\'s suffix: ";H", ";H;" and a prompt line with no control character, ";C" or ";2"; anything else is void, split over chunks or not', () => {
     // cmd's old folder mark (";P;") is void since R7 H7-3: cmd's marks authorize nothing.
-    for (const bad of [';X', ';HH', ';C;', ';P;', ';P', ';Px', ';P;C:\\x', `;H;a${'\x01'}b`, ';2;', ';22', ';h', ';c', 'H']) {
+    for (const bad of [';X', ';HH', ';C;', ';P;', ';P', ';Px', ';P;C:\\x', `;H;a${'\x01'}b`, ';2;', ';22', ';h', ';c', 'H', ';HBx', ';HBB', ';Hb', ';BH', `;HB;a${'\x01'}b`]) {
       const g = createPromptMarkFilter(nonce)
       expect(g.push(`${E}]7378;${nonce}${bad}\x07`) + g.flush(), JSON.stringify(bad)).toContain(`${E}]7379;`)
       expect(g.state().marks, JSON.stringify(bad)).toBe(0)
     }
-    for (const good of [';H\x07', ';C\x07', ';2\x07', `;H;PS D:\\x y> ${E}\\`, ';H;\x07']) {
+    for (const good of [';H\x07', ';C\x07', ';2\x07', `;H;PS D:\\x y> ${E}\\`, ';H;\x07', ';HB\x07', `;HB;PS D:\\x y> ${E}\\`, ';HB;\x07']) {
       const text = 'a' + `${E}]7378;${nonce}${good}` + 'b'
       for (let cut = 0; cut <= text.length; cut++) {
         const g = createPromptMarkFilter(nonce)
@@ -1560,7 +1567,7 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
     expect(h.push(`po>${E}\\`)).toBe(PROMPT_MARK_HEAD + ';H;C:\\repo>' + `${E}\\`)
     const k = createPromptMarkFilter(nonce)
     expect(k.push(`${E}]7378;${nonce};Q`)).toContain(`${E}]7379;`)
-    for (const open of [';Xyzw', ';P;C:', `;H;a${'\x01'}bc`]) {
+    for (const open of [';Xyzw', ';P;C:', `;H;a${'\x01'}bc`, ';HBxy', `;HB;a${'\x01'}bc`]) {
       const g = createPromptMarkFilter(nonce)
       expect(g.push(`${E}]7378;${nonce}${open}`), JSON.stringify(open)).toContain(`${E}]7379;`)
     }
@@ -1571,15 +1578,20 @@ describe('the prompt mark filter (terminalManager.ts, H4-3)', () => {
   it('lastPromptMark reads a prompt line\'s mark to its BEL or ST, whichever comes first; a cut one gives no line (H7-1)', () => {
     const H = PROMPT_MARK_HEAD
     const bel = `${H};H;PS C:\\a> \x07`
-    expect(lastPromptMark('x' + bel)).toEqual({ at: 1, len: bel.length, hooked: true, tail: 'PS C:\\a> ' })
-    expect(lastPromptMark(bel + `b${E}\\`)).toEqual({ at: 0, len: bel.length, hooked: true, tail: 'PS C:\\a> ' })
+    expect(lastPromptMark('x' + bel)).toEqual({ at: 1, len: bel.length, hooked: true, buffer: false, tail: 'PS C:\\a> ' })
+    expect(lastPromptMark(bel + `b${E}\\`)).toEqual({ at: 0, len: bel.length, hooked: true, buffer: false, tail: 'PS C:\\a> ' })
     const st = `${H};H;C:\\a>${E}\\`
-    expect(lastPromptMark(st + 'b\x07')).toEqual({ at: 0, len: st.length, hooked: true, tail: 'C:\\a>' })
-    expect(lastPromptMark(`${H};H;C:\\a`)).toEqual({ at: 0, len: H.length + 2, hooked: true, tail: null })
-    expect(lastPromptMark(`${H};H;\x07`)).toEqual({ at: 0, len: H.length + 4, hooked: true, tail: '' })
-    expect(lastPromptMark(`${H};H\x07`)).toEqual({ at: 0, len: H.length + 3, hooked: true, tail: null })
-    expect(lastPromptMark(`${H}\x07`)).toEqual({ at: 0, len: H.length + 1, hooked: false, tail: null })
-    expect(lastPromptMark(H)).toEqual({ at: 0, len: H.length, hooked: false, tail: null })
+    expect(lastPromptMark(st + 'b\x07')).toEqual({ at: 0, len: st.length, hooked: true, buffer: false, tail: 'C:\\a>' })
+    expect(lastPromptMark(`${H};H;C:\\a`)).toEqual({ at: 0, len: H.length + 2, hooked: true, buffer: false, tail: null })
+    expect(lastPromptMark(`${H};H;\x07`)).toEqual({ at: 0, len: H.length + 4, hooked: true, buffer: false, tail: '' })
+    expect(lastPromptMark(`${H};H\x07`)).toEqual({ at: 0, len: H.length + 3, hooked: true, buffer: false, tail: null })
+    expect(lastPromptMark(`${H}\x07`)).toEqual({ at: 0, len: H.length + 1, hooked: false, buffer: false, tail: null })
+    expect(lastPromptMark(H)).toEqual({ at: 0, len: H.length, hooked: false, buffer: false, tail: null })
+    // ";HB": PowerShell's line reader answers the buffer chord (HOLD-C R8 key-handler slice), with its prompt line or without.
+    expect(lastPromptMark(`${H};HB\x07`)).toEqual({ at: 0, len: H.length + 4, hooked: true, buffer: true, tail: null })
+    expect(lastPromptMark(`x${H};HB;PS> \x07`)).toEqual({ at: 1, len: H.length + 9, hooked: true, buffer: true, tail: 'PS> ' })
+    expect(lastPromptMark(`${H};HB;C:\\a`)).toEqual({ at: 0, len: H.length + 3, hooked: true, buffer: true, tail: null })
+    expect(lastPromptMark(`${H};HB\x07` + 'x' + `${H};H\x07`)).toMatchObject({ hooked: true, buffer: false })
     expect(lastPromptMark('no mark')).toBeNull()
   })
 
@@ -2098,3 +2110,251 @@ describe('property: no byte reaches the pty without a fresh authorizer of its ki
 function pick3<T>(rnd: () => number, xs: readonly T[]): T {
   return xs[Math.floor(rnd() * xs.length)]
 }
+
+// HOLD-C R8, the key-handler slice: PSReadLine 2.2 and later draws a prediction after the cursor that the screen can't tell from the line,
+// so where the prompt mark offers it (`;HB`), the gate asks PSReadLine itself with the buffer chord, under a shell key's own checks, and
+// reads its answer, a buffer mark, as zsh's. The lead's conditions: never a key on a timeout (4); an answer counts under the nonce only
+// (3); it never shows where the prompt marks don't, and an answer from before the last key never counts, on a remount too (2).
+describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
+  const DIM = `${E}[2m`
+  const OFF = `${E}[0m`
+  const HISTORY = 'claude --resume ' + NEW_ID
+  const TYPING = 'claude --res'
+  const NONCE_HEX = '0123456789abcdef'.repeat(2)
+  /** A prompt whose mark offers the chord: PSReadLine's handler is Termpolis's (shellIntegration.ts POWERSHELL_INTEGRATION_SCRIPT). */
+  const OFFERED = PROMPT_MARK_HEAD + ';HB\x07'
+  const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
+  /** PSReadLine's true answer for `line`: the cursor at its end. */
+  const told = (line: string): string => bm([...line].length, [...line].length)
+  /** PSReadLine typing at a prediction from its history: each key drawn, the rest of the history's line dim after it, the cursor put
+   *  back; the chord answered with what `answer` gives for the line (null: never), the line unchanged. */
+  const pwsh = (answer: ((line: string) => string) | null, opts: Parameters<typeof probe>[1] = {}, initial = REPORT + 'PS> ' + OFFERED): Probe => {
+    let line = ''
+    return probe(initial, {
+      alone: () => true,
+      shell: 'pwsh',
+      ...opts,
+      onWrite: (key, raw) => {
+        if (key === BUFFER_CHORD_KEYS) return answer === null ? raw : raw + answer(line)
+        line += key
+        const rest = HISTORY.startsWith(line) ? HISTORY.slice(line.length) : ''
+        return raw + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+      },
+    })
+  }
+  const typeAll = async (gate: SwitchGate, text: string): Promise<boolean[]> => {
+    const went: boolean[] = []
+    for (const ch of text) went.push(await gate.write('shell', ch))
+    return went
+  }
+
+  it('the chord before each key a prediction follows, each key going on PSReadLine\'s answer; the chord is no key of the switch\'s', async () => {
+    for (const shell of ['pwsh', 'powershell'] as const) {
+      const p = pwsh(told, { shell })
+      const gate = gateOf(p.io)
+      expect(await typeAll(gate, TYPING), shell).toEqual(Array(TYPING.length).fill(true))
+      // The first key, at an empty line, goes as it is; every later one meets the prediction the one before drew.
+      expect(p.keys, shell).toEqual([...TYPING].flatMap((ch, i) => (i === 0 ? [ch] : [BUFFER_CHORD_KEYS, ch])))
+      // The chord leaves no draft and counts as no key written.
+      expect(gate.typed, shell).toBe(TYPING)
+      expect(gate.wrote, shell).toBe(TYPING.length)
+    }
+  })
+
+  it('no answer within the prompt report\'s ceiling (MARK_WAIT_MS): \'no-buffer-report\', the chord sent once, nothing typed after it (condition 4)', async () => {
+    let sentAt = -1
+    let p!: Probe
+    p = pwsh(() => {
+      sentAt = p.wiring.now()
+      return ''
+    })
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('no-buffer-report')
+    expect(p.keys).toEqual(['c', BUFFER_CHORD_KEYS])
+    expect(gate.typed).toBe('c')
+    expect(gate.wrote).toBe(1)
+    expect(sentAt).toBeGreaterThanOrEqual(0)
+    expect(p.wiring.now() - sentAt).toBeGreaterThan(0)
+    expect(p.wiring.now() - sentAt).toBeLessThanOrEqual(MARK_WAIT_MS)
+  })
+
+  it('the lease\'s deadline or the lease let go while the answer is waited for: no key, and the card\'s word for which (condition 4)', async () => {
+    // The deadline: the card says what the key waited on.
+    let deadline = Infinity
+    let q!: Probe
+    q = pwsh(() => {
+      deadline = q.wiring.now() + 120
+      return ''
+    })
+    const lease: GateLease = { held: () => true, get deadline() { return deadline }, wrote: 0 }
+    const qgate = gateOf(q.io, { lease })
+    expect(await typeAll(qgate, 'cl')).toEqual([true, false])
+    expect(qgate.lastRefusal).toBe('no-buffer-report')
+    expect(q.keys).toEqual(['c', BUFFER_CHORD_KEYS])
+    expect(q.wiring.now()).toBeLessThanOrEqual(deadline)
+    // Let go: its own word.
+    let held = true
+    const r = pwsh(() => {
+      held = false
+      return ''
+    })
+    const rgate = gateOf(r.io, { lease: { held: () => held, deadline: Infinity, wrote: 0 } })
+    expect(await typeAll(rgate, 'cl')).toEqual([true, false])
+    expect(rgate.lastRefusal).toBe('lease')
+    expect(r.keys).toEqual(['c', BUFFER_CHORD_KEYS])
+  })
+
+  it('the chord goes only in the turn every check passes: the lease let go while the OS was asked sends none', async () => {
+    let held = true
+    let p!: Probe
+    p = pwsh(told, {
+      onAsk: (raw) => {
+        if (p.keys.length === 1) held = false
+        return raw
+      },
+    })
+    const gate = gateOf(p.io, { lease: { held: () => held, deadline: Infinity, wrote: 0 } })
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('lease')
+    expect(p.keys).toEqual(['c'])
+  })
+
+  it('the OS seeing a program as the chord would go: \'os-program\', no chord; output while the OS was asked: asked again, the chord once', async () => {
+    let p!: Probe
+    p = pwsh(told, { holder: async () => (p.keys.length === 0 ? { shell: true } : agentInForeground('claude')) })
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('os-program')
+    expect(p.keys).toEqual(['c'])
+    // A title set while the OS was asked (it draws nothing): that try is void, the next one sends the chord.
+    let titled = false
+    let q!: Probe
+    q = pwsh(told, {
+      onAsk: (raw) => {
+        if (q.keys.length !== 1 || titled) return raw
+        titled = true
+        return raw + `${E}]0;title\x07`
+      },
+    })
+    const qgate = gateOf(q.io)
+    expect(await typeAll(qgate, 'cl')).toEqual([true, true])
+    expect(titled).toBe(true)
+    expect(q.keys).toEqual(['c', BUFFER_CHORD_KEYS, 'l'])
+  })
+
+  it('an answer that is not the draft\'s end: \'screen-mismatch\', and nothing typed', async () => {
+    for (const [cursor, length] of [[0, 1], [1, 2], [2, 2], [0, 0]]) {
+      const p = pwsh(() => bm(cursor, length))
+      const gate = gateOf(p.io)
+      expect(await typeAll(gate, 'cl'), `${cursor};${length}`).toEqual([true, false])
+      expect(gate.lastRefusal, `${cursor};${length}`).toBe('screen-mismatch')
+      expect(p.keys, `${cursor};${length}`).toEqual(['c', BUFFER_CHORD_KEYS])
+    }
+  })
+
+  it('a forged answer is none: another nonce, none, or the kept head printed by a program, all voided by the filter (condition 3)', async () => {
+    const forged = [
+      `${E}]7378;${'e'.repeat(PROMPT_NONCE_CHARS)};B;1;1\x07`, `${E}]7378;;B;1;1\x07`, `${E}]7378;B;1;1\x07`,
+      `${E}]7378;${NONCE_HEX.slice(1)};B;1;1\x07`, `${E}]7378;${NONCE_HEX}x;B;1;1\x07`, bm(1, 1),
+    ]
+    for (const f of forged) {
+      // What main's buffer holds of it: the filter's output, the same filter and nonce the prompt marks go through.
+      const g = createPromptMarkFilter(NONCE_HEX)
+      const kept = g.push(f) + g.flush()
+      expect(kept, JSON.stringify(f)).not.toContain(BUF_MARK_HEAD)
+      expect(lastBufferMark(kept), JSON.stringify(f)).toBeNull()
+      const p = pwsh(() => kept)
+      const gate = gateOf(p.io)
+      expect(await typeAll(gate, 'cl'), JSON.stringify(f)).toEqual([true, false])
+      expect(gate.lastRefusal, JSON.stringify(f)).toBe('no-buffer-report')
+      expect(p.keys, JSON.stringify(f)).toEqual(['c', BUFFER_CHORD_KEYS])
+    }
+    // The true answer, through the same filter: kept, and it is the one the gate goes on.
+    const g = createPromptMarkFilter(NONCE_HEX)
+    const real = g.push(`${E}]7378;${NONCE_HEX};B;1;1\x07`) + g.flush()
+    expect(real).toBe(bm(1, 1))
+  })
+
+  it('no chord where the prompt doesn\'t offer it, at a shell that is not PowerShell, or after a line taken (a pwsh the person started)', async () => {
+    // ";H": no handler of Termpolis's (PSReadLine before 2.2, CLM, a binding of the person's own): the refusal as before.
+    const rows: Array<[ShellKind, string, string]> = [
+      ['pwsh', HOOKED_MARK, 'after-cursor-pwsh'], ['powershell', HOOKED_MARK, 'after-cursor-pwsh'],
+      ['zsh', OFFERED, 'after-cursor-zsh'], ['fish', OFFERED, 'after-cursor-fish'], ['bash', OFFERED, 'after-cursor'],
+    ]
+    for (const [shell, mark, code] of rows) {
+      const p = pwsh(told, { shell }, REPORT + 'PS> ' + mark)
+      const gate = gateOf(p.io)
+      expect(await typeAll(gate, 'cl'), `${shell} ${JSON.stringify(mark)}`).toEqual([true, false])
+      expect(gate.lastRefusal, shell).toBe(code)
+      expect(p.keys, shell).toEqual(['c'])
+    }
+    // An accepted mark after the offering prompt: the line went to a program (a nested pwsh draws a prompt with no mark of ours).
+    const q = pwsh(told, {}, REPORT + 'PS> ' + OFFERED + 'pwsh' + ACCEPT_MARK + '\r\nPS> ')
+    const qgate = gateOf(q.io)
+    expect(await qgate.write('shell', 'c')).toBe(false)
+    expect(qgate.lastRefusal).toBe('accepted-after-prompt')
+    expect(q.keys).toEqual([])
+  })
+
+  it('the answer never shows: not on the screen, in xterm\'s rows or scrollback, nor in any text the prompt marks are stripped from (condition 2)', async () => {
+    const g = createPromptMarkFilter(NONCE_HEX)
+    const out = g.push(`PS> ${E}]7378;${NONCE_HEX};HB;PS> \x07echo tpchord${E}]7378;${NONCE_HEX};B;12;12\x07z\r\n`) + g.flush()
+    expect(out).toContain(BUF_MARK_HEAD + ';B;12;12\x07')
+    expect(lastPromptMark(out)).toMatchObject({ hooked: true, buffer: true, tail: 'PS> ' })
+    const shown = 'PS> echo tpchordz'
+    // Main's own screen (switchGate's screenAt, mcpServer's, the phone's flattened rows are drawn the same way).
+    expect(screenOf(out, { cols: 80, rows: 5 }).lines()[0]).toBe(shown)
+    // The app's emulator: the row goes up into the scrollback as it was drawn.
+    const term = new HeadlessTerminal({ cols: 80, rows: 3, allowProposedApi: true, scrollback: 100 })
+    await new Promise<void>((resolve) => term.write(out + 'a\r\nb\r\nc\r\nd\r\n', resolve))
+    const buf = term.buffer.active
+    const rows: string[] = []
+    for (let i = 0; i < buf.length; i++) rows.push((buf.getLine(i)?.translateToString(true) ?? '').trimEnd())
+    const scrolled = buf.viewportY
+    term.dispose()
+    expect(scrolled).toBeGreaterThan(0)
+    expect(rows[0]).toBe(shown)
+    expect(rows.join('\n')).not.toMatch(/7378|;B;|b{8}/)
+    const strips: Array<[string, (s: string) => string]> = [['plain', plain], ['exportTerminal stripAnsi', stripAnsi], ['signInText', signInText]]
+    for (const [name, strip] of strips) {
+      const text = strip(out)
+      expect(text, name).toContain('echo tpchordz')
+      expect(text, name).not.toMatch(/7378|;B;|\x1b|b{8}/)
+    }
+  })
+
+  it('a remount reads main\'s buffer and adds nothing to it: an answer from before the last key stays stale at its absolute offset (condition 2)', () => {
+    const buffers: OutputBuffers = new Map()
+    const CAP = 600
+    const add = (d: string): number => {
+      appendOutput(buffers, 't', d, CAP)
+      return buffers.get('t')!.total
+    }
+    // Enough output first that the window has moved on: its offsets are the stream's, not the window's.
+    add('x\r\n'.repeat(400))
+    add(REPORT + 'PS> ' + OFFERED)
+    add('c' + `${DIM}laude${OFF}${E}[5D`)
+    // An answer that agrees with the draft to come, printed before 'l' went out: it says nothing of the line now.
+    add(told('cl'))
+    const lAt = add('')
+    add('l' + `${DIM}aude${OFF}${E}[4D`)
+    const total = add('')
+    expect(total).toBeGreaterThan(CAP)
+    // A remount (TerminalPane): it reads the window and its preamble, and replays them into the renderer's emulator; main's buffer is unchanged.
+    readOutputFrom(buffers, 't', 0)
+    replayPreamble(buffers, 't', 0)
+    expect(readOutput(buffers, 't').length).toBeLessThanOrEqual(CAP)
+    expect(add('')).toBe(total)
+    const io = {
+      output: () => ({ raw: readOutput(buffers, 't'), end: buffers.get('t')!.total }),
+      size: () => ({ cols: 120, rows: 30 }),
+      shell: () => 'pwsh' as const,
+    } as unknown as SwitchIO
+    expect(promptRule(io, 't', 0, 'cl', lAt)).toBe('after-cursor-pwsh')
+    // Counted from where the key went out, as the window held it, it would be taken: the stale answer is the draft's end.
+    expect(promptRule(io, 't', 0, 'cl', 0)).toBeNull()
+    add(told('cl'))
+    expect(promptRule(io, 't', 0, 'cl', lAt)).toBeNull()
+  })
+})

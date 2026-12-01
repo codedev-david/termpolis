@@ -27,7 +27,7 @@
 //
 // What is left (H5-3): bytes the terminal has printed and main has not read yet can't void an answer; a program can start in the moment
 // between the OS's snapshot and the write (milliseconds on macOS and Linux, under a second on Windows).
-import { CONT_MARK_HEAD, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastBufferMark, lastPromptMark, hasPromptMark } from './shellIntegration'
+import { BUFFER_CHORD_KEYS, CONT_MARK_HEAD, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastBufferMark, lastPromptMark, hasPromptMark } from './shellIntegration'
 import type { ShellKind } from './shellIntegration'
 import { promptsIn } from './mcpServer'
 import { provenHolder } from './agentProof'
@@ -367,17 +367,81 @@ export function switchGate<P extends object>(io: SwitchIO, id: string, opts: Gat
     return mayWrite()
   }
 
+  // Whether the shell's latest verified prompt says its line reader answers the buffer chord (`;HB`: PowerShell's, the chord still bound
+  // to Termpolis's handler as it drew that prompt). Nowhere else is the chord sent (HOLD-C R8 key-handler slice).
+  const chordOffered = (): boolean => {
+    const out = io.output(id)
+    return out ? lastPromptMark(out.raw)?.buffer === true : false
+  }
+  // Whether a verified buffer mark arrived at or after the absolute offset `at`, after the latest prompt mark: the chord's answer.
+  const answeredSince = (at: number): boolean => {
+    const out = io.output(id)
+    if (!out) return false
+    const b = lastBufferMark(out.raw)
+    const m = lastPromptMark(out.raw)
+    return b !== null && m !== null && b.at > m.at && out.end - (out.raw.length - b.at) >= at
+  }
+  // PSReadLine's prediction after the cursor (HOLD-C R8, the key-handler slice): where the prompt offers it, the line asked of PSReadLine
+  // itself with the buffer chord, which changes nothing in the line (BUFFER_CHORD_KEYS), under the checks a shell key takes: the quiet
+  // spell, the OS asked with no output while it was asked, then, in the turn it goes out, the same refusal, the chord still offered and the
+  // lease held. Its answer, a buffer mark, is waited for up to MARK_WAIT_MS, the prompt report's own ceiling, and the rule then reads it.
+  // Null: answered (or the refusal gone); else why not, 'no-buffer-report' for no answer in time. Nothing is ever typed on a timeout. The
+  // chord is no key of the switch's: it leaves no draft and counts in no `wrote`.
+  const askLine = async (): Promise<Refusal | null> => {
+    let last: Refusal = 'no-os'
+    for (let i = 0; i < FRESH_TRIES; i++) {
+      const quiet = await settled()
+      if (quiet !== null) return quiet
+      const before = io.end(id)
+      const h = await ask()
+      if (h && !h.shell) {
+        ran()
+        return 'os-program'
+      }
+      if (h === null) {
+        last = 'no-os'
+        continue
+      }
+      if (io.end(id) !== before) {
+        last = 'output-during-ask'
+        continue
+      }
+      // Synchronous from here to the chord (H5-3).
+      const now = rule()
+      if (now !== 'after-cursor-pwsh') return now
+      if (!chordOffered()) return now
+      const held = mayWrite()
+      if (held !== null) return held
+      const at = io.end(id)
+      writer!(id, BUFFER_CHORD_KEYS)
+      io.log?.(`[switch gate] ${id}: asked PSReadLine for its line`)
+      for (let t = 0; t < MARK_WAIT_MS; t += MARK_POLL_MS) {
+        const w = mayWait()
+        if (w !== null) return w === 'deadline' ? 'no-buffer-report' : w
+        await nap()
+        if (answeredSince(at)) return null
+      }
+      return 'no-buffer-report'
+    }
+    return last
+  }
+
   // A shell key: the verified prompt waited for a moment, then the quiet spell, then the OS asked with no output while it was asked.
   // `put` writes the key, called in the turn the last check passed: an awaited return would let other turns run between them (H5-3).
   const shellKey = async (put: () => true): Promise<boolean> => {
     if (isCmd()) return refuse('shell', 'cmd-unsupported')
     // The wait for the mark ends at the lease's deadline too, so no key's wait outlasts the lease (MODELS-R3-4); the card then says what
-    // the key was waiting on, which is why it never went.
+    // the key was waiting on, which is why it never went. A prediction PSReadLine offers to report on ends the wait: no mark would come.
     let why = rule()
-    for (let t = 0; why !== null && why !== 'continuation' && t < MARK_WAIT_MS; t += MARK_POLL_MS) {
+    for (let t = 0; why !== null && why !== 'continuation' && !(why === 'after-cursor-pwsh' && chordOffered()) && t < MARK_WAIT_MS; t += MARK_POLL_MS) {
       const held = mayWait()
       if (held !== null) return refuse('shell', held === 'deadline' ? why : held)
       await nap()
+      why = rule()
+    }
+    if (why === 'after-cursor-pwsh' && chordOffered()) {
+      const asked = await askLine()
+      if (asked !== null) return refuse('shell', asked)
       why = rule()
     }
     if (why !== null) return refuse('shell', why)
