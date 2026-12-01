@@ -455,7 +455,7 @@ describe('OffMainFiles.idleUnder: what a store closing its folder waits for', ()
   it('does not wait for a path outside the folder: its parent, a sibling whose name starts the same, or another root', async () => {
     const f = fakeFs({ hold: true })
     const q = new OffMainFiles({ fs: f.fs, concurrency: 3 })
-    const elsewhere = process.platform === 'win32' ? 'Z:\elsewhere\y.log' : '/elsewhere/y.log'
+    const elsewhere = process.platform === 'win32' ? 'Z:\\elsewhere\\y.log' : '/elsewhere/y.log'
     void q.append(join(root, 'parent.log'), 'p\n')
     void q.append(join(root, 'store-2', 'x.log'), 's\n')
     void q.append(elsewhere, 'e\n')

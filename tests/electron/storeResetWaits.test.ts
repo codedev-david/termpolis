@@ -27,7 +27,7 @@ import { correctMemory, initMemoryCorrections, resetMemoryCorrections } from '..
 import { offMainFiles } from '../../src/main/offMainFiles'
 
 let tmp = ''
-let releases: Array<() => void> = []
+const releases: Array<() => void> = []
 const hold = (): Promise<void> => new Promise<void>((r) => releases.push(r))
 
 /** Whether `p` has settled after a few turns of the event loop. */
