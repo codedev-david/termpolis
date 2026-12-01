@@ -267,7 +267,15 @@ async function reEmulate(): Promise<void> {
     await cdp.send('Emulation.clearDeviceMetricsOverride')
     await emulate(current)
   }
-  await ratioHeard(current)
+  // SABOTAGE (LOOK-A2.1 r3): the wait for the ratio to be heard dropped.
+}
+
+/** SABOTAGE: a screenshot's ratio change (another ratio, then the size's back) with no wait for it to be heard. */
+async function unheardRatio(): Promise<void> {
+  if (!current) return
+  const other = current.dpr === 1 ? 2 : 1
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: current.width, height: current.height, deviceScaleFactor: other, mobile: false })
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: current.width, height: current.height, deviceScaleFactor: current.dpr, mobile: false })
 }
 
 /**
@@ -451,6 +459,8 @@ async function settled(compileMs = 120_000): Promise<void> {
     console.log(`[world size] ${test.info().title}: the rest read at ${mark.name}, frame ${restFrame}, size ${at?.taken === 'ok' ? 'taken' : `mismatch (${at?.taken})`}`)
     expect(at?.taken, `the rest read at ${mark.name} is from frame ${restFrame}, read while the renderer still drew the old size (${at?.taken}): a stale rest, the renderer had not yet taken the new size`).toBe('ok')
   }
+  // SABOTAGE: the screenshot's ratio change lands after the rest was read, as with no wait it did in CI-1.
+  await unheardRatio()
   // Each of the pane's samples reads the rest again: the first that finds it ended keeps what held it off then.
   let broke = null as Rest | null
   const holds = async (): Promise<void> => {
