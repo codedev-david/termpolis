@@ -74,7 +74,7 @@ describe('answerSnapshot: where the parser is between sequences', () => {
     B.dispose()
   })
 
-  const PREFIXES = ['', `${E}]11;`, `${E}P$q`, `${E}[1;`, E, `${E}(`, '\ud83d', `${E}]0;x\ud83d`, `${E}_apc`, `${E}Pq#1`]
+  const PREFIXES = ['', `${E}]11;`, `${E}P$q`, `${E}[1;`, E, `${E}(`, '\ud83d', `${E}]0;x\ud83d`, `${E}_apc`, `${E}Pq#1`, `${E}_x\ud83d`]
   // A surrogate pair is one character to the parser; a half on its own, or a high half before a unit that is no low half,
   // is not one, and neither is a code unit past the high halves; a high half at the very end waits for what follows.
   const REST = [
@@ -83,6 +83,7 @@ describe('answerSnapshot: where the parser is between sequences', () => {
   ]
 
   it('pumping by charsToIdle stops at the first idle point, never past it', async () => {
+    const wrong: Array<[string, string, number, number]> = []
     for (const p of PREFIXES) {
       for (const c of REST) {
         // Where writing one unit at a time first finds the parser idle (-1: never).
@@ -102,11 +103,44 @@ describe('answerSnapshot: where the parser is between sequences', () => {
           await write(t, c.slice(at, at + n))
           at += n
         }
-        expect(parserIdle(t) ? at : -1, JSON.stringify([p, c])).toBe(first)
+        const stopped = parserIdle(t) ? at : -1
+        if (stopped !== first) wrong.push([p, c, stopped, first])
         ref.dispose()
         t.dispose()
       }
     }
+    // Every case that went wrong, at once: [prefix, rest, where the pump stopped, the first idle point].
+    expect(wrong).toEqual([])
+  })
+
+  // Where xterm goes by its table, charsToIdle names the very unit, not just one at or before it: the parser never sees a
+  // BOM, sees a high half only with the unit after it (in the same write or a later one), and sees that unit as it is.
+  const EXACT: [string, string, number][] = [
+    [`${E}_a`, '\ufeff\x18', 2], [`${E}_a`, '\ud83dz', 2], [`${E}_a`, '\ud800z', 2], [`${E}_a`, '\udbffz', 2],
+    [`${E}_a`, '\ud7ffz', 1], [`${E}_a`, '\udc00z', 1], [`${E}_a`, '\ud83d\ude00z', 2], [`${E}_a\ud83d`, 'zz', 1],
+    [`${E}_a\ud83d`, '\ufeffz', 1], [`${E}]0;\ud83d`, '\x07z', 1], [`${E}]0;\ud83d`, 'a\x90\x07\x07', 4],
+    [`${E}]0;`, '\ud83d\ud83d\x07z', 3],
+  ]
+
+  it('charsToIdle names the very unit that hands the parser its way to ground', async () => {
+    // Each [prefix, data, xterm's first idle point, charsToIdle's], all at once.
+    const got: Array<[string, string, number, number]> = []
+    for (const [p, c] of EXACT) {
+      // Where writing one unit at a time first finds the parser idle (never: all of it).
+      const ref = plain()
+      await write(ref, p)
+      let first = c.length
+      for (let i = 0; i < c.length; i++) {
+        await write(ref, c[i])
+        if (parserIdle(ref)) { first = i + 1; break }
+      }
+      const t = plain()
+      await write(t, p)
+      got.push([p, c, first, charsToIdle(t, c)])
+      ref.dispose()
+      t.dispose()
+    }
+    expect(got).toEqual(EXACT.map(([p, c, n]) => [p, c, n, n]))
   })
 })
 
