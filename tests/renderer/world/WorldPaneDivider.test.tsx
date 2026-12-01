@@ -37,12 +37,68 @@ describe('WorldPaneDivider', () => {
     const onDrag = vi.fn()
     render(<WorldPaneDivider onDrag={onDrag} width={500} min={360} max={700} />)
     fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500 })
-    fireEvent.mouseMove(window, { clientX: 450 })
-    fireEvent.mouseMove(window, { clientX: 460 })
+    fireEvent.mouseMove(window, { clientX: 450, buttons: 1 })
+    fireEvent.mouseMove(window, { clientX: 460, buttons: 1 })
     expect(onDrag.mock.calls).toEqual([[-50], [10]])
     fireEvent.mouseUp(window)
-    fireEvent.mouseMove(window, { clientX: 300 })
+    fireEvent.mouseMove(window, { clientX: 300, buttons: 1 })
     expect(onDrag).toHaveBeenCalledTimes(2)
+  })
+
+  // The button can go up where the page never hears it (another window after an alt-tab, or the window hidden mid-drag):
+  // the drag ends on the first move with no button held, on the window's blur and on the page going hidden, and a move
+  // after any of them moves nothing.
+  it('a move with no button held ends the drag and moves nothing', () => {
+    const onDrag = vi.fn()
+    const remove = vi.spyOn(window, 'removeEventListener')
+    render(<WorldPaneDivider onDrag={onDrag} width={500} min={360} max={700} />)
+    fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500, buttons: 1 })
+    fireEvent.mouseMove(window, { clientX: 480, buttons: 1 })
+    fireEvent.mouseMove(window, { clientX: 300, buttons: 0 })
+    fireEvent.mouseMove(window, { clientX: 250, buttons: 1 })
+    expect(onDrag.mock.calls).toEqual([[-20]])
+    expect(remove).toHaveBeenCalledWith('mousemove', expect.anything())
+    remove.mockRestore()
+  })
+
+  it('a window blur mid-drag ends the drag', () => {
+    const onDrag = vi.fn()
+    render(<WorldPaneDivider onDrag={onDrag} width={500} min={360} max={700} />)
+    fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500, buttons: 1 })
+    fireEvent.blur(window)
+    fireEvent.mouseMove(window, { clientX: 300, buttons: 1 })
+    expect(onDrag).not.toHaveBeenCalled()
+  })
+
+  it('the page going hidden mid-drag ends the drag, and its going visible does not', () => {
+    const onDrag = vi.fn()
+    let vis = 'visible'
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => vis })
+    render(<WorldPaneDivider onDrag={onDrag} width={500} min={360} max={700} />)
+    fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500, buttons: 1 })
+    vis = 'visible'
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent.mouseMove(window, { clientX: 490, buttons: 1 })
+    vis = 'hidden'
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent.mouseMove(window, { clientX: 300, buttons: 1 })
+    expect(onDrag.mock.calls).toEqual([[-10]])
+    delete (document as unknown as { visibilityState?: string }).visibilityState
+  })
+
+  it('pin: a release ends the drag once, whichever exit comes after it', () => {
+    const onDrag = vi.fn()
+    const remove = vi.spyOn(window, 'removeEventListener')
+    const { unmount } = render(<WorldPaneDivider onDrag={onDrag} width={500} min={360} max={700} />)
+    fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500, buttons: 1 })
+    fireEvent.mouseUp(window)
+    const n = remove.mock.calls.length
+    fireEvent.blur(window)
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent.mouseMove(window, { clientX: 300, buttons: 0 })
+    unmount()
+    expect(remove.mock.calls.length).toBe(n)
+    remove.mockRestore()
   })
 
   it('moves 24 px per ArrowLeft and ArrowRight, and ignores other keys', () => {

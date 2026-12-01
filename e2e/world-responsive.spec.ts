@@ -1638,6 +1638,78 @@ test.describe.serial('Lumopolis at every screen size', () => {
     await closeCard()
   })
 
+  // The divider's drag lets go of the pane once the mouse button is up. The button can go up where the page never
+  // hears it: in another window after an alt-tab or a click elsewhere mid-drag, or while the window is hidden. The page
+  // then sees the next move with no button held, and the pane must not follow it. Each case presses on the divider,
+  // drags 40 px (the drag is live), loses the button-up as that case does, then moves 200 px with no button held.
+  // 'released outside' is the button-up the page does hear, beyond the window's edge (the mouse's implicit capture).
+  const lostButtonUp = async (cases: string[]): Promise<Array<{ c: string; live: number; after: number; seen: string }>> => {
+    const v = VIEWPORTS.find((x) => x.name === '1920x1080') as Viewport
+    await setViewport(v)
+    slowness = 1
+    if (!(await page.locator(PANE).isVisible())) {
+      await createTerminal('Repo', path.resolve('.'))
+      await openPane()
+    }
+    expect(await split(null), 'the pane sits beside the terminals at 1920x1080').not.toBeNull()
+    await page.evaluate(() => {
+      const g = window as unknown as { __stuckSeen: string[] }
+      g.__stuckSeen = []
+      window.addEventListener('blur', () => g.__stuckSeen.push('blur'))
+      document.addEventListener('visibilitychange', () => g.__stuckSeen.push(`visibility ${document.visibilityState}`))
+    })
+    const div = page.locator('[data-testid="world-pane-divider"]')
+    const out: Array<{ c: string; live: number; after: number; seen: string }> = []
+    for (const c of cases) {
+      await page.evaluate(() => { (window as unknown as { __stuckSeen: string[] }).__stuckSeen = [] })
+      const b = await div.boundingBox()
+      if (!b) throw new Error('the divider has no box')
+      const x0 = b.x + b.width / 2
+      const y = b.y + b.height / 2
+      const start = (await paneState()).pane
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x0, y, button: 'left', buttons: 1, clickCount: 1 })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0 - 40, y, button: 'left', buttons: 1 })
+      await expect.poll(async () => (await paneState()).pane - start, { message: `${c}: the drag is live`, timeout: 10_000 }).toBeGreaterThan(20)
+      if (c === 'released outside') {
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: -60, y, button: 'left', buttons: 0, clickCount: 1 })
+      } else if (c === 'blur') {
+        await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.blur() })
+        await page.waitForTimeout(500)
+        await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.focus() })
+      } else if (c === 'hidden') {
+        await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.hide() })
+        await page.waitForTimeout(800)
+        await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.show() })
+      }
+      await page.waitForTimeout(500)
+      const live = (await paneState()).pane
+      // The button went up where the page never heard it: the next move comes with no button held.
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0 - 240, y, button: 'none', buttons: 0 })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0 - 260, y, button: 'none', buttons: 0 })
+      await page.waitForTimeout(500)
+      const after = (await paneState()).pane
+      const seen = (await page.evaluate(() => (window as unknown as { __stuckSeen: string[] }).__stuckSeen)).join(', ') || 'nothing'
+      out.push({ c, live, after, seen })
+      // Whatever drag is still live ends here, and the pane goes back to its default.
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x0 - 260, y, button: 'left', buttons: 0, clickCount: 1 })
+      await split(null)
+    }
+    test.info().annotations.push({ type: 'divider-lost-button-up', description: out.map((o) => `${o.c}: pane ${o.live.toFixed(1)} -> ${o.after.toFixed(1)} after a move with no button held; the page heard ${o.seen}`).join('; ') })
+    return out
+  }
+
+  test('pin: a divider drag released beyond the window\'s edge ends there', async () => {
+    test.setTimeout(600_000)
+    const out = await lostButtonUp(['released outside'])
+    expect(out.map((o) => ({ c: o.c, moved: Math.abs(o.after - o.live) > 0.5 }))).toEqual([{ c: 'released outside', moved: false }])
+  })
+
+  test('a divider drag ends when the button goes up where the page never hears it: no button-up, a blur, a hidden window', async () => {
+    test.setTimeout(600_000)
+    const out = await lostButtonUp(['no button-up', 'blur', 'hidden'])
+    expect(out.map((o) => ({ c: o.c, moved: Math.abs(o.after - o.live) > 0.5 }))).toEqual(['no button-up', 'blur', 'hidden'].map((c) => ({ c, moved: false })))
+  })
+
   test("a design's Build it dialog fits at every size and width", async () => {
     test.setTimeout(900_000)
     await setViewport(RUN[RUN.length - 1])
