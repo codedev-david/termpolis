@@ -1,0 +1,25 @@
+[
+  {
+    "id": "km-begin-search-short",
+    "file": "src/main/keyMaterial.ts",
+    "find": "lastIndexIn(input, 'PRIVATE KEY', from + 64,",
+    "replace": "lastIndexIn(input, 'PRIVATE KEY', from + 63,",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "pin: a PRIVATE KEY that starts at the last place the search looks"
+    ]
+  },
+  {
+    "id": "km-control-equivalent",
+    "file": "src/main/keyMaterial.ts",
+    "find": "if (k !== -1) s = Math.min(s, Math.max(0, k - 4096))",
+    "replace": "if (k !== -1) s = Math.min(s, Math.max(0, k - 4096, 0))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "pin: over 3000 seeds"
+    ],
+    "expect": "survive"
+  }
+]
