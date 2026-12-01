@@ -1,9 +1,11 @@
 // The stdio adapter's announce (HOLD-C R7 H7-5, R8 H8-3), run in this process: agentProof.test.ts runs it in a node process of its own,
-// as an agent starts it, which no coverage of this run sees. Imported through Vitest (never a plain require), the adapter is instrumented
-// like any other source file. It is imported ONCE for the file: V8 does not add up the counts of a module evaluated again under the same
-// URL (vi.resetModules), so each test points the one adapter at its own stand-in app by writing the key and port files and reading them
-// again (rereadKeys), as the adapter does after a 401.
+// as an agent starts it, which no coverage of this run sees. Loaded with createRequire, as Node loads it for an agent and as
+// mcpToolPolicy.test.ts and mcpAdapterProjectScope.test.ts load it, never through Vitest's import: a Vite import is a second instance
+// of the same file, and coverage keeps only one instance's counts, so the other's hits are lost without a word (FLAKES 2a, run
+// 46599712988; stdioAdapterLoadGuard.test.ts refuses it). It is loaded ONCE for the file, so each test points the one adapter at its own
+// stand-in app by writing the key and port files and reading them again (rereadKeys), as the adapter does after a 401.
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest'
+import { createRequire } from 'node:module'
 import http from 'node:http'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -41,8 +43,7 @@ beforeAll(async () => {
   data = process.platform === 'darwin' ? join(home, 'Library', 'Application Support', 'termpolis') : join(home, 'termpolis')
   mkdirSync(data, { recursive: true })
   keyFile = join(data, KEY_FILE)
-  const mod = (await import('../../src/mcp-adapter/stdio-adapter.cjs')) as unknown as Adapter & { default?: Adapter }
-  adapter = mod.default ?? mod
+  adapter = createRequire(import.meta.url)('../../src/mcp-adapter/stdio-adapter.cjs') as Adapter
 })
 
 afterEach(async () => {
