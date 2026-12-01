@@ -106,6 +106,17 @@ vi.mock('node-pty', async () => {
 })
 
 // The proc host: a fake that records what it is asked and answers from H.hostReply.
+// The answer host (TERMQUERY): a fake that says ready and takes what it is sent, so the models' line is live on the
+// terminal path being counted (the host itself is another process, and does none of its work on this thread).
+vi.mock('../../src/main/answerHostTransport', () => ({
+  createAnswerHostTransport: () => ({
+    postMessage() {},
+    onMessage(cb: (m: any) => void) { queueMicrotask(() => cb({ kind: 'ready' })) },
+    onExit() {},
+    kill() {},
+  }),
+}))
+
 vi.mock('../../src/main/procHostTransport', () => ({
   createProcHostTransport: () => {
     let onMsg: ((m: any) => void) | null = null
