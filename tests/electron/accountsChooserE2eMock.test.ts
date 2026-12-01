@@ -7,7 +7,7 @@
 // The spec can't run here (Electron 43 and Playwright run in CI only); this is what stands in for
 // running it against the mocks.
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -35,7 +35,11 @@ import { shellAlone } from '../../src/main/shellAlone'
 import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 
 const pty = loadPty()
-const shells = pty ? shellsHere() : []
+// pwsh 7, where the runner has it (windows-latest does), started as a Termpolis PowerShell terminal starts it (shellType 'powershell',
+// as switchDraftMatrix's pwsh-7 row starts it), with the PSReadLine it ships: the shell most Windows users run.
+const PWSH7 = String.raw`C:\Program Files\PowerShell\7\pwsh.exe`
+const pwsh7: ShellSpec[] = process.platform === 'win32' && existsSync(PWSH7) ? [{ shellType: 'powershell', family: 'powershell', file: PWSH7, args: ['-NoLogo', '-NoProfile'] }] : []
+const shells = pty ? [...shellsHere(), ...pwsh7] : []
 const homes: ChooserHome[] = []
 const terminals: RealTerminal[] = []
 const scratch: string[] = []
@@ -181,7 +185,7 @@ describe('the e2e fixture', () => {
 // the machine is (RealTerminal.until), and a case that still gave up is run again, twice, before it counts as red.
 describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, read and switched by the real engine', { retry: 2 }, () => {
   for (const shell of shells) {
-    describe(shell.shellType, () => {
+    describe(shell.file === PWSH7 ? 'pwsh-7' : shell.shellType, () => {
       it('Claude Code: a limit is read as one, and the switch exits it, resumes the exact session on the second account and carries the transcript', async () => {
         const { h, accounts } = world()
         const t = await openShell(shell, h)
@@ -458,12 +462,37 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         expect(writes.join('')).not.toMatch(/[\u0003\u0004]/)
       }, 120_000)
 
-      it('Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)', async () => {
+      // pin: the pwsh-7 row passes at 8bfafa2e (run 46688483840, windows-latest): 1.63.3's typeAtPrompt also checks that the screen
+      // includes the typed line, so the prediction drawn after it changes nothing there, and the Enter runs the typed buffer.
+      it(`${shell.file === PWSH7 ? 'pin: ' : ''}Codex: without the shared sessions folder the resume finds nothing, and the engine says so (path c)`, async () => {
         const { h, accounts } = world()
         // The second profile has no link: it can't see the first one's rollouts.
         const { unlinkDir } = await import('../../e2e/helpers/chooserFixture')
         for (const l of h.links) unlinkDir(l)
-        const t = await openShell(shell, h)
+        // On Windows, PowerShell draws history predictions here, as users' shells do: pwsh 7 with its own PSReadLine, and Windows
+        // PowerShell 5.1 with pwsh 7's module folder first on PSModulePath, as a vitest started from pwsh (CI-1's shell: pwsh) hands
+        // it. The shell is asked which PSReadLine it loaded and what it predicts from; anything older than 2.2 is a FIXTURE FAULT.
+        const predicting = process.platform === 'win32' && shell.shellType === 'powershell'
+        const keptModulePath = process.env.PSModulePath
+        if (predicting && shell.file !== PWSH7) process.env.PSModulePath = String.raw`C:\Program Files\PowerShell\7\Modules;` + (keptModulePath ?? '')
+        let t: RealTerminal
+        try { t = await openShell(shell, h) } finally { if (keptModulePath === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = keptModulePath }
+        if (predicting) {
+          t.write("Write-Host ('PSRL' + '-PROBE v=' + (Get-Module PSReadLine).Version + ' src=' + (Get-PSReadLineOption).PredictionSource + ' view=' + (Get-PSReadLineOption).PredictionViewStyle + ' vt=' + $Host.UI.SupportsVirtualTerminal + ' path0=' + $env:PSModulePath.Split(';')[0] + ' end')\r")
+          await t.until(() => /PSRL-PROBE v=.*? end/.test(t.raw), 30_000, 'the PSReadLine probe')
+          const probe = /PSRL-PROBE (v=(\S*) src=(\S*) .*? end)/.exec(t.raw)!
+          const [major, minor] = probe[2].split('.').map(Number)
+          if (!(major > 2 || (major === 2 && minor >= 2))) throw new Error(`FIXTURE FAULT: PSReadLine ${probe[1]}, not 2.2 or later`)
+          // A host PSReadLine judges unable to draw a prediction starts with predictions off: they are turned on, as a user who has them.
+          if (probe[3] === 'None') {
+            t.write('Set-PSReadLineOption -PredictionSource History -PredictionViewStyle InlineView\r')
+          }
+          let quiet = -1
+          while (quiet !== t.total) {
+            quiet = t.total
+            await sleep(700)
+          }
+        }
         const built = accountLine(shell.family, accountEnv(accounts.codexMain, 'codex'), 'codex')
         if ('refused' in built) throw new Error(built.refused)
         const start = launch(t, built.line, 'codex')
@@ -473,8 +502,13 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
           io: t.io(), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
+        // PSReadLine's inline prediction (dim italic: ESC[97m ESC[2m ESC[3m) is drawn in this run after the switch's first keys: the
+        // second resume line is typed with the first one's rest drawn after the cursor (runs 46678245448 and 46678551118).
+        const drawn = t.raw.slice(Math.max(0, t.raw.length - (t.total - start.at)))
+        const ghost = drawn.split('\x1b[97m\x1b[2m\x1b[3m').length - 1
         expect(outcome.kind, debug(t)).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
+        if (predicting) expect(ghost, `no prediction drawn: the PowerShell row ran without one\n${debug(t)}`).toBeGreaterThan(0)
       }, 120_000)
 
       it('agy: a quota stop is read as a limit, and its exit step names the conversation the resume step then types, on the new sign-in', async () => {

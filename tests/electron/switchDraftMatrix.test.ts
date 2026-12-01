@@ -11,10 +11,10 @@
 // switch's line nor lost; the user's own closing line then completes it, whole. On an empty line the switch must still type its line
 // and enter it, with no line clear typed. And where the shell drops part of the line (a key bound to do nothing), the switch takes
 // back what it typed with a Backspace for each character, and the user's next command runs clean.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { RealTerminal, cleanEnv, loadPty, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
@@ -26,9 +26,44 @@ const pty = loadPty()
 const terminals: RealTerminal[] = []
 const scratch: string[] = []
 
-afterEach(() => {
-  for (const t of terminals.splice(0)) t.kill()
-  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true })
+/** The runner's own PSReadLine history file (PSReadLine's default HistorySavePath for the console host), which every PowerShell
+ *  outside this file loads at its first prompt. No row may touch it: a row's lines there would seed the predictions of every later
+ *  PowerShell on the runner, in this file and in any other, and make results depend on order. */
+const REAL_PS_HISTORY = process.platform === 'win32'
+  ? join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
+  : join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'powershell', 'PSReadLine', 'ConsoleHost_history.txt')
+const historyStat = (): string => {
+  try {
+    const st = statSync(REAL_PS_HISTORY)
+    return `size ${st.size}, mtime ${st.mtimeMs}`
+  } catch {
+    return 'absent'
+  }
+}
+const historyBefore = historyStat()
+
+afterAll(() => {
+  expect(historyStat(), `the runner's PSReadLine history file ${REAL_PS_HISTORY} after the matrix`).toBe(historyBefore)
+})
+
+afterEach(async () => {
+  const closing = terminals.splice(0)
+  const dirs = scratch.splice(0)
+  // Read before the kill: a shell's output after it reaches no answer. A query left unanswered (or answered twice) fails the row by name,
+  // once every shell is closed below.
+  const faults = closing.map((t) => t.cursorQueryFault()).filter((f): f is string => f !== null)
+  for (const t of closing) t.kill()
+  // A shell's folder is its working directory, and Windows lets go of it only once the shell has exited (rmdir said EBUSY when
+  // it ran straight after the kill, failing every row in its teardown). Each shell's exit event is awaited, for 8 s at most; a
+  // shell still running then fails the teardown by name, its folder left in place, and the folders go only after every shell exited.
+  const left = await Promise.all(closing.map((t) => Promise.race([
+    t.exited.then(() => null),
+    sleep(8000).then(() => (t.exitCode === null ? `${t.shell.shellType} ${t.shell.file} (pid ${t.pid})` : null)),
+  ])))
+  const live = left.filter((s): s is string => s !== null)
+  if (live.length > 0) throw new Error(`teardown: still running 8 s after the kill, folders left in place: ${live.join('; ')}`)
+  for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  if (faults.length > 0) throw new Error(faults.join('; '))
 })
 
 const ID = 'T'
@@ -73,7 +108,13 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
   if (shell.kind === 'powershell') {
     const script = join(dir, 'termpolis-integration.ps1')
     writeFileSync(script, POWERSHELL_INTEGRATION_SCRIPT)
-    spec = { shellType: 'powershell', family: 'powershell', file: shell.file!, args: ['-NoLogo', '-NoProfile', ...integrationArgs('powershell', script)] }
+    // The launch command points PSReadLine's history file into the row's folder before the first prompt (PSReadLine reads and
+    // writes that file from its first ReadLine; a -Command is not added to history), so no row reads or writes the runner's own
+    // file and each row runs with the default save style, as users do. The rest is the launch Termpolis makes (integrationArgs).
+    const launch = integrationArgs('powershell', script)
+    const history = join(dir, 'ps_history.txt').replace(/'/g, "''")
+    launch[launch.length - 1] = `Set-PSReadLineOption -HistorySavePath '${history}'; ${launch[launch.length - 1]}`
+    spec = { shellType: 'powershell', family: 'powershell', file: shell.file!, args: ['-NoLogo', '-NoProfile', ...launch] }
     extra = {}
   } else if (shell.kind === 'bash') {
     spec = { shellType: process.platform === 'win32' ? 'gitbash' : 'bash', family: 'posix', file: shell.file!, args: ['--noprofile', '--norc', '-i'] }
@@ -92,17 +133,48 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     last = t.total
     await sleep(700)
   }
+  if (shell.kind === 'powershell') {
+    // PowerShell's first prompt can come after a quiet spell longer than the one above (pwsh 7 on Linux, run 46653667687): a line
+    // typed before it is echoed by the terminal while .NET has not yet taken its input, and its Enter arrives as a line feed that
+    // PSReadLine does not run (the row then waited 30 s on the edit mode). The setup line is typed at the prompt, once the shell
+    // has been quiet after drawing it.
+    await t.until(() => t.screen().split('\n').some((l) => /^PS .*>\s*$/.test(l.trimEnd() + ' ')), 60_000, 'the first prompt')
+    last = -1
+    while (last !== t.total) {
+      last = t.total
+      await sleep(700)
+    }
+  }
   const setup = shell.modes.find(([m]) => m === mode)![1]
   const ready = shell.kind === 'powershell' ? `${setup}; 'mode' + ':' + 'set'` : `${setup}; echo mode:''set`
   t.write(ready + '\r')
   await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'mode:set'), 30_000, 'the edit mode set')
   if (swallow) {
-    // A capital Q bound to do nothing, in the mode's insert keymap: the shell drops it from what is typed.
-    const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -Function Ignore'
+    // A capital Q bound to do nothing, in the mode's insert keymap: the shell drops it from what is typed. PSReadLine has no
+    // function that does nothing (an 'Ignore' function is refused by Set-PSReadLineKeyHandler), so its Q runs an empty script block.
+    const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -ScriptBlock { }'
       : shell.kind === 'bash' ? `bind -m emacs '"Q": redraw-current-line'; bind -m vi-insert '"Q": redraw-current-line'`
       : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
+    // Every history file a row's shell writes is in the row's folder: PowerShell's by its launch (above), bash's at exit to
+    // $HOME/.bash_history with HOME the row's folder, and zsh -f has no HISTFILE, so saves nothing.
     t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
     await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'swallow:set'), 30_000, 'the key bound')
+    // The binding is read back before the row types anything: a Q, then a command that prints a marker. Only a shell that drops
+    // the Q runs that command and prints the marker; one that keeps it runs `Q...`, an unknown command, and prints none. A binding
+    // that did not take fails the row here as a fixture fault, before any assertion on the engine.
+    t.write('Q' + (shell.kind === 'powershell' ? `'q' + 'bound:' + 'yes'` : `echo qbound:''yes`) + '\r')
+    await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'qbound:yes'), 30_000, 'FIXTURE FAULT: the Q binding to read back (the shell kept the Q)')
+    // The probe must not change what the row measures: a prediction drawn from history, or output on screen. Every history layer is
+    // cleared (the line that clears is itself in history when it runs, and cleared with the rest), the screen is cleared with the
+    // shell's own clear, and the row starts only at the fresh prompt alone on a clean screen.
+    t.write((shell.kind === 'powershell'
+      ? '[Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); Clear-History; Clear-Host'
+      : shell.kind === 'bash' ? 'history -c; TERM=${TERM:-xterm-256color} clear'
+      : 'fc -p; TERM=${TERM:-xterm-256color} clear') + '\r')
+    await t.until(() => {
+      const rows = t.screen().split('\n').filter((l) => l.trim() !== '')
+      return rows.length === 1 && !/qbound|swallow|ClearHistory|history -c|fc -p/.test(rows[0])
+    }, 30_000, 'FIXTURE FAULT: the screen cleared to a fresh prompt after the Q probe')
   }
   await sleep(1200)
   return { t, dir }
@@ -132,7 +204,10 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
     for (const [mode] of shell.modes) {
       for (const cursor of ['end', 'start'] as const) {
         for (const sacrifice of [true, false]) {
-          const title = `${shell.name} ${mode} mode, cursor at the draft's ${cursor}, ${sacrifice ? 'box gone' : 'box maybe drawn'}: the draft never runs and is never lost`
+          // pin: zsh's probe with the cursor at the draft's start passes at 8c59e6e4 (run 46634897241, ubuntu and macOS).
+          // MATRIX there: `typeAtPrompt didnt-start | draft kept | wrote ["echo switch-line",""]`. Every other row of this loop fails at base.
+          const pin = shell.kind === 'zsh' && cursor === 'start' && !sacrifice ? 'pin: ' : ''
+          const title = `${pin}${shell.name} ${mode} mode, cursor at the draft's ${cursor}, ${sacrifice ? 'box gone' : 'box maybe drawn'}: the draft never runs and is never lost`
           it.skipIf(!shell.file)(title, async () => {
             const { t, dir } = await open(shell, mode)
             const fwd = dir.replace(/\\/g, '/')
@@ -202,7 +277,8 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             const content = existsSync(marker) ? readFileSync(marker, 'utf8') : null
             const result = content === null ? 'LOST' : left.content.test(content) ? 'whole' : 'JOINED'
             console.log(`MATRIX ${process.platform} | ${shell.name} | ${mode} | ${left.name} | ${path} | typeAtPrompt ${outcome} | command ${result} | wrote ${JSON.stringify(writes)}`)
-            expect(content, `what the user's command wrote after the switch\n${debug(t, writes)}`).toMatch(left.content)
+            // A command that wrote no file fails here by name (toMatch on null threw a TypeError that named nothing).
+            expect(content ?? 'LOST: no file written', `what the user's command wrote after the switch\n${debug(t, writes)}`).toMatch(left.content)
             expect(outcome, debug(t, writes)).toBe('held')
             expect(writes, debug(t, writes)).toEqual([])
           }, 150_000)
