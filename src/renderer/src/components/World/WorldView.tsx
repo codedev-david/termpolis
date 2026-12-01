@@ -623,6 +623,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
               gen: [a.generatedAt, b.generatedAt],
               prov: [a.provisional ?? null, b.provisional ?? null],
               layout: J(a.layout) === J(b.layout),
+              // DIAG r4: the same positions in another key order, or positions that really moved.
+              layoutSorted: J(Object.entries(a.layout.positions).sort()) === J(Object.entries(b.layout.positions).sort()) && a.layout.seed === b.layout.seed && a.layout.round === b.layout.round,
+              layoutOrder: J(Object.keys(a.layout.positions)) === J(Object.keys(b.layout.positions)),
+              layoutMoved: Object.keys({ ...a.layout.positions, ...b.layout.positions }).filter((k) => J(a.layout.positions[k]) !== J(b.layout.positions[k])).slice(0, 6).map((k) => [k, a.layout.positions[k] ?? null, b.layout.positions[k] ?? null]),
+              layoutFirstOrderDiff: (() => { const ka = Object.keys(a.layout.positions), kb = Object.keys(b.layout.positions); const i = ka.findIndex((k, j) => k !== kb[j]); return i < 0 ? null : [i, ka.length, kb.length, ka.slice(i, i + 3), kb.slice(i, i + 3)] })(),
               districts: J(a.districts.map((x) => [x.id, x.members])) === J(b.districts.map((x) => [x.id, x.members])),
               buildings: J(a.buildings.map((x) => [x.id, x.districtId, x.members, x.floors])) === J(b.buildings.map((x) => [x.id, x.districtId, x.members, x.floors])),
               edges: J(a.edges.map((x) => [x.id, x.from, x.to])) === J(b.edges.map((x) => [x.id, x.from, x.to])),
