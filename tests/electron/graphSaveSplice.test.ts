@@ -17,6 +17,18 @@ const key = graphKeyForRoot(ROOT)
 /** zz.ts pushed down by `k` lines: every symbol's startLine moves by k, and the text keeps its length. */
 const zz = (k: number): string => '\n'.repeat(1000 + k) + Array.from({ length: N }, (_, j) => `export function f${String(j).padStart(4, '0')}() { return ${j % 10} }`).join('\n') + '\n'
 
+// Always 25 rounds: red met a mix in as few as 1 of 25 rounds (ubuntu), so a run with fewer rounds is a smaller sample, and it
+// fails. Measured without coverage in seven unit-run runs on 3 OSes (46698432279 to 46718355952, reds and greens): the
+// slowest round took 34.8 s and the slowest runner averaged 28.0 s a round (macOS), so 25 rounds take at most 25 x 34.8 =
+// 870 s. The rounds may take ROUNDS_MS, about twice that; a run that has not finished 25 by then fails and says how many it
+// finished. The test's own limit is 120 s past ROUNDS_MS, for the round under way to end.
+const ROUNDS = 25
+const ROUNDS_MS = 1_800_000
+// Under coverage a round took 130 to 281 s (coverage runs 46698487142, 46702785415, 46718368950), so 25 rounds would take one
+// to two hours. The test skips itself when coverage is on, and runs where it is off: the macOS and ubuntu unit jobs, and on
+// Windows a step of its own after the coverage step (test.yml, "Save-splice proof"). Vitest keeps its config on this global.
+const coverageOn = (globalThis as { __vitest_worker__?: { config?: { coverage?: { enabled?: boolean } } } }).__vitest_worker__?.config?.coverage?.enabled === true
+
 let dir: string
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-splice-'))
@@ -27,7 +39,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-describe('two saves of one graph at once, on the real fs', () => {
+describe.skipIf(coverageOn)('two saves of one graph at once, on the real fs', () => {
   it('never leave a file that loads as a mix of the two', async () => {
     initCodeGraph(dir)
     await reindexFile(ZZ, zz(0), key)
@@ -36,7 +48,7 @@ describe('two saves of one graph at once, on the real fs', () => {
     const target = path.join(dir, names[0])
     const counts = { runs: 0, first: 0, second: 0, mixed: 0, unparsable: 0, loadedMixed: 0, bytes: 0 }
     const t0 = Date.now()
-    for (let i = 0; i < 25 && Date.now() - t0 < 600_000; i++) { // 25 rounds, or as many as fit in 10 minutes
+    for (let i = 0; i < ROUNDS && Date.now() - t0 < ROUNDS_MS; i++) {
       counts.runs++
       const one = reindexFile(ZZ, zz(1), key) // its text is made now, then written 512 KiB at a time
       const two = reindexFile(ZZ, zz(2), key) // the next save of the same graph, same length, other line numbers
@@ -79,6 +91,9 @@ describe('two saves of one graph at once, on the real fs', () => {
     }
     console.log('[wp6-splice]', process.platform, JSON.stringify(counts))
     expect(counts.bytes).toBeGreaterThan(1024 * 1024)
-    expect({ mixed: counts.mixed, loadedMixed: counts.loadedMixed }).toEqual({ mixed: 0, loadedMixed: 0 })
-  }, 900_000)
+    expect(
+      { rounds: counts.runs, mixed: counts.mixed, loadedMixed: counts.loadedMixed },
+      `rounds finished: ${counts.runs} of ${ROUNDS} in ${Date.now() - t0} ms`,
+    ).toEqual({ rounds: ROUNDS, mixed: 0, loadedMixed: 0 })
+  }, ROUNDS_MS + 120_000)
 })
