@@ -155,6 +155,17 @@ describe('Claude Code: the whole switch (§7.2)', () => {
     expect(held.sentPrompts).toEqual([])
   })
 
+  // 1.63.4: the user's last keys went into the live agent's box (a draft, never entered). The switch cleared that box and typed the
+  // agent's exit there, so those keys were the agent's and the shell's line holds nothing of them: the line is still typed.
+  it('switches where the user\'s last keys were a draft in the live agent\'s box: they were the agent\'s, not the shell line\'s', async () => {
+    for (const family of ['posix', 'powershell'] as const) {
+      const r = await run(claude({ family }), {}, {}, (t) => { t.userTypes('half a prompt') })
+      expect(r.t.userWrite).toEqual({ at: expect.any(Number), enter: false })
+      expect(r.outcome).toMatchObject({ kind: 'switched', resumed: true })
+      expect(r.t.sentPrompts).toEqual([])
+    }
+  })
+
   it('types nothing when clearing the box doesn\'t empty it', async () => {
     const t = new FakeTerminal(claude({ clearFails: true }))
     t.box = 'kept'

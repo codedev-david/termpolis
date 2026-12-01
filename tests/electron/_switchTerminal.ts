@@ -479,8 +479,7 @@ export class FakeTerminal {
 
   /** Keys the user types (not the switch): they go where the switch's would, and main records them as the last write (shellLine.ts). */
   userTypes(data: string): void {
-    this.userWrite = { at: this.out.length, enter: /[
-]$/.test(data) }
+    this.userWrite = { at: this.out.length, enter: /[\r\n\u0003]$/.test(data) }
     const n = this.writes.length
     this.type(data)
     this.writes.length = n
