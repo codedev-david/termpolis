@@ -405,7 +405,7 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     })
 
     test(`${ORBITS} scripted orbits of 10 s after a warm-up orbit report frame times (${fx.label})`, async () => {
-      test.setTimeout(60_000 + (ORBITS + 1) * 40_000)
+      test.setTimeout(60_000 + (ORBITS + 7) * 40_000)
       await expect(pane()).toBeVisible()
       // The warm-up orbit: the parts it shows for the first time are drawn here, not in a counted orbit.
       await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
@@ -447,6 +447,30 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       expect.soft(d.perf.auto, `${fx.label}: the Quality is not held`).toBe(false)
       fs.writeFileSync(path.join(OUT, `${OS_NAME}-${fx.label}-${d.perf.tier}.json`), `${JSON.stringify(result, null, 2)}\n`)
       console.log(`world-perf ${JSON.stringify(result)}`)
+      // DIAG (lead, item 4): the fill cost of a buffer fitted to the divider's max width while the view keeps its own box:
+      // orbits drawn at the view's buffer and at max/now times its width, in turn.
+      {
+        const ob: string[] = []
+        try {
+          const dv = await page.locator('[data-testid="world-pane-divider"]').evaluate((e) => [Number(e.getAttribute('aria-valuenow')), Number(e.getAttribute('aria-valuemax'))])
+          const f0 = dv[0] > 0 ? dv[1] / dv[0] : 1
+          const f = f0 > 1.01 ? f0 : 1.5
+          ob.push(`oversize ${fx.label}: divider now ${dv[0]} max ${dv[1]}, f ${f0.toFixed(3)} (used ${f.toFixed(3)})`)
+          for (const m of ['exact', 'over', 'exact', 'over', 'exact', 'over']) {
+            const set = await page.evaluate((k) => (window as unknown as { __dgOversize: (f: number) => string }).__dgOversize(k), m === 'over' ? f : 1)
+            await page.waitForTimeout(500)
+            await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
+            await orbit()
+            const st = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
+            ob.push(`${m} (${set}): ${JSON.stringify(st)}`)
+          }
+        } catch (e) {
+          ob.push(`oversize: failed ${String(e).slice(0, 300)}`)
+        }
+        await page.evaluate(() => (window as unknown as { __dgOversize?: (f: number) => string }).__dgOversize?.(1))
+        fs.writeFileSync(path.join(OUT, `${OS_NAME}-${fx.label}-oversize.txt`), ob.join(String.fromCharCode(10)))
+        console.log(ob.map((l) => `[oversize] ${l}`).join(String.fromCharCode(10)))
+      }
       for (const r of runs) expect(r.frames, `${fx.label}: an orbit counted no frames`).toBeGreaterThan(0)
     })
 

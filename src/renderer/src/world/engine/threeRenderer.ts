@@ -990,6 +990,22 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
     return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null }
   }
+  // DIAG (lead, item 4 / oversize): the buffer drawn f times the view's width with the canvas kept at the view's box (a
+  // hold fitted to the divider's max width); f <= 1 fits it back to the view.
+  ;(globalThis as unknown as { __dgOversize: (f: number) => string }).__dgOversize = (f: number): string => {
+    if (f <= 1) fitBuffer()
+    else {
+      breakChain()
+      const w = Math.round(width * f)
+      renderer.setSize(w, height, false)
+      composer?.setSize(w, height)
+      renderer.domElement.style.width = `${width}px`
+      renderer.domElement.style.height = `${height}px`
+    }
+    wake()
+    const gl = renderer.getContext()
+    return `buffer ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, css ${renderer.domElement.clientWidth}x${renderer.domElement.clientHeight}, ratio ${renderer.getPixelRatio()}, look ${look}`
+  }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
   sun.position.set(40, 80, 30)
@@ -4106,6 +4122,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gap = now - lastFrameAt
     lastFrameAt = now
     const counted = sampler.add(gap, chained)
+    { const dgf = globalThis as unknown as { __dragDiag?: boolean; __dgFr?: number[][] }; if (dgf.__dragDiag && dgf.__dgFr) dgf.__dgFr.push([now, gap, counted ? 1 : 0, chained ? 1 : 0]) } // DIAG (item 4): every drawn frame
     if (counted) {
       if (gap > DROPPED_FRAME_MS) drops++
       bench?.push(gap)

@@ -1512,7 +1512,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     const { from, to } = line
     console.log(`[world-responsive] divider drag: line ${line.id}, both ends in view in its close-up, after ${tried.length} other line(s)${tried.length ? `: ${tried.join('; ')}` : ''}`)
     // DIAG (wip/drag-diag-a21): the renderer's program log on for the drag.
-    await page.evaluate(() => { const g = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[] }; g.__dgProgs = []; g.__dragDiag = true })
+    await page.evaluate(() => { const g = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[]; __dgFr: unknown[] }; g.__dgFr = []; g.__dgProgs = []; g.__dragDiag = true })
     await page.evaluate(() => {
       const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __longObs?: PerformanceObserver; __worldPerf: { begin(): void } }
       w.__longTasks = []
@@ -1579,10 +1579,11 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // DIAG: the programs three made or released from the first move to DRAG_AFTER_MS after the mouse-up.
     {
       const d = await page.evaluate(() => {
-        const g = window as unknown as { __dragDiag: boolean; __dgProgs?: unknown[]; __dgGl?: unknown; __dgWin?: unknown[] }
+        const g = window as unknown as { __dragDiag: boolean; __dgProgs?: unknown[]; __dgGl?: unknown; __dgWin?: unknown[]; __dgFr?: unknown[] }
         g.__dragDiag = false
         const fb = performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:fb') || m.name === 'dg:fitbuffer').map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
-        return { progs: (g.__dgProgs || []) as unknown[], gl: g.__dgGl || null, fb, win: (g.__dgWin || []) as Array<{ t: number; p95: number; frames: number; span: number; tier: string; shadow: string; step: string | null }> }
+        const checks = performance.getEntriesByName('world-look-check', 'measure').map((m) => ({ start: m.startTime, ms: m.duration }))
+        return { fr: (g.__dgFr || []) as unknown[], checks, progs: (g.__dgProgs || []) as unknown[], gl: g.__dgGl || null, fb, win: (g.__dgWin || []) as Array<{ t: number; p95: number; frames: number; span: number; tier: string; shadow: string; step: string | null }> }
       })
       const ps = d.progs as DiagProg[]
       const first = after.moves[0]
@@ -1598,6 +1599,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       lines.push(`diag: moves ${after.moves.map((m) => (m - first).toFixed(0)).join(' ')}`)
       console.log(lines.slice(0, 2).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
       fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('drag-frames.json'), JSON.stringify({ first, upAt: after.upAt, moves: after.moves, fr: d.fr, win: d.win, fits: d.fb.filter((m) => m.name === 'dg:fitbuffer'), checks: d.checks }))
     }
     // The fits named in the long tasks' window (fitsNamed), and the widest gap between the moves the page handled, the
     // release's after the last one included (widestGap).
@@ -1727,6 +1729,72 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     console.log(hl.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('hold-diag.txt'), hl.join(String.fromCharCode(10)))
+    // DIAG (lead, item 4): the drag again with the renderer's hold on (no fit until the mouse-up), then 20 s of orbit on
+    // the canvas, every drawn frame and window logged and the Auto shadow begun afresh at the tier drawn: whether a
+    // window in the hold steps it, and whether a slowdown after the release still does.
+    {
+      type GG = { __dgHold: boolean; __dragDiag: boolean; __dgFr: unknown[]; __dgWin: Array<{ t: number; p95: number; frames: number; span: number; shadow: string; step: string | null }>; __dgShadow?: unknown }
+      const gv: string[] = []
+      try {
+        await page.evaluate(() => { const g = window as unknown as GG; g.__dgFr = []; g.__dgWin = []; delete g.__dgShadow; g.__dragDiag = true })
+        const bg = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
+        if (!bg) throw new Error('the divider has no box')
+        const xg = bg.x + bg.width / 2
+        const yg = bg.y + bg.height / 2
+        await page.mouse.move(xg, yg)
+        const downAt = await page.evaluate(() => { (window as unknown as GG).__dgHold = true; return performance.now() })
+        await page.mouse.down()
+        for (let k = 1; k <= 40; k++) {
+          await page.mouse.move(xg - (300 * k) / 40, yg)
+          await page.waitForTimeout(50)
+        }
+        await page.mouse.up()
+        const upAt = await page.evaluate(() => { (window as unknown as GG).__dgHold = false; return performance.now() })
+        await page.waitForTimeout(DRAG_AFTER_MS)
+        const cb = await page.locator('[data-testid="world-canvas-host"]').boundingBox()
+        if (!cb) throw new Error('the canvas host has no box')
+        const orbitFrom = await page.evaluate(() => performance.now())
+        const cx = cb.x + cb.width / 2
+        const cy = cb.y + cb.height * 0.75
+        for (let s = 0; s < 10; s++) {
+          await page.mouse.move(cx - 100, cy)
+          await page.mouse.down()
+          const t0 = Date.now()
+          for (let t = 0; t < 2000; t = Date.now() - t0) {
+            await page.mouse.move(cx - 100 + (200 * t) / 2000, cy)
+            await page.waitForTimeout(50)
+          }
+          await page.mouse.up()
+        }
+        await page.mouse.move(2, 400)
+        const d = await page.evaluate(() => {
+          const g = window as unknown as GG
+          g.__dragDiag = false
+          const fits = performance.getEntriesByName('dg:fitbuffer', 'measure').map((m) => ({ start: m.startTime, ms: m.duration }))
+          const checks = performance.getEntriesByName('world-look-check', 'measure').map((m) => ({ start: m.startTime, ms: m.duration }))
+          return { now: performance.now(), fr: g.__dgFr, win: g.__dgWin, fits, checks }
+        })
+        fs.writeFileSync(test.info().outputPath('gov-diag.json'), JSON.stringify({ downAt, upAt, orbitFrom, orbitTo: d.now, fr: d.fr, win: d.win, fits: d.fits.filter((f) => f.start >= downAt), checks: d.checks.filter((c) => c.start >= downAt) }))
+        const ph = (t: number): string => (t < upAt ? 'held' : t < orbitFrom ? 'released' : 'orbit')
+        gv.push(`gov: held ${(upAt - downAt).toFixed(0)} ms, orbit ${(d.now - orbitFrom).toFixed(0)} ms; fits ${d.fits.filter((f) => f.start >= downAt).map((f) => `${ph(f.start)}@${(f.start - downAt).toFixed(0)}+${f.ms.toFixed(1)}`).join(', ') || 'none'}`)
+        gv.push(`gov: shadow steps ${d.win.filter((x) => x.step).map((x) => `${ph(x.t)}@${(x.t - downAt).toFixed(0)} ${x.shadow}->${x.step} (p95 ${x.p95.toFixed(1)})`).join(', ') || 'none'}; windows ${d.win.map((x) => `${ph(x.t)}@${(x.t - downAt).toFixed(0)} p95 ${x.p95.toFixed(1)} n${x.frames}/${x.span.toFixed(0)}`).join(', ')}`)
+        // The pane back to the width the next diag starts from (it drags back from the main drag's end).
+        const br = await page.locator('[data-testid="world-pane-divider"]').boundingBox()
+        if (br) {
+          await page.mouse.move(br.x + br.width / 2, br.y + br.height / 2)
+          await page.mouse.down()
+          for (let k = 1; k <= 10; k++) await page.mouse.move(br.x + br.width / 2 + 30 * k, br.y + br.height / 2)
+          await page.mouse.up()
+          await page.waitForTimeout(DRAG_AFTER_MS)
+        }
+      } catch (e) {
+        gv.push(`gov: failed ${String(e).slice(0, 300)}`)
+        await page.mouse.up()
+        await page.evaluate(() => { const g = window as unknown as GG; g.__dgHold = false; g.__dragDiag = false })
+      }
+      console.log(gv.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('gov-diag.txt'), gv.join(String.fromCharCode(10)))
+    }
     // DIAG (ruling 3): the governor's step down forced at the 20th of 40 moves of a drag back: the programs it makes and
     // how long its frames take.
     const tl: string[] = []
