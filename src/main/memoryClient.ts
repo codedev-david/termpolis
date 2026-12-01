@@ -118,8 +118,13 @@ const CALL_TIMEOUT_OVERRIDES_MS = new Map<string, number>([['weaveNeighboursBatc
 const SLOW_CALL_MS = 2_000
 const MAX_RESTARTS = 3           // within RESTART_WINDOW_MS, then we stop flapping and go in-process
 /** OF-1b: how long a quit waits for the host to finish its calls and the writes they queued (its 'drained' answer) before
- *  killing it anyway. A hung host never answers, and the quit must not hang with it. The 5 s force-exit will-quit arms
- *  (index.ts) bounds a stalled quit; this stays well inside it, and far above a drain's measured time (flakes-report §21). */
+ *  killing it anyway. A hung host never answers, and the quit must not hang with it.
+ *  Floor: at least 2x the worst measured drain. Run 46629456667 ('measure: 200 writes...' in memoryHostDrain.test.ts)
+ *  drained 200 held writes in 19.2 ms on linux x64, 33.5 ms on win32 x64 and 57.9 ms on darwin arm64 (worst 57.9 ms).
+ *  Ceiling: at most 2.5 s, half the NSIS wait. On an update the installer waits up to 10 x 500 ms = 5 s for Termpolis.exe
+ *  to be free before its first taskkill (build/installer.nsh:96-108, customCheckAppRunning); a drain that outlived that
+ *  would be killed mid-write, the very loss this wait prevents. It also sits inside the 5 s force-exit will-quit arms
+ *  (index.ts). Ruling and runs: flakes-report §21. */
 export const MEMORY_HOST_DRAIN_MS = 2_000
 const RESTART_WINDOW_MS = 60_000
 
