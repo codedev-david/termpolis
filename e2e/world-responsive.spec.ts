@@ -1632,10 +1632,10 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // A stretch is on screen from the resize that lays the canvas out at a new box until a frame is drawn into a buffer
     // fitted to it (RendererPerf.fitHeldWorstMs): at most 100 ms a fit, on every OS (lead 2026-12-01); the fences let
     // go unsignalled by a cap (fenceCaps: FIT_FENCE_MAX_MS from the stretch's start) say whether the GPU's fence or
-    // the cap ended the holds.
+    // the cap ended the holds. The held bar is a hard one (lead 2026-12-01): it is the number the user sees.
     console.log(`[world-responsive] divider drag stretch: the most a frame drawn was stretched over its buffer ${after.stretchWorst.toFixed(3)}; a stretch held on screen p50 ${after.fitHeldP50Ms.toFixed(1)} ms, max ${after.fitHeldWorstMs.toFixed(1)} ms; fences let go unsignalled by a cap ${after.fenceCaps}`)
     expect.soft(after.stretchWorst, 'no frame of the drag is drawn stretched over its buffer by more than 1.05 on either axis').toBeLessThanOrEqual(1.05)
-    expect.soft(after.fitHeldWorstMs, 'no stretch of the drag is held on screen more than 100 ms before a frame fitted to its box').toBeLessThanOrEqual(100)
+    expect(after.fitHeldWorstMs, 'no stretch of the drag is held on screen more than 100 ms before a frame fitted to its box').toBeLessThanOrEqual(100)
     await glideDone('the divider dragged')
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {
