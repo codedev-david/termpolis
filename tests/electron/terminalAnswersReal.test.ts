@@ -6,10 +6,12 @@
 // file (not its stdout: ConPTY re-renders that). It counts replies itself, so an answer ConPTY makes on its own and one
 // of ours would both count: two is a failure, not a pass.
 //
-// On Windows, ConPTY is the authority on these queries: it answers some itself and swallows the others, so none of them
-// reaches the terminal behind it, the model included. The table below states its exact behaviour per query, and on
-// Windows each query asserts it three ways: the replies the program gets are exactly ConPTY's (1 where it answers, 0
-// where it swallows), the model adds none (no double answer), and a query ConPTY swallows never reaches the model.
+// On Windows, ConPTY is the authority on these queries. It answers some itself and swallows others, and those never
+// reach the terminal behind it, the model included. A few it hands on (OSC 4, XTWINOPS 14t): the model sees them and
+// answers as it does off Windows, and ConPTY drops any such reply whole, so the program gets nothing. The table below
+// states ConPTY's exact behaviour per query, and on Windows each query asserts it: the replies the program gets are
+// exactly ConPTY's (1 where it answers, 0 where it does not, and then not one stray byte), so the model adds none; a
+// query ConPTY keeps never reaches the model, and one it hands on does.
 //
 // A third run with no model at all is the control: what the program gets with nobody but the OS answering. Off Windows
 // it must be all zeros (the counts above it are the models'); on Windows it must be ConPTY's column, the same counts the
@@ -41,24 +43,27 @@ interface Query {
   reply: RegExp
   /** Linux and macOS: the pty passes every query through, and the model is the one that answers. */
   posix: number
-  /** Windows: the replies the program gets, all of them ConPTY's own; 0 where ConPTY swallows the query. */
+  /** Windows: the replies the program gets, all of them ConPTY's own; 0 where ConPTY does not answer it. */
   conpty: number
+  /** Windows: ConPTY hands the query on to the terminal behind it (the model, which answers it as off Windows; ConPTY
+   *  drops that reply). Otherwise ConPTY keeps it: the model never sees it. */
+  passes: boolean
 }
 
 const QUERIES: Query[] = [
-  { name: 'DA1', query: `${E}[c`, asked: /\x1b\[0?c/, reply: /\x1b\[\?[\d;]*c/g, posix: 1, conpty: 1 },
-  { name: 'DA2', query: `${E}[>c`, asked: /\x1b\[>0?c/, reply: /\x1b\[>[\d;]*c/g, posix: 1, conpty: 1 },
-  { name: 'DSR 5', query: `${E}[5n`, asked: /\x1b\[5n/, reply: /\x1b\[0n/g, posix: 1, conpty: 1 },
-  { name: 'CPR', query: `${E}[6n`, asked: /\x1b\[6n/, reply: /\x1b\[\d+;\d+R/g, posix: 1, conpty: 1 },
-  { name: 'DECXCPR', query: `${E}[?6n`, asked: /\x1b\[\?6n/, reply: /\x1b\[\?\d+;\d+(?:;\d+)?R/g, posix: 1, conpty: 1 },
-  { name: 'DECRQM private', query: `${E}[?25$p`, asked: /\x1b\[\?25\$p/, reply: /\x1b\[\?25;\d\$y/g, posix: 1, conpty: 1 },
-  { name: 'DECRQM ansi', query: `${E}[4$p`, asked: /\x1b\[4\$p/, reply: /\x1b\[4;\d\$y/g, posix: 1, conpty: 1 },
-  { name: 'DECRQSS', query: `${E}P$qr${ST}`, asked: /\x1bP\$qr/, reply: /\x1bP[01]\$r/g, posix: 1, conpty: 1 },
-  { name: 'OSC 10', query: `${E}]10;?${ST}`, asked: /\x1b\]10;/, reply: /\x1b\]10;rgb:/g, posix: 1, conpty: 0 },
-  { name: 'OSC 11', query: `${E}]11;?${ST}`, asked: /\x1b\]11;/, reply: /\x1b\]11;rgb:/g, posix: 1, conpty: 0 },
-  { name: 'OSC 4', query: `${E}]4;1;?${ST}`, asked: /\x1b\]4;/, reply: /\x1b\]4;1;rgb:/g, posix: 1, conpty: 0 },
-  { name: 'XTWINOPS 18t', query: `${E}[18t`, asked: /\x1b\[18t/, reply: /\x1b\[8;\d+;\d+t/g, posix: 0, conpty: 1 },
-  { name: 'XTWINOPS 14t', query: `${E}[14t`, asked: /\x1b\[14t/, reply: /\x1b\[4;\d+;\d+t/g, posix: 0, conpty: 0 },
+  { name: 'DA1', query: `${E}[c`, asked: /\x1b\[0?c/, reply: /\x1b\[\?[\d;]*c/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DA2', query: `${E}[>c`, asked: /\x1b\[>0?c/, reply: /\x1b\[>[\d;]*c/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DSR 5', query: `${E}[5n`, asked: /\x1b\[5n/, reply: /\x1b\[0n/g, posix: 1, conpty: 1, passes: false },
+  { name: 'CPR', query: `${E}[6n`, asked: /\x1b\[6n/, reply: /\x1b\[\d+;\d+R/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DECXCPR', query: `${E}[?6n`, asked: /\x1b\[\?6n/, reply: /\x1b\[\?\d+;\d+(?:;\d+)?R/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DECRQM private', query: `${E}[?25$p`, asked: /\x1b\[\?25\$p/, reply: /\x1b\[\?25;\d\$y/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DECRQM ansi', query: `${E}[4$p`, asked: /\x1b\[4\$p/, reply: /\x1b\[4;\d\$y/g, posix: 1, conpty: 1, passes: false },
+  { name: 'DECRQSS', query: `${E}P$qr${ST}`, asked: /\x1bP\$qr/, reply: /\x1bP[01]\$r/g, posix: 1, conpty: 1, passes: false },
+  { name: 'OSC 10', query: `${E}]10;?${ST}`, asked: /\x1b\]10;/, reply: /\x1b\]10;rgb:/g, posix: 1, conpty: 0, passes: false },
+  { name: 'OSC 11', query: `${E}]11;?${ST}`, asked: /\x1b\]11;/, reply: /\x1b\]11;rgb:/g, posix: 1, conpty: 0, passes: false },
+  { name: 'OSC 4', query: `${E}]4;1;?${ST}`, asked: /\x1b\]4;/, reply: /\x1b\]4;1;rgb:/g, posix: 1, conpty: 0, passes: true },
+  { name: 'XTWINOPS 18t', query: `${E}[18t`, asked: /\x1b\[18t/, reply: /\x1b\[8;\d+;\d+t/g, posix: 0, conpty: 1, passes: false },
+  { name: 'XTWINOPS 14t', query: `${E}[14t`, asked: /\x1b\[14t/, reply: /\x1b\[4;\d+;\d+t/g, posix: 0, conpty: 0, passes: true },
 ]
 
 /** The program: raw mode, then the mark, each question, a wait, and what came back, hex, to the result file. */
@@ -139,7 +144,7 @@ const want = (q: Query, model: boolean): number => (WIN ? q.conpty : model ? q.p
 
 const table = (label: string, c: Counts, seen?: Seen): string =>
   [`${label} (${process.platform}):`, ...QUERIES.map((q) => {
-    const model = seen ? `  model got it ${q.asked.test(seen.fed)}, wrote ${(seen.wrote.match(q.reply) ?? []).length}` : ''
+    const model = seen ? `  model got it ${q.asked.test(seen.fed)} want ${!WIN || q.passes}, wrote ${(seen.wrote.match(q.reply) ?? []).length}` : ''
     return `  ${q.name.padEnd(16)} got ${c[q.name].count} want ${want(q, !!seen)}${model}  ${JSON.stringify(c[q.name].raw)}`
   })].join('\n')
 
@@ -149,10 +154,14 @@ function check(c: Counts, seen: Seen): void {
   for (const q of QUERIES) {
     const why = `${q.name}: ${JSON.stringify(c[q.name].raw)}`
     expect(c[q.name].count, why).toBe(want(q, true))
-    // Off Windows the model's replies are the program's; on Windows ConPTY's are, and the model adds none.
-    expect((seen.wrote.match(q.reply) ?? []).length, `${q.name}: the model wrote ${JSON.stringify(seen.wrote)}`).toBe(WIN ? 0 : q.posix)
-    if (WIN && q.conpty === 0) expect(q.asked.test(seen.fed), `${q.name}: ConPTY swallows it, yet the model got it`).toBe(false)
-    if (!WIN) expect(q.asked.test(seen.fed), `${q.name}: the model never got it`).toBe(true)
+    // On Windows, where ConPTY does not answer, the program gets nothing at all: a reply of the model's that ConPTY
+    // dropped leaves no stray byte behind.
+    if (WIN && q.conpty === 0) expect(c[q.name].raw, why).toBe('')
+    // The model sees every query off Windows, and on Windows only the ones ConPTY hands on.
+    const reaches = !WIN || q.passes
+    expect(q.asked.test(seen.fed), `${q.name}: the model ${reaches ? 'never got it' : 'got it, yet ConPTY keeps it'}`).toBe(reaches)
+    // What it sees it answers as off Windows; the program's replies, checked above, show what of that it got.
+    expect((seen.wrote.match(q.reply) ?? []).length, `${q.name}: the model wrote ${JSON.stringify(seen.wrote)}`).toBe(reaches ? q.posix : 0)
   }
 }
 
