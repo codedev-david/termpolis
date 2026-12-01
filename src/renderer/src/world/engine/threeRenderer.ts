@@ -4210,6 +4210,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (clock.running) clock.getDelta()
     raf = requestAnimationFrame(animate)
   }
+  ;(globalThis as unknown as { __dgWake: () => void }).__dgWake = (): void => wake() // DIAG (hold look 1): settled frames on demand
   /**
    * Runs the changes up to now (wall-clock time: a slow frame rate never stretches a change). A part rising after
    * an edit changes its box with the camera still: the names' boxes are built again each frame a change runs, the
@@ -4499,6 +4500,29 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (composer) composer.render()
     else renderer.render(scene, camera)
     freeRetired()
+    { // DIAG (hold look 1, lead 2026-12-01): the drawn frame's sharpness read back from the canvas, while __dgGrab counts down
+      const sg = globalThis as unknown as { __dgGrab?: number; __dgSharp?: Array<Record<string, unknown>> }
+      if (sg.__dgGrab && sg.__dgGrab > 0 && sg.__dgSharp) {
+        sg.__dgGrab--
+        const ctx = renderer.getContext()
+        const w = ctx.drawingBufferWidth
+        const h = ctx.drawingBufferHeight
+        const px = new Uint8Array(w * h * 4)
+        renderer.setRenderTarget(null)
+        ctx.readPixels(0, 0, w, h, ctx.RGBA, ctx.UNSIGNED_BYTE, px)
+        const lum = (i: number): number => 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]
+        let sum = 0
+        let n = 0
+        for (let y = 0; y < h - 1; y++) {
+          for (let x = 0; x < w - 1; x++) {
+            const i = (y * w + x) * 4
+            sum += Math.abs(lum(i) - lum(i + 4)) + Math.abs(lum(i) - lum(i + w * 4))
+            n++
+          }
+        }
+        sg.__dgSharp.push({ t: performance.now(), frame: presented, buf: [w, h], css: [width, height], ratio: renderer.getPixelRatio(), sharp: sum / Math.max(1, n), aspect: camera.aspect })
+      }
+    }
     ph('frame')
     progDiff('render')
     dg('dg:batch-render', dgF)

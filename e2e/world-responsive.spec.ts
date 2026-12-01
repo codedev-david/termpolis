@@ -1663,6 +1663,59 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+    // DIAG (hold look 1, lead 2026-12-01): after the release, how soon the drawn frame is as sharp as a fitted one. The
+    // divider held (no fit), moved 300 px in 20 moves 50 ms apart, let go; every frame from the release on is read back
+    // from the canvas (its sharpness, buffer, box, camera aspect) until 2.5 s after, then 10 settled frames 1.5 s later.
+    // Each leg widens or narrows the view; three legs each way.
+    const rl: string[] = []
+    try {
+      type RG = { __dgHold: boolean; __dragDiag: boolean; __dgGrab?: number; __dgSharp?: Array<{ t: number; frame: number; buf: number[]; css: number[]; ratio: number; sharp: number; aspect: number }> }
+      const div = page.locator('[data-testid="world-pane-divider"]')
+      for (let rep = 0; rep < 6; rep++) {
+        const dx = rep % 2 === 0 ? -300 : 300
+        const b = await div.boundingBox()
+        if (!b) throw new Error('the divider has no box')
+        const x0 = b.x + b.width / 2
+        const y0 = b.y + b.height / 2
+        await page.mouse.move(x0, y0)
+        await page.evaluate(() => { const g = window as unknown as RG; g.__dgHold = true; g.__dragDiag = true })
+        await page.mouse.down()
+        for (let k = 1; k <= 20; k++) {
+          await page.mouse.move(x0 + (dx * k) / 20, y0)
+          await page.waitForTimeout(50)
+        }
+        await page.waitForTimeout(300)
+        const tUp = await page.evaluate(() => { const g = window as unknown as RG; g.__dgSharp = []; g.__dgGrab = 400; return performance.now() })
+        await page.mouse.up()
+        await page.evaluate(() => { (window as unknown as RG).__dgHold = false })
+        await page.waitForTimeout(2500)
+        const after = await page.evaluate(() => { const g = window as unknown as RG; g.__dgGrab = 0; const s = g.__dgSharp || []; g.__dgSharp = []; return s })
+        await page.waitForTimeout(1500)
+        await page.evaluate(() => { const g = window as unknown as RG; g.__dgSharp = []; g.__dgGrab = 10 })
+        for (let k = 0; k < 15; k++) {
+          await page.evaluate(() => { (window as unknown as { __dgWake?: () => void }).__dgWake?.() })
+          await page.waitForTimeout(100)
+        }
+        const settled = await page.evaluate(() => { const g = window as unknown as RG; g.__dgGrab = 0; const s = g.__dgSharp || []; g.__dgSharp = []; g.__dragDiag = false; return s })
+        const ref = settled.map((f) => f.sharp).sort((p, q) => p - q)
+        const med = ref.length ? ref[Math.floor(ref.length / 2)] : 0
+        const fitW = settled.length ? settled[settled.length - 1].buf[0] : 0
+        const fitH = settled.length ? settled[settled.length - 1].buf[1] : 0
+        const firstFit = after.findIndex((f) => f.buf[0] === fitW && f.buf[1] === fitH)
+        const held = firstFit > 0 ? after.slice(0, firstFit) : []
+        const post = firstFit >= 0 ? after.slice(firstFit, firstFit + 3) : []
+        const r = (s: number): string => (med > 0 ? (s / med).toFixed(3) : 'n/a')
+        rl.push(`release ${dx < 0 ? 'wide' : 'narrow'} ${rep}: ${after.length} frames read after the release (${held.length} still held, the last held ${held.length ? `${held[held.length - 1].buf.join('x')} over ${held[held.length - 1].css.join('x')} sharp/fitted ${r(held[held.length - 1].sharp)}` : 'none'}); first fitted frame ${firstFit >= 0 ? `${(after[firstFit].t - tUp).toFixed(0)} ms after the release, buffer ${after[firstFit].buf.join('x')} over ${after[firstFit].css.join('x')}` : 'none'}; frames 1..3 after the fit sharp/fitted ${post.map((f) => r(f.sharp)).join(' ')}; settled band ${ref.length ? `${r(ref[0])}..${r(ref[ref.length - 1])} of ${ref.length}` : 'none'} (median ${med.toFixed(3)}); camera aspect held ${held.length ? held[held.length - 1].aspect.toFixed(4) : 'n/a'} vs box ${held.length ? (held[held.length - 1].css[0] / held[held.length - 1].css[1]).toFixed(4) : 'n/a'}, fitted ${settled.length ? settled[0].aspect.toFixed(4) : 'n/a'}`)
+      }
+    } catch (e) {
+      rl.push(`release: failed ${String(e).slice(0, 300)}`)
+      await page.mouse.up()
+      await page.evaluate(() => { const g = window as unknown as { __dgHold: boolean; __dgGrab?: number }; g.__dgHold = false; g.__dgGrab = 0 })
+    }
+    console.log(rl.map((l) => `[drag-rel] ${l}`).join(String.fromCharCode(10)))
+    fs.writeFileSync(test.info().outputPath('release-diag.txt'), rl.join(String.fromCharCode(10)))
+    const runAB = false as boolean // the A/B is in (run 46646243000 and its pair): this run measures the release only
+    if (runAB)
     // DIAG (drag A/B, lead 2026-12-01): four arms of a held drag (window.__dgArm: release, exact, capped, scissor), three
     // pairs, each arm's order turned by one per pair. Each run: the pane fitted at its narrowest, held, widened to its
     // widest in 20 moves 50 ms apart, shot there still held, narrowed back in 20 moves, let go. Every page frame timed by a
