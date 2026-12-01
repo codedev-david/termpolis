@@ -83,7 +83,10 @@ export function CodeGraphPanel({ cwd }: Props): JSX.Element {
       const res = await window.termpolis.codeGraphBuild(root)
       if (res.success) {
         setStats(res.data)
-        setStatus(`Indexed ${res.data.symbols} symbols across ${res.data.files} files (${res.data.edges} edges).`)
+        setStatus(
+          `Indexed ${res.data.symbols} symbols across ${res.data.files} files (${res.data.edges} edges).` +
+            (res.data.saveError ? ` It could not be saved (${res.data.saveError}), so it is built again next time.` : ''),
+        )
       } else {
         setStatus('Build failed.')
       }
