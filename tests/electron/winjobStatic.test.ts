@@ -763,12 +763,13 @@ ${TAG}`,
     ['a label in front of a declaration (Opus R4a I-1)', '  DWORD pid;', '  code: DWORD pid, JobObjectBasicAccountingInformation = 3;',
       /a ":" that closes no "\?" in its statement/],
     ['an attribute', IN_CLOSE, `[[nodiscard]] ${IN_CLOSE}`, /a "\[\[", an attribute/],
-    ['an attribute with a scoped name (C23 "::")', IN_CLOSE, `[[msvc::noop]] ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
-    ['a ":" in a character literal', IN_CLOSE, `data = ':'; ${IN_CLOSE}`, /a character literal/],
+    // Pins (they pass at base): "::" lexes as two ":" tokens, and the lexer refuses a character literal outright.
+    ['pin: an attribute with a scoped name (C23 "::")', IN_CLOSE, `[[msvc::noop]] ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
+    ['pin: a ":" in a character literal', IN_CLOSE, `data = ':'; ${IN_CLOSE}`, /a character literal/],
     ['a bit-field', IN_CLOSE, `struct RunJob { DWORD pid : 3; } *tagged = NULL; ${IN_CLOSE}`, /a ":" that closes no "\?" in its statement/],
     ['a label after a "?" left open in an earlier statement', IN_CLOSE, `job ? 1; code: ${IN_CLOSE}`, /a "\?" with no ":" in its statement/],
     // ...while a ?: in an initializer is read as part of the declaration, so a declarator after it is still seen.
-    ['a shadow declared after a comma that follows a ?: in an initializer', '  DWORD pid;',
+    ['pin: a shadow declared after a comma that follows a ?: in an initializer', '  DWORD pid;',
       '  DWORD pid = 1 ? 2 : 3, JobObjectBasicAccountingInformation = 3;', /shadow\): JobObjectBasicAccountingInformation/],
   ]
 
@@ -840,11 +841,16 @@ ${TAG}`,
     ['a sizeof', 'number_of(env, (double)sizeof(ERROR_INVALID_PARAMETER));'],
     ['a cast', 'number_of(env, (DWORD)ERROR_INVALID_PARAMETER);'],
     ['a pointer cast', 'number_of(env, (DWORD*)ERROR_INVALID_PARAMETER);'],
-    // I-1 pins: a ":" in a string is no label, and a ?: in an expression closes in its statement.
+  ]
+  it.each(notDeclarations)('a "(" that opens %s declares nothing', (_what, statement) => {
+    expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
+  })
+  // I-1 pins (they pass at base): a ":" in a string is no label, and a ?: in an expression closes in its statement.
+  const colonPins: Array<[string, string]> = [
     ['a ":" in a string', 'throw_win32(env, "a:b", "c::d", 0);'],
     ['a ?: in an argument', 'number_of(env, ERROR_INVALID_PARAMETER ? 1 : 0);'],
   ]
-  it.each(notDeclarations)('a "(" that opens %s declares nothing', (_what, statement) => {
+  it.each(colonPins)('pin: %s adds no problem', (_what, statement) => {
     expect(auditC(mutate(IN_CLOSE, `${statement} ${IN_CLOSE}`)).filter((p) => !base.has(p))).toEqual([])
   })
 })
