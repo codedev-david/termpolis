@@ -1214,8 +1214,8 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(Math.abs(sumUp / n - 0.5)).toBeLessThan(0.02)
   })
 
-  it('records the camera each frame is presented with, with the frame\'s number and the first frame drawn with the same matrices, and keeps it until the next one is', () => {
-    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true })
+  it('with recordShown (test only), records the camera each frame is presented with, with the frame\'s number and the first frame drawn with the same matrices, and keeps it until the next one is', () => {
+    const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, recordShown: true })
     boxCanvas(r.canvas, 800, 600)
     r.draw(smallCity(), smallText(), false)
     frames.step()
@@ -1259,5 +1259,41 @@ describe('threeRenderer hologram: draw calls, the blend the GPU allows, hexagons
     expect(wide).toBeGreaterThan(moved)
     expect(r.drawnCounts().shown).toEqual({ ...(now() as object), since: wide })
     r.dispose()
+  })
+
+  it('without recordShown (production) a presented frame records nothing: no copy of the camera\'s matrices and no matrix update for it, and shown stays null', () => {
+    // Three still frames asked for one at a time, counting per frame the camera's matrix updates and the copies of its
+    // two matrices (Array.from of their elements, what the record keeps).
+    const perFrame = (record: boolean): { updates: number[]; copies: number[]; shown: 'null' | 'kept' } => {
+      const r = createThreeRenderer(host, { quality: 'flat', reducedMotion: true, ...(record ? { recordShown: true } : {}) })
+      boxCanvas(r.canvas, 800, 600)
+      r.draw(smallCity(), smallText(), false)
+      frames.step()
+      atRatio(r, frames, 2)
+      const cam = cameraOf()
+      const updates = vi.spyOn(cam, 'updateMatrixWorld')
+      const from = vi.spyOn(Array, 'from')
+      const copies = (): number => from.mock.calls.filter(([a]) => a === cam.matrixWorld.elements || a === cam.projectionMatrix.elements).length
+      const out = { updates: [] as number[], copies: [] as number[] }
+      for (let i = 0; i < 3; i++) {
+        const [u, c, p] = [updates.mock.calls.length, copies(), r.drawnCounts().presented]
+        r.requestFrame()
+        frames.step()
+        expect(r.drawnCounts().presented).toBe(p + 1)
+        out.updates.push(updates.mock.calls.length - u)
+        out.copies.push(copies() - c)
+      }
+      const shown = r.drawnCounts().shown === null ? 'null' as const : 'kept' as const
+      updates.mockRestore()
+      from.mockRestore()
+      r.dispose()
+      return { ...out, shown }
+    }
+    // A presented frame updates the camera's matrix twice whatever the option: layLabels, then the label renderer (the
+    // fake WebGL renderer updates none). The record adds one update and its two copies, and only when asked for.
+    expect({ off: perFrame(false), on: perFrame(true) }).toEqual({
+      off: { updates: [2, 2, 2], copies: [0, 0, 0], shown: 'null' },
+      on: { updates: [3, 3, 3], copies: [2, 2, 2], shown: 'kept' },
+    })
   })
 })

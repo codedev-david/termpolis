@@ -124,6 +124,12 @@ export interface RendererOptions {
    * Production never sets it: its sky is Math.random's, a new one each load.
    */
   starSeed?: number
+  /**
+   * Test only (the e2e harness): records the camera each presented frame was drawn with (drawnCounts().shown), so a
+   * shot can be told to be of a frame drawn with the camera it checks. Production never sets it: its frames copy no
+   * matrix and update none for the record, and shown stays null.
+   */
+  recordShown?: boolean
 }
 
 /**
@@ -214,7 +220,8 @@ export interface ThreeRenderer {
    * slab materials blend now (slabBlendOf), each way once, and `slabGain` the gain they draw with (the e2e Flat check
    * reads it to know a dimmed capture is dimmed). `boxes`: the floors and blocks drawn now as hologram boxes.
    * `districtBoxes`: at the districts tier, each district's box on screen (districtBoxes), in client pixels. `shown`: the
-   * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first).
+   * camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, and
+   * always null unless RendererOptions.recordShown, test only, is set).
    */
   drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; slabBlend: SlabBlend[]; slabGain: number[]; boxes: number; districtBoxes: Array<{ id: string; box: Rect | null }>; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf; shaderErrors: number; shown: PresentedFrame | null }
   /**
@@ -3449,14 +3456,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (composer) composer.render()
     else renderer.render(scene, camera)
     presented++
-    camera.updateMatrixWorld() // as render() left it: the record is this frame's camera
-    const view = Array.from(camera.matrixWorld.elements)
-    const projection = Array.from(camera.projectionMatrix.elements)
-    const was = shownFrame
-    const same = was !== null && view.every((v, i) => v === was.view[i]) && projection.every((v, i) => v === was.projection[i])
-    shownFrame = {
-      presented, since: same ? was.since : presented,
-      pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z], view, projection,
+    if (opts.recordShown) {
+      camera.updateMatrixWorld() // as render() left it: the record is this frame's camera
+      const view = Array.from(camera.matrixWorld.elements)
+      const projection = Array.from(camera.projectionMatrix.elements)
+      const was = shownFrame
+      const same = was !== null && view.every((v, i) => v === was.view[i]) && projection.every((v, i) => v === was.projection[i])
+      shownFrame = {
+        presented, since: same ? was.since : presented,
+        pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z], view, projection,
+      }
     }
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)

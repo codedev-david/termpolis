@@ -275,13 +275,15 @@ test('every Holotable shader compiles', async () => {
  * - outside it at most FLAT_MAX_OUTSIDE change, and inside the second district's box as little, the lit shot drawing
  *   that district there (FLAT_MIN_OTHER): a look drawn on every district fails here; two shots of the same lit world do not differ inside the first box;
  * - what the second district draws there is its own, told layer by layer against the same view without that layer:
- *   without its slab's fill (?slabgain=0, every slab's body at no gain) its box changes by at least FLAT_MIN_BODY and
+ *   without its slab's fill (?slabgain=0, every slab's body at no gain) its box changes by at least FLAT_MIN_BODY, the
+ *   first district's box by at least FLAT_MIN_BODY_FIRST (that shot takes the first district's fill away too) and
  *   nothing outside the two boxes does; without its plate, its slab's outline and its ring (?hidedistrict=d2,
  *   RendererOptions.hideDistricts, test only) its box changes by at least FLAT_MIN_PLATE and nothing outside it does,
  *   the first district's box included. A build that drops either layer of that district fails that layer's check only;
- * - each shot is of the frame whose camera the renderer recorded as it presented it (drawn().shown, with its frame
- *   number, the same before and after the shot), that camera is the locked one, and every shot of a mode is drawn with
- *   the lit shot's view and projection;
+ * - each shot is of a frame drawn with the camera the renderer recorded as it presented it (drawn().shown, recorded
+ *   only under the harness's test-only recordShown): every frame from the read before the shot to the read after it
+ *   was drawn with the same matrices, that camera is the locked one, and every shot of a mode is drawn with the lit
+ *   shot's view and projection;
  * - each box lies in the shot, covers under FLAT_MAX_BOX_SHARE of it and the two do not overlap, so "outside" is most of the map;
  * - the slabs blend by MAX (drawn().slabBlend), not the additive fallback.
  * The unit check of the drawn state is threeRenderer.scene's "at Flat a fogged and a fading district still read
@@ -312,27 +314,39 @@ const FLAT_MAX_BOX_SHARE = 0.5
  * its staying unchanged is not an empty box staying empty. The world's floor disc under both districts lies under the
  * margin's reach mostly (a margin of LIT_MARGIN let the disc alone fill 41% of a box). Measured on ubuntu-24.04: 31.1%
  * with the slabs full and 15.3% dimmed (soak 46360677604); with a sabotage that drew neither the second district's plate
- * nor any of its slab, 5.7% (soak 46360680818). 10% sits 1.5x under the healthy least and 1.8x over the sabotaged. It is
- * a floor, not the gate: a harness that ignores ?hidedistrict still passes it (31.1% full, 15.3% dimmed, soak
- * 46365995671), and the differential checks (FLAT_MIN_BODY, FLAT_MIN_PLATE) are the ones that fail then.
+ * nor any of its slab, 5.7% (soak 46360680818). 10% sits 1.5x under the healthy least and 1.8x over the sabotaged. At
+ * the final floors it was 31.1 / 15.3% on Ubuntu (soak 46485664779), 32.1 / 17.3% on Windows (46485670696) and 32.4 /
+ * 17.6% on macOS (46485678336). It is a floor, not the gate: a harness that ignores ?hidedistrict still passes it, and
+ * only FLAT_MIN_PLATE fails then (0% full and dimmed, sabotage soak 46461548424; FLAT_MIN_BODY does not read
+ * ?hidedistrict and passes). With that district's plate and outline never drawn and its slab kept (sabotage soak
+ * 46461573837) it holds full (26.4%) and fails dimmed (6.2%), as the dim fill alone is left in the box then.
  */
 const FLAT_MIN_OTHER = 0.1
 const FLAT_OTHER_MARGIN = 64
 /**
  * The least share of the second district's box that changes between the lit shot and the same view drawn with every
- * slab's fill at no gain (?slabgain=0): what that district's slab body puts on screen there. Measured healthy at
- * 19.3% full and 11.7% dimmed on Ubuntu (soak 46438669083), 18.9% and 11.3% on Windows (soak 46438676858); with that
- * district's slab drawn at no size (its plate and outline kept, sabotage soak 46438701236) and with neither its slab
- * nor its plate (46438694938), 0% each. The floors sit about 2x under the healthy least.
+ * slab's fill at no gain (?slabgain=0): what that district's slab body puts on screen there. Measured healthy, full /
+ * dimmed, at these floors: 19.3 / 11.74% on Ubuntu (soak 46485664779), 18.87 / 11.33% on Windows (46485670696) and
+ * 18.84 / 11.29% on macOS (46485678336); the floors sit 2.09x and 2.05x under the least. With that district's slab
+ * drawn at no size, its plate and outline kept (sabotage soak 46461563390, at these floors), 0 / 0%: this check fails
+ * and FLAT_MIN_PLATE does not (32.1 / 32.1%).
  */
 const FLAT_MIN_BODY = { full: 0.09, dimmed: 0.055 }
 /**
+ * The least share of the first district's box that changes against the same ?slabgain=0 view: its own slab's fill,
+ * which that shot takes away from every district, so the body differential reads both districts' fill where each
+ * stands. Measured healthy, full / dimmed: 16.22 / 8.39% on Ubuntu (soak 46485664779), 15.84 / 7.82% on Windows
+ * (46485670696) and 15.67 / 7.76% on macOS (46485678336); the floors sit about 2x under the least.
+ */
+const FLAT_MIN_BODY_FIRST = { full: 0.078, dimmed: 0.038 }
+/**
  * The least share of the second district's box that changes between the lit shot and the same view drawn with that
  * district's plate, slab outline and ring left out (?hidedistrict=d2, RendererOptions.hideDistricts, test only), its
- * fill drawn: what those put on screen there. Measured healthy at 24.1% full and 32.0% dimmed on Ubuntu (soak
- * 46438669083), 24.5% and 31.8% on Windows (soak 46438676858); with that district's plate and outline always left out
- * (its slab kept, sabotage soak 46438707428) and with neither (46438694938), 0% each. The floors sit about 2x under the
- * healthy least.
+ * fill drawn: what those put on screen there. Measured healthy, full / dimmed, at these floors: 24.1 / 31.97% on
+ * Ubuntu (soak 46485664779), 24.48 / 31.79% on Windows (46485670696) and 24.5 / 31.77% on macOS (46485678336); the
+ * floors sit 2.01x and 2.12x under the least. With that district's plate and outline never drawn, its slab kept
+ * (sabotage soak 46461573837, at these floors), 0 / 0%: this check fails, FLAT_MIN_BODY does not (20.67 / 14.11%),
+ * and FLAT_MIN_OTHER fails dimmed. With a harness that ignores ?hidedistrict (46461548424), this check alone fails.
  */
 const FLAT_MIN_PLATE = { full: 0.12, dimmed: 0.15 }
 /** How far apart the two districts' buildings stand, and how much farther back than home the locked view is (both boxes lie in the shot, each about 3.5% of it). */
@@ -409,9 +423,11 @@ async function openFlat(query: string): Promise<void> {
 /**
  * The canvas at Flat with `doc` loaded, `proposal` shown and the camera at `cam` (or where the load leaves it), the
  * overlays hidden: once nothing moves, a frame is asked for and the shot is taken after it is presented (`presented`,
- * read before the ask, advances only once a frame is drawn without throwing). The shot is of that frame: the camera the
- * renderer recorded as it presented it (drawn().shown) carries the frame number drawn().presented gives before and
- * after the shot, so no frame came between, and that recorded camera is `cam`. No error and no failed shader since.
+ * read before the ask, advances only once a frame is drawn without throwing). The shot is of a frame drawn with `cam`:
+ * the renderer records the camera of every frame it presents (drawn().shown, the harness's recordShown, test only; the
+ * unit test pins that each presented frame is recorded), the run of frames drawn with the same matrices that the last
+ * one before the read after the shot ends began at or before the frame read before it, the camera then and after is
+ * the same, and it is `cam`. No error and no failed shader since.
  */
 async function flatShot(file: string, doc: unknown, proposal: string | null, cam: Cam | null): Promise<FlatShot> {
   const t0 = await page.evaluate(() => {
@@ -455,8 +471,6 @@ async function flatShot(file: string, doc: unknown, proposal: string | null, cam
   // is taken), and every one of them was drawn with the recorded camera: the run of frames with the same matrices that
   // the last one ends began at or before the recorded frame, and the last one's camera is the recorded one.
   expect(atShot.presented, `${file}: the frame asked for is presented`).toBeGreaterThan(before)
-  expect(atShot.shown?.presented, `${file}: the recorded camera is the last presented frame's`).toBe(atShot.presented)
-  expect(after.presented, `${file}: the frames counted after the shot`).toBe(after.shown?.presented)
   expect(after.shown?.since, `${file}: every frame since the record was drawn with its camera`).toBeLessThanOrEqual(atShot.presented)
   const { presented: _p, since: _s, ...camAtShot } = atShot.shown as Shown
   const { presented: _q, since: _t, ...camAfter } = after.shown as Shown
@@ -632,8 +646,9 @@ test.describe.serial("at Flat a district's look reads through its plate and outl
       // The second district is drawn in its box, so its staying unchanged is not an empty box staying empty.
       expect.soft(r.otherDrawn, `${r.mode}: share of the second district's box drawn over the background`).toBeGreaterThanOrEqual(FLAT_MIN_OTHER)
       // And it is the second district's slab body drawn there: without the slabs' fill that box changes, and nothing
-      // outside the two boxes does (the first district's body is in its own box).
+      // outside the two boxes does (the first district's body is in its own box, and changes there).
       expect.soft(r.body.inside, `${r.mode}: lit against no-body, changed share inside the second district's box (its slab's fill)`).toBeGreaterThanOrEqual(FLAT_MIN_BODY[r.mode])
+      expect.soft(r.bodyFirst, `${r.mode}: lit against no-body, changed share inside the first district's box (its slab's fill)`).toBeGreaterThanOrEqual(FLAT_MIN_BODY_FIRST[r.mode])
       expect.soft(r.bodyOutside, `${r.mode}: lit against no-body, changed share outside both boxes`).toBeLessThanOrEqual(FLAT_MAX_OUTSIDE)
       // And its plate, slab outline and ring: without them that box changes, and nothing else does.
       expect.soft(r.otherHidden.inside, `${r.mode}: lit against no-d2, changed share inside the second district's box (its plate and outline)`).toBeGreaterThanOrEqual(FLAT_MIN_PLATE[r.mode])

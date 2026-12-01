@@ -218,7 +218,7 @@ export interface WorldDrawn {
   boxes: number
   /** At the districts tier, each district's box on screen, its plate, slab and outline inside it (client pixels; empty nearer in and in 2D). */
   districtBoxes: Array<{ id: string; box: Rect | null }>
-  /** The camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first and in 2D). */
+  /** The camera the last presented frame was drawn with, recorded with its number as it was drawn (null before the first, in 2D, and in production: only the e2e harness asks for the record). */
   shown: PresentedFrame | null
   /** Ids of the buildings drawn as wireframes: planned parts not built yet (always empty in 2D). */
   wireframes: string[]
@@ -275,6 +275,8 @@ export interface WorldViewerOptions {
   hideDistricts?: readonly string[]
   /** Test only: passed to the renderer (RendererOptions.starSeed). */
   starSeed?: number
+  /** Test only: passed to the renderer (RendererOptions.recordShown). */
+  recordShown?: boolean
 }
 
 /**
@@ -423,6 +425,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         ...(opts.slabGainScale !== undefined ? { slabGainScale: opts.slabGainScale } : {}),
         ...(opts.hideDistricts ? { hideDistricts: opts.hideDistricts } : {}),
         ...(opts.starSeed !== undefined ? { starSeed: opts.starSeed } : {}),
+        ...(opts.recordShown ? { recordShown: true } : {}),
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })

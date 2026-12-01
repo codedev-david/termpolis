@@ -1581,6 +1581,19 @@ describe('WebGL path (stand-in renderer)', () => {
     expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('starSeed')
   })
 
+  it('asks the renderer to record the presented camera (test only) only when given recordShown', () => {
+    withWebGL()
+    createThreeRenderer.mockImplementation((h: HTMLElement) => fakeRenderer(h).r)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { recordShown: true })
+    createWorldViewer(host, { recordShown: false })
+    createWorldViewer(host, {})
+    expect(createThreeRenderer.mock.calls[0][1]).toMatchObject({ recordShown: true })
+    expect(createThreeRenderer.mock.calls[1][1]).not.toHaveProperty('recordShown')
+    expect(createThreeRenderer.mock.calls[2][1]).not.toHaveProperty('recordShown')
+  })
+
   it('passes the ask bar strip on to the renderer, at creation and when it changes, and not after dispose', () => {
     withWebGL()
     let fake: ReturnType<typeof fakeRenderer> | null = null
