@@ -789,6 +789,13 @@ describe.skipIf(!pty)('PowerShell with PSReadLine predictions: path (c) types it
       const { t, h, outcome } = await pathC(spec, async (home) => {
         const opened = await openShell(spec, home, false, { psPrelude: psrlPrelude(home.home, row), env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
         probe = await psrlChecked(opened, row)
+        // The first prompt, then a quiet spell: pwsh on Linux and macOS takes its terminal over only as it reads the first line, and a
+        // launch line typed before that is echoed by the terminal and lost (46719828322: one attempt of each gave up on the composer).
+        await opened.until(() => (opened.io().promptState?.(ID)?.marks ?? 0) > 0, 30_000, 'the first prompt mark')
+        for (let last = -1; last !== opened.total;) {
+          last = opened.total
+          await sleep(700)
+        }
         return opened
       })
       console.log(`PSRL ROW ${row.name}: ${probe}; outcome ${JSON.stringify(outcome)}`)
