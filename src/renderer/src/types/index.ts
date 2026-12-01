@@ -193,6 +193,8 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** A build whose graph could not be saved: the error code. Queries use the graph in memory; the next update saves it. */
+  saveError?: string
 }
 export interface CodeSymbolHit {
   id: string
