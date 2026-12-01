@@ -1714,7 +1714,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     console.log(rl.map((l) => `[drag-rel] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('release-diag.txt'), rl.join(String.fromCharCode(10)))
-    const runAB = true as boolean // condition 3: release-only against stepped (a fit once the held stretch passes 1.25)
+    const runAB = true as boolean // conditions 3 and the third arm: release-only, stepped (a fit past 1.25x), full (allocated once)
     if (runAB)
     // DIAG (drag A/B, lead 2026-12-01): four arms of a held drag (window.__dgArm: release, exact, capped, scissor), three
     // pairs, each arm's order turned by one per pair. Each run: the pane fitted at its narrowest, held, widened to its
@@ -1765,7 +1765,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
           await page.waitForTimeout(DRAG_AFTER_MS)
         }
         const pct = (xs: number[], q: number): number => { if (!xs.length) return 0; const o = [...xs].sort((p, r) => p - r); return o[Math.min(o.length - 1, Math.floor(q * o.length))] }
-        const arms = ['release', 'stepped']
+        const arms = ['release', 'stepped', 'full']
         for (let pair = 0; pair < 3; pair++) {
           // The reference: the pane at its widest, fitted, still.
           await page.evaluate(() => { const g = window as unknown as AG; g.__dgHold = false; g.__dgArm = 'release' })
@@ -1777,6 +1777,16 @@ test.describe.serial('Lumopolis at every screen size', () => {
           for (let j = 0; j < arms.length; j++) {
             const arm = arms[(j + pair) % arms.length]
             await setPane(lim.min)
+            if (arm === 'full') {
+              // Allocated once, before the drag: the narrowest box shot fitted, then drawn in the full-width targets
+              // (the edge: what the unused part of the targets bleeds into the box's right edge).
+              await page.waitForTimeout(1000)
+              const nfit = await sharpOf(`ab-full-${pair}-narrow-fitted`)
+              const pre = await page.evaluate((m) => (window as unknown as { __dgPrealloc: (w: number) => string }).__dgPrealloc(m), ref.css[0])
+              await page.waitForTimeout(1500)
+              const nfull = await sharpOf(`ab-full-${pair}-narrow-full`)
+              ab.push(`ab full pair ${pair}: allocated ${pre}; at the narrowest fitted sharp ${nfit.sharp.toFixed(3)} (buffer ${nfit.buf.join('x')} css ${nfit.css.join('x')}), in the full targets ${nfull.sharp.toFixed(3)} (buffer ${nfull.buf.join('x')} css ${nfull.css.join('x')})`)
+            }
             const b = await div.boundingBox()
             if (!b) throw new Error('the divider has no box')
             const x0 = b.x + b.width / 2

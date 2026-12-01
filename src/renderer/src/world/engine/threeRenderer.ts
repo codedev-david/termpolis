@@ -1073,14 +1073,58 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   function dgClearScissor(): void {
     dgArmW = 0
-    if (dgScissor === null) return
+    if (dgScissor === null && dgFull === 0) return
     dgScissor = null
+    dgFull = 0
+    camera.clearViewOffset()
     renderer.setScissorTest(false)
     dgTargets((t) => {
       t.scissorTest = false
       t.viewport.set(0, 0, t.width, t.height)
       t.scissor.set(0, 0, t.width, t.height)
     })
+  }
+  // DIAG (lead's third arm, 'full'): the canvas and every composer and bloom target sized once to the widest box
+  // (__dgPrealloc, before the drag), the canvas laid out at that width and clipped by its parent. Each frame draws at
+  // 1:1 into the full targets (viewport the whole target, so every full-screen pass samples its texture 1:1) with the
+  // scissor at the box, and the camera's projection widened by a view offset so the box's part shows the box's own
+  // view; the label pass and everything else see the plain camera (the offset is cleared after the draw).
+  let dgFull = 0
+  ;(globalThis as unknown as { __dgPrealloc: (w: number) => string }).__dgPrealloc = (w: number): string => {
+    const full = Math.max(width, Math.round(w))
+    const t0 = performance.now()
+    breakChain()
+    renderer.setSize(full, height, false)
+    composer?.setSize(full, height)
+    shown.width = full
+    shown.height = height
+    dgScissor = null
+    dgFull = full
+    renderer.domElement.style.width = `${full}px`
+    renderer.domElement.style.height = `${height}px`
+    const par = renderer.domElement.parentElement
+    if (par) par.style.overflow = 'hidden'
+    dg('dg:prealloc', t0)
+    const ms = performance.now() - t0
+    wake()
+    const gl = renderer.getContext()
+    const ts: string[] = []
+    dgTargets((t) => { ts.push(`${t.width}x${t.height}:${t.texture.type}${t.depthBuffer ? '+d' : ''}${t.samples ? `+s${t.samples}` : ''}`) })
+    const attrs = gl.getContextAttributes()
+    return `${ms.toFixed(1)} ms; canvas ${gl.drawingBufferWidth}x${gl.drawingBufferHeight} (aa ${attrs ? attrs.antialias : '?'}, depth ${attrs ? attrs.depth : '?'}, stencil ${attrs ? attrs.stencil : '?'}), ratio ${renderer.getPixelRatio()}; targets ${ts.join(' ')}`
+  }
+  function dgApplyFull(): void {
+    if (dgFull === 0) return
+    const frac = Math.min(1, width / dgFull)
+    renderer.setViewport(0, 0, dgFull, height)
+    renderer.setScissor(0, 0, width, height)
+    renderer.setScissorTest(true)
+    dgTargets((t) => {
+      t.viewport.set(0, 0, t.width, t.height)
+      t.scissor.set(0, 0, Math.max(1, Math.ceil(t.width * frac)), t.height)
+      t.scissorTest = true
+    })
+    camera.setViewOffset(width, height, 0, 0, dgFull, height)
   }
   function dgFitTo(cssW: number, sc: boolean): void {
     const t0 = performance.now()
@@ -1139,6 +1183,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function dgArmResize(): void {
     const g = globalThis as unknown as DgArmG
     if (!g.__dgHold || !g.__dgArm || g.__dgArm === 'release') return
+    if (g.__dgArm === 'full' && dgFull > 0 && width <= dgFull && height === shown.height) {
+      renderer.domElement.style.width = `${dgFull}px`
+      return
+    }
     if (g.__dgArm === 'scissor' && dgArmW > 0 && width <= dgArmW && height === shown.height) {
       renderer.domElement.style.width = `${dgArmW}px`
       dgScissor = width / dgArmW
@@ -4507,8 +4555,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     renderer.info.reset()
     ph('render')
     dgApplyScissor()
+    dgApplyFull()
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    if (dgFull > 0) camera.clearViewOffset()
     freeRetired()
     { // DIAG (hold look 1, lead 2026-12-01): the drawn frame's sharpness read back from the canvas, while __dgGrab counts down
       const sg = globalThis as unknown as { __dgGrab?: number; __dgSharp?: Array<Record<string, unknown>> }
