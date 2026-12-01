@@ -761,8 +761,10 @@ describe('the gate', () => {
   // cursor exactly the prompt's head and the draft; wrapped rows by the soft rule as before. With none, as before: 'after-cursor'.
   it('zsh\'s buffer mark (HOLD-C R8 option (b)): text after the cursor passes only on its word that the line ends at the cursor', () => {
     const cols = 40
-    const rule = (raw: string, draft: string | null, typedAt: number | null = 0): string | null =>
-      promptRule(probe(raw, { cols, rows: 10 }).io, 'probe', 0, draft, typedAt)
+    // No draft, no key's time: the rule takes the one only with the other.
+    const rule = (raw: string, draft: string | null, typedAt: number | null = 0): string | null => draft === null
+      ? promptRule(probe(raw, { cols, rows: 10 }).io, 'probe', 0, null)
+      : promptRule(probe(raw, { cols, rows: 10 }).io, 'probe', 0, draft, typedAt)
     const bm = (cursor: number, length: number): string => `${BUF_MARK_HEAD};B;${cursor};${length}\x07`
     const at = (tail: string): string => REPORT + 'runner@host project % ' + HOOKED_MARK + tail
     const DIM = `${E}[2m`
@@ -829,7 +831,7 @@ describe('the gate', () => {
     /** A right prompt, drawn near the row's end, the cursor put back after the prompt (column 23, or 34 after p10k's segment). */
     const rprompt = (back: number): string => `${E}[41G[12:00]${E}[${back}G`
     // `null`: no shell said (an `undefined` here would take the default, zsh).
-    const rule = (raw: string, draft: string | null, typedAt: number | null, shell: ShellKind | null = 'zsh'): string | null =>
+    const rule = (raw: string, draft: string, typedAt: number | null, shell: ShellKind | null = 'zsh'): string | null =>
       promptRule(probe(raw, { cols, rows: 10, ...(shell ? { shell } : {}) }).io, 'probe', 0, draft, typedAt)
 
     it('(1) a reset-prompt after the draft (and on an empty line): allowed on the buffer mark printed since the key; bash as before', () => {
