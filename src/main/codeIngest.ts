@@ -6,20 +6,14 @@
 // (matchSensitiveFile) so .env / keys / cloud creds are NEVER embedded — the
 // indexer's skip-list is your security posture, not a separate guess. Binaries,
 // minified bundles, and oversized files are skipped too. Using `git ls-files`
-// means node_modules/dist/out are excluded for free (they're gitignored), and
-// a committed dependency folder or virtual environment is dropped by the
-// listing too (repoFileList.ts inTrackedSkipPath).
+// means node_modules/dist/out are excluded for free (they're gitignored).
 
 import * as crypto from 'crypto'
-import { promises as fsp, type Stats } from 'fs'
+import { promises as fsp } from 'fs'
 import { normalizeNewlines } from './lineEndings'
 import { join } from 'path'
-import { isIndexableCodeFile } from './codeFileFilter'
+import { matchSensitiveFile } from './sensitiveFileWatcher'
 import { safeGitAsync } from './gitCommand'
-import { inSkippedPath, listRepo } from './repoFileList'
-import { CASE_FOLDING_PLATFORMS } from './watchGuard'
-import { walkFolder } from './world/folderWalk'
-import { readRootIgnore } from './world/rootIgnore'
 import { knownHashes } from './conversationIngest' // one membership-resolution rule for both ingesters
 
 export interface CodeChunk {
@@ -43,9 +37,19 @@ export interface CodeIngestStats {
 // keep IPC/UI responsive during a bulk repo index instead of freezing the app.
 const yieldToEventLoop = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve))
 
+// Non-text / generated artifacts that pollute a code index.
+const SKIP_EXT =
+  /\.(png|jpe?g|gif|webp|ico|bmp|svg|pdf|zip|gz|tgz|tar|7z|rar|exe|dll|so|dylib|node|wasm|onnx|bin|woff2?|ttf|eot|otf|mp[34]|mov|avi|webm|class|jar|pyc|map)$/i
+const SKIP_NAME = /(\.min\.(js|css)|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/i
 const MAX_FILE_BYTES = 256 * 1024
 
-export { isIndexableCodeFile } from './codeFileFilter'
+export function isIndexableCodeFile(filePath: string): boolean {
+  if (!filePath || typeof filePath !== 'string') return false
+  if (matchSensitiveFile(filePath) !== null) return false // secrets — never index
+  if (SKIP_EXT.test(filePath)) return false
+  if (SKIP_NAME.test(filePath)) return false
+  return true
+}
 
 export interface CodeChunkOptions {
   maxLines?: number
@@ -166,66 +170,27 @@ export async function ingestCode(deps: CodeIngestDeps): Promise<CodeIngestStats>
   return stats
 }
 
-// The files a person sees in repoRoot: tracked ones (minus committed dependency, environment, cache and worktree
-// folders; committed build output stays) plus untracked ones the ignore files allow (so node_modules and
-// dist stay out), minus untracked dependency folders and virtual environments the ignore files miss (a root-only
-// /node_modules rule, a venv with no .gitignore inside: never read, never indexed), the tracked files of its
-// submodules, and the files of nested repositories that are not submodules (repoFileList.ts listRepo; one git
-// refuses is walked as a plain folder, and a nested worktree of the repository itself is left out). Absolute paths.
-// Returns [] if not a git repo / git missing.
+// git-tracked files under repoRoot (respects .gitignore, so node_modules/dist
+// are excluded). Absolute paths. Returns [] if not a git repo / git missing.
 export async function discoverRepoFiles(repoRoot: string): Promise<string[]> {
   if (!repoRoot) return []
-  // The proc host runs git (safeGitAsync): the spawn happens off the main thread. This used to start git here with
-  // child_process.execFile, whose spawn blocks the calling thread (0.1-0.3 s on a busy Windows laptop), on every
-  // code re-index (a watcher event), and only fell back to the host when that failed. safeGitAsync also resolves the
-  // binary from the common install locations when a packaged app inherits a PATH without git, which is what stops a
-  // transient git-off-PATH from silently wiping the code graph. A REAL "not a repo" error still lists nothing.
-  const git = (args: string[]): Promise<string | null> =>
-    safeGitAsync(args, { cwd: repoRoot, timeout: LIST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }).then(
-      (out) => out,
-      () => null
-    )
-  const statOf = (p: string): Promise<Stats | null> => fsp.stat(p).then((st) => st, () => null)
-  const exists = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null)
-  const isFile = (p: string): Promise<boolean> => statOf(p).then((st) => st !== null && st.isFile())
-  const readText = (p: string): Promise<string | null> => fsp.readFile(p, 'utf8').then((t) => t, () => null)
-  const listed = await listRepo(repoRoot, { git, exists, isFile, readText, walk: walkNested })
-  if (listed === null) return []
-  listingNotes.set(notesKey(repoRoot), { nestedCapped: listed.nestedCapped, unreadable: listed.unreadable, nested: listed.nested })
-  return listed.files.map((rel) => join(repoRoot, rel))
+  let stdout: string
+  try {
+    // The proc host runs git (safeGitAsync): the spawn happens off the main thread. This used to start git here with
+    // child_process.execFile, whose spawn blocks the calling thread (0.1-0.3 s on a busy Windows laptop), on every
+    // code re-index (a watcher event), and only fell back to the host when that failed. safeGitAsync also resolves the
+    // binary from the common install locations when a packaged app inherits a PATH without git, which is what stops a
+    // transient git-off-PATH from silently wiping the code graph. A REAL "not a repo" error still throws → [].
+    stdout = await safeGitAsync(['-C', repoRoot, 'ls-files'], { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 })
+  } catch {
+    return []
+  }
+  return stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((rel) => join(repoRoot, rel))
 }
-
-/** A nested repository git refuses, walked as a plain folder: what git would list (no `.git` file), minus its own .gitignore. */
-async function walkNested(dir: string, cap: number): Promise<{ files: string[]; unreadable: string[]; capped: boolean }> {
-  const ignored = await readRootIgnore(dir)
-  return walkFolder(dir, { keep: (rel) => !inSkippedPath(rel) && !/(^|\/)\.git$/.test(rel), cap, ...(ignored ? { ignored } : {}) })
-}
-
-/** What the last listing of a repository could not show, and the nested repositories it holds. */
-export interface RepoListingNotes {
-  /** Nested repositories held more files than the cap: some were left out. */
-  nestedCapped: boolean
-  /** Repository-relative names that are not UTF-8 (at most repoFileList's MAP_FILE_CAP). */
-  unreadable: string[]
-  /** The nested repositories listed or walked and the submodules recursed, repository-relative: the file watcher
-   *  keeps their edits. */
-  nested: string[]
-}
-
-const listingNotes = new Map<string, RepoListingNotes>()
-/** The root as a key: `/` separated, no trailing separator, folded to lower case only where the file system folds case. */
-const notesKey = (root: string): string => {
-  const key = root.replace(/\\/g, '/').replace(/\/+$/, '')
-  return CASE_FOLDING_PLATFORMS.has(process.platform) ? key.toLowerCase() : key
-}
-
-/** The notes of the last discoverRepoFiles of `root` (Lumopolis says them in its pane); null before any listing. */
-export function repoListingNotes(root: string): RepoListingNotes | null {
-  return listingNotes.get(notesKey(root)) ?? null
-}
-
-/** A listing of a large repository with many untracked folders walks them all: more time than git's usual 10 s. */
-const LIST_TIMEOUT_MS = 60_000
 
 export interface CodeIngestMemory {
   /** SYNC, in-process only — see CodeIngestDeps.hasHash. */

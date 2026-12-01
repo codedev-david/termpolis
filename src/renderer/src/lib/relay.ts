@@ -41,7 +41,7 @@ export function relayLaunchLine(model: ClaudeModelWord | null, catalog: ModelCat
     : ['claude', ...carriedLaunchArgs('claude', launchCommand)].join(' ')
   if (!head) return ''
   // No quotes, $, ` or ! inside: the same text is safe in bash, PowerShell and cmd.
-  return `${head} "Continue from handoff ${id}: call memory_search for it first."`
+  return `${head} "Continue from handoff ${id}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`
 }
 
 /**

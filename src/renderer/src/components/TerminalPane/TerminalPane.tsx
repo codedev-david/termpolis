@@ -33,9 +33,6 @@ import { createTrailingThrottle } from '../../lib/trailingThrottle'
 import { tracesPromptParses } from '../../lib/testAgents'
 import { decodeOsc7, normalizeShellPath, osc7PathPart, samePath } from '../../../../shared/cwdPath'
 import { hostHomedir } from '../../lib/platform'
-import { lumopolisOscHandler } from '../../lib/lumopolisOsc'
-import { LUMOPOLIS_OSC } from '../../../../shared/world/lumopolisCommand'
-import { openLumopolis } from '../World/worldOpen'
 import { DiffViewer } from '../DiffViewer/DiffViewer'
 import { PastAISessions } from '../PastAISessions/PastAISessions'
 import { AccountChip } from '../Accounts/AccountChip'
@@ -74,7 +71,7 @@ import '@xterm/xterm/css/xterm.css'
 import { hasHardwareWebgl } from '../../lib/webglSupport'
 import { noteMisroute, routedChipText, routedChipTitle, routerTuning } from '../../lib/autoModel'
 import { rerouteOffer, runningClaudeModel, type RerouteOffer } from '../../lib/earlyReroute'
-import { routeChipText, routeChipTitle, setRouteHome, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
+import { pinRoute, routeChipText, routeChipTitle, teachRoute, type RouteEvent, type RouteLabel } from '../../lib/messageRoute'
 
 interface Props {
   terminalId: string
@@ -301,43 +298,8 @@ function readTerminalSize(terminalId?: string): { cols: number; rows: number } |
   return term ? { cols: term.cols, rows: term.rows } : null
 }
 
-/** The logical line the cursor is on (its wrapped rows joined), from xterm's buffer: what an e2e
- *  spec polls for a keystroke's echo, a few rows instead of the whole buffer. */
-function readCursorLine(terminalId?: string): string {
-  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
-  if (!term) return ''
-  const buf = term.buffer.active
-  let y = buf.baseY + buf.cursorY
-  let text = buf.getLine(y)?.translateToString(true) ?? ''
-  while (y > 0 && buf.getLine(y)?.isWrapped) {
-    y--
-    text = (buf.getLine(y)?.translateToString(false) ?? '') + text
-  }
-  return text
-}
-
-/** A terminal's logical lines from xterm's buffer: each row a long line wrapped onto is joined to the
- *  row it continues (that row kept untrimmed, so a space at the wrap survives), trailing blank lines
- *  dropped. What an e2e spec reads when a long prompt plus command may span rows. */
-function readTerminalLines(terminalId?: string): string[] {
-  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
-  if (!term) return []
-  const buf = term.buffer.active
-  const lines: string[] = []
-  for (let i = 0; i < buf.length; i++) {
-    const row = buf.getLine(i)
-    const text = row?.translateToString(!buf.getLine(i + 1)?.isWrapped) ?? ''
-    if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text
-    else lines.push(text)
-  }
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
 if (typeof window !== 'undefined') {
-  ;(window as unknown as { __termpolis_terminal_lines?: typeof readTerminalLines }).__termpolis_terminal_lines = readTerminalLines
   ;(window as unknown as { __termpolis_terminal_size?: typeof readTerminalSize }).__termpolis_terminal_size = readTerminalSize
-  ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText
@@ -657,13 +619,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   voiceStartRef.current = voice.start
   voiceStopRef.current = voice.stop
   voiceListeningRef.current = voice.listening
-  // Lumopolis opening stops this terminal's dictation: left running behind the pane, it would type the
-  // words meant for the Ask mic into this terminal, with two microphones open at once.
-  useEffect(() => {
-    const stop = (): void => { if (voiceListeningRef.current) voiceStopRef.current() }
-    window.addEventListener('termpolis:stopDictation', stop)
-    return () => window.removeEventListener('termpolis:stopDictation', stop)
-  }, [])
 
   // Voice dictation is Groq-cloud-only (local Whisper was removed in v1.13.0), so
   // starting a capture with no Groq key connected can only fail. BOTH entry points
@@ -1173,14 +1128,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       reportCwd(normalizeShellPath(raw, { homedir: hostHomedir() }) ?? raw)
       return true
     })
-    // The `lumopolis` command: always stripped, never acted on while history replays; main checks it.
-    term.parser.registerOscHandler(LUMOPOLIS_OSC, lumopolisOscHandler({
-      terminalId,
-      replaying: () => historyParses.count > 0,
-      active: () => useTerminalStore.getState().activeTerminalId === terminalId,
-      cwd: () => useTerminalStore.getState().terminals.find((t) => t.id === terminalId)?.cwd,
-      open: (folder) => { if (!disposed) openLumopolis(folder) },
-    }))
     // Wheel forwarding. When we swallowed the app's mouse tracking, xterm no longer
     // delivers wheel events to the app — so synthesize wheel reports to the pty here so
     // the app can scroll its own content (Claude Code's transcript, vim, lazygit, htop).
@@ -2377,9 +2324,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           </div>
         )}
         <div className="absolute top-1.5 right-8 z-30 flex items-center gap-1.5">
-          {voiceEnabled && voice.notice && (
-            <span data-testid="voice-notice" role="status" className="text-[10px] text-[#9ca3af] bg-[#2d2d2d]/90 rounded px-2 py-1">{voice.notice}</span>
-          )}
           {voiceEnabled && (
             <button
               type="button"
@@ -2483,20 +2427,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
               // The "Model…" placeholder is not a choice: leave the picker on what it shows.
               if (!alias) return
               setReroute(null)
-              // MODELHOME: a model picked by hand is this pane's new home. Routing carries on from it: simple
-              // messages still step down to a cheaper model, and nothing goes above it. The home moves only
-              // once the terminal runs the picked model (review M-2): a refused, reverted or failed switch
-              // leaves the router starting from the model the terminal still runs. The switch claim below is
-              // held until a pick's outcome is in, so no other pick can run meanwhile: each outcome belongs
-              // to the one switch that ran, and no older one can land on top of a newer pick.
-              const homeHere = (): void => { if (provider === 'claude') setRouteHome(terminalId, alias) }
-              if (provider === 'claude') setRouteEvent(null)
+              // A model picked by hand holds: the router stops moving this pane's messages.
+              if (provider === 'claude' && routeEvent) { pinRoute(terminalId); setRouteEvent(null) }
               if (authoritativeProvider === provider) {
                 // Claim the terminal first: one call both checks and takes it, so two picks
                 // cannot both pass, and a pane remounted mid-switch is refused too.
                 if (!beginModelSwitch(terminalId, alias)) return
                 const previous = liveModel
-                const back = (): void => setLiveModel(previous)
                 setLiveModel(alias)
                 const target = options.find((o) => o.alias === alias)?.label ?? alias
                 // Under the terminal's relaunch lock: nothing else types into it meanwhile, and a lock an
@@ -2514,25 +2451,20 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                   io: terminalRelaunchIo(terminalId),
                 }).then((result) => {
                   if ('refused' in result) {
-                    back()
+                    setLiveModel(previous)
                     setMemoryNotice?.(`⚠️ Termpolis didn't change the model: ${result.refused}.`)
                     return
                   }
                   const { text, reverted } = relaunchNotice(result.outcome, { provider, label, target, agentCommand })
                   // Nothing was started: do not leave the picker claiming a model that is not running.
-                  if (reverted) back()
-                  else {
-                    homeHere()
-                    if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
-                  }
+                  if (reverted) setLiveModel(previous)
+                  else if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
                   if (text) setMemoryNotice?.(text)
                 }).catch(() => {
-                  back()
+                  setLiveModel(previous)
                   setMemoryNotice?.(`⚠️ Switching ${label} to ${target} failed, so nothing more was typed. The terminal is as the failure left it.`)
                 }).finally(() => endModelSwitch(terminalId))
               } else if (provider === 'claude') {
-                // A /model typed into the session: it takes effect at once, so the home moves with it.
-                homeHere()
                 setLiveModel(alias)
                 const cmd = modelSwitchCommand(alias)
                 if (cmd) window.termpolis.writeToTerminal(terminalId, cmd + '\r')
@@ -2612,7 +2544,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                 >
                   <i className="fa-solid fa-bolt text-[9px] text-[#d7ba7d]" aria-hidden="true"></i>
                   {routeChipText(routeEvent)}
-                  {routeEvent.reason !== 'unplaced' && (
                   <select
                     data-testid="model-route-teach"
                     aria-label="What this message should have run on"
@@ -2633,7 +2564,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                     <option value="opus">{routeEvent.codex ? 'High effort' : 'Opus'}</option>
                     <option value="keep">{routeEvent.codex ? 'The effort it was on' : 'The model it was on'}</option>
                   </select>
-                  )}
                 </span>
               )}
               {provider === 'claude' && relayOffer && !relaunchInFlight && (
@@ -2841,7 +2771,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
             {(onSplitRight || onSplitDown) && (
               <>
                 {/* No shortcut hint: splitting has no keybinding (Ctrl+Shift+D is the Redundancy
-                    panel, Ctrl+Shift+R opens Lumopolis), so a hint here would name the wrong key. */}
+                    panel, Ctrl+Shift+R is unbound), so a hint here would name the wrong key. */}
                 <div className="border-t border-[#454545] my-1"></div>
                 {onSplitRight && (
                   <button

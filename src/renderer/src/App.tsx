@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useEffect, useRef, useState, lazy, Suspense } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { TabView } from './components/TabView/TabView'
 import { SplitView } from './components/SplitView/SplitView'
@@ -15,8 +15,6 @@ const HistorySearchModal = lazy(() => import('./components/HistorySearch/History
 const PromptTemplates = lazy(() => import('./components/PromptTemplates/PromptTemplates').then(m => ({ default: m.PromptTemplates })))
 const ContextPanel = lazy(() => import('./components/ContextPanel/ContextPanel').then(m => ({ default: m.ContextPanel })))
 const Memory = lazy(() => import('./components/Memory/Memory').then(m => ({ default: m.Memory })))
-// Lumopolis (world view): its own chunk, so the engine and Three.js load only when it opens.
-const loadWorldView = () => import('./components/World').then(m => ({ default: m.WorldView }))
 const ActivityFeed = lazy(() => import('./components/ActivityFeed/ActivityFeed').then(m => ({ default: m.ActivityFeed })))
 const ContextPinsPanel = lazy(() => import('./components/ContextPins/ContextPinsPanel').then(m => ({ default: m.ContextPinsPanel })))
 const RedundancyPanel = lazy(() => import('./components/RedundancyPanel/RedundancyPanel').then(m => ({ default: m.RedundancyPanel })))
@@ -29,12 +27,6 @@ const SwarmCompleteDialog = lazy(() => import('./components/SwarmDashboard/Swarm
 const AddTerminalModal = lazy(() => import('./components/Sidebar/AddTerminalModal').then(m => ({ default: m.AddTerminalModal })))
 const AppLogModal = lazy(() => import('./components/AppLogModal/AppLogModal').then(m => ({ default: m.AppLogModal })))
 import { TitleBar } from './components/TitleBar/TitleBar'
-import { useWorldPaneWidth } from './components/World/worldPane'
-import { WorldPaneBoundary } from './components/World/WorldPaneBoundary'
-import { WorldPaneDivider } from './components/World/WorldPaneDivider'
-import { useWorldPane } from './components/World/worldOpen'
-import { LumopolisNotice } from './components/World/LumopolisNotice'
-import { LaunchIntro } from './components/LaunchIntro/LaunchIntro'
 import { StatusBar } from './components/StatusBar/StatusBar'
 import { UpdateBanner } from './components/UpdateBanner/UpdateBanner'
 import { SecretSentBanner } from './components/SecretSentBanner/SecretSentBanner'
@@ -74,7 +66,7 @@ import * as efficiencyLib from './lib/efficiencyAnalyzer'
 import { requestSettingsTab } from './lib/settingsNav'
 import { watchAccounts } from './lib/accountsState'
 import { hasManyAccounts, terminalAgent } from './lib/accountSwitchFlow'
-import { agentOfCommand, agentOfName, canSwitchAccount } from './lib/accountsView'
+import { agentOfName, canSwitchAccount } from './lib/accountsView'
 import { launchTerminalArgs } from './lib/accountLaunch'
 import { SignInSheet } from './components/Accounts/SignInSheet'
 import { LaunchAskSheet } from './components/Accounts/LaunchAskSheet'
@@ -87,10 +79,6 @@ import { LimitBanners } from './components/Accounts/LimitBanners'
 import { SwarmRestartOffers } from './components/Accounts/SwarmRestartOffers'
 import { splitActivePane, exportActivePane, toggleRecordingActivePane } from './lib/paneCommands'
 import { useSwarmCompleteDialog } from './lib/swarmCompleteDialog'
-import { isCodeGraphNotice } from './lib/codeGraphNotice'
-import { WorldAsk } from './components/World/WorldAsk'
-import { defaultBuildAgent } from './components/World/buildAgent'
-import type { BuildItResult } from '../../shared/world/types'
 
 // May the prompt pollers answer the folder-trust dialog in this terminal? Main judges
 // the shell's live directory (the store's cwd follows `cd` via shell integration, and
@@ -143,15 +131,6 @@ export default function App() {
   const [showConversationSearch, setShowConversationSearch] = useState(false)
   const [showSwarmDashboard, setShowSwarmDashboard] = useState(false)
   const [showMemory, setShowMemory] = useState(false)
-  // The Lumopolis pane: shown or not, and the folder last asked for (worldOpen.ts listens for termpolis:openWorld).
-  const worldPane = useWorldPane()
-  const showWorld = worldPane.show
-  const toggleWorld = worldPane.toggle
-  // The palette's export asks: each one counts up, so the pane opens its dialog once per ask; a closed pane forgets it.
-  const [worldExportRequest, setWorldExportRequest] = useState<{ kind: 'world' | 'document'; seq: number } | undefined>(undefined)
-  useEffect(() => { if (!showWorld) setWorldExportRequest(undefined) }, [showWorld])
-  const mainRef = useRef<HTMLElement>(null)
-  const { width: worldWidth, min: worldMin, max: worldMax, onDrag: onWorldDrag, overlay: worldOverlay } = useWorldPaneWidth(mainRef, showWorld)
   // Bumped to open the Memory panel on its This week tab.
   const [memoryWeekRequest, setMemoryWeekRequest] = useState(0)
   const [showMemoryTour, setShowMemoryTour] = useState(false)
@@ -162,9 +141,6 @@ export default function App() {
   const setSwarmNotification = useTerminalStore(s => s.setSwarmNotification)
   const memoryNotice = useTerminalStore(s => s.memoryNotice)
   const setMemoryNotice = useTerminalStore(s => s.setMemoryNotice)
-  // HOLD-B #27 (F9): the code graph banner is put away while the Lumopolis pane is open (the pane shows that world
-  // itself): not drawn for the render that brings it, and dropped (below) so it does not come back when the pane closes.
-  const codeGraphHidden = showWorld && isCodeGraphNotice(memoryNotice)
   const swarmCompletionSummary = useTerminalStore(s => s.swarmCompletionSummary)
   // Closing the swarm-complete dialog keeps the summary, so the dashboard's Review tab stays.
   const swarmCompleteDialog = useSwarmCompleteDialog(swarmCompletionSummary)
@@ -343,30 +319,6 @@ export default function App() {
       saveTimerRef.current = null
     }
   }, [terminals, workspaces, keybindings, customKeybindings, voiceSettings, aiProfiles, promptTemplates, agentRatingOverrides, allowAppMouseControl])
-
-  // Lumopolis Build it: the agents that take a first prompt on launch (Claude Code's profiles; the 2.0
-  // ruling, see buildAgent.ts), the user's default among them preselected, and the launch itself,
-  // through the same path as the sidebar's (so the launch flags and the account apply), in the folder
-  // the design was linked to, with the build prompt as the first message.
-  const worldBuildIt = useMemo(() => {
-    const profiles = [...DEFAULT_AI_PROFILES, ...aiProfiles].filter((p) => agentOfCommand(p.command) === 'claude')
-    return {
-      agents: profiles.map((p) => ({ id: p.id, name: p.name })),
-      defaultAgent: defaultBuildAgent(profiles, DEFAULT_AI_PROFILES.map((p) => p.id), terminals, activeTerminalId),
-      launch: (res: BuildItResult, agentId: string) => {
-        const profile = profiles.find((p) => p.id === agentId)
-        if (!profile) return
-        const st = useTerminalStore.getState()
-        void launchAgentProfile(profile, {
-          availableShells: availableShellsRef.current,
-          addTerminal: st.addTerminal,
-          setLaunchingAgent: st.setLaunchingAgent,
-          cwd: res.root,
-          prompt: res.prompt,
-        })
-      },
-    }
-  }, [aiProfiles, terminals, activeTerminalId])
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -566,13 +518,6 @@ export default function App() {
         return
       }
 
-      // Ctrl+Shift+R to toggle Lumopolis. Not W: Ctrl+Shift+W is the default closeTerminal binding.
-      if (primaryMod && e.shiftKey && e.key === 'R') {
-        e.preventDefault()
-        toggleWorld()
-        return
-      }
-
       // Ctrl+Shift+P to toggle prompt templates
       if (primaryMod && e.shiftKey && e.key === 'P') {
         e.preventDefault()
@@ -665,9 +610,6 @@ export default function App() {
     }
     window.addEventListener('termpolis:openMemory', onOpenMemory)
 
-    // The sidebar, a terminal's globe, the `lumopolis` command and the file tree open Lumopolis through the
-    // same kind of bridge, termpolis:openWorld: useWorldPane (worldOpen.ts) listens for it.
-
     // Same bridge for the app log, so the Help modal / command palette can open it
     // without threading a prop through every panel.
     const onOpenAppLog = () => setShowAppLog(true)
@@ -685,7 +627,7 @@ export default function App() {
       unsubSwarm?.()
       unsubClose?.()
     }
-  }, [removeTerminal, setActiveTerminal, setSidebarCollapsed, toggleViewMode, setShowSettings, toggleWorld])
+  }, [removeTerminal, setActiveTerminal, setSidebarCollapsed, toggleViewMode, setShowSettings])
 
   // Listen for MCP server events (AI agent created/closed terminals)
   useEffect(() => {
@@ -959,7 +901,6 @@ export default function App() {
     const timer = setTimeout(() => setMemoryNotice(null), 6000)
     return () => clearTimeout(timer)
   }, [memoryNotice, setMemoryNotice])
-  useEffect(() => { if (codeGraphHidden) setMemoryNotice(null) }, [codeGraphHidden, setMemoryNotice])
 
   const handleCreateTerminal = async (opts: { name: string; shellType: any; color: string; fontSize?: number; theme?: string; fontFamily?: string; cwd?: string }) => {
     const id = uuid()
@@ -1038,16 +979,6 @@ export default function App() {
       case 'show_memory':
         setShowMemory(v => !v)
         break
-      case 'show_world':
-        worldPane.open()
-        break
-      case 'world_export':
-      case 'world_document': {
-        const kind = action === 'world_export' ? 'world' : 'document'
-        worldPane.open()
-        setWorldExportRequest((r) => ({ kind, seq: (r?.seq ?? 0) + 1 }))
-        break
-      }
       case 'memory_tour':
         setShowMemoryTour(true)
         break
@@ -1148,9 +1079,9 @@ export default function App() {
   return (
     <div className="flex flex-col h-screen bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
       <TitleBar />
-      <div className="flex flex-1 overflow-hidden relative">
+      <div className="flex flex-1 overflow-hidden">
         <Sidebar />
-        <main ref={mainRef} className="flex-1 overflow-hidden relative flex flex-col">
+        <main className="flex-1 overflow-hidden relative flex flex-col">
           {swarmNotification && (
             <div className={`px-4 py-2.5 flex items-center justify-between text-sm ${
               swarmNotification.type === 'success'
@@ -1178,7 +1109,7 @@ export default function App() {
             </div>
           )}
           <LimitBanners />
-          {memoryNotice && !codeGraphHidden && (
+          {memoryNotice && (
             <div className="px-4 py-2 flex items-center justify-between text-sm bg-[#D97706]/15 border-b border-[#D97706]/40 text-[#F0B86E]">
               <div className="flex items-center gap-2">
                 <i className="fa-solid fa-brain"></i>
@@ -1253,31 +1184,10 @@ export default function App() {
               weekRequest={memoryWeekRequest}
             />
           )}
-          {showWorld && (
-            // A pane beside the terminals, like the Changes panel, with a divider to resize it; in a row too
-            // narrow for both, over the terminals' column (which stays mounted underneath), with no divider.
-            // Its own boundary: the opaque pane frame fills its column at once while the Lumopolis chunk (the
-            // engine and Three.js) loads.
-            <>
-              {!worldOverlay && <WorldPaneDivider onDrag={onWorldDrag} width={worldWidth} min={worldMin} max={worldMax} />}
-              <WorldPaneBoundary
-                load={loadWorldView}
-                root={terminals.find(t => t.id === activeTerminalId)?.cwd ?? ''}
-                request={worldPane.request}
-                width={worldWidth}
-                overlay={worldOverlay}
-                onClose={worldPane.close}
-                askSlot={(v, d, r, link, proposal) => <WorldAsk viewer={v} doc={d} root={r ?? ''} link={link} proposal={proposal} />}
-                buildIt={worldBuildIt}
-                exportRequest={worldExportRequest}
-              />
-            </>
-          )}
         </Suspense>
       </div>
       <UpdateBanner />
       <SecretSentBanner />
-      <LumopolisNotice />
       <SensitiveFileReadBanner />
       <ShieldScanFailedBanner />
       <StatusBar onSwarmClick={() => setShowSwarmDashboard(true)} />
@@ -1389,7 +1299,6 @@ export default function App() {
           </div>
         </div>
       )}
-      <LaunchIntro />
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import * as pty from 'node-pty'
 import { homedir } from 'os'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { execSync } from 'child_process'
 import { app } from 'electron'
@@ -8,24 +8,9 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
+import { forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
-import {
-  byteLength, integrationFileBusy, integrationScriptState, isRenameRefused, keptVerdict, logRenameRefusal, notWhole, RENAME_RETRIES, RENAME_RETRY_MS,
-  wholeAgain, wholeFileTempName, type SpawnPrep, type WholeFileResult,
-} from './terminalSpawnPrep'
-
-/** WholeFileIo (terminalSpawnPrep.ts) for the synchronous fallback: the same calls, none returning a promise. */
-export interface SyncWholeFileIo {
-  writeFile: (path: string, content: string) => void
-  rename: (from: string, to: string) => void
-  rm: (path: string, opts: { force: true }) => void
-  exists: (path: string) => boolean
-  sleep: (ms: number) => void
-  /** The file's bytes, read only on the path that would keep it (keptVerdict, terminalSpawnPrep.ts). */
-  read: (path: string) => Buffer
-}
-import { lumopolisNonce } from './world/lumopolisOpen'
-import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
+import { integrationScriptState, INTEGRATION_SCRIPT_NAME, type SpawnPrep } from './terminalSpawnPrep'
 import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
@@ -36,23 +21,14 @@ import {
   integrationArgs,
   integrationEnv,
   integrationDisabled,
-  integrationFile,
-  integrationFileSet,
-  lumopolisWay,
-  type IntegrationFile,
-  type LumopolisWay,
+  needsScriptFile,
+  POWERSHELL_INTEGRATION_SCRIPT,
 } from './shellIntegration'
 
 /** What a terminal's pty is to this module: node-pty's own (in this process), or one in the pty host (ptyHostClient.ts). */
 type TerminalPty = pty.IPty | HostPty
 
-/** How a terminal's shell has `lumopolis`, and when it was started (#29, terminalLumopolis). */
-interface LumopolisFacts {
-  lumopolis: LumopolisWay
-  startedAt: number
-}
-
-interface PtyProcess extends LumopolisFacts {
+interface PtyProcess {
   pty: TerminalPty
   /** Batches this terminal's output before it crosses to the renderer. Disposed on
    *  exit and on kill so trailing output is delivered, never dropped. */
@@ -295,12 +271,10 @@ export function spawnTerminal(
   // does not update is a small loss, a terminal that does not open is a broken app.
   const shellKind = detectShellKind(executable)
   const integrate = !integrationDisabled()
-  const file = integrate ? integrationFile(shellKind) : null
-  const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
-  // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
+  const scriptPath = integrate && needsScriptFile(shellKind) ? (prep ? prep.integrationScript : ensureIntegrationScript()) : null
   const env = {
     ...baseEnv,
-    ...(integrate ? { ...integrationEnv(shellKind, baseEnv, scriptPath), [LUMOPOLIS_NONCE_ENV]: lumopolisNonce() } : {}),
+    ...(integrate ? integrationEnv(shellKind, baseEnv) : {}),
   } as Record<string, string>
   const args = [
     ...getShellArgs(executable),
@@ -308,10 +282,9 @@ export function spawnTerminal(
   ]
 
   const spawnOpts = { name: 'xterm-256color', cols: SPAWN_COLS, rows: SPAWN_ROWS, cwd: resolvedCwd, env }
-  const facts: LumopolisFacts = { lumopolis: integrate ? lumopolisWay(shellKind, scriptPath) : 'none', startedAt: Date.now() }
   // Windows, once the pty host is up (perf155 P14): the shell starts there, and ConPTY's CreateProcess blocks that
   // process instead of this thread. Until then, or with TERMPOLIS_NO_PTY_HOST=1, or after the host died, here as always.
-  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct, facts)
+  if (process.platform === 'win32' && ptyHostReady()) return spawnHosted(id, executable, resolvedCwd, args, spawnOpts, onData, onExit, direct)
 
   let proc: pty.IPty
   try {
@@ -329,7 +302,7 @@ export function spawnTerminal(
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
-  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable, ...facts }
+  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable }
   proc.onExit((e: { exitCode: number }) => {
     shellExited(shell)
     // Flush BEFORE the exit callback: a shell's last line (a prompt, an error, an exit
@@ -340,6 +313,8 @@ export function spawnTerminal(
     // and by then a new terminal may hold the id (a workflow step that starts again under it).
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
   })
+  // A new shell: nothing has written to its line yet (shellLine.ts).
+  forgetForeignWrites(id)
   processes.set(id, entry)
   return Promise.resolve()
 }
@@ -357,9 +332,8 @@ function spawnHosted(
   args: string[],
   opts: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> },
   onData: (data: string) => void,
-  onExit: ((exitCode: number) => void) | undefined,
-  direct: { base: number; until?: number } | undefined,
-  facts: LumopolisFacts,
+  onExit?: (exitCode: number) => void,
+  direct?: { base: number; until?: number },
 ): Promise<void> {
   const spec: DirectSpawn | undefined = direct
     ? (direct.until !== undefined ? { id, base: direct.base, until: direct.until } : { id, base: direct.base })
@@ -370,12 +344,14 @@ function spawnHosted(
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
   const shell: RunningShell = { pid: 0 }
   running.add(shell)
-  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable, ...facts }
+  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable }
   proc.onExit((e) => {
     shellExited(shell)
     try { coalescer.dispose() } catch {}
     try { onExit?.(e.exitCode) } finally { if (processes.get(id) === entry) processes.delete(id) }
   })
+  // A new shell: nothing has written to its line yet (shellLine.ts).
+  forgetForeignWrites(id)
   processes.set(id, entry)
   const started = proc.spawned.then(
     (pid) => { shell.pid = pid },
@@ -492,7 +468,10 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
   void readConsoleProcessList(pid).then(finish, () => finish(null))
 }
 
-export function writeToTerminal(id: string, data: string): void {
+/** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
+ *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
+export function writeToTerminal(id: string, data: string, own = false): void {
+  if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
@@ -575,17 +554,6 @@ export function _resetTerminalExitsForTests(): void {
   exitWaiters.splice(0)
 }
 
-/** Whether a terminal with this id is open (started by this app, and not yet exited). */
-export function hasTerminal(id: string): boolean {
-  return processes.has(id)
-}
-
-/** How an open terminal's shell has `lumopolis`, and when it started; null for no open terminal (#29, lumopolisTypable). */
-export function terminalLumopolis(id: string): { way: LumopolisWay; startedAt: number } | null {
-  const proc = processes.get(id)
-  return proc === undefined ? null : { way: proc.lumopolis, startedAt: proc.startedAt }
-}
-
 export function getTerminalPid(id: string): number | null {
   const proc = processes.get(id)
   // 0 is a shell the pty host is still starting: no pid yet.
@@ -621,111 +589,27 @@ export async function getTerminalCwdAsync(id: string): Promise<string | null> {
   return r.stdout.trim() || null
 }
 
-/** The pause between refused renames on the path that cannot await: RENAME_RETRIES of them block for at most 200 ms. */
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
-/** throughFreshTemp (terminalSpawnPrep.ts) for the fallback that cannot wait: true once renamed into place, false when
- *  every rename was refused; a failed temp write is thrown, never read as a refused rename. */
-function throughFreshTempSync(path: string, content: string, retries: number, io: SyncWholeFileIo): boolean {
-  const tmp = wholeFileTempName(path)
-  let renamed = false
-  try {
-    io.writeFile(tmp, content)
-    for (let attempt = 0; ; attempt++) {
-      try {
-        io.rename(tmp, path)
-        renamed = true
-        return true
-      } catch (e) {
-        if (!isRenameRefused(e)) throw e
-        if (attempt >= retries) return false
-        io.sleep(RENAME_RETRY_MS)
-      }
-    }
-  } finally {
-    if (!renamed) {
-      try { io.rm(tmp, { force: true }) } catch { /* the temp file is still held: it is left, and the outcome above stands */ }
-    }
-  }
-}
-
 /**
- * writeWholeFile (terminalSpawnPrep.ts) for the fallback that cannot wait: same temp-and-rename, same retries, same
- * second temp file and direct write on a fresh install. Nothing else runs on the main thread meanwhile, and
- * ensureIntegrationScript calls it only when no prepare holds the file, so that direct write is never read half done.
- */
-export function writeWholeFileSync(path: string, content: string, io: Partial<SyncWholeFileIo> = {}): WholeFileResult {
-  const all: SyncWholeFileIo = {
-    writeFile: io.writeFile ?? writeFileSync,
-    rename: io.rename ?? renameSync,
-    rm: io.rm ?? rmSync,
-    exists: io.exists ?? existsSync,
-    sleep: io.sleep ?? sleepSync,
-    read: io.read ?? readFileSync,
-  }
-  if (throughFreshTempSync(path, content, RENAME_RETRIES, all)) return wholeAgain(path)
-  if (!notWhole.has(path) && all.exists(path)) {
-    let bytes: Buffer | null = null
-    try { bytes = all.read(path) } catch { /* unreadable (held): kept, as before the compare */ }
-    const verdict = keptVerdict(bytes, content)
-    if (verdict === 'current') return wholeAgain(path)
-    if (verdict === 'keep') return 'kept'
-  }
-  if (throughFreshTempSync(path, content, 0, all)) return wholeAgain(path)
-  try {
-    all.writeFile(path, content)
-  } catch (e) {
-    // As writeWholeFile: part of a script is removed, or, held, marked so no refused rename keeps it.
-    notWhole.add(path)
-    try { all.rm(path, { force: true }); notWhole.delete(path) } catch { /* still held: marked, and written again by the next spawn */ }
-    throw e
-  }
-  return wholeAgain(path)
-}
-
-/**
- * Put a shell's integration file on disk, once per app run.
+ * Put the PowerShell integration script on disk, once per app run.
  *
- * PowerShell's integration cannot travel in the environment — it has no PROMPT_COMMAND
- * equivalent — so the wrapper needs a real file to dot-source; cmd's `lumopolis` is a
- * doskey macro, which doskey reads from a file; zsh reads start-up files from ZDOTDIR
- * and fish sources one, so each of those needs files too.
+ * PowerShell is the only shell whose integration cannot travel in the environment — it
+ * has no PROMPT_COMMAND equivalent — so the wrapper needs a real file to dot-source.
  * It goes in Termpolis's own data folder, never anywhere the user owns, and is rewritten
  * if something cleaned it up mid-session. Not the temp dir: PowerShell running a script
  * from %TEMP% is a pattern endpoint security flags (malware stages scripts there).
  *
  * Returns null on any failure, which the caller reads as "spawn exactly as before".
  */
-export function ensureIntegrationScript(file: IntegrationFile, io: Partial<SyncWholeFileIo> = {}): string | null {
-  // A prepareSpawn holds this file (checking it, or writing it on the thread pool). This path cannot wait for it and
-  // must not read or write the file mid-write, so this terminal opens without integration, as on any other failure.
-  if (integrationFileBusy(file.name)) return null
+function ensureIntegrationScript(): string | null {
   try {
-    const known = integrationScriptState[file.name]
-    const p = known ?? join(app.getPath('userData'), file.name)
-    const set = integrationFileSet(file, p)
-    let kept = false
-    // As ensureIntegrationScriptAsync: a recorded file must be there and the size written, or it is written again (and,
-    // not whole, never kept by a refused rename).
-    const whole = (f: { path: string; content: string }): boolean => {
-      if (statSync(f.path, { throwIfNoEntry: false })?.size === byteLength(f.content)) return true
-      notWhole.add(f.path)
-      return false
-    }
-    if (known === undefined || !set.map(whole).every(Boolean)) {
+    const p = integrationScriptState.path ?? join(app.getPath('userData'), INTEGRATION_SCRIPT_NAME)
+    if (integrationScriptState.path === null || !existsSync(p)) {
       mkdirSync(dirname(p), { recursive: true })
-      for (const f of set) {
-        if (writeWholeFileSync(f.path, f.content, io) === 'kept') { kept = true; logRenameRefusal(f.path) }
-      }
+      writeFileSync(p, POWERSHELL_INTEGRATION_SCRIPT, 'utf8')
     }
-    // As ensureIntegrationScriptAsync: a kept old copy is used but not recorded, so the next spawn tries again.
-    if (kept) delete integrationScriptState[file.name]
-    else integrationScriptState[file.name] = p
+    integrationScriptState.path = p
     return p
   } catch {
-    delete integrationScriptState[file.name] // as ensureIntegrationScriptAsync: a failure part way drops the record
     return null
   }
 }

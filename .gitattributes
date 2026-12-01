@@ -1,2 +1,0 @@
-resources/git-askpass/askpass.sh text eol=lf
-tests/fixtures/gitHttps/*.sh text eol=lf

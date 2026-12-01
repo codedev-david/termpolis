@@ -96,11 +96,9 @@ describe('the supervisor keeps the routes', () => {
     startProxy({ port: 7503 })
     setProxyAgentRoute('t1', 9, 'sonnet', null)
     setProxyAgentRoute('t1', 11, null, null, false)
-    setProxyAgentRoute('t1', 13, 'sonnet', 'medium', true, true) // a home pane's subagent (R2-I1)
     expect(children[0].posted.filter((m) => m.kind === 'agent-route')).toEqual([
       { kind: 'agent-route', terminal: 't1', key: 9, family: 'sonnet', effort: null, on: true },
       { kind: 'agent-route', terminal: 't1', key: 11, family: null, effort: null, on: false },
-      { kind: 'agent-route', terminal: 't1', key: 13, family: 'sonnet', effort: 'medium', on: true, home: true },
     ])
     const seen: unknown[] = []
     const q = { kind: 'agent-task', terminal: 't1', key: 9, task: 'grep the repo', asked: 'opus', effort: null }
@@ -116,19 +114,6 @@ describe('the supervisor keeps the routes', () => {
     children[0].exit()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(children[children.length - 1].posted.some((m) => m.kind === 'agent-route')).toBe(false)
-  })
-
-  it('MODELHOME: a step-down route carries its flag, and keeps it on a respawn', async () => {
-    startProxy({ port: 7504 })
-    setProxyRoute('h1', 'haiku', 'low', true, true)
-    setProxyRoute('h2', 'sonnet', null, true, false)
-    expect(routesOf(children[0])).toEqual([
-      { kind: 'route', terminal: 'h1', family: 'haiku', effort: 'low', on: true, down: true },
-      { kind: 'route', terminal: 'h2', family: 'sonnet', effort: null, on: true },
-    ])
-    children[0].exit()
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(routesOf(children[children.length - 1])).toContainEqual({ kind: 'route', terminal: 'h1', family: 'haiku', effort: 'low', on: true, down: true })
   })
 
   it('a post that fails does not throw', () => {

@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { createLogger } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -26,14 +25,6 @@ process.stderr.write = ((chunk: any, ...rest: any[]) => {
 export default defineConfig({
   plugins: [react()],
   customLogger: logger,
-  // The renderer's Vite root is src/renderer, so '/logo-termpolis.svg?url' reaches its public folder
-  // there; Vitest's root is the repo, so point that one import at the same file.
-  resolve: {
-    alias: [{
-      find: /^\/logo-termpolis\.svg\?url$/,
-      replacement: fileURLToPath(new URL('./src/renderer/public/logo-termpolis.svg', import.meta.url)) + '?url',
-    }],
-  },
   // An inline PostCSS config, so a test run never loads postcss.config.js. Vitest empties every
   // stylesheet a test imports, but Vite's CSS plugin still loads a PostCSS config to process the
   // empty file. postcss.config.js loads @tailwindcss/postcss, a build-only devDependency, so on a
@@ -74,7 +65,18 @@ export default defineConfig({
       },
       {
         extends: true,
-        test: { name: 'main', environment: 'node', include: ['tests/electron/**/*.test.{ts,tsx}'] },
+        test: {
+          name: 'main',
+          environment: 'node',
+          include: ['tests/electron/**/*.test.{ts,tsx}'],
+          // The lockdown proof sets __PSLockdownPolicy, which locks down every PowerShell on the machine while it
+          // runs, so it runs only in a vitest process of its own: the step in test.yml that sets
+          // TERMPOLIS_LOCKDOWN_PROOF=1. Every other run leaves it out here, in the config, so the exclusion holds
+          // however vitest is started (Tests, the release gate, a hand run). A CLI --exclude did not: vitest does
+          // not apply it to the projects below. If the file is ever collected without the opt-in on a hosted
+          // Windows runner, its own refusal test fails the run (lockdownProofGate.ts).
+          exclude: process.env.TERMPOLIS_LOCKDOWN_PROOF === '1' ? [] : ['tests/electron/stuckProcessesLockdownProof.test.ts'],
+        },
       },
     ],
     coverage: {
@@ -105,11 +107,6 @@ export default defineConfig({
         // explicitly: it is under none of the trees above, so without this line moving a
         // file into src/shared/ silently drops it from the gate.
         'src/shared/**/*.ts',
-        // Lumopolis engine (pure modules). Listed explicitly for the same reason as src/shared:
-        // without it the 100% engine threshold below matched no files and passed vacuously.
-        'src/renderer/src/world/**/*.ts',
-        // The exported page's runtime (dist-world/world-export.js): plain TypeScript, no React.
-        'src/world-export/**/*.ts',
       ],
       exclude: [
         '**/*.d.ts',
@@ -131,7 +128,6 @@ export default defineConfig({
         // Same reason `**/types/**` and src/main/types.ts are already excluded above;
         // leaving it in only drags the gate down with a number no test can ever move.
         'src/main/workflow/contracts.ts',
-        'src/shared/world/types.ts', // Lumopolis WorldDoc contract: types only, no emitted JS (see contracts.ts above)
       ],
       thresholds: {
         // Gates apply to Windows CI only (see .github/workflows/test.yml).
@@ -169,16 +165,6 @@ export default defineConfig({
         functions: 96,
         branches: 95,
         statements: 96,
-        // Lumopolis (world view): every line of its code is gated at 100%.
-        'src/shared/world/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/main/world/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/main/launchIntro.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/lib/launchIntro.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/components/LaunchIntro/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/assets/intro/introManifest.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/world/engine/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/renderer/src/components/World/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
-        'src/world-export/**': { lines: 100, functions: 100, branches: 100, statements: 100 },
       },
     },
   },
