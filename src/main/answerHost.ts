@@ -9,21 +9,39 @@
 // Constraints, as the other hosts: plain data on the wire; it never forks; a model that throws loses its terminal's
 // answers, never the host. Its answers go back to main, which writes them to the pty (answerHostClient.ts).
 import type { AnswerPalette } from '../shared/terminalQueries'
-import type { TerminalAnswerer, TerminalAnswererOptions } from './terminalAnswerer'
+import type { AnswererSnapshot, TerminalAnswerer, TerminalAnswererOptions } from './terminalAnswerer'
+
+/** What a terminal's model was given after its last snapshot, in order: output, a resize, a palette, an app-mouse
+ *  change. */
+export type JournalEntry =
+  | { t: 'd'; s: string }
+  | { t: 'r'; cols: number; rows: number }
+  | { t: 'p'; palette: AnswerPalette }
+  | { t: 'm'; allow: boolean }
 
 export type AnswerHostRequest =
-  /** seed: output from before this model (a restarted host's), parsed for state and answered never. */
-  | { kind: 'open'; key: number; cols: number; rows: number; palette?: AnswerPalette; seed?: string }
+  /** A model for a terminal. A restarted host's is rebuilt, answering nothing, from `restore` (the last snapshot) and
+   *  then `replay` (all since), or, when main no longer holds all since its last snapshot, from `seed` (the output it
+   *  does hold). `at` is where the model's counts start. */
+  | {
+    kind: 'open'; key: number; cols: number; rows: number; palette?: AnswerPalette; appMouse?: boolean
+    at?: { offset: number; ops: number }; restore?: AnswererSnapshot; replay?: JournalEntry[]; seed?: string
+  }
   /** Output, in order: [key, data] pairs, batched by main. */
   | { kind: 'data'; items: Array<[number, string]> }
   | { kind: 'resize'; key: number; cols: number; rows: number }
   | { kind: 'palette'; key: number; palette: AnswerPalette }
   | { kind: 'app-mouse'; allow: boolean }
+  /** The model's state at the first point, at or after everything sent before this, where its parser is between
+   *  sequences. */
+  | { kind: 'snapshot'; key: number; mark: number }
   | { kind: 'close'; key: number }
 
 export type AnswerHostReply =
   | { kind: 'ready' }
   | { kind: 'answer'; key: number; data: string }
+  /** null: the state could not be read. */
+  | { kind: 'snapshot'; key: number; mark: number; snap: AnswererSnapshot | null }
 
 export type AnswererFactory = (opts: TerminalAnswererOptions) => TerminalAnswerer
 
@@ -43,16 +61,20 @@ export function createAnswerHostHandler(factory: AnswererFactory, post: (reply: 
     switch (msg.kind) {
       case 'open': {
         if (typeof msg.key !== 'number') return
-        models.get(msg.key)?.dispose()
+        // Out of the map before it goes, so a snapshot it still owed is answered by no one (see 'snapshot').
+        const old = models.get(msg.key)
         models.delete(msg.key)
+        old?.dispose()
         const key = msg.key
         let m: TerminalAnswerer
         try {
           m = factory({
             cols: validSize(msg.cols) ? msg.cols : 80,
             rows: validSize(msg.rows) ? msg.rows : 24,
-            appMouse,
+            appMouse: typeof msg.appMouse === 'boolean' ? msg.appMouse : appMouse,
             ...(msg.palette ? { palette: msg.palette } : {}),
+            ...(msg.at ? { at: msg.at } : {}),
+            ...(msg.restore ? { restore: msg.restore } : {}),
             write: (data) => post({ kind: 'answer', key, data }),
           })
         } catch (e) {
@@ -61,6 +83,15 @@ export function createAnswerHostHandler(factory: AnswererFactory, post: (reply: 
         }
         models.set(key, m)
         if (typeof msg.seed === 'string' && msg.seed) m.seed(msg.seed)
+        if (Array.isArray(msg.replay)) {
+          for (const e of msg.replay) {
+            if (!e || typeof e !== 'object') continue
+            if (e.t === 'd') { if (typeof e.s === 'string') m.seed(e.s) }
+            else if (e.t === 'r') m.resize(e.cols, e.rows)
+            else if (e.t === 'p') m.setPalette(e.palette)
+            else if (e.t === 'm') m.setAppMouse(e.allow === true)
+          }
+        }
         return
       }
       case 'data':
@@ -80,10 +111,20 @@ export function createAnswerHostHandler(factory: AnswererFactory, post: (reply: 
         appMouse = msg.allow === true
         for (const m of models.values()) m.setAppMouse(appMouse)
         return
-      case 'close':
-        models.get(msg.key)?.dispose()
-        models.delete(msg.key)
+      case 'snapshot': {
+        const m = models.get(msg.key)
+        if (!m) return
+        const { key, mark } = msg
+        // Only from the model still open under its key: a closed or replaced one's (null, from its dispose) goes nowhere.
+        m.snapshot((snap) => { if (models.get(key) === m) post({ kind: 'snapshot', key, mark, snap }) })
         return
+      }
+      case 'close': {
+        const m = models.get(msg.key)
+        models.delete(msg.key)
+        m?.dispose()
+        return
+      }
     }
   }
 
