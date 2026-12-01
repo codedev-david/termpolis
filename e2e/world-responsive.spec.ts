@@ -441,7 +441,10 @@ async function settled(compileMs = 120_000): Promise<void> {
   await still('the world', holds)
   await holds()
   const why = broke ? (broke.held ? `held off by ${broke.held}` : `a rest of its own began at frame ${broke.at}`) : ''
-  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest)`).toBeNull()
+  // DIAGNOSTIC (wip/look-a2-1-wakes): the outside wakes from the rest's frame on, with their sources.
+  const wakes = await page.evaluate((from) => ((window as unknown as { __wakeLog?: { frame: number }[] }).__wakeLog ?? []).filter((w) => w.frame >= from - 1).slice(-40), at?.at ?? 0)
+  console.log(`[world wakes] ${test.info().title}: rest ${at?.at}, ${broke ? `BROKE at ${broke.frames}` : 'held'}: ${JSON.stringify(wakes)}`)
+  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest) wakes ${JSON.stringify(wakes)}`).toBeNull()
 }
 
 /** Whether the stored world of `root` is still the first map drawn from the file listing (or no world yet): a

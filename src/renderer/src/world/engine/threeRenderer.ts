@@ -644,7 +644,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     budgetPixels = null
     fitBuffer()
     if (lastModel && lastText) draw(lastModel, lastText, allLabels)
-    wake()
+    wake('L647')
     opts.onContextRestored?.()
   }
   renderer.domElement.addEventListener('webglcontextlost', onContextLost)
@@ -802,9 +802,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // Each wakes the loop: the hand moves the camera, and the glide after it (damping) is drawn to its end. The change
   // the loop's own update fires does not: OrbitControls fires it at a camera standing still (viewMath's POSE_STILL), and a wake
   // inside a frame asks for the next one, so the loop never slept; the loop draws the glide while cameraMoved finds it.
-  const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake() }
-  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake() }
-  const onControlEnd = (): void => { handHeld = false; rig.release(); wake() }
+  const onControlStart = (): void => { handHeld = true; endTurn(); rig.press(); wake('L805') }
+  const onControlChange = (): void => { rig.move(); if (!loopUpdate) wake('L806') }
+  const onControlEnd = (): void => { handHeld = false; rig.release(); wake('L807') }
   controls.addEventListener('start', onControlStart)
   controls.addEventListener('change', onControlChange)
   controls.addEventListener('end', onControlEnd)
@@ -819,7 +819,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!handHeld || (e.clientX === handAt.x && e.clientY === handAt.y)) return
     handAt = { x: e.clientX, y: e.clientY }
     rig.move()
-    wake()
+    wake('L822')
   }
   renderer.domElement.addEventListener('pointerdown', onHandDown)
   renderer.domElement.addEventListener('pointermove', onHandMove)
@@ -1677,7 +1677,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fog.density = fogTarget
     applyFocus()
     applyTier()
-    wake()
+    wake('L1680')
   }
 
   /**
@@ -1922,13 +1922,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
     endTurn() // a flight ends the idle turn
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
-    wake()
+    wake('L1925')
     return flight
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
   function reframe(): void {
     dropLook() // the search under way was for the panels before: the check below starts one for these, under its rules
-    wake()
+    wake('L1931')
     applyView(false)
     if (!lastModel) return
     fitOverview(lastModel)
@@ -2639,7 +2639,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       landed = null
     }
-    wake()
+    wake('L2642')
   }
   /** A relayout or a new world: the search under way ends, the kept close-ups and the world's measure are dropped. */
   function newLayout(): void {
@@ -2923,7 +2923,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     pulseAnim = null
     for (const s of pulseBalls) s.visible = false
     p?.done()
-    wake()
+    wake('L2926')
   }
   async function pulse(edgeIds: string[], instant: boolean): Promise<void> {
     stopPulses()
@@ -2934,7 +2934,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const e = edges.get(id)
       if (!e) continue
       const color = (e.packetMats[0] as THREE.MeshBasicMaterial).color.clone() // every line carries packets (buildConduit)
-      await new Promise<void>((resolve) => { pulseAnim = { curve: e.curve, t: 0, color, done: resolve }; wake() })
+      await new Promise<void>((resolve) => { pulseAnim = { curve: e.curve, t: 0, color, done: resolve }; wake('L2937') })
     }
   }
 
@@ -3200,7 +3200,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const onKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase()
     keys[k] = true
-    if ('wasdqe'.includes(k) && k.length === 1) { endTurn(); rig.keys(); wake() }
+    if ('wasdqe'.includes(k) && k.length === 1) { endTurn(); rig.keys(); wake('L3203') }
   }
   const onKeyUp = (e: KeyboardEvent): void => { keys[e.key.toLowerCase()] = false }
   const onBlur = (): void => { for (const k of Object.keys(keys)) keys[k] = false }
@@ -3347,9 +3347,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         const start = performance.now()
         settleCheck()
         nameSpan(LOOK_CHECK_MEASURE, start, performance.now())
-        wake()
+        wake('L3350')
       }, 0)
-      wake()
+      wake('L3352')
     }, BUFFER_SETTLE_MS)
   }
   /**
@@ -3393,7 +3393,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((changed?: ResizeObserverEntry[]) => {
     panelBoxes = null
     namesStale = true
-    wake() // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
+    wake('ro:' + (changed ?? []).map((e) => `${e.target === host ? 'host' : (e.target as HTMLElement).dataset?.testid ?? (e.target as HTMLElement).tagName + '.' + String((e.target as HTMLElement).className).slice(0, 30)} ${Math.round(e.contentRect.width)}x${Math.round(e.contentRect.height)}`).join(',')) // the labels keep off the panels' new boxes; a pane shown again (size 0 before) draws again
     if (!changed || changed.some((e) => e.target === host)) resize()
   })
   ro?.observe(host)
@@ -3423,7 +3423,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     disarm('settle')
     fitBuffer()
     if (owed) armSettle()
-    wake()
+    wake('L3426')
   }
   const dropRatioQuery = (): void => { ratioQuery?.removeEventListener('change', onRatio) }
   watchRatio()
@@ -3929,9 +3929,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Something changed: frames are drawn until it settles. Asks for a frame unless one is asked for already, or
    * nothing may draw (paused, lost, disposed, still being built).
    */
-  function wake(): void {
+  function wake(src = '?'): void {
     idleLeft = SETTLE_FRAMES
     if (!drawing) {
+      // DIAGNOSTIC (wip/look-a2-1-wakes, never landed): each outside wake, its source and whether it ended a rest.
+      const g = globalThis as unknown as { __wakeLog?: { src: string; frame: number; rest: number | null; t: number }[] }
+      if (!g.__wakeLog) g.__wakeLog = []
+      g.__wakeLog.push({ src, frame: frameNo, rest: restAt, t: Math.round(performance.now()) })
+      if (g.__wakeLog.length > 400) g.__wakeLog.splice(0, g.__wakeLog.length - 400)
       changed = true
       restAt = null // something asked for a frame: at rest again only once a frame drawn after it finds so
     }
@@ -4261,7 +4266,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const start = (): void => {
     startRaf = 0
     started = true
-    wake()
+    wake('L4264')
   }
   if (software) startRaf = requestAnimationFrame(start)
   else start()
@@ -4300,13 +4305,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         panelBoxes = null
         if (was === null || !sameRects(was, blocked())) {
           namesStale = true
-          wake()
+          wake('L4303')
         }
         return
       }
       panelBoxes = null
       namesStale = true
-      wake()
+      wake('L4309')
       for (const el of panels) ro?.unobserve(el)
       panels = [...els]
       for (const el of panels) ro?.observe(el)
@@ -4318,7 +4323,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // Every label is measured again at its new size.
       sizes = new WeakMap()
       compactSizes = new WeakMap()
-      wake()
+      wake('L4321')
     },
     setTheme(name, th) {
       themeName = name
@@ -4328,16 +4333,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fogTarget = fogFor()
       fog.density = fogTarget
       if (lastModel && lastText) draw(lastModel, lastText, allLabels)
-      else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake() }
+      else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake('L4331') }
     },
     setFocus(f) {
       focus = f
       focusHeld = focusHolds(f)
       applyFocus()
       retier()
-      wake()
+      wake('L4338')
     },
-    setSelected(id) { selectedId = id; placeRing(); retier(); wake() },
+    setSelected(id) { selectedId = id; placeRing(); retier(); wake('L4340') },
     setExploded(id) {
       // Only a building opens: an orb (external) has no floors, so it never thickens the fog.
       const n = id === null ? undefined : nodes.get(id)
@@ -4355,21 +4360,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       }
       fogTarget = fogFor()
       regroup = true
-      wake()
+      wake('L4358')
     },
     frame,
     // The home view (its free area has no card), from wherever the camera is: any framing is dropped.
     overview(instant) {
       endTurn() // a flight ends the idle turn
       const flight = rig.overview(instant)
-      wake()
+      wake('L4365')
       return flight
     },
     getCamera: () => ({ pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }),
     flyTo(pose, instant) {
       endTurn() // a flight ends the idle turn
       const flight = rig.to(pose, instant)
-      wake()
+      wake('L4372')
       return flight
     },
     pulse,
@@ -4380,11 +4385,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       rig.stop()
       // What it ended held the rest off: a frame drawn after it finds the rest (motionState's framedAt). The loop may be
       // asleep under a search (nothing looping, reduced motion), and nothing else would ask for that frame.
-      wake()
+      wake('L4383')
     },
     pick,
     setCursor(pointer) { renderer.domElement.style.cursor = pointer ? 'pointer' : 'default' },
-    setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; wake() },
+    setHovered(id) { hoveredId = id; hoverLabels = id === null ? [] : nodes.get(id)?.labels ?? []; wake('hover:' + String(id)) },
     visibleIds,
     isShown: (id) => { const n = nodes.get(id); return n !== undefined && (n.group.visible || districtOf.has(id)) },
     screenPoint,
@@ -4452,7 +4457,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       parts = parts.filter((p) => !kept.has(p.node.group))
       regroup = true
       movePose(() => changes.keep(groups, performance.now()))
-      wake()
+      wake('L4455')
     },
     animateChanges({ rise, pulse }) {
       const groups: THREE.Object3D[] = []
@@ -4464,9 +4469,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       for (const id of pulse) mats.push(...(nodes.get(id)?.mats ?? []))
       movePose(() => changes.start(groups, mats, performance.now())) // each part to rise is flat now
       refill = true
-      wake()
+      wake('L4467')
     },
-    stopChanges: () => { movePose(() => changes.stop()); refill = true; wake() },
+    stopChanges: () => { movePose(() => changes.stop()); refill = true; wake('L4469') },
     setReducedMotion(r) {
       if (disposed || r === reduced) return
       reduced = r
@@ -4480,9 +4485,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         area = areaGoal
         project(area)
       }
-      wake()
+      wake('L4483')
     },
-    requestFrame: () => { wake() },
+    requestFrame: () => { wake('L4485') },
     setTier(t) {
       if (disposed || t === look) return
       look = t
@@ -4496,7 +4501,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
       if (owed) armSettle()
       newWindow()
-      wake()
+      wake('L4499')
     },
     perf: () => perfNow(),
     perfBegin: () => {
@@ -4520,7 +4525,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         stopPulses()
         return
       }
-      wake() // the pause is not a frame: nothing jumps on the first frame back (wake resets the clock)
+      wake('L4523') // the pause is not a frame: nothing jumps on the first frame back (wake resets the clock)
     },
     dispose() {
       if (disposed) return
