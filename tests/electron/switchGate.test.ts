@@ -1718,15 +1718,20 @@ describe('static: no byte reaches a user\'s terminal except through the gate', (
     expect(src).not.toMatch(/getOwnPropertySymbols|Reflect\.ownKeys|Symbol\.for/)
   })
 
-  it('switchGate.ts holds the one write of the switch, made only after every check (H5-3, H5-5)', () => {
+  it('switchGate.ts holds the one write of the switch, and the buffer chord\'s, each made only after every check (H5-3, H5-5)', () => {
     const src = code('switchGate.ts')
     expect(src).not.toMatch(/\bio\s*\??\.\s*write\b/)
-    expect([...src.matchAll(/\bwriter!\(/g)]).toHaveLength(1)
+    // Two writes and no more: a key's, and the buffer chord's (the key-handler slice), each named here.
+    expect([...src.matchAll(/\bwriter!\(/g)]).toHaveLength(2)
+    expect([...src.matchAll(/\bwriter!\(id, data\)/g)]).toHaveLength(1)
+    // The chord's keys alone, sent only after the lease's check, in the turn it passes, with nothing awaited between.
+    expect([...src.matchAll(/\bwriter!\(id, BUFFER_CHORD_KEYS\)/g)]).toHaveLength(1)
+    expect([...src.matchAll(/\n\s*const now = rule\(\)\n\s*if \(now !== 'after-cursor-pwsh'\) return now\n\s*if \(!chordOffered\(\)\) return now\n\s*const held = mayWrite\(\)\n\s*if \(held !== null\) return held\n\s*const at = io\.end\(id\)\n\s*writer!\(id, BUFFER_CHORD_KEYS\)\n/g)]).toHaveLength(1)
     // The write is `put`'s, and `put` is called only as the last of a key's checks, in the turn they pass.
     expect([...src.matchAll(/\bput\(\)/g)]).toHaveLength(2)
     expect([...src.matchAll(/const veto = mayWrite\(\)\n\s*return veto === null \? put\(\) : refuse\(/g)]).toHaveLength(1)
     expect([...src.matchAll(/const veto = rule\(\) \?\? mayWrite\(\)\n\s*if \(veto !== null\) return refuse\('shell', veto\)\n\s*return put\(\)/g)]).toHaveLength(1)
-    expect(src.indexOf('writer!(')).toBeGreaterThan(src.indexOf('const put = (): true => {'))
+    expect(src.indexOf('writer!(id, data)')).toBeGreaterThan(src.indexOf('const put = (): true => {'))
     // The writer is read from the armed IO in one place, by the symbol only this file holds.
     expect([...src.matchAll(/\[WRITER\]/g)]).toHaveLength(2)
   })
