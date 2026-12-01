@@ -20,7 +20,7 @@
 // allow-listed synchronous sites (tests/electron/main-thread-allowlist.json): quitting is not typing.
 
 import { promises as fsp, mkdirSync, writeFileSync, appendFileSync } from 'fs'
-import { dirname } from 'path'
+import { dirname, isAbsolute, relative } from 'path'
 
 export interface FsPromisesLike {
   mkdir(path: string, opts: { recursive: true }): Promise<unknown>
@@ -115,6 +115,25 @@ export class OffMainFiles {
     for (;;) {
       if (this.soon.size > 0) this.releaseSoon()
       const chains = [...this.chains.values()]
+      if (chains.length === 0) return
+      await Promise.all(chains)
+    }
+  }
+
+  /**
+   * Resolves when nothing for `dir`, or for any path inside it, is waiting or running; a writeSoon under it is written
+   * now, not dropped. What a store awaits when it closes its folder: an operation already on the thread pool cannot be
+   * called back, so the close waits for it, and removing the folder after the close never races a write still landing
+   * in it. Never rejects.
+   */
+  async idleUnder(dir: string): Promise<void> {
+    const under = (p: string): boolean => {
+      const rel = relative(dir, p)
+      return rel.split(/[\\/]/)[0] !== '..' && !isAbsolute(rel)
+    }
+    for (;;) {
+      this.releaseSoon(under)
+      const chains = [...this.chains].filter(([key]) => under(key)).map(([, tail]) => tail)
       if (chains.length === 0) return
       await Promise.all(chains)
     }
@@ -258,9 +277,10 @@ export class OffMainFiles {
     }
   }
 
-  /** The writeSoon waiting on a timer: write them now (the timer's work, early). */
-  private releaseSoon(): void {
+  /** The writeSoon waiting on a timer (those `only` keeps, when given): write them now (the timer's work, early). */
+  private releaseSoon(only?: (path: string) => boolean): void {
     for (const [path, s] of [...this.soon]) {
+      if (only && !only(path)) continue
       clearTimeout(s.timer)
       this.soon.delete(path)
       this.write(path, s.data, s.mode !== undefined ? { mode: s.mode } : {}).catch(() => { /* dropped */ })
