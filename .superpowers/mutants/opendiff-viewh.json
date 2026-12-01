@@ -1,0 +1,11 @@
+[
+  {
+    "id": "od-overview-viewh",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / viewH",
+    "replace": "const perPx = (2 * fit.dist * Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2))) / SCALE_VIEW_H",
+    "tests": [
+      "tests/renderer/world"
+    ]
+  }
+]
