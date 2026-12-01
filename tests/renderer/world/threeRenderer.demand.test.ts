@@ -4,7 +4,7 @@
 // change animator read.
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
-import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
+import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, stretchOf, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
@@ -1183,7 +1183,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     gpu.gpuName = GEFORCE
     const r = createThreeRenderer(h.host, DEFAULT_OPTS) // the looping motions never stop: a frame every 16 ms
     boxCanvas(r.canvas, 800, 600)
-    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
+    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0, stretchWorst: 1 })
     h.frames.step() // a frame before any city: no first frame yet
     expect(perf(r).firstFrameMs).toBeNull()
     r.draw(smallCity(), smallText(), false)
@@ -1302,6 +1302,104 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
       expect(h.frames.pending()).toBe(1)
       vi.advanceTimersByTime(BUFFER_SETTLE_MS * 4)
       expect(v.fits()).toBe(before + 1)
+    } finally {
+      v.done()
+    }
+  })
+
+  it('pin: stretchOf is the larger length over the smaller, each at least 1 px', () => {
+    expect(stretchOf(800, 800)).toBe(1)
+    expect(stretchOf(400, 800)).toBe(2)
+    expect(stretchOf(800, 400)).toBe(2)
+    expect(stretchOf(0, 1)).toBe(1) // a hidden pane's 1 by 1 against a box of 0
+    expect(stretchOf(3, 0)).toBe(3)
+  })
+
+  // The divider dragged (lead 2026-12-01, ruling (b)): a drawn view's resize fits the buffer to the box at most once a
+  // frame, in the frame, before it draws, the last size of the frame the one fitted; no frame is drawn stretched over a
+  // buffer of another size, and the settle that follows the size holding fits nothing (it keeps the look's check).
+  it("a drawn view's resizes are fitted in the next frame, before it draws, once, at the frame's last size: no frame is drawn stretched", () => {
+    const v = drawnView()
+    try {
+      v.r.perfBegin()
+      const before = v.fits()
+      const composed = gpu.composers[0].sizes.length
+      // Three resizes before a frame: the observer's calls fit nothing and leave the canvas at the buffer's size.
+      for (const w of [790, 780, 770]) {
+        resizeHost(h.host, w, 600)
+        v.resized()
+      }
+      expect(v.fits()).toBe(before)
+      expect([v.r.canvas.style.width, v.r.canvas.style.height]).toEqual(['800px', '600px'])
+      expect(h.frames.pending()).toBe(1)
+      const renders = rendererOf().renders.length
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1) // one fit in the frame, at its last size
+      expect(lastSize(rendererOf().sizes)).toEqual([770, 600])
+      expect(gpu.composers[0].sizes).toHaveLength(composed + 1)
+      expect(lastSize(gpu.composers[0].sizes)).toEqual([770, 600])
+      expect(rendererOf().renders.length).toBeGreaterThan(renders) // and the frame drawn into it
+      // Thirty frames of a drag, a resize before each: each frame fits once, then draws.
+      for (let k = 1; k <= 30; k++) {
+        resizeHost(h.host, 770 - k * 10, 600)
+        v.resized()
+        const n = v.fits()
+        h.frames.step()
+        expect(v.fits()).toBe(n + 1)
+        expect(lastSize(rendererOf().sizes)).toEqual([770 - k * 10, 600])
+      }
+      expect(perf(v.r).stretchWorst).toBe(1)
+      // The size holds: the settle fits nothing more.
+      const fitted = v.fits()
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 4)
+      settle(h.frames)
+      expect(v.fits()).toBe(fitted)
+    } finally {
+      v.done()
+    }
+  })
+
+  // On a GPU (the hardware path), a fit is fenced; while its fence is not signalled no other fit is made and no frame is
+  // drawn (it would be stretched over the buffer in flight), and nothing waits for the GPU: no clientWaitSync, no finish,
+  // and the loop asks for its next frame each frame, polling the fence (getSyncParameter) until it signals.
+  it('on a GPU, a fit whose fence is still unsignalled N frames on holds the next fit and the frames, and the page never waits for it', () => {
+    gpu.fences.on = true
+    gpu.fences.signalAfter = null // the GPU never finishes, until told below
+    const v = drawnView()
+    try {
+      v.r.perfBegin()
+      const before = v.fits()
+      const made = gpu.fences.made.length // a GPU's frames put in no fence of their own
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      h.frames.step()
+      expect(v.fits()).toBe(before + 1)
+      expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
+      expect(gpu.fences.made).toHaveLength(made + 1) // the fit's fence
+      const drawn = frames(v.r)
+      const N = 12
+      for (let k = 1; k <= N; k++) {
+        resizeHost(h.host, 700 - k * 10, 600)
+        v.resized()
+        h.frames.step()
+        expect(v.fits()).toBe(before + 1) // the fit waits for the one in flight
+        expect(h.frames.pending()).toBe(1) // the loop goes on: the fence is polled next frame
+      }
+      expect(frames(v.r)).toBe(drawn) // nothing drawn meanwhile: it would be stretched
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+      gpu.fences.signalAfter = 0 // the GPU has finished the fit
+      h.frames.step()
+      expect(v.fits()).toBe(before + 2) // fitted at the last size
+      expect(lastSize(rendererOf().sizes)).toEqual([700 - N * 10, 600])
+      expect(frames(v.r)).toBe(drawn + 1)
+      expect(gpu.fences.made).toHaveLength(made + 2)
+      expect(gpu.fences.live.size).toBe(1) // the first fit's fence deleted once it signalled
+      expect(perf(v.r).stretchWorst).toBe(1)
+      expect(gpu.fences.waits).toEqual([])
+      expect(gpu.fences.finishes).toBe(0)
+      v.r.dispose()
+      expect(gpu.fences.live.size).toBe(0) // dispose deletes the one in flight
     } finally {
       v.done()
     }

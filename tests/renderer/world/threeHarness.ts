@@ -50,9 +50,10 @@ export const gpu = {
   allocMax: null as number | null,
   /**
    * The context's WebGL 2 fences: whether it has them (off: WebGL 1, no fenceSync), how long after it is put in a fence
-   * signals (performance.now ms; null: never), the fences put in, and the ones still not deleted.
+   * signals (performance.now ms; null: never), the fences put in, and the ones still not deleted; and every wait the
+   * page asked of the GPU: each clientWaitSync's timeout (ns), and how many times it called finish.
    */
-  fences: { on: false, signalAfter: 0 as number | null, made: [] as FakeSync[], live: new Set<FakeSync>() },
+  fences: { on: false, signalAfter: 0 as number | null, made: [] as FakeSync[], live: new Set<FakeSync>(), waits: [] as number[], finishes: 0 },
   reset(): void {
     gpu.renderers.length = 0
     gpu.composers.length = 0
@@ -65,7 +66,7 @@ export const gpu = {
     gpu.debugInfo = true
     gpu.contextLost = false
     gpu.allocMax = null
-    gpu.fences = { on: false, signalAfter: 0, made: [], live: new Set() }
+    gpu.fences = { on: false, signalAfter: 0, made: [], live: new Set(), waits: [], finishes: 0 }
   },
 }
 
@@ -75,6 +76,8 @@ const SYNC_STATUS = 0x9112
 const SIGNALED = 0x9119
 const UNSIGNALED = 0x9118
 const SYNC_GPU_COMMANDS_COMPLETE = 0x9117
+const ALREADY_SIGNALED = 0x911a
+const TIMEOUT_EXPIRED = 0x911b
 /** The fence calls of a context with fences (gpu.fences.on). */
 const fenceCalls = (): Record<string, unknown> => ({
   SYNC_STATUS, SIGNALED, UNSIGNALED, SYNC_GPU_COMMANDS_COMPLETE,
@@ -90,6 +93,12 @@ const fenceCalls = (): Record<string, unknown> => ({
     return after !== null && performance.now() - f.at >= after ? SIGNALED : UNSIGNALED
   },
   deleteSync: (f: FakeSync): void => { gpu.fences.live.delete(f) },
+  /** A wait for a fence, recorded (its timeout): it never blocks here, so a test sees any the page asks for. */
+  clientWaitSync: (f: FakeSync, _flags: number, timeout: number): number => {
+    gpu.fences.waits.push(timeout)
+    const after = gpu.fences.signalAfter
+    return after !== null && performance.now() - f.at >= after ? ALREADY_SIGNALED : TIMEOUT_EXPIRED
+  },
 })
 
 export class FakeWebGLRenderer {
@@ -153,7 +162,7 @@ export class FakeWebGLRenderer {
   }
   forceContextLoss(): void { this.contextLost++ }
   /** A context answering the buffer limits (gpu.limits), the GPU's name (gpu.gpuName) and, with gpu.fences.on, fences. */
-  getContext(): { MAX_RENDERBUFFER_SIZE: number; MAX_TEXTURE_SIZE: number; MAX_VIEWPORT_DIMS: number; RENDERER: number; drawingBufferWidth: number; drawingBufferHeight: number; getParameter(p: number): unknown; getExtension(name: string): unknown; isContextLost(): boolean } {
+  getContext(): { MAX_RENDERBUFFER_SIZE: number; MAX_TEXTURE_SIZE: number; MAX_VIEWPORT_DIMS: number; RENDERER: number; drawingBufferWidth: number; drawingBufferHeight: number; getParameter(p: number): unknown; getExtension(name: string): unknown; isContextLost(): boolean; finish(): void } {
     // The unmasked name (0x9246) only through the extension; RENDERER (0x1f01) names it too when there is none.
     const answers: Record<number, unknown> = { 0x84e8: gpu.limits.renderbuffer, 0x0d33: gpu.limits.texture, 0x0d3a: gpu.limits.viewport, [gpu.debugInfo ? 0x9246 : 0x1f01]: gpu.gpuName }
     // The buffer the browser gave: the canvas's, or scaled down to gpu.allocMax pixels when that is fewer.
@@ -166,6 +175,7 @@ export class FakeWebGLRenderer {
       getParameter: (p) => (p in answers ? answers[p] : null),
       getExtension: (name) => (name === 'WEBGL_debug_renderer_info' && gpu.debugInfo ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null),
       isContextLost: () => gpu.contextLost,
+      finish: () => { gpu.fences.finishes++ }, // every context has it (WebGL 1 too): counted, so a test sees one asked for
       ...(gpu.fences.on ? fenceCalls() : {}),
     }
   }

@@ -450,9 +450,20 @@ export interface RendererPerf extends FrameStats {
   resizeWorstMs: number
   /** The resizes timed in the same time: each one is named on the page's timeline too, inside a frame-time window (RESIZE_MEASURE). */
   resizeCount: number
+  /**
+   * The most a frame drawn in the same time was stretched: the view's box it was drawn for over the size of the buffer it
+   * was drawn into, on either axis, the larger of the two ways (1: every frame drawn into a buffer of the box's size).
+   */
+  stretchWorst: number
 }
 /** The fog is put on its density once it is within this share of it (an ease never quite arrives). */
 const FOG_SETTLED = 1e-3
+/** How much a length of the box is stretched over the buffer's (RendererPerf.stretchWorst): the larger over the smaller, each at least 1 px. */
+export function stretchOf(box: number, buffer: number): number {
+  const a = Math.max(1, box)
+  const b = Math.max(1, buffer)
+  return a > b ? a / b : b / a
+}
 /** Whether two lists of boxes are the same boxes, in the same order. */
 export function sameRects(a: readonly Rect[], b: readonly Rect[]): boolean {
   return a.length === b.length && a.every((r, i) => r.every((v, k) => v === b[i][k]))
@@ -1046,6 +1057,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The longest a resize took, its own work (resize), since the view was built or the last perfBegin. */
   let resizeWorstMs = 0
   let resizeCount = 0
+  /** The most a frame drawn was stretched over its buffer (RendererPerf.stretchWorst), since the view was built or the last perfBegin. */
+  let stretchWorst = 1
   /** The first frame's time, stretched to opts.firstFrameSlowdown times itself by waiting (test only). */
   const slowFirstFrame = (ms: number, askedAt: number): number => {
     const by = opts.firstFrameSlowdown?.() ?? 1
@@ -1054,7 +1067,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     while (performance.now() < until) { /* the staged regression: the frame takes this long */ }
     return performance.now() - askedAt
   }
-  const perfNow = (): RendererPerf => ({ tier: look, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount })
+  const perfNow = (): RendererPerf => ({ tier: look, ...sampler.stats(), drops, firstFrameMs, resizeWorstMs, resizeCount, stretchWorst })
   /**
    * The frame-time window (look spec §5.1) under way: its counted frames and the time they cover. It ends after
    * WINDOW_FRAMES of them or once they cover WINDOW_MS (counted time, so an idle city's sleep never fills one), and
@@ -3994,6 +4007,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     changed = false
     if (counted) countWindow(gap)
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
+    // The box this frame is drawn for, over the buffer it is drawn into (a hidden pane's 1 by 1 counts as 1).
+    stretchWorst = Math.max(stretchWorst, stretchOf(width, shown.width), stretchOf(height, shown.height))
     drawing = true
     try {
       motion = drawFrame()
@@ -4493,6 +4508,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       bench = []
       resizeWorstMs = 0 // a window's resizes are its own: the longest since it began
       resizeCount = 0
+      stretchWorst = 1
     },
     perfEnd: () => {
       const st = frameStats(bench ?? [])
