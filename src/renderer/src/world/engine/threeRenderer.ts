@@ -231,6 +231,84 @@ const FLOOR_W = 5
 /** DIAG (wip/drag-diag only): names a span on the page's timeline while the e2e sets window.__dragDiag. */
 let drawingNow = false
 const dg = (name: string, t0: number): void => { if ((globalThis as unknown as { __dragDiag?: boolean }).__dragDiag) { try { performance.measure(name, { start: t0, end: performance.now() }) } catch { /* diag */ } } }
+/** DIAG: what the frame is doing now (named in each build, birth and free below). */
+const dgPhase = { v: 'idle' }
+const ph = (p: string): string => { const o = dgPhase.v; dgPhase.v = p; return o }
+/**
+ * DIAG: every material that asks three for a program (onBuild: a key this material has not had, so a program is looked
+ * up and made if no other material has it), every material made and every one freed while the e2e sets
+ * window.__dragDiag, each with the phase, the object drawn, what changed in its parameters and the stack.
+ */
+;(() => {
+  type G = { __dragDiag?: boolean; __dgProgs?: unknown[]; __dgHooked?: boolean }
+  const g = globalThis as unknown as G
+  if (g.__dgHooked) return
+  g.__dgHooked = true
+  const push = (r: Record<string, unknown>): void => { if (!g.__dgProgs) g.__dgProgs = []; g.__dgProgs.push(r) }
+  const stk = (): string => {
+    const e = Error as unknown as { stackTraceLimit: number }
+    const was = e.stackTraceLimit
+    e.stackTraceLimit = 30
+    const s = String(new Error().stack ?? '').split(String.fromCharCode(10)).slice(2).map((l) => l.trim().replace(/\(?(file|https?):\/\/[^)]*\/([^/)]+)\)?/, '$2')).join(' | ')
+    e.stackTraceLimit = was
+    return s
+  }
+  const params = (p: Record<string, unknown>): Record<string, string> => {
+    const o: Record<string, string> = {}
+    for (const k of Object.keys(p)) {
+      if (k === 'uniforms' || k === 'vertexShader' || k === 'fragmentShader') continue
+      const v = p[k]
+      if (typeof v === 'function') continue
+      try { o[k] = JSON.stringify(v) } catch { o[k] = '?' }
+    }
+    return o
+  }
+  const chain = (obj: unknown): string => {
+    const out: string[] = []
+    let x = obj as { type?: string; name?: string; isInstancedMesh?: boolean; count?: number; parent?: unknown; visible?: boolean; frustumCulled?: boolean } | null
+    for (let i = 0; x && i < 6; i++) {
+      out.push(`${x.type}:${x.name || ''}${x.isInstancedMesh ? `#${x.count}` : ''}${x.visible === false ? '(hidden)' : ''}`)
+      x = x.parent as typeof x
+    }
+    return out.join(' < ')
+  }
+  const last = new Map<string, Record<string, string>>()
+  let borns = 0
+  const M = THREE.Material.prototype as unknown as { onBuild: (...a: unknown[]) => void; dispose: () => void }
+  const build0 = M.onBuild
+  M.onBuild = function (this: THREE.Material, ...a: unknown[]): void {
+    try {
+      const p = params(a[1] as Record<string, unknown>)
+      const before = last.get(this.uuid)
+      last.set(this.uuid, p)
+      if (g.__dragDiag) {
+        const changed = before ? Object.keys(p).filter((k) => before[k] !== p[k]).map((k) => `${k}: ${String(before[k]).slice(0, 80)} -> ${String(p[k]).slice(0, 80)}`) : null
+        const r = a[2] as { info?: { programs?: unknown[] } } | undefined
+        const born = (this as unknown as { __dgBorn?: { t: number; phase: string; stack: string } }).__dgBorn
+        push({ t: performance.now(), op: 'build', phase: dgPhase.v, mat: `${this.type}:${this.name}`, uuid: this.uuid, version: this.version, obj: chain(a[0]), shader: p.shaderName ?? p.shaderID, programsHeld: r?.info?.programs?.length ?? -1, first: before === undefined, changed, defines: p.defines, born: born ?? null, stack: stk() })
+      }
+    } catch { /* diag */ }
+    build0.apply(this, a)
+  }
+  const dispose0 = M.dispose
+  M.dispose = function (this: THREE.Material): void {
+    try { if (g.__dragDiag) push({ t: performance.now(), op: 'free', phase: dgPhase.v, mat: `${this.type}:${this.name}`, uuid: this.uuid, stack: stk() }) } catch { /* diag */ }
+    dispose0.call(this)
+  }
+  Object.defineProperty(THREE.Material.prototype, 'uuid', {
+    configurable: true,
+    set(this: THREE.Material, v: string) {
+      Object.defineProperty(this, 'uuid', { value: v, writable: true, enumerable: true, configurable: true })
+      try {
+        if (g.__dragDiag) {
+          const b = { t: performance.now(), phase: dgPhase.v, stack: stk() }
+          ;(this as unknown as { __dgBorn: unknown }).__dgBorn = b
+          if (++borns <= 300) push({ op: 'born', mat: this.type, uuid: v, ...b })
+        }
+      } catch { /* diag */ }
+    },
+  })
+})()
 /**
  * How long the view's size must hold before the drawing buffer is fitted to it, once the view has drawn (resize).
  * Fitting the buffer gives the canvas a new size, which waits for the frames the GPU still has to draw (in software
@@ -2538,7 +2616,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const resize = (): void => {
     const timed = presented > 0
     const t0 = performance.now()
+    const dgW = ph('resize')
     resizeNow(timed)
+    dgPhase.v = dgW
     dg('dg:resize', t0)
     if (timed) resizeWorstMs = Math.max(resizeWorstMs, performance.now() - t0)
   }
@@ -2580,10 +2660,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     settleTimer = setTimeout(() => {
       settleTimer = null
       const d0 = performance.now()
+      const dgW = ph('settle-fit')
       if (width !== shown.width || height !== shown.height || pixelRatio() !== shown.ratio) fitBuffer()
       dg('dg:fit', d0)
       const d1 = performance.now()
+      ph('settle-check')
       settleCheck()
+      dgPhase.v = dgW
       dg('dg:check', d1)
       wake()
     }, BUFFER_SETTLE_MS)
@@ -3204,9 +3287,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
     drawingNow = true
+    const dgW = ph('frame')
     try {
       motion = drawFrame()
     } finally {
+      dgPhase.v = dgW
       drawing = false
       loopOnly = motion === 'looping'
       drawnAt = performance.now()
@@ -3383,10 +3468,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     dg('dg:prep', f0)
     const r0 = performance.now()
+    ph('batch')
     batchFrame()
     renderer.info.reset()
+    ph('render')
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    ph('post')
     dg(composer ? 'dg:render-composer' : 'dg:render', r0)
     progDiff('render')
     presented++
@@ -3608,6 +3696,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     requestFrame: () => { wake() },
     setTier(t) {
       if (disposed || t === look) return
+      try { const g = globalThis as unknown as { __dragDiag?: boolean; __dgProgs?: unknown[] }; if (g.__dragDiag) { if (!g.__dgProgs) g.__dgProgs = []; g.__dgProgs.push({ t: performance.now(), op: 'tier', from: look, to: t }) } } catch { /* diag */ }
       look = t
       if (TIER_LOOK[t].composer && !composer) buildComposer()
       else if (!TIER_LOOK[t].composer && composer) freeComposer()

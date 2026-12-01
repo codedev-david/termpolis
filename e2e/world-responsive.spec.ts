@@ -35,7 +35,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
-import { saveTrace, startTrace, summarize, type Loaf as DiagLoaf, type Measure as DiagMeasure } from './helpers/dragDiag'
+import { progLines, saveTrace, startTrace, summarize, type Loaf as DiagLoaf, type Measure as DiagMeasure, type Prog as DiagProg } from './helpers/dragDiag'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
@@ -1489,7 +1489,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       for (const m of diag.measures as DiagMeasure[]) { const c = counts.get(m.name) ?? { n: 0, ms: 0, worst: 0 }; c.n++; c.ms += m.dur; c.worst = Math.max(c.worst, m.dur); counts.set(m.name, c) }
       lines.push(`diag: dg totals ${[...counts.entries()].map(([k, c]) => `${k} n${c.n} sum ${c.ms.toFixed(0)} worst ${c.worst.toFixed(1)}`).join(', ')}`)
       lines.push(`diag: dg timeline ${(diag.measures as DiagMeasure[]).filter((m) => m.dur >= 4).map((m) => `${m.name}@${(m.start - (diag.moves[0] ?? 0)).toFixed(0)}+${m.dur.toFixed(0)}`).join(' ')}`)
-      for (const p of diag.progs as Array<{ t: number; where: string; op: string; id: number; k: string }>) lines.push(`diag: PROG ${p.op} @${(p.t - (diag.moves[0] ?? 0)).toFixed(0)} at ${p.where} #${p.id} ${p.k}`)
+      lines.push(...progLines(diag.progs as DiagProg[], diag.moves[0] ?? 0))
       lines.push(`diag: moves ${diag.moves.map((m) => (m - (diag.moves[0] ?? 0)).toFixed(0)).join(' ')}`)
       console.log(lines.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
       fs.writeFileSync(test.info().outputPath('drag-diag.txt'), lines.join(String.fromCharCode(10)))
@@ -1511,6 +1511,49 @@ test.describe.serial('Lumopolis at every screen size', () => {
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
     await closeCard()
+    // DIAG (F-OPEN-LT): the programs three builds on each later open of the map, and the long frames of that open.
+    const reLines: string[] = []
+    for (let n = 1; n <= 2; n++) {
+      try {
+        await closePane()
+        const at = await page.evaluate(() => {
+          const w = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[]; __reLoaf: unknown[]; __reObs?: PerformanceObserver }
+          w.__dgProgs = []
+          w.__reLoaf = []
+          w.__reObs?.disconnect()
+          w.__reObs = new PerformanceObserver((l) => {
+            for (const e of l.getEntries()) {
+              const x = e as PerformanceEntry & { blockingDuration?: number; renderStart?: number; styleAndLayoutStart?: number }
+              w.__reLoaf.push({ type: e.entryType, start: e.startTime, dur: e.duration, block: x.blockingDuration ?? null, render: x.renderStart ?? null, sl: x.styleAndLayoutStart ?? null })
+            }
+          })
+          w.__reObs.observe({ type: 'long-animation-frame' })
+          try { w.__reObs.observe({ type: 'longtask' }) } catch { /* none */ }
+          w.__dragDiag = true
+          return performance.now()
+        })
+        const c0 = Date.now()
+        await openPane()
+        await settled(180_000)
+        const openMs = Date.now() - c0
+        await page.waitForTimeout(1500)
+        const re = await page.evaluate(() => {
+          const w = window as unknown as { __dragDiag: boolean; __dgProgs: unknown[]; __reLoaf: unknown[]; __reObs?: PerformanceObserver }
+          w.__dragDiag = false
+          w.__reObs?.disconnect()
+          return { progs: w.__dgProgs, loafs: w.__reLoaf, measures: performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:render') || m.name.startsWith('dg:animate')).map((m) => ({ name: m.name, start: m.startTime, dur: m.duration })) }
+        })
+        const ps = re.progs as DiagProg[]
+        reLines.push(`reopen ${n}: open+settle ${openMs} ms; programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length} (first ${ps.filter((p) => p.op === 'build' && p.first).length}), materials born ${ps.filter((p) => p.op === 'born').length}, freed ${ps.filter((p) => p.op === 'free').length}`)
+        reLines.push(`reopen ${n}: long frames/tasks ${(re.loafs as Array<{ type: string; start: number; dur: number; block: number | null; render: number | null; sl: number | null }>).filter((l) => l.dur >= 50).map((l) => `${l.type === 'longtask' ? 'LT' : 'LoAF'}@${(l.start - at).toFixed(0)}+${l.dur.toFixed(0)}${l.render ? ` render@${(l.render - l.start).toFixed(0)}` : ''}${l.block !== null ? ` block ${l.block.toFixed(0)}` : ''}`).join(', ')}`)
+        reLines.push(`reopen ${n}: render frames ${(re.measures as DiagMeasure[]).filter((m) => m.start >= at && m.dur >= 20).map((m) => `${m.name}@${(m.start - at).toFixed(0)}+${m.dur.toFixed(0)}`).join(' ')}`)
+        reLines.push(...progLines(ps, at).map((l) => `reopen ${n}: ${l}`))
+      } catch (e) {
+        reLines.push(`reopen ${n}: failed ${String(e).slice(0, 300)}`)
+      }
+    }
+    console.log(reLines.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
+    fs.writeFileSync(test.info().outputPath('reopen-diag.txt'), reLines.join(String.fromCharCode(10)))
   })
 
   test("a design's Build it dialog fits at every size and width", async () => {
