@@ -1209,4 +1209,16 @@ describe('W6-5: temp files an earlier process left are removed at load', () => {
     await vi.waitFor(() => expect([fs.existsSync(orphan), fs.existsSync(orphanDefault)]).toEqual([false, false]))
     expect(fs.readdirSync(gdir).sort()).toEqual([path.basename(live), path.basename(fresh), path.basename(other)].sort())
   })
+
+  it('an old temp file of another process that cannot be checked is left, and the load goes on', async () => {
+    const hourAgo = Date.now() / 1000 - 3600
+    const denied = `${savedPath('abcdef0123456789')}.${process.pid + 1}.3.tmp`
+    const orphan = `${savedPath('0123456789abcdef')}.${process.pid + 1}.4.tmp`
+    for (const f of [denied, orphan]) { fs.writeFileSync(f, '{}'); fs.utimesSync(f, hourAgo, hourAgo) }
+    hang.fail = denied // its stat is denied: not known to be old, so not removed (and no rejection escapes)
+    initCodeGraph(gdir)
+    // The denied stat rejects at once; the other orphan's real stat and unlink finish only after that.
+    await vi.waitFor(() => expect(fs.existsSync(orphan)).toBe(false))
+    expect(fs.existsSync(denied)).toBe(true)
+  })
 })
