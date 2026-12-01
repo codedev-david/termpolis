@@ -11,10 +11,10 @@
 // switch's line nor lost; the user's own closing line then completes it, whole. On an empty line the switch must still type its line
 // and enter it, with no line clear typed. And where the shell drops part of the line (a key bound to do nothing), the switch takes
 // back what it typed with a Backspace for each character, and the user's next command runs clean.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { RealTerminal, cleanEnv, loadPty, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
@@ -25,6 +25,26 @@ import { POWERSHELL_INTEGRATION_SCRIPT, integrationArgs, integrationEnv } from '
 const pty = loadPty()
 const terminals: RealTerminal[] = []
 const scratch: string[] = []
+
+/** The runner's own PSReadLine history file (PSReadLine's default HistorySavePath for the console host), which every PowerShell
+ *  outside this file loads at its first prompt. No row may touch it: a row's lines there would seed the predictions of every later
+ *  PowerShell on the runner, in this file and in any other, and make results depend on order. */
+const REAL_PS_HISTORY = process.platform === 'win32'
+  ? join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
+  : join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'powershell', 'PSReadLine', 'ConsoleHost_history.txt')
+const historyStat = (): string => {
+  try {
+    const st = statSync(REAL_PS_HISTORY)
+    return `size ${st.size}, mtime ${st.mtimeMs}`
+  } catch {
+    return 'absent'
+  }
+}
+const historyBefore = historyStat()
+
+afterAll(() => {
+  expect(historyStat(), `the runner's PSReadLine history file ${REAL_PS_HISTORY} after the matrix`).toBe(historyBefore)
+})
 
 afterEach(async () => {
   const closing = terminals.splice(0)
@@ -84,7 +104,13 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
   if (shell.kind === 'powershell') {
     const script = join(dir, 'termpolis-integration.ps1')
     writeFileSync(script, POWERSHELL_INTEGRATION_SCRIPT)
-    spec = { shellType: 'powershell', family: 'powershell', file: shell.file!, args: ['-NoLogo', '-NoProfile', ...integrationArgs('powershell', script)] }
+    // The launch command points PSReadLine's history file into the row's folder before the first prompt (PSReadLine reads and
+    // writes that file from its first ReadLine; a -Command is not added to history), so no row reads or writes the runner's own
+    // file and each row runs with the default save style, as users do. The rest is the launch Termpolis makes (integrationArgs).
+    const launch = integrationArgs('powershell', script)
+    const history = join(dir, 'ps_history.txt').replace(/'/g, "''")
+    launch[launch.length - 1] = `Set-PSReadLineOption -HistorySavePath '${history}'; ${launch[launch.length - 1]}`
+    spec = { shellType: 'powershell', family: 'powershell', file: shell.file!, args: ['-NoLogo', '-NoProfile', ...launch] }
     extra = {}
   } else if (shell.kind === 'bash') {
     spec = { shellType: process.platform === 'win32' ? 'gitbash' : 'bash', family: 'posix', file: shell.file!, args: ['--noprofile', '--norc', '-i'] }
@@ -113,12 +139,9 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     const bind = shell.kind === 'powershell' ? 'Set-PSReadLineKeyHandler -Chord Q -ScriptBlock { }'
       : shell.kind === 'bash' ? `bind -m emacs '"Q": redraw-current-line'; bind -m vi-insert '"Q": redraw-current-line'`
       : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
-    // PSReadLine writes each accepted line to its history file as it goes (SaveIncrementally), and that file is the runner's own on
-    // Windows (-NoProfile does not move it), so it is set to save nothing before the probe below and restored after history is
-    // cleared: no line of the probe reaches a file another row's PowerShell loads. bash saves at exit only, to $HOME/.bash_history,
-    // and HOME is this row's folder; zsh -f has no HISTFILE, so saves nothing.
-    const quiet = shell.kind === 'powershell' ? '; Set-PSReadLineOption -HistorySaveStyle SaveNothing' : ''
-    t.write((shell.kind === 'powershell' ? `${bind}${quiet}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
+    // Every history file a row's shell writes is in the row's folder: PowerShell's by its launch (above), bash's at exit to
+    // $HOME/.bash_history with HOME the row's folder, and zsh -f has no HISTFILE, so saves nothing.
+    t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
     await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'swallow:set'), 30_000, 'the key bound')
     // The binding is read back before the row types anything: a Q, then a command that prints a marker. Only a shell that drops
     // the Q runs that command and prints the marker; one that keeps it runs `Q...`, an unknown command, and prints none. A binding
@@ -129,7 +152,7 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     // cleared (the line that clears is itself in history when it runs, and cleared with the rest), the screen is cleared with the
     // shell's own clear, and the row starts only at the fresh prompt alone on a clean screen.
     t.write((shell.kind === 'powershell'
-      ? '[Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); Clear-History; Set-PSReadLineOption -HistorySaveStyle SaveIncrementally; Clear-Host'
+      ? '[Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); Clear-History; Clear-Host'
       : shell.kind === 'bash' ? 'history -c; TERM=${TERM:-xterm-256color} clear'
       : 'fc -p; TERM=${TERM:-xterm-256color} clear') + '\r')
     await t.until(() => {
