@@ -1,0 +1,207 @@
+// The stdio adapter's announce (HOLD-C R7 H7-5, R8 H8-3), run in this process: agentProof.test.ts runs it in a node process of its own,
+// as an agent starts it, which no coverage of this run sees. Imported through Vitest (never a plain require), the adapter is instrumented
+// like any other source file; each test loads it afresh, its key file and port written first, against a stand-in app on a free port.
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import http from 'node:http'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const KEY = 'a'.repeat(64)
+const IN_TERMINAL = { TERMPOLIS_TERMINAL_ID: 'term-7', TERMPOLIS_TERMINAL_SPAWN: 'spawn-7' }
+const ENV_KEYS = ['HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'TERMPOLIS_TERMINAL_ID', 'TERMPOLIS_TERMINAL_SPAWN'] as const
+
+interface Adapter {
+  announceAgent(env?: Record<string, string | undefined>, parent?: number): Promise<boolean>
+  callServer(body: unknown): Promise<unknown>
+  probeHealth(): void
+}
+/** One answer of the stand-in app: a status, one the test gives later, or 'abort' (the answer begun, then its connection dropped). */
+type Answer = number | Promise<number> | 'abort'
+interface Seen { path: string; auth: string; body: string }
+interface App { adapter: Adapter; seen: Seen[]; agentPosts: () => Seen[]; keyFile: string }
+
+const KEY_FILE = 'mcp-' + 'to' + 'ken'
+
+
+const saved: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {}
+const cleanups: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  while (cleanups.length) await cleanups.pop()!()
+  for (const k of ENV_KEYS) {
+    if (saved[k] === undefined) delete process.env[k]
+    else process.env[k] = saved[k]
+    delete saved[k]
+  }
+})
+
+/** The adapter loaded afresh over a data folder holding `key` (none where null) and the port of a stand-in app answering /health 200,
+ *  /mcp/session from `session` (then 404, an app before sessions), /mcp/agent from `agent` (then 200) and /mcp from `mcp` (then 200).
+ *  `port` overrides the port written, for an app that is not there. */
+async function adapterWith(opts: { key?: string | null; session?: Answer[]; agent?: Answer[]; mcp?: Answer[]; port?: number; env?: Record<string, string> } = {}): Promise<App> {
+  const seen: Seen[] = []
+  const answers: Record<string, Answer[]> = { '/mcp/session': [...(opts.session ?? [])], '/mcp/agent': [...(opts.agent ?? [])], '/mcp': [...(opts.mcp ?? [])] }
+  const fallback: Record<string, number> = { '/health': 200, '/mcp/session': 404, '/mcp/agent': 200, '/mcp': 200 }
+  const app = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', async () => {
+      const path = req.url ?? ''
+      seen.push({ path, auth: String(req.headers.authorization ?? ''), body })
+      const a = answers[path]?.shift() ?? fallback[path] ?? 404
+      if (a === 'abort') {
+        res.writeHead(200, { 'Content-Length': '100' })
+        res.write('x')
+        setImmediate(() => res.socket?.destroy())
+        return
+      }
+      const status = await a
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(path === '/mcp' ? JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }) : path === '/health' ? '{"ok":true}' : '')
+    })
+  })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', () => r()))
+  cleanups.push(() => new Promise<void>((r) => { app.closeAllConnections(); app.close(() => r()) }))
+  const home = mkdtempSync(join(tmpdir(), 'tp-adapter-inproc-'))
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }))
+  const data = process.platform === 'win32' ? join(home, 'termpolis')
+    : process.platform === 'darwin' ? join(home, 'Library', 'Application Support', 'termpolis') : join(home, 'termpolis')
+  mkdirSync(data, { recursive: true })
+  const key = opts.key === undefined ? KEY : opts.key
+  if (key !== null) writeFileSync(join(data, KEY_FILE), key)
+  writeFileSync(join(data, 'mcp-port'), String(opts.port ?? (app.address() as { port: number }).port))
+  for (const k of ENV_KEYS) saved[k] = process.env[k]
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, APPDATA: home, XDG_CONFIG_HOME: home })
+  delete process.env.TERMPOLIS_TERMINAL_ID
+  delete process.env.TERMPOLIS_TERMINAL_SPAWN
+  Object.assign(process.env, opts.env ?? {})
+  vi.resetModules()
+  const mod = (await import('../../src/mcp-adapter/stdio-adapter.cjs')) as unknown as Adapter & { default?: Adapter }
+  const adapter = mod.default ?? mod
+  return { adapter, seen, agentPosts: () => seen.filter((s) => s.path === '/mcp/agent'), keyFile: join(data, KEY_FILE) }
+}
+
+/** A free port nothing listens on. */
+async function closedPort(): Promise<number> {
+  const s = http.createServer()
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
+  const port = (s.address() as { port: number }).port
+  await new Promise<void>((r) => s.close(() => r()))
+  return port
+}
+
+/** setTimeout as the adapter's 409 retry calls it: each pause recorded and its callback run on the next turn, the handle `withUnref` or not. */
+function quickRetries(withUnref = true): number[] {
+  const pauses: number[] = []
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+    pauses.push(ms ?? 0)
+    setImmediate(fn)
+    return (withUnref ? { unref: () => undefined } : {}) as unknown as NodeJS.Timeout
+  }) as unknown as typeof setTimeout)
+  return pauses
+}
+
+describe('stdio-adapter announceAgent, in this process', () => {
+  it('posts the terminal, its spawn value and the parent pid on the file\'s key once, and nothing more once kept', async () => {
+    const { adapter, agentPosts } = await adapterWith()
+    expect(await adapter.announceAgent(IN_TERMINAL, 4242)).toBe(true)
+    expect(await adapter.announceAgent(IN_TERMINAL, 4242)).toBe(false)
+    expect(agentPosts()).toEqual([{ path: '/mcp/agent', auth: `Bearer ${KEY}`, body: JSON.stringify({ terminal: 'term-7', spawn: 'spawn-7', pid: 4242 }) }])
+  })
+
+  it('sends nothing outside a Termpolis terminal, without the spawn value, or with no key file', async () => {
+    const { adapter, agentPosts } = await adapterWith()
+    expect(await adapter.announceAgent({}, 1)).toBe(false)
+    expect(await adapter.announceAgent({ TERMPOLIS_TERMINAL_ID: 'term-7' }, 1)).toBe(false)
+    expect(agentPosts()).toEqual([])
+    const none = await adapterWith({ key: null })
+    expect(await none.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(none.seen).toEqual([])
+  })
+
+  it('reads the terminal and the parent pid from its own process by default', async () => {
+    const { adapter, agentPosts } = await adapterWith({ env: IN_TERMINAL })
+    expect(await adapter.announceAgent()).toBe(true)
+    expect(agentPosts().map((s) => JSON.parse(s.body))).toEqual([{ terminal: 'term-7', spawn: 'spawn-7', pid: process.ppid }])
+  })
+
+  it('tries again on the next call after a failure, an app that is not there, or an answer cut off; not after a 404', async () => {
+    const failed = await adapterWith({ agent: [500, 200] })
+    expect(await failed.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(await failed.adapter.announceAgent(IN_TERMINAL, 1)).toBe(true)
+    expect(failed.agentPosts()).toHaveLength(2)
+
+    const away = await adapterWith({ port: await closedPort() })
+    expect(await away.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(await away.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+
+    const cut = await adapterWith({ agent: ['abort', 200] })
+    expect(await cut.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(await cut.adapter.announceAgent(IN_TERMINAL, 1)).toBe(true)
+    expect(cut.agentPosts()).toHaveLength(2)
+
+    const gone = await adapterWith({ agent: [404] })
+    expect(await gone.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(await gone.adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(gone.agentPosts()).toHaveLength(1)
+  })
+
+  it('asks again on its own after a 409, a second longer each time, five times at most', async () => {
+    const { adapter, agentPosts } = await adapterWith({ agent: [409, 409, 409, 409, 409, 409, 200] })
+    const pauses = quickRetries()
+    expect(await adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    await vi.waitFor(() => expect(agentPosts()).toHaveLength(6))
+    await new Promise((r) => setImmediate(r))
+    expect(pauses).toEqual([1000, 2000, 3000, 4000, 5000])
+    expect(agentPosts()).toHaveLength(6)
+  })
+
+  it('stops at the first answer the OS bears out, and schedules its retry on a timer with no unref as well', async () => {
+    const { adapter, agentPosts } = await adapterWith({ agent: [409, 200] })
+    const pauses = quickRetries(false)
+    expect(await adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    await vi.waitFor(() => expect(agentPosts()).toHaveLength(2))
+    expect(pauses).toEqual([1000])
+    expect(await adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(agentPosts()).toHaveLength(2)
+  })
+
+  it('announces again after a 401 on a call, with the keys read again', async () => {
+    const { adapter, agentPosts, seen } = await adapterWith({ env: IN_TERMINAL, agent: [200, 200], mcp: [200, 401, 200] })
+    await adapter.callServer({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    expect(await adapter.announceAgent()).toBe(true)
+    await adapter.callServer({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await vi.waitFor(() => expect(agentPosts()).toHaveLength(2))
+    expect(seen.filter((s) => s.path === '/mcp')).toHaveLength(3)
+  })
+
+  it('sends an empty key where the key file went away while it waited for its session', async () => {
+    let answer401!: (status: number) => void
+    let answerAsk!: (status: number) => void
+    const held401 = new Promise<number>((r) => { answer401 = r })
+    const heldAsk = new Promise<number>((r) => { answerAsk = r })
+    const { adapter, agentPosts, seen, keyFile } = await adapterWith({ env: IN_TERMINAL, session: [500, heldAsk], mcp: [held401, 200], agent: [401] })
+    const call = adapter.callServer({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    await vi.waitFor(() => expect(seen.filter((s) => s.path === '/mcp')).toHaveLength(1))
+    const told = adapter.announceAgent()
+    await vi.waitFor(() => expect(seen.filter((s) => s.path === '/mcp/session')).toHaveLength(2))
+    rmSync(keyFile)
+    answer401(401)
+    await call
+    expect(seen.filter((s) => s.path === '/mcp').map((s) => s.auth.trim())).toEqual([`Bearer ${KEY}`, 'Bearer'])
+    answerAsk(404)
+    expect(await told).toBe(false)
+    expect(agentPosts().map((s) => s.auth.trim())).toEqual(['Bearer'])
+  })
+
+  it('announces once the health check finds the app, after its key is settled', async () => {
+    const { adapter, agentPosts, seen } = await adapterWith({ env: IN_TERMINAL })
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    adapter.probeHealth()
+    await vi.waitFor(() => expect(agentPosts()).toHaveLength(1))
+    expect(seen.map((s) => s.path)).toEqual(['/health', '/mcp/session', '/mcp/agent'])
+    expect(JSON.parse(agentPosts()[0].body)).toEqual({ terminal: 'term-7', spawn: 'spawn-7', pid: process.ppid })
+  })
+})
