@@ -195,13 +195,16 @@ jobs:
             const rows = fs.readdirSync(".").filter(f => /^mutants-result-.*\.json$/.test(f))
               .flatMap(f => JSON.parse(fs.readFileSync(f, "utf8")));
             const by = s => rows.filter(r => r.status === s);
+            // A row from before "expect" existed expected a kill.
+            const expected = r => r.expect || "killed";
+            const unexpected = rows.filter(r => r.status !== "invalid" && r.status !== expected(r));
             const sum = { total: rows.length, killed: by("killed").length, survived: by("survived").length,
-              invalid: by("invalid").length, rows };
+              invalid: by("invalid").length, unexpected: unexpected.length, rows };
             fs.writeFileSync("mutants-summary.json", JSON.stringify(sum, null, 2));
-            const md = ["| mutant | os | status | note |", "|---|---|---|---|",
-              ...rows.map(r => `| ${r.id} | ${r.os} | ${r.status} | ${(r.note || "").replace(/\|/g, "/").slice(0, 120)} |`)];
+            const md = ["| mutant | os | status | expected | note |", "|---|---|---|---|---|",
+              ...rows.map(r => `| ${r.id} | ${r.os} | ${r.status} | ${expected(r)} | ${(r.note || "").replace(/\|/g, "/").slice(0, 120)} |`)];
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-              `killed ${sum.killed} / survived ${sum.survived} / invalid ${sum.invalid} of ${sum.total}\n\n` + md.join("\n") + "\n");
+              `killed ${sum.killed} / survived ${sum.survived} / invalid ${sum.invalid} of ${sum.total}; ${sum.unexpected} not as expected\n\n` + md.join("\n") + "\n");
             console.log(JSON.stringify({ ...sum, rows: undefined }));
             // A batch that ran no mutants proves nothing: fail it so it never reads as a pass.
             if (sum.total === 0) { console.error("No mutant results: no shard ran or uploaded a result."); process.exitCode = 1; }
@@ -210,6 +213,13 @@ jobs:
             if (sum.invalid > 0) {
               console.error(`${sum.invalid} invalid mutant(s); the batch proves nothing for them:`);
               for (const r of by("invalid")) console.error(`  ${r.id} (${r.os}): ${(r.note || "").slice(0, 200)}`);
+              process.exitCode = 1;
+            }
+            // A mutant that survived its tests is a hole in them, and a control mutant that was killed
+            // means the control is wrong: either fails the batch, so it never shows green.
+            if (sum.unexpected > 0) {
+              console.error(`${sum.unexpected} mutant(s) not as expected:`);
+              for (const r of unexpected) console.error(`  ${r.id} (${r.os}): ${r.status}, expected ${expected(r)}`);
               process.exitCode = 1;
             }
           '

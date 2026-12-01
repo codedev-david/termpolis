@@ -9,7 +9,9 @@
 //     "find": "exact text",                // must occur exactly once, unless "occurrence" is given
 //     "replace": "mutated text",
 //     "occurrence": 2,                     // optional: which match (1-based) to replace
-//     "tests": ["tests/a.test.ts", "-t", "name"] }  // vitest args that should kill it
+//     "tests": ["tests/a.test.ts", "-t", "name"],  // vitest args that should kill it
+//     "expect": "survive" }                // optional: a control mutant those tests must NOT kill
+//                                          // (default "kill"); any other value makes the mutant invalid
 //
 // Mutant i belongs to shard i % shards. The shard first runs each distinct test set unmutated: a red
 // baseline marks its mutants "invalid", never "killed". So does a baseline that runs no test at all:
@@ -17,7 +19,8 @@
 // otherwise read every one of its mutants as "survived". A mutant is "killed" when its tests fail,
 // "survived" when they pass having run at least one test, and "invalid" when its find text does not
 // match as stated, its tests cannot start, or its run passed without running a test. The file is
-// restored after every mutant, whatever happens.
+// restored after every mutant, whatever happens. Each row carries "expect" ("killed", or "survived" for
+// a control mutant), and the summary job fails on any row whose status is not the one it expected.
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -88,8 +91,13 @@ for (const m of mine) {
 }
 
 for (const m of mine) {
-  const row = { id: m.id, os, file: m.file, status: 'invalid', note: '' }
+  const want = m.expect === undefined ? 'kill' : m.expect
+  const row = { id: m.id, os, file: m.file, status: 'invalid', expect: want === 'survive' ? 'survived' : 'killed', note: '' }
   results.push(row)
+  if (want !== 'kill' && want !== 'survive') {
+    row.note = `expect must be "kill" or "survive", not ${JSON.stringify(m.expect)}`
+    continue
+  }
   const base = baseline.get(JSON.stringify(m.tests || []))
   if (base.code !== 0) {
     row.note = `baseline red: ${base.tail}`
@@ -143,7 +151,7 @@ for (const m of mine) {
   } finally {
     fs.writeFileSync(file, original)
   }
-  console.log(`${row.id}: ${row.status}`)
+  console.log(`${row.id}: ${row.status}${row.status === 'invalid' || row.status === row.expect ? '' : ` (expected ${row.expect})`}`)
 }
 
 fs.writeFileSync(outPath, JSON.stringify(results, null, 2))
