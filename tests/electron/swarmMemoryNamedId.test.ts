@@ -89,6 +89,14 @@ describe('memorySearch finds a memory by its id when the search asks for it (1.6
     expect(served(res).map((r) => r.id)).toEqual([note, echo])
   })
 
+  it('pin: a search for the bare handoff id, with an echo row that repeats it, serves the note first on the read path', async () => {
+    const { note, echo } = await handoffAndEcho()
+    // The fresh session's agent most likely calls memory_search with the bare id from the relay prompt. This test stands on order alone.
+    const ids = served(await byId({ query: note, limit: 10, diversify: true })).map((r) => r.id)
+    expect(ids).toContain(echo)
+    expect(ids[0]).toBe(note)
+  })
+
   it('at most 10 ids are taken from one query, the first 10 in the order named', async () => {
     const words = ['amber', 'birch', 'cobalt', 'dune', 'ember', 'fjord', 'garnet', 'harbor', 'indigo', 'juniper', 'krypton']
     const notes: string[] = []
