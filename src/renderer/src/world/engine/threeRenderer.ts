@@ -4374,13 +4374,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
     const owed = timers.settle !== null
     disarm('settle')
+    let dq = performance.now()
     if (TIER_LOOK[t].composer && !composer) buildComposer()
     else if (!TIER_LOOK[t].composer && composer) freeComposer()
+    dg('dg:st-composer', dq)
+    dq = performance.now()
     fitDust()
+    dg('dg:st-dust', dq)
+    dq = performance.now()
     fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
+    dg('dg:st-buffer', dq)
+    dq = performance.now()
     if (owed) armSettle()
     newWindow()
     wake()
+    dg('dg:st-rest', dq)
   }
   return {
     canvas: renderer.domElement,

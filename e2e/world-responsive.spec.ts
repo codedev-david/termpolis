@@ -1690,13 +1690,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
         for (const e of (g.__dgObs ? g.__dgObs.takeRecords() : [])) g.__dgLT.push({ start: e.startTime, ms: e.duration })
         if (g.__dgObs) g.__dgObs.disconnect()
         g.__dragDiag = false
-        const ms = performance.getEntriesByType('measure').filter((m) => m.startTime >= from && (m.name === 'dg:settier' || m.name === 'dg:batch-render')).map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
+        const ms = performance.getEntriesByType('measure').filter((m) => m.startTime >= from && (m.name === 'dg:settier' || m.name === 'dg:batch-render' || m.name.startsWith('dg:st-'))).map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
         return { progs: g.__dgProgs, lts: g.__dgLT, ms, tier0: g.__dgTier0, tier1: g.__termpolis_world.drawn().perf.tier }
       }, t0)
       const ps = r.progs as DiagProg[]
       const at = (t: number): string => (t - stepAt).toFixed(0)
       tl.push(`tier step: ${r.tier0} -> ${r.tier1}, asked at moves 15 (@0) and 30 (@${at(step2)}); programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length}, freed ${ps.filter((p) => p.op === 'free').length}; up @${at(upAt)}`)
       tl.push(`tier step: setTier ${r.ms.filter((m) => m.name === 'dg:settier').map((m) => `@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none'}`)
+      tl.push(`tier step: parts ${r.ms.filter((m) => m.name.startsWith('dg:st-')).map((m) => `${m.name.slice(6)}@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ')}`)
       const fr = r.ms.filter((m) => m.name === 'dg:batch-render')
       tl.push(`tier step: batch+render frames over 8 ms ${fr.filter((m) => m.ms > 8).map((m) => `@${at(m.start)}+${m.ms.toFixed(0)}`).join(', ') || 'none'}; worst before the steps ${Math.max(0, ...fr.filter((m) => m.start < stepAt).map((m) => m.ms)).toFixed(1)}, between ${Math.max(0, ...fr.filter((m) => m.start >= stepAt && m.start < step2).map((m) => m.ms)).toFixed(1)}, after the second ${Math.max(0, ...fr.filter((m) => m.start >= step2).map((m) => m.ms)).toFixed(1)}`)
       tl.push(`tier step: long tasks ${r.lts.map((x) => `@${at(x.start)}+${x.ms.toFixed(0)}`).join(', ') || 'none'}`)
