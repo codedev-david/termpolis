@@ -78,3 +78,23 @@ describe('the test-only starSeed option', () => {
     expect(linesWith(HARNESS, 'starSeed')).toEqual(['starSeed: 0x5eed,'])
   })
 })
+
+describe('the test-only recordShown option', () => {
+  it('no app code sets it: only the renderer reads it, the viewer passes it on and the e2e harness gives it', () => {
+    const naming = textFiles(SRC).filter((f) => read(f).includes('recordShown'))
+    expect(naming.sort()).toEqual([VIEWER, RENDERER].sort())
+    expect(linesWith(VIEWER, 'recordShown')).toEqual([
+      '/** Test only: passed to the renderer (RendererOptions.recordShown). */',
+      'recordShown?: boolean',
+      '...(opts.recordShown ? { recordShown: true } : {}),',
+    ])
+    // The renderer reads it once, around the whole record: with it unset a frame records nothing.
+    expect(linesWith(RENDERER, 'opts.recordShown')).toEqual([
+      'if (opts.recordShown) {',
+    ])
+    expect(read(RENDERER)).toMatch(/\/\*\*\s*\n\s*\* Test only \(the e2e harness\): records the camera each presented frame[^]*?Production never sets it[^]*?\*\/\s*\n\s*recordShown\?: boolean/)
+    const fixtures = textFiles(path.join(ROOT, 'tests/e2e')).filter((f) => read(f).includes('recordShown'))
+    expect(fixtures).toEqual([HARNESS])
+    expect(linesWith(HARNESS, 'recordShown')).toEqual(['recordShown: true,'])
+  })
+})
