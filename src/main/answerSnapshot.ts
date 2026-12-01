@@ -136,7 +136,8 @@ interface BufferLike {
   ydisp: number
   scrollTop: number
   scrollBottom: number
-  tabs: Record<number, boolean | undefined>
+  /** A stop at each key: xterm 5.5 sets a stop to true and clears one by deleting its key (TBC), never to false. */
+  tabs: Record<number, true>
   savedX: number
   savedY: number
   savedCurAttrData: AttrLike
@@ -224,8 +225,7 @@ function bufferOf(term: Terminal, b: BufferLike, which: 'normal' | 'alternate'):
     }
     out.push({ wrapped: line.isWrapped, runs })
   }
-  const tabs: number[] = []
-  for (const k of Object.keys(b.tabs)) if (b.tabs[Number(k)]) tabs.push(Number(k))
+  const tabs = Object.keys(b.tabs).map(Number)
   tabs.sort((a, c) => a - c)
   return {
     rows: out,
@@ -251,8 +251,8 @@ export function snapshotOf(term: Terminal): TermSnapshot {
   const buffers = core._bufferService.buffers
   const ih = core._inputHandler
   const cs = ih._charsetService
-  const dec: Record<string, boolean> = {}
-  for (const [k, v] of Object.entries(core.coreService.decPrivateModes)) if (typeof v === 'boolean') dec[k] = v
+  // Every one a boolean in xterm 5.5 (CoreService's DEFAULT_DEC_PRIVATE_MODES and the DECSET/DECRST handlers).
+  const dec: Record<string, boolean> = { ...core.coreService.decPrivateModes }
   return {
     cols: term.cols,
     rows: term.rows,
