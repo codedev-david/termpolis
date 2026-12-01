@@ -456,8 +456,9 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
           const f0 = dv[0] > 0 ? dv[1] / dv[0] : 1
           const f = f0 > 1.01 ? f0 : 1.5
           ob.push(`oversize ${fx.label}: divider now ${dv[0]} max ${dv[1]}, f ${f0.toFixed(3)} (used ${f.toFixed(3)})`)
-          for (const m of ['exact', 'scissor', 'over', 'exact', 'scissor', 'over', 'exact', 'scissor', 'over']) {
-            const set = await page.evaluate(([k, sc]) => (window as unknown as { __dgOversize: (f: number, sc?: boolean) => string }).__dgOversize(k as number, sc as boolean), [m === 'exact' ? 1 : f, m === 'scissor'] as const)
+          // The capped option (lead): headroom at most box / BUFFER_RATIO_STEP (0.75, threeRenderer fitShrunk), unscissored.
+          for (const m of ['exact', 'cap', 'scissor', 'exact', 'cap', 'scissor', 'exact', 'cap', 'scissor']) {
+            const set = await page.evaluate(([k, sc]) => (window as unknown as { __dgOversize: (f: number, sc?: boolean) => string }).__dgOversize(k as number, sc as boolean), [m === 'exact' ? 1 : m === 'cap' ? 1 / 0.75 : f, m === 'scissor'] as const)
             await page.waitForTimeout(500)
             await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
             await orbit()
