@@ -23,7 +23,7 @@ vi.mock('../../src/main/world/group', async (importOriginal) => {
   }
 })
 
-const REPO = resolve(__dirname, '../..').replace(/\/g, '/')
+const REPO = resolve(__dirname, '../..').replace(/\\/g, '/')
 const KEY = 'lumopolis-acceptance'
 
 function srcFiles(): string[] {
