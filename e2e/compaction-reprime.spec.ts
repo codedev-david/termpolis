@@ -424,7 +424,20 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
       const b = await api.readTerminalBuffer(id, 0)
       let w: unknown = null
       try { const r = await api.__testTerminalWrites(); w = (r?.data ?? []).filter((x: any) => x.id === id) } catch (e) { w = String(e) }
-      return { t: Date.now(), out: b?.data?.output ?? null, len: b?.data?.length ?? null, writes: w }
+      // The console helper's run counters (shellAlone.ts consoleListCounters, via diagnostics): runs going up by one per
+      // ask proves each answer came from a fresh helper run, not a cache.
+      let counters: unknown = null
+      try {
+        const d = await api.collectDiagnostics()
+        const find = (o: any, depth: number): unknown => {
+          if (!o || typeof o !== 'object' || depth > 6) return null
+          if (o.consoleList) return o.consoleList
+          for (const k of Object.keys(o)) { const f = find(o[k], depth + 1); if (f) return f }
+          return null
+        }
+        counters = find(d?.data, 0)
+      } catch (e) { counters = String(e) }
+      return { t: Date.now(), out: b?.data?.output ?? null, len: b?.data?.length ?? null, writes: w, counters }
     }, ID)
     const before = await snap()
     const asks = await page.evaluate(async (id) => {
