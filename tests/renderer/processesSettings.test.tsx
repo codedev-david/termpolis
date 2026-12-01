@@ -141,7 +141,7 @@ function openTab(): void {
 const confirmQuestion = () => screen.getByTestId('processes-confirm').querySelector('p')?.textContent
 /** What the confirmation warns will happen — its second paragraph. */
 const confirmWarning = () => screen.getByTestId('processes-confirm').querySelectorAll('p')[1].textContent
-const infoLine = (row: HTMLElement) => within(row).getByText(/ · up /).textContent
+const infoLine = (row: HTMLElement) => within(row).getByText(/ · (up |start time unknown)/).textContent
 const GREEN = 'text-[#98c379]'
 const AMBER = 'text-[#e5c07b]'
 const RED = 'text-[#e06c75]'
@@ -177,7 +177,8 @@ describe('ProcessesSettings', () => {
       mockApi({ processesScanStuck: vi.fn().mockReturnValue(first.promise) })
       openTab()
 
-      expect(text('processes-loading')).toBe('Scanning… On some Windows computers this takes up to a minute.')
+      expect(text('processes-loading')).toBe('Scanning… 0 s.')
+      expect(screen.getByTestId('processes-cancel')).toBeEnabled()
       expect(screen.queryByTestId('processes-scan')).toBeNull()
       // Nothing to refresh or kill until there is a list.
       expect(screen.queryByTestId('processes-refresh')).toBeNull()
@@ -517,15 +518,17 @@ describe('ProcessesSettings', () => {
       expect(explained).toContain(
         'Stuck means it serves no TCP port, nothing interactive is open in it (see below), and it is either ' +
           'frozen (Windows only: every thread suspended, in a process over a minute old) or orphaned: the program ' +
-          'that started it has exited — a headless agent once it has been running for an hour, git once it has ' +
+          'that started it has exited — a headless agent, or on Windows a node or Python from a standard Node.js, nvm, ' +
+          'fnm, Volta, Scoop, Python or uv install, once it has been running for an hour, git once it has ' +
           "run for 30 minutes (never git's own gc or maintenance), anything else as soon as it is listed. It is " +
           'judged from process state alone, so a download or script you detached on purpose looks the same: ' +
           'check the command before you kill.',
       )
       expect(explained).toContain(
         'Also listed, but only marked stuck if frozen (Windows): anything whose parent is still running (its ' +
-          'row does not say “parent exited”), an orphaned headless agent under an hour old, and orphaned git ' +
-          'under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked ' +
+          'row does not say “parent exited”), an orphaned headless agent, or on Windows an orphaned runtime, ' +
+          'under an hour old, on Windows an orphaned runtime from any other folder at any age (another app may run ' +
+          'its own node or Python), and orphaned git under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked ' +
           'stuck — it may be a server you started on purpose. An orphan is listed once it is 5 minutes old (a ' +
           'headless agent at any age; on Windows, a frozen process after a minute).',
       )
@@ -541,7 +544,21 @@ describe('ProcessesSettings', () => {
           'listed for being orphaned or long-running. Every headless agent is still listed, though, including ' +
           'one whose tree holds something in use.',
       )
-      expect(explained).toContain('its own windows and terminal shells are never listed')
+      expect(explained).toContain('its own windows and terminal shells are never listed in a full scan.')
+      // The basic list (1.63.3) is the exception, and the tip says so rather than claim "never listed".
+      expect(explained).toContain(
+        "On Windows, when Windows' process details service (WMI) does not answer in time, the tab shows a basic " +
+          'list instead, and none of the above can be checked. It lists Git and AI agent programs in your Windows ' +
+          'session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd and ' +
+          "PowerShell count as tools here), which can include one of Termpolis's own terminal shells. Nothing in " +
+          'it is marked stuck, and nothing can be ended from it.',
+      )
+      // R4: a locked-down PowerShell has no basic list to fall back to.
+      expect(explained).toContain(
+        'Nothing in it is marked stuck, and nothing can be ended from it. Where PowerShell is locked down ' +
+          "(Constrained Language Mode, set by some companies' security policies), there is no basic list: a scan " +
+          'whose WMI does not answer fails after 5 minutes instead.',
+      )
       expect(explained).toContain(
         "Processes in other Windows sessions (other users' processes on macOS and Linux) are not listed; " +
           'elevated ones can only be killed from an elevated Termpolis.',
@@ -557,7 +574,8 @@ describe('ProcessesSettings', () => {
         'Git that is frozen (Windows), lost the program that started it, or has run for more than 30 minutes.',
       )
       expect(screen.getByTestId('processes-group-leftover').textContent).toContain(
-        'Shells, wrappers, MCP servers and tools whose parent is gone, or that are frozen (Windows).',
+        'Shells, wrappers, MCP servers and tools whose parent is gone (on Windows also node, Python and other ' +
+          'runtimes), or that are frozen (Windows).',
       )
     })
   })
@@ -1270,6 +1288,306 @@ describe('ProcessesSettings', () => {
       expect(screen.getByTestId('processes-kill-selected')).toBeEnabled()
       expect(screen.getByTestId('processes-confirm-kill')).toBeEnabled()
       expect(screen.getByTestId('processes-check-777')).toBeEnabled()
+    })
+  })
+
+  // 1.63.3: on a managed Windows PC the first scan can wait minutes on WMI. The wait is counted, it can be cancelled,
+  // and when WMI never answers the scan comes back as a basic list nothing can be ended from.
+  describe('waiting, Cancel and the basic list (1.63.3)', () => {
+    const WIN = { platformInfo: { platform: 'win32' } }
+
+    it('counts the wait on Windows and says a managed PC can take a few minutes', async () => {
+      vi.useFakeTimers()
+      const first = deferred<unknown>()
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise) })
+      openTab()
+      expect(text('processes-loading')).toBe('Waiting on Windows… 0 s. Managed PCs can take a few minutes for the first scan.')
+      act(() => {
+        vi.advanceTimersByTime(65_000)
+      })
+      expect(text('processes-loading')).toBe('Waiting on Windows… 65 s. Managed PCs can take a few minutes for the first scan.')
+      await act(async () => {
+        first.resolve(ok(scan()))
+      })
+      expect(screen.queryByTestId('processes-loading')).toBeNull()
+      expect(screen.queryByTestId('processes-waiting')).toBeNull()
+      expect(screen.queryByTestId('processes-cancel')).toBeNull()
+    })
+
+    it('counts elsewhere too, without the Windows note', () => {
+      vi.useFakeTimers()
+      mockApi({ platformInfo: { platform: 'linux' }, processesScanStuck: vi.fn().mockReturnValue(new Promise(() => {})) })
+      openTab()
+      expect(text('processes-loading')).toBe('Scanning… 0 s.')
+      act(() => {
+        vi.advanceTimersByTime(2_400)
+      })
+      expect(text('processes-loading')).toBe('Scanning… 2 s.')
+    })
+
+    it('Cancel stops the first scan, asks main to stop it, offers Scan again and ignores the late answer', async () => {
+      const first = deferred<unknown>()
+      const api = mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(ok(scan({ totalProcesses: 7 }))),
+        processesCancelScan: vi.fn().mockResolvedValue(ok(true)),
+      })
+      openTab()
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('processes-loading')).toBeNull()
+      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+      await act(async () => {
+        first.resolve(ok(scan()))
+      })
+      expect(screen.queryByTestId('processes-summary')).toBeNull()
+      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('processes-scan'))
+      expect(await screen.findByTestId('processes-summary')).toHaveTextContent('7 processes scanned')
+    })
+
+    it('Cancel during a Refresh keeps the last list and frees the controls; a late failure is ignored too', async () => {
+      const rescan = deferred<unknown>()
+      const api = mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan())).mockReturnValueOnce(rescan.promise),
+        processesCancelScan: vi.fn().mockResolvedValue(ok(true)),
+      })
+      openTab()
+      await screen.findByTestId('processes-summary')
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      expect(text('processes-waiting')).toBe('Waiting on Windows… 0 s. Managed PCs can take a few minutes for the first scan.')
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      expect(api.processesCancelScan).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('processes-waiting')).toBeNull()
+      expect(screen.queryByTestId('processes-cancel')).toBeNull()
+      expect(text('processes-refresh')).toBe('Refresh')
+      expect(screen.getByTestId('processes-refresh')).toBeEnabled()
+      expect(screen.getByTestId('processes-kill-stuck')).toBeEnabled()
+      await act(async () => {
+        rescan.resolve(fail('Scan cancelled.'))
+      })
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+      expect(text('processes-summary')).toContain('412 processes scanned')
+    })
+
+    it('a cancelled scan that answers while the next one runs leaves the next one waiting', async () => {
+      const first = deferred<unknown>()
+      const second = deferred<unknown>()
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
+        processesCancelScan: vi.fn().mockResolvedValue(ok(true)),
+      })
+      openTab()
+      fireEvent.click(screen.getByTestId('processes-cancel'))
+      fireEvent.click(screen.getByTestId('processes-scan'))
+      expect(screen.getByTestId('processes-cancel')).toBeInTheDocument()
+      await act(async () => {
+        first.resolve(ok(scan()))
+      })
+      // Still the second scan's wait, with its Cancel.
+      expect(screen.getByTestId('processes-loading')).toBeInTheDocument()
+      expect(screen.getByTestId('processes-cancel')).toBeInTheDocument()
+      await act(async () => {
+        second.resolve(ok(scan({ totalProcesses: 9 })))
+      })
+      expect(text('processes-summary')).toContain('9 processes scanned')
+      expect(screen.queryByTestId('processes-cancel')).toBeNull()
+    })
+
+    it('Cancel still lets go of the scan when main has no cancel channel', async () => {
+      const first = deferred<unknown>()
+      mockApi({ processesScanStuck: vi.fn().mockReturnValue(first.promise) })
+      openTab()
+      expect(() => fireEvent.click(screen.getByTestId('processes-cancel'))).not.toThrow()
+      expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+      await act(async () => {
+        first.resolve(Promise.reject(new Error('late')))
+      })
+      expect(screen.queryByTestId('processes-error')).toBeNull()
+    })
+
+    it('pin: Cancel still lets go of the scan when main refuses the cancel, and the refusal is never left unhandled', async () => {
+      // vitest does not fail this file on an unhandled rejection, so the test listens for one itself. The
+      // refusal comes from a plain function, since a vi.fn handles every promise it returns (to record how
+      // it settled), so a refusal from one is never left unhandled whatever the component does.
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        const first = deferred<unknown>()
+        let cancels = 0
+        const processesCancelScan = (): Promise<never> => {
+          cancels += 1
+          return Promise.reject(new Error('main gone'))
+        }
+        mockApi({ ...WIN, processesScanStuck: vi.fn().mockReturnValue(first.promise), processesCancelScan })
+        openTab()
+        fireEvent.click(screen.getByTestId('processes-cancel'))
+        expect(cancels).toBe(1)
+        expect(screen.getByTestId('processes-scan')).toBeInTheDocument()
+        expect(screen.queryByTestId('processes-loading')).toBeNull()
+        await act(async () => {
+          first.resolve(ok(scan()))
+        })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(screen.queryByTestId('processes-error')).toBeNull()
+        expect(screen.queryByTestId('processes-summary')).toBeNull()
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
+    })
+
+    const BASIC_NOTE =
+      "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Git and AI agent " +
+      'programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command ' +
+      'lines and parent processes nothing can be checked, so nothing is marked stuck and nothing can be ended here. ' +
+      'Press Refresh to try again.'
+
+    it('shows the basic list with its note, and offers no way to end anything', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValue(
+          ok(
+            scan({
+              processes: [],
+              basic: [
+                { pid: 213, created: 5, name: 'jq', kind: 'other', frozen: true, ageMs: 7 * 60_000, cpuSec: 0, memBytes: 2 * MB },
+                { pid: 201, created: 6, name: 'claude', kind: 'agent', agent: 'claude', frozen: false, ageMs: 40 * 60_000, cpuSec: 3, memBytes: 100 * MB },
+                { pid: 211, created: 7, name: 'git', kind: 'git', frozen: false, ageMs: 20 * 60_000, cpuSec: 0.5, memBytes: 0 },
+              ],
+            }),
+          ),
+        ),
+      })
+      openTab()
+      expect(await screen.findByTestId('processes-basic-note')).toHaveTextContent(BASIC_NOTE)
+      expect(text('processes-summary')).toContain('412 processes scanned')
+      expect(text('processes-basic-row-213')).toBe('jq · pid 213 · frozen · up 7m · CPU 0s · 2.0 MB')
+      expect(text('processes-basic-row-201')).toBe('Claude Code · claude · pid 201 · up 40m · CPU 3s · 100 MB')
+      expect(text('processes-basic-row-211')).toBe('Git · git · pid 211 · up 20m · CPU <1s · 0 B')
+      // Rows in the order main sent them.
+      expect(screen.getAllByTestId(/^processes-basic-row-/).map((r) => r.dataset.testid)).toEqual([
+        'processes-basic-row-213',
+        'processes-basic-row-201',
+        'processes-basic-row-211',
+      ])
+      for (const id of ['processes-kill-selected', 'processes-kill-stuck', 'processes-empty', 'processes-group-agent', 'processes-basic-empty']) {
+        expect(screen.queryByTestId(id)).toBeNull()
+      }
+      expect(screen.getByTestId('processes-settings').querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+      expect(screen.getByTestId('processes-refresh')).toBeEnabled()
+    })
+
+    it('says so when the basic list found nothing', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [], basic: [] }))) })
+      openTab()
+      expect(await screen.findByTestId('processes-basic-empty')).toHaveTextContent(
+        'None found: no Git or AI agent program is running in your Windows session, and no shell or tool in it is frozen.',
+      )
+      expect(screen.getByTestId('processes-basic-note')).toBeInTheDocument()
+      expect(screen.queryByTestId('processes-empty')).toBeNull()
+    })
+
+    it('a full scan after a basic one brings the list and its kill buttons back', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan({ processes: [], basic: [] }))).mockResolvedValue(ok(scan())),
+      })
+      openTab()
+      await screen.findByTestId('processes-basic-note')
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      expect(await screen.findByTestId('processes-kill-stuck')).toBeEnabled()
+      expect(screen.queryByTestId('processes-basic-note')).toBeNull()
+    })
+  })
+
+  // 1.63.3 R4: a list Windows did not finish is shown, but nothing in it is marked and nothing can be ended from it.
+  describe('an incomplete list and unknown start times (1.63.3 R4)', () => {
+    const WIN = { platformInfo: { platform: 'win32' } }
+    const INCOMPLETE =
+      'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.'
+
+    it('shows the rows of an incomplete list with its warning, and every way to end one is off', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))) })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      for (const pid of [4242, 5151, 777, 888]) expect(screen.getByTestId(`processes-row-${pid}`)).toBeInTheDocument()
+      expect(screen.getAllByTestId('processes-warning').map((w) => w.textContent)).toEqual([INCOMPLETE])
+      for (const id of [
+        'processes-kill-selected',
+        'processes-kill-stuck',
+        'processes-select-all-agent',
+        'processes-select-all-git',
+        'processes-select-all-leftover',
+        'processes-check-4242',
+        'processes-check-5151',
+        'processes-check-777',
+        'processes-check-888',
+      ]) {
+        expect(screen.getByTestId(id), id).toBeDisabled()
+      }
+      expect(screen.getByTestId('processes-refresh')).toBeEnabled()
+    })
+
+    it('a row picked in a whole scan cannot be ended once Refresh brings back an incomplete list', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan())).mockResolvedValue(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))),
+      })
+      openTab()
+      fireEvent.click(await screen.findByTestId('processes-check-4242'))
+      expect(screen.getByTestId('processes-kill-selected')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      await screen.findByTestId('processes-warning')
+      // The pick is kept (same pid, same start), but nothing can be ended from this list.
+      expect(screen.getByTestId('processes-check-4242')).toBeChecked()
+      expect(screen.getByTestId('processes-kill-selected')).toHaveTextContent('Kill selected (1)')
+      expect(screen.getByTestId('processes-kill-selected')).toBeDisabled()
+    })
+
+    it('does not say nothing is stuck when the list was incomplete and holds no rows', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [], incomplete: true, warnings: [INCOMPLETE] }))) })
+      openTab()
+      await screen.findByTestId('processes-summary')
+      expect(screen.queryByTestId('processes-empty')).toBeNull()
+      expect(screen.getAllByTestId('processes-warning').map((w) => w.textContent)).toEqual([INCOMPLETE])
+    })
+
+    it('a whole scan after an incomplete one brings the kill buttons back', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValueOnce(ok(scan({ incomplete: true, warnings: [INCOMPLETE] }))).mockResolvedValue(ok(scan())),
+      })
+      openTab()
+      await screen.findByTestId('processes-row-4242')
+      expect(screen.getByTestId('processes-kill-stuck')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('processes-refresh'))
+      await waitFor(() => expect(screen.getByTestId('processes-kill-stuck')).toBeEnabled())
+      expect(screen.getByTestId('processes-check-4242')).toBeEnabled()
+      expect(screen.queryByTestId('processes-warning')).toBeNull()
+    })
+
+    it('says a start time is unknown rather than give an age', async () => {
+      mockApi({ ...WIN, processesScanStuck: vi.fn().mockResolvedValue(ok(scan({ processes: [proc({ pid: 31337, created: 0 })] }))) })
+      openTab()
+      const row = await screen.findByTestId('processes-row-31337')
+      expect(infoLine(row)).toBe('under another program · start time unknown · CPU 0s · 0 B')
+    })
+
+    it('says so in a basic-list line too', async () => {
+      mockApi({
+        ...WIN,
+        processesScanStuck: vi.fn().mockResolvedValue(
+          ok(scan({ processes: [], basic: [{ pid: 213, created: 0, name: 'jq', kind: 'other', frozen: true, ageMs: 0, cpuSec: 0, memBytes: 2 * MB }] })),
+        ),
+      })
+      openTab()
+      await screen.findByTestId('processes-basic-row-213')
+      expect(text('processes-basic-row-213')).toBe('jq · pid 213 · frozen · start time unknown · CPU 0s · 2.0 MB')
     })
   })
 })

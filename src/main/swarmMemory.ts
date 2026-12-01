@@ -27,8 +27,7 @@ import { weeklyGrowth, activityOp, type TimeBucket } from './memoryTimeline'
 import { type ConsolEntry } from './mnemeConsolidate'
 import { HnswIndex, type SerializedHnsw } from './hnswIndex'
 import { inspectSecret, createSecretExclusive, retireSecretFile, listRetiredSecrets, keyStorageMode } from './secureKeyStore'
-import { projectKeyOf, projectKeyAliases, liveProjectKeyAliases, hasShortPart, expandShortPath } from './projectKey'
-import { abortError } from './hostLane'
+import { projectKeyOf } from './projectKey'
 import type { CodeRef } from './codeGraph'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
 
@@ -1474,8 +1473,6 @@ export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
     throw new Error('memoryWrite: content required')
   }
   assertWritable()
-  // WPA: an 8.3 short spelling of the folder is stored under its long name's key (only the parts that look short, each by a folder listing).
-  if (hasShortPart(input.project)) input = { ...input, project: await expandShortPath(input.project as string) }
   const kind = input.kind || 'note'
   const projectSlug = input.project ? normalizeProjectSlug(input.project) : ''
   const projectKey = input.project ? projectKeyOf(input.project) : undefined // F19
@@ -2041,21 +2038,13 @@ function serializeEntry(e: MemoryEntry): string {
 // F19: match a project scope by the precise full-path key when the search supplied one
 // (so `.../acme/api` and `.../globex/api` never collide), falling back to the display slug
 // for bare-name searches and legacy entries written before projectKey existed.
-// WPA: a note keeps the key it was written with, so a scope matches every key an older spelling of the same folder was given
-// (projectKeyAliases, see projectKey.ts). `strictProject` (the map's label search) leaves out a legacy note with no key at all:
-// a folder NAME is all such a note has, and two repositories can share one.
 function matchesProject(e: MemoryEntry, opts: SearchOptions): boolean {
   if (!opts.project) return true
   if (opts.projectKey) {
-    if (e.projectKey) return e.projectKey === opts.projectKey || !!opts.projectKeys?.includes(e.projectKey)
-    return !opts.strictProject && e.project === opts.project // legacy entry (no key) — best-effort slug match
+    if (e.projectKey) return e.projectKey === opts.projectKey
+    return e.project === opts.project // legacy entry (no key) — best-effort slug match
   }
   return e.project === opts.project
-}
-
-/** WPA: a cancelled read stops at its next await point with an AbortError, and is never cached. */
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw abortError()
 }
 
 function passesFilter(e: MemoryEntry, opts: SearchOptions): boolean {
@@ -2077,9 +2066,6 @@ export interface SearchOptions {
   taskId?: string
   project?: string                // path or slug — normalized on entry
   projectKey?: string             // F19: internal — the full-path key, derived from `project` in memorySearch
-  projectKeys?: string[]          // WPA: internal — every key that folder's notes may carry (projectKeyAliases)
-  strictProject?: boolean         // WPA: a note with no project key never matches a scope by folder name (label searches)
-  signal?: AbortSignal            // WPA: the caller gave up; checked after the query embed, the keyword step and around the rerank
   diversify?: boolean             // BB2: over-fetch + MMR re-rank so near-dups don't crowd the top
   rerank?: boolean                // Tier-1: opt-in cross-encoder relevance rerank of the candidate pool
   fuseGraph?: boolean             // BB7: expand top hits one hop along graph edges (agent-facing recall)
@@ -2087,6 +2073,7 @@ export interface SearchOptions {
                                   // nodes, not answers: left out of search unless asked for (memory_graph seeds ask)
   crossProject?: boolean          // v1.23 C6: unified-brain recall — include OTHER repos' memories,
                                   // ranked BELOW same-project (relevance-scoped) instead of excluded
+  namedIds?: boolean              // 1.63.3: a memory id named in the query comes first (the MCP and Memory panel doors only)
 }
 
 // v1.23 C6: how much to damp an out-of-project hit under crossProject recall, so same-project
@@ -2269,28 +2256,73 @@ export function rocchioExpand(q: number[], topVecs: number[][], beta = PRF_BETA)
   return out
 }
 function searchCacheKey(o: SearchOptions, limit: number): string {
-  return `${searchGen}|${o.query}|${limit}|${o.agentId ?? ''}|${o.kind ?? ''}|${o.taskId ?? ''}|${o.project ?? ''}|${o.projectKey ?? ''}|${o.projectKeys ? o.projectKeys.join(',') : ''}|${o.strictProject ? 's' : ''}|${o.diversify ? 'd' : ''}|${(o.rerank ?? rerankEnabled()) ? 'r' : ''}|${o.fuseGraph ? 'g' : ''}|${o.crossProject ? 'x' : ''}|${o.includeEntities ? 'e' : ''}`
+  return `${searchGen}|${o.query}|${limit}|${o.agentId ?? ''}|${o.kind ?? ''}|${o.taskId ?? ''}|${o.project ?? ''}|${o.projectKey ?? ''}|${o.diversify ? 'd' : ''}|${(o.rerank ?? rerankEnabled()) ? 'r' : ''}|${o.fuseGraph ? 'g' : ''}|${o.crossProject ? 'x' : ''}|${o.includeEntities ? 'e' : ''}`
+}
+
+// 1.63.3: a memory is found by its own id. The relay ("Fresh session") starts the new session with "call memory_search for
+// that id first", and neither index reads ids (the embedding and BM25 see content only): the search answered with transcript
+// lines that QUOTE the id, never the note. A search that asks for it (`namedIds`: only the MCP memory_search door and the
+// Memory panel's search, where an agent or a person types the query) puts a well-formed id it names first, in the order
+// named, ahead of the ranked rows; at most MAX_NAMED_IDS ids are taken from one query. Every other caller (related
+// memories, primers, the recall bench) ranks an id like any other text. A named note obeys the scope the caller set, as a
+// ranked row does (entity stubs, agent, kind, task and project), and never crosses the project, not even under
+// crossProject. A note filed under no project belongs to none, so it is not another project's: it is found under any
+// project scope, because the relay's old session may have written its handoff without one. Every row a normal read leaves
+// out stays out (a deleted or locked row is not in `entries`; a downvoted or superseded memory and a held-back lesson are
+// skipped here). A retraction is the read path's (applyCorrections in index.ts): it drops the row; the score of 1 keeps a
+// named note on top of that path's re-sort by score. Named rows are worked out fresh on every call and never cached, so
+// `namedIds` is not part of the search cache key: the cached ranked part never reads it.
+const MEMORY_ID_TOKEN = /^mem-\d{10,}-\d+-[0-9a-f]{6}$/
+
+const MAX_NAMED_IDS = 10
+
+function namedMemoryIds(query: string): string[] {
+  const ids: string[] = []
+  for (const token of query.split(/[^A-Za-z0-9-]+/)) {
+    if (ids.length === MAX_NAMED_IDS) break
+    if (MEMORY_ID_TOKEN.test(token) && !ids.includes(token)) ids.push(token)
+  }
+  return ids
+}
+
+function namedInScope(e: MemoryEntry, opts: SearchOptions): boolean {
+  return passesFilter(e, e.project ? { ...opts, crossProject: false } : { ...opts, project: undefined })
+}
+
+function namedMemories(ids: string[], opts: SearchOptions): MemorySearchResult[] {
+  const wanted = new Set(ids)
+  const found = new Map<string, MemoryEntry>()
+  for (const e of entries) if (wanted.has(e.id)) found.set(e.id, e)
+  const out: MemorySearchResult[] = []
+  for (const id of ids) {
+    const e = found.get(id)
+    if (!e || !namedInScope(e, opts)) continue
+    if ((usageMap.get(id) ?? 0) <= SUPPRESS_THRESHOLD || isSuperseded(id) || isCandidate(e)) continue
+    out.push({ ...e, score: 1 })
+  }
+  return out
 }
 
 export async function memorySearch(opts: SearchOptions): Promise<MemorySearchResult[]> {
   if (!opts || typeof opts.query !== 'string' || !opts.query.trim()) return []
-  throwIfAborted(opts.signal)
-  // WPA: an 8.3 short spelling of the folder is read as its long name first (only the parts that look short, each by a folder listing).
-  // WP5 (review I6): the keys of the spelling asked with stay aliases, so a note written under it keeps matching.
-  const asked = opts.project
-  if (hasShortPart(opts.project)) opts = { ...opts, project: await expandShortPath(opts.project as string) }
   const limit = Math.min(Math.max(opts.limit ?? 10, 1), 100)
-  // BB2: when diversifying, over-fetch a wider candidate pool so MMR has room to swap
-  // near-duplicates for distinct hits; otherwise fetch exactly the requested count.
-  const fetchN = opts.diversify ? Math.min(Math.max(limit * 4, limit), 100) : limit
   // Accept either a raw cwd/path or an already-normalized slug for `project`.
   const projectSlug = opts.project ? normalizeProjectSlug(opts.project) : ''
   if (opts.project && !projectSlug) return []
   const projectKey = opts.project ? projectKeyOf(opts.project) : undefined // F19: precise full-path scope
-  // WP5 fix I1: on Linux the lowercased key from before WP5 counts only while no other folder has that spelling.
-  const projectKeys = opts.project ? await liveProjectKeyAliases(opts.project, process.platform, asked) : []
-  if (projectSlug) opts = { ...opts, project: projectSlug, projectKey, ...(projectKeys.length > 1 ? { projectKeys } : {}) }
+  if (projectSlug) opts = { ...opts, project: projectSlug, projectKey }
+  const ranked = await rankedSearch(opts, limit)
+  const ids = opts.namedIds ? namedMemoryIds(opts.query) : []
+  if (ids.length === 0) return ranked
+  const named = namedMemories(ids, opts)
+  const have = new Set(named.map((r) => r.id))
+  return [...named, ...ranked.filter((r) => !have.has(r.id))].slice(0, limit)
+}
 
+async function rankedSearch(opts: SearchOptions, limit: number): Promise<MemorySearchResult[]> {
+  // BB2: when diversifying, over-fetch a wider candidate pool so MMR has room to swap
+  // near-duplicates for distinct hits; otherwise fetch exactly the requested count.
+  const fetchN = opts.diversify ? Math.min(Math.max(limit * 4, limit), 100) : limit
   const cacheKey = searchCacheKey(opts, limit)
   const cached = searchCache.get(cacheKey)
   if (cached) return cached
@@ -2310,7 +2342,6 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   // Try vector search first
   let queryEmb: number[] | null = null
   try { queryEmb = await embed(opts.query, true) } catch { /* fall back */ }
-  throwIfAborted(opts.signal)
 
   const scored: MemorySearchResult[] = []
   if (queryEmb) {
@@ -2384,7 +2415,6 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   // depending on when it was asked. Waiting costs the first recall after launch a few seconds;
   // it does NOT block the main thread, which is free to paint and echo keystrokes throughout.
   await ensureLexical()
-  throwIfAborted(opts.signal)
   if (lexicalIndex.size > 0) {
     const byId = new Map<string, MemorySearchResult>()
     for (const s of scored) byId.set(s.id, s)
@@ -2420,7 +2450,7 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
   // crossProject recall is requested against a known target key; leaves same-project untouched.
   if (opts.crossProject && opts.projectKey) {
     for (const r of scored) {
-      if (r.projectKey && r.projectKey !== opts.projectKey && !opts.projectKeys?.includes(r.projectKey)) r.score *= CROSS_PROJECT_PENALTY
+      if (r.projectKey && r.projectKey !== opts.projectKey) r.score *= CROSS_PROJECT_PENALTY
     }
   }
   // P4: learned utility — the existing recency+kind rank and capped usage nudge,
@@ -2447,12 +2477,9 @@ export async function memorySearch(opts: SearchOptions): Promise<MemorySearchRes
     // Pool by score, the same key the gate below ranks on (survivors are in learned-utility order).
     const byScore = [...survivors].sort((a, b) => b.score - a.score)
     const pool = byScore.filter((r) => r.score >= 0.25).slice(0, RERANK_POOL)
-    throwIfAborted(opts.signal)
     const rerankScorer = pool.length > 1 ? await getRerankBatchScorerWithin() : null
-    throwIfAborted(opts.signal)
     if (rerankScorer) {
       const blended = await blendRerank(opts.query, pool, rerankScorer, RERANK_ALPHA)
-      throwIfAborted(opts.signal)
       const scores = pool.map((r) => r.score) // already best-first
       const inPool = new Set<MemorySearchResult>(pool)
       survivors = [
@@ -2716,8 +2743,6 @@ export interface ListOptions {
    *  to the suppression bar, and entity stubs (graph nodes, not answers). Off by default (the Memory panel lists
    *  everything); the primer's freshness lane and the agents' memory_list ask. */
   active?: boolean
-  /** Internal (memoryListLong): every key the folder's notes may carry, when the caller worked them out (projectKeyAliases). */
-  projectKeys?: string[]
 }
 
 export function memoryList(opts: ListOptions = {}): MemoryEntry[] {
@@ -2738,26 +2763,11 @@ export function memoryList(opts: ListOptions = {}): MemoryEntry[] {
     const slug = normalizeProjectSlug(opts.project)
     if (!slug) return []
     const key = opts.projectKey ?? projectKeyOf(opts.project)
-    const keys = opts.projectKey ? [] : (opts.projectKeys ?? projectKeyAliases(opts.project))
-    pool = pool.filter(e => matchesProject(e, { query: '', project: slug, projectKey: key, ...(keys.length > 1 ? { projectKeys: keys } : {}) }))
+    pool = pool.filter(e => matchesProject(e, { query: '', project: slug, projectKey: key }))
   }
   // The same exclusions memorySearch applies to its results, applied to the (by now narrow) pool before it is cut.
   if (opts.active && pool.length > 0) pool = dropSuperseded(pool).filter(e => e.memoryType !== 'entity' && (usageMap.get(e.id) ?? 0) > SUPPRESS_THRESHOLD)
   return pool.slice(0, limit)
-}
-
-/** memoryList as the memory host serves it (WPA fix I5): an 8.3 short spelling of the folder is read as its long name first, as a
- *  search's is, so the primer's recent listing finds the notes a search finds. memoryList itself stays sync for the store's own
- *  callers, which only ever pass a folder already spelled out. */
-export async function memoryListLong(opts: ListOptions = {}): Promise<MemoryEntry[]> {
-  if (typeof opts?.project === 'string' && !opts.projectKey) {
-    const asked = opts.project
-    const project = hasShortPart(asked) ? await expandShortPath(asked) : asked
-    // WP5 (review I6): the keys of the spelling asked with stay aliases, as memorySearch keeps them. WP5 fix I1: on Linux the
-    // lowercased key from before WP5 counts only while no other folder has that spelling.
-    opts = { ...opts, project, projectKeys: await liveProjectKeyAliases(project, process.platform, asked) }
-  }
-  return memoryList(opts)
 }
 
 export function memoryCount(): number {
@@ -3323,11 +3333,7 @@ export function embeddingsStatus(): EmbeddingsStatus {
  *  not doing this at init). Idempotent; only latches TRUE on success (a transient failure is left
  *  for the normal dead-model detection to latch, so we never false-downgrade to keyword-only). */
 export async function warmProbeEmbeddings(): Promise<boolean> {
-  // Done once the model is known dead, or loaded on this thread. An embed that worked is not enough: a background embed the
-  // worker ran sets embeddingsAvailable while this thread's model, the one every interactive embed uses, is still cold
-  // (RESP fix-1 F-2).
-  if (embeddingsAvailable === false) return false
-  if (embeddingsAvailable === true && isEmbedderReady()) return true
+  if (embeddingsAvailable !== null) return embeddingsAvailable === true // already probed
   try {
     const vec = await embed('warm probe', true)
     if (vec && vec.length > 0 && embeddingsAvailable === null) embeddingsAvailable = true

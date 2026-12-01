@@ -31,7 +31,7 @@ import {
   startNewMemoryKey,
   type KeyFileProblem,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback,
-  memoryListLong, memoryCount, memoryClear, memoryHasHash, memoryStats, memoryDashboardStats,
+  memoryList, memoryCount, memoryClear, memoryHasHash, memoryStats, memoryDashboardStats,
   memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete,
   consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
@@ -47,16 +47,13 @@ import {
 // where they read an adjacency Map that nothing ever fills — see noGhostBrainState.test.ts.
 import { graphStats, graphRelationStats, graphCreatorStats, edgeKeysIncident, exportGraphEdges, importGraphEdges } from './memoryGraph'
 import { setSafeStorage } from './secureKeyStore'
-import { lowerHostPriority, setLanePriority } from './hostPriority'
-import { createHostLane, abortError, LANE_LINGER_MS, type HostLaneName } from './hostLane'
+import { lowerHostPriority } from './hostPriority'
 import type { WeaveNeighbour } from './mnemeWeave'
 // v1.56.0: the per-message model router's classifier runs beside the embedder it uses.
 import { routerClassify, routerLearn, routerWarm } from './routerModel'
 // v1.63: search reranking — the cross-encoder runs on a worker_thread this process spawns (rerankWorker.ts).
 import { setRerankEnabled, prewarmRerank, setRerankWorkerSpawner } from './crossEncoderRerank'
 import { createRerankWorkerTransport } from './rerankWorker'
-import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
-import { createWorkerTransport } from './embedWorker'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -99,16 +96,8 @@ export interface HostCallMsg {
   id: number
   fn: string
   args: unknown[]
-  /** WPA: 'interactive' for a call a person is waiting on (the Ask primer, an agent's memory_search); anything else is background. */
-  lane?: HostLaneName
 }
-/** WPA: the caller gave up on call `id` (cancelled, or its timeout ran out). A read stops at its next await point, or is
- *  dropped if it has not started; a write is never cancelled. No reply: the caller already settled. */
-export interface HostCancelMsg {
-  kind: 'cancel'
-  id: number
-}
-export type HostRequest = HostInitMsg | HostCallMsg | HostCancelMsg
+export type HostRequest = HostInitMsg | HostCallMsg
 
 export interface HostReadyMsg { kind: 'ready'; pid: number; entries: number }
 export interface HostInitErrorMsg { kind: 'init-error'; error: SerializedError }
@@ -209,11 +198,7 @@ const MAX_NEIGHBOUR_IDS = 1000 // the real caller passes 300; bounds the payload
 // agent launches waiting on them). Handing the thread back between queries lets a search or a primer
 // that arrives mid-batch run after at most one query. Same queries, same order, same answers.
 const WEAVE_YIELD_MS = 20
-// WPA: and while a call a person is waiting on is in the interactive lane, the batch waits for it to finish before its next query.
-const yieldToQueue = async (): Promise<void> => {
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  await lane.idle()
-}
+const yieldToQueue = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
 export async function weaveNeighboursBatch(ids: string[], k: number): Promise<Record<string, WeaveNeighbour[]>> {
   const out: Record<string, WeaveNeighbour[]> = {}
@@ -277,8 +262,7 @@ export function startNewMemoryKeyB64(b64: string, readKeysB64: string[]): Return
 
 export const HOST_HANDLERS: Record<string, HostHandler> = {
   // reads
-  // memoryList is served by memoryListLong: an 8.3 short folder is spelled out first, as memorySearch does (WPA fix I5).
-  memorySearch, memoryRelated, memoryGraphQuery, memoryList: memoryListLong, memoryCount, memoryHasHash,
+  memorySearch, memoryRelated, memoryGraphQuery, memoryList, memoryCount, memoryHasHash,
   memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady,
   memorySourceById, memoryLessons, searchArchive, symbolHistory, weaveCandidates, weaveNeighbours,
   consolidationCandidates, vectorRamStats, memoryScrubStats, getSyncStatus, exportMemorySnapshot,
@@ -335,59 +319,6 @@ export function installKeychainGuard(osEncryptionAvailable: boolean): void {
 
 let initialised = false
 
-// WPA: the interactive fast lane (hostLane.ts). A forked host that lowered itself at start-up goes back to normal priority
-// while a call a person is waiting on is in the lane, and below normal again when the lane empties. Only a host that lowered
-// itself does: main and the unit suite import this module, and must never have their own priority changed by it.
-let hostLowered = false
-const lane = createHostLane((on) => { if (hostLowered) setLanePriority(on, { host: 'memory' }) }, { lingerMs: LANE_LINGER_MS })
-
-/** WPA: the reads a caller may cancel. Every other call (each write above all) runs to the end once it has started. */
-export const CANCELLABLE_READS: ReadonlySet<string> = new Set(['memorySearch', 'memoryList', 'memoryRelated', 'memoryGraphQuery'])
-
-/** WPA Ruling 13 (fix round 2, R-I1): the calls that never queue on the lane. Every other non-interactive call (the sync reload,
- *  compaction, the imports, the supersede, archive and forget passes, Weave and the consolidation reads, the backfills and the
- *  key and encryption calls) waits while an interactive call is in the lane, at most BACKGROUND_MAX_WAIT_MS, so a long
- *  synchronous pass never starts in the middle of a call a person is waiting on, and never starves either. These skip it:
- *  - memoryWrite, memoryLink, memoryFeedback, memoryDelete, memoryReleaseSupersedes, routerLearn: one write each, made for an
- *    agent's tool call, the router or a click, with the caller waiting on it; each is small, and none rereads the store.
- *    Fix round 3 (R2-M1): the bulk writers (transcript, code and notes ingest, consolidation summaries, the agent-activity
- *    auto-ingest, and reflection's lessons and entity stubs since the final minors, R3-M1) send their writes and removals with
- *    `lane: 'background'`, and a call sent so always waits, whatever its name.
- *  - getSyncStatus, memoryCount, memoryHasHash, embeddingsReady: status reads of a few fields. lockAwareBuild reads the lock
- *    beside each primer build, and the search path asks embeddingsReady after each search; holding them would only slow the
- *    call a person is waiting on. */
-export const LANE_FREE_CALLS: ReadonlySet<string> = new Set([
-  'memoryWrite', 'memoryLink', 'memoryFeedback', 'memoryDelete', 'memoryReleaseSupersedes', 'routerLearn',
-  'getSyncStatus', 'memoryCount', 'memoryHasHash', 'embeddingsReady',
-])
-
-/** WPA: the arguments a cancellable read is called with: memorySearch takes the signal in its options, and checks it at its
- *  await points. Shared with memoryClient's in-process path, so a cancel reaches the search the same way in both. */
-export function argsWithSignal(fn: string, args: unknown[], signal: AbortSignal | undefined): unknown[] {
-  if (!signal || fn !== 'memorySearch') return args
-  const [opts, ...rest] = args
-  return [{ ...((opts && typeof opts === 'object' ? opts : {}) as object), signal }, ...rest]
-}
-
-const inflight = new Map<number, AbortController>()
-
-/** Calls that warm this thread's embedder, so they embed here whatever lane they come on: the startup warm probe and the
- *  router's seed embeds. Every interactive embed runs on this thread, so a warm-up sent to the worker would leave the model the
- *  first Ask, an agent's search and routerClassify (5 s deadline) use cold, and would report embeddings ready while it never
- *  loaded (RESP review I-1). The worker loads its own copy on the first background embed, which nothing waits on. */
-export const ON_THREAD_CALLS: ReadonlySet<string> = new Set(['warmProbeEmbeddings', 'routerWarm'])
-
-/** Whether a call's embeds go to the embedding worker (wired in the host block below) rather than this thread: a call on the
- *  background lane, or a bulk call sent with no lane. One ingest passage takes seconds to embed on a busy machine, and on this
- *  thread it held every call behind it (world-responsive t3). A read sent with no lane (an agent's search) and every
- *  interactive or single call embed here, as before: a query embed takes about 140 ms, and on the worker it would queue behind
- *  the passages. */
-export function embedsOffThread(msg: Pick<HostCallMsg, 'fn' | 'lane'>): boolean {
-  if (ON_THREAD_CALLS.has(msg.fn)) return false
-  if (msg.lane === 'background') return true
-  return msg.lane === undefined && !LANE_FREE_CALLS.has(msg.fn) && !CANCELLABLE_READS.has(msg.fn)
-}
-
 /** Run one call against the whitelist. Sync and async exports are handled uniformly (`await` on a
  *  non-promise is the value itself), so the client only ever sees Promises. */
 export async function handleCall(msg: HostCallMsg): Promise<HostResponse> {
@@ -400,32 +331,13 @@ export async function handleCall(msg: HostCallMsg): Promise<HostResponse> {
   if (!initialised) {
     return { kind: 'result', id: msg.id, ok: false, error: { name: 'Error', message: `memoryHost: not initialised (fn "${String(msg.fn)}")` } }
   }
-  const ctl = CANCELLABLE_READS.has(msg.fn) ? new AbortController() : null
-  if (ctl) inflight.set(msg.id, ctl)
-  let release: (() => void) | null = null
   try {
-    // An interactive call enters the lane (and holds the host at normal priority while it runs). A call sent on the background
-    // lane (ingest's writes and removals, fix round 3) and every other call but the LANE_FREE_CALLS waits here (an await: the thread stays free) while an interactive one is in the lane, at most
-    // BACKGROUND_MAX_WAIT_MS (Ruling 13). Once started, a call finishes; one whose caller has already timed out still lands,
-    // and main logs its late outcome by name and fires the change boundary again for a changing call (memoryClient).
-    if (msg.lane === 'interactive') release = await lane.enter('interactive')
-    else if (msg.lane === 'background' || !LANE_FREE_CALLS.has(msg.fn)) release = await lane.enter('background', ctl?.signal)
-    if (ctl?.signal.aborted) throw abortError()
-    const args = argsWithSignal(msg.fn, Array.isArray(msg.args) ? msg.args : [], ctl?.signal)
-    const run = async (): Promise<unknown> => await (handler as (...a: unknown[]) => unknown)(...args)
-    const result = embedsOffThread(msg) ? await runAsBackgroundEmbeds(run) : await run()
+    const args = Array.isArray(msg.args) ? msg.args : []
+    const result = await (handler as (...a: unknown[]) => unknown)(...args)
     return { kind: 'result', id: msg.id, ok: true, result }
   } catch (err) {
     return { kind: 'result', id: msg.id, ok: false, error: serializeError(err) }
-  } finally {
-    release?.()
-    if (ctl) inflight.delete(msg.id)
   }
-}
-
-/** WPA: cancel a read in flight, or drop it while it waits for the lane. A write, an unknown id or a finished call: nothing. */
-export function handleCancel(msg: HostCancelMsg): void {
-  inflight.get(msg.id)?.abort()
 }
 
 /** Bring the store up with the key main unwrapped (or minted) for us. */
@@ -469,25 +381,12 @@ export async function handleMessage(msg: HostRequest): Promise<HostResponse | nu
   if (!msg || typeof msg !== 'object') return null
   if (msg.kind === 'init') return handleInit(msg)
   if (msg.kind === 'call') return await handleCall(msg)
-  if (msg.kind === 'cancel') { handleCancel(msg); return null }
   return null
 }
 
 /** @internal test-only — the child is a module singleton; let the suite re-drive init. */
 export function _resetHostForTests(): void {
   initialised = false
-  hostLowered = false
-}
-
-/** The forked host lowered its own priority at start-up, so its interactive lane may raise it again (see `lane`). Exported for
- *  the bootstrap below and for the suite, which drives it with the priority deps faked. */
-export function _setHostLoweredForTests(v: boolean): void {
-  hostLowered = v
-}
-
-/** @internal test-only — what the lane holds right now. */
-export function _hostLaneForTests(): { interactive: number; waiting: number; inflight: number } {
-  return { interactive: lane.interactive(), waiting: lane.waiting(), inflight: inflight.size }
 }
 
 // ── Child-process bootstrap ──────────────────────────────────────────────────────────────────────
@@ -515,18 +414,9 @@ if (parentPort) {
   // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
   // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
   lowerHostPriority({ host: 'memory' })
-  // WPA: from here the interactive lane may put it back to normal while someone waits on a call (see `lane`). Under the
-  // kill switch the lane's setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
-  hostLowered = true
   // Search reranking runs its model on a worker_thread of this process (several WASM threads of its own), so a
   // rerank never blocks the thread that serves writes, the primer and every other memory call.
   setRerankWorkerSpawner(() => createRerankWorkerTransport())
-  // The same for the embeds of background calls (ingest's writes, the notes pass, Weave, a sync reload): they run on an
-  // embedding worker_thread, while an interactive or a single call embeds here as before. One ingest passage was measured
-  // at 3.5 to 4.6 s to embed (median), up to 25 s, on a Windows runner drawing the map in software; on this thread it held
-  // every call behind it, and an Ask arriving during it ran past its 10 s budget and answered without the project's memory
-  // (world-responsive t3). The worker falls back to this thread if it cannot start or fails, as in main.
-  setWorkerSpawner(() => createWorkerTransport(), { backgroundOnly: true })
   // Electron 37 stopped ending a utility process on an unhandled rejection: it only warns now.
   // The parent restarts this child when it dies and falls back when it keeps dying, which assumes
   // a child in an unknown state goes away. So it still does. Inside this block, not at the top:

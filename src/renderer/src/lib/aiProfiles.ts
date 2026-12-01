@@ -11,7 +11,6 @@ import { launchAccountAsked } from './launchAsk'
 import { AUTO_MODEL, catalogForLaunch, defaultModelFor, droppedDefaultNotice, getAgentModelDefaults } from './agentModelDefaults'
 import { autoLaunchArgs, carriesModelOrEffort, rememberUnavailable, skippedNotice, unavailableModels, unavailableNotice, watchModelUnavailable } from './autoModel'
 import { providerForCommand } from './modelCatalog'
-import { setRouteHome } from './messageRoute'
 import { markAgentLaunch } from './agentLaunch'
 import { isShellSafeInstruction, type CodexLaunchContext } from '../../../shared/agentIntegration'
 import {
@@ -68,10 +67,6 @@ export interface LaunchAgentDeps {
   /** v1.55.0 Auto: what the user typed in "What's the task?". Routes the model and effort, and
    *  becomes the session's first prompt. Ignored unless the Claude default is Auto. */
   task?: string
-  /** Lumopolis Build it: launch in this folder (the user picked it in Build it), with no folder dialog. */
-  cwd?: string
-  /** Lumopolis Build it: the session's first prompt, whatever the model default (Claude only, like task). */
-  prompt?: string
 }
 
 /** v1.58.0: does a Codex command choose its own endpoint, provider or profile? Then it is launched as it is. */
@@ -105,13 +100,10 @@ async function launchAgentProfileSteps(
   launch: { id: string | null; typed: boolean },
 ): Promise<void> {
   const { availableShells, addTerminal, setLaunchingAgent } = deps
-  // Prompt user to pick a project directory (Build it has picked one already)
-  let cwd = deps.cwd
-  if (!cwd) {
-    const dirRes = await window.termpolis.pickDirectory()
-    if (!dirRes.success || !dirRes.data) return // user cancelled
-    cwd = dirRes.data
-  }
+  // Prompt user to pick a project directory
+  const dirRes = await window.termpolis.pickDirectory()
+  if (!dirRes.success || !dirRes.data) return // user cancelled
+  const cwd = dirRes.data
   setLaunchingAgent(profile.name)
   const id = uuid()
   const shellType = resolveShellType(profile.shell, availableShells)
@@ -140,11 +132,8 @@ async function launchAgentProfileSteps(
     && !carriesModelOrEffort(resolvedCommand)
   // Watched for usage limits for its whole life (R6): main marks it so for the agent's hooks.
   const terminalArgs = launchTerminalArgs(accountId, profile.command)
-  // v1.58.0: a Codex launch may run through the proxy, which picks each message's effort. A command with
-  // no effort of its own is an Auto terminal (routed freely); one that sets `model_reasoning_effort` is
-  // routed down from that effort and never above it (MODELHOME). One that picks its own endpoint, provider
-  // or profile (codexCommandRoutes) bypasses the proxy and is launched as it is. Claude terminals are
-  // routed from their home in main (messageRouter.ts), not here.
+  // v1.58.0: a Codex launch may run through the proxy, which picks each message's effort. A command that
+  // sets its own effort is routed only when Settings routes every terminal.
   const codexRoute = isCodex && !isClaude && !codexCommandRoutes(resolvedCommand)
   const res = auto
     ? await window.termpolis.createTerminal(id, shellType, cwd, undefined, isClaude, terminalArgs[0], terminalArgs[1], true)
@@ -301,10 +290,8 @@ async function launchAgentProfileSteps(
   // must agree about that, or a pin would lose to a default that reads the command more carefully.
   const pinnedModel = isClaude || providerForCommand(baseCommand) === 'claude' ? claudeModelArg(profile.model) : ''
   let routed: ReturnType<typeof autoLaunchArgs> | null = null
-  let homeArg = ''
   if (pinnedModel) {
     launchCommand = launchCommand + pinnedModel
-    homeArg = pinnedModel
   } else if (auto) {
     routed = autoLaunchArgs(deps.task, baseCommand, unavailableModels(accountId))
     launchCommand = launchCommand + routed.modelArg + routed.effortArg
@@ -312,14 +299,8 @@ async function launchAgentProfileSteps(
   } else {
     const model = defaultModelFor(baseCommand, await catalogPromise)
     launchCommand = launchCommand + model.arg
-    homeArg = model.arg
     if (model.dropped) useTerminalStore.getState().setMemoryNotice(droppedDefaultNotice(baseCommand, model.dropped))
   }
-  // MODELHOME: a Claude terminal not on Auto starts on this model (its home), and the router only steps
-  // simple messages down from it. With no model added (the agent's own default, or a command that names
-  // its own), main learns the home from the session's first request instead.
-  const home = / --model (\S+)/.exec(homeArg)?.[1]
-  if (home && !auto && (isClaude || providerForCommand(baseCommand) === 'claude')) setRouteHome(id, home)
   // The pane was added before any of this; what Auto picked joins it now, for the agent header.
   if (routed?.decision && routed.modelArg) useTerminalStore.getState().updateTerminal(id, { routed: routed.decision })
   // Deterministically index the picked repo for EVERY agent (Claude/Codex/Gemini) — the
@@ -351,9 +332,8 @@ async function launchAgentProfileSteps(
   // the command through regardless.
   // Main builds the line on the account, now that the command is whole: with no accounts, the
   // command itself. Refused, nothing is typed.
-  const firstPrompt = (auto ? deps.task : undefined) ?? deps.prompt
-  const built = firstPrompt !== undefined
-    ? await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId, undefined, firstPrompt)
+  const built = auto
+    ? await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId, undefined, deps.task)
     : await accountLaunchLine(id, shellType, launchCommand, profile.command, accountId)
   if ('refused' in built) {
     useTerminalStore.getState().setMemoryNotice(`⚠️ ${built.refused}`)

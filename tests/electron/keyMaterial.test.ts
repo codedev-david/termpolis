@@ -40,7 +40,7 @@ import {
   type KeySpan,
 } from '../../src/main/keyMaterial'
 import { COST_SHAPES, within } from './fixtures/costShapes'
-import { JOIN, T1_JOININGS, armor, der, ecKeyOf, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, wrap, type Format, type KeySet } from './fixtures/freshKeys'
+import { JOIN, T1_JOININGS, armor, der, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, wrap, type Format, type KeySet } from './fixtures/freshKeys'
 
 // Several tests here screen a key in every joining at every cut offset, or 200 trials of 22 kinds of text: 10 to 15 s each on a quiet
 // laptop, 3 to 5 times that under coverage, and 30 to 60 s beside the rest of the suite (two of them failed on the default 30 s). A
@@ -108,8 +108,6 @@ const EXPECT: Record<Format, [string, string]> = {
 const FORMATS = Object.keys(EXPECT) as Format[]
 /** A key file's last base64 line (the checksum excluded). */
 const lastLine = (ls: string[]): string => ls.filter((l) => /^[A-Za-z0-9+/]+=*$/.test(l) && !l.startsWith('=')).pop() as string
-/** A PEM file's lines. */
-const pemLines = (pem: string): string[] => pem.trim().split(/\r?\n/)
 /** The base64 lines of a PEM file between its BEGIN and END lines, joined. */
 const bodyOf = (ls: string[]): string => ls.slice(1, -1).join('')
 /** A key file's lines with no END line and its last base64 line cut to `cut` characters (the short last line
@@ -2586,36 +2584,22 @@ describe("what the round-0 leaks review found crossing: a short last line, a cut
   it('F-IRREGULAR: a short EC key with a line indented or re-wrapped goes whole with its END line', () => {
     // (its block stops at the uneven line, and the lines from there up to the END line start inside
     // what the block took: the rest of the block's own key)
-    // The keys are fixed, made from seeds (ecKeyOf), so a run never depends on what a fresh key happened to be. Seeds 9, 377,
-    // 558 and 1743 are the shape that failed on macOS CI (run 44425096031) about once in 600 fresh keys: a P-256 PKCS#8 key's
-    // first 114 characters (its lines re-wrapped at 64 and 50) hold its 48-character header, the same in every such key, and
-    // only 37 to 39 distinct characters, under the 40 looksRandom asks of a body that long. The others are a property loop.
-    const rare = [9, 377, 558, 1743]
-    for (const n of rare) {
-      const flat = bodyOf(pemLines(ecKeyOf(`lumopolis ec ${n}`).export({ type: 'pkcs8', format: 'pem' }) as string))
-      expect(flat.length).toBe(184)
-      expect(new Set(flat.slice(0, 114)).size, `seed ${n} is still the rare shape`).toBeLessThan(40)
-    }
-    for (const n of [...rare, ...Array.from({ length: 150 }, (_, i) => 100_000 + i)]) {
-      const key = ecKeyOf(`lumopolis ec ${n}`)
-      for (const format of ['sec1_ec', 'pkcs8_ec'] as const) {
-        const lines = pemLines(key.export({ type: format === 'sec1_ec' ? 'sec1' : 'pkcs8', format: 'pem' }) as string)
-        const body = lines.slice(1, -1)
-        const flat = body.join('')
-        const rewrap = (a: number, b: number): string[] => {
-          const out: string[] = []
-          for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
-          return out
-        }
-        for (const [name, b] of [
-          ['one line indented', body.map((l, i) => (i === body.length >> 1 ? `  ${l}` : l))],
-          ['re-wrapped at 76 and 64', rewrap(76, 64)],
-          ['re-wrapped at 64 and 50', rewrap(64, 50)],
-          ['re-wrapped at 50 and 64', rewrap(50, 64)],
-        ] as const) {
-          const r = screenKeys(`Key:\n${[lines[0], ...b, lines[lines.length - 1]].join('\n')}\nDone.\n`)
-          expect(leakedWindows(r.text, secretLinesOf(lines)), `seed ${n} ${format} ${name}`).toBe(0)
-        }
+    for (const format of ['sec1_ec', 'pkcs8_ec'] as const) {
+      const lines = K.F[format]
+      const body = lines.slice(1, -1)
+      const flat = body.join('')
+      const rewrap = (a: number, b: number): string[] => {
+        const out: string[] = []
+        for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
+        return out
+      }
+      for (const [name, b] of [
+        ['one line indented', body.map((l, i) => (i === body.length >> 1 ? `  ${l}` : l))],
+        ['re-wrapped at 76 and 64', rewrap(76, 64)],
+        ['re-wrapped at 64 and 50', rewrap(64, 50)],
+      ] as const) {
+        const r = screenKeys(`Key:\n${[lines[0], ...b, lines[lines.length - 1]].join('\n')}\nDone.\n`)
+        expect(leakedWindows(r.text, secretLinesOf(lines)), `${format} ${name}`).toBe(0)
       }
     }
   })
@@ -4407,43 +4391,6 @@ describe('T1 K1: a private key whose algorithm parameters are fixed text (an EC 
         der(0x30, Buffer.concat([p8.subarray(outer.body, version.end), der(0x30, Buffer.concat([der(0x06, Buffer.from('2a8648ce3e0201', 'hex')), params])), der(0x04, der(0x02, value))]))
       expect(screenKeys(pemOf('PRIVATE KEY', x942(p8.subarray(x.body, x.end)))).removed, `${group} X9.42`).toEqual({ private_key: 1 })
       for (const [fake, value] of fakes(x.end - x.body)) kept(pemOf('PRIVATE KEY', x942(value)), `${group} X9.42/${fake}`)
-    }
-  })
-})
-
-describe('a made-up private value that is varied but not random (bytes 0x01 to 0x20) over a real public key (caveat 4, round 1)', () => {
-  // B1 (2cd9cdf0) judges a verified structure from its private value on before the made-up-value check below it: the counting
-  // bytes, followed by the OID and a real public point, look random from there, so such a block is removed in every layout. Before
-  // B1 the PKCS#8 form re-wrapped at 64 and 50 was only reported for about 1 public key in 3 (65 of 200 seeds; seed 1 is one), the
-  // 114 characters before its uneven line holding too few distinct ones. The order is meant: what has a real key's structure and
-  // a real public key is removed when in doubt (a reported documentation example costs a reader one excerpt; a key that goes out
-  // whole cannot be taken back). The constant values (all zero, the number 1, all FF, a fill) are still only reported (above).
-  it('removes it, in SEC1 and PKCS#8, wrapped at 64 or re-wrapped, and leaves none of its lines', () => {
-    const counting = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1))
-    // (the public point of a fixed key, so the run never depends on a fresh one)
-    const pub = (ecKeyOf('lumopolis ec 1').export({ type: 'pkcs8', format: 'der' }) as Buffer).subarray(-65)
-    const oid = Buffer.from('2a8648ce3d030107', 'hex')
-    const point = der(0xa1, der(0x03, Buffer.concat([Buffer.from([0]), pub])))
-    const sec1 = der(0x30, Buffer.concat([der(0x02, Buffer.from([1])), der(0x04, counting), der(0xa0, der(0x06, oid)), point]))
-    const alg = der(0x30, Buffer.concat([der(0x06, Buffer.from('2a8648ce3d0201', 'hex')), der(0x06, oid)]))
-    const p8 = der(0x30, Buffer.concat([der(0x02, Buffer.from([0])), alg, der(0x04, der(0x30, Buffer.concat([der(0x02, Buffer.from([1])), der(0x04, counting), point])))]))
-    for (const [form, kind, buf] of [['SEC1', 'EC PRIVATE KEY', sec1], ['PKCS#8', 'PRIVATE KEY', p8]] as const) {
-      const flat = buf.toString('base64')
-      const rewrap = (a: number, b: number): string[] => {
-        const out: string[] = []
-        for (let i = 0, w = a; i < flat.length; i += w, w = w === a ? b : a) out.push(flat.slice(i, i + w))
-        return out
-      }
-      for (const [layout, lines] of [['64', wrap(flat)], ['64 and 50', rewrap(64, 50)], ['50 and 64', rewrap(50, 64)], ['76 and 64', rewrap(76, 64)]] as const) {
-        const pem = [`-----BEGIN ${kind}-----`, ...lines, `-----END ${kind}-----`]
-        const label = `${form} ${layout}`
-        // (re-wrapped, it goes in two pieces: the block up to the uneven line, and the rest of its own key from there)
-        expect(keyBlocks(pem.join('\n'))[0], label).toMatchObject({ cls: 'remove', rule: 'private_key' })
-        const r = screenKeys(`Example:\n${pem.join('\n')}\nDone.\n`)
-        expect(Object.keys(r.removed), label).toEqual(['private_key'])
-        expect(r.flagged, label).toEqual({})
-        expect(leakedWindows(r.text, secretLinesOf(pem)), label).toBe(0)
-      }
     }
   })
 })

@@ -102,50 +102,6 @@ jobs:
       - name: Test mobile
         run: npm --prefix mobile run test:coverage
 
-  # The bundled embedding model, downloaded once per run and cached under a hash of its files (model, tokenizer,
-  # config). Every job that needs it restores exactly that key, with a miss a failure: never an older entry that
-  # happens to share a prefix, which would test a stale model without saying so after the download script changed.
-  # Runs alongside static (it needs nothing), so the jobs that wait on both don't start any later.
-  model:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      key: ${{ steps.model.outputs.key }}
-    steps:
-      - uses: actions/checkout@v6
-      # The download itself is cached under a hash of the script, which pins each model's hub revision (the files are
-      # byte-identical for a given script), so Hugging Face is asked only on a miss: a hub or Xet outage fails a run
-      # only when the script changed and nothing is cached for it yet.
-      - name: Restore the downloaded models
-        id: download
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
-          enableCrossOsArchive: true
-      - name: Download bundled embedding model
-        if: steps.download.outputs.cache-hit != 'true'
-        run: bash scripts/download-embedding-model.sh
-      - name: Cache the download
-        if: steps.download.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: resources/models
-          key: models-${{ hashFiles('scripts/download-embedding-model.sh') }}
-          enableCrossOsArchive: true
-      - name: Hash the embedding model
-        id: model
-        shell: bash
-        run: echo "key=bge-small-$(cd resources/models && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # Cross-OS: Windows and macOS jobs restore it too. A key that already exists (same files as an earlier run)
-      # is left as it is.
-      - name: Cache the embedding model
-        uses: actions/cache/save@v4
-        with:
-          path: resources/models
-          key: ${{ steps.model.outputs.key }}
-          enableCrossOsArchive: true
-
   # Unit tests across all three target platforms so we catch
   # platform-specific regressions (path separators, shell detection, node-pty).
   unit:
@@ -184,19 +140,6 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
-      # shellIntegrationSpawn.test.ts starts zsh and fish for real with Termpolis's integration, and FAILS on these
-      # runners when either is missing (never a silent skip). macOS ships zsh; fish comes from Homebrew.
-      - name: Install zsh and fish (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q zsh fish
-          zsh --version && fish --version
-      - name: Install fish (macOS)
-        if: matrix.os == 'macos-latest'
-        run: |
-          brew install fish
-          zsh --version && fish --version
       # Coverage gates run on Windows only. src/main has ~19
       # `process.platform === 'win32'` checks whose win32 side never
       # executes on Linux/macOS, so each platform lands at a slightly
@@ -208,6 +151,48 @@ jobs:
       - name: Unit tests (with coverage gates)
         if: matrix.os == 'windows-latest'
         run: npx vitest run --coverage --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # Settings ▸ Processes under Windows' own Constrained Language Mode lockdown. The proof sets the machine's
+      # __PSLockdownPolicy, which locks down every PowerShell that starts while it is set, so it runs here alone, in a
+      # vitest process of its own after the rest of the suite, and only this step opts in (lockdownProofGate.ts).
+      - name: Constrained Language Mode proof (Windows lockdown, alone)
+        if: matrix.os == 'windows-latest'
+        env:
+          TERMPOLIS_LOCKDOWN_PROOF: '1'
+        run: npx vitest run tests/electron/stuckProcessesLockdownProof.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=lockdown-output.json
+      # A proof that ran no test proves nothing, and vitest exits 0 when every test in a file is skipped. So the proof
+      # counts only when its report shows its file ran, with at least one test of the real-runner block passed, none
+      # failed, and no test from the other blocks run (the skip note would pass if the opt-in never reached the gate).
+      - name: Constrained Language Mode proof ran (its report shows passing tests)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          node -e '
+            const r = require("./lockdown-output.json")
+            const files = r.testResults.filter((t) => t.name.split(String.fromCharCode(92)).join("/").endsWith("tests/electron/stuckProcessesLockdownProof.test.ts"))
+            const tests = files.flatMap((t) => t.assertionResults)
+            const real = (a) => (a.ancestorTitles[0] || "").includes("on a real runner")
+            const passed = tests.filter((a) => a.status === "passed" && real(a)).length
+            const other = tests.filter((a) => !real(a) && (a.status === "passed" || a.status === "failed")).length
+            const failed = tests.filter((a) => a.status === "failed").length
+            console.log(`lockdown proof: ${files.length} file, ${tests.length} tests, ${passed} passed on the real runner, ${failed} failed, ${other} run from other blocks; report: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`)
+            if (files.length !== 1 || passed < 1 || failed !== 0 || other !== 0 || r.numFailedTests !== 0) {
+              console.log("::error::the lockdown proof did not run: its report shows no passing test on the real runner")
+              process.exit(1)
+            }
+          '
+      # Whatever happened in the proof (a crash, a timeout, a cancelled run), the lockdown policy goes: deleting a value
+      # that is not there is fine. It counts as gone only when reg query says, in its own words, that there is no such
+      # value (REG_NOT_FOUND in lockdownProofGate.ts); a value still there, or a query that failed any other way, fails
+      # the job.
+      - name: Constrained Language Mode proof cleanup (lockdown policy removed)
+        if: always() && matrix.os == 'windows-latest'
+        shell: cmd
+        run: |
+          reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f >nul 2>&1
+          reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy > lockdown-query.txt 2>&1
+          if not errorlevel 1 (echo ::error::the lockdown policy is still set & exit /b 1)
+          findstr /i /c:"unable to find the specified registry key or value" lockdown-query.txt >nul || (echo ::error::could not confirm the lockdown policy is gone & type lockdown-query.txt & exit /b 1)
+          echo the lockdown policy is not set
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
@@ -218,6 +203,7 @@ jobs:
           name: vitest-output-${{ matrix.os }}
           path: |
             test-output.json
+            lockdown-output.json
             coverage/
           retention-days: 7
 
@@ -232,7 +218,7 @@ jobs:
   # against the produced dist-electron-builder/linux-unpacked tree. If
   # the adapter is not shipped, this fails the PR.
   package-verify:
-    needs: [static, model]
+    needs: static
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -251,21 +237,8 @@ jobs:
           done
       - name: Install Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y libarchive-tools
-      # The model job's download, by the exact hash of its files (see that job).
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-      # Lumopolis Ask quality GATE with the real model: smart or fused top-3 finds the right part for at least 12 of
-      # the 15 labelled questions, and the exported page's in-browser embedding matches the app's (cosine >= 0.999).
-      # TERMPOLIS_REQUIRE_MODEL turns a missing model into a failure here instead of a skip.
-      - name: Lumopolis Ask quality gate and embedding parity (real bge)
-        env:
-          TERMPOLIS_REQUIRE_MODEL: '1'
-        run: npx vitest run tests/electron/worldAskQuality.test.ts tests/electron/worldExportEmbedParity.test.ts --reporter=verbose
+      - name: Download bundled embedding model
+        run: bash scripts/download-embedding-model.sh
       # Un-gates semantic recall in CI: with the real model now on disk
       # (resources/models), the skipIf(!hasBundledModel) tests RUN here and prove
       # real-embedding cross-agent recall — the plain unit jobs lack the model.
@@ -281,10 +254,6 @@ jobs:
       # marketing claims can never drift ahead of measured reality.
       - name: Proof benchmark GATE (real bge — fast lookups / token leverage / learning / relationships)
         run: npm run bench:proof
-      # dist-world (the world viewer and the exported page's runtime) is built apart from electron-vite, and the
-      # afterPack verifier requires world-export/world-export.js from it: without this step packaging fails.
-      - name: Build the world viewer and the export runtime
-        run: npm run build:world-viewer
       - name: Build app
         run: npx electron-vite build
       # The built main entries are ESM and electron-vite leaves real dependencies as
@@ -348,81 +317,6 @@ jobs:
           path: dist-electron-builder/linux-unpacked/
           retention-days: 3
 
-  # The exported Lumopolis page, offline, in every browser a reader might open it in (spec 5.3): the city paints, a
-  # card opens and is read-only, a tour runs, Esc behaves, keyword Ask answers at once, smart Ask starts from the
-  # page's own bytes within 6 s in Electron and Edge (Firefox and WebKit may fall back to keyword search, and must
-  # say so), the CSP refuses nothing the page does, and no test sees a single request leave the page.
-  # playwright.export.config.ts writes the pages in its globalSetup with the real model, restored from
-  # the model job's cache (one download per run); Edge is a Windows runner's own browser, so only Windows runs it.
-  export-page:
-    needs: [package-verify, model]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            projects: --project=electron --project=msedge --project=firefox --project=webkit
-            wrap: ''
-          # chrome: the runner image's own Google Chrome (nothing is installed for it).
-          - os: macos-latest
-            projects: --project=electron --project=chrome --project=firefox --project=webkit
-            wrap: ''
-          - os: ubuntu-24.04
-            projects: --project=electron --project=firefox --project=webkit
-            wrap: xvfb-run --auto-servernum
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install dependencies
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            npm install && break
-            echo "npm install failed (attempt $i), cleaning cache and retrying..."
-            npm cache clean --force || true
-            sleep 10
-          done
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-      # --with-deps on Linux also installs the browsers' system libraries; install-deps chromium adds the ones
-      # Electron's own Chromium needs (no browser download).
-      - name: Install Playwright browsers (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          npx playwright install --with-deps firefox webkit
-          npx playwright install-deps chromium
-      - name: Install Playwright browsers
-        if: runner.os != 'Linux'
-        run: npx playwright install firefox webkit
-      - name: Build the world viewer and the export runtime
-        run: npm run build:world-viewer
-      - name: Exported page e2e
-        shell: bash
-        run: ${{ matrix.wrap }} npx playwright test -c playwright.export.config.ts ${{ matrix.projects }} --reporter=list
-      # Not only on failure: a test that fails and then passes on its retry leaves the trace of the failed attempt.
-      - name: Upload traces
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-traces-export-page-${{ matrix.os }}
-          # Not the exported fixture pages: the smart one alone is ~37 MB, and globalSetup rebuilds them every run.
-          path: |
-            test-results/export-page/
-            !test-results/export-fixture/
-          if-no-files-found: ignore
-          retention-days: 7
-          overwrite: true
-
   # The Windows installer, updating over a running Termpolis the way the in-app updater does.
   # build/installer.nsh replaces electron-builder's "is the app running" check, which ran
   # PowerShell's Get-CimInstance Win32_Process on every update: on a monitored work computer that
@@ -475,7 +369,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # THE Linux e2e gate: the WHOLE e2e directory, blocking, in 7 jobs (4 count shards and the 3 heavy Lumopolis specs).
+  # THE Linux e2e gate: the WHOLE e2e directory, blocking, sharded 4 ways.
   #
   # Until v1.32.5 CI ran 18 named specs and 34 of the 52 on disk had never been
   # executed at all. A spec that cannot fail rots silently: v1.30.3 removed a
@@ -485,16 +379,14 @@ jobs:
   # (see its README) and is excluded by playwright.config.ts's testIgnore — so
   # "not in the gate" is now a decision written down somewhere, not an accident.
   e2e-full:
-    needs: [static, model]
+    needs: static
     # Pinned: ubuntu-latest became 26.04, where Playwright has no Chromium build yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # 1-4: the suite split by test count, without the three heavy Lumopolis specs; 5: world-responsive;
-        # 6: world-visual; 7: world-perf, the 3D map's frame times (HEAVY_SPECS in playwright.config.ts says why).
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -510,31 +402,12 @@ jobs:
             npm cache clean --force || true
             sleep 10
           done
-      # e2e/world-export.spec.ts exports a world with the bundled embedding model on disk, as a shipped app has it:
-      # an unlabelled world's export dialog then shows the low-coverage note (without the model it shows the
-      # "no model" line instead). The model job's download, by the exact hash of its files.
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
       # quitApp() (e2e/helpers/launch.ts) attaches gdb to a main process that won't quit, so the
       # warning it leaves names the native frame the quit is stuck in.
       - name: Install gdb
         run: sudo apt-get install -y --no-install-recommends gdb || true
-      # e2e/world-platform.spec.ts types `lumopolis` in bash and in zsh, and fails in CI when either is missing.
-      # Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question when a completion folder is
-      # group- or world-writable, as some are on the runner image; a desktop's are not. Make them as a desktop has them.
-      - name: Install zsh
-        run: |
-          sudo apt-get install -y --no-install-recommends zsh
-          insecure=$(zsh -fc 'autoload -Uz compaudit; compaudit' 2>/dev/null || true)
-          echo "compaudit: ${insecure:-nothing insecure}"
-          if [ -n "$insecure" ]; then echo "$insecure" | xargs sudo chmod g-w,o-w; fi
       - name: Build
         run: npm run build
       # e2e/linux-sandbox.spec.ts launches with Chromium's sandbox ON (issue #32), which needs
@@ -559,23 +432,7 @@ jobs:
         timeout-minutes: 52
         env:
           TERMPOLIS_E2E_PREBUILT: '1'
-        run: |
-          case "${{ matrix.shard }}" in
-            5) xvfb-run --auto-servernum npx playwright test e2e/world-responsive.spec.ts --reporter=list ;;
-            6) xvfb-run --auto-servernum npx playwright test e2e/world-visual.spec.ts --reporter=list ;;
-            7) xvfb-run --auto-servernum npx playwright test e2e/world-perf.spec.ts --reporter=list ;;
-            *) TERMPOLIS_E2E_SKIP_HEAVY=1 xvfb-run --auto-servernum npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list ;;
-          esac
-      # e2e/world-platform.spec.ts again with the GPU and its software fallback off, so the pane's 2D list (what a machine without
-      # WebGL gets) runs in CI: every runner here draws WebGL on SwiftShader. On the shortest shard only, a few
-      # minutes. --output keeps Playwright from clearing test-results/, which holds the suite's own results.
-      - name: Lumopolis without WebGL (the 2D list)
-        if: matrix.shard == 1
-        timeout-minutes: 6
-        env:
-          TERMPOLIS_E2E_PREBUILT: '1'
-          TERMPOLIS_E2E_WORLD_2D: '1'
-        run: xvfb-run --auto-servernum npx playwright test e2e/world-platform.spec.ts --reporter=list --output=test-results/world-2d
+        run: xvfb-run --auto-servernum npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list
       - name: Upload failure traces
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -583,37 +440,8 @@ jobs:
           name: playwright-traces-full-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
-          overwrite: true
-      # The Lumopolis screenshots and video (e2e/world-platform.spec.ts, its 2D run, e2e/world-visual.spec.ts), kept
-      # two weeks, as lumopolis-shots-linux-shard<N> from each shard that ran one of them. Not merged into one
-      # artifact: the merge action can't overwrite, so a re-run of a failed shard would fail on the merged name.
-      # overwrite lets a re-run shard replace its own.
-      - name: Upload Lumopolis screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumopolis-shots-linux-shard${{ matrix.shard }}
-          path: |
-            test-results/lumopolis-shots/
-            test-results/lumopolis-shots-2d/
-            test-results/world-visual/
-          if-no-files-found: ignore
-          retention-days: 14
-          overwrite: true
-      # The 3D map's frame times from e2e/world-perf.spec.ts (look spec 6.2): one JSON per world and tier,
-      # <os>-<fixture>-<tier>.json, with the renderer's name, p50/p95/p99, drops and draw calls. Reported, not
-      # asserted, beyond the software floor: a hosted runner draws on SwiftShader. Kept 30 days to compare runs.
-      - name: Upload Lumopolis frame times
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumopolis-perf-linux
-          path: test-results/world-perf/
-          if-no-files-found: ignore
-          retention-days: 30
-          overwrite: true
 
-  # THE Windows e2e gate: the whole e2e directory again, blocking, in 7 jobs like e2e-full.
+  # THE Windows e2e gate: the whole e2e directory again, blocking, sharded 4 ways like e2e-full.
   #
   # ConPTY, NTFS ACLs and the hosted runner's 1024x768 desktop exist only here. Until this job,
   # Windows e2e ran only when someone dispatched e2e-soak, and three Windows-only failures built
@@ -626,15 +454,13 @@ jobs:
   # continue-on-error to true while stabilizing, as with e2e-smoke-macos, rather than papering
   # over a real regression.
   e2e-windows:
-    needs: [static, model]
+    needs: static
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 1-4: the suite split by test count, without the three heavy Lumopolis specs; 5: world-responsive;
-        # 6: world-visual; 7: world-perf, the 3D map's frame times (HEAVY_SPECS in playwright.config.ts says why).
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -650,16 +476,6 @@ jobs:
             npm cache clean --force || true
             sleep 10
           done
-      # e2e/world-export.spec.ts exports a world with the bundled embedding model on disk, as a shipped app has it:
-      # an unlabelled world's export dialog then shows the low-coverage note (without the model it shows the
-      # "no model" line instead). The model job's download, by the exact hash of its files.
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
       - name: Build
         run: npm run build
       # bash, as in e2e-soak, where these specs were stabilized on Windows: the shells the specs
@@ -671,13 +487,7 @@ jobs:
         shell: bash
         env:
           TERMPOLIS_E2E_PREBUILT: '1'
-        run: |
-          case "${{ matrix.shard }}" in
-            5) npx playwright test e2e/world-responsive.spec.ts --reporter=list ;;
-            6) npx playwright test e2e/world-visual.spec.ts --reporter=list ;;
-            7) npx playwright test e2e/world-perf.spec.ts --reporter=list ;;
-            *) TERMPOLIS_E2E_SKIP_HEAVY=1 npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list ;;
-          esac
+        run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=list
       - name: Upload failure traces
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -685,19 +495,6 @@ jobs:
           name: playwright-traces-windows-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
-          overwrite: true
-      # The 3D map's frame times from e2e/world-perf.spec.ts (look spec 6.2): one JSON per world and tier,
-      # <os>-<fixture>-<tier>.json, with the renderer's name, p50/p95/p99, drops and draw calls. Reported, not
-      # asserted, beyond the software floor: a hosted runner draws on SwiftShader. Kept 30 days to compare runs.
-      - name: Upload Lumopolis frame times
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumopolis-perf-windows
-          path: test-results/world-perf/
-          if-no-files-found: ignore
-          retention-days: 30
-          overwrite: true
 
   # macOS e2e smoke: Darwin runner exercising the core boot + first-run
   # flows. e2e-full above is Linux-only, so this is the sole Darwin coverage —
@@ -712,15 +509,13 @@ jobs:
   #   - linked-machines: Settings ▸ Linked machines through the forked
   #     bridge child (code minted, own code refused, switched off), so a
   #     Mac can be the computer a delegated job runs on.
-  #   - world-export: Lumopolis exports a world and its documentation,
-  #     and the exported file opens offline in a new window and answers Ask.
   #
   # Required on main as of v1.11.15 — first green seen on 0342333.
   # If macOS starts flaking after a runner-image bump or similar, flip
   # continue-on-error back to true while we stabilize rather than
   # papering over a real regression.
   e2e-smoke-macos:
-    needs: [static, model]
+    needs: static
     runs-on: macos-latest
     continue-on-error: false
     # The Build step runs before any spec, so the specs launch its out/ instead of each
@@ -742,16 +537,6 @@ jobs:
             npm cache clean --force || true
             sleep 10
           done
-      # e2e/world-export.spec.ts exports a world with the bundled embedding model on disk, as a shipped app has it:
-      # an unlabelled world's export dialog then shows the low-coverage note (without the model it shows the
-      # "no model" line instead). The model job's download, by the exact hash of its files.
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
       - name: Build
@@ -777,12 +562,6 @@ jobs:
         run: npx playwright test e2e/workflow-orchestrator.spec.ts
       - name: Linked machines settings (macOS)
         run: npx playwright test e2e/linked-machines.spec.ts
-      - name: Launch intro and its reference frames (macOS)
-        run: npx playwright test e2e/launch-intro.spec.ts
-      - name: Private repositories against a local signed-in git server (macOS)
-        run: npx playwright test e2e/lumopolis-private-repos.spec.ts
-      - name: Lumopolis export and documentation in the real app (macOS)
-        run: npx playwright test e2e/world-export.spec.ts
       - name: Upload failure traces
         if: failure()
         uses: actions/upload-artifact@v4
@@ -790,97 +569,3 @@ jobs:
           name: playwright-traces-macos
           path: test-results/
           retention-days: 7
-          overwrite: true
-
-  # Lumopolis on macOS: every world spec (e2e/world*.spec.ts), where e2e-smoke-macos runs only the export. Linux
-  # runs them in e2e-full and Windows in e2e-windows. e2e/world-platform.spec.ts records the renderer (WebGL on
-  # SwiftShader, or the 2D list) in the step summary, checks the platform's paths, file names and the `lumopolis`
-  # shell command in bash and zsh, and saves a screenshot at each key moment and a video, uploaded for two weeks.
-  # Blocking since it was green twice in a row (runs 44995369453 attempts 1 and 2).
-  e2e-lumopolis-macos:
-    needs: [static, model]
-    runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      TERMPOLIS_E2E_PREBUILT: '1'
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install dependencies
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            npm install && break
-            echo "npm install failed (attempt $i), cleaning cache and retrying..."
-            npm cache clean --force || true
-            sleep 10
-          done
-      # world-export.spec.ts exports a world with the bundled embedding model, as in e2e-smoke-macos.
-      - name: Restore the embedding model
-        uses: actions/cache/restore@v4
-        with:
-          path: resources/models
-          key: ${{ needs.model.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-      - name: Build
-        run: npm run build
-      # As in e2e-smoke-macos: node-pty's prebuilt spawn-helper can land without +x.
-      - name: Fix spawn-helper permissions (macOS)
-        run: |
-          find node_modules/node-pty -name "spawn-helper" -type f -exec chmod 755 {} \; -print
-      # A fresh macOS runner spends the whole job indexing its own checkout for Spotlight: about 29,000 items
-      # from the checkout and npm install, still queued when the specs start. mds_stores and the mdworkers
-      # then hold most of a core of the 3, and the typing e2e waits for CPU the app is not using (p95 55-61 ms
-      # with indexing on, 18 ms with it off). The specs write their userData and projects under TMPDIR, which
-      # the indexer never reached in those runs, so this changes the runner only, not what the app does.
-      - name: Turn off Spotlight indexing (macOS runner)
-        run: |
-          sudo -n mdutil -a -i off || true
-          mdutil -a -s || true
-      # The step's timeout sits under the job's, so the uploads below still run when it runs out. world-responsive
-      # runs its reduced form here (RESPONSIVE_REDUCED): a MacBook's 1280x800 and 1440x900 at DPR 2 at the pane's
-      # default width, and 1440x900 dragged to 480 px. Its blocking form runs on Linux and Windows, not on macOS:
-      # 768x1024 (the pane over the terminals), 1366x768, 1920x1080 and a software-rendered 3840x2160, with 4K
-      # also dragged to 640 and 480. On a Windows laptop the reduced form took 270 s (one size) and the full 833 s.
-      - name: Lumopolis world specs (macOS)
-        timeout-minutes: 50
-        env:
-          RESPONSIVE_REDUCED: '1'
-        run: npx playwright test e2e/world --reporter=list
-      - name: Upload Lumopolis screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumopolis-shots-macos
-          path: |
-            test-results/lumopolis-shots/
-            test-results/world-visual/
-          if-no-files-found: warn
-          retention-days: 14
-          overwrite: true
-      # The 3D map's frame times from e2e/world-perf.spec.ts (look spec 6.2): one JSON per world and tier,
-      # <os>-<fixture>-<tier>.json, with the renderer's name, p50/p95/p99, drops and draw calls. Reported, not
-      # asserted, beyond the software floor: a hosted runner draws on SwiftShader. Kept 30 days to compare runs.
-      - name: Upload Lumopolis frame times
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumopolis-perf-macos
-          path: test-results/world-perf/
-          if-no-files-found: ignore
-          retention-days: 30
-          overwrite: true
-      - name: Upload failure traces
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-traces-lumopolis-macos
-          path: test-results/
-          retention-days: 7
-          overwrite: true

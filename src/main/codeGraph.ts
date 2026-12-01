@@ -16,9 +16,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { extractFile, extractReferences, languageForFile, type CodeSymbol, type SymbolKind, type FileExtract } from './codeGraphExtract'
 import { extractFileTS } from './codeGraphTreeSitter'
-import { isIndexableCodeFile, discoverRepoFiles, repoListingNotes } from './codeIngest'
+import { isIndexableCodeFile, discoverRepoFiles } from './codeIngest'
 import { projectKeyOf } from './projectKey'
-import { MAP_FILE_CAP } from './repoFileList'
 // A code-graph JSON is one object (not line-streamable), but reading a file past the V8 string limit
 // as 'utf8' fatals uncatchably (see fileLines.ts). Guard the whole-file reads below with this cliff.
 import { MAX_SINGLE_STRING_BYTES } from './fileLines'
@@ -97,8 +96,6 @@ function newState(): GraphState {
 
 let dir: string | null = null
 const graphs = new Map<string, GraphState>()
-/** Full builds under way, by project key (buildCodeGraph), with how many: two may overlap. */
-const sweeping = new Map<string, number>()
 let activeKey = ''
 
 /** The repo key for a root path (stable, full-path derived). Empty string = the default graph. */
@@ -268,8 +265,7 @@ function indexExtract(st: GraphState, ex: FileExtract, content: string): number 
     const refs = sym.refs ?? extractReferences(lines.slice(sym.startLine - 1, sym.endLine).join('\n'))
     addSymbolRec(st, { ...sym, id: symbolId(sym.file, sym.name, sym.startLine), refs })
   }
-  // Every indexed file is recorded, even with no imports, so a snapshot lists symbol-less files too.
-  st.fileImports.set(ex.file, ex.imports)
+  if (ex.imports.length) st.fileImports.set(ex.file, ex.imports)
   return ex.symbols.length
 }
 
@@ -357,23 +353,7 @@ export async function reindexRepoGraph(root: string): Promise<CodeGraphStats> {
 export async function buildCodeGraph(deps: CodeGraphDeps, projectKey = ''): Promise<CodeGraphStats> {
   // Name the work, so a stall during a repo sweep is reported as `code-graph:sweep` rather than as an
   // anonymous `sync-work` the user has to guess at. (Guessing is precisely what this cost us.)
-  sweeping.set(projectKey, (sweeping.get(projectKey) ?? 0) + 1)
-  try {
-    return await buildCodeGraphImpl(deps, projectKey)
-  } finally {
-    const left = (sweeping.get(projectKey) as number) - 1
-    if (left > 0) sweeping.set(projectKey, left)
-    else sweeping.delete(projectKey)
-  }
-}
-
-/**
- * Whether a full build of `projectKey` is under way. A sweep clears the graph and refills it file by file, so
- * until it ends the graph holds only the files read so far: a reader that needs the whole project (the world's
- * first map) must not take it for the project.
- */
-export function graphSweeping(projectKey: string): boolean {
-  return sweeping.has(projectKey)
+  return buildCodeGraphImpl(deps, projectKey)
 }
 
 async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Promise<CodeGraphStats> {
@@ -676,105 +656,6 @@ export function codeGraphStats(projectKey?: string): CodeGraphStats {
   return statsOf(stateFor(projectKey))
 }
 
-/** A postMessage-safe, fully copied view of one repo's graph for the world compiler (utility process).
- *  `fileImports` values are the raw import specifiers as written (e.g. './lib/b'), not resolved paths. */
-export interface GraphSnapshot {
-  root: string
-  /** Repository-relative, `/` separated, sorted. */
-  files: string[]
-  symbols: SymbolHit[]
-  callEdges: CodeGraphEdge[]
-  fileImports: Record<string, string[]>
-  /** Set when a folder walk stopped at its cap: how many files are mapped. */
-  filesCapped?: number
-  /** Set when only the nested repositories were cut (the repository itself never is): the cap they shared. */
-  nestedCapped?: number
-  /** Listed names that are not valid UTF-8, so no read finds them: the world counts the source files among them. */
-  unreadable?: string[]
-  /** How many top-level dot-folders held source files the world leaves out as tooling (world/group.ts isToolingPath). */
-  toolingFolders?: number
-  /** Set on a listing with no file to map: why (WP4b F-R9), so the pane says it in its own words. */
-  noFiles?: 'empty' | 'unsupported' | 'unreadable'
-}
-
-const slashed = (p: string): string => p.replace(/\\/g, '/')
-const isAbs = (p: string): boolean => /^([a-zA-Z]:)?\//.test(p)
-
-/** Longest shared directory prefix of absolute, `/`-separated file paths ('' if none). */
-function commonDir(files: string[]): string {
-  let parts: string[] | null = null
-  for (const f of files) {
-    if (!isAbs(f)) continue
-    const d = f.split('/').slice(0, -1)
-    if (parts === null) { parts = d; continue }
-    let i = 0
-    while (i < parts.length && i < d.length && parts[i].toLowerCase() === d[i].toLowerCase()) i++
-    parts = parts.slice(0, i)
-  }
-  return parts ? parts.join('/') : ''
-}
-
-export interface GraphSnapshotOptions {
-  /** Copy only the structure (root, files, fileImports): `symbols` and `callEdges` come back empty.
-   *  The world compiler (Lumopolis) reads nothing else, and copying every symbol and call edge of a
-   *  big repo on the main thread for each compile or watcher batch is wasted work. */
-  structureOnly?: boolean
-}
-
-/** Every file path the graph knows (indexed, importing, or holding a symbol), raw. */
-function indexedFiles(st: GraphState): string[] {
-  const all = new Set<string>([...st.idsByFile.keys(), ...st.fileImports.keys()])
-  for (const s of st.symbolsById.values()) all.add(s.file)
-  return [...all]
-}
-
-/** Copy of a repo's graph with paths relative to the repo root. Pure read: an unknown key yields empty arrays
- *  and does NOT register a state (unlike stateFor). With an explicit `root`, paths are made relative to it and
- *  files outside it are excluded; without one the root is the longest common directory of the indexed absolute
- *  paths (the graph does not store the root it was built from). */
-export function graphSnapshot(projectKey: string, root?: string, opts: GraphSnapshotOptions = {}): GraphSnapshot {
-  const st = graphs.get(projectKey)
-  if (!st) return { root: root ? slashed(root).replace(/\/+$/, '') : '', files: [], symbols: [], callEdges: [], fileImports: {} }
-  const base = root ? slashed(root).replace(/\/+$/, '') : commonDir(indexedFiles(st).map(slashed))
-  const lowBase = base.toLowerCase() + '/'
-  const rel = (p: string): string | null => {
-    const n = slashed(p)
-    if (!base) return n
-    return n.toLowerCase().startsWith(lowBase) ? n.slice(base.length + 1) : root ? null : n
-  }
-  const files = [...new Set([...st.idsByFile.keys(), ...st.fileImports.keys()].map(rel).filter((f): f is string => f !== null))].sort()
-  const fileImports: Record<string, string[]> = {}
-  for (const [f, imps] of st.fileImports) {
-    const r = rel(f)
-    if (r !== null) fileImports[r] = [...imps]
-  }
-  // What the repository's listing could not show (codeIngest.ts discoverRepoFiles), for the world's pane note.
-  const notes = root ? repoListingNotes(base) : null
-  const said = {
-    ...(notes?.nestedCapped ? { nestedCapped: MAP_FILE_CAP } : {}),
-    ...(notes && notes.unreadable.length > 0 ? { unreadable: [...notes.unreadable] } : {})
-  }
-  if (opts.structureOnly === true) return { root: base, files, symbols: [], callEdges: [], fileImports, ...said }
-  const idMap = new Map<string, string>()
-  const symbols: SymbolHit[] = []
-  for (const s of st.symbolsById.values()) {
-    const f = rel(s.file)
-    if (f === null) continue
-    const h = toHit(s)
-    h.file = f
-    h.id = symbolId(h.file, s.name, s.startLine)
-    idMap.set(s.id, h.id)
-    symbols.push(h)
-  }
-  const callEdges: CodeGraphEdge[] = []
-  for (const e of st.callEdges) {
-    const from = idMap.get(e.from)
-    const to = idMap.get(e.to)
-    if (from !== undefined && to !== undefined) callEdges.push({ from, to })
-  }
-  return { root: base, files, symbols, callEdges, fileImports, ...said }
-}
-
 /** The projectKey of the graph most recently built/queried (the repo the user is in). */
 export function activeProjectKey(): string {
   return activeKey
@@ -783,7 +664,6 @@ export function activeProjectKey(): string {
 export function _resetCodeGraphForTests(): void {
   dir = null
   graphs.clear()
-  sweeping.clear()
   activeKey = ''
   sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = 0
 }

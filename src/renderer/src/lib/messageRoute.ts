@@ -5,38 +5,30 @@ import { routerTuning } from './autoModel'
 import type { RouteEvent } from '../../../shared/smartRoute'
 import { effortOrDefault } from '../../../shared/effortLevels'
 
-// MODELHOME (2.0): one mode routes every Claude terminal Termpolis starts. One on Auto routes freely; any
-// other starts on its own model (its home) and the router only moves simple messages down to cheaper ones.
-// A Codex terminal is routed the same way by effort: freely on Auto, down from its command's own effort.
-export type RouterMode = 'every' | 'off'
+export type RouterMode = 'auto-panes' | 'all' | 'off'
 export type RouteLabel = 'keep' | 'haiku' | 'sonnet' | 'opus'
-export type RouteModel = 'haiku' | 'sonnet' | 'opus' | 'fable'
+export type RouteModel = 'haiku' | 'sonnet' | 'opus'
 
 /** What main sends on 'router:message'. */
 export type { RouteEvent }
 
 export const ROUTER_MODE_KEY = 'termpolis.agent.messageRouting'
-export const DEFAULT_ROUTER_MODE: RouterMode = 'every'
+export const DEFAULT_ROUTER_MODE: RouterMode = 'auto-panes'
 export const ROUTER_MODES: ReadonlyArray<{ value: RouterMode; label: string }> = [
-  { value: 'every', label: 'Every Claude terminal (steps down from its start model; Auto terminals route freely) and Codex' },
+  { value: 'auto-panes', label: 'Claude terminals started on Auto, and Codex' },
+  { value: 'all', label: 'Every Claude and Codex terminal' },
   { value: 'off', label: 'Off' },
 ]
-/** The modes saved before 2.0 ('auto-panes', 'all'): both are the one default now. */
-const OLD_MODES = ['auto-panes', 'all']
 
-const MODEL_NAME: Readonly<Record<RouteModel, string>> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' }
+const MODEL_NAME: Readonly<Record<RouteModel, string>> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }
 
 function isMode(v: unknown): v is RouterMode {
-  return v === 'every' || v === 'off'
+  return v === 'auto-panes' || v === 'all' || v === 'off'
 }
 
 export function getRouterMode(): RouterMode {
   try {
     const v = localStorage.getItem(ROUTER_MODE_KEY)
-    if (v !== null && OLD_MODES.indexOf(v) >= 0) {
-      try { localStorage.setItem(ROUTER_MODE_KEY, DEFAULT_ROUTER_MODE) } catch { /* read as the default anyway */ }
-      return DEFAULT_ROUTER_MODE
-    }
     return isMode(v) ? v : DEFAULT_ROUTER_MODE
   } catch {
     return DEFAULT_ROUTER_MODE
@@ -64,32 +56,19 @@ export function modelName(m: RouteModel): string {
 /** The chip: the model (and v1.57.0: the effort) this message runs on, an arrow on what moved, and how
  *  long deciding took. A subagent's task says so; a raise for failing tool calls says that instead of a time. */
 export function routeChipText(e: RouteEvent): string {
-  // MODELHOME: a terminal whose model the router cannot rank by price is not routed.
-  if (e.reason === 'unplaced') return `${unplacedName(e.unplaced)} · not routed`
   // v1.58.0: a Codex turn keeps its model; only the effort moves.
   if (e.codex) {
     const effort = e.switched && e.codex.from && e.codex.from !== e.codex.effort ? `${e.codex.from} → ${e.codex.effort}` : e.codex.effort
     return `Codex · ${effort} · ${Math.max(0, Math.round(e.ms))} ms`
   }
   const tail = e.reason === 'struggling' ? 'more thought' : `${Math.max(0, Math.round(e.ms))} ms`
-  const model = (e.switched && e.from && e.from !== e.model ? `${modelName(e.from)} → ${modelName(e.model)}` : modelName(e.model)) + offHome(e)
+  const model = e.switched && e.from && e.from !== e.model ? `${modelName(e.from)} → ${modelName(e.model)}` : modelName(e.model)
   let effort = ''
   if (e.effort) {
     const before = e.from ? effortOrDefault(e.from, e.fromEffort) : null
     effort = e.switched && before && before !== e.effort && (!e.from || e.from === e.model) ? ` · ${before} → ${e.effort}` : ` · ${e.effort}`
   }
   return `${e.agent ? 'Subagent: ' : ''}${model}${effort} · ${tail}`
-}
-
-/** MODELHOME: the session itself asks for another model than the terminal's home (a /model typed in it,
- *  opusplan outside plan mode): the chip names the home beside the model that runs. */
-function offHome(e: RouteEvent): string {
-  return e.home && e.home !== e.model ? ` (home ${modelName(e.home)})` : ''
-}
-
-/** The name of a model the router cannot place, as the chip shows it. */
-function unplacedName(name: string | undefined): string {
-  return !name || name === 'other' ? 'This model' : name
 }
 
 const REASON: Readonly<Record<string, string>> = {
@@ -101,26 +80,16 @@ const REASON: Readonly<Record<string, string>> = {
   'needs-stronger': 'this message needs a stronger model',
   'not-sure-enough': 'a stronger model might fit, but not surely enough to pay for the switch',
   'context-too-big': 'a stronger model might fit, but re-reading this long a conversation costs too much',
+  'too-big-for-haiku': 'Haiku would fit, but the conversation is too long for it',
   lighter: 'this message needs less thought, and the lower effort costs less even after re-reading the conversation',
   'more-thought': 'this message needs more thought on the same model',
   agent: "a subagent's task, routed on its own: its conversation is new, so nothing cached is lost",
   struggling: 'its tool calls kept failing, so it gets more thought until your next message',
   codex: 'this message fits this effort; Codex keeps its model',
-  home: 'this message is not surely simple, so it goes back to the model this terminal started on',
-  'at-home': 'this message is not surely simple, so it stays on the model this terminal started on',
-  'nothing-cheaper': 'nothing is cheaper than the model this terminal started on, so it stays there',
-  refused: 'the cheaper model it fits was refused by the API earlier in this terminal, so it stays on the model this terminal started on',
 }
 
 /** The chip's tooltip: why, who decided, and what it is expected to save. */
 export function routeChipTitle(e: RouteEvent): string {
-  if (e.reason === 'unplaced') {
-    return `${unplacedName(e.unplaced)} is not one the router can rank by price, so this terminal's messages all run on it. Pick another model in the Model menu to have simple messages moved to cheaper ones.`
-  }
-  if (e.home && e.home !== e.model && !e.agent) {
-    const runs = modelName(e.model)
-    return `This message runs on ${runs}: the session itself asks for ${runs} (a /model typed in it, or opusplan outside plan mode), not for ${modelName(e.home)}, this terminal's home, and the router never moves a message up. Pick ${runs} in the Model menu to make it the home, so simple messages step down from it.`
-  }
   const why = REASON[e.reason] ?? e.reason
   const who = e.source === 'rules' ? 'the word rules' : e.source === 'both' ? 'the local model and the word rules' : 'the local model'
   const pct = Math.round(Math.max(0, Math.min(1, e.confidence)) * 100)
@@ -138,10 +107,9 @@ export function teachRoute(e: RouteEvent, label: RouteLabel): void {
   } catch { /* API unavailable */ }
 }
 
-/** MODELHOME: the model this Claude terminal starts on and comes back to: its launch model, or the one the
- *  user picked in its Model menu. Routing carries on from it. */
-export function setRouteHome(terminalId: string, model: string): void {
+/** The user picked this pane's model by hand: the router leaves it alone from now on. */
+export function pinRoute(terminalId: string): void {
   try {
-    void window.termpolis.routerHome?.({ terminalId, model })?.catch(() => { /* main learns it from the session */ })
+    void window.termpolis.routerPin?.({ terminalId, pinned: true })?.catch(() => { /* main routes on */ })
   } catch { /* API unavailable */ }
 }

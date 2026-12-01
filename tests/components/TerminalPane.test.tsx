@@ -380,7 +380,6 @@ import {
   CLAUDE_EXIT_AFTER_A_TURN, CLAUDE_EXIT_NO_TURN, AGY_EXIT_AFTER_A_TURN, CLAUDE_SESSION_ID, AGY_CONVERSATION_ID,
 } from '../fixtures/agentExitOutput'
 import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
-import { MAX_RECORDING_MS, RECORDING_CAP_MESSAGE } from '../../src/renderer/src/hooks/useVoiceInput'
 
 const defaultProps = {
   terminalId: 'term-1',
@@ -547,74 +546,6 @@ describe('TerminalPane', () => {
       )
       mountPane()
       expect(readHook('term-1')).toBe('first')
-    })
-
-    describe('__termpolis_cursor_line', () => {
-      const cursorLine = (id?: string): string =>
-        (window as unknown as { __termpolis_cursor_line?: (id?: string) => string }).__termpolis_cursor_line?.(id) ?? 'HOOK-MISSING'
-      const active = mocks.mockTerminal.buffer.active as unknown as { baseY: number; cursorY: number }
-      afterEach(() => { active.baseY = 0; active.cursorY = 0 })
-      /** Rows as [text, isWrapped]; the cursor row is trimmed, the rows it continues are not. */
-      const rows = (r: Array<[string, boolean] | null>): void => {
-        mocks.mockTerminal.buffer.active.length = r.length
-        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
-          const row = r[i]
-          return row ? { translateToString: (trim?: boolean) => (trim ? row[0].trimEnd() : row[0]), isWrapped: row[1] } : null
-        })
-      }
-
-      it('reads only the row the cursor is on, counted from the scrolled base', () => {
-        rows([['old', false], ['PS> ab  ', false], ['below', false]])
-        active.baseY = 1
-        active.cursorY = 0
-        mountPane()
-        expect(cursorLine('term-1')).toBe('PS> ab')
-        expect(cursorLine()).toBe('PS> ab')
-      })
-
-      it('joins the rows a long line wrapped onto, and stops at the first row', () => {
-        rows([['PS> abc', true], ['def ', true], ['gh', true]])
-        active.cursorY = 2
-        mountPane()
-        expect(cursorLine('term-1')).toBe('PS> abcdef gh')
-      })
-
-      it('reads a missing row as empty, and empty with no terminal', () => {
-        rows([null, ['x', true]])
-        active.cursorY = 1
-        mountPane()
-        expect(cursorLine('term-1')).toBe('x')
-        active.cursorY = 0
-        expect(cursorLine('term-1')).toBe('')
-        expect(cursorLine('no-such-terminal')).toBe('')
-      })
-    })
-
-    describe('__termpolis_terminal_lines', () => {
-      const terminalLines = (id?: string): string[] | string =>
-        (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.(id) ?? 'HOOK-MISSING'
-      /** Rows as [text, isWrapped]; translateToString(true) trims, (false) keeps the row as is. */
-      const rows = (r: Array<[string, boolean] | null>): void => {
-        mocks.mockTerminal.buffer.active.length = r.length
-        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
-          const row = r[i]
-          return row ? { translateToString: (trim?: boolean) => (trim ? row[0].trimEnd() : row[0]), isWrapped: row[1] } : null
-        })
-      }
-
-      it('joins the rows a long line wrapped onto, keeping the space at the wrap, and drops trailing blanks', () => {
-        rows([['user@host:~/a/long/path$ ', false], ['echo intro-ok  ', true], ['intro-ok  ', false], ['', false], ['  ', false]])
-        mountPane()
-        expect(terminalLines('term-1')).toEqual(['user@host:~/a/long/path$ echo intro-ok', 'intro-ok'])
-        expect(terminalLines()).toEqual(['user@host:~/a/long/path$ echo intro-ok', 'intro-ok'])
-      })
-
-      it('reads a missing row as empty, keeps a first row marked wrapped as its own line, and is empty with no terminal', () => {
-        rows([['cont', true], null, ['last', false]])
-        mountPane()
-        expect(terminalLines('term-1')).toEqual(['cont', '', 'last'])
-        expect(terminalLines('no-such-terminal')).toEqual([])
-      })
     })
   })
 
@@ -1537,7 +1468,7 @@ describe('TerminalPane', () => {
       expect(sent[0]).toContain('handoff')
       expect(sent[1]).toBe('\r')
       expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for it first."\r`)
+      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
       expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(`Fresh session started from handoff ${ID}.`)
       delete (window as any).termpolis.onAgentFirstPrompt
       vi.useRealTimers()
@@ -1607,7 +1538,7 @@ describe('TerminalPane', () => {
       const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
       expect(sent[0]).toContain('handoff')
       expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for it first."\r`)
+      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
       ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
       delete (window as any).termpolis.onAgentDepthOffer
       vi.useRealTimers()
@@ -1689,16 +1620,16 @@ describe('TerminalPane', () => {
     })
 
     // v1.56.0 per-message routing: main reports each pick; the chip shows it and learns a correction.
-    it('shows the per-message route, learns a correction, and a hand pick is the new home (MODELHOME)', async () => {
+    it('shows the per-message route, learns a correction, and a hand pick pins the pane', async () => {
       vi.useFakeTimers()
       osSaysShellAlone(false, true)
       exitPrints(CLAUDE_EXIT_AFTER_A_TURN)
       const feed: { send?: (e: unknown) => void } = {}
       const routerLearn = vi.fn(async () => ({ success: true, data: true }))
-      const routerHome = vi.fn(async () => ({ success: true }))
+      const routerPin = vi.fn(async () => ({ success: true }))
       Object.assign((window as any).termpolis, {
         onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }),
-        routerLearn, routerHome,
+        routerLearn, routerPin,
       })
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
@@ -1718,28 +1649,11 @@ describe('TerminalPane', () => {
       expect(routerLearn).toHaveBeenCalledWith({ prompt: 'what branch am I on', label: 'sonnet' })
       expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(expect.stringContaining('The router will send messages like that one'))
       fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
+      expect(routerPin).toHaveBeenCalledWith({ terminalId: 'term-1', pinned: true })
       expect(screen.queryByTestId('model-route-chip')).toBeNull()
-      // MODELHOME: the home moves once the terminal runs the pick, not before (review M-2).
-      expect(routerHome).not.toHaveBeenCalled()
-      // A second pick while the first switch runs is refused, and does not void the first one's outcome.
-      fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'haiku' } })
       await vi.runAllTimersAsync()
-      // The pick is where this pane starts from now on; routing carries on from it.
-      expect(routerHome.mock.calls).toEqual([[{ terminalId: 'term-1', model: 'sonnet' }]])
-      for (const k of ['onRouterMessage', 'routerLearn', 'routerHome']) delete (window as any).termpolis[k]
+      for (const k of ['onRouterMessage', 'routerLearn', 'routerPin']) delete (window as any).termpolis[k]
       vi.useRealTimers()
-    })
-
-    it('MODELHOME: a home the router cannot place shows as not routed, with nothing to teach', () => {
-      const feed: { send?: (e: unknown) => void } = {}
-      Object.assign((window as any).termpolis, { onRouterMessage: vi.fn((cb: (e: unknown) => void) => { feed.send = cb; return () => {} }) })
-      withClaudeTerminal(FLAGS)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'x', model: 'opus', from: null, switched: false, reason: 'unplaced', unplaced: 'claude-nova-1', label: 'keep', source: 'rules', confidence: 0, ms: 0, saving: 0 }))
-      expect(screen.getByTestId('model-route-chip').textContent).toBe('claude-nova-1 · not routed')
-      expect(screen.getByTestId('model-route-chip').getAttribute('title')).toContain('can rank by price')
-      expect(screen.queryByTestId('model-route-teach')).toBeNull()
-      delete (window as any).termpolis.onRouterMessage
     })
 
     it('a Claude pane ignores a Codex route (v1.58.0)', () => {
@@ -2177,22 +2091,6 @@ describe('TerminalPane', () => {
       // The picker is back at "Model…", not showing a model it never changed to, and takes a pick again.
       expect(picker.value).toBe('')
       await waitFor(() => expect(picker).not.toBeDisabled())
-    })
-
-    it('a refused switch puts the router\'s home back on the model the terminal still runs (MODELHOME, review M-2)', async () => {
-      const setMemoryNotice = vi.fn()
-      const routerHome = vi.fn(async () => ({ success: true }))
-      ;(window as any).termpolis.routerHome = routerHome
-      try {
-        withClaudeTerminal('claude --dangerously-skip-permissions --model opus', { beginRelaunch: vi.fn(() => false), setMemoryNotice })
-        render(<TerminalPane {...defaultProps} />)
-        fireEvent.change(screen.getByTestId('model-picker'), { target: { value: 'sonnet' } })
-        await waitFor(() => expect(setMemoryNotice).toHaveBeenCalledWith(expect.stringContaining("didn't change the model")))
-        // The refused pick never reaches the router: its home stays on Opus.
-        expect(routerHome).not.toHaveBeenCalledWith({ terminalId: 'term-1', model: 'sonnet' })
-      } finally {
-        delete (window as any).termpolis.routerHome
-      }
     })
 
     it('types with the key of main\'s hold, and lets it go after (R7: MCP and the phone are refused meanwhile)', async () => {
@@ -2763,29 +2661,6 @@ describe('TerminalPane', () => {
       await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')) })
       await waitFor(() => expect(screen.getByTestId('voice-groq-gate')).toBeInTheDocument())
       expect(screen.queryByTestId('voice-listening-badge')).not.toBeInTheDocument()
-    })
-
-    it('a recording that hits the 5-minute cap hands over its text, ends idle with a quiet note, and the next start clears it', async () => {
-      vi.useFakeTimers()
-      try {
-        withVoice()
-        render(<TerminalPane {...defaultProps} />)
-        await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')); await vi.advanceTimersByTimeAsync(0) })
-        expect(screen.getByTestId('voice-listening-badge')).toBeInTheDocument()
-        feedAudio()
-        await act(async () => { await vi.advanceTimersByTimeAsync(MAX_RECORDING_MS) })
-        expect(screen.queryByTestId('voice-listening-badge')).not.toBeInTheDocument()
-        expect(screen.getByTestId('voice-toggle-btn')).toHaveTextContent(/voice/i)
-        expect(screen.getByTestId('voice-confirm-bar')).toHaveTextContent('hi there') // a shell asks before running
-        expect(screen.getByTestId('voice-notice')).toHaveTextContent(RECORDING_CAP_MESSAGE)
-        expect(screen.getByTestId('voice-notice')).toHaveAttribute('role', 'status')
-        expect(screen.queryByTestId('voice-error-bar')).not.toBeInTheDocument()
-        await act(async () => { fireEvent.click(screen.getByTestId('voice-toggle-btn')); await vi.advanceTimersByTimeAsync(0) })
-        expect(screen.getByTestId('voice-listening-badge')).toBeInTheDocument()
-        expect(screen.queryByTestId('voice-notice')).not.toBeInTheDocument()
-      } finally {
-        vi.useRealTimers()
-      }
     })
 
     it('clicking Voice WITH Groq connected starts capture and shows no gate', async () => {

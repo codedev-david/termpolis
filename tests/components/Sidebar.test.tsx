@@ -144,34 +144,6 @@ describe('Sidebar', () => {
     expect(screen.getByTitle('Collapse sidebar')).toBeInTheDocument()
   })
 
-  // The terminal list was once the only part of the sidebar that could shrink, so a short window
-  // squeezed it to 0px and the Terminals header and the footer took every click aimed at a row
-  // (macOS runner, workspaces.spec test 7). The sections and the rows now scroll as one region.
-  it('scrolls the sections and the terminal rows as one region, with + Add Terminal kept outside it', () => {
-    mockState = {
-      ...getDefaultState(),
-      terminals: [
-        { id: 't1', name: 'Terminal 1', color: '#fff', shellType: 'bash', cwd: '/', fontSize: 14, theme: 'dark', fontFamily: 'monospace' },
-      ],
-    }
-    render(<Sidebar />)
-    const region = screen.getByTestId('sidebar-scroll')
-    for (const cls of ['flex-1', 'min-h-0', 'overflow-y-auto']) expect(region.classList).toContain(cls)
-    expect(region).toContainElement(screen.getByTestId('ai-profiles'))
-    expect(region).toContainElement(screen.getByTestId('workspace-list'))
-    expect(region).toContainElement(screen.getByText('Terminals'))
-    const row = screen.getByTestId('terminal-tab-t1')
-    expect(region).toContainElement(row)
-    // No scroller of its own between the rows and the region: a nested one is what collapsed.
-    for (let el = row.parentElement; el && el !== region; el = el.parentElement) {
-      expect(el.className).not.toMatch(/overflow-(y-)?(auto|scroll)|flex-1/)
-    }
-    // The footer stays pinned below the region, so "+ Add Terminal" is always on screen.
-    const add = screen.getByText('+ Add Terminal')
-    expect(region).not.toContainElement(add)
-    expect(region.parentElement).toContainElement(add)
-  })
-
   it('renders terminal list from store', () => {
     mockState = {
       ...getDefaultState(),
@@ -250,23 +222,6 @@ describe('Sidebar', () => {
     render(<Sidebar />)
     fireEvent.click(screen.getByTitle('Settings'))
     expect(mockSetShowSettings).toHaveBeenCalledWith(false)
-  })
-
-  it('the globe button opens Lumopolis through the termpolis:openWorld window event', () => {
-    const onOpen = vi.fn()
-    window.addEventListener('termpolis:openWorld', onOpen)
-    try {
-      render(<Sidebar />)
-      const globe = screen.getByTitle('Lumopolis: Where AI Worlds Become Human Understanding (Ctrl+Shift+R)')
-      expect(globe).toHaveAttribute('aria-label', 'Open Lumopolis')
-      fireEvent.click(globe)
-      expect(onOpen).toHaveBeenCalledTimes(1)
-      // The labelled entry in the sidebar body opens it the same way.
-      fireEvent.click(screen.getByTestId('sidebar-lumopolis-entry'))
-      expect(onOpen).toHaveBeenCalledTimes(2)
-    } finally {
-      window.removeEventListener('termpolis:openWorld', onOpen)
-    }
   })
 
   it('collapse button calls setSidebarCollapsed', () => {

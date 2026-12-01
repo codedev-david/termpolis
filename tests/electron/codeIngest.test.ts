@@ -1,16 +1,14 @@
-import { describe, it, expect, vi, afterAll } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { execFileSync } from 'child_process'
-import { snapshotFromFiles } from '../../src/main/world/fileSnapshot'
 import {
   isIndexableCodeFile,
   chunkCode,
   ingestCode,
   discoverRepoFiles,
   runCodeIngest,
-  repoListingNotes,
   type CodeChunk,
   type CodeIngestDeps,
   type CodeIngestMemory,
@@ -88,29 +86,6 @@ describe('ingestCode', () => {
     const s2 = await ingestCode(deps) // idempotent re-run
     expect(s2.chunksWritten).toBe(0)
     expect(s2.chunksSkipped).toBe(2)
-  })
-
-  it('after a prune, re-asks the store: a chunk the prune left (or a failing prune) is skipped, the rest rewritten', async () => {
-    const file = Array.from({ length: 6 }, (_, i) => `export const v${i} = ${i}`).join('\n')
-    const written: CodeChunk[] = []
-    const kept = new Set<string>()
-    let asks = 0
-    const deps: CodeIngestDeps = {
-      listFiles: async () => ['src/a.ts'],
-      readFile: async () => file,
-      // First ask: nothing known (the file changed). After the prune: the store still holds the first chunk.
-      hasHashes: (hashes) => (++asks === 1 ? [] : hashes.filter((h) => kept.has(h))),
-      write: async (c) => { written.push(c) },
-      prunePath: async () => { throw new Error('store busy') },
-      chunkOptions: { maxLines: 2 },
-    }
-    const chunks = chunkCode('src/a.ts', file, { maxLines: 2 })
-    kept.add(chunks[0].hash)
-    const s = await ingestCode(deps)
-    expect(asks).toBe(2)
-    expect(s.chunksSkipped).toBe(1)
-    expect(s.chunksWritten).toBe(chunks.length - 1)
-    expect(written.map((c) => c.hash)).toEqual(chunks.slice(1).map((c) => c.hash))
   })
 
   it('returns zeroed stats when listFiles throws', async () => {
@@ -196,20 +171,6 @@ describe('ingestCode', () => {
   })
 })
 
-// Fixture git runs with no global or system config, so a developer's hooks path, templates or commit template never run.
-const gitConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-cfg-'))
-fs.writeFileSync(path.join(gitConfigDir, 'empty'), '')
-const hermeticEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(gitConfigDir, 'empty'), GIT_CONFIG_NOSYSTEM: '1' }
-afterAll(() => fs.rmSync(gitConfigDir, { recursive: true, force: true }))
-const git = (cwd: string, ...args: string[]): void => {
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, stdio: 'ignore', env: hermeticEnv })
-}
-const write = (root: string, rel: string, text = 'export const x = 1\n'): void => {
-  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
-  fs.writeFileSync(path.join(root, rel), text)
-}
-const relTo = (root: string, files: string[]): string[] => files.map((f) => path.relative(root, f).split(path.sep).join('/')).sort()
-
 describe('discoverRepoFiles + runCodeIngest (real git)', () => {
   it('lists git-tracked files of this repo', async () => {
     const files = await discoverRepoFiles(process.cwd())
@@ -227,207 +188,13 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
     }
   })
 
-  it('lists untracked files the ignore files allow, and names outside ASCII as written', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-'))
-    try {
-      git(root, 'init', '-q')
-      fs.writeFileSync(path.join(root, '.gitignore'), 'skipped/\n')
-      fs.writeFileSync(path.join(root, 'tracked.ts'), 'export const a = 1\n')
-      git(root, 'add', '-A')
-      fs.writeFileSync(path.join(root, 'new.ts'), 'export const b = 1\n')
-      fs.writeFileSync(path.join(root, 'café.ts'), 'export const c = 1\n')
-      fs.mkdirSync(path.join(root, 'skipped'))
-      fs.writeFileSync(path.join(root, 'skipped', 'x.ts'), 'export const d = 1\n')
-      const rel = (await discoverRepoFiles(root)).map((f) => path.relative(root, f).split(path.sep).join('/')).sort()
-      expect(rel).toEqual(['.gitignore', 'café.ts', 'new.ts', 'tracked.ts'])
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('recurses into submodules: their files are listed, the submodule folder itself is not', async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-sub-'))
-    try {
-      const lib = path.join(base, 'lib')
-      fs.mkdirSync(lib)
-      git(lib, 'init', '-q')
-      fs.writeFileSync(path.join(lib, 'util.ts'), 'export const u = 1\n')
-      git(lib, 'add', '-A')
-      git(lib, 'commit', '-q', '-m', 'lib')
-      const root = path.join(base, 'app')
-      fs.mkdirSync(root)
-      git(root, 'init', '-q')
-      fs.writeFileSync(path.join(root, 'main.ts'), 'export const m = 1\n')
-      git(root, 'submodule', 'add', '-q', lib, 'libs/shared')
-      const rel = (await discoverRepoFiles(root)).map((f) => path.relative(root, f).split(path.sep).join('/')).sort()
-      expect(rel).toEqual(['.gitmodules', 'libs/shared/util.ts', 'main.ts'])
-      // The submodule joins the nested list the file watcher keeps, so an edit inside it refreshes the map.
-      expect(repoListingNotes(root)?.nested).toEqual(['libs/shared'])
-    } finally {
-      fs.rmSync(base, { recursive: true, force: true })
-    }
-  })
-
-  it('never lists or ingests untracked dependency folders and virtual environments the ignore files miss', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-vendored-'))
-    try {
-      git(root, 'init', '-q')
-      // A root-only rule: the workspace package's own node_modules is not covered.
-      write(root, '.gitignore', '/node_modules\n')
-      write(root, 'src/app.ts')
-      git(root, 'add', '-A')
-      write(root, 'packages/x/node_modules/dep/index.js', 'export const DEPENDENCY_CODE = 1\n')
-      write(root, 'packages/x/index.ts')
-      // An older python -m venv writes no .gitignore inside.
-      write(root, '.venv/pyvenv.cfg', 'home = /usr/bin\n')
-      write(root, '.venv/lib/site.py', 'VENV_CODE = 1\n')
-      write(root, 'env/pyvenv.cfg', 'home = /usr/bin\n')
-      write(root, 'env/lib/other.py', 'VENV_CODE = 2\n')
-      write(root, '.tox/py311/lib/t.py', 'VENV_CODE = 3\n')
-      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['.gitignore', 'packages/x/index.ts', 'src/app.ts'])
-
-      const writes: string[] = []
-      await runCodeIngest({ hasHash: () => false, write: async (i) => { writes.push(i.content); return undefined } }, { repoRoot: root })
-      expect(writes.length).toBeGreaterThan(0)
-      expect(writes.some((w) => w.includes('DEPENDENCY_CODE') || w.includes('VENV_CODE'))).toBe(false)
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('WP4a #63: never lists or ingests a committed dependency folder or virtual environment; committed build output stays', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-committed-'))
-    try {
-      git(root, 'init', '-q')
-      write(root, 'src/app.ts')
-      write(root, 'node_modules/dep/index.js', 'export const DEPENDENCY_CODE = 1\n')
-      write(root, 'packages/x/node_modules/lib/index.js', 'export const DEPENDENCY_CODE = 2\n')
-      write(root, 'py/pyvenv.cfg', 'home = /usr/bin\n')
-      write(root, 'py/lib/site.py', 'VENV_CODE = 1\n')
-      write(root, 'web/jquery.min.js', 'var DEPENDENCY_CODE = 3\n')
-      write(root, 'build/linux/after-install.sh', 'echo BUILD_RESOURCE\n')
-      // Third-party code and a generated report, committed: not the project's own (review m3).
-      write(root, 'vendor/lib/v.go', 'package lib // DEPENDENCY_CODE 4\n')
-      write(root, 'coverage/lcov-report/sorter.js', 'var DEPENDENCY_CODE = 5\n')
-      git(root, 'add', '-A', '-f')
-      git(root, 'commit', '-q', '-m', 'committed')
-      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['build/linux/after-install.sh', 'src/app.ts'])
-
-      const writes: string[] = []
-      await runCodeIngest({ hasHash: () => false, write: async (i) => { writes.push(i.content); return undefined } }, { repoRoot: root })
-      expect(writes.some((w) => w.includes('BUILD_RESOURCE'))).toBe(true)
-      expect(writes.some((w) => w.includes('DEPENDENCY_CODE') || w.includes('VENV_CODE'))).toBe(false)
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('lists a nested repository that is not a submodule with its own git, under the same rules', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-nested-'))
-    try {
-      git(root, 'init', '-q')
-      write(root, 'src/app.ts')
-      git(root, 'add', '-A')
-      const sdk = path.join(root, 'tools', 'sdk')
-      fs.mkdirSync(sdk, { recursive: true })
-      git(sdk, 'init', '-q')
-      write(sdk, 'index.ts')
-      git(sdk, 'add', '-A')
-      git(sdk, 'commit', '-q', '-m', 'sdk')
-      write(sdk, 'new.ts')
-      write(sdk, 'node_modules/dep/index.js')
-      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['src/app.ts', 'tools/sdk/index.ts', 'tools/sdk/new.ts'])
-      expect(repoListingNotes(root)).toEqual({ nestedCapped: false, unreadable: [], nested: ['tools/sdk'] })
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('never maps or ingests a worktree of this same repository twice: .worktrees, .claude/worktrees, or any other name', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-worktrees-'))
-    try {
-      git(root, 'init', '-q')
-      write(root, 'src/app.ts', 'export const ONLY_ONCE = 1\n')
-      git(root, 'add', '-A')
-      git(root, 'commit', '-q', '-m', 'app')
-      // No .gitignore names them: the skip list catches the first two, the worktree check (a .git file into this
-      // repository's own git folder) the third.
-      git(root, 'worktree', 'add', '-q', '-b', 'a', '.worktrees/x')
-      git(root, 'worktree', 'add', '-q', '-b', 'b', '.claude/worktrees/y')
-      git(root, 'worktree', 'add', '-q', '-b', 'c', 'wt/feat')
-      write(root, 'wt/feat/src/extra.ts')
-      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['src/app.ts'])
-      expect(repoListingNotes(root)?.nested).toEqual([])
-      const writes: string[] = []
-      await runCodeIngest({ hasHash: () => false, write: async (i) => { writes.push(i.content); return undefined } }, { repoRoot: root })
-      expect(writes.filter((w) => w.includes('ONLY_ONCE'))).toHaveLength(1)
-      // The world host's listing (the same shared code, its own git spawns) maps it once too.
-      expect((await snapshotFromFiles(root, { read: (p) => fs.promises.readFile(p, 'utf8') })).files).toEqual(['src/app.ts'])
-      // A .git file that cannot be read is left to git, which still knows the worktree.
-      const realRead = fs.promises.readFile
-      const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) =>
-        String(p).endsWith('.git') ? Promise.reject(new Error('unreadable')) : (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)) as typeof fs.promises.readFile)
-      try {
-        expect(relTo(root, await discoverRepoFiles(root))).toEqual(['src/app.ts'])
-        expect(spy.mock.calls.some((c) => String(c[0]).endsWith('.git'))).toBe(true)
-      } finally {
-        spy.mockRestore()
-      }
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('still maps a separate repository checked out with a .git file pointing elsewhere (a submodule-style gitdir)', async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-gitfile-'))
-    try {
-      const root = path.join(base, 'app')
-      fs.mkdirSync(root)
-      git(root, 'init', '-q')
-      write(root, 'src/app.ts')
-      git(root, 'add', '-A')
-      git(root, 'commit', '-q', '-m', 'app')
-      git(root, 'init', '-q', '--separate-git-dir', path.join(base, 'lib-git'), 'lib')
-      expect(fs.statSync(path.join(root, 'lib', '.git')).isFile()).toBe(true)
-      write(root, 'lib/util.ts')
-      git(path.join(root, 'lib'), 'add', '-A')
-      git(path.join(root, 'lib'), 'commit', '-q', '-m', 'lib')
-      expect(relTo(root, await discoverRepoFiles(root))).toEqual(['lib/util.ts', 'src/app.ts'])
-      expect(repoListingNotes(root)?.nested).toEqual(['lib'])
-      expect((await snapshotFromFiles(root, { read: (p) => fs.promises.readFile(p, 'utf8') })).files).toEqual(['lib/util.ts', 'src/app.ts'])
-    } finally {
-      fs.rmSync(base, { recursive: true, force: true })
-    }
-  })
-
-  it('finds a submodule from the repository top when the folder mapped is a subfolder', async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-subfolder-'))
-    try {
-      const lib = path.join(base, 'lib')
-      fs.mkdirSync(lib)
-      git(lib, 'init', '-q')
-      write(lib, 'util.ts')
-      git(lib, 'add', '-A')
-      git(lib, 'commit', '-q', '-m', 'lib')
-      const root = path.join(base, 'app')
-      fs.mkdirSync(root)
-      git(root, 'init', '-q')
-      write(root, 'services/a.ts')
-      git(root, 'submodule', 'add', '-q', lib, 'services/vendor-lib')
-      const services = path.join(root, 'services')
-      expect(relTo(services, await discoverRepoFiles(services))).toEqual(['a.ts', 'vendor-lib/util.ts'])
-    } finally {
-      fs.rmSync(base, { recursive: true, force: true })
-    }
-  })
-
   it('indexes a tiny git repo end-to-end and never indexes .env', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'code-ingest-'))
     try {
-      git(root, 'init', '-q')
+      execFileSync('git', ['init', '-q'], { cwd: root })
       fs.writeFileSync(path.join(root, 'a.ts'), 'export const x = 1\n')
       fs.writeFileSync(path.join(root, '.env'), 'SECRET=abc\n') // must be skipped
-      git(root, 'add', '-A')
+      execFileSync('git', ['add', '-A'], { cwd: root })
 
       const seen = new Set<string>()
       const writes: Parameters<CodeIngestMemory['write']>[0][] = []
@@ -447,9 +214,9 @@ describe('discoverRepoFiles + runCodeIngest (real git)', () => {
   it('tags code chunks with the repo project slug', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'code-ingest-proj-'))
     try {
-      git(root, 'init', '-q')
+      execFileSync('git', ['init', '-q'], { cwd: root })
       fs.writeFileSync(path.join(root, 'a.ts'), 'export const x = 1\n')
-      git(root, 'add', '-A')
+      execFileSync('git', ['add', '-A'], { cwd: root })
 
       const writes: Parameters<CodeIngestMemory['write']>[0][] = []
       const memory: CodeIngestMemory = {

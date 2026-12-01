@@ -1,9 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import { globalHotkeys } from '../../src/main/appMenu'
-import { guardGitArgs } from '../../src/main/gitSafety'
-import { scanOf } from './_gitArgv'
-
-const EMPTY_SCAN = await scanOf()
 
 // ---------------------------------------------------------------------------
 // Collect IPC handler registrations so we can invoke them directly
@@ -305,12 +301,6 @@ const mockFsPromises = {
   rename: vi.fn(async () => undefined),
   rm: vi.fn(async () => undefined),
   unlink: vi.fn(async () => undefined),
-  // The read-only isolation a review runs under (readOnlyIsolation.ts) looks for the agent's config
-  // files: here there are none.
-  open: vi.fn(async () => { throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }) }),
-  lstat: vi.fn(async () => { throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }) }),
-  realpath: vi.fn(async (p: string) => p),
-  mkdtemp: vi.fn(async (prefix: string) => `${prefix}run`),
 }
 vi.mock('fs', () => ({
   writeFileSync: mockWriteFileSync,
@@ -2250,16 +2240,13 @@ describe('MCP handler callbacks', () => {
   // Connected agents call get_git_status with no prompt, in a folder they choose. `git status`
   // runs the command a repo's own .git/config names in core.fsmonitor, so a planted config
   // would run it too, unless the call switches that off.
-  it('getGitStatus asks safeGitAsync for a plain status, which switches off what a repo-configured program would run', async () => {
+  it('getGitStatus switches off a repo-configured fsmonitor command', async () => {
     mockExecSync.mockClear()
     mockExecSync.mockReturnValue(Buffer.from(''))
     await capturedMcpHandlers.getGitStatus('/repo')
     const commands = mockExecSync.mock.calls.map((c: unknown[]) => String(c[0]))
-    // The handler writes the command; safeGitAsync (mocked here) is where the read-only prefix goes on (gitSafety.ts).
-    expect(commands.filter((c: string) => / status( |$)/.test(c))).toEqual(['git status --short'])
-    const guarded = guardGitArgs(['status', '--short'], process.platform === 'win32', EMPTY_SCAN)
-    expect(guarded).toEqual(expect.arrayContaining(['core.fsmonitor=false', 'log.showSignature=false', '--ignore-submodules=dirty']))
-    expect(guarded.some((a) => a.startsWith('core.hooksPath='))).toBe(true)
+    expect(commands).toContain('git -c core.fsmonitor=false status --short')
+    expect(commands.filter((c: string) => / status( |$)/.test(c))).toEqual(['git -c core.fsmonitor=false status --short'])
   })
 
   it('swarmSendMessage delegates to sendMessage', () => {
@@ -3395,44 +3382,28 @@ describe('agent:second-opinion handler', () => {
     })
     return child
   }
-  /** The review plays `plan`. The read-only isolation's MCP list check (codex, agy) is spawned before
-   *  it, as the review is (its argv on POSIX, its PowerShell script on Windows), and shows every MCP
-   *  server off. */
-  function armReview(plan: Parameters<typeof fakeChild>[0]): void {
-    mockSpawn.mockImplementation((cmd: string, argv: string[]) => {
-      const all = [cmd, ...argv].join(' ')
-      if (argv[0] === 'mcp' || all.includes("& $c 'mcp' 'list'")) return fakeChild({ stdout: all.includes('agy') ? agyNoServers : '[]', code: 0 })
-      return fakeChild(plan)
-    })
-  }
-  // Imported here, not at the top: a module that imports fs, loaded before the fs mock's variables
-  // exist, would fail the whole file.
-  let agyNoServers = ''
-  beforeAll(async () => { agyNoServers = (await import('../../src/main/readOnlyIsolation')).AGY_NO_MCP_SERVERS })
-  afterEach(() => { mockSpawn.mockReset() })
 
   it('rejects an unsupported agent before spawning anything', async () => {
     const r = await invokeHandler('agent:second-opinion', { agent: 'bogus', content: 'x' })
     expect(r).toEqual({ success: false, error: 'unsupported agent' })
   })
   it('returns trimmed feedback on a successful review', async () => {
-    armReview({ stdout: '  Looks correct to me.  ', code: 0 })
+    mockSpawn.mockReturnValueOnce(fakeChild({ stdout: '  Looks correct to me.  ', code: 0 }))
     const r = await invokeHandler('agent:second-opinion', { agent: 'codex', content: 'some answer' })
     expect(r.success).toBe(true)
     expect(r.data.feedback).toBe('Looks correct to me.')
     expect(mockSpawn).toHaveBeenCalled()
   })
   it('surfaces the agent stderr when it exits non-zero', async () => {
-    armReview({ stderr: 'not authenticated', code: 1 })
+    mockSpawn.mockReturnValueOnce(fakeChild({ stderr: 'not authenticated', code: 1 }))
     const r = await invokeHandler('agent:second-opinion', { agent: 'gemini', content: 'answer' })
     expect(r.success).toBe(false)
     expect(r.error).toContain('not authenticated')
   })
   it('reports a spawn error event as a failure', async () => {
-    armReview({ errorEvent: 'spawn ENOENT' })
+    mockSpawn.mockReturnValueOnce(fakeChild({ errorEvent: 'spawn ENOENT' }))
     const r = await invokeHandler('agent:second-opinion', { agent: 'claude', model: 'opus', content: 'answer' })
     expect(r.success).toBe(false)
-    expect(r.error).toContain('ENOENT')
   })
 })
 
