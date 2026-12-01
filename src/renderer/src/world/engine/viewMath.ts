@@ -20,8 +20,6 @@ export function fogDensity(themeDensity: number, overviewDist: number, open: boo
   return Math.min(themeDensity, FOG_REACH / overviewDist) * (open ? OPEN_FOG : 1)
 }
 
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const norm = (a: V3): V3 => {
   const l = Math.hypot(a[0], a[1], a[2])
@@ -52,10 +50,14 @@ export function fitDistance(points: V3[], target: V3, dir: V3, fovDeg: number, a
   const { r, u, d } = basis(dir)
   const { tanH, tanV } = halfTangents(fovDeg, aspect, margin)
   let dist = minDist
+  // The arithmetic of sub and dot written out: nothing is made per point, as the overview of a city of thousands of
+  // parts is fitted on every resize of a pane drag, and its garbage was collected inside the resize.
   for (const p of points) {
-    const rel = sub(p, target)
-    const toward = dot(rel, d) // how far the point stands out toward the camera
-    dist = Math.max(dist, Math.abs(dot(rel, r)) / tanH + toward, Math.abs(dot(rel, u)) / tanV + toward)
+    const x = p[0] - target[0]
+    const y = p[1] - target[1]
+    const z = p[2] - target[2]
+    const toward = x * d[0] + y * d[1] + z * d[2] // how far the point stands out toward the camera
+    dist = Math.max(dist, Math.abs(x * r[0] + y * r[1] + z * r[2]) / tanH + toward, Math.abs(x * u[0] + y * u[1] + z * u[2]) / tanV + toward)
   }
   return dist
 }
@@ -80,10 +82,12 @@ export function fitView(points: V3[], dir: V3, fovDeg: number, aspect: number, m
     let y0 = Infinity
     let y1 = -Infinity
     for (const p of points) {
-      const rel = sub(p, target)
-      const depth = Math.max(1e-6, dist - dot(rel, d))
-      const x = dot(rel, r) / (depth * tanH)
-      const y = dot(rel, u) / (depth * tanV)
+      const px = p[0] - target[0] // sub and dot written out, as in fitDistance
+      const py = p[1] - target[1]
+      const pz = p[2] - target[2]
+      const depth = Math.max(1e-6, dist - (px * d[0] + py * d[1] + pz * d[2]))
+      const x = (px * r[0] + py * r[1] + pz * r[2]) / (depth * tanH)
+      const y = (px * u[0] + py * u[1] + pz * u[2]) / (depth * tanV)
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
     }
     const sx = ((x0 + x1) / 2) * dist * tanH
@@ -568,6 +572,84 @@ export const FOG_RATE = at60(2 / 60)
 /** The camera's glide after a hand lets go (OrbitControls damping): the 0.05 of what is left that its default spends a frame at 60 fps. */
 export const CONTROLS_DAMPING_RATE = at60(0.05)
 
+/**
+ * How far the camera may move between frames and still be at rest (look plan A2.1, Round 15). The frame loop finds the
+ * camera's motion from its pose (poseMoved), never from OrbitControls' update(): that answers true, and fires its
+ * change, whenever the target is not exactly where its last update left it, and every update clamps the target
+ * (clampLength, a divide and a multiply by its length), which at some targets (the overview's) moves it by a rounding
+ * error each time. The camera stood still and the frame loop never slept.
+ * POSE_STILL, for the camera's position and its target, in world units: OrbitControls' own threshold for the position
+ * (the square root of its EPS, 1e-6). The camera comes no closer to its target than its minDistance, 6 units, where the
+ * view's height spans 2 * 6 * tan(27.5 deg) = 6.25 units at the base 55 degree field: a pixel of the tallest view drawn
+ * (2880 px) is 0.0022 units there, so a move under POSE_STILL is under half a pixel. The clamp's rounding, at the
+ * scene's coordinates (under a few thousand units), is near 1e-13, ten orders of magnitude below.
+ */
+export const POSE_STILL = 1e-3
+/** For the camera's turn, in radians: a pixel of that view spans 0.96 rad / 2880 = 3.3e-4 rad, so under a third of one. */
+export const TURN_STILL = 1e-4
+/** For its zoom, a share of the zoom: a millionth of the picture's scale, under a pixel of a view under a million pixels across. */
+export const ZOOM_STILL = 1e-6
+
+interface XYZ { x: number; y: number; z: number }
+/** A camera's pose: its position, the point it looks at, its turn (a unit quaternion) and its zoom. */
+export interface CameraPose { pos: XYZ; target: XYZ; turn: XYZ & { w: number }; zoom: number }
+
+const distSq = (a: XYZ, b: XYZ): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2
+
+/**
+ * Whether the camera moved from `from` to `to`: its position or target by more than POSE_STILL, its turn by more than
+ * TURN_STILL, or its zoom by more than ZOOM_STILL of it. The turn as OrbitControls measures it: 8 * (1 - |q1.q2|) is
+ * the angle squared, for small angles. `scale`: the move counted that many times over (stillWatch's glide still to
+ * come; 0 counts nothing). A pose with a NaN in it (none yet) has always moved.
+ */
+export function poseMoved(from: CameraPose, to: CameraPose, scale = 1): boolean {
+  const turned = 8 * (1 - Math.abs(from.turn.x * to.turn.x + from.turn.y * to.turn.y + from.turn.z * to.turn.z + from.turn.w * to.turn.w))
+  const k = scale * scale
+  return (
+    !(distSq(from.pos, to.pos) * k <= POSE_STILL * POSE_STILL) ||
+    !(distSq(from.target, to.target) * k <= POSE_STILL * POSE_STILL) ||
+    !(turned * k <= TURN_STILL * TURN_STILL) ||
+    !(Math.abs(to.zoom - from.zoom) * scale <= to.zoom * ZOOM_STILL)
+  )
+}
+
+/** A pose not yet seen: it has always moved (poseMoved). */
+const noPose = (): CameraPose => ({ pos: { x: NaN, y: NaN, z: NaN }, target: { x: NaN, y: NaN, z: NaN }, turn: { x: NaN, y: NaN, z: NaN, w: NaN }, zoom: NaN })
+
+/** Puts a copy of `now` in `into` (the caller's vectors move on). */
+export function keepPose(into: CameraPose, now: CameraPose): void {
+  into.pos = { x: now.pos.x, y: now.pos.y, z: now.pos.z }
+  into.target = { x: now.target.x, y: now.target.y, z: now.target.z }
+  into.turn = { x: now.turn.x, y: now.turn.y, z: now.turn.z, w: now.turn.w }
+  into.zoom = now.zoom
+}
+
+/**
+ * The frame loop's watch on the camera: whether its pose now has moved (poseMoved) from the pose it was last found
+ * moving at, which it then becomes. Measured from there, not from the last frame, so a drift too small to count frame
+ * by frame still counts once it adds up. The first pose has always moved.
+ * And whether what is left of a glide would still move it. OrbitControls' damping spends a share f of what is left of
+ * the glide on each update, so after a step s of it s (1 - f) / f is left, all of it spent over the updates to come.
+ * `tail` is that (1 - f) / f for the frame loop's own update, and `from` the pose just before that update (0 and none:
+ * no update, nothing to come): the update's own step counted `tail` times over is what is left, and the camera is moving
+ * while that is past the thresholds too. Without it the loop slept once the glide's steps were small, with more than
+ * half a pixel of it unspent: the camera stopped short, and the next wake's update (a long time since the last, so a
+ * share near 1) spent it in one jump. Only that update's step is counted so: a move made anywhere else (a wheel's
+ * dolly, which OrbitControls applies whole, a position written outright) has no glide after it, and counted `tail`
+ * times over it kept a camera already at rest moving for a frame. Those count once, in the move from the pose last
+ * found moving; and whatever glide is left when they come, the loop's next update spends a share of, so its step
+ * counts it.
+ */
+export function stillWatch(): (now: CameraPose, tail?: number, from?: CameraPose) => boolean {
+  const at = noPose()
+  return (now, tail = 0, from = now) => {
+    const gliding = tail > 0 && poseMoved(from, now, tail)
+    if (!gliding && !poseMoved(at, now)) return false
+    keepPose(at, now)
+    return true
+  }
+}
+
 /** Whether two free areas are the same to within half a pixel on every side. */
 export function sameArea(a: FreeArea, b: FreeArea): boolean {
   return Math.abs(a.left - b.left) < 0.5 && Math.abs(a.top - b.top) < 0.5 && Math.abs(a.right - b.right) < 0.5 && Math.abs(a.bottom - b.bottom) < 0.5
@@ -632,12 +714,12 @@ const unit = (a: V3): V3 => {
  * The overview's direction (from the city toward the camera) in a landscape view: from ahead of the
  * city and a little to its right, about 35 degrees up.
  */
-export const OVERVIEW_DIR: V3 = unit([0.24, 0.72, 1])
+export const OVERVIEW_DIR: V3 = Object.freeze(unit([0.24, 0.72, 1])) as unknown as V3
 /**
  * The overview's direction in a portrait view: the same bearing, about 57 degrees up, so the city's
  * depth spreads over the picture's height instead of lying in a flat band across it.
  */
-export const PORTRAIT_DIR: V3 = unit([0.24, 1.6, 1])
+export const PORTRAIT_DIR: V3 = Object.freeze(unit([0.24, 1.6, 1])) as unknown as V3
 /** A portrait overview turns the city a quarter only when its ground is this much wider across than deep. */
 export const TURN_RATIO = 1.05
 /** A portrait overview stays portrait up to this aspect, so a small resize near square does not flip it. */
@@ -647,33 +729,51 @@ export const PORTRAIT_HOLD = 1.1
 export interface OverviewDir { dir: V3; portrait: boolean; turned: boolean }
 
 /**
- * The direction the overview looks from, for a fit area of this width-to-height and a city covering
- * the `ground` points (x, z). A landscape area (aspect 1 or more) gets OVERVIEW_DIR, untouched. A
- * portrait one (under 1; under PORTRAIT_HOLD once `wasPortrait`) looks down more steeply
- * (PORTRAIT_DIR), and turns a quarter (the camera moves 90 degrees round the city, toward +x) when the
- * city's ground is wider across the picture than deep into it by more than TURN_RATIO, so its longest
- * side runs up the screen. The turn depends only on the ground, never on the camera, so it holds
- * from frame to frame and through any resize that keeps the view portrait.
+ * Whether a portrait overview turns a city covering the `ground` points (x, z) a quarter: when its ground is wider
+ * across the picture (seen from PORTRAIT_DIR) than deep into it by more than TURN_RATIO. It depends only on the ground,
+ * never on the camera or the view's size, so the renderer works it out once per draw, not on every resize: a pane
+ * drag's resizes each walked every ground point twice for it (5 to 14 ms of a resize on a Windows runner, and the
+ * garbage of it collected there, up to 20 ms).
  */
-export function overviewDir(aspect: number, ground: ReadonlyArray<readonly [number, number]>, wasPortrait = false): OverviewDir {
-  const portrait = Number.isFinite(aspect) && aspect > 0 && aspect < (wasPortrait ? PORTRAIT_HOLD : 1)
-  if (!portrait) return { dir: OVERVIEW_DIR, portrait: false, turned: false }
+export function groundTurns(ground: ReadonlyArray<readonly [number, number]>): boolean {
   const d = PORTRAIT_DIR
   const flat = Math.hypot(d[0], d[2])
-  const extent = (ax: number, az: number): number => {
-    let lo = Infinity
-    let hi = -Infinity
-    for (const [x, z] of ground) {
-      const v = (x * ax + z * az) / flat
-      lo = Math.min(lo, v)
-      hi = Math.max(hi, v)
-    }
-    return ground.length > 0 ? hi - lo : 0
-  }
   // On the ground, `deep` runs from the camera's side of the city to the far side (up the picture),
   // `across` from left to right.
-  const turned = extent(d[2], -d[0]) > extent(d[0], d[2]) * TURN_RATIO
-  return { dir: turned ? [d[2], d[1], -d[0]] : d, portrait: true, turned }
+  let deepLo = Infinity
+  let deepHi = -Infinity
+  let acrossLo = Infinity
+  let acrossHi = -Infinity
+  for (let i = 0; i < ground.length; i++) {
+    const x = ground[i][0]
+    const z = ground[i][1]
+    const deep = (x * d[0] + z * d[2]) / flat
+    const across = (x * d[2] - z * d[0]) / flat
+    if (deep < deepLo) deepLo = deep
+    if (deep > deepHi) deepHi = deep
+    if (across < acrossLo) acrossLo = across
+    if (across > acrossHi) acrossHi = across
+  }
+  // With no ground both extents are -Infinity, and nothing turns.
+  return acrossHi - acrossLo > (deepHi - deepLo) * TURN_RATIO
+}
+
+const LANDSCAPE_VIEW: OverviewDir = Object.freeze({ dir: OVERVIEW_DIR, portrait: false, turned: false })
+const PORTRAIT_VIEW: OverviewDir = Object.freeze({ dir: PORTRAIT_DIR, portrait: true, turned: false })
+const TURNED_VIEW: OverviewDir = Object.freeze({ dir: Object.freeze([PORTRAIT_DIR[2], PORTRAIT_DIR[1], -PORTRAIT_DIR[0]]) as unknown as V3, portrait: true, turned: true })
+
+/**
+ * The direction the overview looks from, for a fit area of this width-to-height and a city whose ground `turns`
+ * (groundTurns). A landscape area (aspect 1 or more) gets OVERVIEW_DIR, untouched. A portrait one (under 1; under
+ * PORTRAIT_HOLD once `wasPortrait`) looks down more steeply (PORTRAIT_DIR), and turns a quarter (the camera moves 90
+ * degrees round the city, toward +x) when the city's ground is wider across the picture than deep into it, so its
+ * longest side runs up the screen. The turn holds from frame to frame and through any resize that keeps the view
+ * portrait. Each answer is one of three fixed (frozen) ones: a resize makes nothing.
+ */
+export function overviewDir(aspect: number, turns: boolean, wasPortrait = false): OverviewDir {
+  const portrait = Number.isFinite(aspect) && aspect > 0 && aspect < (wasPortrait ? PORTRAIT_HOLD : 1)
+  if (!portrait) return LANDSCAPE_VIEW
+  return turns ? TURNED_VIEW : PORTRAIT_VIEW
 }
 
 /** A ground offset (x, z) turned the same quarter as a turned overview (overviewDir). */
