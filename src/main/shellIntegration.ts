@@ -101,6 +101,17 @@ export const CONT_MARK = CONT_MARK_HEAD + ';2\x07'
 export const BUF_MARK_HEAD = MARK_OSC + 'b'.repeat(PROMPT_NONCE_CHARS)
 /** A buffer mark's suffix: the cursor and the line's length, each up to six digits. */
 const BUF_SUFFIX = /^;B;\d{1,6};\d{1,6}$/
+/** The chord the switch sends to ask PSReadLine for its line (HOLD-C R8, the key-handler slice): the integration binds it to a handler
+ *  that reports the line's cursor and length as a buffer mark and changes nothing in it. No PSReadLine binds it by default and no keyboard
+ *  layout types it; Termpolis binds it only where the person has bound nothing to it. */
+export const BUFFER_CHORD = 'Ctrl+Alt+Shift+F12'
+/** The same chord as a PTY carries it (xterm's encoding: F12, modifier 8 = 1 + Shift + Alt + Ctrl). On every OS and edit mode the
+ *  real-PTY chord rows cover, bound or not, it leaves the line byte for byte as it was (tests/electron/accountsChooserE2eMock.test.ts):
+ *  Windows PowerShell 5.1 with PSReadLine 2.0.0 and 2.4.5 and pwsh 7 on Windows, pwsh 7 on Linux and macOS, Emacs and Vi mode (runs
+ *  46723527479 and 46725479412). */
+export const BUFFER_CHORD_KEYS = '\x1b[24;8~'
+/** BUFFER_CHORD's parts, lower case and sorted, as the integration compares a bound key's. */
+const BUFFER_CHORD_PARTS = BUFFER_CHORD.toLowerCase().split('+').sort().join('+')
 /** The start of one, cut short. */
 const BUF_SUFFIX_OPEN = /^;B(;\d{0,6}(;\d{0,6})?)?$/
 /** The shells whose integration prints the mark at the end of each prompt (HOLD-C R5 H5-2): an unknown shell has no integration, and cmd
@@ -113,12 +124,14 @@ const CONTROL = /[\x00-\x1f\x7f-\x9f]/
 /** The longest mark held across chunks while it may still be one (a mark can carry the last line of its prompt). */
 const MARK_HOLD_MAX = 4096
 
-/** A verified prompt mark found in the output: where, its length, whether its shell prints accepted marks (`;H`), and the last line of
- *  the prompt it ends, as the shell drew it (`;H;<tail>`, HOLD-C R7 H7-1), null where the mark carries none. */
+/** A verified prompt mark found in the output: where, its length, whether its shell prints accepted marks (`;H`), whether its line
+ *  reader answers BUFFER_CHORD with a buffer mark (`;HB`, PowerShell's, HOLD-C R8 key-handler slice), and the last line of the prompt it
+ *  ends, as the shell drew it (`;H;<tail>` or `;HB;<tail>`, HOLD-C R7 H7-1), null where the mark carries none. */
 export interface FoundMark {
   at: number
   len: number
   hooked: boolean
+  buffer: boolean
   tail: string | null
 }
 
@@ -128,10 +141,15 @@ export function lastPromptMark(raw: string): FoundMark | null {
   if (at < 0) return null
   let i = at + PROMPT_MARK_HEAD.length
   let hooked = false
+  let buffer = false
   let tail: string | null = null
   if (raw.startsWith(';H', i)) {
     hooked = true
     i += 2
+    if (raw[i] === 'B') {
+      buffer = true
+      i++
+    }
     if (raw[i] === ';') {
       const bel = raw.indexOf('\x07', i)
       const st = raw.indexOf('\x1b\\', i)
@@ -143,7 +161,7 @@ export function lastPromptMark(raw: string): FoundMark | null {
     }
   }
   const len = i - at + (raw[i] === '\x07' ? 1 : raw.startsWith('\x1b\\', i) ? 2 : 0)
-  return { at, len, hooked, tail }
+  return { at, len, hooked, buffer, tail }
 }
 
 /** The latest verified buffer mark in `raw` (HOLD-C R8): where, and the cursor and the line's length it says; null for none. */
@@ -193,12 +211,15 @@ function markKind(body: string, nonce: string | null): MarkKind | null {
   if (nonce === null || !body.startsWith(nonce)) return null
   const s = body.slice(nonce.length)
   if (s === '') return { kind: 'prompt', hooked: false }
-  if (s === ';H' || (s.startsWith(';H;') && !CONTROL.test(s.slice(3)))) return { kind: 'prompt', hooked: true }
+  if (s === ';H' || s === ';HB' || (tailed(s) && !CONTROL.test(s.slice(s.indexOf(';', 1) + 1)))) return { kind: 'prompt', hooked: true }
   if (s === ';C') return { kind: 'accepted' }
   if (s === ';2') return { kind: 'continuation' }
   if (BUF_SUFFIX.test(s)) return { kind: 'buffer' }
   return null
 }
+
+/** Whether a hooked prompt mark's suffix carries its prompt's last line: `;H;<tail>`, or `;HB;<tail>`. */
+const tailed = (s: string): boolean => s.startsWith(';H;') || s.startsWith(';HB;')
 
 /** Whether an unended body may still become a mark's: a start of the nonce, or the nonce and a start of a suffix. */
 function mayBeMark(body: string, nonce: string): boolean {
@@ -206,7 +227,7 @@ function mayBeMark(body: string, nonce: string): boolean {
   if (!body.startsWith(nonce)) return false
   const s = body.slice(nonce.length)
   if (s.length <= 2) return ';H'.startsWith(s) || ';C'.startsWith(s) || ';2'.startsWith(s) || ';B'.startsWith(s)
-  return (s.startsWith(';H;') && !CONTROL.test(s.slice(3))) || BUF_SUFFIX_OPEN.test(s)
+  return s === ';HB' || (tailed(s) && !CONTROL.test(s.slice(s.indexOf(';', 1) + 1))) || BUF_SUFFIX_OPEN.test(s)
 }
 
 /** Checks the prompt marks in a terminal's output against its shell's `nonce` (null: a shell given none, whose every mark is void). Each
@@ -362,9 +383,15 @@ if (-not $global:__termpolis_wrapped) {
     $h = ''
     if ("\${function:PSConsoleHostReadLine}".Contains('__termpolis_inner_readline')) {
       $h = ';H'
+      # ";HB" while the buffer chord is still the handler below's (HOLD-C R8 key-handler slice): the switch sends it only then.
+      if ($global:__termpolis_bk) {
+        $en = $global:Error.Count
+        try { if ((__termpolis_chord_owner) -eq 'TermpolisBuffer') { $h = ';HB' } } catch { }
+        while ($global:Error.Count -gt $en) { $global:Error.RemoveAt(0) }
+      }
       try {
         $t = "$rendered".Split([char]10)[-1] -replace '\\x1b\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\)', '' -replace '\\x1b\\[[0-?]*[ -/]*[@-~]', '' -replace '[\\x00-\\x1f\\x7f-\\x9f]', ''
-        if ($t.Length -le 1000) { $h = ";H;$t" }
+        if ($t.Length -le 1000) { $h = "$h;$t" }
       } catch { }
     }
     return "$rendered$([char]27)]7378;$script:__termpolis_pn$h$([char]7)"
@@ -379,6 +406,36 @@ if (-not $global:__termpolis_wrapped) {
       $line
     }
   }
+  # The buffer report (HOLD-C R8, the key-handler slice). PSReadLine 2.2 and later draws a prediction after the cursor that nothing on
+  # the screen tells from the line, so the switch asks PSReadLine itself: a handler on a chord no one presses writes the line's cursor
+  # and length as a buffer mark, under the prompt's nonce, and changes nothing in the line. Bound only where PowerShell runs in full
+  # language, PSReadLine is loaded and nothing is bound to the chord already (the person's binding is never replaced); the prompt mark
+  # says ";HB" only while the chord is still this handler's. It adds nothing to $Error and runs no program ($LASTEXITCODE stays).
+  $global:__termpolis_bk = $false
+  $__termpolis_en = $global:Error.Count
+  try {
+    if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path Function:\\PSConsoleHostReadLine) -and
+        (Get-Command Set-PSReadLineKeyHandler -ErrorAction Ignore) -and (Get-Command Get-PSReadLineKeyHandler -ErrorAction Ignore)) {
+      # Which handler the chord is bound to ($null: none), its key's parts compared in any order and any case.
+      function global:__termpolis_chord_owner {
+        foreach ($k in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore)) {
+          if (((("$($k.Key)".ToLowerInvariant().Split('+')) | Sort-Object) -join '+') -eq '${BUFFER_CHORD_PARTS}') { return "$($k.Function)" }
+        }
+        return $null
+      }
+      if ($null -eq (__termpolis_chord_owner)) {
+        Set-PSReadLineKeyHandler -Chord '${BUFFER_CHORD}' -BriefDescription TermpolisBuffer -Description 'Termpolis: reports the line''s cursor and length' -ScriptBlock {
+          $l = $null
+          $c = $null
+          [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$l, [ref]$c)
+          [Console]::Write("$([char]27)]7378;$script:__termpolis_pn;B;$c;$($l.Length)$([char]7)")
+        }
+        $global:__termpolis_bk = (__termpolis_chord_owner) -eq 'TermpolisBuffer'
+      }
+    }
+  } catch { $global:__termpolis_bk = $false }
+  while ($global:Error.Count -gt $__termpolis_en) { $global:Error.RemoveAt(0) }
+  Remove-Variable __termpolis_en -ErrorAction SilentlyContinue
   # lumopolis [folder]: opens the Lumopolis pane on a folder (this one by default). A lumopolis of the
   # person's own, from their profile, is left alone.
   if (-not (Test-Path Function:\\lumopolis)) {

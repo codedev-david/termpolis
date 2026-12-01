@@ -37,7 +37,7 @@ import type { SignInPhase, SignInState } from '../../src/shared/signInScreens'
 import { AGENT_CLAIM, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { lineEntered, promptRule } from '../../src/main/switchGate'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
-import { PROMPT_MARK_HEAD, lastBufferMark } from '../../src/main/shellIntegration'
+import { BUFFER_CHORD, BUFFER_CHORD_KEYS, PROMPT_MARK_HEAD, lastBufferMark, lastPromptMark } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
 const runAgyStep: typeof runAgyStepRaw = (req, ctx) => runAgyStepRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -811,23 +811,13 @@ describe.skipIf(!pty)('PowerShell with PSReadLine predictions: path (c) types it
 })
 
 // The chord the key-handler slice's gate sends to ask PSReadLine for its line (the lead's condition 1): it must never put a character
-// in the person's line, on any OS, in Emacs or Vi mode, whether the chord is bound (Termpolis's handler, or a probe's) or not (the race
-// where the person unbinds it after the prompt said it was bound). Each row types a draft, the chord, then a `z`, and runs the line:
-// it must run as `echo tpchordz`, so nothing was inserted and Vi is still in insert mode. A bound row also reads the handler's report.
-// The `probe:` rows bind a handler of the test's own (its report on OSC 7380, which no filter touches), to learn whether each chord
-// reaches PSReadLine bound on each OS before Termpolis's handler exists; they go when the slice lands.
-const CHORDS = [
-  { name: 'Ctrl+Alt+Shift+F12', keys: '\x1b[24;8~' },
-  { name: 'Ctrl+Shift+F12', keys: '\x1b[24;6~' },
-] as const
+// in the person's line, on any OS, in Emacs or Vi mode, whether it is bound (Termpolis's handler) or not (the race where the person
+// unbinds it after the prompt said it was bound). Each row types a draft, the chord, then a `z`, and runs the line: it must run as
+// `echo tpchordz`, so nothing was inserted and Vi is still in insert mode. The bound row also reads the handler's report. Before the
+// handler existed, probe rows bound one of the test's own to this chord and to Ctrl+Shift+F12, and every one passed on all three OSes
+// (runs 46723527479 and 46725479412).
 const DRAFT = 'echo tpchord'
-const PROBE_REPORT = /\x1b\]7380;(\d+);(\d+)\x07/
-type ChordHow = 'probe' | 'termpolis' | 'unbound'
-
-/** A key handler of the test's own on `chord`: its line's cursor and length, on OSC 7380. */
-const probeBinding = (chord: string): string =>
-  `Set-PSReadLineKeyHandler -Chord '${chord}' -BriefDescription TpChordProbe -ScriptBlock { $l = $null; $c = $null; ` +
-  `[Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$l, [ref]$c); [Console]::Write([char]27 + ']7380;' + $c + ';' + $l.Length + [char]7) }`
+type ChordHow = 'termpolis' | 'unbound'
 
 /** What `t` drew since the absolute offset `at`. */
 const drawnSince = (t: RealTerminal, at: number): string => t.raw.slice(Math.max(0, t.raw.length - (t.total - at)))
@@ -841,44 +831,43 @@ async function quiet(t: RealTerminal): Promise<void> {
 }
 
 describe.skipIf(!pty)('the key-handler slice\'s chord puts no character in the line and leaves the edit mode, in Emacs and Vi mode, on a real PTY', () => {
-  for (const row of psRows) for (const mode of ['Emacs', 'Vi'] as const) for (const c of CHORDS) for (const how of ['probe', 'termpolis', 'unbound'] as ChordHow[]) {
-    if (how === 'termpolis' && c !== CHORDS[0]) continue
-    const what = how === 'probe' ? 'bound to a probe handler of the test\'s own' : how === 'termpolis' ? 'bound to Termpolis\'s handler, which reports the line' : 'unbound'
-    const name = `${how === 'probe' ? 'probe: ' : how === 'unbound' ? 'pin: ' : ''}${row.name}, ${mode} mode: ${c.name} ${what}`
+  for (const row of psRows) for (const mode of ['Emacs', 'Vi'] as const) for (const how of ['termpolis', 'unbound'] as ChordHow[]) {
+    const what = how === 'termpolis' ? 'bound to Termpolis\'s handler, which reports the line' : 'unbound after the prompt said it was bound'
+    const name = `${how === 'unbound' ? 'pin: ' : ''}${row.name}, ${mode} mode: ${BUFFER_CHORD} ${what}`
     it(name, async () => {
       const spec = row.spec()
       if (!spec) throw new Error(`FIXTURE FAULT: ${row.name}: no such shell on this runner (pwsh looked for at ${(PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []).join(', ')})`)
       const { h } = world()
       // A short prompt: macOS's temp folder made the path's prompt wrap the draft at 110 columns, so no row held it whole.
-      const prelude = [psrlPrelude(h.home, row), `Set-PSReadLineOption -EditMode ${mode}`, "function global:prompt { 'PS> ' }",
-        ...(how === 'probe' ? [probeBinding(c.name)] : [])].join('\n')
+      const prelude = [psrlPrelude(h.home, row), `Set-PSReadLineOption -EditMode ${mode}`, "function global:prompt { 'PS> ' }"].join('\n')
       const t = await openShell(spec, h, false, { psPrelude: prelude, env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
       const probe = await psrlChecked(t, row)
       const marks = (): number => t.io().promptState?.(ID)?.marks ?? 0
       await t.until(() => marks() > 0, 30_000, 'the first prompt mark')
       await quiet(t)
+      // The prompt offered the chord: PSReadLine loaded, full language, nothing of the person's on it.
+      expect(lastPromptMark(t.raw)?.buffer, `${probe}\n${debug(t)}`).toBe(true)
       if (how === 'unbound') {
         const before = marks()
-        t.write(`Remove-PSReadLineKeyHandler -Chord '${c.name}'\r`)
+        t.write(`Remove-PSReadLineKeyHandler -Chord '${BUFFER_CHORD}'\r`)
         await t.until(() => marks() > before, 15_000, 'the prompt after the unbinding')
         await quiet(t)
+        // Its next prompt no longer offers it.
+        expect(lastPromptMark(t.raw)?.buffer, debug(t)).toBe(false)
       }
       t.write(DRAFT)
       await t.until(() => t.screen().includes(DRAFT), 15_000, 'the draft drawn')
       await quiet(t)
       const at = t.total
-      t.write(c.keys)
+      t.write(BUFFER_CHORD_KEYS)
       let report = ''
-      if (how === 'probe') {
-        await t.until(() => PROBE_REPORT.test(drawnSince(t, at)), 15_000, 'the probe handler\'s report')
-        const m = PROBE_REPORT.exec(drawnSince(t, at))!
-        report = `cursor ${m[1]} length ${m[2]}`
-      } else if (how === 'termpolis') {
+      if (how === 'termpolis') {
         await t.until(() => lastBufferMark(drawnSince(t, at)) !== null, 15_000, 'Termpolis\'s buffer mark')
         const b = lastBufferMark(drawnSince(t, at))!
         report = `cursor ${b.cursor} length ${b.length}`
       }
       await quiet(t)
+      if (how === 'unbound') expect(lastBufferMark(drawnSince(t, at)), debug(t)).toBeNull()
       t.write('z')
       await t.until(() => t.screen().includes(DRAFT + 'z'), 15_000, 'the z typed after the chord, in the line')
       await quiet(t)
@@ -888,7 +877,83 @@ describe.skipIf(!pty)('the key-handler slice\'s chord puts no character in the l
       console.log(`CHORD ROW ${name}: ${probe}; report ${report || '(none)'}; line ${JSON.stringify(line.trimEnd())}`)
       expect(t.cursorQueryFault(), debug(t)).toBeNull()
       expect(line.trimEnd().endsWith(`> ${DRAFT}z`), `${JSON.stringify(line)}\n${debug(t)}`).toBe(true)
-      if (how !== 'unbound') expect(report, debug(t)).toBe(`cursor ${DRAFT.length} length ${DRAFT.length}`)
+      if (how === 'termpolis') expect(report, debug(t)).toBe(`cursor ${DRAFT.length} length ${DRAFT.length}`)
+    }, 90_000)
+  }
+})
+
+// The handler's rules, each on a real PTY with a profile of the person's own (the integration runs the profiles itself, before it binds
+// the chord; the row points $PROFILE at one in the test's home, so no profile of the runner's is touched):
+// - strict: the lead's condition 5. A profile under Set-StrictMode -Version Latest, with $LASTEXITCODE 7 and its $Error count noted:
+//   the chord is still bound and offered, it answers under strict mode, and after a prompt and the chord's answer the person's $Error
+//   holds nothing more and $LASTEXITCODE is still 7.
+// - user-binding: a binding of the person's own on the chord (its parts in another order) is kept and runs; the prompt never offers the
+//   chord, so the gate never sends it, and no buffer mark is ever printed.
+type RuleHow = 'strict' | 'user-binding'
+const USER_REPORT = '\x1b]7380;mine\x07'
+
+describe.skipIf(!pty)('the key-handler slice\'s handler: strict mode, $Error and $LASTEXITCODE kept, and the person\'s own binding never taken, on a real PTY', () => {
+  for (const row of psRows) for (const how of ['strict', 'user-binding'] as RuleHow[]) {
+    const name = how === 'strict'
+      ? `${row.name}: under Set-StrictMode -Version Latest the chord is bound and answers, and the person's $Error and $LASTEXITCODE are unchanged`
+      : `${row.name}: a binding of the person's own on ${BUFFER_CHORD} is kept and runs, and the prompt never offers the chord`
+    it(name, async () => {
+      const spec = row.spec()
+      if (!spec) throw new Error(`FIXTURE FAULT: ${row.name}: no such shell on this runner (pwsh looked for at ${(PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []).join(', ')})`)
+      const { h } = world()
+      const profile = join(h.home, 'tp_profile.ps1')
+      writeFileSync(profile, how === 'strict'
+        ? ['Set-StrictMode -Version Latest', '$global:LASTEXITCODE = 7', '$global:__tp_e = $global:Error.Count', ''].join('\n')
+        : ["Set-PSReadLineKeyHandler -Chord 'Shift+Ctrl+Alt+F12' -BriefDescription MyOwn -ScriptBlock { [Console]::Write([char]27 + ']7380;mine' + [char]7) }", ''].join('\n'))
+      const q = profile.split("'").join("''")
+      const prelude = [psrlPrelude(h.home, row), "function global:prompt { 'PS> ' }",
+        `$global:PROFILE = [pscustomobject]@{ AllUsersAllHosts = ''; AllUsersCurrentHost = ''; CurrentUserAllHosts = ''; CurrentUserCurrentHost = '${q}' }`].join('\n')
+      const t = await openShell(spec, h, false, { psPrelude: prelude, env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
+      const probe = await psrlChecked(t, row)
+      const marks = (): number => t.io().promptState?.(ID)?.marks ?? 0
+      await t.until(() => marks() > 0, 30_000, 'the first prompt mark')
+      await quiet(t)
+      const m = lastPromptMark(t.raw)
+      expect(m?.hooked, `${probe}\n${debug(t)}`).toBe(true)
+      expect(m?.buffer, `${probe}\n${debug(t)}`).toBe(how === 'strict')
+      if (how === 'strict') {
+        // A second prompt first, so the prompt's own check of the chord has run under strict mode too.
+        const before = marks()
+        t.write('\r')
+        await t.until(() => marks() > before, 15_000, 'the second prompt')
+        await quiet(t)
+        expect(lastPromptMark(t.raw)?.buffer, debug(t)).toBe(true)
+        // The check line, the chord's answer for it, then the line run: the $Error count since the profile, $LASTEXITCODE, and
+        // whether strict mode is on (an unset variable read throws), in that order, so the last one's own error is not counted.
+        const check = '"TPCHK $($global:Error.Count - $global:__tp_e) $global:LASTEXITCODE $(try { $null = $tp_unset_x; \'off\' } catch { \'on\' })"'
+        t.write(check)
+        await t.until(() => t.screen().includes('TPCHK $('), 15_000, 'the check line drawn')
+        await quiet(t)
+        const at = t.total
+        t.write(BUFFER_CHORD_KEYS)
+        await t.until(() => lastBufferMark(drawnSince(t, at)) !== null, 15_000, 'Termpolis\'s buffer mark')
+        const b = lastBufferMark(drawnSince(t, at))!
+        await quiet(t)
+        t.write('\r')
+        await t.until(() => /^TPCHK -?\d+ \S* \w+\s*$/m.test(t.screen()), 15_000, 'the check line\'s answer')
+        const said = /^TPCHK -?\d+ \S* \w+/m.exec(t.screen())![0]
+        console.log(`RULE ROW ${name}: ${probe}; report cursor ${b.cursor} length ${b.length}; ${said}`)
+        expect(b, debug(t)).toMatchObject({ cursor: check.length, length: check.length })
+        expect(said, debug(t)).toBe('TPCHK 0 7 on')
+      } else {
+        t.write(DRAFT)
+        await t.until(() => t.screen().includes(DRAFT), 15_000, 'the draft drawn')
+        await quiet(t)
+        const at = t.total
+        // As a person would press it: the gate never would, since the prompt didn't offer it.
+        t.write(BUFFER_CHORD_KEYS)
+        await t.until(() => drawnSince(t, at).includes(USER_REPORT), 15_000, 'the person\'s own handler\'s report')
+        await quiet(t)
+        console.log(`RULE ROW ${name}: ${probe}; the person's handler ran; buffer marks ${lastBufferMark(drawnSince(t, at)) === null ? 'none' : 'one'}`)
+        expect(lastBufferMark(t.raw), debug(t)).toBeNull()
+        expect(t.raw.includes(PROMPT_MARK_HEAD + ';HB'), debug(t)).toBe(false)
+      }
+      expect(t.cursorQueryFault(), debug(t)).toBeNull()
     }, 90_000)
   }
 })
