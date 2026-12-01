@@ -461,6 +461,8 @@ export function createThreeRenderer(host: HTMLElement, opts: RendererOptions): T
 
 function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Array<() => void>): ThreeRenderer {
   ensureStyle()
+  // OPENDIFF diag (never merged)
+  const od = (e: Record<string, unknown>): void => { const w = window as unknown as { __odDiag?: unknown[]; __odRand?: number }; (w.__odDiag ??= []).push({ t: Math.round(performance.now()), rand: w.__odRand ?? -1, ...e }) }
   /** Reduced motion, as it stands now (setReducedMotion follows the system setting while the view is open). */
   let reduced = opts.reducedMotion
   // The render loop's state (see "loop" below), up here so a listener that fires while the renderer is built finds it.
@@ -479,6 +481,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let turnEnded = false
   const size = (): [number, number] => [Math.max(1, host.clientWidth), Math.max(1, host.clientHeight)]
   let [width, height] = size()
+  od({ ev: 'build', w: width, h: height, reserve: opts.rightReserve, low: opts.bottomReserve, q: opts.quality })
 
   // No multisampling, at either tier. At high quality the city is drawn into the glow chain's render targets, which
   // three's EffectComposer makes without samples, and only the output pass's full-screen copy reaches the canvas:
@@ -845,6 +848,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dustPos[i * 3 + 1] = Math.random() * 60 - 2
     dustPos[i * 3 + 2] = (Math.random() - 0.5) * 200
   }
+  od({ ev: 'dust', d0: dustPos[0], s0: starGeo.getAttribute('position').getX(0) })
   const dustGeo = new THREE.BufferGeometry()
   dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
   const dustMat = new THREE.PointsMaterial({ color: 0x7dd3fc, size: 0.6, map: dotTex, transparent: true, opacity: 0.5, alphaTest: 0.02, depthWrite: false })
@@ -1448,6 +1452,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cam.near = far * NEAR_PER_FAR
       cam.updateProjectionMatrix()
     }
+    od({ ev: 'fit', w: width, h: height, reserve, reserveFrom, low: lowReserve, card: cardBox, portrait, turned, dist: overviewDist, names: model.districts.map((d) => districtLabel(d.id)?.w ?? null) })
   }
 
   /** A district name's own half width (measured; the constant when it cannot be) and the height under its point. */
@@ -1486,6 +1491,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     gm.opacity = extras.gridOpacity
     grid.renderOrder = BACKDROP_ORDER // shows through the platforms above it
     scene.add(grid)
+    od({ ev: 'draw', gridSize, scale, dist1: overviewDist, nb: model.buildings.length })
 
     for (const d of model.districts) buildDistrict(d, text)
     // Again, now the district names are in the page: the fit keeps their measured widths clear.
