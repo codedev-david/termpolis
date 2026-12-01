@@ -23,6 +23,15 @@ describe("xterm's WebGL addon internals TerminalPane reads", () => {
     expect(built).toContain('this._renderer=this._register(new ')
   })
 
+  it("pin: the addon's dispose reads xterm 6's _core._store, which xterm 5.5 has not got, so restoreDomRenderer puts the DOM renderer back", () => {
+    expect(built).toContain('this._terminal._core._store._isDisposed')
+    const xterm = fs.readFileSync(path.join(process.cwd(), 'node_modules', '@xterm', 'xterm', 'lib', 'xterm.js'), 'utf8')
+    expect(xterm).not.toContain('_store')
+    expect(xterm).toContain('_createRenderer(){return')
+    expect(xterm).toContain('setRenderer(e){this._renderer.value=e')
+    expect(xterm).toContain('_renderer=this.register(new h.MutableDisposable)')
+  })
+
   it('pin: the renderer draws on _canvas, its WebGL2 context is _gl, and its own lost listener waits 3 s', () => {
     expect(built).toContain('this._canvas=this._coreBrowserService.mainDocument.createElement("canvas")')
     expect(built).toContain('this._gl=this._canvas.getContext("webgl2"')

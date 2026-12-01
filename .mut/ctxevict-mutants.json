@@ -54,5 +54,15 @@
   { "id": "worldview-stale-keeps-notice", "file": "src/renderer/src/components/World/WorldView.tsx", "find": "          setNotice((n) => (n === GRAPHICS_LOST ? null : n))\n", "replace": "", "occurrence": 2,
     "tests": ["tests/renderer/world/WorldView.test.tsx", "-t", "stale"] },
   { "id": "app-probe-ungated", "file": "src/renderer/src/App.tsx", "find": "    if (!exposesWebglProbe()) return\n", "replace": "",
-    "tests": ["tests/components/AppWebglProbe.test.tsx"] }
+    "tests": ["tests/components/AppWebglProbe.test.tsx"] },
+  {"id": "drop-no-dom-restore", "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx", "find": "          try { restoreDomRenderer(term, gpu) } catch { /* the DOM renderer could not be made: nothing more to try */ }\n", "replace": "",
+    "tests": ["tests/components/TerminalPaneCoverage.test.tsx", "-t", "puts the DOM renderer back"] },
+  {"id": "dom-restore-ignores-replaced", "file": "src/renderer/src/lib/xtermDomRenderer.ts", "find": "  if (service._renderer?.value !== gpu) return\n", "replace": "",
+    "tests": ["tests/renderer/xtermDomRenderer.test.ts"] },
+  {"id": "dom-restore-after-dispose", "file": "src/renderer/src/lib/xtermDomRenderer.ts", "find": " || core._isDisposed ||", "replace": " ||",
+    "tests": ["tests/renderer/xtermDomRenderer.test.ts"] },
+  {"id": "dom-restore-no-resize", "file": "src/renderer/src/lib/xtermDomRenderer.ts", "find": "  service.handleResize(term.cols, term.rows)\n", "replace": "",
+    "tests": ["tests/renderer/xtermDomRenderer.test.ts"] },
+  {"id": "dom-restore-no-gpu-check", "file": "src/renderer/src/lib/xtermDomRenderer.ts", "find": "  if (!gpu || !core", "replace": "  if (!core",
+    "tests": ["tests/renderer/xtermDomRenderer.test.ts"] }
 ]
