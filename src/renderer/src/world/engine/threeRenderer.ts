@@ -595,6 +595,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return softwareRenderer(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
   }
   let software = readSoftware()
+  // DIAG: the GPU this context draws on, and whether it compiles shaders in parallel (KHR_parallel_shader_compile).
+  try {
+    const gl = renderer.getContext()
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info') as { UNMASKED_RENDERER_WEBGL: number; UNMASKED_VENDOR_WEBGL: number } | null
+    const exts = gl.getSupportedExtensions() ?? []
+    ;(globalThis as unknown as { __dgGl: unknown }).__dgGl = { renderer: String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER)), vendor: String(gl.getParameter(dbg ? dbg.UNMASKED_VENDOR_WEBGL : gl.VENDOR)), version: String(gl.getParameter(gl.VERSION)), software, parallel: exts.indexOf('KHR_parallel_shader_compile') >= 0, exts: exts.join(' ') }
+  } catch { /* diag */ }
   /**
    * Drawn in software: the fence put in after the last frame drawn (signalled once the GPU has finished drawing it),
    * and the time the looping motions alone wait from one frame to the next (softwareLoopGap of the last frame's cost).
@@ -3731,6 +3738,36 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     dispose() {
       if (disposed) return
       disposed = true
+      // DIAG: what this renderer holds as it closes: the drawing buffer, the composer's targets, the scene's geometry.
+      try {
+        const gl = renderer.getContext()
+        type RT = { width: number; height: number; texture: { type: number } } | null | undefined
+        const rtBytes = (t: RT): number => (t ? t.width * t.height * (t.texture.type === THREE.HalfFloatType ? 8 : t.texture.type === THREE.FloatType ? 16 : 4) + t.width * t.height * 4 : 0)
+        let targets = 0
+        if (composer) {
+          const c = composer as unknown as { renderTarget1: RT; renderTarget2: RT }
+          targets += rtBytes(c.renderTarget1) + rtBytes(c.renderTarget2)
+        }
+        if (bloom) {
+          const b = bloom as unknown as { renderTargetBright: RT; renderTargetsHorizontal: RT[]; renderTargetsVertical: RT[] }
+          targets += rtBytes(b.renderTargetBright)
+          for (const t of b.renderTargetsHorizontal.concat(b.renderTargetsVertical)) targets += rtBytes(t)
+        }
+        let geo = 0
+        const seen = new Set<unknown>()
+        scene.traverse((o) => {
+          const gm = (o as unknown as { geometry?: THREE.BufferGeometry }).geometry
+          if (!gm || seen.has(gm)) return
+          seen.add(gm)
+          for (const a of Object.values(gm.attributes)) geo += ((a as unknown as { array?: { byteLength: number } }).array?.byteLength ?? 0)
+          geo += gm.index ? gm.index.array.byteLength : 0
+          const im = o as unknown as { isInstancedMesh?: boolean; instanceMatrix?: { array: { byteLength: number } } }
+          if (im.isInstancedMesh && im.instanceMatrix) geo += im.instanceMatrix.array.byteLength
+        })
+        const g = globalThis as unknown as { __dgHeld?: unknown[] }
+        if (!g.__dgHeld) g.__dgHeld = []
+        g.__dgHeld.push({ t: performance.now(), buffer: `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`, bufferBytes: gl.drawingBufferWidth * gl.drawingBufferHeight * 8, targetsBytes: targets, geometryBytes: geo, memory: { ...renderer.info.memory }, programs: (renderer.info.programs ?? []).length, look })
+      } catch { /* diag */ }
       // Off the page first, as the undo path does: a later step that throws leaves no dead canvas or label layer.
       renderer.domElement.remove()
       labelRenderer.domElement.remove()

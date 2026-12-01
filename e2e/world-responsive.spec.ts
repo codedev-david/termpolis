@@ -1552,6 +1552,9 @@ test.describe.serial('Lumopolis at every screen size', () => {
         reLines.push(`reopen ${n}: failed ${String(e).slice(0, 300)}`)
       }
     }
+    const gpu = await page.evaluate(() => { const w = window as unknown as { __dgGl?: unknown; __dgHeld?: unknown[] }; return { gl: w.__dgGl ?? null, held: w.__dgHeld ?? [] } })
+    reLines.push(`GL ${JSON.stringify(gpu.gl)}`)
+    for (const h of gpu.held) reLines.push(`HELD at close ${JSON.stringify(h)}`)
     console.log(reLines.map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('reopen-diag.txt'), reLines.join(String.fromCharCode(10)))
   })
