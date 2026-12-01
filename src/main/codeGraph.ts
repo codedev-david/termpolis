@@ -21,6 +21,7 @@ import { projectKeyOf } from './projectKey'
 // A code-graph JSON is one object (not line-streamable), but reading a file past the V8 string limit
 // as 'utf8' fatals uncatchably (see fileLines.ts). Guard the whole-file reads below with this cliff.
 import { MAX_SINGLE_STRING_BYTES } from './fileLines'
+import { saveGraphFile, removeStaleGraphTemps, type SaveOutcome } from './graphSave'
 
 export interface CodeGraphEdge {
   from: string // caller symbol id
@@ -43,6 +44,8 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** A build whose graph could not be saved: the error code (graphSave). Queries use the graph in memory; the next update saves it. */
+  saveError?: string
 }
 export interface ExploreResult {
   symbol: SymbolHit
@@ -186,6 +189,7 @@ export function initCodeGraph(d: string): void {
   } catch {
     return // no dir yet
   }
+  removeStaleGraphTemps(d, names) // temp files saves left before this process started (1.63.5)
   for (const name of names) {
     const m = GRAPH_FILE_RE.exec(name)
     if (!m) continue
@@ -401,8 +405,8 @@ async function buildCodeGraphImpl(deps: CodeGraphDeps, projectKey: string): Prom
     if (ex) indexExtract(st, ex, content)
   }
   rebuildEdges(projectKey)
-  await persistCodeGraph(projectKey)
-  return statsOf(st)
+  const saved = await persistCodeGraph(projectKey)
+  return saved.ok ? statsOf(st) : { ...statsOf(st), saveError: saved.code }
 }
 
 /** Incremental re-index of just the changed paths of one repo — the file-watch fast path. For each
@@ -475,25 +479,20 @@ export async function reindexWatchedChange(
   }
 }
 
-export async function persistCodeGraph(projectKey?: string): Promise<void> {
-  if (!dir) return
+/**
+ * Saves a project's graph (graphSave, 1.63.5): after the save of it under way, if one is, and as the graph is when its
+ * turn comes, so two saves at once never write one file and the newest graph is the one left. Never rejects: a save
+ * that fails resolves `{ ok: false, code }`; the graph stays in memory, and the next update of it saves it again.
+ */
+export async function persistCodeGraph(projectKey?: string): Promise<SaveOutcome> {
+  if (!dir) return { ok: true } // nowhere to save: nothing failed
   const key = projectKey ?? activeKey
   const st = stateFor(key)
-  // The write and the rename are async. This was the last synchronous tail in a file whose sweep had
-  // already been moved onto setImmediate yields (see yieldToEventLoop: 645 files went from 2,777 ms
-  // of unbroken starvation to a 68 ms worst-case stall) — and it runs on the 2-second-debounced
-  // file-watch reindex, so an edit storm paid a full blocking writeFileSync per save on the thread
-  // that pumps every PTY. Atomicity is unchanged: still temp-file + rename, just without blocking.
-  // JSON.stringify is still synchronous, but it is bounded by graph size rather than by disk.
-  try {
-    const data = { symbols: [...st.symbolsById.values()], imports: [...st.fileImports.entries()] }
-    const target = path.join(dir!, graphFileFor(key))
-    const tmp = `${target}.tmp`
-    await fs.promises.writeFile(tmp, JSON.stringify(data))
-    await fs.promises.rename(tmp, target) // atomic replace
-  } catch {
-    /* best effort — the graph rebuilds from source on next full index */
-  }
+  // JSON.stringify is synchronous, but it is bounded by graph size rather than by disk; the write and the rename are
+  // async (the 2-second-debounced file-watch re-index runs this on the thread that pumps every PTY).
+  return saveGraphFile(path.join(dir, graphFileFor(key)), () =>
+    JSON.stringify({ symbols: [...st.symbolsById.values()], imports: [...st.fileImports.entries()] }),
+  )
 }
 
 // ---- Queries ---------------------------------------------------------------
