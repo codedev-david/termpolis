@@ -1,0 +1,1462 @@
+[
+  {
+    "id": "g-gen",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.gen !== s.gen || r.root !== s.root) return DROP",
+    "replace": "if (r.root !== s.root) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-root",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.gen !== s.gen || r.root !== s.root) return DROP",
+    "replace": "if (r.gen !== s.gen) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-advance",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const advance = Math.max(s.applied, r.seq)",
+    "replace": "const advance = r.seq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-stale-off",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const stale = r.seq < s.applied",
+    "replace": "const stale = false",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-stale-by1",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const stale = r.seq < s.applied",
+    "replace": "const stale = r.seq < s.applied - 1",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-clears-always",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const clears = r.seq > s.failSeq",
+    "replace": "const clears = true",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-clears-ge",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const clears = r.seq > s.failSeq",
+    "replace": "const clears = r.seq >= s.failSeq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-complete-stale",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (stale || !isMap(s.shown) || !isWorld(r.got)) return DROP",
+    "replace": "if (!isMap(s.shown) || !isWorld(r.got)) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-complete-map",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (stale || !isMap(s.shown) || !isWorld(r.got)) return DROP",
+    "replace": "if (stale || !isWorld(r.got)) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-complete-world",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (stale || !isMap(s.shown) || !isWorld(r.got)) return DROP",
+    "replace": "if (stale || !isMap(s.shown)) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-complete-clears",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "taken: null, hold: null, ...(clears ? { error: null } : {}) }",
+    "replace": "taken: null, hold: null, error: null }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-adopted",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source !== 'held' && r.adopted && !s.waiting && s.taken !== r.from) return DROP",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-adopted-taken",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source !== 'held' && r.adopted && !s.waiting && s.taken !== r.from) return DROP",
+    "replace": "if (r.source !== 'held' && r.adopted && !s.waiting) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-adopted-waiting",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source !== 'held' && r.adopted && !s.waiting && s.taken !== r.from) return DROP",
+    "replace": "if (r.source !== 'held' && r.adopted && s.taken !== r.from) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-adopted-held",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source !== 'held' && r.adopted && !s.waiting && s.taken !== r.from) return DROP",
+    "replace": "if (r.adopted && !s.waiting && s.taken !== r.from) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-fail-stale",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "    if (stale) return DROP\n    return { drop: false, advance, error: r.failed",
+    "replace": "    return { drop: false, advance, error: r.failed",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-fail-seq",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "return { drop: false, advance, error: r.failed, failSeq: r.seq }",
+    "replace": "return { drop: false, advance, error: r.failed }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-live",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const got = live(s, r.got)\n  if (stale) {",
+    "replace": "const got = r.got\n  if (stale) {",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-f93-ended",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "shown.provisional === true && !s.ended(shown.mapRun) && s.error === null",
+    "replace": "shown.provisional === true && s.error === null",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-f93-error",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "shown.provisional === true && !s.ended(shown.mapRun) && s.error === null",
+    "replace": "shown.provisional === true && !s.ended(shown.mapRun)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-f93-off",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "      return { drop: false, advance, put: got, taken: null }\n    }\n    return DROP",
+    "replace": "    }\n    return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-null",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (got === null) return { drop: false, advance, compile: true }",
+    "replace": "if (got === null) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-world-over-map",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (isWorld(s.shown) && isMap(got)) return DROP\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-live",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const failed = r.error as string\n  const got = live(s, r.got)",
+    "replace": "const failed = r.error as string\n  const got = r.got",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-banner-world",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const put = isWorld(got) ? world(s, r, got, advance, false) : null",
+    "replace": "const put = null",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-taken",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (s.taken !== null && s.taken !== r.from) return DROP\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-own",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (!r.own && s.mapping) return",
+    "replace": "if (s.mapping) return",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-mapping",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (!r.own && s.mapping) return",
+    "replace": "if (!r.own) return",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-world-ended",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (got.provisional === true && s.ended(got.mapRun)) return DROP\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-world-fr62",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (isMap(got) && isWorld(shown)) return DROP\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-held-rehold",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source !== 'held' && s.busy && !isMap(shown)",
+    "replace": "if (s.busy && !isMap(shown)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-hold-status",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "(!statusOnly || s.held !== null)",
+    "replace": "!statusOnly",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-world-taken",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "(!r.own || r.from === s.taken ? r.from : null)",
+    "replace": "r.from",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-world-clears",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "put: got, taken, ...(clears && !(isMap(got) && isMap(shown))",
+    "replace": "put: got, taken, ...(!(isMap(got) && isMap(shown))",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-live",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "s.ended(d.mapRun) ? null : d)",
+    "replace": "false ? null : d)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-next-taken",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "out.taken = isMap(v.put) ? (v.taken === undefined ? s.taken : v.taken) : null",
+    "replace": "out.taken = isMap(v.put) ? (v.taken ?? null) : null",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-end-always",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (this.out.size > 0) this.heard.set(run, this.top)",
+    "replace": "this.heard.set(run, this.top)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-noprune",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "for (const [run, at] of this.heard) if (at < low) this.heard.delete(run)",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-prune-all",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "for (const [run, at] of this.heard) if (at < low) this.heard.delete(run)",
+    "replace": "for (const [run] of this.heard) this.heard.delete(run)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-prune-le",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (at < low) this.heard.delete(run)",
+    "replace": "if (at <= low) this.heard.delete(run)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-top",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "this.top = Math.max(this.top, seq)",
+    "replace": "this.top = seq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "e-settle-keep",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "    this.out.delete(seq)\n    let low",
+    "replace": "    let low",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-gate-ended",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "ended: (run) => endedRef.current.has(run),",
+    "replace": "ended: () => false,",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-gate-taken",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "    taken: mapRunRef.current,\n    error:",
+    "replace": "    taken: null,\n    error:",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-gate-failseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "failSeq: failSeqRef.current,",
+    "replace": "failSeq: 0,",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-gate-mapping",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "mapping: mapAskRef.current !== '' && waitsRef.current.includes(mapAskRef.current),",
+    "replace": "mapping: false,",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-gate-gen",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "    gen: runGenRef.current,\n    root:",
+    "replace": "    gen: 0,\n    root:",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-apply-noadvance",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "appliedSeqRef.current = Math.max(appliedSeqRef.current, v.advance)",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-held-unjudged",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "pass({ ...held, source: 'held' })",
+    "replace": "put((held.got ?? null) as WorldDoc | null)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-complete-gen",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "mountedRef.current && rootRef.current === at && runGenRef.current === gen",
+    "replace": "mountedRef.current && rootRef.current === at",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-complete-settle-first",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "      const v = judge(gateState(), reply)\n      ended.settle(seq)\n      if (v.drop || v.put === undefined) return true",
+    "replace": "      ended.settle(seq)\n      const v = judge(gateState(), reply)\n      if (v.drop || v.put === undefined) return true",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-ended-reset",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "endedRef.current = new EndedRuns()",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w-own-failseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "failSeqRef.current = fetchSeqRef.current",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-viewer-runof-dropped",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "held.generatedAt === doc.generatedAt && runOf(held) === runOf(doc)) return",
+    "replace": "held.generatedAt === doc.generatedAt) return",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-okthrow-unhandled",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "} catch (e) { ownThrew(e) }",
+    "replace": "} catch (e) { throw e }",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-okthrow-overworld",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "      if (shown !== null && shown.provisional !== true) return\n      ownFailed(message)",
+    "replace": "      ownFailed(message)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-okthrow-unsaid",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "      if (shown !== null && shown.provisional !== true) return\n      ownFailed(message)",
+    "replace": "      if (shown !== null && shown.provisional !== true) return",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-reject-late",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "(e: unknown) => { if (over()) ownFailed(messageOf(e)) },",
+    "replace": "(e: unknown) => { over(); ownFailed(messageOf(e)) },",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-viewer-runof-world-run",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "held.generatedAt === doc.generatedAt && runOf(held) === runOf(doc)) return",
+    "replace": "held.generatedAt === doc.generatedAt && runOf(held) === (runOf(doc) ?? runOf(held))) return",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-answer-ge",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "id > (g.endedAt.get(run) ?? Infinity)",
+    "replace": "id >= (g.endedAt.get(run) ?? Infinity)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-answer-unanswered",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "[...g.out].some((id) => id > (g.endedAt.get(run) ?? Infinity))",
+    "replace": "g.sent > (g.endedAt.get(run) ?? Infinity)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-live-any",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "(typeof run === 'number' && g.live.has(run))",
+    "replace": "g.live.size > 0",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-compiles-any",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "expect(g.compiles > 0 || (typeof run",
+    "replace": "expect(true || (typeof run",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-retry-text",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "if (retry !== null) expect(retry.textContent, 'a Try again that says something else').toBe('Try again')",
+    "replace": "if (retry !== null) void retry",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-goes",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "    expect(goes, 'the bar shows with no run going').toBe(true)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-attach-ended",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "typeof res.data === 'number' && !g.ended.has(res.data)) g.live.add",
+    "replace": "typeof res.data === 'number') g.live.add",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-progress-ended",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "g.endedAt.set(e.run, g.sent) } else if (!g.ended.has(e.run)) g.live.add(e.run)\n}\nconst heardUpdated",
+    "replace": "g.endedAt.set(e.run, g.sent) } else g.live.add(e.run)\n}\nconst heardUpdated",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-under-error",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "    expect(screen.queryByTestId('world-export') ?? screen.queryByText(/Still reading the files/), 'a world under the error page').toBeNull()\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "nb-first-map-off",
+    "file": "tests/renderer/world/neverBlank.ts",
+    "find": "if (screen.queryByText(/Still reading the files/) !== null) {\n    const run",
+    "replace": "if (false) {\n    const run",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  },
+  {
+    "id": "r10-handoff-norun",
+    "file": "src/main/world/worldHost.ts",
+    "find": "s.compiling && !s.provisional && s.run !== undefined) {",
+    "replace": "s.compiling && !s.provisional) {",
+    "tests": [
+      "tests/electron/worldFirstMap.test.ts"
+    ]
+  },
+  {
+    "id": "r10-shown-norun",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (s.key === key && s.provisional && s.run !== undefined) return",
+    "replace": "if (s.key === key && s.provisional) return",
+    "tests": [
+      "tests/electron/worldFirstMap.test.ts"
+    ]
+  },
+  {
+    "id": "r10-handoff-shown-norun",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (s.key === key && s.provisional && s.run !== undefined) return { ...s.provisional, provisional: true, mapRun: s.run }\n    return undefined\n  }\n  /** A run of the project draws, shows or compiles a first map: no second one is drawn (M1). */\n  const firstBusy = (key: string): boolean => {\n    for (const s of runs.values()) if (s.key === key && (s.drawing || s.provisional || s.compiling)) return true\n    return false\n  }\n  /**\n   * The run ended without a world while its first map was up: the map goes, and the pane is told why, so it shows the\n   * error and its Try again rather than the first map for good (fix round 1, I2). Only a map this run holds, and never\n   * from under another run's compile (FR3-1).\n   */\n  const dropFirst = (state: RunState, e: unknown): void => {\n    const doc = state.provisional\n    if (!doc) return\n    delete state.provisional\n    // Another run of the project compiles from it: the map is left to that compile, which replaces it or drops it. Only a\n    // run with an id (main's, or a quiet one) takes it, so the map the pane is shown always names its run (FLAKES R10, R11).\n    for (const s of runs.values())\n      if (s !== state && s.key === state.key && s.compiling && !s.provisional && s.run !== undefined) {",
+    "replace": "if (s.key === key && s.provisional) return { ...s.provisional, provisional: true, mapRun: s.run }\n    return undefined\n  }\n  /** A run of the project draws, shows or compiles a first map: no second one is drawn (M1). */\n  const firstBusy = (key: string): boolean => {\n    for (const s of runs.values()) if (s.key === key && (s.drawing || s.provisional || s.compiling)) return true\n    return false\n  }\n  /**\n   * The run ended without a world while its first map was up: the map goes, and the pane is told why, so it shows the\n   * error and its Try again rather than the first map for good (fix round 1, I2). Only a map this run holds, and never\n   * from under another run's compile (FR3-1).\n   */\n  const dropFirst = (state: RunState, e: unknown): void => {\n    const doc = state.provisional\n    if (!doc) return\n    delete state.provisional\n    // Another run of the project compiles from it: the map is left to that compile, which replaces it or drops it. Only a\n    // run with an id (main's, or a quiet one) takes it, so the map the pane is shown always names its run (FLAKES R10, R11).\n    for (const s of runs.values())\n      if (s !== state && s.key === state.key && s.compiling && !s.provisional) {",
+    "tests": [
+      "tests/electron/worldFirstMap.test.ts"
+    ]
+  },
+  {
+    "id": "h-get-nomaprun",
+    "file": "src/main/world/worldHost.ts",
+    "find": "return { ...s.provisional, provisional: true, mapRun: s.run }",
+    "replace": "return { ...s.provisional, provisional: true } as WorldFirstMap",
+    "tests": [
+      "tests/electron/worldFirstMap.test.ts"
+    ]
+  },
+  {
+    "id": "g-open-pin-gone",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (s.failSeq !== 0 || isMap(s.shown)) return DROP",
+    "replace": "if (false) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-pin-fail",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (s.failSeq !== 0 || isMap(s.shown)) return DROP",
+    "replace": "if (isMap(s.shown)) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-open-pin-map",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (s.failSeq !== 0 || isMap(s.shown)) return DROP",
+    "replace": "if (s.failSeq !== 0) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "pace-done-pushed",
+    "file": "src/main/world/progressPace.ts",
+    "find": "if (pushed.done !== undefined) return",
+    "replace": "if (false) return",
+    "tests": [
+      "tests/electron/worldProgressPace.test.ts"
+    ]
+  },
+  {
+    "id": "pace-end-norun",
+    "file": "src/main/world/progressPace.ts",
+    "find": "stage: '', pct: 100, run, ...(ended.ask",
+    "replace": "stage: '', pct: 100, ...(ended.ask",
+    "tests": [
+      "tests/electron/worldProgressPace.test.ts"
+    ]
+  },
+  {
+    "id": "g-stale-drop",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (stale) {\n    // Stale, its world is dropped",
+    "replace": "  if (false) {\n    // Stale, its world is dropped",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-banner",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.banner && (isWorld(s.shown) || isWorld(got))) {",
+    "replace": "if ((isWorld(s.shown) || isWorld(got))) {",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-banner-seq",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "return { ...base, ...said(r, failed) }",
+    "replace": "return { ...base, error: failed }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-seq",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "put: null, taken: null, ...said(r, failed), stopMapping: true }",
+    "replace": "put: null, taken: null, error: failed, ...(r.banner ? { stands: true as const } : {}), stopMapping: true }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "g-fail-stop",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "put: null, taken: null, ...said(r, failed), stopMapping: true }",
+    "replace": "put: null, taken: null, ...said(r, failed) }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-sup-off",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || isWorld(r.got))",
+    "replace": "const supersedes = (r: Reply): boolean => false",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-sup-any-run",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || isWorld(r.got))",
+    "replace": "const supersedes = (r: Reply): boolean => (r.source === 'failure' || isWorld(r.got))",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-sup-no-failure",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || isWorld(r.got))",
+    "replace": "const supersedes = (r: Reply): boolean => r.own && isWorld(r.got)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-sup-no-world",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || isWorld(r.got))",
+    "replace": "const supersedes = (r: Reply): boolean => r.own && r.source === 'failure'",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-sup-any-got",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || isWorld(r.got))",
+    "replace": "const supersedes = (r: Reply): boolean => r.own && (r.source === 'failure' || r.got != null)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-wrap-dropped",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const base: Exclude<Verdict, { drop: true }> = v.drop ? { drop: false, advance: s.applied } : v",
+    "replace": "if (v.drop) return v\n  const base: Exclude<Verdict, { drop: true }> = v",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-off-any",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const off = s.stands && r.seq > s.failSeq && base.error === undefined",
+    "replace": "const off = r.seq > s.failSeq && base.error === undefined",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-off-older",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const off = s.stands && r.seq > s.failSeq && base.error === undefined",
+    "replace": "const off = s.stands && base.error === undefined",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-off-own-words",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const off = s.stands && r.seq > s.failSeq && base.error === undefined",
+    "replace": "const off = s.stands && r.seq > s.failSeq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-wrap-noseq",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "return { ...base, ownSeq: r.seq, ...(off ? { error: null } : {}) }",
+    "replace": "return { ...base, ...(off ? { error: null } : {}) }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-wrap-nooff",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "return { ...base, ownSeq: r.seq, ...(off ? { error: null } : {}) }",
+    "replace": "return { ...base, ownSeq: r.seq }",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-clears-stands",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const clears = r.seq > s.failSeq && (!s.stands || supersedes(r))",
+    "replace": "const clears = r.seq > s.failSeq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-superseded-off",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const superseded = r.source === 'failure' && r.banner && s.ownSeq > r.seq",
+    "replace": "const superseded = false",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-superseded-any",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "const superseded = r.source === 'failure' && r.banner && s.ownSeq > r.seq",
+    "replace": "const superseded = r.source === 'failure' && s.ownSeq > r.seq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-stale-banner-off",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source === 'failure' && r.banner && !superseded) return failure(s, { ...r, got: null }, advance, false)",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-stale-banner-world",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source === 'failure' && r.banner && !superseded) return failure(s, { ...r, got: null }, advance, false)",
+    "replace": "if (r.source === 'failure' && r.banner && !superseded) return failure(s, r, advance, false)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-stale-banner-sup",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.source === 'failure' && r.banner && !superseded) return failure(s, { ...r, got: null }, advance, false)",
+    "replace": "if (r.source === 'failure' && r.banner) return failure(s, { ...r, got: null }, advance, false)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-superseded-drop",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (superseded) return world(s, r, r.got, advance, clears)",
+    "replace": "if (superseded) return DROP",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-fail-banner-map",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.banner && (isWorld(s.shown) || isWorld(got))) {",
+    "replace": "if (r.banner && isWorld(s.shown)) {",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-fail-world-got",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (isWorld(s.shown) || isWorld(got)) return world(s, r, got, advance, clears)",
+    "replace": "  if (isWorld(s.shown)) return world(s, r, got, advance, clears)",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-fail-other-stands",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "  if (!r.own && s.stands) return { drop: false, advance, put: null, taken: null }\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-said-never",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "...(r.banner ? { stands: true as const } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-said-always",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "...(r.banner ? { stands: true as const } : {}),",
+    "replace": "stands: true as const,",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-next-stands",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "out.stands = v.error !== null && v.stands === true",
+    "replace": "out.stands = false",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-next-ownseq",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (v.ownSeq !== undefined) out.ownSeq = Math.max(s.ownSeq, v.ownSeq)",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11-next-ownseq-max",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "out.ownSeq = Math.max(s.ownSeq, v.ownSeq)",
+    "replace": "out.ownSeq = v.ownSeq",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-seterror-stands",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "standsRef.current = e !== null && followed",
+    "replace": "standsRef.current = false",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-gate-stands",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "    stands: standsRef.current,\n",
+    "replace": "    stands: false,\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-gate-ownseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "    ownSeq: ownSeqRef.current,\n",
+    "replace": "    ownSeq: 0,\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-apply-ownseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (v.ownSeq !== undefined) ownSeqRef.current = Math.max(ownSeqRef.current, v.ownSeq)",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-apply-ownseq-max",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "ownSeqRef.current = Math.max(ownSeqRef.current, v.ownSeq)",
+    "replace": "ownSeqRef.current = v.ownSeq",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-apply-stands",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (v.error !== undefined) setError(v.error, v.stands === true)",
+    "replace": "if (v.error !== undefined) setError(v.error)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-setdoc-ownseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "      ownSeqRef.current = fetchSeqRef.current\n      setError(null)\n      put(d)",
+    "replace": "      setError(null)\n      put(d)",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-reset-ownseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "    ownSeqRef.current = 0\n",
+    "replace": "\n",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-ownfailed-ownseq",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "      ownSeqRef.current = fetchSeqRef.current\n      if (mapRunRef.current !== null) { setError(message); attach(); return }",
+    "replace": "      if (mapRunRef.current !== null) { setError(message); attach(); return }",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-copy-own",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "replace": "{'Lumopolis could not map this project.'}",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "w11-copy-swap",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "replace": "{!stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "es-copy-own",
+    "file": "src/renderer/src/components/World/WorldEmptyState.tsx",
+    "find": "{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "replace": "{false ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "es-copy-run",
+    "file": "src/renderer/src/components/World/WorldEmptyState.tsx",
+    "find": "{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "replace": "{true ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "es-copy-swap",
+    "file": "src/renderer/src/components/World/WorldEmptyState.tsx",
+    "find": "{stands ? 'A run mapping this project failed.' : 'Lumopolis could not map this project.'}",
+    "replace": "{stands ? 'Lumopolis could not map this project.' : 'A run mapping this project failed.'}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "es-default-run",
+    "file": "src/renderer/src/components/World/WorldEmptyState.tsx",
+    "find": "stands = false, onRetry",
+    "replace": "stands = true, onRetry",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "wv-stands-off",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "stands={stands}",
+    "replace": "stands={false}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "wv-stands-on",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "stands={stands}",
+    "replace": "stands={true}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "wv-stands-not",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "stands={stands}",
+    "replace": "stands={!stands}",
+    "tests": [
+      "tests/renderer/world/WorldParts.test.tsx",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  },
+  {
+    "id": "r11b-banner-taken-guard",
+    "file": "src/renderer/src/components/World/replyGate.ts",
+    "find": "if (r.banner && (isWorld(s.shown) || isWorld(got))) {",
+    "replace": "if (r.banner && s.taken === null && (isWorld(s.shown) || isWorld(got))) {",
+    "tests": [
+      "tests/renderer/world/replyGate.test.ts",
+      "tests/renderer/world/WorldView.test.tsx",
+      "tests/renderer/world/WorldViewSources.test.tsx",
+      "tests/renderer/world/WorldViewOrdering.test.tsx"
+    ]
+  }
+]
