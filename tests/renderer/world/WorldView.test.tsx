@@ -3473,6 +3473,22 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     expect(h.viewers).toHaveLength(2)
   })
 
+  it('a stale context takes down only the lost notice: an error shown while the graphics were away stays', async () => {
+    bridge({ worldRelayout: vi.fn(async () => fail('host crashed')) })
+    await mount()
+    const v = viewer()
+    act(() => { v.opts.onGraphics('lost') })
+    expect(notice()).toHaveTextContent(GRAPHICS_LOST)
+    fireEvent.click(screen.getByTestId('world-relayout'))
+    fireEvent.click(screen.getByTestId('world-relayout-go'))
+    await settle()
+    expect(notice()).toHaveTextContent(/^host crashed$/)
+    act(() => { v.opts.onGraphics('stale') })
+    await settle()
+    expect(h.viewers).toHaveLength(2)
+    expect(notice()).toHaveTextContent(/^host crashed$/)
+  })
+
   it('with the 2D switch on, a stale context keeps the 2D card while the viewer is made again', async () => {
     bridge()
     await mount()

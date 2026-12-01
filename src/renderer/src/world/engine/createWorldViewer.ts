@@ -379,8 +379,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * (so a terminal past the cap gives its context up first), left when the context is lost or freed.
    */
   let budget: WebglHandle | null = null
+  // Joined only with no place held: at creation, and on a restore, which comes after a loss left the budget.
   const joinBudget = (): void => {
-    if (budget) return
     // Nothing to do on acquire or release: the map makes its context itself and frees it on dispose (forceContextLoss).
     budget = registerWebglMember(WORLD_MAP_WEBGL_ID, { acquire: () => undefined, release: () => undefined, rank: 'pinned' })
     budget.setVisible(true)
