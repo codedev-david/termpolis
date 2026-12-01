@@ -626,7 +626,7 @@ describe.skipIf(!pty || shells.length === 0)('the mock agents on a real PTY, rea
         const outcome = await runAccountSwitch({ terminalId: ID, targetId: accounts.codexSide.id, shellType: shell.shellType }, {
           io: ioOf(t, h), target: accounts.codexSide, agent: 'codex', source: accounts.codexMain, start, newSessionId: () => randomUUID(), record: () => undefined,
         })
-        expect(outcome.kind, debug(t)).toBe('fresh')
+        expect(outcome.kind, 'OUTCOME ' + JSON.stringify(outcome) + ' ' + debug(t)).toBe('fresh')
         expect(eventsOf(h, 'codex').filter((e) => e.event === 'resume-missing')).toHaveLength(1)
       }, 120_000)
 
