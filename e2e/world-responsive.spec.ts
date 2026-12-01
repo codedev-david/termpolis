@@ -1578,12 +1578,22 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }, [BUFFER_FIT_MEASURE, RESIZE_MEASURE, DRAG_AFTER_MS] as const)
     // DIAG: the programs three made or released from the first move to DRAG_AFTER_MS after the mouse-up.
     {
-      const d = await page.evaluate(() => { const g = window as unknown as { __dragDiag: boolean; __dgProgs?: unknown[]; __dgGl?: unknown }; g.__dragDiag = false; return { progs: (g.__dgProgs || []) as unknown[], gl: g.__dgGl || null } })
+      const d = await page.evaluate(() => {
+        const g = window as unknown as { __dragDiag: boolean; __dgProgs?: unknown[]; __dgGl?: unknown; __dgWin?: unknown[] }
+        g.__dragDiag = false
+        const fb = performance.getEntriesByType('measure').filter((m) => m.name.startsWith('dg:fb') || m.name === 'dg:fitbuffer').map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
+        return { progs: (g.__dgProgs || []) as unknown[], gl: g.__dgGl || null, fb, win: (g.__dgWin || []) as Array<{ t: number; p95: number; frames: number; span: number; tier: string; shadow: string; step: string | null }> }
+      })
       const ps = d.progs as DiagProg[]
       const first = after.moves[0]
       const inDrag = (p: DiagProg): boolean => p.t >= first && p.t <= after.upAt + DRAG_AFTER_MS
       const made = ps.filter((p) => p.op === 'made' && inDrag(p))
       const lines = [`GL ${JSON.stringify(d.gl)}`, `drag: programs made ${made.length}, released ${ps.filter((p) => p.op === 'released' && inDrag(p)).length}, builds ${ps.filter((p) => p.op === 'build' && inDrag(p)).length}, materials freed ${ps.filter((p) => p.op === 'free' && inDrag(p)).length}; tier ${after.tier}; moves ${after.moves.length}; up +${(after.upAt - first).toFixed(0)}`]
+      const rel = (t: number): string => (t - first).toFixed(0)
+      lines.push(`drag: fitBuffer ${d.fb.filter((m) => m.name === 'dg:fitbuffer').map((m) => `@${rel(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none'}`)
+      lines.push(`drag: fitBuffer parts ${d.fb.filter((m) => m.name !== 'dg:fitbuffer' && m.ms >= 1).map((m) => `${m.name.slice(6)}@${rel(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none over 1 ms'}`)
+      lines.push(`drag: auto shadow steps ${d.win.filter((x) => x.step).map((x) => `@${rel(x.t)} ${x.shadow}->${x.step} (p95 ${x.p95.toFixed(1)})`).join(', ') || 'none'}; windows ${d.win.length}`)
+      lines.push(`drag: windows ${d.win.map((x) => `@${rel(x.t)} p95 ${x.p95.toFixed(1)} n${x.frames}/${x.span.toFixed(0)}ms ${x.shadow}${x.step ? '->' + x.step : ''}`).join(', ')}`)
       lines.push(...progLines(ps, first))
       lines.push(`diag: moves ${after.moves.map((m) => (m - first).toFixed(0)).join(' ')}`)
       console.log(lines.slice(0, 2).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
@@ -1690,14 +1700,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
         for (const e of (g.__dgObs ? g.__dgObs.takeRecords() : [])) g.__dgLT.push({ start: e.startTime, ms: e.duration })
         if (g.__dgObs) g.__dgObs.disconnect()
         g.__dragDiag = false
-        const ms = performance.getEntriesByType('measure').filter((m) => m.startTime >= from && (m.name === 'dg:settier' || m.name === 'dg:batch-render' || m.name.startsWith('dg:st-'))).map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
+        const ms = performance.getEntriesByType('measure').filter((m) => m.startTime >= from && (m.name === 'dg:settier' || m.name === 'dg:batch-render' || m.name.startsWith('dg:st-') || m.name.startsWith('dg:fb') || m.name === 'dg:fitbuffer')).map((m) => ({ name: m.name, start: m.startTime, ms: m.duration }))
         return { progs: g.__dgProgs, lts: g.__dgLT, ms, tier0: g.__dgTier0, tier1: g.__termpolis_world.drawn().perf.tier }
       }, t0)
       const ps = r.progs as DiagProg[]
       const at = (t: number): string => (t - stepAt).toFixed(0)
       tl.push(`tier step: ${r.tier0} -> ${r.tier1}, asked at moves 15 (@0) and 30 (@${at(step2)}); programs made ${ps.filter((p) => p.op === 'made').length}, released ${ps.filter((p) => p.op === 'released').length}, builds ${ps.filter((p) => p.op === 'build').length}, freed ${ps.filter((p) => p.op === 'free').length}; up @${at(upAt)}`)
       tl.push(`tier step: setTier ${r.ms.filter((m) => m.name === 'dg:settier').map((m) => `@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ') || 'none'}`)
-      tl.push(`tier step: parts ${r.ms.filter((m) => m.name.startsWith('dg:st-')).map((m) => `${m.name.slice(6)}@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ')}`)
+      tl.push(`tier step: parts ${r.ms.filter((m) => m.name.startsWith('dg:st-') || (m.name.startsWith('dg:fb') && m.ms >= 1) || m.name === 'dg:fitbuffer').map((m) => `${m.name.slice(6)}@${at(m.start)}+${m.ms.toFixed(1)}`).join(', ')}`)
       const fr = r.ms.filter((m) => m.name === 'dg:batch-render')
       tl.push(`tier step: batch+render frames over 8 ms ${fr.filter((m) => m.ms > 8).map((m) => `@${at(m.start)}+${m.ms.toFixed(0)}`).join(', ') || 'none'}; worst before the steps ${Math.max(0, ...fr.filter((m) => m.start < stepAt).map((m) => m.ms)).toFixed(1)}, between ${Math.max(0, ...fr.filter((m) => m.start >= stepAt && m.start < step2).map((m) => m.ms)).toFixed(1)}, after the second ${Math.max(0, ...fr.filter((m) => m.start >= step2).map((m) => m.ms)).toFixed(1)}`)
       tl.push(`tier step: long tasks ${r.lts.map((x) => `@${at(x.start)}+${x.ms.toFixed(0)}`).join(', ') || 'none'}`)

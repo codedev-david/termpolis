@@ -3315,14 +3315,26 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const fitBuffer = (): void => {
     breakChain() // a new buffer: the next frames redraw at its size
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
+    const fb0 = performance.now()
+    let fq = fb0
     const ratio = pixelRatio()
     setRatio(Math.min(ratio, bufferRatio(shown.ratio, shown.width, shown.height, bufferCap)))
+    dg('dg:fb-ratio1', fq)
+    fq = performance.now()
     shown.width = width
     shown.height = height
     renderer.setSize(width, height)
+    dg('dg:fb-rsize', fq)
+    fq = performance.now()
     composer?.setSize(width, height)
+    dg('dg:fb-csize', fq)
+    fq = performance.now()
     setRatio(ratio)
+    dg('dg:fb-ratio2', fq)
+    fq = performance.now()
     fitShrunk()
+    dg('dg:fb-shrunk', fq)
+    dg('dg:fitbuffer', fb0)
   }
   /**
    * Chromium gives a smaller drawing buffer, without an error, when it cannot allocate the one asked for (look spec

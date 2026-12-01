@@ -373,6 +373,14 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         onFrameWindow: (stats, span) => {
           if (!r3) return
           const t = (gov as Governor).onWindow(stats, span)
+          // DIAG (never merged): every window, and what an Auto governor shadowing this one would do with it.
+          {
+            const dgg = globalThis as unknown as { __dgShadow?: Governor; __dgWin?: unknown[] }
+            if (!dgg.__dgShadow) dgg.__dgShadow = createGovernor({ start: r3.perf().tier, mode: 'auto' })
+            const was = dgg.__dgShadow.tier()
+            const st = dgg.__dgShadow.onWindow(stats, span)
+            ;(dgg.__dgWin = dgg.__dgWin || []).push({ t: performance.now(), p95: stats.p95, frames: stats.frames, span, tier: r3.perf().tier, shadow: was, step: st })
+          }
           if (t) r3.setTier(t)
         },
         // A loss forgets the context found before (hasWebGL), so the next open probes again: after repeated losses Chromium
