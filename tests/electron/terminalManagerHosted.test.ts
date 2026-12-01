@@ -126,6 +126,24 @@ describe('terminalManager: a terminal in the pty host', () => {
     expect(tm.getTerminalSize('same')).not.toBeNull()
   })
 
+  // HOLD-C R8 (the lead's ruling on the respawn fix): a spawn takes its proof and its marks (own()) in the same synchronous run as the
+  // host's spawn, so the host's first reply, whatever it is, finds them. An await put between the two would lose this prompt.
+  it('pin: a prompt mark in the host\'s very first reply after the spawn counts, on the marks and on the agent proof', async () => {
+    const host = hostUp()
+    const { proofToken } = await import('../../src/main/agentProof')
+    const started = tm.spawnTerminal('h-first', 'C:/Program Files/PowerShell/7/pwsh.exe', 'C:/', vi.fn(), undefined, undefined, vi.fn(),
+      { cwd: PREP.cwd, integrationScript: 'C:/termpolis/termpolis-shell-integration.ps1' })
+    const spawn = host.sent[0] as Extract<PtyHostRequest, { kind: 'spawn' }>
+    const nonce = spawn.opts.env.TERMPOLIS_PROMPT_NONCE
+    expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+    expect(proofToken('h-first').epoch).toBe(0)
+    host.reply({ kind: 'data', key: spawn.key, data: `PS> \x1b]7378;${nonce};H\x07` })
+    expect(tm.terminalPromptState('h-first')?.marks).toBe(1)
+    expect(proofToken('h-first').epoch).toBe(1)
+    host.reply({ kind: 'spawned', key: spawn.key, pid: 778 })
+    await started
+  })
+
   it('an exit for a terminal whose id was reused leaves the new one alone', async () => {
     const host = hostUp()
     const onExit = vi.fn()
