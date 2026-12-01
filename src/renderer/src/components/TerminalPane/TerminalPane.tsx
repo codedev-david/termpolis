@@ -18,7 +18,6 @@ import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
 import { createEchoNudge } from '../../lib/echoNudge'
 import { loseOnRestore, registerWebglPane, setWebglFocus, setWebglPaneVisible, touchWebglPane, webglPaneLost } from '../../lib/webglBudget'
-import { restoreDomRenderer } from '../../lib/xtermDomRenderer'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
 import { computeMenuPosition, type MenuPosition } from '../../lib/contextMenuPosition'
 import { buildTerminalOptions } from '../../lib/terminalOptions'
@@ -130,7 +129,7 @@ const SELECTION_SNAP_THROTTLE_MS = 100
 
 /**
  * The canvas and context of a loaded WebGL addon. xterm keeps them private (WebglAddon._renderer, a WebglRenderer with
- * _canvas and _gl, in @xterm/addon-webgl 0.19.0; tests/renderer/webglAddonInternals.test.ts pins the version): the
+ * _canvas and _gl, in @xterm/addon-webgl 0.18.0; tests/electron/webglAddonInternals.test.ts pins the version): the
  * pane needs the canvas to hear a loss at once and the context to free it on release. Undefined if they move.
  */
 function webglInternals(a: WebglAddon): { _canvas?: HTMLCanvasElement; _gl?: WebGL2RenderingContext } | undefined {
@@ -1327,12 +1326,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       try {
         let addon: WebglAddon | null = null
         let unwatch: (() => void) | null = null
-        // The addon's dispose throws on xterm 5.5 before it puts the DOM renderer back (xtermDomRenderer.ts).
-        const drop = (a: WebglAddon): void => {
-          const gpu = webglInternals(a)
-          try { a.dispose() } catch { /* see restoreDomRenderer */ }
-          try { restoreDomRenderer(term, gpu) } catch { /* the DOM renderer could not be made: nothing more to try */ }
-        }
+        const drop = (a: WebglAddon): void => { try { a.dispose() } catch { /* already disposed */ } }
         const lost = (a: WebglAddon): void => {
           if (addon !== a) return
           unwatch?.()
