@@ -39,8 +39,12 @@ import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { PROJECT_FILES, launchWorldApp, createTerminal as addTerminal, paletteType, removeDirs } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
+import { createWorldProbe, persistenceSnapshot, rootsNow, type WorldProbe, type OpenWatch } from './helpers/worldProbe'
 
 attachRendererLogOnFailure()
+
+/** The OF-3 capture (diagnosis only): a no-op unless TERMPOLIS_E2E_OF3_CAPTURE=1, which only the macOS Lumopolis job sets. */
+const worldProbe = createWorldProbe()
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
 /** The 2D run: no WebGL, as on a machine without it. */
@@ -140,6 +144,7 @@ test.beforeAll(async () => {
   const launched = await launchWorldApp({
     ...(RECORD ? { videoDir: VIDEO_DIR } : {}),
     ...(FORCED_2D ? { noWebGL: true } : {}),
+    extraArgs: worldProbe.launchArgs(),
     env: {
       ...shims,
       PATH: `${shimDir}${path.delimiter}${shims.PATH}`,
@@ -159,6 +164,7 @@ test.beforeAll(async () => {
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
+  await worldProbe.attach(app)
   // Before the first open, so test 1's request is seen. Network.enable only listens: it changes no cache.
   const cdp = await app.context().newCDPSession(page)
   cdp.on('Network.requestWillBeSent', (e) => {
@@ -187,12 +193,53 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await quitApp(app)
+  await worldProbe.finish(test.info().retry, extraLaunch)
   // The video is written out when its window closes: give it a name that says which OS made it.
   if (video && fs.existsSync(video)) {
     try { fs.renameSync(video, path.join(VIDEO_DIR, `lumopolis-${PLATFORM}.webm`)) } catch { /* left under its own name */ }
   }
   removeDirs([userDataDir, base, shimDir])
 })
+
+/**
+ * The OF-3 capture's extra launch, run by worldProbe.finish after a retry stalled as its first try did: the same
+ * build (out/), with a new HOME, TMPDIR, agent home and project, so a pane that opens here points at something one
+ * of them kept, and a pane that stalls here too points at the runner or the build. It records the open, takes its
+ * own snapshot, and leaves nothing behind; the job's result does not depend on it.
+ */
+async function extraLaunch(probe: WorldProbe): Promise<{ watch: OpenWatch; snapshot: unknown }> {
+  test.setTimeout(test.info().timeout + 180_000)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'of3-extra-'))
+  const home = path.join(root, 'home')
+  const tmp = path.join(root, 'tmp')
+  const agentHome = path.join(root, 'agent-home')
+  const proj = path.join(root, 'projects', PROJECT_NAME)
+  for (const d of [home, tmp, agentHome]) fs.mkdirSync(d, { recursive: true })
+  for (const [rel, text] of Object.entries(PROJECT_FILES)) {
+    fs.mkdirSync(path.dirname(path.join(proj, rel)), { recursive: true })
+    fs.writeFileSync(path.join(proj, rel), text)
+  }
+  execFileSync('git', ['init', '-q'], { cwd: proj })
+  execFileSync('git', ['add', '-A'], { cwd: proj })
+  const x = await launchWorldApp({
+    env: { ...e2eShimEnv('world-platform-extra'), HOME: home, TMPDIR: tmp, TERMPOLIS_TEST_AGENT_HOME: agentHome },
+    extraArgs: probe.launchArgs(),
+  })
+  try {
+    await probe.attach(x.app)
+    await addTerminal(x.page, 'Extra', proj)
+    await paletteType(x.page, 'Open Lumopolis')
+    const result = x.page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ })
+    await expect(result).toBeVisible()
+    const clicked = Date.now()
+    await result.click()
+    const watch = await probe.watch(x.page, clicked, 60_000)
+    return { watch, snapshot: persistenceSnapshot({ ...rootsNow(x.userDataDir), tmp, home, agentHome }) }
+  } finally {
+    await quitApp(x.app)
+    removeDirs([x.userDataDir, root])
+  }
+}
 
 const pane = () => page.locator('[data-testid="world-view"]')
 const canvas = () => page.locator('[data-testid="world-canvas-host"] canvas')
@@ -340,7 +387,12 @@ test.describe.serial('Lumopolis on this platform', () => {
     const paneAt = await timedOpen('palette', true, async () => {
       await expect(pane().or(opening())).toBeVisible()
       shown = Date.now() - clicked
-      await expect(pane()).toBeVisible({ timeout: 60_000 })
+      await worldProbe.waitForPane(async () => { await expect(pane()).toBeVisible({ timeout: 60_000 }) }, {
+        app, page, userDataDir, clicked, retry: test.info().retry,
+        cdp: () => app.context().newCDPSession(page),
+        // The capture after a stall (its dumps, Try again's 40 s and the page's fetches) can take over 150 s.
+        onStall: () => test.setTimeout(330_000),
+      })
     }, clicked, clickedAt)
     await expect(projectName()).toHaveText(PROJECT_NAME, { timeout: 30_000 })
     const namedAt = Date.now() - clicked

@@ -922,6 +922,10 @@ jobs:
         timeout-minutes: 50
         env:
           RESPONSIVE_REDUCED: '1'
+          # OF-3 capture, diagnosis only, here and nowhere else (e2e/helpers/worldProbe.ts): world-platform's first
+          # open fails at 20 s with a dump, Try again's outcome and, when its retry stalls too, one extra launch.
+          # It comes out once OF-3's cause is fixed.
+          TERMPOLIS_E2E_OF3_CAPTURE: '1'
         run: npx playwright test e2e/world --reporter=list
       - name: Upload Lumopolis screenshots
         if: ${{ !cancelled() }}
@@ -945,6 +949,16 @@ jobs:
           path: test-results/world-perf/
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
+      # The OF-3 capture's files: an open record on every run, and on a stall its dumps, net-log and results.
+      - name: Upload OF-3 capture
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-probe-macos
+          path: test-results/world-probe/
+          if-no-files-found: ignore
+          retention-days: 7
           overwrite: true
       - name: Upload failure traces
         if: failure()

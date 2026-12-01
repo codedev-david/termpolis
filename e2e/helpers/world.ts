@@ -116,6 +116,8 @@ export interface WorldAppOptions {
   worldSettings?: Record<string, unknown>
   /** What Electron runs instead of out/main/index.js, e.g. an app.asar packed from out/. */
   appPath?: string
+  /** Added to the launch's arguments, e.g. the OF-3 capture's net-log (worldProbe.ts). */
+  extraArgs?: string[]
 }
 
 export interface WorldApp {
@@ -145,6 +147,7 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
         ? ['--disable-gpu', '--disable-software-rasterizer']
         : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']),
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+      ...(opts.extraArgs ?? []),
     ],
     env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', ...opts.env },
     ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: { width: 1280, height: 800 } } } : {}),
