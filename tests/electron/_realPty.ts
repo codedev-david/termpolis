@@ -11,6 +11,7 @@ import { tmpdir } from 'os'
 import { delimiter, dirname, join } from 'path'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
+import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { killProcessTree } from '../../src/main/processTree'
 import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, detectShellKind, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
@@ -47,6 +48,22 @@ export interface ShellSpec {
 }
 
 const GIT_BASH = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe']
+
+/** PowerShell 7 (pwsh) where this machine has it: the Windows install's own folder, the Linux packages' and the macOS ones (Microsoft's
+ *  .pkg and Homebrew's). A terminal of Termpolis's running pwsh has the shell type 'powershell' (familyOf has no other), so the spec
+ *  gives that; detectShellKind reads the file and says 'pwsh'. Kept out of shellsHere(): the rows that run it say so. */
+export const PWSH_FILES: Record<'win32' | 'linux' | 'darwin', string[]> = {
+  win32: ['C:\\Program Files\\PowerShell\\7\\pwsh.exe'],
+  linux: ['/usr/bin/pwsh', '/opt/microsoft/powershell/7/pwsh', '/usr/local/bin/pwsh'],
+  darwin: ['/usr/local/bin/pwsh', '/opt/homebrew/bin/pwsh', '/usr/local/microsoft/powershell/7/pwsh'],
+}
+
+/** pwsh's spec on this machine, or null when it has none (a row asserting that pwsh is there names that as a FIXTURE FAULT). */
+export function pwshHere(): ShellSpec | null {
+  const files = PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []
+  const file = files.find((f) => existsSync(f))
+  return file ? { shellType: 'powershell', family: 'powershell', file, args: ['-NoLogo', '-NoProfile'] } : null
+}
 
 /** The shells this machine has, of the kinds Termpolis types an account line into. */
 export function shellsHere(): ShellSpec[] {
@@ -131,6 +148,17 @@ export function machineScale(): Promise<number> {
 
 const KEEP = 400_000
 
+/** A terminal's query for where its cursor is (DSR 6). xterm.js, Termpolis's terminal, answers each one; .NET on Linux and macOS asks it
+ *  before each key PowerShell reads and waits a second for the answer, and reads its own input wrongly when none comes. */
+const CURSOR_QUERY = '\x1b[6n'
+/** A cursor position report, the answer to one: ESC [ row ; column R. */
+const CURSOR_ANSWER = /^\x1b\[\d+;\d+R$/
+
+/** How many cursor queries `s` holds whole. */
+function queriesIn(s: string): number {
+  return s.split(CURSOR_QUERY).length - 1
+}
+
 /** The line bash runs before each prompt in Termpolis's own terminals (shellIntegration.ts), reporting the folder as OSC 7. */
 export const POSIX_PROMPT_REPORT = `builtin printf '\\033]7;file://%s%s\\007' "\${HOSTNAME:-}" "$PWD"`
 
@@ -150,8 +178,21 @@ export class RealTerminal {
   private dir: string | null = null
   /** The output's prompt marks, checked against this shell's nonce as main checks them (terminalManager.ts); null for a `bare` shell. */
   private marks: PromptMarkFilter | null = null
+  /** The screen fed as the output comes, for the cursor a query is answered with. */
+  private model: TerminalScreen
+  /** The start of a cursor query cut at the end of a chunk, held for the rest. */
+  private queryHead = ''
+  /** The cursor queries the shell sent, counted from its output apart from the answering, and the answers written to it, counted
+   *  where the harness writes to the pty: a harness that answers none, or one twice, shows in cursorQueryFault(). */
+  cursorQueries = 0
+  cursorAnswers = 0
+  /** The output's last few characters, so a query cut across two chunks is counted once. */
+  private countTail = ''
 
-  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean }) {
+  /** `psPrelude`: PowerShell lines run ahead of the integration file's own, before the person's profiles and the first prompt (a
+   *  test's PSReadLine history file: PSReadLine takes its default from the Windows known folder, not HOME, so a row's lines there
+   *  would seed every later PowerShell's predictions on the runner). Never added to the history. */
+  constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean; psPrelude?: string }) {
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
@@ -177,7 +218,7 @@ export class RealTerminal {
       const path = join(this.dir, file.name)
       for (const f of integrationFileSet(file, path)) {
         mkdirSync(dirname(f.path), { recursive: true })
-        writeFileSync(f.path, f.content)
+        writeFileSync(f.path, f.path === path && opts.psPrelude !== undefined && kind === 'powershell' ? `${opts.psPrelude}\n${f.content}` : f.content)
       }
       const base = { ...env }
       if (kind === 'bash') delete base.PROMPT_COMMAND
@@ -194,15 +235,66 @@ export class RealTerminal {
       args = launch.args
     }
     this.marks = nonce === null ? null : createPromptMarkFilter(nonce)
-    this.proc = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    if (opts.psPrelude !== undefined && (nonce === null || shell.family !== 'powershell')) throw new Error('FIXTURE FAULT: a PowerShell prelude needs an integrated PowerShell')
+    const spawned = pty.spawn(shell.file, args, { name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: opts.cwd, env })
+    // Every write to the pty passes here, where a cursor answer is counted.
+    this.proc = {
+      get pid() { return spawned.pid },
+      get ptsName() { return spawned.ptsName },
+      onData: (cb) => spawned.onData(cb),
+      onExit: (cb) => spawned.onExit(cb),
+      kill: () => spawned.kill(),
+      write: (data) => {
+        if (CURSOR_ANSWER.test(data)) this.cursorAnswers++
+        spawned.write(data)
+      },
+    }
+    this.model = new TerminalScreen({ cols: this.cols, rows: this.rows })
     this.proc.onData((chunk) => {
       const d = this.marks ? this.marks.push(chunk) : chunk
       this.trace.push(`+${Date.now() - this.t0} r ${JSON.stringify(d.slice(0, 80))}`)
       this.raw += d
       this.total += d.length
       if (this.raw.length > KEEP) this.raw = this.raw.slice(-KEEP)
+      // Three characters kept: a whole query can't sit in them, so none is counted twice.
+      const seen = this.countTail + d
+      this.cursorQueries += queriesIn(seen)
+      this.countTail = seen.slice(-(CURSOR_QUERY.length - 1))
+      this.answerCursorQueries(d)
     })
     this.proc.onExit((e) => { this.exitCode = e.exitCode })
+  }
+
+  /** Answers each cursor query in `d` as xterm.js does, with where the cursor is once the output before the query is drawn: 1-based
+   *  row and column. Without answers, PowerShell on Linux and macOS stalls a second on each key and reads garbage, never reaching the
+   *  engine (a fixture fault, 1.63.4's real-PTY harness). ConPTY answers its own on Windows and sends none on, so there this changes
+   *  nothing. */
+  private answerCursorQueries(d: string): void {
+    let s = this.queryHead + d
+    this.queryHead = ''
+    for (let at = s.indexOf(CURSOR_QUERY); at >= 0; at = s.indexOf(CURSOR_QUERY)) {
+      this.model.write(s.slice(0, at + CURSOR_QUERY.length))
+      s = s.slice(at + CURSOR_QUERY.length)
+      // TerminalScreen keeps its cursor private; the harness reads it as a test reads a fake's state.
+      const c = this.model as unknown as { x: number; y: number }
+      const answer = `\x1b[${c.y + 1};${c.x + 1}R`
+      this.trace.push(`+${Date.now() - this.t0} A ${JSON.stringify(answer)}`)
+      if (!this.dead) this.proc.write(answer)
+    }
+    for (let k = CURSOR_QUERY.length - 1; k > 0; k--) {
+      if (s.endsWith(CURSOR_QUERY.slice(0, k))) {
+        this.queryHead = s.slice(-k)
+        s = s.slice(0, -k)
+        break
+      }
+    }
+    this.model.write(s)
+  }
+
+  /** A FIXTURE FAULT, named with both counts, when the shell's cursor queries did not each get exactly one answer; null when they did. */
+  cursorQueryFault(): string | null {
+    if (this.cursorAnswers === this.cursorQueries) return null
+    return `FIXTURE FAULT: the shell asked for its cursor position ${this.cursorQueries} times and the harness answered ${this.cursorAnswers}`
   }
 
   /** The shell's process id: what the OS is asked about (shellAlone.ts). */
@@ -248,7 +340,9 @@ export class RealTerminal {
       if (test()) return
       await sleep(100)
     }
-    throw new Error(`gave up waiting for ${what} after ${ms} ms; the screen:\n${this.screen()}`)
+    // A wait that ran out on a shell left without its cursor answers says nothing of the engine: named as the fixture's fault.
+    const fault = this.cursorQueryFault()
+    throw new Error(`${fault ? fault + '; ' : ''}gave up waiting for ${what} after ${ms} ms; the screen:\n${this.screen()}`)
   }
 
   kill(): void {
