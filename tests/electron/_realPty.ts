@@ -109,6 +109,9 @@ export class RealTerminal {
   raw = ''
   total = 0
   exitCode: number | null = null
+  /** Settles with the exit code when the shell's process exits (node-pty's exit event). */
+  readonly exited: Promise<number>
+  private onExited: (code: number) => void = () => {}
   readonly cols: number
   readonly rows: number
   /** Every write and every chunk of output, with the time since the start: for a failed test. */
@@ -118,6 +121,7 @@ export class RealTerminal {
   private dead = false
 
   constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }) {
+    this.exited = new Promise<number>((resolve) => { this.onExited = resolve })
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
@@ -132,7 +136,7 @@ export class RealTerminal {
       this.total += d.length
       if (this.raw.length > KEEP) this.raw = this.raw.slice(-KEEP)
     })
-    this.proc.onExit((e) => { this.exitCode = e.exitCode })
+    this.proc.onExit((e) => { this.exitCode = e.exitCode; this.onExited(e.exitCode) })
   }
 
   /** The shell's process id: what the OS is asked about (shellAlone.ts). */

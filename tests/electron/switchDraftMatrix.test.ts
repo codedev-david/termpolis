@@ -28,12 +28,18 @@ const scratch: string[] = []
 
 afterEach(async () => {
   const closing = terminals.splice(0)
+  const dirs = scratch.splice(0)
   for (const t of closing) t.kill()
   // A shell's folder is its working directory, and Windows lets go of it only once the shell has exited (rmdir said EBUSY when
-  // it ran straight after the kill, failing every row in its teardown): the folders go after the shells have exited.
-  const until = Date.now() + 8000
-  while (closing.some((t) => t.exitCode === null) && Date.now() < until) await sleep(100)
-  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  // it ran straight after the kill, failing every row in its teardown). Each shell's exit event is awaited, for 8 s at most; a
+  // shell still running then fails the teardown by name, its folder left in place, and the folders go only after every shell exited.
+  const left = await Promise.all(closing.map((t) => Promise.race([
+    t.exited.then(() => null),
+    sleep(8000).then(() => (t.exitCode === null ? `${t.shell.shellType} ${t.shell.file} (pid ${t.pid})` : null)),
+  ])))
+  const live = left.filter((s): s is string => s !== null)
+  if (live.length > 0) throw new Error(`teardown: still running 8 s after the kill, folders left in place: ${live.join('; ')}`)
+  for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const ID = 'T'
@@ -109,6 +115,11 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
       : 'bindkey -M emacs Q redisplay; bindkey -M viins Q redisplay'
     t.write((shell.kind === 'powershell' ? `${bind}; 'swallow' + ':' + 'set'` : `${bind}; echo swallow:''set`) + '\r')
     await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'swallow:set'), 30_000, 'the key bound')
+    // The binding is read back before the row types anything: a Q, then a command that prints a marker. Only a shell that drops
+    // the Q runs that command and prints the marker; one that keeps it runs `Q...`, an unknown command, and prints none. A binding
+    // that did not take fails the row here as a fixture fault, before any assertion on the engine.
+    t.write('Q' + (shell.kind === 'powershell' ? `'q' + 'bound:' + 'yes'` : `echo qbound:''yes`) + '\r')
+    await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'qbound:yes'), 30_000, 'FIXTURE FAULT: the Q binding to read back (the shell kept the Q)')
   }
   await sleep(1200)
   return { t, dir }
