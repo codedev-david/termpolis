@@ -4,9 +4,22 @@
 // the reply formats are xterm 5.5's own (common/InputHandler.ts, browser/Terminal.ts _handleColorEvent), the colours
 // are the terminal's theme as the pane's xterm resolves it, and mode reports follow the pane's mouse swallow.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { createTerminalAnswerer, liveAnswerers, type TerminalAnswerer } from '../../src/main/terminalAnswerer'
 import { resolvePalette } from '../../src/shared/terminalQueries'
+
+// Every headless screen's options as the model built it: what the scrollback pin reads. Otherwise the real xterm.
+const headless = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }))
+vi.mock('@xterm/headless', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xterm/headless')>()
+  class Recorded extends actual.Terminal {
+    constructor(opts?: ConstructorParameters<typeof actual.Terminal>[0]) {
+      super(opts)
+      headless.options.push({ ...(opts ?? {}) })
+    }
+  }
+  return { ...actual, Terminal: Recorded }
+})
 
 const E = '\x1b'
 const made: TerminalAnswerer[] = []
@@ -151,6 +164,13 @@ describe('terminalAnswerer: size', () => {
 })
 
 describe('terminalAnswerer: seeding and lifetime', () => {
+  it('keeps no scrollback (every answer reads the screen, never history): after 1000 lines the cursor is on the last row', async () => {
+    const { a, writes } = answerer({ rows: 24 })
+    expect(headless.options[headless.options.length - 1]).toMatchObject({ scrollback: 0 })
+    a.feed('line\r\n'.repeat(1000) + 'tail')
+    expect(await ask(a, writes, `${E}[6n${E}[?6n`)).toEqual([`${E}[24;5R`, `${E}[?24;5R`])
+  })
+
   it('a seed is parsed for state but answers nothing; what follows it is answered', async () => {
     const { a, writes } = answerer()
     a.seed(`old prompt${E}[6n${E}[c${E}]11;?${E}\\`)

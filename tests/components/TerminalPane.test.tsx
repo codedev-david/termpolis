@@ -4267,7 +4267,7 @@ describe('TerminalPane', () => {
         screen.onData((d) => { mockOnDataCb?.(d) })
         for (const ident of [10, 11]) {
           screen.parser.registerOscHandler(ident, (data) => {
-            if (data.split(';').includes('?')) mockOnDataCb?.(`${E}]${ident};rgb:0000/0000/0000${E}\`)
+            if (data.split(';').includes('?')) mockOnDataCb?.(`${E}]${ident};rgb:0000/0000/0000${E}\\`)
             return false
           })
         }
@@ -4280,7 +4280,7 @@ describe('TerminalPane', () => {
         )
         return screen
       }
-      const QUERIES = `${E}[6n${E}[c${E}[>c${E}[5n${E}[?6n${E}[?25$p${E}[4$p${E}P$qr${E}\${E}]11;?${E}\${E}]10;?\x07`
+      const QUERIES = `${E}[6n${E}[c${E}[>c${E}[5n${E}[?6n${E}[?25$p${E}[4$p${E}P$qr${E}\\${E}]11;?${E}\\${E}]10;?\x07`
 
       afterEach(() => {
         mocks.mockTerminal.parser.registerOscHandler.mockReset()
@@ -4327,11 +4327,11 @@ describe('TerminalPane', () => {
         render(<TerminalPane {...defaultProps} />)
         await act(async () => {})
         mocks.mockTerminal.write.mockClear()
-        act(() => { mockOnTerminalDataCb?.('term-1', `${E}]10;#123456;?${E}\`, 12) })
+        act(() => { mockOnTerminalDataCb?.('term-1', `${E}]10;#123456;?${E}\\`, 12) })
         await settle(screen)
         expect(mockWriteToTerminal).not.toHaveBeenCalled()
         // the set half, written back to the screen on its own; the query half is not answered
-        expect(mocks.mockTerminal.write).toHaveBeenCalledWith(`${E}]10;#123456${E}\`)
+        expect(mocks.mockTerminal.write).toHaveBeenCalledWith(`${E}]10;#123456${E}\\`)
       })
     })
 

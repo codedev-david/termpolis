@@ -286,3 +286,81 @@ describe('answer host client', () => {
     expect(made[0].posts.filter((p) => p.kind === 'close')).toHaveLength(100)
   })
 })
+
+// The restart against its oracle: a model that was never killed and saw every byte. The state that decides an answer
+// may have been set long before the restart, more than the seed's SEED_TAIL_CHARS ago; the answers after the restart must
+// still be the oracle's, byte for byte. Output reaches the client in 4 KiB chunks, as a pty hands it over.
+describe('a restarted host answers exactly as a never-killed model would', () => {
+  const CR_LF = String.fromCharCode(13, 10)
+  /** More than the seed holds: plain lines that set no state of their own. */
+  const FILLER = Array.from({ length: 1600 }, (_, i) => `filler line ${i} ${'.'.repeat(40)}${CR_LF}`).join('')
+  const chunks = (s: string): string[] => { const out: string[] = []; for (let i = 0; i < s.length; i += 4096) out.push(s.slice(i, i + 4096)); return out }
+
+  /** Feed `before`, kill the host, restart it, then feed `after`: the restarted host's replies to `after`, and the oracle's. */
+  const restartAgainstOracle = async (before: string, after: string): Promise<{ got: string[]; want: string[] }> => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wire = (t: Fake) => {
+      const h = createAnswerHostHandler(createTerminalAnswerer, (r) => t.reply(r))
+      t.postMessage = (m) => { t.posts.push(m); h.handle(structuredClone(m)) }
+      return h
+    }
+    const oracleOut: string[] = []
+    const oracle = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { oracleOut.push(d) } })
+    for (const c of chunks(before)) oracle.feed(c)
+    await oracle.flushed()
+    const oracleBefore = oracleOut.length
+
+    startAnswerHost()
+    let host = wire(made[0])
+    made[0].reply({ kind: 'ready' })
+    const { s, write } = sink()
+    for (const c of chunks(before)) { s.feed(c); runTurn() }
+    await host.flushed()
+    const gotBefore = write.mock.calls.length
+    made[0].exit(9)
+    runTurn()
+    host = wire(made[1])
+    made[1].reply({ kind: 'ready' })
+    await host.flushed()
+    expect(write.mock.calls.length).toBe(gotBefore) // the seed answers nothing
+
+    s.feed(after)
+    runTurn()
+    await host.flushed()
+    oracle.feed(after)
+    await oracle.flushed()
+    const got = write.mock.calls.slice(gotBefore).map((c) => c[0] as string)
+    const want = oracleOut.slice(oracleBefore)
+    s.close()
+    oracle.dispose()
+    expect(FILLER.length).toBeGreaterThan(SEED_TAIL_CHARS)
+    return { got, want }
+  }
+
+  it('control: an absolute CUP after the clear, inside the window, gives the same cursor (10;23)', async () => {
+    const { got, want } = await restartAgainstOracle(`${E}[2J${FILLER}${E}[10;20Habc`, `${E}[6n`)
+    expect(want).toEqual([`${E}[10;23R`])
+    expect(got).toEqual(want)
+  })
+
+  it('(a) origin mode in a scroll region set before the window: CUP 3;4 "x" reports as the oracle does', async () => {
+    const { got, want } = await restartAgainstOracle(`${E}[2J${E}[H${E}[5;20r${E}[?6h${FILLER}${E}[3;4Hx`, `${E}[6n${E}[?6n`)
+    expect(want).toHaveLength(2)
+    expect(got).toEqual(want)
+  })
+
+  it('(b) the alternate screen entered before the window: the alt cursor, then 1049l restores the main one', async () => {
+    const { got, want } = await restartAgainstOracle(
+      `${E}[2J${E}[5;7Hmain${E}[?1049h${FILLER}${E}[12;30H`,
+      `${E}[6n${E}[?1049$p${E}[?1049l${E}[6n${E}[?1049$p`,
+    )
+    expect(want).toEqual([`${E}[12;30R`, `${E}[?1049;1$y`, `${E}[5;11R`, `${E}[?1049;2$y`])
+    expect(got).toEqual(want)
+  })
+
+  it('(c) modes set before the window are reported as set: DECRQM ?2004 (bracketed paste) and ?1 (cursor keys)', async () => {
+    const { got, want } = await restartAgainstOracle(`${E}[?2004h${E}[?1h${FILLER}`, `${E}[?2004$p${E}[?1$p`)
+    expect(want).toEqual([`${E}[?2004;1$y`, `${E}[?1;1$y`])
+    expect(got).toEqual(want)
+  })
+})

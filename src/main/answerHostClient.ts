@@ -32,7 +32,10 @@ export interface AnswerSinkOptions {
   write: (answer: string) => void
 }
 
-/** Output kept per terminal to seed a restarted host's model: enough for a screen and its modes. */
+/** Output kept per terminal to seed a restarted host's model: this sink's own last SEED_TAIL_CHARS of output (whole chunks,
+ *  so a little more), not main's history buffer. The seed is parsed muted. It rebuilds the screen and the cursor once an
+ *  absolute move or a screenful of lines falls inside it; a mode, margin or colour set before the window is not in it,
+ *  so after a restart a report of that one can differ from before. */
 export const SEED_TAIL_CHARS = 64 * 1024
 /** Restarts allowed in RESTART_WINDOW_MS before the host is left down (terminals then go unanswered). */
 export const MAX_RESTARTS = 3
@@ -145,7 +148,8 @@ function onHostExit(t: AnswerHostTransport, code: number): void {
   transport = null
   ready = false
   queue = []
-  // Output batched for the dead host is in each terminal's tail, which seeds the next one.
+  // Output batched for the dead host is in each terminal's tail, which seeds the next one. A query in that batch (in flight
+  // when the host died) is therefore never answered: the seed is muted. It gets no reply, never two.
   batch = []
   const at = now()
   restarts = restarts.filter((r) => at - r < RESTART_WINDOW_MS)
