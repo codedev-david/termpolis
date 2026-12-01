@@ -83,6 +83,7 @@ describe('answerSnapshot: where the parser is between sequences', () => {
   ]
 
   it('pumping by charsToIdle stops at the first idle point, never past it', async () => {
+    const wrong: Array<[string, string, number, number]> = []
     for (const p of PREFIXES) {
       for (const c of REST) {
         // Where writing one unit at a time first finds the parser idle (-1: never).
@@ -102,11 +103,14 @@ describe('answerSnapshot: where the parser is between sequences', () => {
           await write(t, c.slice(at, at + n))
           at += n
         }
-        expect(parserIdle(t) ? at : -1, JSON.stringify([p, c])).toBe(first)
+        const stopped = parserIdle(t) ? at : -1
+        if (stopped !== first) wrong.push([p, c, stopped, first])
         ref.dispose()
         t.dispose()
       }
     }
+    // Every case that went wrong, at once: [prefix, rest, where the pump stopped, the first idle point].
+    expect(wrong).toEqual([])
   })
 
   // Where xterm goes by its table, charsToIdle names the very unit, not just one at or before it: the parser never sees a
@@ -119,7 +123,9 @@ describe('answerSnapshot: where the parser is between sequences', () => {
   ]
 
   it('charsToIdle names the very unit that hands the parser its way to ground', async () => {
-    for (const [p, c, n] of EXACT) {
+    // Each [prefix, data, xterm's first idle point, charsToIdle's], all at once.
+    const got: Array<[string, string, number, number]> = []
+    for (const [p, c] of EXACT) {
       // Where writing one unit at a time first finds the parser idle (never: all of it).
       const ref = plain()
       await write(ref, p)
@@ -130,10 +136,11 @@ describe('answerSnapshot: where the parser is between sequences', () => {
       }
       const t = plain()
       await write(t, p)
-      expect([first, charsToIdle(t, c)], JSON.stringify([p, c])).toEqual([n, n])
+      got.push([p, c, first, charsToIdle(t, c)])
       ref.dispose()
       t.dispose()
     }
+    expect(got).toEqual(EXACT.map(([p, c, n]) => [p, c, n, n]))
   })
 })
 
