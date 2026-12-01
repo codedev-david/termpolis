@@ -7,7 +7,7 @@ import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { seededRandom, seedOf } from '../../../src/renderer/src/world/engine/seededRandom'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
-import { bldg, conduit, DEFAULT_OPTS, district, labelsOf, orb, resizeHost, sceneOf, smallText, withHarness, worldOf } from './threeHarness'
+import { bldg, cameraOf, conduit, DEFAULT_OPTS, district, labelsOf, orb, resizeHost, sceneOf, smallText, withHarness, worldOf } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -342,6 +342,33 @@ describe('the same world draws the same picture on every open', () => {
     const before = open(twice, () => {})
     expect(before).not.toEqual(plain) // names twice the size take more room: the overview stands further off
     expect(open(() => {}, twice)).toEqual(before)
+  })
+  it("pin: the district names, at their measured width, stand whole inside the overview of a view that is not the reference's height", () => {
+    // The names' room is reckoned in pixels of this view (perPx from its own height): 300 wide names on an 800 by 600
+    // view leave about 15 px to the view's edges; reckoned from the 800 high reference view, the west name ran 13 px off.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('lw-district') ? 300 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('lw-district') ? 40 : 0
+    })
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    r.draw(wideCity(), smallText(), false)
+    void r.overview(true)
+    h.frames.step()
+    const cam = cameraOf()
+    cam.updateMatrixWorld()
+    const ends = labelsOf(worldOf(sceneOf()), 'district').map((o) => {
+      const p = o.getWorldPosition(new THREE.Vector3()).project(cam)
+      const x = ((p.x + 1) / 2) * 800
+      return [x - 150, x + 150]
+    })
+    expect(ends).toHaveLength(2)
+    for (const [left, right] of ends) {
+      expect(left).toBeGreaterThanOrEqual(0)
+      expect(right).toBeLessThanOrEqual(800)
+    }
+    r.dispose()
   })
 })
 
