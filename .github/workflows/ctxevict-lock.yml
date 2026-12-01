@@ -1,0 +1,69 @@
+name: CTXEVICT lock refresh
+
+# Temporary (branch t99/ctxevict-lock only; never merged): npm install with the 5.5 addon pins on ubuntu, upload
+# the lock it writes, show how Vite resolves each @xterm import, and build the app from that lock.
+on:
+  push:
+    branches: [t99/ctxevict-lock]
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: npm install with the new pins
+        shell: bash
+        run: |
+          node --version; npm --version
+          for i in 1 2 3; do
+            npm install --no-audit --no-fund && break
+            npm cache clean --force || true
+            sleep 10
+          done
+          git diff --stat -- package-lock.json
+          git diff -U2 -- package-lock.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-lock
+          path: package-lock.json
+      - name: installed @xterm packages
+        shell: bash
+        run: |
+          for p in node_modules/@xterm/*/package.json; do
+            node -e 'const p=require("./"+process.argv[1]);console.log(p.name,p.version,"main="+p.main,"module="+(p.module||"-"),"exports="+JSON.stringify(p.exports||null),"browser="+JSON.stringify(p.browser||null),"peer="+JSON.stringify(p.peerDependencies||null))' "$p"
+          done
+          npm ls @xterm/xterm @xterm/addon-fit @xterm/addon-search @xterm/addon-unicode11 @xterm/addon-web-links @xterm/addon-webgl @xterm/headless
+      - name: how Vite resolves each @xterm import from the renderer
+        continue-on-error: true
+        shell: bash
+        run: |
+          cat > /tmp/resolve.mjs <<'JS'
+          import { createServer } from 'vite'
+          import path from 'path'
+          const root = path.resolve('src/renderer')
+          const server = await createServer({ configFile: false, root, logLevel: 'error', server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, include: [] } })
+          const from = path.join(root, 'src/components/TerminalPane/TerminalPane.tsx')
+          for (const id of ['@xterm/xterm', '@xterm/addon-webgl', '@xterm/addon-fit', '@xterm/addon-unicode11', '@xterm/addon-web-links', '@xterm/addon-search']) {
+            const r = await server.pluginContainer.resolveId(id, from, { ssr: false })
+            console.log(id, '->', r && path.relative(process.cwd(), r.id.split('?')[0]))
+          }
+          await server.close()
+          JS
+          cp /tmp/resolve.mjs ./resolve-xterm.mjs && node resolve-xterm.mjs && rm resolve-xterm.mjs
+      - name: Build
+        run: npm run build
+      - name: the renderer bundle carries addon-webgl 0.18.0 (no _store read) and the 5.5 addons
+        shell: bash
+        run: |
+          ls -la out/renderer/assets | head -40
+          b=$(grep -l 'webglcontextlost event received' out/renderer/assets/*.js)
+          echo "webgl addon in: $b"
+          grep -c '_core._store' $b && { echo "FAIL: the bundle reads _core._store"; exit 1; } || echo "no _core._store read in the bundle"
+          grep -o 't.setRenderer(this._terminal._core._createRenderer())' $b | head -1 || true
+          grep -o '[a-zA-Z_$]*\.setRenderer([a-zA-Z_$.]*_createRenderer())' $b | head -3
