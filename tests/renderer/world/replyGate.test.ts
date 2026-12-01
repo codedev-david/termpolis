@@ -225,8 +225,13 @@ describe('replyGate: held while an answer plays', () => {
     const v = kept(judge(s, { ...(s.held as Reply), source: 'held' }))
     expect(v.put).toMatchObject({ generatedAt: 41 })
     expect(v.error).toBeUndefined()
-    // ...and a held reply older than what was applied since is dropped.
-    expect(judge({ ...s, applied: 4 }, { ...(s.held as Reply), source: 'held' })).toEqual({ drop: true })
+    // ...and a held reply older than what was applied since stays held off: it changes nothing the pane shows, holds or says.
+    // F11-1 (carry rule): an own reply with a full world supersedes even when the display drops it, so its verdict is no
+    // bare drop but one that applies nothing and records its number (already the pane's ownSeq).
+    const s4 = { ...s, applied: 4 }
+    const late = judge(s4, { ...(s.held as Reply), source: 'held' })
+    expect(late).toEqual({ drop: false, advance: 4, ownSeq: 3 })
+    expect(next(s4, late)).toEqual({ ...s4, applied: 4, shown: W(40), held: s.held, error: 'Its compile failed', ownSeq: 3 })
   })
 })
 
