@@ -200,6 +200,28 @@ describe('agentProof: macOS and Linux claims (H8-1, H8-3 (b)-(d))', () => {
     expect(launchClaim('none', proofToken('none'), h)).toBe(false)
     expect(proofView('a').claims).toEqual([])
   })
+
+  it('an answer that says the shell holds the input proves no claim, even a live one in the shell\'s own group', () => {
+    announceClaim('a', proofToken('a'), unix(AGENT, [shellRow, agentRow()]), SHELL, AGENT)
+    // The agent's row in the shell's group, the shell in the foreground: the OS says the shell, and the shell is never the agent.
+    const atShell = unix(SHELL, [shellRow, row(AGENT, SHELL, SHELL, T1)], { shell: true })
+    expect(provenHolder(atShell, proofView('a'))).toBeNull()
+    expect(provenHolder({ ...atShell, shell: false } as InputHolder, proofView('a'))).toBe(AGENT)
+  })
+
+  it('the agent\'s own child leading another group in the foreground: the agent is not in that group, so it is not proven', () => {
+    announceClaim('a', proofToken('a'), unix(AGENT, [shellRow, agentRow()]), SHELL, AGENT)
+    // A tool the agent started in a group of its own (job control), holding the input: its parent's claim proves nothing there.
+    const toolFg = unix(500, [shellRow, agentRow(), row(500, AGENT, 500, T2, 'vim')])
+    expect(provenHolder(toolFg, proofView('a'))).toBeNull()
+  })
+
+  it('two live claims in the foreground group, the agent and its own child: neither is the one proven pid', () => {
+    const rows = [shellRow, agentRow(), row(4300, AGENT, AGENT, T2)]
+    expect(announceClaim('a', proofToken('a'), unix(AGENT, rows), SHELL, AGENT)).toBe(true)
+    expect(announceClaim('a', proofToken('a'), unix(AGENT, rows), SHELL, 4300)).toBe(true)
+    expect(provenHolder(unix(AGENT, rows), proofView('a'))).toBeNull()
+  })
 })
 
 describe('agentProof: Windows claims against the console baseline (H8-7)', () => {
@@ -314,6 +336,41 @@ describe('agentProof: Windows claims against the console baseline (H8-7)', () =>
     expect(provenHolder({ shell: false } as InputHolder, { claims: [{ pid: AGENT, snapshot: [SHELL, AGENT] }], baseline: [SHELL] })).toBeNull()
     expect(provenHolder(con([SHELL, AGENT]), { claims: [{ pid: AGENT, start: T1 }], baseline: [SHELL] })).toBeNull()
     expect(provenHolder(con([SHELL]), { claims: [{ pid: AGENT, snapshot: [SHELL, AGENT] }], baseline: [SHELL] })).toBeNull()
+  })
+
+  it('an answer asked at an earlier prompt, no line accepted there, is no baseline for the current one', () => {
+    promptSeen('w')
+    const old = proofToken('w')
+    promptSeen('w')
+    observeHolder('w', old, con([SHELL]), SHELL)
+    expect(baselineReady('w')).toBe(false)
+    observeHolder('w', proofToken('w'), con([SHELL]), SHELL)
+    expect(baselineReady('w')).toBe(true)
+  })
+
+  it('an answer that says the shell but counts more on the console than the shell\'s own is no baseline: the count decides', () => {
+    promptSeen('w')
+    observeHolder('w', proofToken('w'), { shell: true, pids: [SHELL, 555], own: 1 }, SHELL)
+    expect(baselineReady('w')).toBe(false)
+  })
+
+  it('an answer that says the shell holds the console proves no claim, even one whose pids all check out', () => {
+    const view = { claims: [{ pid: AGENT, snapshot: [SHELL, AGENT] }], baseline: [SHELL] }
+    expect(provenHolder({ shell: true, pids: [SHELL, AGENT], own: 2 }, view)).toBeNull()
+    expect(provenHolder({ shell: false, pids: [SHELL, AGENT], own: 1 }, view)).toBe(AGENT)
+  })
+
+  it('two claims live on the console, both announces seeing both: neither is the one proven pid, whichever was announced first', () => {
+    atPrompt()
+    expect(announceClaim('w', proofToken('w'), con([SHELL, AGENT, 900]), SHELL, 900)).toBe(true)
+    expect(announceClaim('w', proofToken('w'), con([SHELL, AGENT, 900]), SHELL, AGENT)).toBe(true)
+    expect(provenHolder(con([SHELL, AGENT, 900]), proofView('w'))).toBeNull()
+  })
+
+  it('a baseline pid away at the announce and back since is the baseline\'s, not a process that joined', () => {
+    const view = { claims: [{ pid: AGENT, snapshot: [SHELL, AGENT] }], baseline: [SHELL, 77] }
+    expect(provenHolder(con([SHELL, 77, AGENT], 2), view)).toBe(AGENT)
+    expect(provenHolder(con([SHELL, 78, AGENT], 2), view)).toBeNull()
   })
 })
 
