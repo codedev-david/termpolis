@@ -11,19 +11,55 @@
 //
 // This runs where the pty is read: the ptyHost on Windows, the answer host for a pty in main. Never on main's thread:
 // a flood in one terminal would otherwise cost every other terminal its parse time.
+//
+// Snapshots (the answer host's, so a restarted host can rebuild its models; answerHostClient.ts): a model counts the
+// output it has parsed and the resizes, palettes and app-mouse changes it has applied, and on request hands over its
+// whole state (answerSnapshot.ts) at the first point, at or after the request, where its parser is between sequences,
+// with the counts at that point. A model made from a snapshot and then given what came after it answers as the original
+// would have; the rebuilding and that replay answer nothing.
 
 import { Terminal } from '@xterm/headless'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type AnswerPalette, type Rgb, colorReply, isAnswerPalette, resolvePalette, swallowsMouseDecset } from '../shared/terminalQueries'
+import { type TermSnapshot, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude } from './answerSnapshot'
+
+/** A model's whole state at one point of its terminal's stream. */
+export interface AnswererSnapshot {
+  /** Output parsed up to that point (UTF-16 units, counted from the terminal's start), and the resizes, palettes and
+   *  app-mouse changes applied. */
+  offset: number
+  ops: number
+  term: TermSnapshot
+  palette: AnswerPalette
+  appMouse: boolean
+  /** What the program set with OSC 4/10/11/12 over the palette. */
+  overrides: Array<[number, Rgb]>
+}
+
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+const isRgb = (c: unknown): c is Rgb => Array.isArray(c) && c.length === 3 && c.every((v) => Number.isInteger(v))
+
+/** A snapshot as it came over the wire, checked for shape. */
+export function isAnswererSnapshot(x: unknown): x is AnswererSnapshot {
+  const s = x as AnswererSnapshot
+  return !!s && typeof s === 'object' && isCount(s.offset) && isCount(s.ops) && isTermSnapshot(s.term) &&
+    isAnswerPalette(s.palette) && typeof s.appMouse === 'boolean' && Array.isArray(s.overrides) &&
+    s.overrides.every((o) => Array.isArray(o) && Number.isInteger(o[0]) && isRgb(o[1]))
+}
 
 export interface TerminalAnswerer {
   /** Live pty output, in order. */
   feed(data: string): void
-  /** Output from before this model (a restarted host's reseed): parsed for state, answers nothing. */
+  /** Output from before this model (a restarted host's replay): parsed for state, answers nothing. Only straight after
+   *  the model is made, before any snapshot is asked for. */
   seed(data: string): void
   resize(cols: number, rows: number): void
   setPalette(palette: AnswerPalette): void
   setAppMouse(allow: boolean): void
+  /** The model's state at the first point, at or after everything fed so far, where its parser is between sequences.
+   *  What is fed meanwhile (output, resizes, palettes, app-mouse changes, in order) waits, and output is parsed only up
+   *  to that point first. null if the state could not be read. */
+  snapshot(cb: (snap: AnswererSnapshot | null) => void): void
   /** Resolves once everything fed so far has been parsed (and answered). */
   flushed(): Promise<void>
   dispose(): void
@@ -36,6 +72,10 @@ export interface TerminalAnswererOptions {
   write: (answer: string) => void
   palette?: AnswerPalette
   appMouse?: boolean
+  /** Where this model's counts start: a model made in place of one that had already parsed output. */
+  at?: { offset: number; ops: number }
+  /** Rebuild this state first, answering nothing. Its size, palette, app-mouse setting and counts replace the above. */
+  restore?: AnswererSnapshot
 }
 
 let live = 0
@@ -57,10 +97,27 @@ const CURSOR = 258
 interface ColorEvent { type: number; index: number; color?: [number, number, number] }
 interface InputHandlerLike { onColor(cb: (events: ColorEvent[]) => void): { dispose(): void } }
 
+/** What arrives while a snapshot waits for the parser to finish a sequence, in order. */
+type Held =
+  | { data: string }
+  | { op: () => void }
+  | { snap: (s: AnswererSnapshot | null) => void }
+  | { flush: () => void }
+interface Gate {
+  hold: Held[]
+  /** A write is with the parser; the pump runs again when it is parsed. */
+  busy: boolean
+  /** Who gets the snapshot taken at the next point the parser is between sequences. */
+  cbs: Array<(s: AnswererSnapshot | null) => void>
+}
+
 export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalAnswerer {
+  const restore = opts.restore && isAnswererSnapshot(opts.restore) ? opts.restore : undefined
+  const cols = restore ? restore.term.cols : opts.cols
+  const rows = restore ? restore.term.rows : opts.rows
   const term = new Terminal({
-    cols: validSize(opts.cols) ? opts.cols : 80,
-    rows: validSize(opts.rows) ? opts.rows : 24,
+    cols: validSize(cols) ? cols : 80,
+    rows: validSize(rows) ? rows : 24,
     scrollback: 0,
     allowProposedApi: true,
   })
@@ -69,10 +126,15 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   live++
   let disposed = false
   let muted = false
-  let appMouse = opts.appMouse === true
-  let theme: AnswerPalette = isAnswerPalette(opts.palette) ? opts.palette : resolvePalette(null)
+  let appMouse = restore ? restore.appMouse : opts.appMouse === true
+  let theme: AnswerPalette = restore ? restore.palette : isAnswerPalette(opts.palette) ? opts.palette : resolvePalette(null)
   // What the program set with OSC 4/10/11/12 over the theme, as the pane's xterm keeps it until a theme change.
-  const overrides = new Map<number, Rgb>()
+  const overrides = new Map<number, Rgb>(restore ? restore.overrides : [])
+  // Output handed to the parser and changes applied, counted from the terminal's start.
+  const at = restore ?? opts.at
+  let offset = at && isCount(at.offset) ? at.offset : 0
+  let ops = at && isCount(at.ops) ? at.ops : 0
+  let gate: Gate | null = null
 
   const send = (answer: string): void => {
     if (disposed || muted) return
@@ -110,40 +172,128 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
     }
   })
 
+  if (restore) {
+    // Muted, although nothing in it asks anything: the alternate screen if that is the active one, then the state set in.
+    muted = true
+    term.write(snapshotPrelude(restore.term), () => {
+      if (disposed) return
+      applySnapshot(term, restore.term)
+      muted = false
+    })
+  }
+
+  const take = (): AnswererSnapshot | null => {
+    try {
+      return { offset, ops, term: snapshotOf(term), palette: theme, appMouse, overrides: [...overrides] }
+    } catch (e) {
+      console.error('[answers] could not take a snapshot:', e)
+      return null
+    }
+  }
+
+  // An op is counted when applied, whether or not it changes anything, as main counts what it sent.
+  const applyOp = (fn: () => void): void => {
+    ops++
+    fn()
+  }
+  const op = (fn: () => void): void => {
+    if (disposed) return
+    if (gate) { gate.hold.push({ op: fn }); kick(); return }
+    // Behind the output already fed, so it lands in stream order.
+    term.write('', () => { if (!disposed) applyOp(fn) })
+  }
+  const feed = (data: string): void => {
+    if (disposed || !data) return
+    if (gate) { gate.hold.push({ data }); kick(); return }
+    offset += data.length
+    term.write(data)
+  }
+  const snapshot = (cb: (s: AnswererSnapshot | null) => void): void => {
+    if (disposed) { cb(null); return }
+    if (gate) { gate.hold.push({ snap: cb }); kick(); return }
+    const g: Gate = { hold: [], busy: true, cbs: [cb] }
+    gate = g
+    term.write('', () => { g.busy = false; pump() })
+  }
+  const flushed = (): Promise<void> => {
+    if (disposed) return Promise.resolve()
+    return new Promise((resolve) => {
+      if (gate) { gate.hold.push({ flush: resolve }); kick(); return }
+      term.write('', () => resolve())
+    })
+  }
+  const release = (g: Gate, snap: AnswererSnapshot | null): void => {
+    gate = null
+    for (const cb of g.cbs) cb(snap)
+    for (const h of g.hold) {
+      if ('data' in h) feed(h.data)
+      else if ('op' in h) op(h.op)
+      else if ('snap' in h) snapshot(h.snap)
+      else void flushed().then(h.flush)
+    }
+  }
+  // Runs with everything handed to the parser parsed. Gives it the held output only up to where it could next be
+  // between sequences, looks again, and so on: the snapshot is taken at the first such point, never past it.
+  function pump(): void {
+    const g = gate
+    if (!g || disposed) return
+    for (;;) {
+      if (parserIdle(term)) { release(g, take()); return }
+      const head = g.hold[0]
+      if (!head) { g.busy = false; return } // mid-sequence and nothing more yet: the next output carries on from here
+      if ('data' in head) {
+        const n = Math.max(1, charsToIdle(term, head.data))
+        const piece = head.data.slice(0, n)
+        if (n >= head.data.length) g.hold.shift()
+        else head.data = head.data.slice(n)
+        g.busy = true
+        offset += piece.length
+        term.write(piece, pump)
+        return
+      }
+      g.hold.shift()
+      if ('op' in head) applyOp(head.op)
+      else if ('snap' in head) g.cbs.push(head.snap) // asked later, still mid-sequence: the same first idle point
+      else head.flush() // everything fed before it is parsed
+    }
+  }
+  function kick(): void {
+    if (gate && !gate.busy) pump()
+  }
+
   return {
-    feed(data) {
-      if (disposed || !data) return
-      term.write(data)
-    },
+    feed,
     seed(data) {
       if (disposed || !data) return
       term.write('', () => { muted = true })
+      offset += data.length
       term.write(data, () => { muted = false })
     },
     resize(cols, rows) {
-      if (disposed || !validSize(cols) || !validSize(rows)) return
-      term.write('', () => { if (!disposed) term.resize(cols, rows) })
+      op(() => { if (!disposed && validSize(cols) && validSize(rows)) term.resize(cols, rows) })
     },
     setPalette(palette) {
-      if (disposed || !isAnswerPalette(palette)) return
       // Applied in stream order, like a theme change reaching the pane between two writes.
-      term.write('', () => {
+      op(() => {
+        if (!isAnswerPalette(palette)) return
         theme = palette
         overrides.clear()
       })
     },
     setAppMouse(allow) {
-      if (disposed) return
-      term.write('', () => { appMouse = allow === true })
+      op(() => { appMouse = allow === true })
     },
-    flushed() {
-      if (disposed) return Promise.resolve()
-      return new Promise((resolve) => term.write('', () => resolve()))
-    },
+    snapshot,
+    flushed,
     dispose() {
       if (disposed) return
       disposed = true
       live--
+      if (gate) {
+        const cbs = gate.cbs
+        gate = null
+        for (const cb of cbs) cb(null)
+      }
       term.dispose()
     },
   }
