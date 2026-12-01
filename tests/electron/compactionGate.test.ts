@@ -25,7 +25,9 @@
 // may send us off to do work that turns out to be unnecessary, but it can NEVER skip a compaction
 // that was genuinely needed. A wrong guess costs time; it cannot cost correctness.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, beforeEach, afterEach, vi } from 'vitest'
+// wip soak: every describe runs 30 times, in order, under the same top-level hooks.
+const describe = (name: string, fn: () => void): void => { for (let k = 0; k < 30; k++) describeOnce(`${name} #${k}`, fn) }
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
