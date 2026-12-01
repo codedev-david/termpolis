@@ -1,0 +1,57 @@
+[
+ {
+  "id": "guard-1",
+  "file": "tests/electron/stdioAdapterInProcess.test.ts",
+  "find": "adapter = createRequire(import.meta.url)('../../src/mcp-adapter/stdio-adapter.cjs') as Adapter",
+  "replace": "adapter = createRequire(import.meta.url)('../../src/mcp-adapter/stdio-adapter.cjs') as Adapter\n  await import('../../src/mcp-adapter/stdio-adapter.cjs')",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ },
+ {
+  "id": "guard-2",
+  "file": "tests/electron/agentProof.test.ts",
+  "find": "const ADAPTER_KEY = 'a'.repeat(64)",
+  "replace": "const ADAPTER_KEY = 'a'.repeat(64)\nvoid import(ADAPTER)",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ },
+ {
+  "id": "guard-3",
+  "file": "tests/electron/mcpAdapterProjectScope.test.ts",
+  "find": "const { applyDefaultProjectScope } = require('../../src/mcp-adapter/stdio-adapter.cjs')",
+  "replace": "const { applyDefaultProjectScope } = require('../../src/mcp-adapter/stdio-adapter.cjs')\nvoid vi.importActual('../../src/mcp-adapter/stdio-adapter.cjs')",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ },
+ {
+  "id": "guard-4",
+  "file": "tests/electron/mcpToolPolicy.test.ts",
+  "find": "import { createRequire } from 'module'",
+  "replace": "import { createRequire } from 'module'\nimport '../../src/mcp-adapter/stdio-adapter.cjs'",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ },
+ {
+  "id": "guard-5",
+  "file": "tests/electron/stdioAdapterLoadGuard.test.ts",
+  "find": "'vite'],",
+  "occurrence": 1,
+  "replace": "'require'],",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ },
+ {
+  "id": "guard-6",
+  "file": "tests/electron/stdioAdapterLoadGuard.test.ts",
+  "find": "    if (decl && ADAPTER.test(decl[1])) return true\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/stdioAdapterLoadGuard.test.ts"
+  ]
+ }
+]
