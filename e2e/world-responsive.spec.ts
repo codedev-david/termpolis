@@ -1663,6 +1663,118 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }), { message: "the drawing buffer is fitted to the view's new shape once the drag holds still", timeout: 10_000 }).toBeLessThan(0.02)
     expect(await endsInView([from, to]), 'both ends of the line are in view after the drag').toEqual([])
     await expect(page.locator('[data-testid="world-card"]'), 'the line card is still open').toBeVisible()
+    // DIAG (attribution, lead 2026-12-01): where a drawn frame's time goes while the divider is dragged (the exact arm:
+    // the buffer fitted to the box on every move), and in still frames at the narrowest and widest pane. Each drawn
+    // frame's page time by phase (__dgAttr); with 'finish' the GPU's work before the draw and the draw's own waited for
+    // apart; with 'obj' each object drawn waited for on its own. Two pairs, three modes each.
+    const ATTR_ONLY = true
+    {
+      type TG = { __dgHold: boolean; __dragDiag: boolean; __dgArm?: string; __dgAttr?: Array<Record<string, unknown>>; __dgFinish?: boolean; __dgObj?: boolean; __dgSpin?: number }
+      const at: string[] = []
+      const out: Array<Record<string, unknown>> = []
+      try {
+        const div = page.locator('[data-testid="world-pane-divider"]')
+        const aria = (): Promise<{ now: number; min: number; max: number }> => div.evaluate((e) => ({ now: Number(e.getAttribute('aria-valuenow')), min: Number(e.getAttribute('aria-valuemin')), max: Number(e.getAttribute('aria-valuemax')) }))
+        const lim = await aria()
+        const back = lim.now
+        const setPane = async (w: number): Promise<void> => {
+          const a = await aria()
+          const b = await div.boundingBox()
+          if (!b) throw new Error('the divider has no box')
+          const x0 = b.x + b.width / 2
+          const y0 = b.y + b.height / 2
+          const over = w <= lim.min ? 40 : w >= lim.max ? -40 : 0
+          await page.mouse.move(x0, y0)
+          await page.mouse.down()
+          for (let k = 1; k <= 10; k++) await page.mouse.move(x0 + ((a.now - w + over) * k) / 10, y0)
+          await page.mouse.up()
+          await page.waitForTimeout(DRAG_AFTER_MS)
+        }
+        const begin = (mode: string): Promise<number> => page.evaluate((m) => {
+          const g = window as unknown as TG
+          g.__dgArm = 'exact'
+          g.__dragDiag = true
+          g.__dgAttr = []
+          g.__dgFinish = m === 'finish'
+          g.__dgObj = m === 'obj'
+          return performance.now()
+        }, mode)
+        const end = (from: number): Promise<{ fr: Array<Record<string, unknown>>; fits: Array<{ start: number; ms: number }> }> => page.evaluate((f) => {
+          const g = window as unknown as TG
+          const fr = g.__dgAttr || []
+          g.__dgAttr = undefined
+          g.__dgFinish = false
+          g.__dgObj = false
+          g.__dragDiag = false
+          const fits = performance.getEntriesByName('dg:fitbuffer', 'measure').filter((e) => e.startTime >= f).map((e) => ({ start: e.startTime, ms: e.duration }))
+          return { fr, fits }
+        }, from)
+        const spin = async (mode: string, stage: string, pair: number): Promise<void> => {
+          const t0 = await begin(mode)
+          await page.evaluate(() => { (window as unknown as TG).__dgSpin = 12 })
+          await page.waitForFunction(() => !((window as unknown as TG).__dgSpin), undefined, { timeout: 120_000 })
+          const d = await end(t0)
+          out.push({ pair, mode, stage, t0, ...d })
+        }
+        const drag = async (mode: string, pair: number): Promise<void> => {
+          const b = await div.boundingBox()
+          if (!b) throw new Error('the divider has no box')
+          const x0 = b.x + b.width / 2
+          const y0 = b.y + b.height / 2
+          const span = lim.max - lim.min
+          await page.mouse.move(x0, y0)
+          const t0 = await begin(mode)
+          await page.evaluate(() => { (window as unknown as TG).__dgHold = true })
+          await page.mouse.down()
+          for (let k = 1; k <= 20; k++) {
+            await page.mouse.move(x0 - (span * k) / 20 - (k === 20 ? 40 : 0), y0)
+            await page.waitForTimeout(50)
+          }
+          for (let k = 1; k <= 20; k++) {
+            await page.mouse.move(x0 - span + (span * k) / 20 + (k === 20 ? 40 : 0), y0)
+            await page.waitForTimeout(50)
+          }
+          await page.mouse.up()
+          const tUp = await page.evaluate(() => { (window as unknown as TG).__dgHold = false; return performance.now() })
+          await page.waitForTimeout(DRAG_AFTER_MS)
+          const d = await end(t0)
+          out.push({ pair, mode, stage: 'drag', t0, tUp, ...d })
+        }
+        const pct = (xs: number[], q: number): number => { if (!xs.length) return 0; const o = [...xs].sort((p, r) => p - r); return o[Math.min(o.length - 1, Math.floor(q * o.length))] }
+        for (let pair = 0; pair < 2; pair++) {
+          for (const mode of ['plain', 'finish', 'obj']) {
+            await setPane(lim.min)
+            await spin(mode, 'narrow-still', pair)
+            await drag(mode, pair)
+            await setPane(lim.max)
+            await spin(mode, 'wide-still', pair)
+          }
+        }
+        await setPane(back)
+        for (const r of out) {
+          const fr = r.fr as Array<Record<string, number>>
+          const gaps: number[] = []
+          for (let i = 1; i < fr.length; i++) gaps.push(fr[i].t - fr[i - 1].t)
+          const mean = (k: string): number => fr.length ? fr.reduce((p, f) => p + (Number(f[k]) || 0), 0) / fr.length : 0
+          at.push(`attr ${r.mode} pair ${r.pair} ${r.stage}: ${fr.length} frames, gap p50/p95/max ${pct(gaps, 0.5).toFixed(1)}/${pct(gaps, 0.95).toFixed(1)}/${gaps.length ? Math.max(...gaps).toFixed(1) : '0'}; mean ms upd ${mean('upd').toFixed(1)} names ${mean('names').toFixed(1)} batch ${mean('batch').toFixed(1)} pre ${mean('pre').toFixed(1)} submit ${mean('submit').toFixed(1)} fin ${mean('fin').toFixed(1)} labels ${mean('labels').toFixed(1)} total ${mean('total').toFixed(1)} fenceWait ${mean('fw').toFixed(1)} fit ${mean('fit').toFixed(1)}; fits ${(r.fits as unknown[]).length}`)
+        }
+      } catch (e) {
+        at.push(`attr: failed ${String(e).slice(0, 300)}`)
+        await page.mouse.up()
+        await page.evaluate(() => { const g = window as unknown as TG; g.__dgHold = false; g.__dgArm = 'release'; g.__dragDiag = false; g.__dgAttr = undefined; g.__dgFinish = false; g.__dgObj = false; g.__dgSpin = 0 })
+      }
+      await page.evaluate(() => { const g = window as unknown as TG; g.__dgHold = false; g.__dgArm = 'release' })
+      const gl = await page.evaluate(() => {
+        const c = document.createElement('canvas').getContext('webgl2')
+        const x = c ? c.getExtension('WEBGL_debug_renderer_info') : null
+        return c && x ? String(c.getParameter(x.UNMASKED_RENDERER_WEBGL)) : 'unknown'
+      })
+      at.unshift(`attr GL ${gl}`)
+      console.log(at.map((l) => `[drag-attr] ${l}`).join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('attr-diag.txt'), at.join(String.fromCharCode(10)))
+      fs.writeFileSync(test.info().outputPath('attr-diag.json'), JSON.stringify({ os: process.platform, out }))
+    }
+    if (!ATTR_ONLY) {
     // DIAG (hold look 1, lead 2026-12-01): after the release, how soon the drawn frame is as sharp as a fitted one. The
     // divider held (no fit), moved 300 px in 20 moves 50 ms apart, let go; every frame from the release on is read back
     // from the canvas (its sharpness, buffer, box, camera aspect) until 2.5 s after, then 10 settled frames 1.5 s later.
@@ -2061,6 +2173,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     console.log(tl.slice(0, 5).map((l) => `[drag-diag] ${l}`).join(String.fromCharCode(10)))
     fs.writeFileSync(test.info().outputPath('tier-diag.txt'), tl.join(String.fromCharCode(10)))
+    }
     await closeCard()
   })
 

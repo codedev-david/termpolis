@@ -1186,8 +1186,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const max = Math.max(width, Math.round(g.__dgMaxCss || width))
     if (arm === 'exact') {
       if (width !== shown.width || height !== shown.height) {
+        const ta = performance.now()
         fitBuffer()
         if (software) putFence()
+        dgAttrFit += performance.now() - ta
       }
     } else if (arm === 'stepped') {
       // DIAG (lead's condition 3): the buffer fitted to the box once the held stretch passes __dgStretch (1.25) on
@@ -4283,6 +4285,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gl = fences()
     if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
     loopGap = softwareLoopGap(since)
+    dgAttrSince = since
     dropFence(true)
     return true
   }
@@ -4443,7 +4446,57 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     progIds = now
   }
+  // DIAG (attribution, lead 2026-12-01): each frame's page time by phase while __dragDiag and __dgAttr are set; with
+  // __dgFinish the GPU's work before the draw (pre) and the draw's (fin) waited for apart; with __dgObj each object
+  // drawn waited for on its own (gl.finish round each), keyed by type, name and material; __dgSpin draws n frames.
+  type DgAttrG = { __dragDiag?: boolean; __dgAttr?: Array<Record<string, unknown>>; __dgFinish?: boolean; __dgObj?: boolean; __dgSpin?: number }
+  let dgAttrFit = 0
+  let dgAttrSince = -1
+  let dgObjAcc: Record<string, number[]> | null = null
+  let dgObjFirst = false
+  let dgObjLast = 0
+  let dgObjT0 = 0
+  const dgObjHooked = new WeakSet<THREE.Object3D>()
+  function dgObjHook(): void {
+    const gl = renderer.getContext()
+    scene.traverse((o) => {
+      const r = o as THREE.Object3D & { isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isSprite?: boolean }
+      if (!(r.isMesh || r.isPoints || r.isLine || r.isSprite) || dgObjHooked.has(o)) return
+      dgObjHooked.add(o)
+      const b = o.onBeforeRender as unknown as (...a: unknown[]) => void
+      const a = o.onAfterRender as unknown as (...a: unknown[]) => void
+      const before = function (this: THREE.Object3D, ...args: unknown[]): void {
+        b.apply(this, args)
+        const acc = dgObjAcc
+        if (!acc) return
+        gl.finish()
+        const n = performance.now()
+        const k = dgObjFirst ? 'clear' : 'gap'
+        dgObjFirst = false
+        const e = acc[k] || (acc[k] = [0, 0])
+        e[0] += n - dgObjLast
+        e[1]++
+        dgObjT0 = n
+      }
+      const after = function (this: THREE.Object3D, ...args: unknown[]): void {
+        a.apply(this, args)
+        const acc = dgObjAcc
+        if (!acc) return
+        gl.finish()
+        const n = performance.now()
+        const m = args[4] as { type?: string; transparent?: boolean } | undefined
+        const k = `${o.type}|${o.name || (o.parent && o.parent.name) || '-'}|${(m && m.type) || '?'}${m && m.transparent ? '|T' : ''}`
+        const e = acc[k] || (acc[k] = [0, 0])
+        e[0] += n - dgObjT0
+        e[1]++
+        dgObjLast = n
+      }
+      o.onBeforeRender = before as unknown as THREE.Object3D['onBeforeRender']
+      o.onAfterRender = after as unknown as THREE.Object3D['onAfterRender']
+    })
+  }
   function drawFrame(): FrameMotion {
+    const dgA0 = performance.now()
     frameNo++
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
@@ -4581,18 +4634,34 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // names read from the overview of any size of world (their fade starts past it); building names
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
+    const dgN0 = performance.now()
     namesMoved = showNames()
+    const dgN1 = performance.now()
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
     const dgF = performance.now()
     progDiff('frame-start')
     ph('batch')
+    const dgB0 = performance.now()
     batchFrame()
+    const dgB1 = performance.now()
     renderer.info.reset()
     ph('render')
     dgApplyScissor()
     dgApplyFull()
+    const dgAG = globalThis as unknown as DgAttrG
+    const dgAOn = !!(dgAG.__dragDiag && dgAG.__dgAttr)
+    const dgSync = dgAOn && !!(dgAG.__dgFinish || dgAG.__dgObj)
+    if (dgSync) renderer.getContext().finish()
+    const dgR0 = performance.now()
+    if (dgAOn && dgAG.__dgObj) { dgObjHook(); dgObjAcc = {}; dgObjFirst = true; dgObjLast = dgR0 }
     if (composer) composer.render()
     else renderer.render(scene, camera)
+    const dgR1 = performance.now()
+    if (dgSync) renderer.getContext().finish()
+    const dgR2 = performance.now()
+    const dgObjs = dgObjAcc
+    if (dgObjs) { const k = 'tail'; const e = dgObjs[k] || (dgObjs[k] = [0, 0]); e[0] += dgR2 - dgObjLast; e[1]++ }
+    dgObjAcc = null
     dgEndFull()
     freeRetired()
     { // DIAG (hold look 1, lead 2026-12-01): the drawn frame's sharpness read back from the canvas, while __dgGrab counts down
@@ -4626,7 +4695,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
+    const dgL0 = performance.now()
     labelRenderer.render(scene, camera)
+    if (dgAOn) {
+      const dgL1 = performance.now()
+      dgAG.__dgAttr?.push({ t: dgA0, fw: dgAttrSince, fit: dgAttrFit, upd: dgN0 - dgA0, names: dgN1 - dgN0, mid: dgB0 - dgN1, batch: dgB1 - dgB0, pre: dgR0 - dgB1, submit: dgR1 - dgR0, fin: dgR2 - dgR1, post: dgL0 - dgR2, labels: dgL1 - dgL0, total: dgL1 - dgA0, buf: [shown.width, shown.height, shown.ratio], css: [width, height], calls: drawCalls, tris: triangles, obj: dgObjs })
+      dgAttrSince = -1
+      dgAttrFit = 0
+    }
+    if (dgAG.__dgSpin && dgAG.__dgSpin > 0) { dgAG.__dgSpin--; moving = true }
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
