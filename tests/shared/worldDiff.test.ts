@@ -155,7 +155,11 @@ describe('sameParts', () => {
   const wider = (): WorldDoc => {
     const d = copy(grownDoc)
     d.districts.push({ ...d.districts[0], id: 'd2', members: ['b5', 'b6'] })
-    d.buildings.push(bldg(d, 'b5', { districtId: 'd2', members: ['src/b5/a.ts', 'src/b5/b.ts'] }), bldg(d, 'b6', { districtId: 'd2', members: ['src/b6.ts'] }))
+    const b5Files = ['src/b5/a.ts', 'src/b5/b.ts']
+    d.buildings.push(
+      bldg(d, 'b5', { districtId: 'd2', members: b5Files, floors: [{ name: 'Ground', tech: ['ts'], members: [...b5Files] }] }),
+      bldg(d, 'b6', { districtId: 'd2', members: ['src/b6.ts'] })
+    )
     d.edges.push({ ...d.edges[0], id: 'e2', from: 'b5', to: 'b6' })
     d.externals.push({ id: 'x2', name: 'Codex', kind: 'agent', fog: false })
     d.layout.positions = { ...d.layout.positions, d2: [70, 0, 0], b5: [72, 0, 3], b6: [66, 0, -2], x1: [90, 2, 0], x2: [-90, 2, 0] }
@@ -177,6 +181,8 @@ describe('sameParts', () => {
       ['a district\'s members', (d) => { d.districts[1].members.reverse() }],
       ['buildings', (d) => { d.buildings.reverse() }],
       ['a building\'s members', (d) => { d.buildings[4].members.reverse() }],
+      ['a floor\'s members', (d) => { d.buildings[4].floors[0].members.reverse() }],
+      ['a floor written in another key order', (d) => { const f = d.buildings[4].floors[0]; d.buildings[4].floors[0] = { members: f.members, tech: f.tech, name: f.name } }],
       ['lines', (d) => { d.edges.reverse() }],
       ['outside parts', (d) => { d.externals.reverse() }]
     ]
