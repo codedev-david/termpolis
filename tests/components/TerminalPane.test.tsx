@@ -4333,6 +4333,19 @@ describe('TerminalPane', () => {
         // the set half, written back to the screen on its own; the query half is not answered
         expect(mocks.mockTerminal.write).toHaveBeenCalledWith(`${E}]10;#123456${E}\\`)
       })
+
+      it('a colour set the parser reaches after the pane went away is not written back to it', async () => {
+        const screen = queryScreen()
+        const { unmount } = render(<TerminalPane {...defaultProps} />)
+        await act(async () => {})
+        unmount()
+        mocks.mockTerminal.write.mockClear()
+        // output xterm was still parsing when the pane was torn down
+        screen.write(`${E}]10;#123456;?${E}\\`)
+        await settle(screen)
+        expect(mocks.mockTerminal.write).not.toHaveBeenCalled()
+        expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      })
     })
 
     // --- Clear ---------------------------------------------------------------------

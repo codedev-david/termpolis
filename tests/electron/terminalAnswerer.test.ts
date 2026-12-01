@@ -181,6 +181,11 @@ describe('terminalAnswerer: size', () => {
     a.resize(Number.NaN, 10)
     expect(await ask(a, writes, `${E}[999;999H${E}[6n`)).toEqual([`${E}[24;80R`])
   })
+
+  it('made at a size that is not one, starts at 80x24', async () => {
+    const { a, writes } = answerer({ cols: 0, rows: Number.NaN })
+    expect(await ask(a, writes, `${E}[999;999H${E}[6n`)).toEqual([`${E}[24;80R`])
+  })
 })
 
 describe('terminalAnswerer: seeding and lifetime', () => {
