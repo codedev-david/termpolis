@@ -849,7 +849,9 @@ describe.skipIf(!pty)('the key-handler slice\'s chord puts no character in the l
       const spec = row.spec()
       if (!spec) throw new Error(`FIXTURE FAULT: ${row.name}: no such shell on this runner (pwsh looked for at ${(PWSH_FILES[process.platform as 'win32' | 'linux' | 'darwin'] ?? []).join(', ')})`)
       const { h } = world()
-      const prelude = [psrlPrelude(h.home, row), `Set-PSReadLineOption -EditMode ${mode}`, ...(how === 'probe' ? [probeBinding(c.name)] : [])].join('\n')
+      // A short prompt: macOS's temp folder made the path's prompt wrap the draft at 110 columns, so no row held it whole.
+      const prelude = [psrlPrelude(h.home, row), `Set-PSReadLineOption -EditMode ${mode}`, "function global:prompt { 'PS> ' }",
+        ...(how === 'probe' ? [probeBinding(c.name)] : [])].join('\n')
       const t = await openShell(spec, h, false, { psPrelude: prelude, env: row.modulePath ? { PSModulePath: row.modulePath } : {} })
       const probe = await psrlChecked(t, row)
       const marks = (): number => t.io().promptState?.(ID)?.marks ?? 0
