@@ -28,7 +28,9 @@ import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
 import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
-import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
+import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
+import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
+import type { AnswerPalette } from '../shared/terminalQueries'
 import type { DirectSpawn } from './ptyHost'
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
 import {
@@ -67,6 +69,29 @@ interface PtyProcess extends LumopolisFacts {
   rows: number
   /** What was started in the PTY: the shell, or the agent itself for a workflow's agent step. */
   executable: string
+  /** TERMQUERY: the line to the model that answers this terminal's queries, for a pty in this process (a pty in the
+   *  pty host has its model there). */
+  answers?: AnswerSink
+}
+
+/** Each terminal's colours as its pane's theme gives them (the renderer sends them, open pane or not): what its model
+ *  answers a colour query with. Kept by id, so a terminal that opens after its theme arrived starts with it. */
+const palettes = new Map<string, AnswerPalette>()
+
+/** A terminal's colours for its model; null: the terminal is gone from the renderer. */
+export function setTerminalPalette(id: string, palette: AnswerPalette | null): void {
+  if (!palette) { palettes.delete(id); return }
+  palettes.set(id, palette)
+  const proc = processes.get(id)
+  if (!proc) return
+  if (isHostPty(proc.pty)) setHostPtyPalette(proc.pty, palette)
+  else proc.answers?.setPalette(palette)
+}
+
+/** The app's "programs may use the mouse" setting, which a mouse-mode query is answered by: every model, wherever. */
+export function setAppMouseControl(allow: boolean): void {
+  setPtyHostAppMouse(allow)
+  setAnswersAppMouse(allow)
 }
 
 /** A terminal's current geometry, or null when there is no such terminal.
@@ -325,13 +350,25 @@ export function spawnTerminal(
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(chunk))
+  // TERMQUERY: the model sees each chunk as it is read, before any batching, and answers straight back to this pty.
+  const palette = palettes.get(id)
+  const answers = openAnswers({
+    cols: SPAWN_COLS,
+    rows: SPAWN_ROWS,
+    ...(palette ? { palette } : {}),
+    write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },
+  })
+  proc.onData((chunk) => {
+    answers.feed(chunk)
+    coalescer.push(chunk)
+  })
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
-  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable, ...facts }
+  const entry: PtyProcess = { pty: proc, coalescer, cols: SPAWN_COLS, rows: SPAWN_ROWS, executable, answers, ...facts }
   proc.onExit((e: { exitCode: number }) => {
     shellExited(shell)
+    answers.close()
     // Flush BEFORE the exit callback: a shell's last line (a prompt, an error, an exit
     // banner) is usually still inside the window when the process ends, and delivering
     // it after the terminal is torn down is the same as losing it.
@@ -364,7 +401,8 @@ function spawnHosted(
   const spec: DirectSpawn | undefined = direct
     ? (direct.until !== undefined ? { id, base: direct.base, until: direct.until } : { id, base: direct.base })
     : undefined
-  const proc = spawnInPtyHost(executable, args, opts, spec ? { direct: spec } : {})
+  const palette = palettes.get(id)
+  const proc = spawnInPtyHost(executable, args, opts, { ...(spec ? { direct: spec } : {}), ...(palette ? { answers: { palette } } : {}) })
   const coalescer = createOutputCoalescer(onData)
   proc.onData((chunk) => coalescer.push(chunk))
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
@@ -440,6 +478,7 @@ function endTerminal(id: string, endTree: TerminalTreeKiller | null): void {
   const proc = processes.get(id)
   if (proc) {
     try { proc.coalescer.dispose() } catch {}
+    proc.answers?.close()
     if (isHostPty(proc.pty)) killHosted(proc.pty, endTree)
     else killLocal(proc.pty, endTree)
     processes.delete(id)
@@ -516,6 +555,9 @@ export function resizeTerminal(id: string, cols: number, rows: number): void {
   // rejected geometry.
   proc.cols = cols
   proc.rows = rows
+  // The model takes the size behind the output already read, and before any read after: the pty only redraws at the
+  // new size once it has it. (A pty in the pty host: the host does the same for its model.)
+  proc.answers?.resize(cols, rows)
   try { proc.pty.resize(cols, rows) } catch {}
 }
 

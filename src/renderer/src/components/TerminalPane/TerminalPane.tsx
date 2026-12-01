@@ -35,6 +35,7 @@ import { decodeOsc7, normalizeShellPath, osc7PathPart, samePath } from '../../..
 import { hostHomedir } from '../../lib/platform'
 import { lumopolisOscHandler } from '../../lib/lumopolisOsc'
 import { LUMOPOLIS_OSC } from '../../../../shared/world/lumopolisCommand'
+import { swallowQueries } from '../../../../shared/terminalQueries'
 import { openLumopolis } from '../World/worldOpen'
 import { DiffViewer } from '../DiffViewer/DiffViewer'
 import { PastAISessions } from '../PastAISessions/PastAISessions'
@@ -1093,6 +1094,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // output overlaps the prompt box. null off Windows (native reflow is fine).
       windowsPty: window.termpolis?.platformInfo?.windowsPty ?? null,
     }))
+
+    // TERMQUERY: the pane answers no query. A model beside the pty answers each one once, whether or not a pane shows
+    // the terminal (terminalAnswerer.ts); an answer from here would be a second one, and an answer to a query replayed
+    // from history would reach the program as typing. So xterm never sees them: a cursor, device, mode, status or
+    // colour query is consumed here. A colour SET sent with a query (`OSC 10;#fff;?`) still applies to this screen.
+    swallowQueries(term.parser, (seq) => { if (!disposed) term.write(seq) })
 
     // Keep the mouse free for text selection unless the user opted into app mouse
     // control: swallow mouse-tracking DECSET (CSI ? 1000-1003 h) so a click-drag
