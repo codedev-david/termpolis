@@ -93,11 +93,14 @@ describe('WorldPaneDivider', () => {
     fireEvent.mouseDown(screen.getByRole('separator'), { clientX: 500, buttons: 1 })
     fireEvent.mouseUp(window)
     const n = remove.mock.calls.length
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     fireEvent.blur(window)
     fireEvent(document, new Event('visibilitychange'))
     fireEvent.mouseMove(window, { clientX: 300, buttons: 0 })
     unmount()
+    delete (document as unknown as { visibilityState?: string }).visibilityState
     expect(remove.mock.calls.length).toBe(n)
+    expect(onDrag).not.toHaveBeenCalled()
     remove.mockRestore()
   })
 
