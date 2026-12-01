@@ -2,7 +2,15 @@
 // when it already holds files (and must agree to build there anyway), chooses the agent, and
 // confirms. Main links the design to the folder; the pane then opens the agent's terminal there with
 // the first prompt and switches to the folder's world with the plan overlay on.
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+// DIAG (wip, never lands): renderer long tasks (50 ms+) from load, wall-clock start and duration.
+const __long: Array<{ at: number; ms: number }> = []
+try {
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) { __long.push({ at: Math.round(performance.timeOrigin + e.startTime), ms: Math.round(e.duration) }); if (__long.length > 300) __long.shift() }
+  }).observe({ entryTypes: ['longtask'] })
+} catch { /* no longtask */ }
+;(globalThis as unknown as { __longTasks: typeof __long }).__longTasks = __long
 import type { BuildItResult, WorldFolderPick } from '../../../../shared/world/types'
 import { btnCls, dialogCls, fieldCls, primaryCls, UI_FAILED } from './worldTargets'
 import { useUiZoom } from './worldPane'
@@ -44,15 +52,24 @@ export function BuildItDialog({ designKey, title, agents, defaultAgent, onBuilt,
     )
   }
 
+  useEffect(() => () => {
+    const g = globalThis as unknown as { __buildDiag?: Record<string, unknown> }
+    if (g.__buildDiag) g.__buildDiag.unmount = Date.now()
+  }, [])
   const ready = folder !== null && (folder.empty || anyway) && agent !== '' && !building
   // Bound only to the Build it button, which is disabled until `ready`.
   const build = (): void => {
     const f = folder as WorldFolderPick
     setBuilding(true)
     setError(null)
-    const req = { key: designKey, root: f.root, agent, ...(f.empty ? {} : { confirmNonEmpty: true }) }
+    const t0 = Date.now()
+    const g = globalThis as unknown as { __buildDiag: Record<string, unknown> }
+    g.__buildDiag = { click: t0 }
+    const req = { key: designKey, root: f.root, agent, ...(f.empty ? {} : { confirmNonEmpty: true }), __t0: t0 }
     window.termpolis.worldBuildIt(req).then(
       (res) => {
+        g.__buildDiag.reply = Date.now()
+        g.__buildDiag.main = res.success ? (res.data as unknown as { __diag?: unknown }).__diag : res.error
         setBuilding(false)
         if (res.success) onBuilt(res.data, agent)
         else setError(res.error)

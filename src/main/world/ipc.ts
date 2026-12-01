@@ -242,6 +242,18 @@ const promptTitle = (title: string): string =>
 export const BUILD_PROMPT = (title: string, key: string): string =>
   `Read the Lumopolis design first: call gateway_call with tool lumopolis/world_read and arguments {designKey: ${key}}. Then build the app it describes in this folder. Design title: ${promptTitle(title)}.`
 
+// DIAG (wip, never lands): main-loop lag. A 100 ms interval; each tick later than 150 ms past due is kept.
+const __lag: Array<{ at: number; ms: number }> = []
+;(() => {
+  let last = Date.now()
+  const t = setInterval(() => {
+    const now = Date.now()
+    const late = now - last - 100
+    if (late > 150) { __lag.push({ at: now, ms: late }); if (__lag.length > 300) __lag.shift() }
+    last = now
+  }, 100)
+  ;(t as unknown as { unref?: () => void }).unref?.()
+})()
 const field = (args: unknown, name: string): unknown => (args && typeof args === 'object' ? (args as Record<string, unknown>)[name] : undefined)
 const absolute = (v: unknown): v is string => nonEmpty(v) && win32.isAbsolute(v)
 
@@ -635,6 +647,7 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
   })
 
   ipc.handle('world:build-it', async (_event: unknown, args?: unknown) => {
+    const D: Record<string, unknown> = { entry: Date.now(), sent: field(args, '__t0') }
     const key = field(args, 'key')
     const root = field(args, 'root')
     const agent = field(args, 'agent')
@@ -644,12 +657,15 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     if (typeof agent !== 'string' || !AGENT_RE.test(agent)) return err('agent required')
     if (confirm !== undefined && typeof confirm !== 'boolean') return err('confirmNonEmpty must be a boolean')
     const refused = await forbidden(root)
+    D.realpath = Date.now()
     if (refused) return err(refused)
     let title: string
     try {
       // Only a folder the user chose in the dialog (or one already in the home): never one the renderer names.
       if (!(await knownFolder(root))) return err(NOT_PICKED)
+      D.list = Date.now()
       const entry = await registry.get(key)
+      D.get = Date.now()
       if (!entry || entry.source.kind !== 'design') return err(DESIGN_NOT_FOUND)
       title = entry.title
     } catch {
@@ -657,12 +673,14 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     }
     try {
       if (!(await deps.isEmpty(root)) && confirm !== true) return err(NOT_EMPTY)
+      D.isEmpty = Date.now()
     } catch {
       return err(FOLDER_FAILED)
     }
     let folderEntryKey: string
     try {
       folderEntryKey = (await registry.upsert({ kind: 'folder', root, linkedDesign: key })).key
+      D.upsert = Date.now()
     } catch {
       return err(SOURCES_FAILED)
     }
@@ -671,7 +689,11 @@ function registerSourceHandlers(ipc: WorldIpcMain, deps: WorldSourcesDeps, clien
     } catch {
       // the world still opens; it refreshes on the next open instead of live
     }
+    D.watch = Date.now()
+    D.lag = __lag.filter((l) => l.at > (D.entry as number) - 60_000)
+    D.lagAll = __lag.length
+    setTimeout(() => { D.after = Date.now() }, 0)
     const res: BuildItResult = { root, key, title, prompt: BUILD_PROMPT(title, key) }
-    return ok(res)
+    return ok({ ...res, __diag: D } as BuildItResult)
   })
 }

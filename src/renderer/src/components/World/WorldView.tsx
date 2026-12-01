@@ -1053,9 +1053,16 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   }
   const onBuilt = (res: BuildItResult, agentId: string): void => {
     // The folder's world, with the design's plan over it, while the agent builds there.
+    const g = globalThis as unknown as { __buildDiag?: Record<string, unknown> }
+    const D = g.__buildDiag ?? {}
+    D.onBuilt = Date.now()
     openWorld({ kind: 'root', root: res.root }, true)
+    D.openWorld = Date.now()
     refresh()
+    D.refresh = Date.now()
     ;(buildIt as NonNullable<WorldViewProps['buildIt']>).launch(res, agentId)
+    D.launch = Date.now()
+    requestAnimationFrame(() => { D.frame = Date.now() })
   }
   const relayout = (): void => {
     // The root at click time: an answer for a project the pane has since left is dropped.

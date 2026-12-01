@@ -290,8 +290,23 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     await dialog.getByRole('button', { name: 'Choose folder…' }).click()
     await expect(dialog).toContainText(path.basename(buildDir))
     await expect(dialog).not.toContainText("This folder isn't empty")
+    // DIAG (wip, never lands): where the seconds between the click and the dialog closing go.
+    const tClick = Date.now()
     await dialog.getByRole('button', { name: 'Build it', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
+    const tClicked = Date.now()
+    try {
+      await expect(dialog).toHaveCount(0)
+    } finally {
+      const tAssert = Date.now()
+      await expect(dialog).toHaveCount(0, { timeout: 30_000 }).catch(() => {})
+      const tGone = Date.now()
+      const d = await page.evaluate(() => {
+        const g = globalThis as unknown as { __buildDiag?: Record<string, unknown>; __longTasks?: Array<{ at: number; ms: number }> }
+        const at = (g.__buildDiag?.click as number) ?? 0
+        return { build: g.__buildDiag ?? null, long: (g.__longTasks ?? []).filter((l) => l.at > at - 60_000), longAll: (g.__longTasks ?? []).length }
+      }).catch((e) => String(e))
+      console.log('[build diag] ' + JSON.stringify({ tClick, tClicked, tAssert, tGone, d }))
+    }
 
     // The pane is on the build folder's world: the linked plan alone, every part still a wireframe.
     await expect(projectName()).toHaveText(path.basename(buildDir), { timeout: 30_000 })
