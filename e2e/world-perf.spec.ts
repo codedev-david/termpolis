@@ -405,7 +405,7 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     })
 
     test(`${ORBITS} scripted orbits of 10 s after a warm-up orbit report frame times (${fx.label})`, async () => {
-      test.setTimeout(60_000 + (ORBITS + 10) * 40_000)
+      test.setTimeout(60_000 + (ORBITS + 1) * 40_000)
       await expect(pane()).toBeVisible()
       // The warm-up orbit: the parts it shows for the first time are drawn here, not in a counted orbit.
       await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
@@ -447,32 +447,6 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       expect.soft(d.perf.auto, `${fx.label}: the Quality is not held`).toBe(false)
       fs.writeFileSync(path.join(OUT, `${OS_NAME}-${fx.label}-${d.perf.tier}.json`), `${JSON.stringify(result, null, 2)}\n`)
       console.log(`world-perf ${JSON.stringify(result)}`)
-      // DIAG (lead, item 4): the fill cost of a buffer fitted to the divider's max width while the view keeps its own box:
-      // orbits drawn at the view's buffer and at max/now times its width, in turn.
-      {
-        const ob: string[] = []
-        try {
-          const dv = await page.locator('[data-testid="world-pane-divider"]').evaluate((e) => [Number(e.getAttribute('aria-valuenow')), Number(e.getAttribute('aria-valuemax'))])
-          const f0 = dv[0] > 0 ? dv[1] / dv[0] : 1
-          const f = f0 > 1.01 ? f0 : 1.5
-          ob.push(`oversize ${fx.label}: divider now ${dv[0]} max ${dv[1]}, f ${f0.toFixed(3)} (used ${f.toFixed(3)})`)
-          // The capped option (lead): headroom at most box / BUFFER_RATIO_STEP (0.75, threeRenderer fitShrunk), unscissored.
-          for (const m of ['exact', 'cap', 'scissor', 'exact', 'cap', 'scissor', 'exact', 'cap', 'scissor']) {
-            const set = await page.evaluate(([k, sc]) => (window as unknown as { __dgOversize: (f: number, sc?: boolean) => string }).__dgOversize(k as number, sc as boolean), [m === 'exact' ? 1 : m === 'cap' ? 1 / 0.75 : f, m === 'scissor'] as const)
-            await page.waitForTimeout(500)
-            await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
-            await orbit()
-            const st = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
-            const after = await page.evaluate(() => { const i = (window as unknown as { __dgFlatInfo: () => { buffer: number[]; css: number[] } }).__dgFlatInfo(); return `${i.buffer.join('x')} css ${i.css.join('x')}` })
-            ob.push(`${m} (${set}; after the orbit ${after}): ${JSON.stringify(st)}`)
-          }
-        } catch (e) {
-          ob.push(`oversize: failed ${String(e).slice(0, 300)}`)
-        }
-        await page.evaluate(() => (window as unknown as { __dgOversize?: (f: number) => string }).__dgOversize?.(1))
-        fs.writeFileSync(path.join(OUT, `${OS_NAME}-${fx.label}-oversize.txt`), ob.join(String.fromCharCode(10)))
-        console.log(ob.map((l) => `[oversize] ${l}`).join(String.fromCharCode(10)))
-      }
       for (const r of runs) expect(r.frames, `${fx.label}: an orbit counted no frames`).toBeGreaterThan(0)
     })
 
@@ -583,28 +557,6 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
     const result = { os: OS_NAME, fixture: 'big', tier: 'flat', auto: true, software: true, renderer: await rendererName(), ...flat, governor: steps, viewport: VIEWPORT }
     fs.writeFileSync(path.join(OUT, `${OS_NAME}-big-flat.json`), `${JSON.stringify(result, null, 2)}\n`)
     console.log(`world-perf ${JSON.stringify(result)}`)
-    // DIAG (lead's steer 3, wip/drag-diag-a21): Flat drawn straight to the canvas against through a pass-through composer
-    // (render pass and output pass, no bloom), orbit by orbit in turn, each a 10 s orbit timed by the app's own sampler,
-    // with the targets (their size and whether three made them), the buffer and three's memory and program counts after each.
-    const ab: string[] = []
-    try {
-      type FG = { __dgFlat: (m: string) => string; __dgFlatInfo: () => unknown }
-      for (const m of ['direct', 'pass', 'direct', 'pass', 'direct', 'pass']) {
-        const set = await page.evaluate((mode) => (window as unknown as FG).__dgFlat(mode), m)
-        await page.waitForTimeout(500)
-        await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.begin())
-        await orbit()
-        const st = await page.evaluate(() => (window as unknown as { __worldPerf: PerfProbe }).__worldPerf.end())
-        const info = await page.evaluate(() => (window as unknown as FG).__dgFlatInfo())
-        const tier = (await drawn()).perf.tier
-        ab.push(`flat ${m} (${set}, tier ${tier}): ${JSON.stringify(st)} ${JSON.stringify(info)}`)
-      }
-      await page.evaluate(() => (window as unknown as FG).__dgFlat('direct'))
-    } catch (e) {
-      ab.push(`flat a/b: failed ${String(e).slice(0, 300)}`)
-    }
-    console.log(ab.map((l) => `[flat-ab] ${l}`).join(String.fromCharCode(10)))
-    fs.writeFileSync(path.join(OUT, `${OS_NAME}-flat-ab.txt`), ab.join(String.fromCharCode(10)))
     expect(flat.frames, 'the orbit at Flat counted no frames').toBeGreaterThan(0)
     const floor = SOFTWARE_FLOOR_P95_MS[OS_NAME]?.big
     if (floor !== undefined) expect(flat.p95, `big at Flat: the orbit p95 ${flat.p95} ms is over the ${OS_NAME} software floor ${floor} ms`).toBeLessThanOrEqual(floor)

@@ -247,87 +247,6 @@ const CSS = `
 `
 
 const FLOOR_W = 5
-/** DIAG (wip/drag-diag only): names a span on the page's timeline while the e2e sets window.__dragDiag. */
-const dg = (name: string, t0: number): void => { if ((globalThis as unknown as { __dragDiag?: boolean }).__dragDiag) { try { performance.measure(name, { start: t0, end: performance.now() }) } catch { /* diag */ } } }
-/** DIAG: what the frame is doing now (named in each build, birth and free below). */
-const dgPhase = { v: 'idle' }
-const ph = (p: string): string => { const o = dgPhase.v; dgPhase.v = p; return o }
-/**
- * DIAG: every material that asks three for a program (onBuild: a key this material has not had, so a program is looked
- * up and made if no other material has it), every material made and every one freed while the e2e sets
- * window.__dragDiag, each with the phase, the object drawn, what changed in its parameters and the stack.
- */
-;(() => {
-  type G = { __dragDiag?: boolean; __dgProgs?: unknown[]; __dgHooked?: boolean }
-  const g = globalThis as unknown as G
-  if (g.__dgHooked) return
-  g.__dgHooked = true
-  const push = (r: Record<string, unknown>): void => { if (!g.__dgProgs) g.__dgProgs = []; g.__dgProgs.push(r) }
-  const stk = (): string => {
-    const e = Error as unknown as { stackTraceLimit: number }
-    const was = e.stackTraceLimit
-    e.stackTraceLimit = 30
-    const s = String(new Error().stack ?? '').split(String.fromCharCode(10)).slice(2).map((l) => l.trim().replace(/\(?(file|https?):\/\/[^)]*\/([^/)]+)\)?/, '$2')).join(' | ')
-    e.stackTraceLimit = was
-    return s
-  }
-  const params = (p: Record<string, unknown>): Record<string, string> => {
-    const o: Record<string, string> = {}
-    for (const k of Object.keys(p)) {
-      if (k === 'uniforms' || k === 'vertexShader' || k === 'fragmentShader') continue
-      const v = p[k]
-      if (typeof v === 'function') continue
-      try { o[k] = JSON.stringify(v) } catch { o[k] = '?' }
-    }
-    return o
-  }
-  const chain = (obj: unknown): string => {
-    const out: string[] = []
-    let x = obj as { type?: string; name?: string; isInstancedMesh?: boolean; count?: number; parent?: unknown; visible?: boolean; frustumCulled?: boolean } | null
-    for (let i = 0; x && i < 6; i++) {
-      out.push(`${x.type}:${x.name || ''}${x.isInstancedMesh ? `#${x.count}` : ''}${x.visible === false ? '(hidden)' : ''}`)
-      x = x.parent as typeof x
-    }
-    return out.join(' < ')
-  }
-  const last = new Map<string, Record<string, string>>()
-  let borns = 0
-  const M = THREE.Material.prototype as unknown as { onBuild: (...a: unknown[]) => void; dispose: () => void }
-  const build0 = M.onBuild
-  M.onBuild = function (this: THREE.Material, ...a: unknown[]): void {
-    try {
-      const p = params(a[1] as Record<string, unknown>)
-      const before = last.get(this.uuid)
-      last.set(this.uuid, p)
-      if (g.__dragDiag) {
-        const changed = before ? Object.keys(p).filter((k) => before[k] !== p[k]).map((k) => `${k}: ${String(before[k]).slice(0, 80)} -> ${String(p[k]).slice(0, 80)}`) : null
-        const r = a[2] as { info?: { programs?: unknown[] } } | undefined
-        const born = (this as unknown as { __dgBorn?: { t: number; phase: string; stack: string } }).__dgBorn
-        push({ t: performance.now(), op: 'build', phase: dgPhase.v, mat: `${this.type}:${this.name}`, uuid: this.uuid, version: this.version, obj: chain(a[0]), shader: p.shaderName ?? p.shaderID, programsHeld: r?.info?.programs?.length ?? -1, first: before === undefined, changed, defines: p.defines, born: born ?? null, stack: stk() })
-      }
-    } catch { /* diag */ }
-    build0.apply(this, a)
-  }
-  const dispose0 = M.dispose
-  M.dispose = function (this: THREE.Material): void {
-    try { if (g.__dragDiag) push({ t: performance.now(), op: 'free', phase: dgPhase.v, mat: `${this.type}:${this.name}`, uuid: this.uuid, stack: stk() }) } catch { /* diag */ }
-    dispose0.call(this)
-  }
-  Object.defineProperty(THREE.Material.prototype, 'uuid', {
-    configurable: true,
-    set(this: THREE.Material, v: string) {
-      Object.defineProperty(this, 'uuid', { value: v, writable: true, enumerable: true, configurable: true })
-      try {
-        if (g.__dragDiag) {
-          const b = { t: performance.now(), phase: dgPhase.v, stack: stk() }
-          ;(this as unknown as { __dgBorn: unknown }).__dgBorn = b
-          if (++borns <= 300) push({ op: 'born', mat: this.type, uuid: v, ...b })
-        }
-      } catch { /* diag */ }
-    },
-  })
-})()
-
 export { BUFFER_SETTLE_MS } from './bufferFit'
 /** A changed part's outline shell is this much larger than the building. */
 const OUTLINE_SCALE = 1.08
@@ -644,13 +563,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     return softwareRenderer(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
   }
   let software = readSoftware()
-  // DIAG: the GPU this context draws on, and whether it compiles shaders in parallel (KHR_parallel_shader_compile).
-  try {
-    const gl = renderer.getContext()
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info') as { UNMASKED_RENDERER_WEBGL: number; UNMASKED_VENDOR_WEBGL: number } | null
-    const exts = gl.getSupportedExtensions() || []
-    ;(globalThis as unknown as { __dgGl: unknown }).__dgGl = { renderer: String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER)), version: String(gl.getParameter(gl.VERSION)), software, parallel: exts.indexOf('KHR_parallel_shader_compile') >= 0 }
-  } catch { /* diag */ }
   /**
    * Drawn in software: the fence put in after the last frame drawn (signalled once the GPU has finished drawing it),
    * and the time the looping motions alone wait from one frame to the next (softwareLoopGap of the last frame's cost).
@@ -971,268 +883,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     bloom = null
   }
   if (TIER_LOOK[look].composer) buildComposer()
-  // DIAG (lead's steer 3): Flat drawn straight to the canvas ('direct') or through a composer of a render pass and the
-  // output pass only ('pass'), switched by the e2e at Flat; and what each holds (the targets, the buffer, three's counts).
-  ;(globalThis as unknown as { __dgFlat: (m: string) => string }).__dgFlat = (m: string): string => {
-    if (look !== 'flat') return `not flat (${look})`
-    if (m === 'pass' && !composer) {
-      buildComposer()
-      if (composer && bloom) { (composer as EffectComposer).removePass(bloom); bloom.dispose(); bloom = null }
-    } else if (m === 'direct' && composer) freeComposer()
-    breakChain()
-    wake()
-    return composer ? `pass (${(composer as EffectComposer).passes.length} passes)` : 'direct'
-  }
-  ;(globalThis as unknown as { __dgFlatInfo: () => unknown }).__dgFlatInfo = (): unknown => {
-    const gl = renderer.getContext()
-    const props = (renderer as unknown as { properties: { get(o: unknown): { __webglTexture?: unknown } } }).properties
-    const rt = (t: THREE.WebGLRenderTarget | undefined): unknown => t ? { w: t.width, h: t.height, made: props.get(t.texture).__webglTexture !== undefined, type: t.texture.type } : null
-    const c = composer as (EffectComposer & { renderTarget1: THREE.WebGLRenderTarget; renderTarget2: THREE.WebGLRenderTarget }) | null
-    return { look, ratio: renderer.getPixelRatio(), buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], css: [renderer.domElement.clientWidth, renderer.domElement.clientHeight], rt1: rt(c?.renderTarget1), rt2: rt(c?.renderTarget2), passes: c ? c.passes.length : 0, memory: { ...renderer.info.memory }, programs: renderer.info.programs ? renderer.info.programs.length : null }
-  }
-  let dgScissor: number | null = null
-  // DIAG (lead, item 4 / oversize): the buffer drawn f times the view's width with the canvas kept at the view's box (a
-  // hold fitted to the divider's max width); f <= 1 fits it back to the view.
-  // sc: the canvas laid out at the buffer's own CSS width inside its box (the parent clips it), and every frame drawn
-  // into a viewport and scissor the box's size, on the canvas and on every composer and bloom target (fill cost only:
-  // the full-screen passes still sample their whole textures, so the picture is not checked here).
-  ;(globalThis as unknown as { __dgOversize: (f: number, sc?: boolean) => string }).__dgOversize = (f: number, sc?: boolean): string => {
-    dgScissor = null
-    renderer.setScissorTest(false)
-    renderer.setViewport(0, 0, width, height)
-    if (f <= 1) fitBuffer()
-    else {
-      breakChain()
-      const w = Math.round(width * f)
-      renderer.setSize(w, height, false)
-      composer?.setSize(w, height)
-      renderer.domElement.style.width = `${sc ? w : width}px`
-      renderer.domElement.style.height = `${height}px`
-      if (sc) {
-        const par = renderer.domElement.parentElement
-        if (par) par.style.overflow = 'hidden'
-        dgScissor = width / w
-      }
-    }
-    wake()
-    const gl = renderer.getContext()
-    return `buffer ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, css ${renderer.domElement.clientWidth}x${renderer.domElement.clientHeight}, ratio ${renderer.getPixelRatio()}, look ${look}, scissor ${dgScissor === null ? 'off' : dgScissor.toFixed(3)}`
-  }
-  function dgApplyScissor(): void {
-    if (dgScissor === null) return
-    const frac = dgScissor
-    renderer.setViewport(0, 0, width, height)
-    renderer.setScissor(0, 0, width, height)
-    renderer.setScissorTest(true)
-    const seen = new Set<unknown>()
-    const fix = (t: unknown): void => {
-      if (!(t instanceof THREE.WebGLRenderTarget) || seen.has(t)) return
-      seen.add(t)
-      const w = Math.max(1, Math.round(t.width * frac))
-      t.viewport.set(0, 0, w, t.height)
-      t.scissor.set(0, 0, w, t.height)
-      t.scissorTest = true
-    }
-    const c = composer as unknown as ({ renderTarget1?: unknown; renderTarget2?: unknown; passes: unknown[] } | null)
-    if (!c) return
-    fix(c.renderTarget1)
-    fix(c.renderTarget2)
-    for (const pass of c.passes) {
-      for (const v of Object.values(pass as Record<string, unknown>)) {
-        if (Array.isArray(v)) v.forEach(fix)
-        else fix(v)
-      }
-    }
-  }
-  // DIAG (drag A/B, lead 2026-12-01): the arm a held drag runs (window.__dgArm): 'release' (the default: no fit until
-  // the release), 'exact' (the buffer fitted to the box, at most once a frame), 'capped' (unscissored headroom: fitted
-  // to min(box / 0.75, __dgMaxCss) when the box outgrows it, to the box when the box falls under 0.75 of it), 'scissor'
-  // (fitted once to __dgMaxCss, the canvas laid out at that width, every frame scissored to the box). Each arm's fit is
-  // named dg:fitbuffer, in a task of its own (a frame callback), fenced as the settle's is; scissor's first also
-  // dg:firstfull.
-  let dgArmW = 0
-  let dgArmPending = false
-  type DgArmG = { __dgArm?: string; __dgMaxCss?: number; __dgHold?: boolean }
-  function dgTargets(fn: (t: THREE.WebGLRenderTarget) => void): void {
-    const seen = new Set<unknown>()
-    const each = (t: unknown): void => {
-      if (!(t instanceof THREE.WebGLRenderTarget) || seen.has(t)) return
-      seen.add(t)
-      fn(t)
-    }
-    const c = composer as unknown as ({ renderTarget1?: unknown; renderTarget2?: unknown; passes: unknown[] } | null)
-    if (!c) return
-    each(c.renderTarget1)
-    each(c.renderTarget2)
-    for (const pass of c.passes) {
-      for (const v of Object.values(pass as Record<string, unknown>)) {
-        if (Array.isArray(v)) v.forEach(each)
-        else each(v)
-      }
-    }
-  }
-  function dgClearScissor(): void {
-    dgArmW = 0
-    if (dgScissor === null && dgFull === 0) return
-    dgScissor = null
-    dgFull = 0
-    dgFullH = 0
-    lens(camera, area) // the lens's own view offset back (the free area's crop), not a bare clear
-    renderer.setScissorTest(false)
-    dgTargets((t) => {
-      t.scissorTest = false
-      t.viewport.set(0, 0, t.width, t.height)
-      t.scissor.set(0, 0, t.width, t.height)
-    })
-  }
-  // DIAG (lead's third arm, 'full'): the canvas and every composer and bloom target sized once to the widest box
-  // (__dgPrealloc, before the drag), the canvas laid out at that width and clipped by its parent. Each frame draws at
-  // 1:1 into the full targets (viewport the whole target, so every full-screen pass samples its texture 1:1) with the
-  // scissor at the box, and the camera's projection widened by a view offset so the box's part shows the box's own
-  // view; the label pass and everything else see the plain camera (the offset is cleared after the draw).
-  let dgFull = 0
-  let dgFullH = 0 // the tallest box (lead 2026-12-01: max w x max h, so the held frame is never stretched on either axis)
-  let dgFullMode = 'clear' // 'clear': the unused strip of every target cleared each frame, the box scissored; 'draw': no scissor, the strip drawn (the view offset's real continuation)
-  ;(globalThis as unknown as { __dgPrealloc: (w: number, mode?: string, h?: number) => string }).__dgPrealloc = (w: number, mode?: string, h?: number): string => {
-    const full = Math.max(width, Math.round(w))
-    const fullH = Math.max(height, Math.round(h || height))
-    dgFullMode = mode === 'draw' ? 'draw' : 'clear'
-    const t0 = performance.now()
-    breakChain()
-    renderer.setSize(full, fullH, false)
-    composer?.setSize(full, fullH)
-    shown.width = full
-    shown.height = fullH
-    dgScissor = null
-    dgFull = full
-    dgFullH = fullH
-    renderer.domElement.style.width = `${full}px`
-    renderer.domElement.style.height = `${fullH}px`
-    const par = renderer.domElement.parentElement
-    if (par) par.style.overflow = 'hidden'
-    dg('dg:prealloc', t0)
-    const ms = performance.now() - t0
-    wake()
-    const gl = renderer.getContext()
-    const ts: string[] = []
-    dgTargets((t) => { ts.push(`${t.width}x${t.height}:${t.texture.type}${t.depthBuffer ? '+d' : ''}${t.samples ? `+s${t.samples}` : ''}`) })
-    const attrs = gl.getContextAttributes()
-    return `${ms.toFixed(1)} ms; canvas ${gl.drawingBufferWidth}x${gl.drawingBufferHeight} (aa ${attrs ? attrs.antialias : '?'}, depth ${attrs ? attrs.depth : '?'}, stencil ${attrs ? attrs.stencil : '?'}), ratio ${renderer.getPixelRatio()}; targets ${ts.join(' ')}`
-  }
-  function dgApplyFull(): void {
-    if (dgFull === 0) return
-    const frac = Math.min(1, width / dgFull)
-    const fracH = Math.min(1, height / Math.max(1, dgFullH))
-    const sc = dgFullMode === 'clear'
-    // The box is the top-left of the full buffer (the canvas is clipped from its top-left); GL counts rows from the bottom.
-    renderer.setViewport(0, 0, dgFull, dgFullH)
-    renderer.setScissor(0, dgFullH - height, width, height)
-    renderer.setScissorTest(sc)
-    const prior = renderer.getRenderTarget()
-    dgTargets((t) => {
-      t.viewport.set(0, 0, t.width, t.height)
-      const sh = Math.max(1, Math.ceil(t.height * fracH))
-      t.scissor.set(0, t.height - sh, Math.max(1, Math.ceil(t.width * frac)), sh)
-      t.scissorTest = false
-      if (sc) {
-        // The unused strip never keeps an earlier, wider frame's texels: every target cleared whole, each frame.
-        renderer.setRenderTarget(t)
-        renderer.clear(true, true, true)
-        t.scissorTest = true
-      }
-    })
-    renderer.setRenderTarget(prior)
-    // The lens's crop of the box (its view offset, the free area's: lens()) widened to the full buffer at the same scale,
-    // so the box's part is drawn exactly as the fitted box; the lens's own offset is put back after the draw (dgEndFull).
-    const v = camera.view
-    if (v && v.enabled) {
-      dgLensView = [v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, v.width, v.height]
-      camera.setViewOffset(v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, (v.width * dgFull) / width, (v.height * dgFullH) / height)
-    } else {
-      dgLensView = null
-      camera.setViewOffset(width, height, 0, 0, dgFull, dgFullH)
-    }
-  }
-  let dgLensView: number[] | null = null
-  function dgEndFull(): void {
-    if (dgFull === 0) return
-    const l = dgLensView
-    if (l) camera.setViewOffset(l[0], l[1], l[2], l[3], l[4], l[5])
-    else camera.clearViewOffset()
-  }
-  function dgFitTo(cssW: number, sc: boolean): void {
-    const t0 = performance.now()
-    breakChain()
-    renderer.setSize(cssW, height, false)
-    composer?.setSize(cssW, height)
-    shown.width = cssW
-    shown.height = height
-    dgArmW = cssW
-    renderer.domElement.style.width = `${sc ? cssW : width}px`
-    renderer.domElement.style.height = `${height}px`
-    if (sc) {
-      const par = renderer.domElement.parentElement
-      if (par) par.style.overflow = 'hidden'
-      dgScissor = width / cssW
-    } else dgScissor = null
-    dg('dg:fitbuffer', t0)
-    if (software) putFence()
-  }
-  function dgArmFit(): void {
-    dgArmPending = false
-    const g = globalThis as unknown as DgArmG
-    if (!g.__dgHold || hidden()) return
-    const arm = g.__dgArm || 'release'
-    const max = Math.max(width, Math.round(g.__dgMaxCss || width))
-    if (arm === 'exact') {
-      if (width !== shown.width || height !== shown.height) {
-        const ta = performance.now()
-        fitBuffer()
-        if (software) putFence()
-        dgAttrFit += performance.now() - ta
-      }
-    } else if (arm === 'stepped') {
-      // DIAG (lead's condition 3): the buffer fitted to the box once the held stretch passes __dgStretch (1.25) on
-      // either axis, never per frame.
-      const lim = (g as { __dgStretch?: number }).__dgStretch || 1.25
-      const sx = width / Math.max(1, shown.width)
-      const sy = height / Math.max(1, shown.height)
-      if (Math.max(sx, 1 / sx, sy, 1 / sy) > lim) {
-        fitBuffer()
-        if (software) putFence()
-      }
-    } else if (arm === 'capped') {
-      const cur = dgArmW || shown.width
-      if (width > cur || height !== shown.height) dgFitTo(Math.min(Math.round(width / 0.75), max), false)
-      else if (width < 0.75 * cur) dgFitTo(width, false)
-    } else if (arm === 'scissor') {
-      if (dgArmW === 0 || width > dgArmW || height !== shown.height) {
-        const first = dgArmW === 0
-        const t0 = performance.now()
-        dgFitTo(max, true)
-        if (first) dg('dg:firstfull', t0)
-      }
-    }
-    wake()
-  }
-  /** DIAG: the arm's part of a held resize, after the canvas is stretched over the box (fitBufferFor). */
-  function dgArmResize(): void {
-    const g = globalThis as unknown as DgArmG
-    if (!g.__dgHold || !g.__dgArm || g.__dgArm === 'release') return
-    if ((g.__dgArm === 'full' || g.__dgArm === 'fulldraw') && dgFull > 0 && width <= dgFull && height <= dgFullH) {
-      renderer.domElement.style.width = `${dgFull}px`
-      renderer.domElement.style.height = `${dgFullH}px`
-      return
-    }
-    if (g.__dgArm === 'scissor' && dgArmW > 0 && width <= dgArmW && height === shown.height) {
-      renderer.domElement.style.width = `${dgArmW}px`
-      dgScissor = width / dgArmW
-      return
-    }
-    if (dgArmPending) return
-    dgArmPending = true
-    requestAnimationFrame(dgArmFit)
-  }
   scene.add(new THREE.AmbientLight(0xffffff, 0.35))
   const sun = new THREE.DirectionalLight(0xffffff, 0.8)
   sun.position.set(40, 80, 30)
@@ -3576,28 +3226,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const fitBuffer = (): void => {
     breakChain() // a new buffer: the next frames redraw at its size
-    dgClearScissor() // DIAG (drag A/B)
     if (budgetPixels !== null) shrinkScale = Math.min(1, Math.sqrt(budgetPixels / Math.max(1, fullRatio() ** 2 * width * height)))
-    const fb0 = performance.now()
-    let fq = fb0
     const ratio = pixelRatio()
     setRatio(Math.min(ratio, bufferRatio(shown.ratio, shown.width, shown.height, bufferCap)))
-    dg('dg:fb-ratio1', fq)
-    fq = performance.now()
     shown.width = width
     shown.height = height
     renderer.setSize(width, height)
-    dg('dg:fb-rsize', fq)
-    fq = performance.now()
     composer?.setSize(width, height)
-    dg('dg:fb-csize', fq)
-    fq = performance.now()
     setRatio(ratio)
-    dg('dg:fb-ratio2', fq)
-    fq = performance.now()
     fitShrunk()
-    dg('dg:fb-shrunk', fq)
-    dg('dg:fitbuffer', fb0)
   }
   /**
    * Chromium gives a smaller drawing buffer, without an error, when it cannot allocate the one asked for (look spec
@@ -3663,7 +3300,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     breakChain() // the next frames draw the new shape: not a frame of the old one
     renderer.domElement.style.width = `${width}px`
     renderer.domElement.style.height = `${height}px`
-    dgArmResize() // DIAG (drag A/B)
     armSettle()
     return false
   }
@@ -3686,7 +3322,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   const armSettle = (): void => {
     arm('settle', () => {
-      if ((globalThis as unknown as { __dgHold?: boolean }).__dgHold) { armSettle(); return } // DIAG (steer 1): the divider held, no fit
       const [w0, h0] = size()
       if (hidden() || w0 !== width || h0 !== height) {
         armSettle()
@@ -4285,7 +3920,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gl = fences()
     if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
     loopGap = softwareLoopGap(since)
-    dgAttrSince = since
     dropFence(true)
     return true
   }
@@ -4306,7 +3940,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (clock.running) clock.getDelta()
     raf = requestAnimationFrame(animate)
   }
-  ;(globalThis as unknown as { __dgWake: () => void }).__dgWake = (): void => wake() // DIAG (hold look 1): settled frames on demand
   /**
    * Runs the changes up to now (wall-clock time: a slow frame rate never stretches a change). A part rising after
    * an edit changes its box with the camera still: the names' boxes are built again each frame a change runs, the
@@ -4353,7 +3986,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const gap = now - lastFrameAt
     lastFrameAt = now
     const counted = sampler.add(gap, chained)
-    { const dgf = globalThis as unknown as { __dragDiag?: boolean; __dgFr?: number[][] }; if (dgf.__dragDiag && dgf.__dgFr) dgf.__dgFr.push([now, gap, counted ? 1 : 0, chained ? 1 : 0]) } // DIAG (item 4): every drawn frame
     if (counted) {
       if (gap > DROPPED_FRAME_MS) drops++
       bench?.push(gap)
@@ -4364,9 +3996,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
     drawing = true
     try {
-      const dgW = ph('frame')
       motion = drawFrame()
-      dgPhase.v = dgW
     } finally {
       drawing = false
       loopOnly = motion === 'looping'
@@ -4432,71 +4062,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * Draws one frame; returns whether anything is still moving (another frame will differ from this one): 'looping'
    * when only the looping motions are, which never stop.
    */
-  /** DIAG: the programs three holds, by id; each one made or released since the last look is logged with where. */
-  let progIds = new Map<number, string>()
-  const progDiff = (where: string): void => {
-    const g = globalThis as unknown as { __dragDiag?: boolean; __dgProgs?: unknown[] }
-    const list = (renderer.info.programs || []) as unknown as Array<{ id: number; name: string; cacheKey: string }>
-    const now = new Map<number, string>()
-    for (const p of list) now.set(p.id, `${p.name}|${String(p.cacheKey).slice(0, 600)}`)
-    if (g.__dragDiag) {
-      if (!g.__dgProgs) g.__dgProgs = []
-      for (const [id, k] of now) if (!progIds.has(id)) g.__dgProgs.push({ t: performance.now(), where, op: 'made', id, k })
-      for (const [id, k] of progIds) if (!now.has(id)) g.__dgProgs.push({ t: performance.now(), where, op: 'released', id, k })
-    }
-    progIds = now
-  }
-  // DIAG (attribution, lead 2026-12-01): each frame's page time by phase while __dragDiag and __dgAttr are set; with
-  // __dgFinish the GPU's work before the draw (pre) and the draw's (fin) waited for apart; with __dgObj each object
-  // drawn waited for on its own (gl.finish round each), keyed by type, name and material; __dgSpin draws n frames.
-  type DgAttrG = { __dragDiag?: boolean; __dgAttr?: Array<Record<string, unknown>>; __dgFinish?: boolean; __dgObj?: boolean; __dgSpin?: number }
-  let dgAttrFit = 0
-  let dgAttrSince = -1
-  let dgObjAcc: Record<string, number[]> | null = null
-  let dgObjFirst = false
-  let dgObjLast = 0
-  let dgObjT0 = 0
-  const dgObjHooked = new WeakSet<THREE.Object3D>()
-  function dgObjHook(): void {
-    const gl = renderer.getContext()
-    scene.traverse((o) => {
-      const r = o as THREE.Object3D & { isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isSprite?: boolean }
-      if (!(r.isMesh || r.isPoints || r.isLine || r.isSprite) || dgObjHooked.has(o)) return
-      dgObjHooked.add(o)
-      const b = o.onBeforeRender as unknown as (...a: unknown[]) => void
-      const a = o.onAfterRender as unknown as (...a: unknown[]) => void
-      const before = function (this: THREE.Object3D, ...args: unknown[]): void {
-        b.apply(this, args)
-        const acc = dgObjAcc
-        if (!acc) return
-        gl.finish()
-        const n = performance.now()
-        const k = dgObjFirst ? 'clear' : 'gap'
-        dgObjFirst = false
-        const e = acc[k] || (acc[k] = [0, 0])
-        e[0] += n - dgObjLast
-        e[1]++
-        dgObjT0 = n
-      }
-      const after = function (this: THREE.Object3D, ...args: unknown[]): void {
-        a.apply(this, args)
-        const acc = dgObjAcc
-        if (!acc) return
-        gl.finish()
-        const n = performance.now()
-        const m = args[4] as { type?: string; transparent?: boolean } | undefined
-        const k = `${o.type}|${o.name || (o.parent && o.parent.name) || '-'}|${(m && m.type) || '?'}${m && m.transparent ? '|T' : ''}`
-        const e = acc[k] || (acc[k] = [0, 0])
-        e[0] += n - dgObjT0
-        e[1]++
-        dgObjLast = n
-      }
-      o.onBeforeRender = before as unknown as THREE.Object3D['onBeforeRender']
-      o.onAfterRender = after as unknown as THREE.Object3D['onAfterRender']
-    })
-  }
   function drawFrame(): FrameMotion {
-    const dgA0 = performance.now()
     frameNo++
     ownerCheck() // a camera moved since the last frame, where neither the rig nor this loop put it, is the hand's (LR13-3)
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
@@ -4634,76 +4200,19 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // names read from the overview of any size of world (their fade starts past it); building names
     // read at the overview and fade a little with distance; the hovered or selected part's and its
     // neighbours' names read in full.
-    const dgN0 = performance.now()
     namesMoved = showNames()
-    const dgN1 = performance.now()
     if (namesMoved) moving = true // the labels find their places over a frame or two (placeLabels keeps the shown ones)
-    const dgF = performance.now()
-    progDiff('frame-start')
-    ph('batch')
-    const dgB0 = performance.now()
     batchFrame()
-    const dgB1 = performance.now()
     renderer.info.reset()
-    ph('render')
-    dgApplyScissor()
-    dgApplyFull()
-    const dgAG = globalThis as unknown as DgAttrG
-    const dgAOn = !!(dgAG.__dragDiag && dgAG.__dgAttr)
-    const dgSync = dgAOn && !!(dgAG.__dgFinish || dgAG.__dgObj)
-    if (dgSync) renderer.getContext().finish()
-    const dgR0 = performance.now()
-    if (dgAOn && dgAG.__dgObj) { dgObjHook(); dgObjAcc = {}; dgObjFirst = true; dgObjLast = dgR0 }
     if (composer) composer.render()
     else renderer.render(scene, camera)
-    const dgR1 = performance.now()
-    if (dgSync) renderer.getContext().finish()
-    const dgR2 = performance.now()
-    const dgObjs = dgObjAcc
-    if (dgObjs) { const k = 'tail'; const e = dgObjs[k] || (dgObjs[k] = [0, 0]); e[0] += dgR2 - dgObjLast; e[1]++ }
-    dgObjAcc = null
-    dgEndFull()
     freeRetired()
-    { // DIAG (hold look 1, lead 2026-12-01): the drawn frame's sharpness read back from the canvas, while __dgGrab counts down
-      const sg = globalThis as unknown as { __dgGrab?: number; __dgSharp?: Array<Record<string, unknown>> }
-      if (sg.__dgGrab && sg.__dgGrab > 0 && sg.__dgSharp) {
-        sg.__dgGrab--
-        const ctx = renderer.getContext()
-        const w = ctx.drawingBufferWidth
-        const h = ctx.drawingBufferHeight
-        const px = new Uint8Array(w * h * 4)
-        renderer.setRenderTarget(null)
-        ctx.readPixels(0, 0, w, h, ctx.RGBA, ctx.UNSIGNED_BYTE, px)
-        const lum = (i: number): number => 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]
-        let sum = 0
-        let n = 0
-        for (let y = 0; y < h - 1; y++) {
-          for (let x = 0; x < w - 1; x++) {
-            const i = (y * w + x) * 4
-            sum += Math.abs(lum(i) - lum(i + 4)) + Math.abs(lum(i) - lum(i + w * 4))
-            n++
-          }
-        }
-        sg.__dgSharp.push({ t: performance.now(), frame: presented, buf: [w, h], css: [width, height], ratio: renderer.getPixelRatio(), sharp: sum / Math.max(1, n), aspect: camera.aspect })
-      }
-    }
-    ph('frame')
-    progDiff('render')
-    dg('dg:batch-render', dgF)
     presented++
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
     triangles = renderer.info.render.triangles
-    const dgL0 = performance.now()
     labelRenderer.render(scene, camera)
-    if (dgAOn) {
-      const dgL1 = performance.now()
-      dgAG.__dgAttr?.push({ t: dgA0, fw: dgAttrSince, fit: dgAttrFit, upd: dgN0 - dgA0, names: dgN1 - dgN0, mid: dgB0 - dgN1, batch: dgB1 - dgB0, pre: dgR0 - dgB1, submit: dgR1 - dgR0, fin: dgR2 - dgR1, post: dgL0 - dgR2, labels: dgL1 - dgL0, total: dgL1 - dgA0, buf: [shown.width, shown.height, shown.ratio], css: [width, height], calls: drawCalls, tris: triangles, obj: dgObjs })
-      dgAttrSince = -1
-      dgAttrFit = 0
-    }
-    if (dgAG.__dgSpin && dgAG.__dgSpin > 0) { dgAG.__dgSpin--; moving = true }
     restAt = !moving && framingQuiet() ? restAt ?? frameNo : null
     return moving ? 'moving' : looping || turning ? 'looping' : 'still'
   }
@@ -4747,29 +4256,6 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   if (software) startRaf = requestAnimationFrame(start)
   else start()
 
-  // DIAG: setTier's body, unchanged, timed in setTier.
-  function setTierBody(t: TierName): void {
-    look = t
-    // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
-    // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
-    const owed = timers.settle !== null
-    disarm('settle')
-    let dq = performance.now()
-    if (TIER_LOOK[t].composer && !composer) buildComposer()
-    else if (!TIER_LOOK[t].composer && composer) freeComposer()
-    dg('dg:st-composer', dq)
-    dq = performance.now()
-    fitDust()
-    dg('dg:st-dust', dq)
-    dq = performance.now()
-    fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
-    dg('dg:st-buffer', dq)
-    dq = performance.now()
-    if (owed) armSettle()
-    newWindow()
-    wake()
-    dg('dg:st-rest', dq)
-  }
   return {
     canvas: renderer.domElement,
     draw,
@@ -4989,10 +4475,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     requestFrame: () => { wake() },
     setTier(t) {
       if (disposed || t === look) return
-      try { const g = globalThis as unknown as { __dragDiag?: boolean; __dgProgs?: unknown[] }; if (g.__dragDiag) { if (!g.__dgProgs) g.__dgProgs = []; g.__dgProgs.push({ t: performance.now(), op: 'tier', from: look, to: t }) } } catch { /* diag */ }
-      const dgT = performance.now()
-      const dgW = ph('settier')
-      try { setTierBody(t) } finally { dgPhase.v = dgW; dg('dg:settier', dgT) }
+      look = t
+      // A buffer waiting to be fitted is fitted here, once; a resize's settle still pending owes the look its check, so
+      // it is put off again, never dropped (as onRatio), and fits nothing more unless the size changes before it.
+      const owed = timers.settle !== null
+      disarm('settle')
+      if (TIER_LOOK[t].composer && !composer) buildComposer()
+      else if (!TIER_LOOK[t].composer && composer) freeComposer()
+      fitDust()
+      fitBuffer() // the tier's pixel ratio and budget, and the bloom's size; the next frames are not counted
+      if (owed) armSettle()
+      newWindow()
+      wake()
     },
     perf: () => perfNow(),
     perfBegin: () => {
