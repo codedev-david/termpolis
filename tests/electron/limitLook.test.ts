@@ -569,14 +569,12 @@ describe('a launch line typed before Git Bash printed its first prompt (the load
     expect(PLAIN_FIRST).not.toBe(FIRST)
     expect(PLAIN_AGAIN).not.toBe(AGAIN)
     const rec = { at: BEFORE.length, commands: [LINE] }
-    const back = BEFORE + PLAIN_FIRST + ECHO + BOX + '
-' + PLAIN_AGAIN
+    const back = BEFORE + PLAIN_FIRST + ECHO + BOX + '\r\n' + PLAIN_AGAIN
     expect(liveness(io(BEFORE + PLAIN_FIRST + ECHO + BOX), 't', 'claude', rec)).toEqual({ state: 'live' })
     expect(liveness(io(back), 't', 'claude', rec)).toEqual({ state: 'unknown' })
     expect(agentGone(io(back), 't', start(), FOREGROUND_GRACE_MS * 10)).toBe(true)
     // The hooked marks, the same output otherwise: gone.
-    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '
-' + AGAIN), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
+    expect(liveness(io(BEFORE + FIRST + ECHO + BOX + '\r\n' + AGAIN), 't', 'claude', rec)).toEqual({ state: 'gone', hint: null })
     // Main's filter counts such a shell's marks as unhooked, and the switch says why before it types anything.
     const unhooked: SwitchIO = { ...io(back), promptState: () => ({ marks: 2, entered: true, hooked: false, continuation: false }) }
     expect(shellUnhooked(unhooked, 't')).toBe(true)
