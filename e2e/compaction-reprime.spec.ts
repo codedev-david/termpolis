@@ -418,8 +418,33 @@ test.describe.serial('shellAlone answers for a real shell, through the proc host
   })
 
   test('answers false while a program runs on the shell\'s console', async () => {
-    await page.evaluate((id) => (window as any).termpolis.writeToTerminal(id, 'timeout /t 60 /nobreak >nul\r'), ID)
-    expect(await aloneBecomes(false)).toBe(false)
+    // SHELLFLAKE DIAG (not for main): what the terminal showed before the write, and after the asks.
+    const snap = async (): Promise<unknown> => page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const b = await api.readTerminalBuffer(id, 0)
+      let w: unknown = null
+      try { const r = await api.__testTerminalWrites(); w = (r?.data ?? []).filter((x: any) => x.id === id) } catch (e) { w = String(e) }
+      return { t: Date.now(), out: b?.data?.output ?? null, len: b?.data?.length ?? null, writes: w }
+    }, ID)
+    const before = await snap()
+    const asks = await page.evaluate(async (id) => {
+      const api = (window as any).termpolis
+      const t0 = Date.now()
+      api.writeToTerminal(id, 'timeout /t 60 /nobreak >nul\r')
+      const trail: Array<[number, unknown]> = []
+      for (let i = 0; i < 40; i++) {
+        const r = await api.terminalShellAlone(id)
+        const v = r && r.success ? r.data : null
+        trail.push([Date.now() - t0, v])
+        if (v === false) break
+        await new Promise((res) => setTimeout(res, 500))
+      }
+      return trail
+    }, ID)
+    const got = asks.length ? asks[asks.length - 1][1] : null
+    const after = await snap()
+    console.log('SHELLFLAKE-DIAG ' + JSON.stringify({ got, asks, before, after }))
+    expect(got).toBe(false)
   })
 
   test('answers true again once that program has ended', async () => {
