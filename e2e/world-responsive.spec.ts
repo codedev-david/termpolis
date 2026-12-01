@@ -38,7 +38,7 @@ import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { BUFFER_FIT_MEASURE, RESIZE_MEASURE } from '../src/renderer/src/world/engine/bufferFit'
-import { DRAG_TRACE, dragVerdict, fitsNamed, pageMeasure, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
+import { DRAG_BARS, DRAG_TRACE, dragVerdict, fitsNamed, frameCpu, framesMeasure, gapsIn, pageMeasure, quantile, stillBar, widestGap, type OwnTime, type TraceEvent } from './helpers/dragTrace'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 
@@ -1510,6 +1510,37 @@ test.describe.serial('Lumopolis at every screen size', () => {
     if (!line) throw new Error(`no line of the world showed both ends in its close-up; tried ${lines.length} of ${lines.length > 12 ? '12 first' : 'them'}: ${tried.join('; ')}`)
     const { from, to } = line
     console.log(`[world-responsive] divider drag: line ${line.id}, both ends in view in its close-up, after ${tried.length} other line(s)${tried.length ? `: ${tried.join('; ')}` : ''}`)
+    // Bar (iii) (lead 2026-12-01): a drag frame costs no more than a still frame. The reference is the worst frame gap of
+    // DRAG_BARS.stillWindows still windows at the pane's width now, the widest the drag crosses (it narrows the pane), in
+    // this run: each window as long as the drag's 40 moves 50 ms apart and DRAG_AFTER_MS after, and traced as the drag
+    // is (the same categories), so the trace's own cost is in both. The page times each animation frame it is handed on
+    // its own clock, from here to the end of the drag's window.
+    const STILL_MS = 40 * 50 + DRAG_AFTER_MS
+    await page.evaluate(() => {
+      const w = window as unknown as { __frameAt: number[]; __frameOn: boolean }
+      w.__frameAt = []
+      w.__frameOn = true
+      const tick = (): void => {
+        w.__frameAt.push(performance.now())
+        if (w.__frameOn) requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    const stillTrace = await page.context().newCDPSession(page)
+    const stillDone = new Promise<void>((resolve) => stillTrace.once('Tracing.tracingComplete', () => resolve()))
+    await stillTrace.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: DRAG_TRACE } } as never)
+    await page.waitForTimeout(500) // the trace's start is no still frame's
+    const stills: number[][] = []
+    for (let k = 0; k < DRAG_BARS.stillWindows; k++) {
+      const from = await page.evaluate(() => performance.now())
+      await page.waitForTimeout(STILL_MS)
+      const to = await page.evaluate(() => performance.now())
+      stills.push(gapsIn(await page.evaluate(() => (window as unknown as { __frameAt: number[] }).__frameAt), from, to))
+    }
+    await stillTrace.send('Tracing.end')
+    await stillDone
+    await stillTrace.detach().catch(() => {})
+    const stillPane = (await paneState()).pane
     await page.evaluate(() => {
       const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __longObs?: PerformanceObserver; __worldPerf: { begin(): void } }
       w.__longTasks = []
@@ -1556,10 +1587,11 @@ test.describe.serial('Lumopolis at every screen size', () => {
     // The page's work after the drag is the drag's too, up to DRAG_AFTER_MS after the mouse-up.
     await page.waitForTimeout(DRAG_AFTER_MS)
     const after = await page.evaluate(([fitName, resizeName, afterMs]) => {
-      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __benchAt: number; __longObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; resizeCount: number; stretchWorst: number; tier: string } } } }
+      const w = window as unknown as { __longTasks: Array<{ start: number; ms: number }>; __moves: number[]; __benchAt: number; __frameAt: number[]; __frameOn: boolean; __longObs?: PerformanceObserver; __worldPerf: { end(): { frames: number } }; __termpolis_world: { drawn(): { perf: { resizeWorstMs: number; resizeCount: number; stretchWorst: number; fenceCaps: number; fitHeldP50Ms: number; fitHeldWorstMs: number; tier: string } } } }
       // The tasks the observer has not handed over yet are taken too: one that ended just now is still the drag's.
       for (const t of w.__longObs?.takeRecords() ?? []) w.__longTasks.push({ start: t.startTime, ms: t.duration })
       w.__longObs?.disconnect()
+      w.__frameOn = false // the frame clock stops with the drag's window
       const perf = w.__termpolis_world.drawn().perf
       const upAt = (window as unknown as { __upAt: number }).__upAt
       const fits = performance.getEntriesByName(fitName, 'measure').map((m) => ({ start: m.startTime, end: m.startTime + m.duration }))
@@ -1571,7 +1603,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         .map((x) => ({ start: x.start, ms: x.ms, fit: fits.some((f) => f.start >= x.start - 1 && f.end <= x.start + x.ms + 1) }))
       // The resizes named in the frame-time window, as the renderer counts them (resizeCount).
       const resizes = performance.getEntriesByName(resizeName, 'measure').filter((m) => m.startTime >= w.__benchAt).map((m) => ({ start: m.startTime, ms: m.duration }))
-      return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, stretchWorst: perf.stretchWorst, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames }
+      return { resizeWorstMs: perf.resizeWorstMs, resizeCount: perf.resizeCount, stretchWorst: perf.stretchWorst, fenceCaps: perf.fenceCaps, fitHeldP50Ms: perf.fitHeldP50Ms, fitHeldWorstMs: perf.fitHeldWorstMs, tier: perf.tier, tasks, resizes, fits, moves: w.__moves, upAt, frames: w.__worldPerf.end().frames, frameAt: w.__frameAt }
     }, [BUFFER_FIT_MEASURE, RESIZE_MEASURE, DRAG_AFTER_MS] as const)
     // The fits named in the long tasks' window (fitsNamed), and the widest gap between the moves the page handled, the
     // release's after the last one included (widestGap).
@@ -1587,10 +1619,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
       ...after.tasks.map((x, k) => ({ name: pageMeasure(marker, 'task', k), start: x.start, end: x.start + x.ms })),
       ...named.map((x, k) => ({ name: pageMeasure(marker, 'fit', k), start: x.start, end: x.start + x.ms })),
     ]
-    await page.evaluate(([xs, m, t]) => {
+    // The drag's frames for bar (ii), from the first move to DRAG_AFTER_MS after the mouse-up (framesMeasure).
+    const dragFrom = after.moves[0]
+    const dragTo = after.upAt + DRAG_AFTER_MS
+    await page.evaluate(([xs, m, t, f]) => {
       for (const x of xs) performance.measure(x.name, { start: x.start, end: x.end })
+      performance.measure(f.name, { start: f.start, end: Math.min(f.end, performance.now()) })
       performance.measure(`${m}:to`, { start: t, end: performance.now() })
-    }, [spans, marker, markFrom] as const)
+    }, [spans, marker, markFrom, { name: framesMeasure(marker), start: dragFrom, end: dragTo }] as const)
     await trace.send('Tracing.end')
     const dataLoss = await traceDone
     await trace.detach().catch(() => {})
@@ -1629,8 +1665,37 @@ test.describe.serial('Lumopolis at every screen size', () => {
     for (const c of verdict.checks) softly(c.fails, c.rule).toEqual([])
     // Every frame of the drag is drawn into a buffer of the box's size (lead 2026-12-01, ruling (b)): the most any frame
     // from perfBegin on was stretched over its buffer, on either axis (RendererPerf.stretchWorst), is held to 1.05.
-    console.log(`[world-responsive] divider drag stretch: the most a frame drawn was stretched over its buffer ${after.stretchWorst.toFixed(3)}`)
+    // A stretch is on screen from the resize that lays the canvas out at a new box until a frame is drawn into a buffer
+    // fitted to it (RendererPerf.fitHeldWorstMs): at most 100 ms a fit, on every OS (lead 2026-12-01); the fences let
+    // go unsignalled by a cap (fenceCaps: FIT_FENCE_MAX_MS from the stretch's start) say whether the GPU's fence or
+    // the cap ended the holds. The held bar is a hard one (lead 2026-12-01): it is the number the user sees.
+    // The drag's three bars (lead 2026-12-01, DRAG_BARS), each hard on every OS, logged together before any is judged.
+    // (i) No fit waits on the GPU more than DRAG_BARS.fitGpu ms in its measure (a fit the fence's cap let go too): the
+    // drag fits at least once, and the trace places every fit (a fit it does not place has a wait no one measured).
+    const gpus = own.fits.map((f) => f.gpu)
+    const gpuMax = gpus.length ? Math.max(...gpus) : NaN
+    console.log(`[world-responsive] divider drag bar (i): GPU-waited ms in a fit p50 ${quantile(gpus, 0.5).toFixed(2)}, max ${gpuMax.toFixed(2)}, of ${gpus.length} fits (${own.fits.filter((f) => f.reason).length} not placed); fences let go unsignalled by a cap ${Number(after.fenceCaps)}`)
+    // (ii) The page's own work stays inside a frame: its main thread's time in each drag frame (frameCpu), at most
+    // DRAG_BARS.frameCpuP95 ms at the p95 and DRAG_BARS.frameCpuMax ms at the most, over at least 10 frames.
+    const cpus = frameCpu(traced, framesMeasure(marker))
+    const cpuP95 = cpus ? quantile(cpus, 0.95) : NaN
+    const cpuMax = cpus && cpus.length ? Math.max(...cpus) : NaN
+    console.log(`[world-responsive] divider drag bar (ii): main-thread ms a drag frame p50 ${cpus ? quantile(cpus, 0.5).toFixed(1) : 'none'}, p95 ${cpuP95.toFixed(1)}, max ${cpuMax.toFixed(1)}, of ${cpus ? cpus.length : 'no'} frames${cpus ? '' : " (the trace does not name the drag's frames once)"}`)
+    // (iii) The drag's worst frame gap, from its first move to DRAG_AFTER_MS after the mouse-up, against the still windows'.
+    const dragGaps = gapsIn(after.frameAt, dragFrom, dragTo)
+    const sb = stillBar(dragGaps, stills)
+    console.log(`[world-responsive] divider drag bar (iii): the drag's worst gap ${sb.dragWorst.toFixed(1)} ms against the worst of ${stills.length} still windows at pane ${stillPane} px ${sb.ref.toFixed(1)} ms (ratio ${sb.ratioRef.toFixed(3)}, bar ${DRAG_BARS.stillRatio}); against the median window ${sb.median.toFixed(1)} ms: ${sb.ratioMedian.toFixed(3)}; still windows' worsts ${sb.worsts.map((x) => x.toFixed(1)).join(', ')} ms (spread ${(sb.spread * 100).toFixed(1)}%); p95 the drag ${sb.dragP95.toFixed(1)} ms, still ${sb.stillP95.toFixed(1)} ms; ${dragGaps.length} drag gaps over ${(dragTo - dragFrom).toFixed(0)} ms, still windows ${STILL_MS} ms each`)
+    console.log(`[world-responsive] divider drag stretch: the most a frame drawn was stretched over its buffer ${Number(after.stretchWorst).toFixed(3)}; a stretch held on screen p50 ${Number(after.fitHeldP50Ms).toFixed(1)} ms, max ${Number(after.fitHeldWorstMs).toFixed(1)} ms; fences let go unsignalled by a cap ${Number(after.fenceCaps)}`)
     expect.soft(after.stretchWorst, 'no frame of the drag is drawn stretched over its buffer by more than 1.05 on either axis').toBeLessThanOrEqual(1.05)
+    expect(after.fitHeldWorstMs, 'no stretch of the drag is held on screen more than 100 ms before a frame fitted to its box').toBeLessThanOrEqual(100)
+    expect(own.fits.length, 'bar (i): the drag fitted the buffer, each fit named').toBeGreaterThan(0)
+    expect(own.fits.filter((f) => f.reason).map((f) => `${f.start.toFixed(2)}+${f.ms.toFixed(2)} ms ${f.reason as string}`), 'bar (i): the trace places every fit, so its wait on the GPU is measured').toEqual([])
+    expect(gpuMax, `bar (i): no fit waits on the GPU more than ${DRAG_BARS.fitGpu} ms in its measure`).toBeLessThanOrEqual(DRAG_BARS.fitGpu)
+    expect(cpus, "bar (ii): the trace names the drag's frames once").not.toBeNull()
+    expect(cpus ? cpus.length : 0, "bar (ii): the trace holds the drag's animation frames, 10 at least").toBeGreaterThanOrEqual(10)
+    expect(cpuP95, `bar (ii): the page's main thread spends no more than ${DRAG_BARS.frameCpuP95} ms in a drag frame at the p95`).toBeLessThanOrEqual(DRAG_BARS.frameCpuP95)
+    expect(cpuMax, `bar (ii): the page's main thread spends no more than ${DRAG_BARS.frameCpuMax} ms in any drag frame`).toBeLessThanOrEqual(DRAG_BARS.frameCpuMax)
+    expect(sb.fails, `bar (iii): the drag's worst frame gap is no more than ${DRAG_BARS.stillRatio} x the worst of ${DRAG_BARS.stillWindows} still windows at the widest pane it crosses`).toEqual([])
     await glideDone('the divider dragged')
     // The size held: the buffer is fitted to the narrowed view (its shape, at whatever pixel ratio the tier draws at).
     await expect.poll(() => page.evaluate(() => {

@@ -559,3 +559,100 @@ export function dragVerdict(input: DragInput, limits = DRAG_LIMITS): { checks: D
   ]
   return { checks, own, others, fits, retagged }
 }
+
+/**
+ * The drag's three bars (lead 2026-12-01, in CI; the 200 ms bar stays on the real-GPU proof video), each a hard one on
+ * every OS: (i) no fit waits on the GPU more than `fitGpu` ms in its measure (FitTime.gpu); (ii) the page's main thread
+ * spends no more than `frameCpuP95` ms of its time in a drag frame at the p95 and `frameCpuMax` ms at the most
+ * (frameCpu); (iii) the drag's worst frame gap is no more than `stillRatio` times the worst of `stillWindows` still
+ * windows or more, the worst of them, at the widest pane the drag crosses, in the same run (stillBar).
+ */
+export const DRAG_BARS = { fitGpu: 2, frameCpuP95: 16, frameCpuMax: 50, stillRatio: 1.15, stillWindows: 5 } as const
+
+/** The span of the drag's frames, as the page names it into the trace: from its first move to DRAG_AFTER_MS after the mouse-up. */
+export const framesMeasure = (marker: string): string => `${marker}:frames`
+
+/** The `q` quantile of `xs` (0 with none): the value at floor(q * n) of them in order, the last at most. */
+export function quantile(xs: readonly number[], q: number): number {
+  if (!xs.length) return 0
+  const o = [...xs].sort((p, r) => p - r)
+  return o[Math.min(o.length - 1, Math.floor(q * o.length))]
+}
+
+/**
+ * Bar (ii): the page's main-thread time in each frame of the drag (ms), or null when the trace does not name `measure`
+ * once (a begin and an end of one process and id, or one complete event). The measure's thread is the page's main
+ * thread. A frame starts with the task on it that fires the page's animation frames (the outermost toplevel task that
+ * holds a FireAnimationFrame, or the FireAnimationFrame itself in none) and runs to the next one's start; the first
+ * runs from the measure's start, the last to its end. A frame's time is the thread time of the outermost toplevel tasks
+ * that start in it (their wall when the trace gives no thread time): the page's work for that frame, its input and
+ * timers too.
+ */
+export function frameCpu(raw: TraceEvent[], measure: string): number[] | null {
+  const { events } = paired(raw)
+  const key = (e: { pid: number; tid: number }): string => `${e.pid}:${e.tid}`
+  const asyncId = (e: TraceEvent): string => e.id ?? e.id2?.local ?? e.id2?.global ?? ''
+  const timing = events.filter((e) => e.name === measure && e.cat.includes('blink.user_timing'))
+  const ends = timing.filter((e) => e.ph === 'e')
+  const spans = timing.filter((e) => e.ph === 'b' || (e.ph === 'X' && typeof e.dur === 'number')).flatMap((b) => {
+    if (b.ph === 'X') return [{ key: key(b), s: b.ts, e: b.ts + (b.dur as number) }]
+    const found = ends.filter((x) => x.pid === b.pid && asyncId(x) === asyncId(b) && x.ts >= b.ts).sort((p, q) => p.ts - q.ts)[0]
+    return found ? [{ key: key(b), s: b.ts, e: found.ts }] : []
+  })
+  if (spans.length !== 1) return null
+  const span = spans[0]
+  const mine = events.filter((e) => key(e) === span.key)
+  const tasks = mine.filter((e) => e.ph === 'X' && typeof e.dur === 'number' && /(^|,)toplevel(,|$)/.test(e.cat))
+  const inside = (a: TraceEvent, b: TraceEvent): boolean => b.ts <= a.ts && a.ts + (a.dur as number) <= b.ts + (b.dur as number)
+  // Of nested tasks the outermost; of two with the very same bounds the first.
+  const outer = tasks.filter((t, i) => !tasks.some((o, j) => o !== t && inside(t, o) && (!inside(o, t) || j < i)))
+  const fires = mine.filter((e) => e.name === 'FireAnimationFrame' && e.ts >= span.s && e.ts <= span.e)
+  const starts = [...new Set(fires.map((f) => outer.find((t) => t.ts <= f.ts && f.ts <= t.ts + (t.dur as number))?.ts ?? f.ts))]
+    .filter((t) => t > span.s && t < span.e).sort((p, q) => p - q)
+  if (!fires.length) return []
+  const bounds = [span.s, ...starts, span.e]
+  return bounds.slice(0, -1).map((s, i) => {
+    const e = bounds[i + 1]
+    const last = i === bounds.length - 2
+    return outer.filter((t) => t.ts >= s && (last ? t.ts <= e : t.ts < e)).reduce((sum, t) => sum + (t.tdur ?? (t.dur as number)), 0) / 1000
+  })
+}
+
+/** The gaps (ms) between frames the page's clock times (`at`, in order) that end after `from` and no later than `to`. */
+export function gapsIn(at: readonly number[], from: number, to: number): number[] {
+  return at.slice(1).flatMap((t, i) => (t > from && t <= to ? [t - at[i]] : []))
+}
+
+/**
+ * Bar (iii): the drag's frame gaps against still windows' at the widest pane the drag crosses. The reference is the worst
+ * gap of the worst still window (`ref`), the bar `ratio` times it; `median` is the median window's worst, `spread` how
+ * much the windows' worsts differ ((most - least) / least), and the p95s are the drag's gaps' and the still windows'
+ * all together. It fails with fewer than `windows` still windows, or a window or the drag with no gap.
+ */
+export function stillBar(drag: readonly number[], stills: ReadonlyArray<readonly number[]>, ratio: number = DRAG_BARS.stillRatio, windows: number = DRAG_BARS.stillWindows): { pass: boolean; dragWorst: number; ref: number; median: number; spread: number; worsts: number[]; ratioRef: number; ratioMedian: number; dragP95: number; stillP95: number; fails: string[] } {
+  const worsts = stills.map((w) => (w.length ? Math.max(...w) : 0))
+  const dragWorst = drag.length ? Math.max(...drag) : 0
+  const ref = worsts.length ? Math.max(...worsts) : 0
+  const sorted = [...worsts].sort((p, q) => p - q)
+  const median = !sorted.length ? 0 : sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
+  const least = sorted.length ? sorted[0] : 0
+  const fails: string[] = []
+  if (stills.length < windows) fails.push(`${stills.length} still windows, not ${windows}`)
+  if (stills.some((w) => !w.length)) fails.push('a still window with no frame gap')
+  if (!drag.length) fails.push('no frame gap in the drag')
+  // As a ratio, so a gap of exactly `ratio` times the reference passes (1.15 * 100 is 114.99999999999999 in floats).
+  if (drag.length && ref > 0 && dragWorst / ref > ratio) fails.push(`the drag's worst gap ${dragWorst.toFixed(1)} ms over ${ratio} x ${ref.toFixed(1)} ms`)
+  return {
+    pass: fails.length === 0,
+    dragWorst,
+    ref,
+    median,
+    spread: least > 0 ? (ref - least) / least : Infinity,
+    worsts,
+    ratioRef: ref > 0 ? dragWorst / ref : Infinity,
+    ratioMedian: median > 0 ? dragWorst / median : Infinity,
+    dragP95: quantile(drag, 0.95),
+    stillP95: quantile(stills.flat(), 0.95),
+    fails,
+  }
+}
