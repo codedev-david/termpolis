@@ -26,7 +26,7 @@ import { relativeImports, withImports } from './imports'
 import { goModulePath, resolveLangImports, scanLangImports, type GoModule } from './langImports'
 import { BUILTIN_TECH, detectStack, packageImports, techChips } from './techStack'
 import { MESSAGE_PORT, MESSAGE_PORT_MEANS, portLabel, portWords, withoutUnusedOldPort } from './kindWords'
-import { BUILDINGS_PER_BATCH, codeLabels, isLegacyOtherFloors, labelWorld, type BuildingLabel, type EdgeLabel, type LabelDeps, type Labels } from './label'
+import { BUILDINGS_PER_BATCH, codeLabels, isLegacyOtherFloors, labelWorld, type BuildingLabel, type EdgeLabel, type LabelDeps, type Labels, type PreviousFloors } from './label'
 import { layoutWorld } from './layout'
 import { overlayPlan } from './planOverlay'
 import { cleanRuntimeNames } from '../../shared/world/runtimeNames'
@@ -460,10 +460,10 @@ function edgeFromPrevious(e: WorldEdge): EdgeLabel {
 
 /**
  * The buildings a change touches: a member changed, the member set differs from the previous doc's (a
- * file was deleted or moved), or the building is new. Every other building has a previous twin with
- * the same members.
+ * file was deleted or moved), the building is new, or it took an old id by the majority rule (`relabel`,
+ * idMigration.ts pairByMost). Every other building has a previous twin with the same members.
  */
-function touchedBuildings(g: Grouping, previous: WorldDoc, changed: string[]): GroupBuilding[] {
+function touchedBuildings(g: Grouping, previous: WorldDoc, changed: string[], relabel: ReadonlySet<string>): GroupBuilding[] {
   const touched = new Set(changed)
   const prevB = new Map(previous.buildings.map((b) => [b.id, b]))
   const memberKey = (members: string[]): string => JSON.stringify([...members].sort())
@@ -471,7 +471,21 @@ function touchedBuildings(g: Grouping, previous: WorldDoc, changed: string[]): G
     const p = prevB.get(b.id)
     return p !== undefined && memberKey(p.members) === memberKey(b.members)
   }
-  return g.buildings.filter((b) => b.members.some((m) => touched.has(m)) || !sameMembers(b))
+  return g.buildings.filter((b) => b.members.some((m) => touched.has(m)) || !sameMembers(b) || relabel.has(b.id))
+}
+
+/**
+ * The floors each building had in the world this compile starts from, by id (FLOORSTAB), the ids idRenames moved
+ * already renamed: the files that stay keep their floors (label.ts heldFloors). That world is the one the compile was
+ * given, which after a restart is the one read back from disk (worldStore load). The old code's "other" floors are not
+ * held: the code's floors today replace them (isLegacyOtherFloors).
+ */
+function previousFloorsOf(previous: WorldDoc): (id: string) => PreviousFloors | undefined {
+  const byId = new Map(previous.buildings.map((b) => [b.id, b]))
+  return (id) => {
+    const p = byId.get(id)
+    return p && !isLegacyOtherFloors(p.floors, p.members) ? { floors: p.floors, members: p.members } : undefined
+  }
 }
 
 /**
@@ -479,12 +493,21 @@ function touchedBuildings(g: Grouping, previous: WorldDoc, changed: string[]): G
  * under their own district so its first batch names it again, plus the edges touching them (an incoming
  * edge rides with its to building). A district whose buildings changed (one touched, gone or new) takes
  * that answer, or the code-derived label when it has no touched building left to ask with. Everything
- * else reuses the previous doc's labels by id, falling back to code-derived labels.
+ * else reuses the previous doc's labels by id, falling back to code-derived labels. A building or district that took
+ * an old id by the majority rule (`relabel`) is labelled again. With a previous doc, every building that had floors
+ * keeps them for the files that stay (previousFloorsOf).
  */
-async function labelAll(g: Grouping, previous: WorldDoc | null, changed: string[] | undefined, deps: LabelDeps): Promise<Labels> {
+async function labelAll(
+  g: Grouping,
+  previous: WorldDoc | null,
+  changed: string[] | undefined,
+  given: LabelDeps,
+  relabel: ReadonlySet<string>
+): Promise<Labels> {
+  const deps: LabelDeps = previous ? { ...given, previousFloors: previousFloorsOf(previous) } : given
   if (!previous || !changed) return labelWorld(g, deps)
   const prevB = new Map(previous.buildings.map((b) => [b.id, b]))
-  const subB = touchedBuildings(g, previous, changed)
+  const subB = touchedBuildings(g, previous, changed, relabel)
   const ids = new Set(subB.map((b) => b.id))
   const asked = new Set(subB.map((b) => b.districtId))
   const prevD = new Map(previous.districts.map((d) => [d.id, d]))
@@ -497,7 +520,7 @@ async function labelAll(g: Grouping, previous: WorldDoc | null, changed: string[
     const now = firstBatch(g.buildings, id)
     return !prevD.has(id) || now.some((b) => ids.has(b)) || JSON.stringify(now) !== JSON.stringify(firstBatch(previous.buildings, id))
   }
-  const rename = new Set(g.districts.map((d) => d.id).filter(changedFirst))
+  const rename = new Set(g.districts.map((d) => d.id).filter((id) => changedFirst(id) || relabel.has(id)))
   const touches = (e: { from: string; to: string }): boolean => ids.has(e.from) || ids.has(e.to)
   const sub: Grouping = {
     districts: g.districts.filter((d) => asked.has(d.id)).map((d) => ({ ...d, members: d.members.filter((id) => ids.has(id)) })),
@@ -1076,8 +1099,10 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   const g = reused ? regroupLines(prior.grouping as Grouping, prior, entries) : groupProject(snap, bounds)
   const changed = input.changed ? [...new Set([...input.changed, ...differs])].sort() : undefined
   const ext = externalsOf(g)
-  // A world compiled under the old id rules: its parts the new rules renamed take their new ids before anything reads them by id.
-  const renames = previous ? idRenames(previous, g, ext, orbKey) : new Map<string, string>()
+  // A part whose id moved (the id rules renamed it, or a file re-anchored it: idMigration.ts) takes its new id before
+  // anything reads it by id. One the majority rule paired (`relabel`) is labelled again.
+  const relabel = new Set<string>()
+  const renames = previous ? idRenames(previous, g, ext, orbKey, relabel) : new Map<string, string>()
   if (renames.size > 0) {
     previous = renameDoc(previous as WorldDoc, renames)
     await deps.copyAnnotations?.(Object.fromEntries(renames))
@@ -1098,7 +1123,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   const cache: StageCache = { version: STAGE_CACHE_VERSION, files: Object.fromEntries(entries), structureHash, grouping: g, tests }
   // An untouched building keeps its status and claims when grouping, test links and results are reused.
   const statusScoped = found.complete && reused && previous !== null && changed !== undefined && (prior as StageCache).tests === tests
-  const restatus = statusScoped ? new Set(touchedBuildings(g, previous as WorldDoc, changed as string[]).map((b) => b.id)) : null
+  const restatus = statusScoped ? new Set(touchedBuildings(g, previous as WorldDoc, changed as string[], relabel).map((b) => b.id)) : null
   const prevStatus = new Map((previous?.buildings ?? []).map((b) => [b.id, b]))
   const statusKept = (p: Building): Pick<Building, 'status' | 'claims'> => ({ status: p.status, claims: p.claims.filter((c) => !c.evidence.some((e) => e.kind === 'person')) })
   const statusOf = (b: GroupBuilding): Pick<Building, 'status' | 'claims'> => {
@@ -1119,7 +1144,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   progress('status', 64)
 
   progress('labelling', 65)
-  const labels = await beating(labelAll(g, previous, changed, deps.label), (n) => progress('labelling', Math.min(LABEL_BEAT_TOP, 65 + n)))
+  const labels = await beating(labelAll(g, previous, changed, deps.label, relabel), (n) => progress('labelling', Math.min(LABEL_BEAT_TOP, 65 + n)))
 
   progress('layout', 85)
   const glossary: Record<string, string> = { ...labels.glossary, ...BUILTIN_GLOSSARY }

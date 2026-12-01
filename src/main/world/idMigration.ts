@@ -4,7 +4,8 @@
 // person attached to those ids (notes, hand-set service names, positions, a design's matches) follows the part to its
 // new id. Pure: compile.ts renames its previous doc and the listed annotations with the map, and asks the annotation
 // store to rename the saved file once (annotations.ts rename). A part is only ever renamed to a part that is the same
-// thing: the same files for a building or district, the same host or agent for an orb, the same two ends for a line.
+// thing: for a building or district, the one holding most of its files (FLOORSTAB: a file added elsewhere can re-anchor
+// a part, and its id moves); for an orb, the same host or agent; for a line, the same two ends.
 import type { Claim, External, WorldDoc, WorldEdge } from '../../shared/world/types'
 import type { Grouping } from './group'
 import { edgeId } from './group'
@@ -12,8 +13,9 @@ import { edgeId } from './group'
 /** An id a collision or the unicode fallback shaped (a `--` suffix, a `u` short-hash slug), or one only the old rules gave (`-2`, `root`). */
 const SHAPED = /--|(^|-)u[0-9a-f]{6}(-|$)/
 const OLD_SHAPED = /-\d+$|^[bd]-root(-|$)/
-/** A building or district whose files are all the same moves to its new id when either id was shaped by a collision or a
- *  fallback: a part whose name changed with the same files (both ids plain) is a new part, as before, and is labelled again. */
+/** A building or district whose files are all the same moves to its new id first when either id was shaped by a collision
+ *  or a fallback: the id rules renamed it, and nothing about it changed. Every other part whose id changed, a plain name
+ *  with the same files among them, goes by the majority rule (pairByMost) and is labelled again (`relabel`). */
 const shapedPair = (from: string, to: string): boolean => SHAPED.test(to) || SHAPED.test(from) || OLD_SHAPED.test(from)
 
 /** The key two orbs share when they are the same orb: their kind and their host in punycode (compile.ts hostOf). */
@@ -36,27 +38,87 @@ function pairUp(old: Map<string, string>, now: Map<string, string>, keep: (from:
   }
 }
 
+/** How many of the parts in `parts` hold each file. */
+function holders(parts: ReadonlyMap<string, readonly string[]>): Map<string, number> {
+  const n = new Map<string, number>()
+  for (const files of parts.values()) for (const f of files) n.set(f, (n.get(f) ?? 0) + 1)
+  return n
+}
+
 /**
- * Old id → new id for every part of `previous` the id rules renamed: buildings and districts holding exactly the same
- * files (shapedPair), orbs of the same kind and host, and the lines between renamed ends. It runs on every compile, so a
- * part a new sibling's collision renames later keeps what was attached to it too. Empty when nothing was renamed.
+ * The majority rule (FLOORSTAB), after the exact pairs: a new part whose id the old doc did not have takes the id of the
+ * old part holding most of its surviving files (its files any old part held), when that is more than half of them and
+ * that old id is gone (an old part still there kept its id, and what left it is a new part). Ties between old parts are
+ * impossible under this strict majority: two old ids each holding `most` files means survived >= 2*most, so
+ * most*2 > survived fails and neither is taken. Do not add an old-id tie-break; it can never be reached. An old id goes
+ * to one new part only, the one holding most of its files (ties: the lowest new id). A file counts for an old part only
+ * when exactly one old part and one new part hold it. Each new id paired here goes in `relabel`.
+ */
+function pairByMost(
+  old: ReadonlyMap<string, readonly string[]>,
+  now: ReadonlyMap<string, readonly string[]>,
+  out: Map<string, string>,
+  relabel: Set<string> | undefined
+): void {
+  const taken = new Set(out.values())
+  const oldHeld = holders(old)
+  const nowHeld = holders(now)
+  const owner = new Map<string, string>()
+  for (const [id, files] of old) for (const f of files) if (oldHeld.get(f) === 1) owner.set(f, id)
+  const claims: { from: string; to: string; count: number }[] = []
+  for (const [to, files] of now) {
+    if (old.has(to) || taken.has(to)) continue
+    let survived = 0
+    const count = new Map<string, number>()
+    for (const f of files) {
+      if (!oldHeld.has(f)) continue
+      survived++
+      const from = owner.get(f)
+      if (from !== undefined && nowHeld.get(f) === 1) count.set(from, (count.get(from) ?? 0) + 1)
+    }
+    let best: string | undefined
+    let most = 0
+    // No tie-break: two old ids tied at `most` mean survived >= 2*most, which fails the strict majority test below.
+    for (const [from, c] of count) if (c > most) [best, most] = [from, c]
+    if (best !== undefined && most * 2 > survived && !now.has(best) && !out.has(best)) claims.push({ from: best, to, count: most })
+  }
+  // Each new id claims once, so two claims never share `to`.
+  claims.sort((a, b) => b.count - a.count || (a.to < b.to ? -1 : 1))
+  const used = new Set<string>()
+  for (const c of claims) {
+    if (used.has(c.from)) continue
+    used.add(c.from)
+    out.set(c.from, c.to)
+    relabel?.add(c.to)
+  }
+}
+
+/**
+ * Old id → new id for every part of `previous` whose id moved: buildings and districts holding exactly the same files
+ * under a shaped id (shapedPair), then the rest by the majority rule (pairByMost), orbs of the same kind and host, and
+ * the lines between renamed ends. It runs on every compile, so a part a new sibling's collision renames later, or a new
+ * file re-anchors, keeps what was attached to it too. Empty when nothing was renamed. The new ids of the buildings and
+ * districts the majority rule paired, which the compile labels again, go in `relabel`.
  */
 export function idRenames(
   previous: WorldDoc,
   g: Grouping,
   ext: { externals: readonly External[]; edges: readonly WorldEdge[] },
-  orbKey: OrbKey
+  orbKey: OrbKey,
+  relabel?: Set<string>
 ): Map<string, string> {
   const out = new Map<string, string>()
-  pairUp(
-    new Map(previous.buildings.map((b) => [b.id, filesKey(b.members)])),
-    new Map(g.buildings.map((b) => [b.id, filesKey(b.members)])),
-    shapedPair,
-    out
-  )
-  const districtFiles = (ds: { id: string }[], bs: { districtId: string; members: string[] }[]): Map<string, string> =>
-    new Map(ds.map((d) => [d.id, filesKey(bs.filter((b) => b.districtId === d.id).flatMap((b) => b.members))]))
-  pairUp(districtFiles(previous.districts, previous.buildings), districtFiles(g.districts, g.buildings), shapedPair, out)
+  const keys = (m: ReadonlyMap<string, readonly string[]>): Map<string, string> => new Map([...m].map(([id, files]) => [id, filesKey([...files])]))
+  const pairParts = (old: ReadonlyMap<string, readonly string[]>, now: ReadonlyMap<string, readonly string[]>): void => {
+    const found = new Map<string, string>()
+    pairUp(keys(old), keys(now), shapedPair, found)
+    pairByMost(old, now, found, relabel)
+    for (const [from, to] of found) out.set(from, to)
+  }
+  pairParts(new Map(previous.buildings.map((b) => [b.id, b.members])), new Map(g.buildings.map((b) => [b.id, b.members])))
+  const districtFiles = (ds: { id: string }[], bs: { districtId: string; members: string[] }[]): Map<string, string[]> =>
+    new Map(ds.map((d) => [d.id, bs.filter((b) => b.districtId === d.id).flatMap((b) => b.members)]))
+  pairParts(districtFiles(previous.districts, previous.buildings), districtFiles(g.districts, g.buildings))
   pairUp(new Map(previous.externals.map((x) => [x.id, orbKey(x)])), new Map(ext.externals.map((x) => [x.id, orbKey(x)])), () => true, out)
   if (out.size === 0) return out
   const m = (id: string): string => out.get(id) ?? id

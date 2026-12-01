@@ -88,6 +88,15 @@ export interface LabelDeps {
    *  other batch is asked, and of the second chances only the one that can still name the district. Optional
    *  (every batch is asked). */
   firstBatchOf?: ReadonlySet<string>
+  /** A building's floors as the world last saved them, by its id (FLOORSTAB): the files that stay keep their floors, and
+   *  a model's reply only renames them (heldFloors). Optional, or answering undefined: the floors are built from scratch. */
+  previousFloors?: (id: string) => PreviousFloors | undefined
+}
+
+/** A building's floors as the world last saved them, and the files it held then. */
+export interface PreviousFloors {
+  floors: readonly Floor[]
+  members: readonly string[]
 }
 
 export const DEFAULT_MAX_EXCERPT_CHARS = 1200
@@ -320,9 +329,13 @@ function splitFloor(node: FloorNode): FloorNode[] {
  * other floor's name sorts between them, or else by its first group and a count (`a + 2 more`); a file name two floors
  * share is told apart by its folders (`m03/index`). No floor is called "other",
  * and none holds more than the cap: each merge takes the smallest pair, and while more than 12 floors are left some
- * neighbouring pair fits the cap.
+ * neighbouring pair fits the cap. With `previous`, the floors the building had are held instead (heldFloors).
  */
-export function fallbackFloors(members: string[]): Floor[] {
+export function fallbackFloors(members: string[], previous?: PreviousFloors): Floor[] {
+  return previous && previous.floors.length > 0 ? heldFloors(members, previous, null) : scratchFloors(members)
+}
+
+function scratchFloors(members: string[]): Floor[] {
   if (members.length <= MAX_FLOORS) return distinctNames(members.map(floorOf))
   const cap = Math.ceil(members.length / MAX_FLOORS) * 2
   const units: FloorNode[] = []
@@ -454,6 +467,143 @@ function mergeFloors(floors: Floor[]): Floor[] {
 }
 
 /**
+ * The code's name for each group of a building's files (FLOORSTAB), as fallbackFloors names a merged floor: by the parts
+ * of the building's file tree the group holds whole (a folder, a name start, a file), two of them side by side, a range
+ * when no other part's name sorts between its ends, or the first and a count. A file on no group holds no part.
+ */
+function codeNames(groups: readonly (readonly string[])[], members: readonly string[]): string[] {
+  const at = new Map<string, number>()
+  groups.forEach((g, i) => g.forEach((m) => at.set(m, i)))
+  const parts: string[][] = groups.map(() => [])
+  const whole = (n: FloorNode): number | undefined => {
+    const i = at.get(n.members[0])
+    return i !== undefined && n.members.every((m) => at.get(m) === i) ? i : undefined
+  }
+  const walk = (n: FloorNode): void => {
+    const i = whole(n)
+    if (i !== undefined) parts[i].push(floorName(n))
+    else for (const c of n.children.values()) walk(c)
+  }
+  const sorted = [...members].sort(natural)
+  if (sorted.length === 1) walk(floorTree(sorted))
+  else for (const n of splitFloor(floorTree(sorted))) walk(n)
+  const rank = new Map(parts.flat().sort(natural).map((name, r) => [name, r]))
+  return parts.map((names) => (names.length === 0 ? '' : runName(names, names.map((name) => rank.get(name) as number))))
+}
+
+/**
+ * A building's floors when it had floors before (FLOORSTAB), so that a file that stays keeps its floor.
+ * KEEP: the previous floors in order, less the files the building no longer holds; a floor left with none is dropped,
+ * the only way a floor changes storey. A file the previous floors left on no floor stays on none.
+ * PLACE: each new file, in natural order, joins the floor holding most of its reference floor's files (its floor in the
+ * model's `reply`, else the floor the code gives it from scratch), counted as files are placed, the lowest storey of
+ * equals. A floor already holding the cap (`ceil(n / 12) * 2`) gives way to the next. With none left, the file starts a
+ * new top floor while there are fewer than 12, or else joins the smallest floor, the lowest of equals.
+ * RELABEL: each floor of the reply maps to the floor sharing most of its files (the lowest storey of equals), and a
+ * floor takes the name and tech of the reply's floor mapped to it that shares most (the first of equals). A reply only
+ * renames: it never moves a file. A floor no reply floor maps to keeps its name, unless the code named it and its files
+ * changed: then the code names it again. No name is given twice: a reply's name first, then a kept one, and a floor
+ * that loses its name to another is named by the code, and by its first file's folders when that is taken too.
+ */
+function heldFloors(members: readonly string[], previous: PreviousFloors, reply: readonly Floor[] | null): Floor[] {
+  const now = new Set(members)
+  const on = new Map<string, number>()
+  const floors: { name: string; tech: string[]; members: string[]; was: Floor | null; changed: boolean }[] = []
+  for (const f of previous.floors) {
+    const left: string[] = []
+    for (const m of f.members) {
+      if (!now.has(m) || on.has(m)) continue
+      on.set(m, floors.length)
+      left.push(m)
+    }
+    if (left.length > 0) floors.push({ name: f.name, tech: f.tech, members: left, was: f, changed: left.length !== f.members.length })
+  }
+  const was = new Set([...previous.members, ...previous.floors.flatMap((f) => f.members)])
+  const fresh = members.filter((m) => !was.has(m)).sort(natural)
+  if (fresh.length > 0) {
+    const cap = Math.ceil(members.length / MAX_FLOORS) * 2
+    const ref = new Map<string, readonly string[]>()
+    for (const f of [...(reply ?? [])].reverse()) for (const m of f.members) ref.set(m, f.members)
+    let scratch: Map<string, readonly string[]> | null = null
+    for (const m of fresh) {
+      if (!ref.has(m)) {
+        scratch ??= new Map(scratchFloors([...members]).flatMap((f) => f.members.map((x): [string, readonly string[]] => [x, f.members])))
+        // scratchFloors puts every member on a floor.
+        ref.set(m, scratch.get(m) as readonly string[])
+      }
+      const count = new Map<number, number>()
+      for (const r of new Set(ref.get(m))) {
+        const i = on.get(r)
+        if (i !== undefined) count.set(i, (count.get(i) ?? 0) + 1)
+      }
+      const ranked = [...count].sort((a, z) => z[1] - a[1] || a[0] - z[0])
+      let i = ranked.find(([k]) => floors[k].members.length < cap)?.[0]
+      if (i === undefined && floors.length < MAX_FLOORS) {
+        i = floors.length
+        floors.push({ name: '', tech: [], members: [], was: null, changed: true })
+      }
+      if (i === undefined) {
+        i = 0
+        for (let k = 1; k < floors.length; k++) if (floors[k].members.length < floors[i].members.length) i = k
+      }
+      floors[i].members.push(m)
+      floors[i].changed = true
+      on.set(m, i)
+    }
+  }
+  // The reply's name for each floor it maps to, and how many files that reply floor shares with it.
+  const claim: (Floor | undefined)[] = floors.map(() => undefined)
+  const shared = floors.map(() => 0)
+  for (const f of reply ?? []) {
+    let best = -1
+    let most = 0
+    const count = new Map<number, number>()
+    for (const m of new Set(f.members)) {
+      const i = on.get(m)
+      if (i === undefined) continue
+      const c = (count.get(i) ?? 0) + 1
+      count.set(i, c)
+      if (c > most || (c === most && i < best)) [best, most] = [i, c]
+    }
+    if (best >= 0 && most > shared[best]) [claim[best], shared[best]] = [f, most]
+  }
+  // A floor the code named before keeps that name only while its files are the same.
+  let before: string[] | null = null
+  let scratchBefore: Floor[] | null = null
+  const codeNamed = (f: Floor): boolean => {
+    if (f.tech.length > 0) return false
+    const code = (before ??= codeNames(previous.floors.map((x) => x.members), [...was]))
+    if (code[previous.floors.indexOf(f)] === f.name) return true
+    const scratch = (scratchBefore ??= scratchFloors([...was]))
+    return scratch.some((x) => x.name === f.name && JSON.stringify(x.members) === JSON.stringify(f.members))
+  }
+  const named: ({ name: string; tech: string[] } | null)[] = floors.map((f, i) => {
+    const c = claim[i]
+    if (c) return { name: c.name, tech: c.tech }
+    return f.was && (!f.changed || !codeNamed(f.was)) ? { name: f.name, tech: f.tech } : null
+  })
+  const taken = new Set<string>()
+  for (const pass of [(i: number) => claim[i] !== undefined, (i: number) => claim[i] === undefined]) {
+    floors.forEach((_, i) => {
+      const n = named[i]
+      if (!pass(i) || !n) return
+      if (taken.has(n.name)) named[i] = null
+      else taken.add(n.name)
+    })
+  }
+  const code = named.some((n) => n === null) ? codeNames(floors.map((f) => f.members), members) : []
+  return floors.map((f, i) => {
+    const n = named[i]
+    if (n) return { name: n.name, tech: n.tech, members: f.members }
+    let name = code[i]
+    const dirs = f.members[0].split('/').length - 1
+    for (let depth = 1; name === '' || taken.has(name); depth++) name = depth <= dirs + 1 ? pathName(f.members[0], depth) : `${f.members[0]} (${depth - dirs})`
+    taken.add(name)
+    return { name, tech: [], members: f.members }
+  })
+}
+
+/**
  * True for the floors the code gave a building of more than MAX_FLOORS files before look spec §9.3: one floor per file
  * for the first 11, named by its stem, and every other file on one floor called "other". A saved world keeps them until
  * its next compile, which gives that building the new floors (compile.ts labelAll); floors a model wrote are never these.
@@ -470,8 +620,8 @@ export function isLegacyOtherFloors(floors: readonly Floor[], members: readonly 
   )
 }
 
-function fallbackBuilding(b: GroupBuilding): BuildingLabel {
-  return { name: b.name, nameInferred: false, techLabel: fallbackTechLabel(b), how: [], why: [], stack: [], floors: fallbackFloors(b.members) }
+function fallbackBuilding(b: GroupBuilding, previous?: PreviousFloors): BuildingLabel {
+  return { name: b.name, nameInferred: false, techLabel: fallbackTechLabel(b), how: [], why: [], stack: [], floors: fallbackFloors(b.members, previous) }
 }
 
 function fallbackEdge(e: GroupEdge): EdgeLabel {
@@ -1263,19 +1413,21 @@ function merge(into: Labels, r: Labels, district: string | null): void {
 /** A part with no how and no why claim: its card says only what the code says. */
 const bare = (x: { how: Claim[]; why: Claim[] }): boolean => x.how.length === 0 && x.why.length === 0
 
-/** The labels the code alone gives: each district's folder name, each part's own name and floors, each line's kinds. */
-export function codeLabels(g: Grouping): Labels {
+/** The labels the code alone gives: each district's folder name, each part's own name and floors (held from
+ *  `previousFloors` where it had floors), each line's kinds. */
+export function codeLabels(g: Grouping, previousFloors?: LabelDeps['previousFloors']): Labels {
   const labels: Labels = { districts: dict(), buildings: dict(), edges: dict(), glossary: dict(), tokens: 0 }
   for (const d of g.districts) labels.districts[d.id] = { name: d.name, subtitle: '' }
-  for (const b of g.buildings) labels.buildings[b.id] = fallbackBuilding(b)
+  for (const b of g.buildings) labels.buildings[b.id] = fallbackBuilding(b, previousFloors?.(b.id))
   for (const e of g.edges) labels.edges[edgeId(e)] = fallbackEdge(e)
   return labels
 }
 
 export async function labelWorld(g: Grouping, deps: LabelDeps): Promise<Labels> {
-  const labels = codeLabels(g)
+  const labels = codeLabels(g, deps.previousFloors)
   const llm = deps.llm
   if (!llm) return labels
+  const codeFloors = new Map(g.buildings.map((b) => [b.id, labels.buildings[b.id].floors]))
 
   const only = deps.firstBatchOf
   const plan = planBatches(g).filter((p) => !only || (p.first && only.has(p.district.id)))
@@ -1291,6 +1443,12 @@ export async function labelWorld(g: Grouping, deps: LabelDeps): Promise<Labels> 
   const again = halted(pass) ? [] : plan.flatMap((p, i) => secondChance(p, results[i], parts)).filter((p) => !only || p.first)
   const second = await pool(again, LABEL_CONCURRENCY, (p) => labelBatch(p, deps, pass, true))
   second.forEach((r, i) => merge(labels, r, again[i].first ? again[i].district.id : null))
+  // A building that had floors keeps them: the model's floors only rename them, and place its new files (heldFloors).
+  for (const b of g.buildings) {
+    const l = labels.buildings[b.id]
+    const was = l.floors === codeFloors.get(b.id) ? undefined : deps.previousFloors?.(b.id)
+    if (was && was.floors.length > 0) labels.buildings[b.id] = { ...l, floors: heldFloors(b.members, was, l.floors) }
+  }
   // One line per pass, so a run can show how much of the map is described.
   // A scoped naming pass counts only what its first batches carried.
   const counted = <T>(all: T[], of: (p: Planned) => T[]): T[] => (only ? [...new Set(plan.flatMap(of))] : all)

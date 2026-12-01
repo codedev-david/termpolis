@@ -1921,7 +1921,7 @@ The page shows the city as the Lumopolis pane does: cards, tours, layers, themes
 
 - The switch is on by default when at least 80% of the parts and connections have a description from labelling.
 - Below that it starts off, with a note: "Most parts aren't described yet, so smart Ask would mostly match file names." The note then says how to get the parts described, and ends "or export with keyword Ask." You can still switch it on.
-  - Code world: parts are described by **Lumopolis: Describe parts with AI** in **Settings ▸ Lumopolis**, which runs whenever the map is updated. If it's off, the note says to turn it on and press **Re-layout**. If it's on and the map is being updated, it says to wait for that to finish. Otherwise it says to press **Re-layout** to have Lumopolis describe the parts.
+  - Code world: parts are described by **Lumopolis: Describe parts with AI** in **Settings ▸ Lumopolis**, which runs whenever the map is updated. If it's off, the note says to turn it on and press **Re-layout**. If it's on and the map is being updated, it says to wait for that to finish. Otherwise it says to press **Re-layout** to have Lumopolis describe the parts. Describing never regroups a building's floors once it has them: a file keeps its floor when files are added or removed, and floors the code made are only renamed by a later description.
   - Design world: the note says to ask Lumopolis, in the design conversation, to say what each part does.
 
 **What is in the file, and what isn't.**
