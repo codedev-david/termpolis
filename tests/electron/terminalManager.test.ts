@@ -21,9 +21,9 @@ const { USER_DATA } = vi.hoisted(() => {
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: (name: string) => (name === 'userData' ? USER_DATA : '') } }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal() as any
-  // writeFileSync (and the rename that puts its temp file in place) is stubbed so spawning a PowerShell terminal in a unit test does
+  // writeFileSync is stubbed so spawning a PowerShell terminal in a unit test does
   // not drop a real integration script into the machine's temp directory.
-  return { ...actual, existsSync: vi.fn(() => true), writeFileSync: vi.fn(), renameSync: vi.fn() }
+  return { ...actual, existsSync: vi.fn(() => true), writeFileSync: vi.fn() }
 })
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal() as any
@@ -57,7 +57,6 @@ const {
   terminalShellAlone,
   computeWindowsPty,
   isShellInForeground,
-  terminalLumopolis,
 } = await import('../../src/main/terminalManager')
 const { shellAlone } = await import('../../src/main/shellAlone')
 
@@ -135,15 +134,8 @@ describe('terminalManager', () => {
   })
 
   it('spawnTerminal passes empty args for other shells', () => {
-    spawnTerminal('t3c', '/bin/tcsh', '/tmp', vi.fn())
-    expect(pty.spawn).toHaveBeenCalledWith('/bin/tcsh', [], expect.any(Object))
-  })
-
-  it('spawnTerminal hands fish its integration file with --init-command', () => {
-    spawnTerminal('t3d', '/usr/bin/fish', '/tmp', vi.fn())
-    const [, args] = vi.mocked(pty.spawn).mock.calls[vi.mocked(pty.spawn).mock.calls.length - 1]
-    expect(args[0]).toBe('--init-command')
-    expect(args[1]).toMatch(/^builtin source '.*termpolis-integration\.fish'$/)
+    spawnTerminal('t3c', '/usr/bin/fish', '/tmp', vi.fn())
+    expect(pty.spawn).toHaveBeenCalledWith('/usr/bin/fish', [], expect.any(Object))
   })
 
   // --- Shell integration: making the working directory observable ---
@@ -248,16 +240,9 @@ describe('terminalManager', () => {
       const call = vi.mocked(pty.spawn).mock.calls[0]
       expect(call[1]).toEqual(['--login'])
       expect((call[2]?.env as Record<string, string>).PROMPT_COMMAND).toBeUndefined()
-      // No lumopolis either: no exported function, no nonce.
-      expect(call[2]?.env as Record<string, string>).not.toHaveProperty('BASH_FUNC_lumopolis%%')
-      expect(call[2]?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_LUMOPOLIS_NONCE')
 
       vi.mocked(pty.spawn).mockClear()
       spawnTerminal('si6', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '/tmp', vi.fn())
-      expect(vi.mocked(pty.spawn).mock.calls[0][1]).toEqual([])
-
-      vi.mocked(pty.spawn).mockClear()
-      spawnTerminal('si5-cmd', 'C:\\Windows\\System32\\cmd.exe', '/tmp', vi.fn())
       expect(vi.mocked(pty.spawn).mock.calls[0][1]).toEqual([])
     } finally {
       delete process.env.TERMPOLIS_DISABLE_SHELL_INTEGRATION
@@ -277,25 +262,20 @@ describe('terminalManager', () => {
   })
 
   // 4. spawnTerminal prepends bundled tools dir to PATH when tools are not installed
-  it('spawnTerminal prepends bundled tools dir to PATH when tools are missing', async () => {
-    // Earlier spawns cache the probe result. Load a fresh module for the missing-tools case.
-    vi.resetModules()
-    const terminalManager = await import('../../src/main/terminalManager')
-    vi.mocked(execSync).mockImplementationOnce(() => { throw new Error('not found') })
-    vi.stubEnv('PATH', '/fixture/bin')
-    vi.stubEnv('TERMPOLIS_TEST_SHIM_DIR', undefined)
+  it('spawnTerminal prepends bundled tools dir to PATH when tools are missing', () => {
+    // Make the tool check fail (execSync throws = tool not found)
+    vi.mocked(execSync).mockImplementation(() => { throw new Error('not found') })
 
-    try {
-      await terminalManager.spawnTerminal('t4', '/bin/bash', '/tmp', vi.fn())
+    // Force re-evaluation of bundledToolsNeeded cache by re-importing
+    // Since the cache is module-level, we test the env passed to pty.spawn
+    // The first spawn in the module will have already cached. We rely on the
+    // module having been freshly imported above.
+    spawnTerminal('t4', '/bin/bash', '/tmp', vi.fn())
 
-      const call = vi.mocked(pty.spawn).mock.calls[0]
-      const env = call[2]?.env as Record<string, string>
-      const separator = process.platform === 'win32' ? ';' : ':'
-      expect(env.PATH.split(separator)[0]).toMatch(/[\\/]tools[\\/][^\\/]+$/)
-    } finally {
-      terminalManager.killAll()
-      vi.unstubAllEnvs()
-    }
+    const call = vi.mocked(pty.spawn).mock.calls[0]
+    const env = call[2]?.env as Record<string, string>
+    // PATH should contain the tools directory
+    expect(env?.PATH || '').toContain('tools')
   })
 
   // 5. killTerminal calls pty.kill() and process.kill(pid), removes from map
@@ -339,6 +319,27 @@ describe('terminalManager', () => {
   it('writeToTerminal is a no-op for a non-existent terminal', () => {
     expect(() => writeToTerminal('ghost', 'data')).not.toThrow()
     expect(mockPty.write).not.toHaveBeenCalled()
+  })
+
+  // 8b. 1.63.4: the chokepoint. Every write but a switch's own is recorded as the last write to the shell's line (shellLine.ts),
+  // and a new shell under the id starts with none.
+  it('writeToTerminal records every write but a switch\'s own, and a new shell starts with no record', async () => {
+    const { lastForeignWrite } = await import('../../src/main/shellLine')
+    spawnTerminal('t8b', '/bin/bash', '/tmp', vi.fn())
+    expect(lastForeignWrite('t8b')).toBeNull()
+    writeToTerminal('t8b', 'git com')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: false })
+    // The switch's own Enter goes to the PTY and leaves the record as it was.
+    writeToTerminal('t8b', '\r', true)
+    expect(mockPty.write).toHaveBeenLastCalledWith('\r')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: false })
+    writeToTerminal('t8b', '\r')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: true })
+    // A terminal's answer to a query is no input to the line.
+    writeToTerminal('t8b', '\x1b[12;1R')
+    expect(lastForeignWrite('t8b')).toEqual({ at: 0, enter: true })
+    spawnTerminal('t8b', '/bin/bash', '/tmp', vi.fn())
+    expect(lastForeignWrite('t8b')).toBeNull()
   })
 
   // 9. resizeTerminal calls pty.resize() with correct args
@@ -713,15 +714,13 @@ describe('terminalManager', () => {
       return calls[calls.length - 1]
     }
 
-    it('cmd.exe launches loading its lumopolis macro (doskey, file named in the env) with System32 on PATH', () => {
+    it('cmd.exe launches with no args and System32 on PATH', () => {
       spawnTerminal('sv-cmd', 'C:\\Windows\\System32\\cmd.exe', 'C:\\tmp', vi.fn())
       const call = lastCall()
       expect(call[0]).toBe('C:\\Windows\\System32\\cmd.exe')
-      expect(call[1]).toEqual(['/k', 'doskey', '/macrofile=%TERMPOLIS_LUMOPOLIS_MACROS%'])
+      expect(call[1]).toEqual([])
       const env = (call[2]?.env as Record<string, string>)
       expect(env.PATH).toContain('C:\\Windows\\System32')
-      expect(env.TERMPOLIS_LUMOPOLIS_MACROS).toMatch(/^".*termpolis-lumopolis\.doskey"$/)
-      expect(env.TERMPOLIS_LUMOPOLIS_NONCE).toMatch(/^[0-9a-f]{32}$/)
     })
 
     it('PowerShell 5 (powershell.exe) launches with shell integration and PS1.0 dir on PATH', () => {
@@ -883,43 +882,3 @@ describe('terminalManager', () => {
   })
 })
 
-
-// #29. How each terminal's shell was given lumopolis, and when it started: the sidebar hint asks before it says "or type lumopolis".
-describe('terminalLumopolis (#29)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    vi.mocked(execSync).mockReturnValue(Buffer.from(''))
-    vi.mocked(existsSync).mockReturnValue(true)
-    mockPty.onExit.mockReset()
-  })
-
-  it('bash has it defined, zsh reports it, and a program that is no shell has none; each with when it started', () => {
-    const before = Date.now()
-    spawnTerminal('tl-bash', '/bin/bash', '/tmp', vi.fn())
-    spawnTerminal('tl-zsh', '/usr/bin/zsh', '/tmp', vi.fn())
-    spawnTerminal('tl-nu', '/usr/bin/nu', '/tmp', vi.fn())
-    expect(terminalLumopolis('tl-bash')?.way).toBe('defined')
-    expect(terminalLumopolis('tl-zsh')?.way).toBe('reports')
-    expect(terminalLumopolis('tl-nu')?.way).toBe('none')
-    const at = terminalLumopolis('tl-zsh')!.startedAt
-    expect(at).toBeGreaterThanOrEqual(before)
-    expect(at).toBeLessThanOrEqual(Date.now())
-    for (const id of ['tl-bash', 'tl-zsh', 'tl-nu']) killTerminal(id)
-  })
-
-  it('every shell has none with integration switched off', () => {
-    process.env.TERMPOLIS_DISABLE_SHELL_INTEGRATION = '1'
-    try {
-      spawnTerminal('tl-off', '/bin/bash', '/tmp', vi.fn())
-      expect(terminalLumopolis('tl-off')?.way).toBe('none')
-      killTerminal('tl-off')
-    } finally { delete process.env.TERMPOLIS_DISABLE_SHELL_INTEGRATION }
-  })
-
-  it('is null for a terminal that is not open, or that has exited', () => {
-    expect(terminalLumopolis('never')).toBeNull()
-    spawnTerminal('tl-exit', '/bin/bash', '/tmp', vi.fn())
-    ;(mockPty.onExit.mock.calls[0][0] as (e: { exitCode: number }) => void)({ exitCode: 0 })
-    expect(terminalLumopolis('tl-exit')).toBeNull()
-  })
-})

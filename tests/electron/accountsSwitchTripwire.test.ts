@@ -67,7 +67,7 @@ function register(): void {
     send: () => undefined, checkCwd: () => sb.root, env: {}, now: () => 42,
     switchIO: {
       output: (id) => term.io().output(id), outputFrom: (id, from) => term.io().outputFrom(id, from), end: (id) => term.io().end(id),
-      size: () => ({ cols: 80, rows: 24 }), write: (id, data) => term.io().write(id, data), sleep: (ms) => term.io().sleep(ms), now: () => term.clock,
+      size: () => ({ cols: 80, rows: 24 }), write: (id, data) => term.io().write(id, data), lastWrite: (id) => term.io().lastWrite?.(id) ?? null, sleep: (ms) => term.io().sleep(ms), now: () => term.clock,
     },
   } as AccountsIpcDeps)
 }

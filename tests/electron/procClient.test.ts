@@ -12,40 +12,25 @@
 //     PTY. A host that crashes on every message must not be re-forked on every message.
 //   * the in-process fallback — when the host is gone, git still has to work. Degrading to "as slow
 //     as before" is the goal; degrading to "git is broken" is not.
-//   * the process groups a host reports (macOS and Linux) — a labelling run's detached group outlives
-//     a host that dies, so main ends it, and only while the host has not answered that run.
-//
-// Every group signal is a mock: the pids here are made up, and a real kill(-pid) aimed at one would
-// end whatever process group happens to own it.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const H = vi.hoisted(() => ({
   runExec: vi.fn(),
   runShell: vi.fn(),
-  treeGroupsInFlight: vi.fn((): number[] => []),
-  signalProcessGroup: vi.fn((_pid: number, _signal: string): 'sent' | 'gone' | 'failed' => 'sent'),
 }))
 
 vi.mock('../../src/main/procHost', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/procHost')>()
-  return { ...actual, runExec: H.runExec, runShell: H.runShell, treeGroupsInFlight: H.treeGroupsInFlight }
-})
-vi.mock('../../src/main/processTree', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/main/processTree')>()
-  return { ...actual, signalProcessGroup: H.signalProcessGroup }
+  return { ...actual, runExec: H.runExec, runShell: H.runShell }
 })
 
-import type { ProcRequest, ProcResult, ProcTreeMsg } from '../../src/main/procHost'
-import { TREE_STOP_MAX_MS } from '../../src/main/procHost'
-import { TREE_KILL_GRACE_MS } from '../../src/main/processTree'
+import type { ProcRequest, ProcResult } from '../../src/main/procHost'
 import {
   setProcSpawner,
   _resetProcClientForTests,
   procHostActive,
   shutdownProcHost,
-  endProcHostGroupsNow,
-  _trackedGroupsForTests,
   execOffThread,
   execShellOffThread,
   execCaptureOffThread,
@@ -61,13 +46,11 @@ interface FakeTransport extends ProcTransport {
   reply(msg: Partial<ProcResult> & { id: number }): void
   /** Answer the most recent request. */
   answer(patch?: Partial<ProcResult>): void
-  /** The host's report of the process group a tree run leads. */
-  tree(id: unknown, pid: unknown): void
   exit(code: number): void
 }
 
 function makeTransport(): FakeTransport {
-  let onMsg: ((m: ProcResult | ProcTreeMsg) => void) | null = null
+  let onMsg: ((m: ProcResult) => void) | null = null
   let onExit: ((c: number) => void) | null = null
   const t: FakeTransport = {
     sent: [],
@@ -82,7 +65,6 @@ function makeTransport(): FakeTransport {
       const last = t.sent.at(-1)!
       t.reply({ id: last.id, ...patch } as Partial<ProcResult> & { id: number })
     },
-    tree: (id, pid) => onMsg?.({ kind: 'tree', id, pid } as ProcTreeMsg),
     exit: (code) => onExit?.(code),
   }
   return t
@@ -103,8 +85,6 @@ function install(): { transports: FakeTransport[]; spawn: ReturnType<typeof vi.f
 beforeEach(() => {
   H.runExec.mockReset().mockResolvedValue({ stdout: '', stderr: '' })
   H.runShell.mockReset().mockResolvedValue({ stdout: '', stderr: '' })
-  H.treeGroupsInFlight.mockReset().mockReturnValue([])
-  H.signalProcessGroup.mockReset().mockReturnValue('sent')
   _resetProcClientForTests()
 })
 
@@ -117,7 +97,7 @@ describe('with no host — the in-process fallback', () => {
   it('runs the command here rather than reporting that git is unavailable', async () => {
     H.runExec.mockResolvedValue({ stdout: 'on branch main', stderr: '' })
     await expect(execOffThread('git', ['status'], { cwd: '/repo' })).resolves.toBe('on branch main')
-    expect(H.runExec).toHaveBeenCalledWith('git', ['status'], { cwd: '/repo' }, undefined)
+    expect(H.runExec).toHaveBeenCalledWith('git', ['status'], { cwd: '/repo' })
     expect(procHostActive()).toBe(false)
   })
 
@@ -281,18 +261,6 @@ describe('settlement — a call always ends, one way or another', () => {
     const caught = execCaptureOffThread('git', [], {}).catch((e: Error) => e)
     await vi.advanceTimersByTimeAsync(15_001)
     expect((await caught).message).toBe('proc host call timed out after 15000ms')
-  })
-
-  it('gives a tree call the time its host may take to end the tree after the timeout', async () => {
-    vi.useFakeTimers()
-    install()
-    const caught = execCaptureOffThread('claude', ['-p'], { tree: true, timeout: 10_000 }).catch((e: Error) => e)
-    let settled = false
-    void caught.then(() => { settled = true })
-    await vi.advanceTimersByTimeAsync(15_000 + TREE_STOP_MAX_MS - 1)
-    expect(settled).toBe(false)
-    await vi.advanceTimersByTimeAsync(2)
-    expect((await caught).message).toBe(`proc host call timed out after ${15_000 + TREE_STOP_MAX_MS}ms`)
   })
 
   it('does not fire the timeout for a call that already came back', async () => {
@@ -476,261 +444,76 @@ describe('shutting the host down for a quit', () => {
   })
 })
 
-describe('cancelling a tree exec', () => {
-  it('starts nothing when the signal is already aborted, and answers cancelled', async () => {
-    const { spawn } = install()
-    const ac = new AbortController()
-    ac.abort()
-    expect(await execCaptureOffThread('claude', ['-p'], { tree: true }, ac.signal)).toEqual({
-      stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' },
-    })
+describe('cancel (1.63.3): an abort signal settles the call at once and stops the command', () => {
+  const CANCELLED = { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+
+  it('posts a cancel for the call and settles it as cancelled, without waiting on the host', async () => {
+    const { transports } = install()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('powershell.exe', ['-Command', 'x'], { timeout: 300_000 }, ctl.signal)
+    const t = transports[0]
+    const id = t.sent[0].id
+    ctl.abort()
+    await expect(call).resolves.toEqual(CANCELLED)
+    expect(t.sent.at(-1)).toEqual({ kind: 'cancel', id })
+    // The host's own answer arriving afterwards is ignored.
+    expect(() => t.reply({ id, stdout: 'late' })).not.toThrow()
+  })
+
+  it('an abort lets go of the call: its timer stops, and a late answer finds nothing to settle', async () => {
+    vi.useFakeTimers()
+    try {
+      const { transports } = install()
+      const ctl = new AbortController()
+      const before = vi.getTimerCount()
+      const call = execCaptureOffThread('git', [], { timeout: 300_000 }, ctl.signal)
+      expect(vi.getTimerCount()).toBe(before + 1)
+      const off = vi.spyOn(ctl.signal, 'removeEventListener')
+      ctl.abort()
+      await expect(call).resolves.toEqual(CANCELLED)
+      expect(vi.getTimerCount()).toBe(before)
+      // A call still pending would settle again here, and let go of its abort listener a second time.
+      transports[0].reply({ id: transports[0].sent[0].id, stdout: 'late' })
+      expect(off).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an abort after the call settled posts nothing', async () => {
+    const { transports } = install()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('git', [], {}, ctl.signal)
+    transports[0].answer({ stdout: 'done' })
+    await expect(call).resolves.toEqual({ stdout: 'done', stderr: '' })
+    ctl.abort()
+    expect(transports[0].sent).toHaveLength(1)
+  })
+
+  it('an already aborted signal never starts the command', async () => {
+    const { transports, spawn } = install()
+    const ctl = new AbortController()
+    ctl.abort()
+    await expect(execCaptureOffThread('git', [], {}, ctl.signal)).resolves.toEqual(CANCELLED)
     expect(spawn).not.toHaveBeenCalled()
+    expect(transports).toHaveLength(0)
     expect(H.runExec).not.toHaveBeenCalled()
   })
 
-  it('tells the host to cancel that request by its id, and settles with the host\'s answer', async () => {
+  it('the in-process fallback hands the signal to runExec, and only when there is one', async () => {
+    const ctl = new AbortController()
+    await execCaptureOffThread('git', ['a'], {}, ctl.signal)
+    expect(H.runExec).toHaveBeenLastCalledWith('git', ['a'], {}, ctl.signal)
+    await execCaptureOffThread('git', ['b'], {})
+    expect(H.runExec.mock.calls.at(-1)).toEqual(['git', ['b'], {}])
+  })
+
+  it('a cancel the host can no longer take still settles the call', async () => {
     const { transports } = install()
-    const ac = new AbortController()
-    const call = execCaptureOffThread('claude', ['-p'], { tree: true, timeout: 60_000 }, ac.signal)
-    const [t] = transports
-    const id = t.sent[0].id
-    ac.abort()
-    expect(t.sent[1]).toEqual({ kind: 'cancel', id })
-    // The call waits for the host, which answers once the tree is stopped.
-    t.reply({ id, ok: false, stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } })
-    expect(await call).toEqual({ stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } })
-    // Settled: a late abort posts nothing more.
-    ac.abort()
-    expect(t.sent).toHaveLength(2)
-  })
-
-  it('stops listening once the call settles, and never throws on a host that is gone', async () => {
-    const { transports } = install()
-    const ac = new AbortController()
-    const call = execCaptureOffThread('claude', ['-p'], { tree: true }, ac.signal)
-    const [t] = transports
-    t.answer({ stdout: 'labels' })
-    expect(await call).toEqual({ stdout: 'labels', stderr: '' })
-    const again = new AbortController()
-    const second = execCaptureOffThread('claude', ['-p'], { tree: true }, again.signal)
-    t.postMessage = () => { throw new Error('host gone') }
-    expect(() => again.abort()).not.toThrow()
-    t.reply({ id: t.sent[1].id, ok: false, error: { message: 'cancelled', code: 'ABORT_ERR' } })
-    expect((await second).error?.code).toBe('ABORT_ERR')
-    ac.abort()
-    expect(t.sent).toHaveLength(2)
-  })
-
-  it('adds no listener when the request could not be posted', async () => {
-    const { transports } = install()
-    const ac = new AbortController()
-    const add = vi.spyOn(ac.signal, 'addEventListener')
-    const call = execCaptureOffThread('git', ['status'], { tree: true }, ac.signal)
-    void call.catch(() => undefined)
-    // The first post happens inside the promise; make the transport refuse it for the next call.
-    transports[0].postMessage = () => { throw new Error('closed') }
-    const refused = execCaptureOffThread('git', ['status'], { tree: true }, ac.signal)
-    await expect(refused).rejects.toThrow('closed')
-    expect(add).toHaveBeenCalledTimes(1)
-  })
-
-  it('hands the signal to the in-process fallback, and ignores it without tree', async () => {
-    const ac = new AbortController()
-    await execCaptureOffThread('claude', ['-p'], { tree: true }, ac.signal)
-    expect(H.runExec).toHaveBeenLastCalledWith('claude', ['-p'], { tree: true }, ac.signal)
-    ac.abort()
-    await execCaptureOffThread('git', ['status'], {}, ac.signal)
-    expect(H.runExec).toHaveBeenLastCalledWith('git', ['status'], {}, undefined)
-  })
-})
-
-describe('ProcError', () => {
-  it('leaves code and signal unset when the error carried neither', () => {
-    const e = new ProcError({ message: 'boom' })
-    expect(e.code).toBeUndefined()
-    expect(e.signal).toBeUndefined()
-    expect(e.stderr).toBe('')
-  })
-})
-
-describe('the process groups a host reports (macOS and Linux)', () => {
-  // Made-up pids, above Linux's highest pid_max (2^22) and macOS's (99,999).
-  const A = 4_194_305
-  const B = 4_194_309
-
-  /** A tree call to the current host, with the id it was sent under. */
-  function treeCall(transports: FakeTransport[]): { call: Promise<unknown>; id: number; t: FakeTransport } {
-    const call = execCaptureOffThread('claude', ['-p'], { tree: true, timeout: 60_000 })
-    void call.catch(() => undefined)
-    const t = transports.at(-1)!
-    return { call, id: t.sent.at(-1)!.id, t }
-  }
-
-  it('keeps a reported group until the host answers that run, and never signals it after', async () => {
-    const { transports } = install()
-    const { call, id, t } = treeCall(transports)
-    t.tree(id, A)
-    expect(_trackedGroupsForTests()).toEqual([A])
-    t.reply({ id, stdout: 'labels' })
-    expect(await call).toEqual({ stdout: 'labels', stderr: '' })
-    expect(_trackedGroupsForTests()).toEqual([])
-    t.exit(1)
-    endProcHostGroupsNow()
-    expect(H.signalProcessGroup).not.toHaveBeenCalled()
-  })
-
-  it('a host that crashes mid-run: SIGTERM to its group at once, SIGKILL after the grace', async () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const { call, id, t } = treeCall(transports)
-    t.tree(id, A)
-    t.exit(9)
-    await expect(call).rejects.toThrow('proc host exited (code 9)')
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM']])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS - 1)
-    expect(H.signalProcessGroup).toHaveBeenCalledTimes(1)
-    vi.advanceTimersByTime(1)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [A, 'SIGKILL']])
-    expect(_trackedGroupsForTests()).toEqual([])
-  })
-
-  it('sends no SIGKILL to a group that was gone at the SIGTERM', () => {
-    vi.useFakeTimers()
-    H.signalProcessGroup.mockReturnValueOnce('gone')
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    t.tree(id, A)
-    t.exit(9)
-    expect(_trackedGroupsForTests()).toEqual([])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS * 2)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM']])
-  })
-
-  it('lets the SIGKILL timer hold nothing open', () => {
-    const timers = vi.spyOn(globalThis, 'setTimeout')
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    t.tree(id, A)
-    timers.mockClear()
-    t.exit(9)
-    const escalation = timers.mock.results[0].value as NodeJS.Timeout
-    expect(escalation.hasRef()).toBe(false)
-    timers.mockRestore()
-  })
-
-  it('a restarted host: the old host\'s groups are ended once, the new host\'s stay its own', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const first = treeCall(transports)
-    first.t.tree(first.id, A)
-    first.t.exit(1)
-    const second = treeCall(transports)
-    expect(transports).toHaveLength(2)
-    second.t.tree(second.id, B)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM']])
-    expect(_trackedGroupsForTests()).toEqual([A, B])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [A, 'SIGKILL']])
-    second.t.exit(1)
-    expect(H.signalProcessGroup.mock.calls.slice(2)).toEqual([[B, 'SIGTERM']])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS)
-    expect(H.signalProcessGroup.mock.calls.slice(2)).toEqual([[B, 'SIGTERM'], [B, 'SIGKILL']])
-  })
-
-  it('ignores a report with no usable id or pid', () => {
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    for (const pid of [0, 1, -5, 2.5, '77', undefined]) t.tree(id, pid)
-    t.tree('7', A)
-    expect(_trackedGroupsForTests()).toEqual([])
-  })
-
-  it('at quit: shutdownProcHost sends SIGTERM, a run the host answers after it still gets its SIGKILL, and will-quit SIGKILLs the rest', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const a = treeCall(transports)
-    a.t.tree(a.id, A)
-    const b = treeCall(transports)
-    b.t.tree(b.id, B)
-    shutdownProcHost()
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [B, 'SIGTERM']])
-    // The host answers B before it goes. That only says B's pipes closed: a member that ignores
-    // SIGTERM and let go of them is still there, so B stays tracked for its SIGKILL.
-    a.t.reply({ id: b.id, ok: false, error: { message: 'cancelled', code: 'ABORT_ERR' } })
-    a.t.exit(0)
-    expect(H.signalProcessGroup).toHaveBeenCalledTimes(2)
-    expect(_trackedGroupsForTests()).toEqual([A, B])
-    endProcHostGroupsNow()
-    expect(H.signalProcessGroup.mock.calls.slice(2)).toEqual([[A, 'SIGKILL'], [B, 'SIGKILL']])
-    expect(_trackedGroupsForTests()).toEqual([])
-    // The grace's timers went with them.
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS * 2)
-    expect(H.signalProcessGroup).toHaveBeenCalledTimes(4)
-  })
-
-  it('a run answered after main sent its group SIGTERM still gets the SIGKILL at the grace', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    t.tree(id, A)
-    shutdownProcHost()
-    t.reply({ id, ok: false, error: { message: 'cancelled', code: 'ABORT_ERR' } })
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [A, 'SIGKILL']])
-    expect(_trackedGroupsForTests()).toEqual([])
-  })
-
-  it('a shutdown after a crash does not signal the crashed host\'s group twice', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const first = treeCall(transports)
-    first.t.tree(first.id, A)
-    first.t.exit(1)
-    const second = treeCall(transports)
-    second.t.tree(second.id, B)
-    shutdownProcHost()
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [B, 'SIGTERM']])
-  })
-
-  it('a group reported by a host after its shutdown is still ended when that host goes', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    shutdownProcHost()
-    t.tree(id, A)
-    expect(_trackedGroupsForTests()).toEqual([A])
-    t.exit(0)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM']])
-  })
-
-  it('a group reported after its host\'s exit (the last message can trail the exit) is ended at once', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const { call, id, t } = treeCall(transports)
-    t.exit(9)
-    void call.catch(() => undefined)
-    expect(H.signalProcessGroup).not.toHaveBeenCalled()
-    t.tree(id, A)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM']])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS)
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGTERM'], [A, 'SIGKILL']])
-    expect(_trackedGroupsForTests()).toEqual([])
-  })
-
-  it('at quit also SIGKILLs the groups of runs main started itself while the host was down', () => {
-    H.treeGroupsInFlight.mockReturnValue([A])
-    endProcHostGroupsNow()
-    expect(H.signalProcessGroup.mock.calls).toEqual([[A, 'SIGKILL']])
-  })
-
-  it('a reset forgets every group without signalling one', () => {
-    vi.useFakeTimers()
-    const { transports } = install()
-    const { id, t } = treeCall(transports)
-    t.tree(id, A)
-    _resetProcClientForTests()
-    expect(_trackedGroupsForTests()).toEqual([])
-    vi.advanceTimersByTime(TREE_KILL_GRACE_MS * 2)
-    expect(H.signalProcessGroup).not.toHaveBeenCalled()
+    const ctl = new AbortController()
+    const call = execCaptureOffThread('git', [], {}, ctl.signal)
+    transports[0].postMessage = () => { throw new Error('channel closed') }
+    ctl.abort()
+    await expect(call).resolves.toEqual(CANCELLED)
   })
 })

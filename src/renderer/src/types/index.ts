@@ -13,8 +13,6 @@ import type { SignInInput, SignInStartRequest, SignInState } from '../../../shar
 import type { LimitLook } from '../../../shared/accountLimits'
 import type { RouteDecision } from '../../../shared/taskRouter'
 import type { ModelCatalog } from '../lib/modelCatalog'
-import type { AskRequest, AskResult, BuildItResult, DesignDraftResult, DesignRefineResult, WorldDoc, WorldEntry, WorldExportInfo, WorldExportProgressEvent, WorldFolderPick, WorldProgressEvent, WorldSaveCancelled, WorldSavedFile, WorldUpdatedEvent } from '../../../shared/world/types'
-import type { CloneNeedsLogin, RepoAccess } from '../../../shared/world/repoAccess'
 
 export type ShellType = 'bash' | 'zsh' | 'cmd' | 'powershell' | 'gitbash'
 
@@ -195,6 +193,8 @@ export interface CodeGraphStats {
   files: number
   symbols: number
   edges: number
+  /** A build whose graph could not be saved: the error code. Queries use the graph in memory; the next update saves it. */
+  saveError?: string
 }
 export interface CodeSymbolHit {
   id: string
@@ -532,7 +532,7 @@ export interface TermpolisAPI {
   /** v1.56.0 per-message routing (lib/messageRoute.ts). */
   onRouterMessage?: (cb: (e: import('../../../shared/smartRoute').RouteEvent) => void) => () => void
   routerConfigure?: (opts: { mode?: string; tuning?: unknown }) => Promise<IpcResponse<string>>
-  routerHome?: (opts: { terminalId: string; model: string }) => Promise<IpcResponse>
+  routerPin?: (opts: { terminalId: string; pinned?: boolean }) => Promise<IpcResponse>
   routerLearn?: (opts: { prompt: string; label: string }) => Promise<IpcResponse<boolean>>
   /** Counters of that routing, numbers and one boolean only: for an e2e spec to read what the real bridge did. */
   terminalDataStats: () => { shared: boolean; ids: number; panes: number; all: number; delivered: number; dropped: number }
@@ -691,81 +691,6 @@ export interface TermpolisAPI {
   codeGraphImpact: (name: string) => Promise<IpcResponse<CodeSymbolHit[]>>
   codeGraphCallers: (name: string) => Promise<IpcResponse<CodeSymbolHit[]>>
   codeGraphBuild: (repoRoot: string) => Promise<IpcResponse<CodeGraphStats>>
-  /** Lumopolis: the stored world for a project root, or null when none was compiled yet. */
-  worldGet: (root: string) => Promise<IpcResponse<WorldDoc | null>>
-  /** Lumopolis: compile (or incrementally refresh) the world for a project root. */
-  worldCompile: (root: string) => Promise<IpcResponse<WorldDoc>>
-  /** Lumopolis: compile again, throwing away the previous layout. */
-  worldRelayout: (root: string) => Promise<IpcResponse<WorldDoc>>
-  /** Lumopolis: ask one question about the world; the user's own agent answers, hidden and read-only. */
-  worldAsk: (req: AskRequest) => Promise<IpcResponse<AskResult>>
-  /** Lumopolis: cancel a running ask by its id. */
-  worldAskCancel: (askId: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis: draft a new design world (a planned system, keyed design:<id>) from a description; `cancelKey`
-   *  (draft:<token>) lets worldDesignCancel stop it before its design key is known. */
-  worldDesignDraft: (description: string, cancelKey?: string, model?: string) => Promise<IpcResponse<DesignDraftResult>>
-  /** Lumopolis: one conversational change to a design; `summary` is the running summary the last call returned. */
-  worldDesignRefine: (key: string, message: string, summary: string, model?: string) => Promise<IpcResponse<DesignRefineResult>>
-  /** Lumopolis: stop a running draft (draft:<token>) or refine (design:<id>); true when one was running. */
-  worldDesignCancel: (key: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis: a stored design world. */
-  worldDesignGet: (key: string) => Promise<IpcResponse<WorldDoc>>
-  /** Lumopolis home: recent worlds, newest first; `missing` marks one whose folder, clone or design is gone. */
-  worldSourcesList: () => Promise<IpcResponse<WorldEntry[]>>
-  /** Lumopolis home: remember the active terminal's project as a world. */
-  worldMapProject: (root: string) => Promise<IpcResponse<WorldEntry>>
-  /** `show`: a refusal the person should read (world/lumopolisOpen.ts); without it the refusal stays quiet. */
-  worldTerminalOpen: (args: { terminalId: string; payload: string; cwd?: string }) => Promise<IpcResponse<string> & { show?: boolean; folder?: string }>
-  /** Whether typing lumopolis works in this terminal (world/lumopolisOpen.ts lumopolisTypable): a zsh terminal is answered
-   *  once its ready mark came, or no about 10 seconds after it started without one. */
-  worldTerminalTypable: (terminalId: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis home: the native folder dialog; the folder becomes a world (null when cancelled). */
-  worldOpenFolder: () => Promise<IpcResponse<WorldEntry | null>>
-  /** Lumopolis Build it: the native folder dialog only, and whether the folder is empty (null when cancelled). */
-  worldPickFolder: () => Promise<IpcResponse<WorldFolderPick | null>>
-  /** Lumopolis home: shallow-clone a git repository into Termpolis's data folder and remember it (with how it
-   *  was opened, never a token). A repository that needs a sign-in first answers `needsLogin`. */
-  worldClone: (url: string, ref?: string, access?: RepoAccess) => Promise<IpcResponse<WorldEntry | CloneNeedsLogin>>
-  /** Lumopolis home: stop a running clone of the same url and branch. */
-  worldCloneCancel: (url: string, ref?: string) => Promise<IpcResponse<boolean>>
-  /** Stops the update or sign-in under way for that saved repository (WP4b F-R6). */
-  worldUpdateCancel: (key: string) => Promise<IpcResponse<boolean>>
-  /** Stops the map of `root` being made: nothing of it is saved (WP4b F-R6). */
-  worldCompileCancel: (root: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis home: forget a world (its files are left alone). */
-  worldRemoveSource: (key: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis home/switcher: a recent world was opened, so it is marked opened now (null if unknown). */
-  worldTouchSource: (key: string) => Promise<IpcResponse<WorldEntry | null>>
-  /** Lumopolis: bring a cloned repository up to date in the background. Anything but a cloned repository, or one
-   *  opened with a token asked without it, is `skipped`; one that needs a sign-in answers `needsLogin`. */
-  worldUpdateSource: (key: string, access?: RepoAccess) => Promise<IpcResponse<{ changed: boolean } | { skipped: true } | CloneNeedsLogin>>
-  /** Lumopolis Build it: link the design to the folder; answers the first prompt for the agent terminal. */
-  worldAnnotate: (key: string, itemId: string, text: string) => Promise<IpcResponse<WorldDoc>>
-  worldBuildIt: (req: { key: string; root: string; agent: string; confirmNonEmpty?: boolean }) => Promise<IpcResponse<BuildItResult>>
-  /** Lumopolis export dialog: the world's name as the pane shows it, when it was saved, how described it is, the
-   *  page's size with and without smart Ask, and the proposals a code world can export alone. */
-  worldExportInfo: (req: { root?: string; designKey?: string }) => Promise<IpcResponse<WorldExportInfo>>
-  /** Lumopolis: export the saved world as one offline page where the person chooses (progress on onWorldExportProgress). */
-  /** A failure with `keywordOnly: true` is a smart export that couldn't use the model: offer it with keyword Ask. */
-  worldExport: (req: { exportId: string; root?: string; designKey?: string; smart: boolean; proposalId?: string }) => Promise<IpcResponse<WorldSavedFile | WorldSaveCancelled> & { keywordOnly?: true }>
-  /** Lumopolis: cancel a running export by its id; true when one was running. */
-  worldExportCancel: (exportId: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis: write the world's documentation (one HTML file, `picturePng` the city as a PNG data URL) where the person chooses. */
-  /** `documentId` names the save so worldDocumentCancel can stop it. */
-  worldDocument: (req: { documentId?: string; root?: string; designKey?: string; title: string; picturePng?: string }) => Promise<IpcResponse<WorldSavedFile | WorldSaveCancelled>>
-  /** Stops that documentation save: ok(true) when it was running. A cancel that loses the race leaves the file. */
-  worldDocumentCancel: (documentId: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis: show an exported file in its folder (only a file this session exported or documented). */
-  worldShowFile: (path: string) => Promise<IpcResponse<boolean>>
-  /** Lumopolis: open an exported file with its default app (only a file this session exported or documented). */
-  worldOpenFile: (path: string) => Promise<IpcResponse<boolean>>
-  onWorldExportProgress: (cb: (e: WorldExportProgressEvent) => void) => () => void
-  /** Lumopolis settings: whether the world compiler may ask the Lumopolis agent's cheapest model to describe parts. */
-  worldSettingsGet: () => Promise<IpcResponse<{ worldLabelling: boolean; worldSpeakAnswers: boolean; worldCiResults: boolean; worldAgent: 'claude' | 'codex' | 'gemini'; worldOpened: boolean; worldHintDismissed: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }>>
-  /** Lumopolis settings: apply a patch (only known fields are kept) and answer the new settings. */
-  worldSettingsSet: (patch: { worldLabelling?: boolean; worldSpeakAnswers?: boolean; worldCiResults?: boolean; worldAgent?: 'claude' | 'codex' | 'gemini'; worldOpened?: boolean; worldHintDismissed?: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }) => Promise<IpcResponse<{ worldLabelling: boolean; worldSpeakAnswers: boolean; worldCiResults: boolean; worldAgent: 'claude' | 'codex' | 'gemini'; worldOpened: boolean; worldHintDismissed: boolean; showFrameRate?: boolean; quality?: 'auto' | 'high' | 'low' | 'flat' }>>
-  onWorldProgress: (cb: (e: WorldProgressEvent) => void) => () => void
-  onWorldUpdated: (cb: (e: WorldUpdatedEvent) => void) => () => void
   /** Export the full brain (memories + graph + learning stores + code graph) to a chosen .zip. */
   brainExport: () => Promise<IpcResponse<{ canceled: boolean; path?: string; bytes?: number }>>
   /** Integrity-verify + MERGE a brain .zip into this machine (additive; never destructive). */
@@ -779,8 +704,6 @@ export interface TermpolisAPI {
   memoryPrepareCodexContext: (cwd: string, accountId?: string) => Promise<IpcResponse<CodexLaunchContext>>
   /** Agent integration: what Termpolis writes into agent configs, and the consent gating it. */
   agentIntegrationStatus: () => Promise<IpcResponse<AgentIntegrationStatus>>
-  /** The status's `connected` and `primerHook` alone, read from the ledger off main's thread: what a Claude launch asks. */
-  agentIntegrationMemoryHook: () => Promise<IpcResponse<Pick<AgentIntegrationStatus, 'connected' | 'primerHook'>>>
   agentIntegrationSet: (req: AgentIntegrationSetRequest) => Promise<IpcResponse<AgentIntegrationSetResult>>
   /**
    * Whether Termpolis may answer an agent's folder-trust prompt in this terminal's live
@@ -885,6 +808,8 @@ export interface TermpolisAPI {
 
   // Settings ▸ Processes — headless agents, frozen git and orphaned leftovers.
   processesScanStuck: () => Promise<IpcResponse<StuckScanView>>
+  /** Stop the scan in flight (1.63.3); true when there was one. Optional: an older main has no such channel. */
+  processesCancelScan?: () => Promise<IpcResponse<boolean>>
   /** `stuckOnly` ("Kill all stuck") also skips any target that is no longer stuck. */
   processesKillStuck: (targets: StuckKillTarget[], opts?: { stuckOnly?: boolean }) => Promise<IpcResponse<StuckKillResultView>>
 
@@ -902,8 +827,6 @@ export interface TermpolisAPI {
    *  xterm.js how the Windows ConPTY wraps/scrolls so a TUI's redraws don't
    *  overlap the prompt (null off Windows). */
   platformInfo: PlatformInfo
-  /** True when main decided the launch intro may play on this load (first start of the process). */
-  readonly launchIntro: boolean
   getAppVersion: () => Promise<IpcResponse<{ version: string }>>
   /** The port the MCP server actually bound; null when it has not bound in time. */
   getMcpPort?: () => Promise<IpcResponse<{ port: number | null }>>
@@ -999,6 +922,24 @@ export interface StuckScanView {
   platform: string
   totalProcesses: number
   warnings: string[]
+  /** Only when Windows' process details service (WMI) did not answer: what Get-Process alone found. Nothing in it is
+   *  stuck, and nothing can be ended from it. `processes` is then empty. */
+  basic?: BasicProcessView[]
+  /** Windows did not return the whole list: the rows are shown, but none is marked orphaned or stuck, and nothing can
+   *  be ended from this scan. */
+  incomplete?: true
+}
+
+export interface BasicProcessView {
+  pid: number
+  created: number
+  name: string
+  kind: 'agent' | 'git' | 'other'
+  agent?: 'claude' | 'codex' | 'gemini'
+  frozen: boolean
+  ageMs: number
+  cpuSec: number
+  memBytes: number
 }
 
 export interface StuckKillTarget {
@@ -1773,8 +1714,6 @@ declare global {
       minimize: () => void
       maximize: () => void
       close: () => void
-      /** Whether the window can be seen, each time it is minimised, hidden, restored or shown. Returns an unsubscribe. */
-      onShown: (cb: (shown: boolean) => void) => () => void
     }
     globalEvents: {
       onNewTerminal: (cb: () => void) => () => void

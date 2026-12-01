@@ -108,7 +108,7 @@ initMainSentry()
   if (gpu.disableGpuSwitch) app.commandLine.appendSwitch('disable-gpu')
 }
 import { join, dirname, isAbsolute } from 'path'
-import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync, renameSync } from 'fs'
+import { writeFileSync, readFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, appendFileSync, rmSync } from 'fs'
 import { runSecondOpinion, type SecondOpinionAgent } from './secondOpinion'
 import { createSecondOpinionDeliver } from './secondOpinionDeliver'
 import { createNoPersistProbe } from './cliFlagProbe'
@@ -134,7 +134,6 @@ import {
   clearOutput,
   replayPreamble,
   liveScreen,
-  lumopolisReady,
   reportedFamilies,
   resizeScreen,
   takeRestarted,
@@ -143,7 +142,7 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
-import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
+import { spawnTerminal, killTerminal, writeToTerminal, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, getTerminalSize, terminalShellAlone, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal } from './terminalManager'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
@@ -186,9 +185,8 @@ import {
   type ArtifactKind, type ArtifactFile, type AgentTarget,
 } from './artifactInstaller'
 import { readZip } from './zipArchive'
-import { statSync as ipStat, readdirSync as ipReaddir, readFileSync as ipRead, chmodSync as ghChmod, existsSync as ghExists, lstatSync as ghLstat, accessSync as ghAccess, constants as ghConstants } from 'node:fs'
+import { statSync as ipStat, readdirSync as ipReaddir, readFileSync as ipRead, chmodSync as ghChmod, existsSync as ghExists } from 'node:fs'
 import { join as ipJoin, dirname as ghDirname, resolve as ghResolve } from 'node:path'
-import * as ghPath from 'node:path'
 import {
   buildChanges, countChanges, isUnmerged, parseUnpushedZ, resolveInsideRepo, synthesizeUntrackedDiff,
   UNPUSHED_FORMAT, UNPUSHED_MAX, type ChangeMode,
@@ -196,13 +194,11 @@ import {
 import { readFileCoverage, summarizeCoverage } from './coverageReader'
 // Commit Shield git hooks — the layer that makes the shield cover terminal-typed git.
 // (Its node path comes from resolveNodeCommand, imported with the agent-integration modules.)
-import { keepScannerCopy, refreshScannerCopy, SHIELD_SCANNER_DIR, SHIELD_SCANNER_FILES, type ScannerCopyDeps } from './shieldScanner'
-import { installHooks, uninstallHooks, hookStatus, hookFileKind, unsafeHook, shieldHooksVerdict, shieldNodePath, type HookDeps, type HookPaths, type ShieldHooksVerdict } from './gitHooks'
+import { installHooks, uninstallHooks, hookStatus, type HookDeps, type HookPaths } from './gitHooks'
 import { loadSession, loadRestoreSession, saveSession } from './sessionStore'
 import { appendCommand, searchHistory, flushHistorySync, primeHistory } from './historyStore'
 import { offMainFiles } from './offMainFiles'
 import { nodeAsyncFs } from './gitRefs'
-import { createIntroGate, isRendererPage } from './launchIntro'
 import { readConfigFile, writeConfigFile } from './configFileManager'
 import { listPathEntries, listPathCommands, listEnvVars } from './completionService'
 import { startMcpServer, stopMcpServer, getMcpAuthToken, getMcpPort, awaitMcpPortBound, initAuditLog, executeToolForWorkflow, type McpToolHandlers } from './mcpServer'
@@ -213,7 +209,7 @@ import { makeTerminalRunner, makeAgentRunner, makeToolInvoker, realTimer } from 
 import { runWorkflow as wfRun, cancelRun as wfCancel } from './workflow/workflowEngine'
 import { registerWorkflowIpc } from './workflow/ipc'
 import { TriggerSupervisor, setTriggerGitChecksPaused } from './workflow/triggers'
-import { setClaudeLocatePaused, listSessionFiles as listClaudeSessionFiles } from './transcriptWatchers/claudeCodeWatcher'
+import { setClaudeLocatePaused } from './transcriptWatchers/claudeCodeWatcher'
 import { sessionProjectCwds, type SessionLike } from './workflow/sessionProjects'
 import { startLearningSignals, stopLearningSignals } from './learningSignals'
 import { cleanupDemoWorkflows, oncePerVersion } from './workflow/demoCleanup'
@@ -233,8 +229,8 @@ import { getProxyEnv, startProxy, stopProxy, onProxyResult, onProxyStash, setPro
 import { codexHomeRoutes } from './codexLaunch'
 import { readJsonObject } from './agentConfigIO'
 import { claudeLaunchEnv as buildClaudeLaunchEnv, withAutoSubagent, withRouteHeader } from './headroom/shapingEnv'
-import { configureRouter, registerTerminal, forgetTerminal, setTerminalHome, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode } from './messageRouter'
-import { isSeedLabel } from '../shared/routerSeeds'
+import { configureRouter, registerTerminal, forgetTerminal, pinTerminal, noteProxyResult, routePrompt, routeAgentTask, routeCodexTurn, setRouterMode, getRouterMode } from './messageRouter'
+import { isRouteFamily } from './headroomProxy/modelRoute'
 import type { RouterTuning } from '../shared/taskRouter'
 import { readClaudeWindowSettings } from './headroom/shapingEnvReader'
 import { recordProxyResult, summarizeProxySavings, loadProxyBaseFromDisk, saveProxyTotalsToDisk, setProxyLedgerFlush, resetProxyCounters } from './headroomProxy/proxyLedger'
@@ -272,13 +268,12 @@ import {
   setGatewayPrompt,
   getGatewayPolicy,
   setGatewayPolicy,
-  setBuiltinTransports,
 } from './mcpGatewayRuntime'
 import { registerMcpIpc } from './mcpIpc'
 import { registerStuckProcessIpc } from './stuckProcessIpc'
 import { remember } from './mcpGateway/policy'
 import { initMemoryCorrections, correctMemory, applyCorrections, applyEntryCorrections, correctionForMemory, correctedMemoryIds } from './memoryCorrectionStore'
-import { markerFs, recheckMarker, recheckStoredLessons, recheckStoredLessonsV2, RECHECK_V2_MARKER } from './mnemeLessonRecheck'
+import { recheckMarker, recheckStoredLessons, recheckStoredLessonsV2, RECHECK_V2_MARKER } from './mnemeLessonRecheck'
 import { withoutCandidates } from './lessonSubstance'
 import { runClaudeNotesIngest, removeImportedNotes, finishQueuedRemovals, clearNotesRecord, notesStatus, noteRoots, fileManifest, realNotesFs, type NotesDeps } from './claudeNotesIngest'
 import { registerClaudeNotesIpc } from './claudeNotesIpc'
@@ -286,8 +281,7 @@ import { registerMemoryAuditIpc } from './memoryAuditIpc'
 import { withBorrowedNotes, withoutUnshareableNotes, type NoteRow } from './claudeNotesShare'
 import { fillVisible, type FillBounds } from './doorFill'
 import { LINKED_RECHECK_MARKER, recheckLinkedHistory } from './linkedHistoryRecheck'
-import { runHeadless, execRequestFromVerb, AGY_HOME_STALE_MS, type ExecAgent } from './headlessExec'
-import { READ_ONLY_RUN_ENV, prepareIsolatedLaunch, sweepStaleAgyHomes } from './readOnlyIsolation'
+import { runHeadless, execRequestFromVerb } from './headlessExec'
 import { initReceiptIdentity, issueReceipt, checkReceipt } from './headroom/receiptStore'
 import { renderReceiptMarkdown, renderReceiptJson, type SignedReceipt } from './headroom/receiptArtifact'
 import { buildProbes, runBench, checkRegression, baselineFrom, formatBench, type BenchMemory } from './recallBench'
@@ -305,7 +299,7 @@ import { initRecallBench, loadBenchBaseline, saveBenchBaseline } from './recallB
 //
 // normalizeProjectSlug / projectKeyOf / entityDedupHash are pure string helpers and stay SYNC.
 import {
-  startMemoryHost, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid, onMemoryChanged,
+  startMemoryHost, setMemoryHostSpawner, createMemoryHostTransport, stopMemoryHost, memoryHostMode, memoryHostPid,
   graphStats, graphRelationStats,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback, memoryList, memoryCount, memoryClear, memoryKnownHashes, edgeKeysIncident, memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete, consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, normalizeProjectSlug, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
@@ -322,7 +316,6 @@ import {
   applyRerankSearch,
   setMemoryRetryGovernor,
   routerClassify, routerLearn, routerWarm,
-  type CallRoute,
 } from './memoryClient'
 import { memoryUnavailableInfo, skipPassWhileUnavailable, isWriteRefusedMessage } from './memoryFallbackGuard'
 import { registerMemoryTraceSources } from './memoryTraceSources'
@@ -330,33 +323,10 @@ import { setSafeStorage } from './secureKeyStore'
 import { isInTranscriptRoot, runConversationIngest } from './conversationIngest'
 import { configureConversationIngest, getIngestRuntime, makeDrainRun, passResult } from './ingestRuntime'
 import { noteTyping, whenTypingQuiet } from './typingQuiet'
-import { sweepPause } from './sweepPause' // a code-graph sweep waits for the governor and for typing quiet
-import { runCodeIngest, discoverRepoFiles, repoListingNotes } from './codeIngest'
+import { runCodeIngest, discoverRepoFiles } from './codeIngest'
 import { outlineHint, countLinesIn, OUTLINE_MAX_FILE_BYTES, OUTLINE_MIN_FILE_BYTES } from './outlineHint'
-import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, graphSnapshot, graphSweeping, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef, type GraphSnapshot } from './codeGraph'
-import type { ExecFn } from './mnemeDistiller'
-import { createWorldClient } from './world/worldClient'
-import { shownError } from './world/windowError'
-import { noFilesMessage } from '../shared/world/types'
-import { confinedReader, isCloneRoot, isFolderEmpty } from './world/folderSafety'
-import { registerWorldIpc } from './world/ipc'
-import { registerWorldExportIpc } from './world/exportIpc'
-import { resolveExportAssets } from './world/export'
-import { lumopolisNonce, registerLumopolisIpc } from './world/lumopolisOpen'
-import { createAskRunner } from './world/askRunner'
-import { createDesigner } from './world/designer'
-import { adoptAnnotationAliases, createAnnotationStore, withAnnotations } from './world/annotations'
-import { createSourceRegistry, keyForSource } from './world/sources'
-import { adoptWorldAliases } from './world/worldAdoption'
-import { testPickedFolder, testSavePath } from './world/testHooks'
-import { createWorldStore, worldFileName } from './world/worldStore'
-import { createWorldGatewayTransport } from './world/worldGatewayTransport'
-import { createWorldSettings, WORLD_SETTINGS_FILE } from './world/worldSettings'
-import { createWorldRuns } from './world/worldRuns'
-import { assertRunnableFile, commandOnPath, resolveGitBin } from './binPath'
-import { cheapModelFor, makeWorldLlm } from './world/label'
-import { createLabelContext, GIT_TIMEOUT_MS, memoryForLabels } from './world/labelContext'
-import { ensureRepoWatch, stopRepoWatch, stopRepoWatches, fsBackedWatchDeps } from './codeWatch'
+import { initCodeGraph, buildCodeGraph, reindexWatchedChange, fileSymbols, codeExplore, codeCallers, codeCallees, codeImpact, codeSymbols, codeGraphStats, graphKeyForRoot, resolveCodeRefs, resolveToken, ALL_REPOS, type CodeRef } from './codeGraph'
+import { ensureRepoWatch, stopRepoWatches, fsBackedWatchDeps } from './codeWatch'
 import { watch as fsWatch, promises as fsPromises } from 'fs'
 import { initAnomalyLog, getAnomalies, anomalyCount } from './memoryAnomalyLog'
 import { startIndexer, stopIndexer, nudgeIndexer } from './memoryIndexer'
@@ -383,7 +353,7 @@ import { isHighValueEpisode } from './mnemeReflect'
 import { makeHeadlessDistiller } from './mnemeDistiller'
 import { buildBrainArchive, mergeBrainArchive, realBrainFs } from './brainIpc'
 import { initMetrics, recordMetric, metricsSummary } from './metricsLedger'
-import { embedBatch, setWorkerSpawner } from './localEmbedder'
+import { setWorkerSpawner } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
 import { setRerankWorkerSpawner } from './crossEncoderRerank'
 import { createRerankWorkerTransport } from './rerankWorker'
@@ -438,18 +408,10 @@ function collectEdges(createdBy?: string) {
  * the async `memoryHasHash` here instead would return a Promise per chunk — truthy — so every chunk
  * reads as "already stored" and ingestion silently writes NOTHING, forever, with no error anywhere.
  */
-/** WPA fix round 3 (R2-M1): the bulk writers' route. Transcript, code and notes ingest, consolidation summaries, the
- *  agent-activity auto-ingest and reflection (its lessons and entity stubs, final minors R3-M1) write and remove many notes that
- *  nobody is waiting on, so each call waits behind a call a person is waiting on (at most a second), like the host's other bulk
- *  work. An agent's tool call, the router and a click send none. */
-const BULK: CallRoute = { lane: 'background' }
-const bulkWrite = (input: Parameters<typeof memoryWrite>[0]): ReturnType<typeof memoryWrite> => memoryWrite(input, BULK)
-const bulkDelete = (id: string): Promise<void> => memoryDelete(id, undefined, BULK)
-
 function ingestMemoryDeps() {
   return {
     hasHashes: memoryKnownHashes,
-    write: bulkWrite,
+    write: memoryWrite,
     patchProjects: (patches: Array<{ hash: string; project: string }>): void => {
       void memoryPatchProjects(patches).catch(() => { /* best effort — F30 backfill */ })
     },
@@ -491,13 +453,6 @@ const GRAPH_READ: FillBounds = { fallback: 20, ceiling: 100 }
  * returns `walkRoots(transcriptRoots('claude'))`, so every sign-in profile's notes are read. Its comment lists what that switch
  * needs besides (the removal of a note that is gone must first be made to work per root).
  */
-/** The Claude-notes pass's memory writes, with the folders they wrote for remembered (WPA fix M9: those projects' Ask primers are
- *  warmed when the pass ends, warmNotesProjects). */
-const notesWrites = trackWrittenProjects(bulkWrite)
-/** Warms, with a new build each, the Ask primer of every project the last Claude-notes pass wrote notes for. */
-function warmNotesProjects(): void {
-  for (const project of notesWrites.take()) void askPrimerWarm(project, { force: true })
-}
 function claudeNotesDeps(): NotesDeps {
   return {
     enabled: getIndexClaudeNotes,
@@ -505,7 +460,7 @@ function claudeNotesDeps(): NotesDeps {
     roots: noteRoots,
     fs: realNotesFs,
     manifest: fileManifest(app.getPath('userData')),
-    store: { write: notesWrites.write, remove: bulkDelete, list: memoryList },
+    store: { write: memoryWrite, remove: memoryDelete, list: memoryList },
     stopped: () => appQuitting,
     // The id the store stamps on this computer's entries once memory sync has one (fix/memsync); until then, none.
     ownOrigin: async () => {
@@ -534,7 +489,7 @@ async function ensureEntityNode(name: string, project?: string): Promise<string 
       // WP-D: scope the DEDUP hash by projectKey so `parse` in repoA and repoB are DISTINCT entity
       // nodes (no false cross-repo conflation). Content stays the bare name (entities:[content] clean).
       hash: entityDedupHash(n, project ? projectKeyOf(project) : undefined),
-    }, BULK)
+    })
     return e?.id ?? null
   } catch {
     return null
@@ -632,7 +587,7 @@ async function reflectOnTask(
       },
       {
         distill: (ep) => distillEpisode(ep, distillerEnabled() && isHighValueEpisode(ep) ? { llm: headlessDistiller } : {}),
-        write: (input) => bulkWrite(input),
+        write: (input) => memoryWrite(input),
         recordOutcome,
         now: Date.now(),
         link: edges.collect,
@@ -656,11 +611,7 @@ async function reflectOnTask(
 // terminal's transcript has already been reflected, so each pass only distils the
 // newly-appended turns. In-memory (terminal ids are per-session uuids); a lost cursor
 // just re-reads, and the content-addressed store dedups any overlap.
-import { buildContextPrimer, type PrimerRecent, type PrimerSearch } from './contextPrimer'
-import { createPrimerCache } from './primerCache'
-import { createAskPrimer, createAskPrimerWarm, lockAwareBuild, trackWrittenProjects } from './askPrimer'
-import { expandShortPath, liveProjectKeyAliases, loweredAliasKeys } from './projectKey'
-import type { HostLaneName } from './hostLane'
+import { buildContextPrimer, type PrimerRecent } from './contextPrimer'
 import { createPrimerRecent } from './primerLane'
 import { getPrimerLimit, setPrimerLimit, getVectorQuantize, setVectorQuantize, initMemorySettings, getLearnFromConversations, setLearnFromConversations, getIndexClaudeNotes, setIndexClaudeNotes, getShareNotesAcrossProjects, setShareNotesAcrossProjects, getDistillWithHaiku, setDistillWithHaiku, getRerankSearch, setRerankSearch } from './memorySettings'
 import { initAutoUpdater } from './autoUpdater'
@@ -708,6 +659,8 @@ let mainWindow: BrowserWindow | null = null
 
 // Buffer terminal output for MCP read_output (capped at 32KB per terminal)
 const terminalOutputBuffers: OutputBuffers = new Map()
+// Where a terminal's output ends: what each write to its line is stamped with (shellLine.ts, 1.63.4).
+setLineOutputEnd((id) => readOutputFrom(terminalOutputBuffers, id, 0).nextOffset)
 
 // Track terminals created via MCP (swarm) so we can enforce agent commands
 const mcpCreatedTerminals = new Set<string>()
@@ -738,7 +691,7 @@ const MAX_MCP_TERMINALS = 8 // Cap concurrent swarm agent terminals to limit mem
 import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
 import { getAgentExtraPaths, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
 import { safeGitAsync, isValidGitRef, parseSafeCommand, runSafeCommandAsync } from './gitCommand'
-import { setProcSpawner, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
+import { setProcSpawner, execShellOffThread, execCaptureOffThread, shutdownProcHost } from './procClient'
 import { createTerminalTreeKiller, setTerminalTreeKiller } from './terminalTreeKill'
 import { createProcHostTransport } from './procHostTransport'
 import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, onPtyHostReady, onPtyHostDown, onPtyHostInput, ptyHostRouted, ptyHostSync } from './ptyHostClient'
@@ -766,7 +719,6 @@ import {
   disconnectAgentIntegration,
   getAgentIntegrationStatus,
   isAgentIntegrationGrantedAsync,
-  agentMemoryHookAsync,
   setAgentIntegration,
   isFolderTrustAllowed,
   trustFolderForAgents,
@@ -785,16 +737,8 @@ import {
 import { relaunchLockReason, locks as relaunchLocks } from './accountSwitch'
 import { onFirstPrompt } from './primerSessionGuard'
 import { isTerminalAnswer } from '../shared/terminalAnswers'
+import { lastForeignWrite, noteForeignWrite, setLineOutputEnd } from './shellLine'
 import { AGENT_INTEGRATION_IPC, type AgentIntegrationSetRequest } from '../shared/agentIntegration'
-import {
-  createAppPage,
-  fileUrlOf,
-  installDeviceRefusals,
-  installPermissionPolicy,
-  refuseBluetooth,
-  setGestureCamera,
-  type PermissionPolicyDeps,
-} from './permissionPolicy'
 import {
   repairWindowsShortcuts,
   defaultShortcutPaths,
@@ -849,18 +793,6 @@ function isWebUrl(url: string): boolean {
   }
 }
 
-/** The page the window loads in a build: out/renderer/index.html. */
-const rendererIndexFile = (): string => join(__dirname, '../renderer/index.html')
-
-/** The Termpolis page as the window committed it (createWindow tracks it); computed until then. */
-const appPage = createAppPage(() => process.env['ELECTRON_RENDERER_URL'] || fileUrlOf(rendererIndexFile()))
-
-/** What the permission policy (permissionPolicy.ts) grants against: the Termpolis page, in the Termpolis window. */
-const permissionDeps: PermissionPolicyDeps = {
-  appPageUrl: () => appPage.url(),
-  isAppContents: (wc) => wc != null && wc === mainWindow?.webContents,
-}
-
 function createWindow() {
   appQuitting = false
   // If the icon fails to load we leave `icon` undefined so the OS uses the
@@ -901,20 +833,20 @@ function createWindow() {
   // until it's set on the live window.
   if (windowIcon) { try { mainWindow.setIcon(windowIcon) } catch { /* non-fatal */ } }
 
-  // Permissions: an allowlist, granted only to the Termpolis page in this window (permissionPolicy.ts):
-  // the microphone for voice, the camera only while hand control is on, the clipboard and
-  // notifications. Everything else is refused and logged. app.on('session-created') puts the same
-  // policy on every session; this is the window's own, set again for a window macOS re-creates.
-  // NOTE: packaged macOS builds also need NSMicrophoneUsageDescription + the audio-input
-  // entitlement (build config).
-  installPermissionPolicy(mainWindow.webContents?.session, permissionDeps)
-  installDeviceRefusals(mainWindow.webContents?.session)
-  // Grant against the page URL as Chromium commits it on the load below (a UNC install path is
-  // spelled differently from the computed one).
-  appPage.track(mainWindow.webContents)
+  // Permissions: the renderer needs the microphone (voice input) and clipboard.
+  // Electron rejects getUserMedia without an explicit grant. We keep the prior
+  // permissive default (Electron approves all requests when no handler is set),
+  // so nothing else regresses. NOTE: packaged macOS builds also need
+  // NSMicrophoneUsageDescription + the audio-input entitlement (build config).
+  // Guarded with optional chaining so a minimal BrowserWindow mock (unit tests)
+  // doesn't trip on it; in real Electron the session and handlers always exist.
+  const ses = mainWindow.webContents?.session
+  ses?.setPermissionRequestHandler?.((_wc, _permission, callback) => callback(true))
+  ses?.setPermissionCheckHandler?.(() => true)
 
   // The window only ever shows Termpolis itself. A link opened with window.open goes to the user's
-  // browser, never into a second Electron window, which would be another page in the app. Nothing may navigate this window away either: a plain link, or a
+  // browser, never into a second Electron window, where the grant-everything handlers above would
+  // apply to whatever site it is. Nothing may navigate this window away either: a plain link, or a
   // file dropped outside a terminal pane, would otherwise replace the app with that page, preload
   // API and all.
   mainWindow.webContents?.setWindowOpenHandler?.(({ url }) => {
@@ -929,7 +861,7 @@ function createWindow() {
   if (process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    mainWindow.loadFile(rendererIndexFile())
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
 
   // Confirm close when AI agents are running. Skipped in test mode, and skipped
@@ -969,19 +901,6 @@ function createWindow() {
   if (onSessionEnd) mainWindow.on('session-end', onSessionEnd)
 
   mainWindow.on('closed', () => { mainWindow = null })
-  // Whether anyone can see the window: backgroundThrottling is off (above), so the page's own visibility never
-  // changes when the window is minimised or hidden. Lumopolis stops drawing frames while it cannot be seen.
-  const sendShown = (): void => {
-    const w = mainWindow
-    if (!w || w.isDestroyed()) return
-    w.webContents.send('window:shown', w.isVisible() && !w.isMinimized())
-  }
-  mainWindow.on('minimize', sendShown)
-  mainWindow.on('restore', sendShown)
-  mainWindow.on('hide', sendShown)
-  mainWindow.on('show', sendShown)
-  // Some window managers emit minimize but never restore: gaining focus means the window is back too.
-  mainWindow.on('focus', sendShown)
   // Each load of the page gets its own direct typing line to the pty host (directTyping.ts).
   directTyping.attachWindow(mainWindow)
 }
@@ -1042,9 +961,9 @@ onFirstPrompt((sessionId, prompt, _cwd, named, afterCompact) => {
 let routerTuning: RouterTuning | undefined
 configureRouter({
   classify: (text) => routerClassify(app.getPath('userData'), text),
-  setRoute: (terminal, pick) => setProxyRoute(terminal, pick?.family ?? null, pick?.effort ?? null, pick !== null, pick?.down === true),
+  setRoute: (terminal, pick) => setProxyRoute(terminal, pick?.family ?? null, pick?.effort ?? null, pick !== null),
   // v1.57.0: a subagent's task is routed on its own (its first request waits briefly for this).
-  setAgentRoute: (terminal, key, pick) => setProxyAgentRoute(terminal, key, pick?.family ?? null, pick?.effort ?? null, pick !== null, pick?.home === true),
+  setAgentRoute: (terminal, key, pick) => setProxyAgentRoute(terminal, key, pick?.family ?? null, pick?.effort ?? null, pick !== null),
   // v1.58.0: a Codex turn's effort (codexRoute.ts in the proxy waits briefly for it).
   setCodexRoute: (terminal, key, effort) => setProxyCodexRoute(terminal, key, effort),
   forgetCodex: (terminal) => forgetProxyCodexTerminal(terminal),
@@ -1059,15 +978,15 @@ ipcMain.handle('router:configure', (_, opts: { mode?: unknown; tuning?: unknown 
   return ok(setRouterMode(opts?.mode))
 })
 ipcMain.handle('router:status', () => ok(getRouterMode()))
-// MODELHOME: the model a Claude terminal starts on and comes back to (its launch model, or a Model menu pick).
-ipcMain.handle('router:home', (_, opts: { terminalId?: unknown; model?: unknown } = {}) => {
-  setTerminalHome(opts?.terminalId, opts?.model)
+// The user picked this pane's model by hand: stop routing it (or start again with pinned: false).
+ipcMain.handle('router:pin', (_, opts: { terminalId?: unknown; pinned?: unknown } = {}) => {
+  pinTerminal(opts?.terminalId, opts?.pinned !== false)
   return ok()
 })
 // The user moved a message to another model: the classifier keeps its vector (never its text) as an example.
 ipcMain.handle('router:learn', async (_, opts: { prompt?: unknown; label?: unknown } = {}) => {
   const label = opts?.label
-  if (typeof opts?.prompt !== 'string' || !opts.prompt.trim() || !isSeedLabel(label)) return err('Invalid example')
+  if (typeof opts?.prompt !== 'string' || !opts.prompt.trim() || !(label === 'keep' || isRouteFamily(label))) return err('Invalid example')
   try { return ok(await routerLearn(app.getPath('userData'), opts.prompt.slice(0, 2000), label)) } catch (e: any) { return err(e?.message ?? 'Could not learn') }
 })
 
@@ -1311,6 +1230,8 @@ function handleTerminalWrite(id: string, data: string, key: string | undefined, 
   // position, device attributes, a colour) are no keys: the agent starting under the lock asked for
   // them and may wait on them (SW5-2).
   if (!written && !isTerminalAnswer(data) && relaunchLockReason(id, Date.now(), key)) return
+  // The pty host wrote it to the PTY itself (direct typing): recorded here, as writeToTerminal records every other (shellLine.ts).
+  if (written) noteForeignWrite(id, data)
   // The launch patterns below read what was typed or pasted, so a paste's bracketed-paste
   // markers come off first (see stripPasteMarkers). `data` itself still goes to the PTY as is.
   const typed = typeof data === 'string' ? stripPasteMarkers(data) : data
@@ -1582,29 +1503,6 @@ ipcMain.handle('telemetry:set-consent', async (_, choice?: { crash?: unknown; us
 })
 
 ipcMain.handle('app:get-version', () => ok({ version: app.getVersion() }))
-
-// Whether the launch intro may play: decided once per process, here, so a renderer reload or a second
-// window can never replay it. The decision reads the update-restart marker off the main thread; it
-// starts early (introGate.start() below, before the window exists) and the preload's synchronous ask
-// only reads the cached answer (launchIntro.ts says why "not ready yet" means no intro).
-const introGate = createIntroGate({
-  userData: app.getPath('userData'),
-  env: process.env,
-  now: () => Date.now(),
-  readFile: (p) => fsPromises.readFile(p, 'utf8'),
-  removeFile: (p) => fsPromises.unlink(p),
-})
-ipcMain.on('launch-intro:should-play', (e) => {
-  // Only the main window's own page may use up the single claim. The preload also runs in the window's
-  // initial empty document and in any other window or page; telling one of those "yes" would leave
-  // the real page a "no", and the intro would never play.
-  const own = mainWindow !== null && e.sender === mainWindow.webContents && isRendererPage(e.sender.getURL(), {
-    ...(process.env['ELECTRON_RENDERER_URL'] ? { devUrl: process.env['ELECTRON_RENDERER_URL'] } : {}),
-    indexFile: join(__dirname, '../renderer/index.html'),
-    platform: process.platform,
-  })
-  e.returnValue = own ? introGate.claim() : false
-})
 
 /** How long the status bar waits for the MCP server to bind before it stops saying "starting". */
 const MCP_PORT_IPC_WAIT_MS = 10_000
@@ -2110,82 +2008,29 @@ function writeShieldRepos(list: string[]): void {
   } catch { /* best effort */ }
 }
 
-// What the hook's `[ -x ]` asks of its node (I1). On Windows X_OK is only whether it is there. Named, as are the scanner
-// copy's file calls below, so the main-thread allowlist names each site (tests/electron/main-thread-allowlist.json).
-const hookNodeRuns = (p: string): boolean => { try { ghAccess(p, ghConstants.X_OK); return true } catch { return false } }
 const realHookDeps: HookDeps = {
   readFile: (p) => { try { return ipRead(p, 'utf8') } catch { return null } },
   writeFile: (p, d) => { mkdirSync(ghDirname(p), { recursive: true }); writeFileSync(p, d, 'utf8') },
   exists: (p) => ghExists(p),
-  canRun: hookNodeRuns,
   chmod: (p, m) => { try { ghChmod(p, m) } catch { /* windows has no exec bit */ } },
   remove: (p) => { try { unlinkSync(p) } catch { /* already gone */ } },
-  // lstat, never stat: a hook that is a link is reported as one, not as the file it names (I1).
-  fileKind: (p) => hookFileKind(() => ghLstat(p)),
 }
-
-const readScannerCopy = (p: string): string | null => { try { return ipRead(p, 'utf8') } catch { return null } }
-const writeScannerCopy = (p: string, d: string): void => { mkdirSync(ghDirname(p), { recursive: true }); writeFileSync(p, d, 'utf8') }
-const renameScannerCopy = (from: string, to: string): void => renameSync(from, to)
-const scannerCopyDeps: ScannerCopyDeps = { read: readScannerCopy, write: writeScannerCopy, rename: renameScannerCopy }
-const shippedScannerDir = (): string => join(process.resourcesPath, 'mcp-adapter')
-const scannerCopyDir = (): string => join(app.getPath('userData'), SHIELD_SCANNER_DIR)
-
-/** The scanner a hook Protect writes names. A packaged build names its copy in userData (shieldScanner.ts, I1), made or
- *  refreshed here, because its own folder may not be there once this launch exits (an AppImage mount, a snap revision,
- *  a translocated macOS app); the shipped one only when the copy can't be made. A dev build names the source file. */
-function shieldScannerPath(): string {
-  if (!app.isPackaged) return join(__dirname, '../../src/mcp-adapter/termpolis-githook.cjs')
-  return keepScannerCopy(shippedScannerDir(), scannerCopyDir(), scannerCopyDeps) ?? join(shippedScannerDir(), SHIELD_SCANNER_FILES[0])
-}
-
-/** The person's own config files, which their git reads core.hooksPath from (gitCommand.ts GitOptions.keepEnv, M7). */
-const HOOKS_KEEP_ENV = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const
 
 /** Resolve the repo's REAL hooks dir (honours worktrees / core.hooksPath), plus an absolute
- *  node ('' when none is found: the install refuses) and the scanner (shieldScannerPath, which Protect asks for: status
- *  and removal read the node and scanner a block names from the block itself). Null when `cwd` is not a git repository. */
-async function hookPathsFor(cwd: string, scanner: () => string = () => ''): Promise<HookPaths | null> {
+ *  node and the shipped scanner. Null when `cwd` is not a git repository. */
+async function hookPathsFor(cwd: string): Promise<HookPaths | null> {
   try {
-    const rel = (await safeGitAsync(['rev-parse', '--git-path', 'hooks'], { cwd, timeout: 5000, keepEnv: HOOKS_KEEP_ENV })).trim()
+    const rel = (await safeGitAsync(['rev-parse', '--git-path', 'hooks'], { cwd, timeout: 5000 })).trim()
     if (!rel) return null
     return {
       hooksDir: ghResolve(cwd, rel),
-      nodePath: shieldNodePath(process.env, (env) => resolveNodeCommand(env), ghPath, ghPath.delimiter) ?? '',
-      scriptPath: scanner(),
+      nodePath: resolveNodeCommand(),
+      scriptPath: app.isPackaged
+        ? join(process.resourcesPath, 'mcp-adapter', 'termpolis-githook.cjs')
+        : join(__dirname, '../../src/mcp-adapter/termpolis-githook.cjs'),
     }
   } catch { return null }
 }
-
-/** #36 (WPS M7): the installer writes hooks only into the repository's git folder or working tree, or a folder the
- *  person's own core.hooksPath names (gitHooks.ts shieldHooksVerdict), never where the repository's config points. */
-const shieldMayWrite = (repo: string, hooksDir: string): Promise<ShieldHooksVerdict> => shieldHooksVerdict({
-  repo,
-  hooksDir,
-  git: (args) => safeGitAsync(args, { cwd: repo, timeout: 5000, keepEnv: HOOKS_KEEP_ENV }),
-  readFile: (p) => fsPromises.readFile(p, 'utf8').then((t) => t, () => null),
-  path: ghPath, // the rules ghResolve resolved hooksDir with
-  platform: process.platform,
-  realpath: async (p) => fsPromises.realpath(p),
-})
-
-/** Why the Commit Shield was not installed, by shieldHooksVerdict's reason. PENDING SIGN-OFF (new wording, #36; N2). */
-const SHIELD_NOT_INSTALLED: Record<Exclude<ShieldHooksVerdict, 'allowed'>, string> = {
-  hooksPath: "This repository's own settings put its git hooks outside it (core.hooksPath), so the Commit Shield was not installed.",
-  gitDirOutside: 'The Commit Shield was not installed: this repository keeps its git folder outside its working folder.',
-}
-/** What Remove protection says when a shield may still be there: one it was refused to touch, or none there. PENDING
- *  SIGN-OFF (new wording, HOLD-A N2). */
-const SHIELD_NOT_REMOVED: Record<Exclude<ShieldHooksVerdict, 'allowed'>, string> = {
-  hooksPath: "The Commit Shield was not removed: this repository's own settings put its git hooks outside it (core.hooksPath).",
-  gitDirOutside: 'The Commit Shield was not removed: this repository keeps its git folder outside its working folder.',
-}
-const SHIELD_NONE_TO_REMOVE = 'There was no Commit Shield to remove in this repository.'
-/** What Remove protection says of a hook file it never reads or writes, which may still carry a shield. PENDING SIGN-OFF
- *  (new wording, HOLD-A R2-3; the install refusal's form). */
-const shieldHookNotRemoved = (u: { name: string; kind: 'link' | 'other' }): string => u.kind === 'link'
-  ? `The Commit Shield was not removed: this repository's ${u.name} hook is a link to another file.`
-  : `The Commit Shield was not removed: this repository's ${u.name} hook is not an ordinary file.`
 
 ipcMain.handle('gitHooks:status', async (_, { cwd }: { cwd: string }) => {
   try {
@@ -2208,23 +2053,9 @@ ipcMain.handle('gitHooks:install', async (_, opts: { cwd?: string } = {}) => {
       if (picked.canceled || !picked.filePaths[0]) return ok({ canceled: true })
       repo = picked.filePaths[0]
     }
-    const paths = await hookPathsFor(repo, shieldScannerPath)
+    const paths = await hookPathsFor(repo)
     if (!paths) return err('Not a git repository — pick the folder that contains .git')
-    const verdict = await shieldMayWrite(repo, paths.hooksDir)
-    if (verdict !== 'allowed') return err(SHIELD_NOT_INSTALLED[verdict])
-    // PENDING SIGN-OFF (new wording, M1): the hook runs node by the full path found here, never one on PATH.
-    if (paths.nodePath === '') return err('The Commit Shield was not installed: Termpolis could not find node on this computer.')
     mkdirSync(paths.hooksDir, { recursive: true })
-    // Again, now that the folder exists: a link in its path that led nowhere before is followed now (I1).
-    const again = await shieldMayWrite(repo, paths.hooksDir)
-    if (again !== 'allowed') return err(SHIELD_NOT_INSTALLED[again])
-    // PENDING SIGN-OFF (new wording, I1): a hook file that is a link, or not a regular file, refuses the whole install.
-    const unsafe = unsafeHook(paths, realHookDeps)
-    if (unsafe) {
-      return err(unsafe.kind === 'link'
-        ? `The Commit Shield was not installed: this repository's ${unsafe.name} hook is a link to another file.`
-        : `The Commit Shield was not installed: this repository's ${unsafe.name} hook is not an ordinary file.`)
-    }
     const written = installHooks(paths, realHookDeps)
     writeShieldRepos([...readShieldRepos(), repo])
     aiSecurityAppend({ agent: 'git', event: 'commit_scan', notes: `commit shield hooks installed: ${repo}` }).catch(() => {})
@@ -2236,20 +2067,9 @@ ipcMain.handle('gitHooks:uninstall', async (_, { cwd }: { cwd: string }) => {
   try {
     const paths = await hookPathsFor(cwd)
     if (!paths) return err('Not a git repository')
-    // A hooks folder outside the repository that its own config names is not touched (HOLD-A N2).
-    const verdict = await shieldMayWrite(cwd, paths.hooksDir)
-    const removed = verdict === 'allowed' ? uninstallHooks(paths, realHookDeps) : []
-    // A shield may still be there: a block it left, or a hook file it never reads (a link, or not a regular file). The
-    // repository then stays listed as protected and the person hears why; otherwise it leaves the list (HOLD-A R2-3).
-    const unsafe = unsafeHook(paths, realHookDeps)
-    const stays = unsafe !== null || Object.values(hookStatus(paths, realHookDeps)).some((st) => st === 'installed' || st === 'outdated')
-    if (!stays) {
-      writeShieldRepos(readShieldRepos().filter((r) => r !== cwd))
-      return removed.length > 0 ? ok({ removed }) : ok({ removed, notice: SHIELD_NONE_TO_REMOVE })
-    }
-    if (verdict !== 'allowed') return ok({ removed, notice: SHIELD_NOT_REMOVED[verdict] })
-    if (unsafe) return ok({ removed, notice: shieldHookNotRemoved(unsafe) })
-    return ok({ removed }) // a block still there after its remove (a race): listed still, with nothing more to say
+    const removed = uninstallHooks(paths, realHookDeps)
+    writeShieldRepos(readShieldRepos().filter((r) => r !== cwd))
+    return ok({ removed })
   } catch (e: any) { return err(e.message) }
 })
 
@@ -2389,9 +2209,8 @@ ipcMain.handle('git:changes', async (_, { cwd }: { cwd: string }) => {
 })
 
 // One spawn per terminal per tick. The rail's three would buy nothing a dot can show.
-// Returns null only when git itself says the folder is not a repository, and the dot says so. Any other failure (a
-// read that timed out, a git that cannot start) is no answer about the folder: it comes back as a failure, and the dot
-// keeps what it last knew.
+// Returns null outside a repo (or with no git at all) so the dot simply stays hidden
+// instead of painting an error onto a sidebar row.
 ipcMain.handle('git:change-counts', async (_, { cwd }: { cwd: string }) => {
   try {
     // Same argv as the rail's first command above, so on a repo with both open this is one spawn
@@ -2401,10 +2220,7 @@ ipcMain.handle('git:change-counts', async (_, { cwd }: { cwd: string }) => {
       { cwd, timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
     )
     return ok(countChanges(status))
-  } catch (e: any) {
-    if (/not a git repository/i.test(`${e?.message ?? ''} ${e?.stderr ?? ''}`)) return ok(null)
-    return err(String(e?.message ?? e))
-  }
+  } catch { return ok(null) }
 })
 
 ipcMain.handle('git:change-diff', async (
@@ -2593,7 +2409,7 @@ ipcMain.handle('memory:search', async (_, opts: { query: string; limit?: number;
       agentId: opts.agentId,
       kind: opts.kind as MemoryEntry['kind'] | undefined,
       taskId: opts.taskId,
-      lane: 'interactive', // WPA fix I5: a person is waiting on this, so it goes ahead of the host's background work
+      namedIds: true, // 1.63.3: a person typed this query, so a memory id in it finds that memory (swarmMemory.ts)
     })
     // Reliability/receipt SLIs: a UI recall is a real recall — record it so the
     // dashboard reflects actual usage, not just agent-side MCP tool calls.
@@ -2646,7 +2462,6 @@ ipcMain.handle('memory:delete', async (_, id: string) => {
   try {
     if (typeof id !== 'string' || !id) return err('id required')
     await memoryDelete(id, { keepContentHash: true })
-    dropAskPrimers()
     return ok()
   } catch (e: any) { return err(e.message) }
 })
@@ -2655,7 +2470,7 @@ ipcMain.handle('memory:delete', async (_, id: string) => {
 // structured-clonable — the renderer gets a clone error or an empty object, i.e. "your memory is
 // gone". An un-awaited memoryClear() would also return success before the store had cleared.
 ipcMain.handle('memory:count', async () => { try { return ok(await memoryCount()) } catch (e: any) { return err(e.message) } })
-ipcMain.handle('memory:clear', async () => { try { await clearNotesRecord({ manifest: fileManifest(app.getPath('userData')) }, memoryClear); dropAskPrimers(); return ok() } catch (e: any) { return err(e.message) } })
+ipcMain.handle('memory:clear', async () => { try { await clearNotesRecord({ manifest: fileManifest(app.getPath('userData')) }, memoryClear); return ok() } catch (e: any) { return err(e.message) } })
 /** What the last Weave pass drew. Null until the indexer has run one — which is itself the
  *  signal worth surfacing, because "the Weave has never run" and "the Weave runs and mints
  *  nothing" used to look identical from outside. */
@@ -2740,7 +2555,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
     const stats = await runCodeIngest(
       {
         hasHashes: memoryKnownHashes,
-        write: bulkWrite,
+        write: memoryWrite,
         // memoryPruneCodePath resolves to the number pruned; the dep is void-returning. AWAITED, not
         // dropped: ingestCode re-asks membership right after this, and it must see the post-prune store.
         prunePath: async (filePath) => { await memoryPruneCodePath(filePath) },
@@ -2756,7 +2571,7 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
       // only a microtask — Node drains those to completion WITHOUT running the event loop. That made
       // the whole repo sweep one unbroken 2.8s block: no PTY, no IPC, "(Not Responding)". A real
       // async read hits the threadpool and gives the main thread back between files.
-      codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => sweepPause() }, graphKeyForRoot(opts.repoRoot))
+      codeGraph = await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => whenNotShed() }, graphKeyForRoot(opts.repoRoot))
       // Keep the graph FRESH: watch the repo and, on source-file changes (debounced), incrementally
       // re-index just the changed files (AST-first) with a full-sweep fallback — so edits show up in
       // seconds without re-parsing the whole tree. reindexWatchedChange owns the incremental-vs-full
@@ -2765,37 +2580,22 @@ ipcMain.handle('memory:ingest-code', async (_, opts: { repoRoot: string }) => {
       // re-indexes never overlap however long one takes. reindexWatchedChange never rejects.
       // The last two arguments: no custom nested-repo probe, and `scoped` (scopedWatch.ts) so that nothing
       // under .worktrees, node_modules, dist ... is ever delivered to this thread by the OS.
-      watchRepoForGraphAndWorld(opts.repoRoot)
+      ensureRepoWatch(opts.repoRoot, fsBackedWatchDeps(
+        fsWatch,
+        (root, files) => reindexWatchedChange(root, files, (f) => fsPromises.readFile(f, 'utf8')),
+        undefined,
+        true,
+      ))
     } catch { /* best effort */ }
-    // WPA: that project's memory just grew, so its Ask primer is rebuilt now, ahead of the next question.
-    void askPrimerWarm(opts.repoRoot, { force: true })
     return ok({ ...stats, codeGraph })
   } catch (e: any) { return err(e.message) }
 })
-
-/** Indexes `root` into the code graph (async reads, paused while the app sheds load). A cloned repository is
- *  someone else's content: a committed symlink never leads a read out of the clone. */
-function buildGraphFor(root: string) {
-  const read = (f: string): Promise<string> => fsPromises.readFile(f, 'utf8')
-  return buildCodeGraph({ listFiles: () => discoverRepoFiles(root), readFile: isCloneRoot(worldUserData, root) ? confinedReader(root, read) : read, pause: () => sweepPause() }, graphKeyForRoot(root))
-}
-/** Background indexes started for a first world, one per graph key at a time. */
-const worldGraphBuilds = new Map<string, Promise<void>>()
-function indexInBackground(root: string): void {
-  const key = graphKeyForRoot(root)
-  if (worldGraphBuilds.has(key)) return
-  const run = buildGraphFor(root)
-    .then(() => undefined)
-    .catch((e: unknown) => console.error('[world] background index failed:', (e as Error)?.message ?? e))
-    .finally(() => worldGraphBuilds.delete(key))
-  worldGraphBuilds.set(key, run)
-}
 
 // Native code-graph IPC (for the app UI / on-demand build + structural queries).
 ipcMain.handle('code-graph:build', async (_, opts: { repoRoot: string }) => {
   try {
     if (!opts?.repoRoot) return err('repoRoot required')
-    return ok(await buildGraphFor(opts.repoRoot))
+    return ok(await buildCodeGraph({ listFiles: () => discoverRepoFiles(opts.repoRoot), readFile: (f) => fsPromises.readFile(f, 'utf8'), pause: () => whenNotShed() }, graphKeyForRoot(opts.repoRoot)))
   } catch (e: any) { return err(e.message) }
 })
 ipcMain.handle('memory:anomalies', async (_, opts?: { limit?: number }) => { try { return ok({ anomalies: getAnomalies(opts?.limit ?? 100), total: anomalyCount() }) } catch (e: any) { return err(e.message) } })
@@ -2804,317 +2604,6 @@ ipcMain.handle('code-graph:explore', async (_, opts: { query: string }) => { try
 ipcMain.handle('code-graph:search', async (_, opts: { query?: string; limit?: number }) => { try { return ok(codeSymbols(opts?.query, opts?.limit ?? 50)) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:callers', async (_, opts: { name: string }) => { try { return ok(codeCallers(opts?.name || '')) } catch (e: any) { return err(e.message) } })
 ipcMain.handle('code-graph:impact', async (_, opts: { name: string }) => { try { return ok(codeImpact(opts?.name || '')) } catch (e: any) { return err(e.message) } })
-
-// Lumopolis (the world view): the world compiler runs in its own utility process (world/worldHost.ts),
-// spawned on the first world request, never at app start. Main keeps three jobs: the code-graph
-// snapshot and git revision it posts, and the labelling model call, which needs the token-proxy
-// environment only main owns. world:get / world:compile / world:relayout, plus world:progress and
-// world:updated pushes and the world:settings-get/-set pair, are registered by world/ipc.ts.
-const worldSettings = createWorldSettings(() => join(app.getPath('userData'), WORLD_SETTINGS_FILE))
-// Loaded off the main thread at startup; until it lands get() answers the defaults, and a labelling call waits for it.
-void worldSettings.ready()
-/** `claude -p` for labelling, with the same launch environment (token proxy included) an agent gets in
- *  `root`. Spawned by the proc host, never on the main thread: a watcher-driven recompile can label.
- *  `tree`: a cancel (the call's signal) or the timeout ends claude's whole tree in the proc host, and a
- *  cancelled call answers no output, so nothing it printed is labelled. */
-const worldClaudeExec = (root: string, signal?: AbortSignal): ExecFn => async (cmd, args, opts) => {
-  try {
-    // READ_ONLY_RUN_ENV last: labelling is a Lumopolis run, and the memory hook stays quiet for it.
-    const env = { ...process.env, PATH: getExtendedPath(), ...((await claudeLaunchEnv(root)) ?? {}), ...READ_ONLY_RUN_ENV }
-    // Consent again at the last moment: labelling may have been turned off, or the call cancelled (its world
-    // removed, its compile ended), while the env was built.
-    if (worldSettings.get().worldLabelling === false || signal?.aborted) return { stdout: '', code: 1 }
-    const out = await execCaptureOffThread(cmd, args, { cwd: root, timeout: opts.timeoutMs, maxBuffer: 8 * 1024 * 1024, env, tree: true, ...(opts.input !== undefined ? { input: opts.input } : {}) }, signal)
-    if (signal?.aborted) return { stdout: '', code: 1 }
-    const code = out.error ? (typeof out.error.code === 'number' ? out.error.code : 1) : 0
-    return { stdout: String(out.stdout ?? ''), code }
-  } catch {
-    return { stdout: '', code: 1 }
-  }
-}
-/** The environment a Lumopolis run of `agent` in `cwd` gets: the token proxy where the agent has a route
- *  (Claude's launch env, Codex's base URL). Gemini has no proxy route for any Termpolis launch, so it runs
- *  direct, as a Gemini terminal does. A failure is the caller's to absorb: a run never waits on the proxy. */
-const worldRunEnv = async (agent: ExecAgent, cwd: string): Promise<{ env: Record<string, string>; baseUrl?: string }> => {
-  if (agent === 'claude') return { env: (await claudeLaunchEnv(cwd)) ?? {} }
-  if (agent === 'codex') return { env: {}, baseUrl: (await codexLaunchUrl('lumopolis', undefined)) ?? undefined }
-  return { env: {} }
-}
-// Design worlds (keyed design:<id>): main's own store and the one source registry; the agent runs read-only
-// in an empty folder per design under <userData>/world/designs, on the Lumopolis agent, with no primer
-// (there is no project to prime from) and noRemember.
-const worldUserData = app.getPath('userData')
-const worldSources = createSourceRegistry(worldUserData, {
-  exists: (p) => fsPromises.access(p).then(() => true, () => false),
-  now: () => Date.now(),
-})
-// Design worlds always carry their stored annotations, merged on load and save (a confirm during a refine survives).
-const worldDesignStore = withAnnotations(createWorldStore(worldUserData), createAnnotationStore(worldUserData))
-const worldDesigner = createDesigner({
-  exec: runHeadless,
-  execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
-  agent: () => worldSettings.get().worldAgent,
-  runEnv: worldRunEnv,
-  store: worldDesignStore,
-  registry: worldSources,
-  designsDir: join(worldUserData, 'world', 'designs'),
-  newId: () => randomUUID(),
-})
-const worldLabelContext = createLabelContext({
-  git: (args, cwd) => safeGitAsync(args, { cwd, timeout: GIT_TIMEOUT_MS }),
-  // The brain's decisions that name the building; none while it is unavailable or locked (the context hook treats a throw as none).
-  // Lazy: correctedSearch is declared further down this file.
-  // WPA: a label search is background work (the background lane, rerank off), and a note with no project key never matches
-  // this project by folder name (strictProject).
-  memory: memoryForLabels((o) => correctedSearch({ ...o, strictProject: true, rerank: false, lane: 'background' })),
-})
-// Test runs for the world: what the agents' transcripts ran, and (while "Read CI results with GitHub CLI" is on, as it
-// is by default) the newest CI conclusion, only when `gh` is on PATH and the repository has a GitHub remote. Reads are
-// async and the commands go to the proc host.
-const worldRuns = createWorldRuns({
-  listTranscripts: (root) => listClaudeSessionFiles(root),
-  transcriptsAllowed: () => getLearnFromConversations(),
-  ciAllowed: async () => { await worldSettings.ready(); return worldSettings.get().worldCiResults },
-  // Looked for in the fixed PATH folders (never the current one), never by starting a program: no `gh` means no CI
-  // result, and the one found is started by its full path.
-  ghOnPath: () => commandOnPath('gh', process.env, process.platform, assertRunnableFile, process.cwd()),
-  // git by its full path, found the same way (never the bare name, which on Windows runs a git.exe in the repository).
-  gitBin: resolveGitBin,
-  realpath: (p) => fsPromises.realpath(p),
-  exec: async (bin, args, opts) => {
-    try {
-      const out = await execCaptureOffThread(bin, args, { cwd: opts.cwd, timeout: opts.timeout, maxBuffer: 4 * 1024 * 1024, addEnv: opts.addEnv, dropEnv: opts.dropEnv })
-      return { stdout: String(out.stdout ?? ''), ...(out.error ? { error: out.error } : {}) }
-    } catch (error) {
-      return { stdout: '', error }
-    }
-  },
-  now: () => Date.now(),
-})
-const worldClient = createWorldClient(undefined, {
-  transcriptFiles: worldRuns.transcriptFiles,
-  ciRuns: worldRuns.ciRuns,
-  userDataPath: () => app.getPath('userData'),
-  // The askpass Termpolis ships for a token run (package.json extraResources; checked by verifyPackagedResources).
-  // In development it is resolved from out/main the way terminalManager finds resources/tools.
-  askpassPath: () =>
-    app.isPackaged ? join(process.resourcesPath, 'git-askpass', 'askpass.sh') : join(__dirname, '../../resources', 'git-askpass', 'askpass.sh'),
-  // A project's linked design (plan versus built): registry entry -> linkedDesign -> the stored design.
-  planFor: async (projectKey) => {
-    const entry = await worldSources.get(projectKey)
-    const design = entry && entry.source.kind !== 'design' ? entry.source.linkedDesign : undefined
-    return design ? worldDesignStore.load(design) : null
-  },
-  labelling: () => worldSettings.get().worldLabelling,
-  // Who labels: the Lumopolis agent and the model llm below picks for it. The host holds a reply that described
-  // nothing under this name, so a new agent or cheap model is asked again (review I1).
-  labeller: () => {
-    const agent = worldSettings.get().worldAgent
-    return `${agent}/${cheapModelFor(agent, modelCatalog) ?? ''}`
-  },
-  // The cheapest model of the Lumopolis agent (worldAgent): Haiku for Claude, a mini or flash model for the
-  // others. Claude goes through worldClaudeExec; Codex and Gemini through runHeadless, read-only, with the
-  // same run environment (Codex's proxy URL) a question gets.
-  llm: async (root, prompt, signal) => {
-    // The saved agent and consent, never the defaults, decide a model call.
-    await worldSettings.ready()
-    // Cancelled while the settings loaded: no CLI starts (caveat 4).
-    if (signal?.aborted) return null
-    const agent = worldSettings.get().worldAgent
-    return makeWorldLlm(agent, cheapModelFor(agent, modelCatalog), {
-      claudeExec: worldClaudeExec(root, signal),
-      run: async (req) => {
-        let route: { env: Record<string, string>; baseUrl?: string } = { env: {} }
-        try { route = await worldRunEnv(agent, root) } catch { /* a broken proxy must not stop labelling: it runs direct */ }
-        return runHeadless({ ...req, cwd: root, env: route.env, ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}), ...(signal ? { signal } : {}) }, { deliver: deliverSecondOpinion })
-      },
-    })(prompt)
-  },
-  // Evidence a label may cite beyond the files: commit subjects, markdown docs lines, and the brain's decisions.
-  context: worldLabelContext,
-  head: async (root) => {
-    // Both reads run concurrently with every live change. safeGitAsync supplies the read-only prefix
-    // and disables filter drivers for status. An unborn HEAD can still have staged changes. A status that
-    // fails leaves the revision unknown too: a revision without it would read as a clean commit.
-    const [rev, status] = await Promise.all([
-      safeGitAsync(['rev-parse', 'HEAD'], { cwd: root, timeout: 3000 }).catch(() => ''),
-      safeGitAsync(['status', '--porcelain', '--untracked-files=no'], { cwd: root, timeout: 5000 }).catch(() => null),
-    ])
-    if (status === null) return { head: '', dirty: false }
-    return { head: rev.trim(), dirty: status.trim() !== '' }
-  },
-  // A project the code graph has not indexed yet compiles from a snapshot the world process makes (it
-  // lists and parses the files there, never on the main thread), and main's own index starts in the
-  // background once the world's compile has finished (WP4a Ruling R3: its reads never compete with the
-  // first map), for the next compile and the code tools. Still nothing (an unmounted
-  // drive, an emptied folder) is an error, never an empty world saved over the stored one: that would
-  // throw away every stored position. The ipc handler answers err(message), in the words for why the folder has
-  // nothing to map (WP4b F-R9: empty, no language Lumopolis maps, or it cannot be read).
-  snapshot: async (root): Promise<GraphSnapshot> => {
-    const key = graphKeyForRoot(root)
-    // graphSnapshot reads the in-memory graph only: no file or database access on this path. While a sweep of
-    // the project is under way the graph holds only the files read so far (a terminal opened in the folder
-    // starts one), and a world compiled from that would map part of the project: the world lists it itself.
-    const snap = graphSnapshot(key, root, { structureOnly: true })
-    if (snap.files.length > 0 && !graphSweeping(key)) return snap
-    const built = await worldClient.snapshotFromFiles(root)
-    void worldClient.whenCompiled(root).then(() => indexInBackground(root))
-    // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.
-    if (built.files.length === 0) {
-      const source = (await worldSources.get(key))?.source
-      if (!source || source.kind === 'design' || !source.linkedDesign) throw shownError(noFilesMessage(built.noFiles))
-      // A linked Build it folder starting empty is no failure: its world never hears why the folder is empty.
-      delete built.noFiles
-    }
-    return built
-  },
-})
-// The settings load off the main thread: once they land, a host that started on the defaults is told
-// (applySettings never starts one; a host started later reads them in its init).
-const tellWorldHostSettings = (): void => worldClient.applySettings()
-void worldSettings.ready().then(tellWorldHostSettings)
-/** Keeps a folder's code graph fresh and, once the graph has a change, refreshes that project's world, but
- *  only if one is already stored (a watcher never makes the first world). Fire and forget: the watch gate
- *  waits on the re-index alone, and notifyChanged never throws. Used by code ingest and by Build it (a new
- *  build folder is often outside git, so nothing else would watch it). True when a new watch started. */
-function watchRepoForGraphAndWorld(repoRoot: string): boolean {
-  return ensureRepoWatch(repoRoot, {
-    ...fsBackedWatchDeps(
-      fsWatch,
-      (root, files) => {
-        const reindexed = reindexWatchedChange(root, files, (f) => fsPromises.readFile(f, 'utf8'))
-        void Promise.resolve(reindexed).then(() => worldClient.notifyChanged(root, files))
-        return reindexed
-      },
-      undefined,
-      true,
-    ),
-    // The nested repositories the last listing mapped: their edits refresh the map as the root's do.
-    nestedKept: () => repoListingNotes(repoRoot)?.nested ?? [],
-    // Each listing replaces the notes: a re-sweep after which they are the same listed nothing (holdb-codex-review).
-    listed: () => repoListingNotes(repoRoot),
-  })
-}
-// Ask: the Lumopolis agent runs read-only with the project's memory primer (headlessPrimer) and noRemember, so
-// a question reads the brain but never writes to it. deliver and headlessPrimer are resolved at call time
-// because they are declared further down this file.
-// WPA: the Ask's primer is askPrimer (cached, the interactive lane, cancelled with the ask), and opening a world warms it.
-registerWorldIpc(ipcMain, worldClient, () => mainWindow, worldSettings, {
-  ...createAskRunner({
-    exec: runHeadless,
-    execDeps: { deliver: (...a) => deliverSecondOpinion(...a) },
-    agent: () => worldSettings.get().worldAgent,
-    runEnv: worldRunEnv,
-    primer: (cwd, signal) => askPrimer(cwd, signal),
-    client: worldClient,
-  }),
-  warm: (root) => { void askPrimerWarm(root) },
-  // WPA fix M2: a root whose key WPA changed (a Git Bash or WSL spelling) brings the annotations made under its older key along.
-  // WP5: on Linux the key now keeps the folder's case, so the saved world and its recent-list line follow too (copied, never moved).
-  // WP5 fix I1: the lowercased key from before WP5 only while no other folder has that spelling, and only from a recent-list line
-  // of this very folder. The keys it adopted from go back with the world, so its saved views follow too (fix I5).
-  prepare: async (root) => {
-    const key = graphKeyForRoot(root)
-    const adopted = await adoptWorldAliases(key, (await liveProjectKeyAliases(root)).slice(1), {
-      store: createWorldStore(worldUserData),
-      hasWorld: (k) => fsPromises.access(join(worldUserData, 'world', worldFileName(k))).then(() => true, () => false),
-      registry: worldSources,
-      keyOf: keyForSource,
-      lowered: new Set(loweredAliasKeys(root)),
-      annotationsDir: worldUserData, // HOLD-B #17: a lowered key still to adopt is kept until its notes are copied
-    })
-    await adoptAnnotationAliases(worldUserData, key, adopted.aliases)
-    return adopted.aliases
-  },
-}, worldDesigner, {
-  registry: worldSources,
-  designs: worldDesignStore,
-  // The Lumopolis home's folder dialog. In a test run (NODE_ENV=test) TERMPOLIS_TEST_WORLD_PICK_FILE can
-  // answer it instead (testHooks.ts); anywhere else that env var does nothing.
-  pickFolder: async () => {
-    const testPick = await testPickedFolder(process.env, (f) => fsPromises.readFile(f, 'utf8'))
-    if (testPick !== undefined) return testPick
-    const win = mainWindow
-    const result = win
-      ? await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: 'Choose a folder for Lumopolis' })
-      : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: 'Choose a folder for Lumopolis' })
-    return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
-  },
-  isEmpty: (root) => isFolderEmpty(root),
-  clone: (url, ref, access) => worldClient.clone(url, ref, access),
-  updateSource: (url, ref, login, access) => worldClient.updateSource(url, ref, login, access),
-  cancelClone: (url, ref) => worldClient.cancelClone(url, ref),
-  watch: (root) => watchRepoForGraphAndWorld(root),
-  unwatch: (root) => void stopRepoWatch(root),
-  homeDir: homedir(),
-  userDataDir: worldUserData,
-})
-// Lumopolis export (world/exportIpc.ts): the renderer names a world; main loads it without a background refresh,
-// asks where to save (Documents by default; in a test run TERMPOLIS_TEST_WORLD_SAVE_FILE can answer instead) and
-// writes one offline page or the documentation. Show in folder and Open take only a file exported here.
-registerWorldExportIpc(ipcMain, {
-  getWorld: (root) => worldClient.get(root, { refresh: false }),
-  loadDesign: (key) => worldDesignStore.load(key),
-  entries: () => worldSources.list(),
-  saveDialog: async (defaultPath) => {
-    const opts = { defaultPath, filters: [{ name: 'Web page', extensions: ['html'] }] }
-    const win = mainWindow
-    const result = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
-    return result.canceled || !result.filePath ? null : result.filePath
-  },
-  testSave: () => testSavePath(process.env, (f) => fsPromises.readFile(f, 'utf8')),
-  documentsDir: () => app.getPath('documents'),
-  homeDir: homedir(),
-  userDataDir: worldUserData,
-  assets: () => resolveExportAssets({ resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
-  embed: (texts) => embedBatch(texts),
-  fs: fsPromises,
-  send: (channel, payload) => {
-    const win = mainWindow
-    if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
-  },
-  showItemInFolder: (path) => shell.showItemInFolder(path),
-  openPath: (path) => shell.openPath(path),
-})
-// The `lumopolis` shell command: a terminal's own output asks to open the Lumopolis pane on a folder. Checked
-// (an open terminal, this run's nonce, a folder that exists) and stat'ed, never run (world/lumopolisOpen.ts).
-registerLumopolisIpc(ipcMain, {
-  nonce: lumopolisNonce(),
-  hasTerminal: (id) => hasTerminal(id),
-  isDirectory: (p) => fsPromises.stat(p).then((s) => s.isDirectory(), () => false),
-  platform: process.platform,
-  homedir: homedir(),
-  // world:terminal-typable (#29): how each terminal's shell has lumopolis, and whether a zsh one printed its ready mark.
-  typing: { way: (id) => terminalLumopolis(id), ready: (id) => lumopolisReady(terminalOutputBuffers, id) },
-})
-/** An agent's working directory → the project root Lumopolis keys its world by: the git root of the
- *  folder, or the folder itself outside a repository. The same rule the Lumopolis pane applies
- *  (WorldView.tsx, through git:find-root), so an agent and the pane name the same world. */
-const worldRootFor = async (cwd?: string): Promise<string | null> => {
-  if (typeof cwd !== 'string' || cwd.trim() === '') return null
-  try {
-    // A failure is kept too: outside a repository every primer and every world_read would spawn git again.
-    const top = (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000, { cacheFailures: true })).trim()
-    if (top) return top
-  } catch { /* not a repository: the folder is the project */ }
-  return cwd
-}
-/** The memory primer's "this project has a Lumopolis map" check: a file-existence probe, never a
- *  world load and never the world process. */
-const worldPrimerProbe = async (projectPath: string): Promise<boolean> => {
-  const root = await worldRootFor(projectPath)
-  return root !== null && (await worldClient.hasWorld(root))
-}
-// Lumopolis behind the MCP gateway (gateway_call, server "lumopolis"): a trusted built-in provider,
-// so its tools skip the allow-list prompt. Registered here so the gateway runtime never imports world
-// code. A read with no host running starts it, as the pane's first request does. world_propose writes
-// only Lumopolis data under userData (a design world and its registry entries).
-const worldGatewayTransport = createWorldGatewayTransport(worldClient, worldRootFor, undefined, {
-  designer: worldDesigner,
-  registry: worldSources,
-  readDesign: (key, q) => worldClient.readDesign(key, q),
-})
-setBuiltinTransports(() => [worldGatewayTransport])
 // v1.23 C5 — issue->location prediction (on-demand for the UI; agents get the code_locate MCP tool).
 ipcMain.handle('code-graph:locate', async (_, opts: { issue: string; projectKey?: string; limit?: number }) => { try { return ok(await locateIssueSites(opts?.issue || '', opts?.projectKey, opts?.limit)) } catch (e: any) { return err(e.message) } })
 // v1.23 C6 — DEEP recall over the archive tier (cold/consolidated memories beyond the hot window).
@@ -3286,7 +2775,6 @@ ipcMain.handle('brain:import', async () => {
     const ud = app.getPath('userData')
     const res = await mergeBrainArchive(ud, buf, realBrainFs())
     if (!res.ok) return err(res.error || 'Import failed')
-    dropAskPrimers()
     // Reload stores whose files a fresh-machine import may have restored, so they take effect now.
     try { initCompetence(ud) } catch { /* best effort */ }
     try { initIdentity(ud) } catch { /* best effort */ }
@@ -3328,7 +2816,7 @@ ipcMain.handle('memory:build-primer', async (_, opts: { query: string; limit?: n
     // Current-directory precedence: context for the cwd's project leads the
     // primer; unrelated global hits are labeled "may NOT apply".
     const project = opts?.cwd ? normalizeProjectSlug(opts.cwd) : ''
-    const primer = await buildContextPrimer(correctedSearch, { query: opts?.query ?? '', limit: opts?.limit ?? getPrimerLimit(), project: project || undefined, projectPath: opts?.cwd || undefined, recent: primerRecent, hasWorld: worldPrimerProbe })
+    const primer = await buildContextPrimer(correctedSearch, { query: opts?.query ?? '', limit: opts?.limit ?? getPrimerLimit(), project: project || undefined, projectPath: opts?.cwd || undefined, recent: primerRecent })
     // Economics SLI: a built primer that gets returned is context injected on the
     // agent's behalf — record the (estimated) tokens so "tokens injected" is real.
     try { if (primer) recordMetric({ t: 'inject', ts: Date.now(), tokens: Math.ceil(primer.length / 4) }) } catch { /* best effort */ }
@@ -3391,7 +2879,7 @@ registerClaudeNotesIpc(ipcMain, {
   status: () => notesStatus(fileManifest(app.getPath('userData'))),
   remove: () => removeImportedNotes(claudeNotesDeps()),
   // Turning the notes on starts a pass now, not at the next 30-minute tick; a locked memory just waits.
-  passSoon: () => { void memoryIsLocked().then((locked) => (locked ? undefined : runClaudeNotesIngest(claudeNotesDeps()))).then(() => warmNotesProjects(), () => warmNotesProjects()) },
+  passSoon: () => { void memoryIsLocked().then((locked) => (locked ? undefined : runClaudeNotesIngest(claudeNotesDeps()))).catch(() => {}) },
 })
 
 // The record of what memory did (memoryAudit.ts): how big it is, and clearing it. Settings > Memory & Learning > Activity record.
@@ -3450,7 +2938,7 @@ ipcMain.handle('memory:prepare-primer-file', async (_, opts: { query: string; cw
     const launch = resolveLaunchTarget(agentIntegrationPaths(), opts?.accountId, 'claude')
     if (!launch.connected) return ok({ file: null, count: 0 })
     const project = opts?.cwd ? normalizeProjectSlug(opts.cwd) : ''
-    const digest = await buildContextPrimer(correctedSearch, { query: opts?.query ?? '', limit: getPrimerLimit(), project: project || undefined, projectPath: opts?.cwd || undefined, recent: primerRecent, hasWorld: worldPrimerProbe })
+    const digest = await buildContextPrimer(correctedSearch, { query: opts?.query ?? '', limit: getPrimerLimit(), project: project || undefined, projectPath: opts?.cwd || undefined, recent: primerRecent })
     if (!digest) return ok({ file: null, count: 0 }) // no relevant memory → launch bare, skip seeding
     try { recordMetric({ t: 'inject', ts: Date.now(), tokens: Math.ceil(digest.length / 4) }) } catch { /* best effort */ }
     const dir = join(app.getPath('userData'), 'primers')
@@ -3589,7 +3077,7 @@ ipcMain.handle('memory:reflect-session', timedIpc('memory:reflect-session', asyn
           return onSessionEpisode(episode, {
             distill: (ep) => distillEpisode(ep, distillerEnabled() && isHighValueEpisode(ep) ? { llm: headlessDistiller } : {}),
             write: async (input) => {
-              try { return await bulkWrite(input) } catch (e: any) {
+              try { return await memoryWrite(input) } catch (e: any) {
                 if (isWriteRefusedMessage(e?.message)) refused = true
                 throw e
               }
@@ -3638,9 +3126,7 @@ const SYNC_TEMPORARILY_DISABLED = "SYNC_TEMPORARILY_DISABLED: memory sync betwee
 ipcMain.handle('memory:set-sync-dir', async (_, opts: { dir: string | null }) => {
   try {
     if (opts?.dir) return err(SYNC_TEMPORARILY_DISABLED)
-    const status = await setSyncDir(null)
-    dropAskPrimers()
-    return ok(status)
+    return ok(await setSyncDir(null))
   } catch (e: any) { return err(e.message) }
 })
 
@@ -3652,27 +3138,27 @@ ipcMain.handle('memory:choose-sync-dir', async () => err(SYNC_TEMPORARILY_DISABL
 // locally and never leaves the machine, so the sync provider only sees
 // ciphertext. Returns an error (e.g. wrong passphrase) without throwing.
 ipcMain.handle('memory:set-sync-passphrase', async (_, opts: { passphrase: string }) => {
-  try { const r = await setSyncPassphrase(opts?.passphrase ?? ''); dropAskPrimers(); return ok(r) } catch (e: any) { return err(e.message) }
+  try { return ok(await setSyncPassphrase(opts?.passphrase ?? '')) } catch (e: any) { return err(e.message) }
 })
 
 ipcMain.handle('memory:disable-sync-encryption', async () => {
-  try { const r = await disableSyncEncryption(); dropAskPrimers(); return ok(r) } catch (e: any) { return err(e.message) }
+  try { return ok(await disableSyncEncryption()) } catch (e: any) { return err(e.message) }
 })
 
 // WP-F: local at-rest encryption (no cross-machine sync required). Default-ON when the OS keychain is
 // available; these let the user re-enable after an opt-out, or turn it off (decrypts + remembers).
 ipcMain.handle('memory:enable-local-encryption', async () => {
-  try { const r = await enableLocalEncryption(); dropAskPrimers(); return ok(r) } catch (e: any) { return err(e.message) }
+  try { return ok(await enableLocalEncryption()) } catch (e: any) { return err(e.message) }
 })
 ipcMain.handle('memory:disable-encryption', async () => {
-  try { const r = await disableEncryption(); dropAskPrimers(); return ok(r) } catch (e: any) { return err(e.message) }
+  try { return ok(await disableEncryption()) } catch (e: any) { return err(e.message) }
 })
 
 // Decision 1: the ONLY way past a LOCKED brain, and only ever on the user's click in the Memory panel.
 // The old key file is retired (renamed aside, never deleted) and a new one minted; older memories stay
 // on disk, readable again whenever the old key works — they are never rewritten.
 ipcMain.handle('memory:start-new-key', async () => {
-  try { const r = await startNewMemoryKey(); dropAskPrimers(); return ok(r) } catch (e: any) { return err(e.message) }
+  try { return ok(await startNewMemoryKey()) } catch (e: any) { return err(e.message) }
 })
 
 /**
@@ -3807,11 +3293,6 @@ ipcMain.handle(AGENT_INTEGRATION_IPC.status, async () => {
   try { return ok(getAgentIntegrationStatus(agentIntegrationPaths())) } catch (e: any) { return err(e.message) }
 })
 
-// Asked per Claude launch and per compaction (useAutoPrimer): the ledger's two answers, read on the thread pool.
-ipcMain.handle(AGENT_INTEGRATION_IPC.memoryHook, async () => {
-  try { return ok(await agentMemoryHookAsync(agentIntegrationPaths())) } catch (e: any) { return err(e.message) }
-})
-
 ipcMain.handle(AGENT_INTEGRATION_IPC.set, async (_, req: AgentIntegrationSetRequest) => {
   try {
     if (!req || typeof req.connect !== 'boolean') return err('connect must be true or false')
@@ -3891,7 +3372,10 @@ registerAccountsIpc(ipcMain, {
     reported: (terminalId) => reportedFamilies(terminalOutputBuffers, terminalId),
     // David's wrapper restarted Claude Code here on another profile since this was last asked (SW3-3).
     restarted: (terminalId) => takeRestarted(terminalOutputBuffers, terminalId),
-    write: (terminalId, data) => writeToTerminal(terminalId, data),
+    // A switch's own keys: not recorded as a write to the shell's line (shellLine.ts), which they are typed only once it is proven empty.
+    write: (terminalId, data) => writeToTerminal(terminalId, data, true),
+    // The last write anything else made to it, and where the output stood then (shellLine.ts, 1.63.4).
+    lastWrite: (terminalId) => lastForeignWrite(terminalId),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     atShell: (terminalId) => isShellInForeground(terminalId),
@@ -4134,10 +3618,7 @@ async function primeModelCatalog(force = false): Promise<void> {
     try {
       stored = parseStoredCatalog(readFileSync(modelCatalogPath(), 'utf-8'))
     } catch { /* absent or unreadable — fall through to a probe */ }
-    if (stored) {
-      modelCatalog = stored
-      void worldSettings.ready().then(tellWorldHostSettings)
-    }
+    if (stored) modelCatalog = stored
     if (!force && !catalogIsStale(stored, Date.now())) return
     const fresh = await refreshModelCatalog(
       {
@@ -4150,8 +3631,6 @@ async function primeModelCatalog(force = false): Promise<void> {
       stored,
     )
     modelCatalog = fresh
-    // The Lumopolis labeller's cheap model comes from the catalog: a running world host is told its new name.
-    void worldSettings.ready().then(tellWorldHostSettings)
     try { writeFileSync(modelCatalogPath(), JSON.stringify(fresh, null, 2), 'utf-8') } catch { /* cache is best-effort */ }
     try { mainWindow?.webContents.send('models:catalog-updated', fresh) } catch { /* window may be gone */ }
   } catch { /* never block startup on a model list */ }
@@ -4262,14 +3741,10 @@ const deliverSecondOpinion = secondOpinionRuns.deliver
 const linkedNoPersist = createNoPersistProbe({ deliver: deliverSecondOpinion })
 
 /** The memory primer a headless run starts with, scoped to the folder it runs in. One function
- *  for `termpolis exec` and for jobs a linked computer starts here, so both start equally warm.
- *  HOLD-B #50 (WPA): someone waits on a headless run (a terminal, a git hook, the other computer of a linked job), so its reads
- *  ride the memory host's interactive lane, as an Ask's do: a read sent with no lane waited behind the host's background work at
- *  its lowered priority (primer-diagnosis.md: 0.6 to 321 s under full CPU). They stop when the run is cancelled. The digest is
- *  the one it was: rerank and the deeper reads stay, and it is not cached (the Ask's cached primer is the fast, rerank-off one). */
-async function headlessPrimer(cwd: string, signal?: AbortSignal): Promise<string | null> {
+ *  for `termpolis exec` and for jobs a linked computer starts here, so both start equally warm. */
+async function headlessPrimer(cwd: string): Promise<string | null> {
   const project = cwd ? normalizeProjectSlug(cwd) : ''
-  return await buildContextPrimer((o) => correctedSearch({ ...o, lane: 'interactive' }), {
+  return await buildContextPrimer(correctedSearch, {
     query: project
       ? `recent work, decisions, conventions, and context for ${project}`
       : 'recent work, key decisions, and conventions',
@@ -4277,60 +3752,8 @@ async function headlessPrimer(cwd: string, signal?: AbortSignal): Promise<string
     maxSnippetChars: 400,
     project: project || undefined,
     projectPath: cwd || undefined,
-    recent: askPrimerRecent(signal, 'interactive'),
-    hasWorld: worldPrimerProbe,
-    ...(signal ? { signal } : {}),
+    recent: primerRecent,
   })
-}
-
-/** WPA: the Ask's primer. The same digest as headlessPrimer's, made the fast way for a person who is waiting: one combined
- *  search with rerank off, both reads in the build's memory lane and under its cancel signal (the primer cache's own), no deeper
- *  re-reads (fillVisible) behind them. Corrections still apply. */
-const askPrimerSearch = (lane: HostLaneName): PrimerSearch => async (o) => applyCorrections(await memorySearch({ ...o, rerank: false, lane }))
-const askPrimerRecent = (signal: AbortSignal | undefined, lane: HostLaneName): PrimerRecent =>
-  createPrimerRecent({ list: (o) => memoryList({ ...o, lane, ...(signal ? { signal } : {}) }), correct: (rows) => applyEntryCorrections(rows) })
-/** The finished Ask primers, per project, in memory only (primerCache.ts). Warmed when a world opens, when that project's code
- *  ingest finishes and when the Claude-notes pass wrote notes for it; dropped whenever memory changes under it (onMemoryChanged
- *  below). An ask's build reads on the interactive lane; a warm-up's and a refresh's on the background lane. A build that lands
- *  while the store is locked is refused (lockAwareBuild), so a locked store is never served a digest. */
-const askPrimers = createPrimerCache({
-  build: lockAwareBuild((root, limit, signal, lane = 'interactive') => {
-    const project = normalizeProjectSlug(root)
-    return buildContextPrimer(askPrimerSearch(lane), {
-      query: project ? `recent work, decisions, conventions, and context for ${project}` : 'recent work, key decisions, and conventions',
-      limit,
-      maxSnippetChars: 400,
-      project: project || undefined,
-      projectPath: root,
-      recent: askPrimerRecent(signal, lane),
-      hasWorld: worldPrimerProbe,
-      combined: true,
-      ...(signal ? { signal } : {}),
-    })
-  }, () => memoryIsLocked()),
-})
-/** Drops every cached Ask primer: the memory under them changed (a delete, a clear, a correction, a key or lock change, an
- *  import). Which project a deleted or corrected memory belonged to is the memory process's to know, so all are dropped. */
-function dropAskPrimers(): void { askPrimers.clear() }
-// WPA fix I3: one boundary. Every memory call that removes, supersedes or reloads notes (delete, archive, forget, the supersede
-// and release passes, a sync reload, a key or encryption change, an import), and the store restarting, drops the primers.
-onMemoryChanged(() => dropAskPrimers())
-/** WPA fix I5: the Ask's folder with its 8.3 short parts spelled out, before it keys the cache and scopes the reads. */
-const expandAskRoot = (root: string): Promise<string> => expandShortPath(root)
-const askPrimer = createAskPrimer({
-  cache: askPrimers,
-  limit: () => getPrimerLimit(),
-  hostDown: () => memoryHostMode() === 'unavailable',
-  isLocked: () => memoryIsLocked(),
-  expand: expandAskRoot,
-})
-/** Warms a folder's Ask primer (background lane; never rejects). `force` after an ingest: always a new build. */
-const askPrimerWarm = createAskPrimerWarm({ cache: askPrimers, limit: () => getPrimerLimit(), expand: expandAskRoot })
-/** correctMemory, and the cached Ask primers dropped when it took. */
-const correctMemoryAndDrop: typeof correctMemory = (input) => {
-  const r = correctMemory(input)
-  if (r.ok) dropAskPrimers()
-  return r
 }
 
 ipcMain.handle('agent:second-opinion', async (_e, opts: { agent: string; model?: string; content: string }) => {
@@ -4341,8 +3764,7 @@ ipcMain.handle('agent:second-opinion', async (_e, opts: { agent: string; model?:
     // discovered for that provider. secondOpinionCommand applies a second, shape-only
     // gate; anything that fails either is dropped and the agent runs its own default.
     const model = isAllowedModel(agent, opts?.model, modelCatalog) ? opts?.model : undefined
-    // Isolated as a Lumopolis read-only run is: no MCP server of the person's, no command, no write.
-    const res = await runSecondOpinion({ agent, model, content: opts?.content || '' }, deliverSecondOpinion, prepareIsolatedLaunch)
+    const res = await runSecondOpinion({ agent, model, content: opts?.content || '' }, deliverSecondOpinion)
     return res.ok ? ok({ feedback: res.feedback }) : err(res.error || 'second opinion failed')
   } catch (e: any) { return err(e.message) }
 })
@@ -4389,10 +3811,6 @@ ipcMain.handle('agentActivity:stats', async () => {
 // renderer receives it via the exact same push path as live watcher events. Only
 // registered under NODE_ENV=test, so production has no way to inject events.
 if (process.env.NODE_ENV === 'test') {
-  // The camera's main-side flag (permissionPolicy.ts), for e2e: a spec turns hand control's camera
-  // on from the main process (electronApp.evaluate) the way WP-GESTURE will.
-  // Never in a packaged build, even one started with NODE_ENV=test.
-  if (!app.isPackaged) Object.assign(globalThis, { __termpolisGestureCamera: setGestureCamera })
   ipcMain.handle('agentActivity:__test_publish', async (_, { event }: { event?: Partial<AgentEvent> } = {}) => {
     try {
       if (!event || typeof event !== 'object') return err('event required')
@@ -4476,17 +3894,6 @@ if (!gotTheLock) {
   // Another instance is already running — quit immediately
   app.quit()
 } else {
-  // The launch intro's decision, started now so it is ready long before the window asks. Only the
-  // instance that holds the lock reads (and consumes) the update-restart marker.
-  void introGate.start()
-  // Every session the app creates gets the permission policy, the default one (created at ready,
-  // after this line) included. Only the Termpolis window's page is ever granted anything.
-  app.on('session-created', (ses) => {
-    installPermissionPolicy(ses, permissionDeps)
-    installDeviceRefusals(ses)
-  })
-  // Electron hands a page the first Bluetooth device it finds unless a listener cancels the chooser.
-  app.on('web-contents-created', (_event, wc) => refuseBluetooth(wc))
   // When a second instance tries to launch, focus the existing window
   app.on('second-instance', () => {
     if (mainWindow) {
@@ -4526,9 +3933,6 @@ if (!gotTheLock) {
     // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
     // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
     void primeInteractiveShellPath()
-    // A Commit Shield scanner copy that Protect made is brought up to this version's rules, so the hooks naming it scan
-    // with them (shieldScanner.ts, I1): four small files, in a packaged build only.
-    refreshScannerCopy(app.isPackaged, shippedScannerDir, scannerCopyDir, scannerCopyDeps)
     // Same idea for the bundled-tools probe: spawnTerminal asks whether jq/yq/nano exist, and
     // asking it there means three CreateProcess calls on the main thread while the user waits for
     // the terminal to open. Answered here instead, long before the first terminal.
@@ -4813,18 +4217,16 @@ async function semanticPoolOptions(
       // Promise.all over safeGitAsync is the pattern the renderer-facing git handlers in
       // this same file already use; this one was just never converted. Each arm keeps its
       // own catch so a detached HEAD or an empty repo still yields the other two answers.
-      // Connected agents may call this without a prompt, in any folder they name, so the
-      // repo's own .git/config, hooks and attributes must not run anything. `-c
-      // core.fsmonitor=false` alone did not do that: a clean filter and the
-      // post-index-change hook still ran on `status`, and log.showSignature with
-      // gpg.program on `log`. safeGitAsync now gives every read the read-only prefix and
-      // switches the repo's own filter drivers off (gitSafety.ts).
+      // Connected agents may call this without a prompt, in any folder they name, and
+      // `git status` runs whatever command that repo's own .git/config puts in
+      // core.fsmonitor. Switching it off (submodules inherit -c) keeps a planted config
+      // from running anything.
       getGitStatus: async (cwd) => {
         const run = async (args: string[]) => {
           try { return (await safeGitAsync(args, { cwd, timeout: 3000 })).trim() } catch { return '' }
         }
         const [status, recentCommits, branch] = await Promise.all([
-          run(['status', '--short']),
+          run(['-c', 'core.fsmonitor=false', 'status', '--short']),
           run(['log', '--oneline', '-5']),
           run(['rev-parse', '--abbrev-ref', 'HEAD']),
         ])
@@ -4884,7 +4286,7 @@ async function semanticPoolOptions(
           project: opts.project,
           diversify: opts.diversify, // agent-facing recall is gated + diversified (executeTool defaults it on)
           fuseGraph: opts.fuseGraph, // …and fuses graph-connected neighbours one hop out
-          lane: 'interactive', // WPA: an agent is waiting on this, so it goes ahead of the host's background work
+          namedIds: true, // 1.63.3: an agent typed this query (the relay's "call memory_search for that id"), so an id in it finds that memory
         }), (rows) => visibleNotes(rows, opts.project), SEARCH_READ)
         // Capture latency BEFORE the readiness probe (a second memory-process RPC) so the probe's
         // round-trip does not inflate the recall-latency SLI.
@@ -4912,7 +4314,7 @@ async function semanticPoolOptions(
           project: opts.project ? normalizeProjectSlug(opts.project) : '',
           query: opts.query,
           limit: opts.limit,
-          search: async (o) => applyCorrections(await memorySearch({ ...o, lane: 'interactive' })),
+          search: async (o) => applyCorrections(await memorySearch(o)),
         })
         // Note what the agent actually received, not what the store returned: a retracted entry
         // was never served, so an outcome must not be charged to it.
@@ -4953,9 +4355,8 @@ async function semanticPoolOptions(
           maxSnippetChars: 600,
           project: project || undefined,
           projectPath: opts.cwd || undefined, // F19: scope precisely by the full cwd (projectKey)
-          // The first-prompt primer is only what the prompt asks about: no recent-work lane, and no
-          // Lumopolis line (the session-start digest already carried it).
-          ...(opts.focused ? {} : { recent: primerRecent, hasWorld: worldPrimerProbe }),
+          // The first-prompt primer is only what the prompt asks about: no recent-work lane.
+          ...(opts.focused ? {} : { recent: primerRecent }),
           ...(opts.excludeIds ? { excludeIds: opts.excludeIds } : {}),
         })
         if (opts.focused) {
@@ -5052,7 +4453,7 @@ async function semanticPoolOptions(
       // wrong recall at the moment it surfaces, instead of filing it for a review pass
       // that never happens. Nothing is deleted — see memoryCorrection.ts.
       memoryCorrect: (opts) => {
-        const r = correctMemoryAndDrop({ id: opts.id, kind: opts.kind as 'retract' | 'amend' | 'demote', reason: opts.reason, replacement: opts.replacement })
+        const r = correctMemory({ id: opts.id, kind: opts.kind as 'retract' | 'amend' | 'demote', reason: opts.reason, replacement: opts.replacement })
         // A corrected memory no longer gets to hide what it replaced (mnemeSupersede.ts).
         if (r.ok) void memoryReleaseSupersedes(opts.id).catch(() => { /* best effort; the idle pass releases it too */ })
         return r
@@ -5427,9 +4828,6 @@ async function semanticPoolOptions(
     // is OFF the main thread — it can no longer stall first keystrokes and needn't wait the old ~20 s;
     // warming it early makes recall fast from the first query instead of paying the cold load then.
     setTimeout(() => { warmProbeEmbeddings().catch(() => {}) }, 2500)
-    // agy run homes a crash or a quit mid-run left in the temp folder. Async and late, off the startup path;
-    // sweepStaleAgyHomes never throws.
-    setTimeout(() => { void sweepStaleAgyHomes(AGY_HOME_STALE_MS) }, 30_000)
     // Periodically compact this device's append-only shard once it's mostly dead lines
     // (threshold-gated + non-forced → a no-op until it's worth it), so per-reload parse cost
     // stays bounded as the log grows. Lossless + atomic (compactSelfShard proves the round-trip).
@@ -5533,7 +4931,6 @@ async function semanticPoolOptions(
         let notesMore = false
         try {
           const notes = await runClaudeNotesIngest(claudeNotesDeps())
-          warmNotesProjects()
           notesWritten = notes.chunksWritten
           notesMore = notes.truncated
           // An idle pass reads nothing, so it cannot retry a removal that memory being locked left queued: this does.
@@ -5541,9 +4938,6 @@ async function semanticPoolOptions(
         } catch { /* the next tick tries again */ }
         // Keep the on-disk HNSW graph tracking recent state (no-op if not built).
         try { await persistMemoryIndex() } catch { /* best effort */ }
-        // The three once-per-install markers below are asked for and recorded on the thread pool: this pass runs on the
-        // main thread, on a timer, and a synchronous look there stalls typing (each is inspected by Defender).
-        const recheckMarkerFs = markerFs(fsPromises)
         // Once per install: demote the sessions other computers' jobs left in memory through 1.52
         // (linkedHistoryRecheck.ts). Only after a pass that read every transcript, so it knows
         // every delegated session still on disk; a pass cut short leaves it for the next one.
@@ -5554,8 +4948,8 @@ async function semanticPoolOptions(
               edgeKeys: (ids) => edgeKeysIncident(ids),
               delegatedHashes,
               isCorrected: (id) => correctionForMemory(id) !== null,
-              demote: (id, reason) => correctMemoryAndDrop({ id, kind: 'demote', reason, by: 'termpolis' }),
-              ...recheckMarker(app.getPath('userData'), recheckMarkerFs, join, LINKED_RECHECK_MARKER),
+              demote: (id, reason) => correctMemory({ id, kind: 'demote', reason, by: 'termpolis' }),
+              ...recheckMarker(app.getPath('userData'), { exists: existsSync, write: (f, t) => writeFileSync(f, t) }, join, LINKED_RECHECK_MARKER),
             })
           } catch { /* the store wasn't readable: the next complete pass tries again */ }
         }
@@ -5565,8 +4959,8 @@ async function semanticPoolOptions(
           await recheckStoredLessons({
             list: (opts) => memoryList(opts),
             isCorrected: (id) => correctionForMemory(id) !== null,
-            demote: (id, reason) => correctMemoryAndDrop({ id, kind: 'demote', reason, by: 'termpolis' }),
-            ...recheckMarker(app.getPath('userData'), recheckMarkerFs, join),
+            demote: (id, reason) => correctMemory({ id, kind: 'demote', reason, by: 'termpolis' }),
+            ...recheckMarker(app.getPath('userData'), { exists: existsSync, write: (f, t) => writeFileSync(f, t) }, join),
           })
         } catch { /* the store wasn't readable: the next pass tries again */ }
         // 1.55.0: and once more, now also judged by the substance gate groundEpisode applies at write time.
@@ -5575,8 +4969,8 @@ async function semanticPoolOptions(
           await recheckStoredLessonsV2({
             list: (opts) => memoryList(opts),
             isCorrected: (id) => correctionForMemory(id) !== null,
-            demote: (id, reason) => correctMemoryAndDrop({ id, kind: 'demote', reason, by: 'termpolis' }),
-            ...recheckMarker(app.getPath('userData'), recheckMarkerFs, join, RECHECK_V2_MARKER, 2),
+            demote: (id, reason) => correctMemory({ id, kind: 'demote', reason, by: 'termpolis' }),
+            ...recheckMarker(app.getPath('userData'), { exists: existsSync, write: (f, t) => writeFileSync(f, t) }, join, RECHECK_V2_MARKER, 2),
           })
         } catch { /* the store wasn't readable: the next pass tries again */ }
 
@@ -5636,7 +5030,7 @@ async function semanticPoolOptions(
           await runSummarization({
             candidates: () => sumCands,
             simOf,                          // a sync (a, b) => number, rebuilt in main over the shipped matrix
-            write: (i) => bulkWrite(i),     // genuinely async, and runSummarization already awaits it
+            write: (i) => memoryWrite(i),   // genuinely async, and runSummarization already awaits it
             link: sumEdges.collect,
             now: cnow,
           })
@@ -5761,7 +5155,7 @@ async function semanticPoolOptions(
             content: event.summary,
             tags: [event.agentType].filter(Boolean) as string[],
             ...(event.taskId && { taskId: event.taskId }),
-          }, BULK).catch(() => { /* ignore */ })
+          }).catch(() => { /* ignore */ })
         }
       } catch { /* ignore */ }
     })
@@ -6150,8 +5544,6 @@ async function semanticPoolOptions(
     // Reap the memory process. The store is already durable on disk (every write is appended before
     // its RPC resolves), so this loses nothing — it just stops the child outliving the app.
     try { stopMemoryHost() } catch {}
-    // Stop the Lumopolis world process, if a world was ever asked for. Worlds are saved atomically, so nothing is lost.
-    try { worldClient.dispose() } catch {}
     // Jobs a linked computer started here stop with the app, as do calls waiting on one.
     // Before the bridge: a job's cancellation is the last thing it reports.
     try { stopLinkedHost() } catch {}
@@ -6214,11 +5606,6 @@ async function semanticPoolOptions(
     try { secondOpinionRuns.stopAll() } catch { /* shutting down anyway */ }
     // A sign-in the sheet left running (the hidden session's CLI and its tree) ends with the app.
     try { endAccountSignIns() } catch { /* shutting down anyway */ }
-    // A world's labelling run (claude -p) on macOS and Linux leads a detached process group, which
-    // outlives the proc host and the app. before-quit's shutdownProcHost sent it SIGTERM; whatever
-    // is left gets SIGKILL now (process.kill(-pid) only, nothing spawned). Windows: nothing to do, the
-    // run is in the proc host's kill-on-close job and ends with it.
-    try { endProcHostGroupsNow() } catch { /* shutting down anyway */ }
     shutdownStep('agent runs')
     if (process.env.NODE_ENV === 'test') {
       // What Node still holds open. After `quit` no JS runs, this watchdog included, and Node's

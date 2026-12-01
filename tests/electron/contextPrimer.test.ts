@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
-import { MIN_RECENT_CHARS, buildContextPrimer, worldPrimerLine, getLastPrimerCost, recentSlotCount, type PrimerHit } from '../../src/main/contextPrimer'
-import { projectKeyAliases, projectKeyOf } from '../../src/main/projectKey'
+import { MIN_RECENT_CHARS, buildContextPrimer, getLastPrimerCost, recentSlotCount, type PrimerHit } from '../../src/main/contextPrimer'
+import { projectKeyOf } from '../../src/main/projectKey'
 import { KEEP_SCORE, lessonSubstance } from '../../src/main/lessonSubstance'
 
 const hits: PrimerHit[] = [
@@ -47,77 +47,6 @@ describe('buildContextPrimer', () => {
     expect(out).toContain('code_explore')
     expect(out).toContain('blast radius')
     expect(out).toContain('over grepping')
-  })
-
-  describe('the Lumopolis line', () => {
-    const line = worldPrimerLine('/repos/app')
-    it('spells out the exact gateway call, with the project folder as its cwd', () => {
-      expect(line).toBe('This project has a Lumopolis map. Use gateway_call with tool "lumopolis/world_read" and arguments {"cwd":"/repos/app"} (optionally ids, text, limit) to look up its parts, connections and evidence. Agents can sketch planned parts with tool "lumopolis/world_propose".')
-    })
-
-    it('JSON-escapes the folder, so a Windows path still gives valid arguments', () => {
-      const bs = String.fromCharCode(92) // one backslash, spelled so no escaping can blur it
-      const folder = ['C:', 'Users', 'dev', 'my "app"'].join(bs)
-      const win = worldPrimerLine(folder)
-      // Each backslash doubles and the quote is escaped, as JSON requires.
-      const escaped = ['C:', 'Users', 'dev', `my ${bs}"app${bs}"`].join(bs + bs)
-      expect(win).toContain(`arguments {"cwd":"${escaped}"} (optionally`)
-      const args = win.slice(win.indexOf('{'), win.indexOf('}') + 1)
-      expect(JSON.parse(args)).toEqual({ cwd: folder })
-    })
-
-    it('primer includes the World line only when a doc exists', async () => {
-      const search = vi.fn().mockResolvedValue(hits)
-      const withDoc = vi.fn(async (p: string) => p === '/repos/app')
-      const yes = await buildContextPrimer(search, { query: 'auth', projectPath: ' /repos/app ', hasWorld: withDoc })
-      expect(yes).toContain(line) // the trimmed folder is the one named
-      expect(withDoc).toHaveBeenCalledWith('/repos/app') // trimmed
-      // It sits right after the code_* pointer, with no backticks.
-      const lines = (yes as string).split('\n')
-      expect(lines[lines.indexOf(line) - 1]).toContain('code_explore')
-      expect(yes).not.toContain('`')
-
-      const no = await buildContextPrimer(search, { query: 'auth', projectPath: '/repos/other', hasWorld: withDoc })
-      expect(no).not.toContain('Lumopolis')
-      // A synchronous probe works too, and a Windows folder is named escaped.
-      const bs = String.fromCharCode(92)
-      const win = await buildContextPrimer(search, { query: 'auth', projectPath: ['C:', 'code', 'app'].join(bs), hasWorld: () => true })
-      expect(win).toContain(`{"cwd":"${['C:', 'code', 'app'].join(bs + bs)}"}`)
-    })
-
-    it('asks about the map alongside the search, not after it', async () => {
-      let release: (h: PrimerHit[]) => void = () => {}
-      const search = vi.fn(() => new Promise<PrimerHit[]>((r) => { release = r }))
-      const probe = vi.fn(async () => true)
-      const pending = buildContextPrimer(search, { query: 'auth', projectPath: '/repos/app', hasWorld: probe })
-      expect(search).toHaveBeenCalled()
-      expect(probe).toHaveBeenCalledWith('/repos/app') // before the search has answered
-      release(hits)
-      expect(await pending).toContain(line)
-    })
-
-    it('is left out with no probe, no project path, a failing probe, or a non-true answer', async () => {
-      const search = vi.fn().mockResolvedValue(hits)
-      expect(await buildContextPrimer(search, { query: 'auth', projectPath: '/repos/app' })).not.toContain('Lumopolis')
-      const probe = vi.fn(() => true)
-      expect(await buildContextPrimer(search, { query: 'auth', hasWorld: probe })).not.toContain('Lumopolis')
-      expect(await buildContextPrimer(search, { query: 'auth', projectPath: '   ', hasWorld: probe })).not.toContain('Lumopolis')
-      expect(probe).not.toHaveBeenCalled()
-      const throwing = async (): Promise<boolean> => { throw new Error('disk gone') }
-      expect(await buildContextPrimer(search, { query: 'auth', projectPath: '/repos/app', hasWorld: throwing })).not.toContain('Lumopolis')
-      const syncThrow = (): boolean => { throw new Error('disk gone') }
-      expect(await buildContextPrimer(search, { query: 'auth', projectPath: '/repos/app', hasWorld: syncThrow })).not.toContain('Lumopolis')
-      const junk = (() => 'yes') as unknown as (p: string) => boolean
-      expect(await buildContextPrimer(search, { query: 'auth', projectPath: '/repos/app', hasWorld: junk })).not.toContain('Lumopolis')
-    })
-
-    it('never makes a primer out of nothing: no memory, no digest, map or not', async () => {
-      const probe = vi.fn(() => true)
-      expect(await buildContextPrimer(async () => [], { query: 'x', projectPath: '/repos/app', hasWorld: probe })).toBeNull()
-      // A blank query asks nothing at all, the map included.
-      expect(await buildContextPrimer(async () => hits, { query: '  ', projectPath: '/repos/app', hasWorld: probe })).toBeNull()
-      expect(probe).toHaveBeenCalledTimes(1)
-    })
   })
 
   it('returns null for an empty query', async () => {
@@ -804,21 +733,6 @@ describe('buildContextPrimer — Claude Code\'s saved notes', () => {
 
     it('ignores a blank full path', async () => {
       expect((await build([note('n1', 'a note', { projectKey: otherKey })], { projectPath: '   ' }))!).toContain('a note')
-    })
-
-    // WP5: a note keyed by an older spelling of this folder (projectKeyAliases) is this folder's own, not another's.
-    // Spelled with a doubled separator: before WPA that spelling had a key of its own (legacyProjectKeyOf keeps the double), on
-    // every platform. MINE alone has no older key on macOS, which folds case and has no drive spellings (WP5 fix round 1).
-    it('a note keyed by an older spelling of this folder is shown in a search nothing scoped', async () => {
-      const spelled = MINE.replace('\\termpolis', '\\\\termpolis')
-      expect(projectKeyOf(spelled)).toBe(mineKey)
-      const aliasKey = projectKeyAliases(spelled).find((k) => k !== mineKey)
-      expect(aliasKey).toBeDefined()
-      const list = [note('n1', 'a note written from another spelling of my termpolis', { projectKey: aliasKey }), note('n2', 'a note about the other termpolis', { projectKey: otherKey })]
-      const search = vi.fn(async (o: { project?: string }) => (o.project ? [] : list))
-      const out = (await buildContextPrimer(search, { query: 'q', project: proj, projectPath: spelled, now: NOW }))!
-      expect(out).toContain('another spelling of my termpolis')
-      expect(out).not.toContain('the other termpolis')
     })
   })
 

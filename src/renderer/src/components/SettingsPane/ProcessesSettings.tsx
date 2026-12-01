@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { StuckProcessView, StuckScanView, TermpolisAPI } from '../../types'
+import type { BasicProcessView, StuckProcessView, StuckScanView, TermpolisAPI } from '../../types'
 import { InfoTip } from './InfoTip'
+import { hostPlatform } from '../../lib/platform'
 import {
   AGENT_LABEL,
   describeKillResult,
@@ -18,7 +19,10 @@ import {
  *
  * Three groups, classified in main (src/main/stuckProcesses.ts): headless AI agents, git that
  * is frozen, orphaned or long-running, and the shells and tools such runs leave behind.
- * Scanning happens when the tab opens and on Refresh, never on a timer.
+ * Scanning happens only when someone presses Scan or Refresh, never on a timer or when the tab
+ * opens. A scan in flight shows how long it has waited and can be cancelled. When Windows'
+ * process details service (WMI) does not answer, main sends a basic list instead: shown with a
+ * note, nothing marked stuck, and nothing in it can be ended.
  *
  * Every kill goes through an inline confirmation, and main re-checks each target against a
  * fresh scan by pid and start time. A list that sat on screen while a pid was reused cannot
@@ -44,7 +48,7 @@ const GROUPS: { id: GroupId; title: string; hint: string }[] = [
   {
     id: 'leftover',
     title: 'Leftover shells & tools',
-    hint: 'Shells, wrappers, MCP servers and tools whose parent is gone, or that are frozen (Windows).',
+    hint: 'Shells, wrappers, MCP servers and tools whose parent is gone (on Windows also node, Python and other runtimes), or that are frozen (Windows).',
   },
 ]
 
@@ -63,6 +67,41 @@ function createdTolerance(platform: string): number {
 
 function message(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)) || 'Unknown error'
+}
+
+/** What a scan in flight says, counted in whole seconds. On Windows the wait is on WMI, which a managed PC can take
+ *  minutes to answer the first time. */
+function waitingText(seconds: number): string {
+  return hostPlatform() === 'win32'
+    ? `Waiting on Windows… ${seconds} s. Managed PCs can take a few minutes for the first scan.`
+    : `Scanning… ${seconds} s.`
+}
+
+const BASIC_NOTE =
+  "Windows' process details service (WMI) didn't answer in time, so this is a basic list: Git and AI agent " +
+  'programs in your Windows session, found by name, and shells and tools in it that are frozen. Without command ' +
+  'lines and parent processes nothing can be checked, so nothing is marked stuck and nothing can be ended here. ' +
+  'Press Refresh to try again.'
+
+/** How long it has run, or that its start time could not be read (0): an age from 0 would be decades. */
+function ageText(p: { created: number; ageMs: number }): string {
+  return p.created === 0 ? 'start time unknown' : `up ${formatAge(p.ageMs)}`
+}
+
+/** One basic-list line: the agent or Git label when it has one, then name, pid, frozen, age, CPU and memory. */
+function basicLine(p: BasicProcessView): string {
+  const label = p.kind === 'agent' && p.agent ? AGENT_LABEL[p.agent] : p.kind === 'git' ? 'Git' : null
+  return [
+    label,
+    p.name,
+    `pid ${p.pid}`,
+    p.frozen ? 'frozen' : null,
+    ageText(p),
+    `CPU ${formatCpu(p.cpuSec)}`,
+    formatBytes(p.memBytes),
+  ]
+    .filter((x): x is string => x !== null)
+    .join(' · ')
 }
 
 function ProcessRow({
@@ -112,7 +151,7 @@ function ProcessRow({
           {p.mcp && <span className="px-1.5 rounded bg-[#1e3a5f] text-[#9cdcfe]">MCP</span>}
         </div>
         <div className="text-xs text-[#9ca3af] mt-0.5">
-          {ownerLabel(p)} · up {formatAge(p.ageMs)} · CPU {formatCpu(p.cpuSec)} · {formatBytes(p.memBytes)}
+          {ownerLabel(p)} · {ageText(p)} · CPU {formatCpu(p.cpuSec)} · {formatBytes(p.memBytes)}
           {p.treeSize > 1 && ` · +${p.treeSize - 1} child process${p.treeSize === 2 ? '' : 'es'}`}
           {p.serving.length > 0 && ` · serving port ${p.serving.join(', ')}`}
         </div>
@@ -160,6 +199,11 @@ export function ProcessesSettings(): JSX.Element {
   // Set when the user closes the confirmation, so focus goes back where they were; not when a
   // rescan empties it out from under them.
   const restoreFocus = useRef(false)
+  // Each scan's number. Cancel moves it on, so whatever the cancelled scan answers later is dropped.
+  const scanSeq = useRef(0)
+  // When the scan in flight started, and the clock that counts its wait (ticks once a second while one runs).
+  const [scanStart, setScanStart] = useState<number | null>(null)
+  const [now, setNow] = useState(0)
   const questionId = useId()
   const warningId = useId()
 
@@ -168,9 +212,14 @@ export function ProcessesSettings(): JSX.Element {
 
   const load = useCallback(async (): Promise<void> => {
     if (!api?.processesScanStuck) return
+    const mine = ++scanSeq.current
+    const started = Date.now()
     setBusy(true)
+    setScanStart(started)
+    setNow(started)
     try {
       const res = await api.processesScanStuck()
+      if (scanSeq.current !== mine) return
       if (res.success) {
         setScan(res.data)
         setError(null)
@@ -192,16 +241,48 @@ export function ProcessesSettings(): JSX.Element {
         setError(res.error || 'Scan failed.')
       }
     } catch (e) {
-      setError(message(e))
+      if (scanSeq.current === mine) setError(message(e))
     } finally {
-      setBusy(false)
+      if (scanSeq.current === mine) {
+        setBusy(false)
+        setScanStart(null)
+      }
     }
   }, [api])
+
+  useEffect(() => {
+    if (scanStart === null) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [scanStart])
+
+  // Lets go of the scan here at once, and asks main to end it. The last list, if any, stays.
+  const cancelScan = (): void => {
+    scanSeq.current++
+    setBusy(false)
+    setScanStart(null)
+    try {
+      void api?.processesCancelScan?.()?.catch(() => {})
+    } catch {
+      // Main could not be asked; the scan is let go of here either way.
+    }
+  }
+
+  const scanning = scanStart !== null
+  const waited = scanning ? Math.max(0, Math.floor((now - scanStart) / 1000)) : 0
+  const cancelButton = (
+    <button type="button" data-testid="processes-cancel" onClick={cancelScan} className={BUTTON}>
+      Cancel
+    </button>
+  )
 
   // No scan when the tab opens: a scan lists every process with its command line and the TCP port
   // table, the discovery an endpoint-security product logs and may alert on. It runs only when
   // someone presses Scan or Refresh (tests/electron/endpointActivityGuard.test.ts).
 
+  const basic = scan?.basic
+  // Part of the list only: rows are shown, but nothing can be selected or ended from it.
+  const incomplete = !!scan?.incomplete
   const rows = scan?.processes ?? []
   const selectedRows = rows.filter((p) => selected.has(processKey(p)))
   const stuckRows = rows.filter((p) => p.stuck)
@@ -286,9 +367,12 @@ export function ProcessesSettings(): JSX.Element {
       <div className="settings-section" data-testid="processes-settings">
         <h2 className="text-sm font-semibold text-[#e0e0e0] mb-2">Processes</h2>
         {busy ? (
-          <p className="text-xs text-[#9ca3af]" data-testid="processes-loading">
-            Scanning… On some Windows computers this takes up to a minute.
-          </p>
+          <div className="flex items-center gap-2">
+            <p className="text-xs text-[#9ca3af]" data-testid="processes-loading">
+              {waitingText(waited)}
+            </p>
+            {scanning && cancelButton}
+          </div>
         ) : (
           <>
             <p className="text-xs text-[#9ca3af] mb-3" data-testid="processes-intro">
@@ -315,8 +399,8 @@ export function ProcessesSettings(): JSX.Element {
             <p className="mb-2">
               <span className="text-[#d4d4d4]">Stuck</span> means it serves no TCP port, nothing interactive is open
               in it (see below), and it is either frozen (Windows only: every thread suspended, in a process over a
-              minute old) or orphaned: the program that started it has exited — a headless agent once it has been
-              running for an hour, git once it has run for 30 minutes (never git&apos;s own gc or maintenance),
+              minute old) or orphaned: the program that started it has exited — a headless agent, or on Windows
+              a node or Python from a standard Node.js, nvm, fnm, Volta, Scoop, Python or uv install, once it has been running for an hour, git once it has run for 30 minutes (never git&apos;s own gc or maintenance),
               anything else as soon as it is listed. It is judged from process state alone, so a download or script
               you detached on purpose looks the same: check the command before you kill. On Windows, Git Bash can
               leave a git or jq frozen for good when the script that started it quits at the wrong moment; a status
@@ -324,8 +408,9 @@ export function ProcessesSettings(): JSX.Element {
             </p>
             <p className="mb-2">
               Also listed, but only marked stuck if frozen (Windows): anything whose parent is still running (its
-              row does not say “parent exited”), an orphaned headless agent under an hour old, and orphaned git
-              under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked
+              row does not say “parent exited”), an orphaned headless agent, or on Windows an orphaned runtime,
+              under an hour old, on Windows an orphaned runtime from any other folder at any age (another app may run
+              its own node or Python), and orphaned git under 30 minutes old or doing gc or maintenance. Anything listening on a TCP port is never marked
               stuck — it may be a server you started on purpose. An orphan is listed once it is 5 minutes old (a
               headless agent at any age; on Windows, a frozen process after a minute). On macOS and Linux a stopped
               (Ctrl+Z) job is never counted as frozen, and an orphaned shell, wrapper or tool is listed only while
@@ -339,9 +424,21 @@ export function ProcessesSettings(): JSX.Element {
               listed for being orphaned or long-running. Every headless agent is still listed, though, including
               one whose tree holds something in use.
             </p>
-            <p>
+            <p className="mb-2">
               Termpolis itself, the programs that launched it, and its own windows and terminal shells are never
-              listed. Processes in other Windows sessions (other users&apos; processes on macOS and Linux) are not
+              listed in a full scan.
+            </p>
+            <p className="mb-2">
+              On Windows, when Windows&apos; process details service (WMI) does not answer in time, the tab shows a
+              basic list instead, and none of the above can be checked. It lists Git and AI agent programs in your
+              Windows session by name, in use or not, and shells and tools in it that are frozen (node, Python, cmd
+              and PowerShell count as tools here), which can include one of Termpolis&apos;s own terminal shells.
+              Nothing in it is marked stuck, and nothing can be ended from it. Where PowerShell is locked down
+              (Constrained Language Mode, set by some companies&apos; security policies), there is no basic list: a
+              scan whose WMI does not answer fails after 5 minutes instead.
+            </p>
+            <p>
+              Processes in other Windows sessions (other users&apos; processes on macOS and Linux) are not
               listed; elevated ones can only be killed from an elevated Termpolis.
             </p>
           </InfoTip>
@@ -360,6 +457,14 @@ export function ProcessesSettings(): JSX.Element {
           {busy ? 'Scanning…' : 'Refresh'}
         </button>
       </div>
+      {scanning && (
+        <div className="flex items-center gap-2 mb-2">
+          <p className="text-xs text-[#9ca3af]" data-testid="processes-waiting">
+            {waitingText(waited)}
+          </p>
+          {cancelButton}
+        </div>
+      )}
       <p className="text-xs text-[#9ca3af] mb-4">
         Headless AI agents, frozen or runaway git, and the shells and tools they leave behind. They pile up when
         a scheduled job, hook or crashed session never cleans up after itself, and each one holds memory and file
@@ -385,13 +490,44 @@ export function ProcessesSettings(): JSX.Element {
         )}
       </div>
 
-      {scan && (
+      {scan && basic && (
+        <>
+          <p className="text-xs text-[#e5c07b] mb-3" data-testid="processes-basic-note">
+            {BASIC_NOTE}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <span className="text-xs text-[#9ca3af]" data-testid="processes-summary">
+              {scan.totalProcesses} processes scanned at {new Date(scan.scannedAt).toLocaleTimeString()}
+            </span>
+          </div>
+          {basic.length === 0 ? (
+            <p className="text-xs text-[#9ca3af]" data-testid="processes-basic-empty">
+              None found: no Git or AI agent program is running in your Windows session, and no shell or tool in it is
+              frozen.
+            </p>
+          ) : (
+            <ul>
+              {basic.map((p) => (
+                <li
+                  key={p.pid}
+                  className="py-1 border-t border-[#2d2d2d] text-xs text-[#d4d4d4]"
+                  data-testid={`processes-basic-row-${p.pid}`}
+                >
+                  {basicLine(p)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {scan && !basic && (
         <>
           <div className="flex flex-wrap items-center gap-2 mb-4">
             <button
               type="button"
               data-testid="processes-kill-selected"
-              disabled={busy || selectedRows.length === 0}
+              disabled={busy || incomplete || selectedRows.length === 0}
               onClick={(e) => ask('selected', e.currentTarget)}
               className={DANGER}
             >
@@ -400,7 +536,7 @@ export function ProcessesSettings(): JSX.Element {
             <button
               type="button"
               data-testid="processes-kill-stuck"
-              disabled={busy || stuckRows.length === 0}
+              disabled={busy || incomplete || stuckRows.length === 0}
               onClick={(e) => ask('stuck', e.currentTarget)}
               className={BUTTON}
             >
@@ -463,9 +599,12 @@ export function ProcessesSettings(): JSX.Element {
           )}
 
           {rows.length === 0 ? (
-            <p className="text-xs text-[#98c379]" data-testid="processes-empty">
-              Nothing stuck. No headless agents, frozen git or orphaned leftovers were found.
-            </p>
+            // An incomplete list proves nothing about what is missing from it; its warning says so.
+            !incomplete && (
+              <p className="text-xs text-[#98c379]" data-testid="processes-empty">
+                Nothing stuck. No headless agents, frozen git or orphaned leftovers were found.
+              </p>
+            )
           ) : (
             GROUPS.map((g) => {
               const members = rows.filter((p) => p.category === g.id)
@@ -484,7 +623,7 @@ export function ProcessesSettings(): JSX.Element {
                       data-testid={`processes-select-all-${g.id}`}
                       aria-label={`Select all ${g.title}`}
                       checked={all}
-                      disabled={busy}
+                      disabled={busy || incomplete}
                       onChange={() => toggle(keys, !all)}
                     />
                     {g.title} ({members.length})
@@ -501,7 +640,7 @@ export function ProcessesSettings(): JSX.Element {
                           p={p}
                           platform={scan.platform}
                           checked={selected.has(k)}
-                          disabled={busy}
+                          disabled={busy || incomplete}
                           onToggle={() => toggle([k], !selected.has(k))}
                         />
                       )

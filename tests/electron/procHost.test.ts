@@ -125,84 +125,10 @@ describe('runExec — argv form', () => {
     expect(lastExecFileOpts()).toMatchObject({ cwd: '/repo', env: { PATH: '/usr/bin' } })
   })
 
-  it('adds addEnv to the given env, or to its own environment, rather than replacing it', () => {
-    void runExec('git', [], { env: { PATH: '/usr/bin' }, addEnv: { GIT_NO_LAZY_FETCH: '1' } })
-    expect(lastExecFileOpts().env).toEqual({ PATH: '/usr/bin', GIT_NO_LAZY_FETCH: '1' })
-    process.env.TP_PROC_HOST_KEEP = 'kept'
-    try {
-      void runExec('git', [], { addEnv: { GIT_NO_LAZY_FETCH: '1' } })
-      expect(lastExecFileOpts().env).toMatchObject({ TP_PROC_HOST_KEEP: 'kept', GIT_NO_LAZY_FETCH: '1' })
-    } finally {
-      delete process.env.TP_PROC_HOST_KEEP
-    }
-  })
-
-  it('leaves out the variables dropEnv names, in any case and by prefix, before addEnv, from env or its own environment', () => {
-    const drop = ['GIT_CONFIG', 'GIT_CONFIG_KEY_*', 'GIT_DIR']
-    void runExec('git', [], { env: { PATH: '/usr/bin', git_config: '/x', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_GLOBAL: '/g', Git_Dir: '/d' }, dropEnv: drop, addEnv: { GIT_NO_LAZY_FETCH: '1' } })
-    expect(lastExecFileOpts().env).toEqual({ PATH: '/usr/bin', GIT_CONFIG_GLOBAL: '/g', GIT_NO_LAZY_FETCH: '1' })
-    process.env.TP_PROC_HOST_DROP_ME = 'gone'
-    process.env.TP_PROC_HOST_KEEP = 'kept'
-    try {
-      void runExec('git', [], { dropEnv: ['tp_proc_host_drop_*'] })
-      expect(lastExecFileOpts().env).toMatchObject({ TP_PROC_HOST_KEEP: 'kept' })
-      expect('TP_PROC_HOST_DROP_ME' in lastExecFileOpts().env).toBe(false)
-      void runShell('git status', { dropEnv: ['TP_PROC_HOST_DROP_ME'] })
-      expect('TP_PROC_HOST_DROP_ME' in lastExecOpts().env).toBe(false)
-    } finally {
-      delete process.env.TP_PROC_HOST_DROP_ME
-      delete process.env.TP_PROC_HOST_KEEP
-    }
-  })
-
-  it('an empty dropEnv changes nothing: no env is sent', () => {
-    void runExec('git', [], { dropEnv: [] })
-    expect('env' in lastExecFileOpts()).toBe(false)
-  })
-
   it('coerces a null/undefined stream to the empty string, so callers never see null', async () => {
     H.execFile.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCb) =>
       cb(null, null as unknown as string, undefined as unknown as string))
     await expect(runExec('git', [], {})).resolves.toEqual({ stdout: '', stderr: '' })
-  })
-})
-
-describe('runExec input: text that must not sit on a command line goes to stdin', () => {
-  function fakeChild() {
-    const stdin = { on: vi.fn(), end: vi.fn() }
-    H.execFile.mockImplementation((_bin: string, _args: string[], _o: unknown, cb: ExecFileCb) => {
-      queueMicrotask(() => cb(null, 'ok', ''))
-      return { stdin }
-    })
-    return stdin
-  }
-
-  it('writes the input to stdin and ends it, never putting it in argv or the exec options', async () => {
-    const stdin = fakeChild()
-    await expect(runExec('claude', ['-p', '--model', 'haiku'], { input: 'secret-free prompt text' })).resolves.toEqual({ stdout: 'ok', stderr: '' })
-    expect(stdin.end).toHaveBeenCalledWith('secret-free prompt text')
-    expect(stdin.on).toHaveBeenCalledWith('error', expect.any(Function))
-    expect((stdin.on.mock.calls[0][1] as () => unknown)()).toBeUndefined() // EPIPE is swallowed
-    expect(H.execFile.mock.calls.at(-1)![1]).toEqual(['-p', '--model', 'haiku'])
-    expect(lastExecFileOpts()).not.toHaveProperty('input')
-  })
-
-  it('leaves stdin alone without input (the default path is unchanged)', async () => {
-    const stdin = fakeChild()
-    await runExec('git', ['status'], {})
-    expect(stdin.end).not.toHaveBeenCalled()
-    expect(stdin.on).not.toHaveBeenCalled()
-  })
-
-  it('an empty string is still input; a child without a stdin pipe is tolerated', async () => {
-    const stdin = fakeChild()
-    await runExec('claude', ['-p'], { input: '' })
-    expect(stdin.end).toHaveBeenCalledWith('')
-    H.execFile.mockImplementation((_bin: string, _args: string[], _o: unknown, cb: ExecFileCb) => {
-      queueMicrotask(() => cb(null, '', ''))
-      return { stdin: null }
-    })
-    await expect(runExec('claude', ['-p'], { input: 'x' })).resolves.toEqual({ stdout: '', stderr: '' })
   })
 })
 
@@ -268,5 +194,44 @@ describe('handleProcMessage — the request/response contract', () => {
     await expect(handleProcMessage({ kind: 'nonsense' } as unknown as ProcRequest)).resolves.toBeNull()
     expect(H.execFile).not.toHaveBeenCalled()
     expect(H.exec).not.toHaveBeenCalled()
+  })
+})
+
+describe('cancel (1.63.3): Settings ▸ Processes can stop a scan it no longer wants', () => {
+  it('hands runExec a caller abort signal to execFile, and nothing extra without one', () => {
+    void runExec('powershell.exe', [], {})
+    expect(lastExecFileOpts()).not.toHaveProperty('signal')
+    const ctl = new AbortController()
+    void runExec('powershell.exe', [], {}, ctl.signal)
+    expect((lastExecFileOpts() as ExecOpts & { signal?: AbortSignal }).signal).toBe(ctl.signal)
+  })
+
+  it('a cancel message aborts the running exec it names, and answers nothing itself', async () => {
+    let cb: ExecFileCb | null = null
+    let signal: AbortSignal | undefined
+    H.execFile.mockImplementation((_b: string, _a: string[], o: { signal?: AbortSignal }, c: ExecFileCb) => {
+      signal = o.signal
+      cb = c
+    })
+    const running = handleProcMessage({ kind: 'exec', id: 7, bin: 'powershell.exe', args: [], opts: {} })
+    expect(signal?.aborted).toBe(false)
+    // A cancel for some other id touches nothing.
+    await expect(handleProcMessage({ kind: 'cancel', id: 8 } as ProcRequest)).resolves.toBeNull()
+    expect(signal?.aborted).toBe(false)
+    await expect(handleProcMessage({ kind: 'cancel', id: 7 } as ProcRequest)).resolves.toBeNull()
+    expect(signal?.aborted).toBe(true)
+    ;(cb as unknown as ExecFileCb)(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' }), '', '')
+    await expect(running).resolves.toMatchObject({ kind: 'result', id: 7, ok: false, error: { code: 'ABORT_ERR' } })
+  })
+
+  it('forgets a finished exec, so a late cancel for its id aborts nothing', async () => {
+    const signals: AbortSignal[] = []
+    H.execFile.mockImplementation((_b: string, _a: string[], o: { signal: AbortSignal }, c: ExecFileCb) => {
+      signals.push(o.signal)
+      c(null, 'ok', '')
+    })
+    await handleProcMessage({ kind: 'exec', id: 9, bin: 'git', args: [], opts: {} })
+    await handleProcMessage({ kind: 'cancel', id: 9 } as ProcRequest)
+    expect(signals[0].aborted).toBe(false)
   })
 })

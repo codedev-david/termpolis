@@ -43,7 +43,6 @@ import { utilityProcess } from 'electron'
 import { isOsEncryptionAvailable, keyStorageMode, createSecretExclusive, retireSecretFile } from './secureKeyStore'
 import {
   HOST_HANDLERS,
-  argsWithSignal,
   readKeysOf,
   setRerankSearch as inprocSetRerankSearch,
   type HostRequest,
@@ -72,7 +71,6 @@ import type { ConsolEntry } from './mnemeConsolidate'
 import type { WeaveEntry, WeaveNeighbour } from './mnemeWeave'
 import type { CodeRef } from './codeGraph'
 import { killUtility } from './utilityKill'
-import { abortError, memoryTimeoutError, type HostLaneName } from './hostLane'
 import {
   resolveInprocGuard, measureMemoryStoreBytes, retryDelayMs, retryReadyTimeoutMs, RETRY_CAP_MS,
   unavailableMessage, setMemoryUnavailableState,
@@ -138,10 +136,6 @@ let initParams: HostInitMsg | null = null
 let readyPromise: Promise<void> | null = null
 let nextId = 1
 const pending = new Map<number, Pending>()
-// WPA fix I4: calls whose caller timed out, by id, so their late outcome is logged by name instead of dropped unseen. Bounded:
-// the oldest is forgotten first (a reply that late is not worth a line).
-const timedOut = new Map<number, string>()
-const TIMED_OUT_MAX = 256
 const restartTimes: number[] = []
 let scrubber: MemoryScrubber | null = null
 let scrubbedWrites = 0
@@ -219,8 +213,6 @@ export function _resetMemoryClientForTests(): void {
   try { transport?.kill() } catch { /* already gone */ }
   for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('memory client reset')) }
   pending.clear()
-  timedOut.clear()
-  changeListeners.clear()
   spawner = null
   transport = null
   mode = 'unstarted'
@@ -351,7 +343,6 @@ function fallBackToInProcess(why: string): void {
   setMemoryUnavailableState(null)
   transport = null
   mode = 'inproc'
-  fireMemoryChanged('store restarted') // the store was loaded afresh, here: what it holds (or whether it opens) may differ
   if (!initParams) return
   // The in-process module is the same swarmMemory the host would have used, and every write already
   // went to the same JSONL on disk — so re-initialising here reloads the store rather than losing it.
@@ -536,7 +527,6 @@ async function retryStart(): Promise<void> {
     unavailableSince = 0
     publishUnavailable() // the mode is 'host' now, so this clears the record
     logLoud(`memory is back (failed starts before it: ${attemptNo}): the store is OFF the main thread again`)
-    warmLateHost()
   } catch (err) {
     if (stopped || gen !== clientGen) return
     abandonChild()
@@ -549,19 +539,7 @@ function onChildMessage(msg: HostResponse): void {
   if (!msg || typeof msg !== 'object') return
   if (msg.kind !== 'result') return // 'ready' / 'init-error' are consumed by the handshake below
   const p = pending.get(msg.id)
-  if (!p) {
-    // A late reply to a call we already timed out: its caller is gone, but what happened is said (WPA fix I4: a write that
-    // timed out still lands, and the log is where that shows). Only the name and the outcome: never memory content.
-    const late = timedOut.get(msg.id)
-    if (late !== undefined) {
-      timedOut.delete(msg.id)
-      logLoud(`late reply: ${late} finished ${msg.ok ? 'ok' : 'with an error'} after its caller timed out`)
-      // WPA fix round 2 (R-M1): the boundary fired when the call timed out, but an async handler (the supersede pass) goes on
-      // changing the store after that, so anything read in between may be stale. Fire again now that it has really finished.
-      if (MEMORY_CHANGING.has(late)) fireMemoryChanged(late)
-    }
-    return // a reply to a call we rejected (or cancelled) — drop it
-  }
+  if (!p) return // a late reply to a call we already timed out / rejected — drop it
   pending.delete(msg.id)
   clearTimeout(p.timer)
   const tookMs = Date.now() - p.startedAt
@@ -611,19 +589,10 @@ function onChildExit(code: number, from: MemoryHostTransport): void {
   // child reloads the same store from disk. Only genuinely in-flight calls are lost, and those
   // rejected loudly in (a).
   mode = 'starting' // a respawn is a start: 'host' with no child would be a lie, and a call waits on readyPromise
-  readyPromise = spawnAndInit().then(warmLateHost, (err) => {
+  readyPromise = spawnAndInit().catch((err) => {
     abandonChild() // a respawn that hung is killed, not left running beside whatever takes over
     return fallBack(`respawn failed: ${(err as Error)?.message}`)
   })
-}
-
-/** Warm a host that came up after the app's own start-up warm-up (index.ts): a respawn after a crash, or a background retry.
- *  Its embedder and router seeds are cold, and the first Ask, agent search or routerClassify (5 s) would pay that load
- *  (RESP fix-1 F-2). Neither call is awaited, and a failure is only a cold model. It runs only once a host this client
- *  started with initParams is ready (a stale child's ready is ignored), hence the cast. */
-function warmLateHost(): void {
-  void callRaw('warmProbeEmbeddings', []).catch(() => false)
-  void callRaw('routerWarm', [(initParams as HostInitMsg).userDataPath]).catch(() => false)
 }
 
 interface SpawnOptions {
@@ -678,7 +647,6 @@ async function spawnAndInit(opts: SpawnOptions = {}): Promise<void> {
         clearTimeout(timer)
         mode = 'host'
         hostReadyAt = Date.now()
-        fireMemoryChanged('store restarted') // a start or a respawn loaded the store afresh (and may have found it locked)
         logLoud(`store is OFF the main thread — utilityProcess pid ${msg.pid}, ${msg.entries} entries`)
         resolve()
         return
@@ -791,95 +759,14 @@ export function stopMemoryHost(): void {
 
 // ── The call path ────────────────────────────────────────────────────────────────────────────────
 
-function inprocCall(fn: string, args: unknown[], signal?: AbortSignal): Promise<unknown> {
+function inprocCall(fn: string, args: unknown[]): Promise<unknown> {
   const handler = HOST_HANDLERS[fn] // the SAME whitelist the host dispatches through — they cannot drift
   if (typeof handler !== 'function') return Promise.reject(new Error(`memory client: unknown fn "${fn}"`))
   // Wrapped so a SYNC throw becomes a rejected promise: callers must never have to handle both.
-  // WPA: the search gets the caller's signal the way the host hands it on (argsWithSignal), and checks it at its await points.
-  return Promise.resolve().then(() => (handler as (...a: unknown[]) => unknown)(...argsWithSignal(fn, args, signal)))
+  return Promise.resolve().then(() => (handler as (...a: unknown[]) => unknown)(...args))
 }
 
-/** WPA: how one call travels. `signal` cancels it (a read stops, a queued call is dropped; a write that has started finishes);
- *  `lane: 'interactive'` puts it ahead of the host's background work (the Ask primer, an agent's memory_search). Neither
- *  crosses the wire as an argument: an AbortSignal cannot be cloned, and the lane is the message's, not the store's. */
-export interface CallRoute {
-  signal?: AbortSignal
-  lane?: HostLaneName
-}
-
-/** Split a search's or list's options into the store's options and the route. */
-function routeOf<T extends object>(opts: T & CallRoute): { opts: T; route: CallRoute } {
-  const { signal, lane, ...rest } = opts
-  return { opts: rest as T, route: { signal, lane } }
-}
-
-// ── The change boundary (WPA fix I3) ──────────────────────────────────────────────────────────────
-/**
- * Every call that can take notes out of what a read returns, hide them, or change whether the store opens at all. A listener
- * (main's Ask primer cache) is told after such a call settles, so nothing built from the memory before it is served after it.
- * One place, at the boundary every memory call crosses, so a new delete path cannot forget to tell it: `changed` says whether
- * this outcome changed anything (a count of 0 removed nothing). A call that FAILS is always reported: it may have changed
- * part of the store before it failed.
- */
-const MEMORY_CHANGING: ReadonlyMap<string, (result: unknown, args: unknown[]) => boolean> = new Map<string, (result: unknown, args: unknown[]) => boolean>([
-  ['memoryDelete', () => true],
-  ['memoryArchive', () => true],
-  ['memoryClear', () => true],
-  ['importMemorySnapshot', () => true],
-  ['importGraphEdges', () => true],
-  ['reloadMemoryFromSync', () => true],
-  ['setSyncDir', () => true],
-  ['setSyncPassphrase', () => true],
-  ['disableSyncEncryption', () => true],
-  ['disableEncryption', () => true],
-  ['enableLocalEncryption', () => true],
-  ['adoptEncryptionKeyB64', () => true],
-  ['startNewMemoryKeyB64', () => true],
-  ['memoryForget', (n) => typeof n !== 'number' || n > 0],
-  ['memoryPruneCodePath', (n) => typeof n !== 'number' || n > 0],
-  ['memoryPatchProjects', (n) => typeof n !== 'number' || n > 0],
-  ['memoryReleaseSupersedes', (n) => typeof n !== 'number' || n > 0],
-  ['memorySupersedePass', (r) => !(r && typeof r === 'object' && (r as { minted?: unknown }).minted === 0)],
-  ['compactSelfShard', (r) => !(r && typeof r === 'object' && (r as { compacted?: unknown }).compacted === false)],
-  ['memoryLink', (_r, a) => { const rel = (a[0] as { relation?: unknown } | undefined)?.relation; return rel === 'supersedes' || rel === 'superseded-by' }],
-  ['memoryFeedback', (_r, a) => (a[0] as { helpful?: unknown } | undefined)?.helpful === false],
-])
-
-/** The calls the change boundary reports (for the test that holds every delete path to it). */
-export const MEMORY_CHANGING_CALLS: ReadonlySet<string> = new Set(MEMORY_CHANGING.keys())
-
-const changeListeners = new Set<(why: string) => void>()
-
-/** Be told whenever the memory may have changed under what was read from it (see MEMORY_CHANGING), and when the store
- *  (re)starts. Returns the unsubscribe. A listener that throws is ignored. */
-export function onMemoryChanged(listener: (why: string) => void): () => void {
-  changeListeners.add(listener)
-  return () => { changeListeners.delete(listener) }
-}
-
-function fireMemoryChanged(why: string): void {
-  for (const l of [...changeListeners]) { try { l(why) } catch { /* a listener's failure is its own */ } }
-}
-
-async function call<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {
-  const changed = MEMORY_CHANGING.get(fn)
-  if (!changed) return callRaw<T>(fn, args, route)
-  let result: T
-  try {
-    result = await callRaw<T>(fn, args, route)
-  } catch (e) {
-    fireMemoryChanged(fn)
-    throw e
-  }
-  if (changed(result, args)) fireMemoryChanged(fn)
-  return result
-}
-
-/** @internal test-only: send any host fn through the client's call path (the change boundary included). */
-export const _callForTests = (fn: string, args: unknown[] = []): Promise<unknown> => call(fn, args)
-
-async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {}): Promise<T> {
-  const { signal } = route
+async function call<T>(fn: string, args: unknown[] = []): Promise<T> {
   // Await the handshake FIRST, then judge the mode.
   //
   // Main deliberately does NOT block on startMemoryHost() — that is the whole point of the move, so
@@ -892,8 +779,6 @@ async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {
   // stopped) has readyPromise === null and still rejects, which is what keeps a call from silently
   // falling through to an uninitialised in-process store and answering "you have no memories".
   if (readyPromise) { try { await readyPromise } catch { /* handled — mode is now inproc */ } }
-  // WPA: a call cancelled while it waited for the host is dropped here, before it is sent anywhere.
-  if (signal?.aborted) throw abortError()
   if (mode === 'unstarted') {
     throw new Error(`memory client: startMemoryHost() has not been called (fn "${fn}")`)
   }
@@ -901,67 +786,25 @@ async function callRaw<T>(fn: string, args: unknown[] = [], route: CallRoute = {
   // can recognise: falling through to inprocCall would run the handler against a store nobody
   // initialised and answer "0 memories" — the lie this whole module exists to prevent.
   if (mode === 'unavailable') throw new Error(unavailableMessage())
-  if (mode !== 'host' || !transport) {
-    if (!signal) return (await inprocCall(fn, args)) as T
-    // In-process: the search stops at its next check; the caller is answered at once either way.
-    return (await settleOrAbort(inprocCall(fn, args, signal), signal)) as T
-  }
+  if (mode !== 'host' || !transport) return (await inprocCall(fn, args)) as T
 
   const t = transport
   const id = nextId++
   const limitMs = CALL_TIMEOUT_OVERRIDES_MS.get(fn) ?? CALL_TIMEOUT_MS
-  // WPA: tell the host to stop call `id` (a read stops at its next await point, a queued one is dropped, a write finishes).
-  // Best effort: a host that has just died has nothing to stop.
-  const sendCancel = (): void => { try { t.postMessage({ kind: 'cancel', id }) } catch { /* the host is gone */ } }
   return await new Promise<T>((resolve, reject) => {
-    let onAbort: (() => void) | null = null
-    const done = (): void => { if (onAbort) signal?.removeEventListener('abort', onAbort) }
     const timer = setTimeout(() => {
       pending.delete(id)
-      done()
-      sendCancel() // the host stops the work nobody is waiting for any more (a read; a write that started finishes)
-      timedOut.set(id, fn)
-      if (timedOut.size > TIMED_OUT_MAX) timedOut.delete(timedOut.keys().next().value as number)
-      // A timeout is NOT a silent empty result. Say which call, and how long we waited (coded, so a caller can tell it apart).
-      reject(memoryTimeoutError(fn, limitMs))
+      // A timeout is NOT a silent empty result. Say which call, and how long we waited.
+      reject(new Error(`memory host timed out after ${limitMs}ms (fn "${fn}")`))
     }, limitMs)
-    pending.set(id, {
-      fn, startedAt: Date.now(), timer,
-      resolve: (v) => { done(); resolve(v as T) },
-      reject: (e) => { done(); reject(e) },
-    })
-    if (signal) {
-      // done() takes this listener off whenever the call settles (answer, timeout, host exit, reset), so an abort that
-      // reaches it is always for a call still waiting.
-      onAbort = () => {
-        pending.delete(id)
-        clearTimeout(timer)
-        done()
-        sendCancel()
-        reject(abortError())
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
+    pending.set(id, { fn, startedAt: Date.now(), resolve: resolve as (v: unknown) => void, reject, timer })
     try {
-      t.postMessage(route.lane ? { kind: 'call', id, fn, args, lane: route.lane } : { kind: 'call', id, fn, args })
+      t.postMessage({ kind: 'call', id, fn, args })
     } catch (err) {
       pending.delete(id)
       clearTimeout(timer)
-      done()
       reject(err as Error)
     }
-  })
-}
-
-/** The call's own outcome, or an AbortError the moment `signal` fires, whichever comes first. */
-function settleOrAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(abortError())
-    signal.addEventListener('abort', onAbort, { once: true })
-    work.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
-      (e) => { signal.removeEventListener('abort', onAbort); reject(e) },
-    )
   })
 }
 
@@ -1008,15 +851,12 @@ function scrubForWrite(content: string): { content: string; hits: number } {
   }
 }
 
-/** WPA fix round 3 (R2-M1): `route` is how the call travels. Ingest, the notes pass and the other bulk writers send
- *  `{ lane: 'background' }`, so their writes wait behind a call a person is waiting on like any bulk call; an agent's tool call,
- *  the router and a click send none, and their write never queues (Ruling 13). */
-export async function memoryWrite(input: WriteInput, route?: CallRoute): Promise<MemoryEntry> {
+export async function memoryWrite(input: WriteInput): Promise<MemoryEntry> {
   if (!input || typeof input.content !== 'string' || !input.content.trim()) {
     throw new Error('memoryWrite: content required')
   }
   const { content, hits } = scrubForWrite(input.content)
-  const entry = await call<MemoryEntry>('memoryWrite', [{ ...input, content }], route)
+  const entry = await call<MemoryEntry>('memoryWrite', [{ ...input, content }])
   // swarmMemory sets the transient `scrubbed` count when IT redacts. In host mode it never sees a
   // secret, so it reports nothing — preserve the contract by reporting what we redacted here.
   if (hits > 0 && entry && typeof entry === 'object') entry.scrubbed = hits
@@ -1025,19 +865,12 @@ export async function memoryWrite(input: WriteInput, route?: CallRoute): Promise
 
 // ── Proxied store API (all async — step 2 is an `await` insertion) ───────────────────────────────
 
-// WPA: a search or a list may carry a route (CallRoute: a cancel signal, the interactive lane); it is taken off the options here.
-export const memorySearch = (opts: SearchOptions & CallRoute): Promise<MemorySearchResult[]> => {
-  const r = routeOf<SearchOptions>(opts)
-  return call('memorySearch', [r.opts], r.route)
-}
+export const memorySearch = (opts: SearchOptions): Promise<MemorySearchResult[]> => call('memorySearch', [opts])
 export const memoryRelated = (opts: RelatedOptions): Promise<Array<MemorySearchResult & { relation?: string }>> => call('memoryRelated', [opts])
 export const memoryGraphQuery = (opts: GraphQueryOptions): Promise<Array<MemorySearchResult & { relation: string; distance: number }>> => call('memoryGraphQuery', [opts])
 export const memoryLink = (input: Parameters<typeof import('./swarmMemory').memoryLink>[0]): Promise<MemoryEdge | null> => call('memoryLink', [input])
 export const memoryFeedback = (input: { id: string; helpful?: boolean; query?: string }): Promise<{ id: string; used: number }> => call('memoryFeedback', [input])
-export const memoryList = (opts: ListOptions & CallRoute = {}): Promise<MemoryEntry[]> => {
-  const r = routeOf<ListOptions>(opts)
-  return call('memoryList', [r.opts], r.route)
-}
+export const memoryList = (opts: ListOptions = {}): Promise<MemoryEntry[]> => call('memoryList', [opts])
 export const memoryCount = (): Promise<number> => call('memoryCount', [])
 export const memoryClear = (): Promise<void> => call('memoryClear', [])
 export const memoryHasHash = (hash: string): Promise<boolean> => call('memoryHasHash', [hash])
@@ -1063,15 +896,12 @@ export const importGraphEdges = (jsonl: string): Promise<number> => call('import
 export const memoryRecentActivity = (limit = 14): Promise<ActivityRow[]> => call('memoryRecentActivity', [limit])
 export const embeddingsReady = (): Promise<boolean> => call('embeddingsReady', [])
 // v1.56.0 per-message model router (routerModel.ts), run where the embedder lives.
-// WPA fix I4: the router's caller waits on it (a 5 s deadline), so it rides the interactive lane: never queued behind background work.
-export const routerClassify = (dir: string, text: string): Promise<import('./routerModel').ClassifyResult> =>
-  call('routerClassify', [dir, text], { lane: 'interactive' })
+export const routerClassify = (dir: string, text: string): Promise<import('./routerModel').ClassifyResult> => call('routerClassify', [dir, text])
 export const routerLearn = (dir: string, text: string, label: string): Promise<boolean> => call('routerLearn', [dir, text, label])
 export const routerWarm = (dir: string): Promise<boolean> => call('routerWarm', [dir])
 export const memorySourceById = (id: string): Promise<string | undefined> => call('memorySourceById', [id])
-/** `route` as for memoryWrite: the notes pass's removals send the background lane (WPA fix round 3, R2-M1). */
-export const memoryDelete = (id: string, opts?: { keepContentHash?: boolean }, route?: CallRoute): Promise<void> =>
-  call('memoryDelete', opts ? [id, opts] : [id], route)
+export const memoryDelete = (id: string, opts?: { keepContentHash?: boolean }): Promise<void> =>
+  call('memoryDelete', opts ? [id, opts] : [id])
 export const memoryArchive = (id: string): Promise<void> => call('memoryArchive', [id])
 export const searchArchive = (query: string, limit = 20): Promise<MemoryEntry[]> => call('searchArchive', [query, limit])
 export const memoryPatchProjects = (patches: Array<{ hash: string; project: string }>): Promise<number> => call('memoryPatchProjects', [patches])
