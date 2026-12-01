@@ -1,0 +1,65 @@
+[
+ {
+  "id": "stuck-no-buttons-check",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "      if (e.buttons === 0) {\n        up()\n        return\n      }\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-buttons-check-moves",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "        up()\n        return\n",
+  "replace": "        onDrag(e.clientX - last)\n        up()\n        return\n",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-no-blur",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "    window.addEventListener('blur', up)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-no-hidden",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "    document.addEventListener('visibilitychange', hidden)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-hidden-any-state",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "if (document.visibilityState === 'hidden') up()",
+  "replace": "up()",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-blur-left-after-release",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "      window.removeEventListener('blur', up)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ },
+ {
+  "id": "stuck-hidden-left-after-release",
+  "file": "src/renderer/src/components/World/WorldPaneDivider.tsx",
+  "find": "      document.removeEventListener('visibilitychange', hidden)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldPaneDivider.test.tsx"
+  ]
+ }
+]
