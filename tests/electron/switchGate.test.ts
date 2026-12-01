@@ -2357,4 +2357,94 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     add(told('cl'))
     expect(promptRule(io, 't', 0, 'cl', lAt)).toBeNull()
   })
+
+  it('an answer counts only for the chord it follows: an earlier one, or one a new prompt came after, is none (condition 2)', async () => {
+    // The first chord answered, the second not: the first answer, still after the prompt mark, says nothing of the second.
+    let n = 0
+    const p = pwsh((line) => (n++ === 0 ? told(line) : ''))
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cla')).toEqual([true, true, false])
+    expect(gate.lastRefusal).toBe('no-buffer-report')
+    expect(p.keys).toEqual(['c', BUFFER_CHORD_KEYS, 'l', BUFFER_CHORD_KEYS])
+    // An answer with a prompt drawn after it: the line it describes is gone, so it is waited past.
+    const q = pwsh((line) => told(line) + '\r\nPS> ' + OFFERED)
+    const qgate = gateOf(q.io)
+    expect(await typeAll(qgate, 'cl')).toEqual([true, false])
+    expect(qgate.lastRefusal).toBe('no-buffer-report')
+    expect(q.keys).toEqual(['c', BUFFER_CHORD_KEYS])
+  })
+
+  it('the chord goes only while the prompt still offers it and the prediction is still there, read again after output during the ask', async () => {
+    // A prompt drawn while the OS was asked whose mark no longer offers it (";H"): the refusal as before, no chord.
+    let redrawn = false
+    let p!: Probe
+    p = pwsh(told, {
+      onAsk: (raw) => {
+        if (p.keys.length !== 1 || redrawn) return raw
+        redrawn = true
+        const rest = HISTORY.slice(1)
+        return raw + '\r\nPS> ' + HOOKED_MARK + 'c' + `${DIM}${rest}${OFF}${E}[${rest.length}D`
+      },
+    })
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(redrawn).toBe(true)
+    expect(gate.lastRefusal).toBe('after-cursor-pwsh')
+    expect(p.keys).toEqual(['c'])
+    // The prediction erased while the OS was asked: nothing after the cursor, so no chord; the key goes.
+    let erased = false
+    let q!: Probe
+    q = pwsh(told, {
+      onAsk: (raw) => {
+        if (q.keys.length !== 1 || erased) return raw
+        erased = true
+        return raw + `${E}[K`
+      },
+    })
+    const qgate = gateOf(q.io)
+    expect(await typeAll(qgate, 'cl')).toEqual([true, true])
+    expect(erased).toBe(true)
+    expect(q.keys).toEqual(['c', 'l'])
+  })
+
+  it('a prediction the prompt offers to report on is asked about at once, not waited out for the prompt report\'s ceiling first', async () => {
+    let sentAt = -1
+    let p!: Probe
+    p = pwsh((line) => {
+      sentAt = p.wiring.now()
+      return told(line)
+    })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', 'c')).toBe(true)
+    const before = p.wiring.now()
+    expect(await gate.write('shell', 'l')).toBe(true)
+    expect(sentAt).toBeGreaterThanOrEqual(before)
+    // The quiet spell (QUIET_MS) and no more: no wait for a mark that would never come.
+    expect(sentAt - before).toBeLessThan(MARK_WAIT_MS)
+  })
+
+  it('typeAtPrompt: a probe whose chord went unanswered gets no take-back, not even asked of the gate (TAKE_BACK_FUTILE)', async () => {
+    const p = probe(REPORT + 'PS> ' + OFFERED, {
+      alone: () => true,
+      shell: 'pwsh',
+      onWrite: (key, raw) => {
+        if (key === LINE_CLEAR.posix || key === BUFFER_CHORD_KEYS) return raw
+        const rest = HISTORY.startsWith(key) ? HISTORY.slice(key.length) : ''
+        return raw + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+      },
+    })
+    const gate = gateOf(p.io)
+    const asked: string[] = []
+    const counted: SwitchGate = {
+      write: (kind, data, opts) => { asked.push(data); return gate.write(kind, data, opts) },
+      proveLaunch: (until) => gate.proveLaunch(until),
+      get wrote() { return gate.wrote }, get lastAt() { return gate.lastAt }, get lastRefusal() { return gate.lastRefusal },
+      get typed() { return gate.typed }, get left() { return gate.left },
+    }
+    const r = await typeAtPrompt(p.io, 'probe', 'posix', HISTORY, 0, Infinity, false, counted, {})
+    expect(r).toEqual({ outcome: 'unauthorized', refusal: 'no-buffer-report', left: HISTORY.slice(0, ECHO_PROBE_CHARS) })
+    // The probe went, then the chord for the line clear after it, unanswered; a take-back would only send it again.
+    expect(p.keys).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), BUFFER_CHORD_KEYS])
+    expect(asked).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), LINE_CLEAR.posix])
+  })
 })
