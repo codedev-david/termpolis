@@ -1090,8 +1090,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // scissor at the box, and the camera's projection widened by a view offset so the box's part shows the box's own
   // view; the label pass and everything else see the plain camera (the offset is cleared after the draw).
   let dgFull = 0
-  ;(globalThis as unknown as { __dgPrealloc: (w: number) => string }).__dgPrealloc = (w: number): string => {
+  let dgFullMode = 'clear' // 'clear': the unused strip of every target cleared each frame, the box scissored; 'draw': no scissor, the strip drawn (the view offset's real continuation)
+  ;(globalThis as unknown as { __dgPrealloc: (w: number, mode?: string) => string }).__dgPrealloc = (w: number, mode?: string): string => {
     const full = Math.max(width, Math.round(w))
+    dgFullMode = mode === 'draw' ? 'draw' : 'clear'
     const t0 = performance.now()
     breakChain()
     renderer.setSize(full, height, false)
@@ -1116,14 +1118,23 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function dgApplyFull(): void {
     if (dgFull === 0) return
     const frac = Math.min(1, width / dgFull)
+    const sc = dgFullMode === 'clear'
     renderer.setViewport(0, 0, dgFull, height)
     renderer.setScissor(0, 0, width, height)
-    renderer.setScissorTest(true)
+    renderer.setScissorTest(sc)
+    const prior = renderer.getRenderTarget()
     dgTargets((t) => {
       t.viewport.set(0, 0, t.width, t.height)
       t.scissor.set(0, 0, Math.max(1, Math.ceil(t.width * frac)), t.height)
-      t.scissorTest = true
+      t.scissorTest = false
+      if (sc) {
+        // The unused strip never keeps an earlier, wider frame's texels: every target cleared whole, each frame.
+        renderer.setRenderTarget(t)
+        renderer.clear(true, true, true)
+        t.scissorTest = true
+      }
     })
+    renderer.setRenderTarget(prior)
     camera.setViewOffset(width, height, 0, 0, dgFull, height)
   }
   function dgFitTo(cssW: number, sc: boolean): void {
@@ -1183,7 +1194,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function dgArmResize(): void {
     const g = globalThis as unknown as DgArmG
     if (!g.__dgHold || !g.__dgArm || g.__dgArm === 'release') return
-    if (g.__dgArm === 'full' && dgFull > 0 && width <= dgFull && height === shown.height) {
+    if ((g.__dgArm === 'full' || g.__dgArm === 'fulldraw') && dgFull > 0 && width <= dgFull && height === shown.height) {
       renderer.domElement.style.width = `${dgFull}px`
       return
     }
