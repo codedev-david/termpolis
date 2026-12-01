@@ -3822,6 +3822,21 @@ describe('detectorStart: each detector looks back for its own opener', () => {
     expect(detectorStart(long.text, long.from, 1)).toBe(k - 4096)
   })
 
+  it('pin: a PRIVATE KEY that starts at the last place the search looks, the cut + 63, is found: the start is 64 before it, not the BEGIN line above (FLAKES R12)', () => {
+    // the edge text with one dot fewer, so its PRIVATE KEY string moves from the cut + 64 (just
+    // outside the search) to the cut + 63 (its last place): the last one found, so it wins
+    const edge = atEdge(keyLines(1))
+    const from = edge.from
+    const text = edge.text.slice(0, from + 63) + edge.text.slice(from + 64)
+    expect(edge.head).not.toMatch(/kty|RSAKeyValue/)
+    expect(text.indexOf('PRIVATE KEY', from)).toBe(from + 63)
+    expect(text.indexOf('PRIVATE KEY') - 64).toBeLessThan(from - 1) // the BEGIN line's: its reach is earlier
+    expect(text[from - 1]).toBe('.') // no base64 run reaches back past the cut
+    expect(detectorStart(text, from, 1)).toBe(from - 1)
+    // with no lookback at all, the 64 before it is what reaches past the cut
+    expect(detectorStart(text, from, 0)).toBe(from - 1)
+  })
+
   it('pin: over 3000 seeds, the BEGIN line at the edge is always found, and the start is the nearest reach of the openers in the text (FLAKES R12)', () => {
     let plain = 0
     let withKty = 0
