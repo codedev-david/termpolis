@@ -262,10 +262,29 @@ async function shoot(name: string): Promise<void> {
  * same one sent again is ignored: clear it, then set it.
  */
 async function reEmulate(): Promise<void> {
-  if (current && (await sizeNow(current)) !== 'ok') {
+  if (!current) return
+  if ((await sizeNow(current)) !== 'ok') {
     await cdp.send('Emulation.clearDeviceMetricsOverride')
     await emulate(current)
   }
+  await ratioHeard(current)
+}
+
+/**
+ * The screenshot's own ratio and the override's back again are a change of the resolution media query, which the map's
+ * renderer hears (onRatio, which wakes the loop and so ends a rest) only at the page's next rendering step, whether or
+ * not the window still read the old ratio when the screenshot was done (macOS CI-1 46602394744: the rest read at frame
+ * 169 after a screenshot ended at frame 170). So the window's ratio is `v`'s again, then two frames' callbacks, after
+ * which the rendering step that reported the change has run: a rest read after this is never ended by the screenshot.
+ */
+async function ratioHeard(v: Viewport): Promise<void> {
+  await expect
+    .poll(() => page.evaluate((d) => (Math.abs(devicePixelRatio - d) < 0.01 ? 'ok' : `${devicePixelRatio}`), v.dpr), {
+      message: `the window's pixel ratio is ${v.name}'s ${v.dpr} again after the screenshot`,
+      timeout: 10_000 * frameCost(v),
+    })
+    .toBe('ok')
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 }
 
 /** When the test started, for settleBudget. */
@@ -363,6 +382,7 @@ async function openPane(): Promise<void> {
 async function settled(compileMs = 120_000): Promise<void> {
   await expect(page.locator('[data-testid="world-canvas-host"] canvas')).toBeVisible({ timeout: compileMs })
   await expect(page.locator('[data-testid="world-canvas-host"]')).toHaveCSS('visibility', 'visible', { timeout: compileMs })
+  await watchWakes()
   // #31: a change runs on the wall clock (RISE_MS, PULSE_MS, FADE_MS: 1.2 s at most) and ends on the first frame drawn
   // after it, so a count held open longer means either no frame was drawn (paused, hidden, the GPU still busy) or newer
   // worlds kept starting changes. Each look records the count with the frames drawn and shown, and the test's
@@ -440,9 +460,66 @@ async function settled(compileMs = 120_000): Promise<void> {
   }
   await still('the world', holds)
   await holds()
-  const why = broke ? (broke.held ? `held off by ${broke.held}` : `a rest of its own began at frame ${broke.at}`) : ''
-  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}: ${why} (something moved the camera or a name after it came to rest)`).toBeNull()
+  const ended = await page.evaluate((from) => {
+    const w = window as unknown as { __e2eWakes?: { log: Array<{ what: string; frame: number }>; stop: () => void } }
+    const seen = (w.__e2eWakes?.log ?? []).filter((x) => x.frame >= from).map((x) => `${x.what} after frame ${x.frame}`)
+    w.__e2eWakes?.stop()
+    delete w.__e2eWakes
+    return seen
+  }, at?.at ?? 0)
+  const cause = ended.length > 0 ? `ended by ${ended.join(', ')}` : 'ended by nothing the page saw (no pixel-ratio change, resize, or pointer or wheel on the map): the renderer woke itself'
+  const why = broke ? (broke.held ? `then held off by ${broke.held}` : `then a rest of its own began at frame ${broke.at}`) : ''
+  expect(broke, `the framing's rest from frame ${at?.at} ended at frame ${broke?.frames}, ${cause}; ${why}`).toBeNull()
 }
+
+/**
+ * Records on the page, until settled reads it, whatever the page sees that wakes the map's renderer and so ends a rest:
+ * a change of the resolution media query (the renderer's onRatio), a window resize, its host's resize (its
+ * ResizeObserver), a pointer or wheel on the map. Each with the frames drawn when it came, so settled's failure names
+ * what ended the rest, or says the page saw nothing (the renderer woke itself).
+ */
+const watchWakes = (): Promise<void> =>
+  page.evaluate(() => {
+    type Wakes = { log: Array<{ what: string; frame: number }>; stop: () => void }
+    const w = window as unknown as { __e2eWakes?: Wakes; __termpolis_world?: { drawn(): { frames: number } } }
+    w.__e2eWakes?.stop()
+    const log: Wakes['log'] = []
+    const note = (what: string): void => { log.push({ what, frame: w.__termpolis_world?.drawn().frames ?? -1 }) }
+    let q: MediaQueryList | null = null
+    let dpr = devicePixelRatio
+    function arm(): void {
+      q?.removeEventListener('change', onRatio)
+      dpr = devicePixelRatio
+      q = matchMedia(`(resolution: ${dpr}dppx)`)
+      q.addEventListener('change', onRatio)
+    }
+    function onRatio(): void {
+      note(`a pixel-ratio change from ${dpr} to ${devicePixelRatio} (the renderer's onRatio)`)
+      arm()
+    }
+    arm()
+    const onResize = (): void => note(`a window resize to ${innerWidth}x${innerHeight}`)
+    addEventListener('resize', onResize)
+    const host = document.querySelector<HTMLElement>('[data-testid="world-canvas-host"]')
+    let observed = false // an observer reports the size it finds first: not a change
+    const ro = new ResizeObserver(() => {
+      if (observed) note(`the map's host resized to ${host?.clientWidth}x${host?.clientHeight}`)
+      observed = true
+    })
+    if (host) ro.observe(host)
+    const kinds = ['pointerdown', 'pointermove', 'wheel']
+    const onInput = (e: Event): void => note(`a ${e.type} on the map`)
+    for (const k of kinds) host?.addEventListener(k, onInput, { capture: true, passive: true })
+    w.__e2eWakes = {
+      log,
+      stop: () => {
+        q?.removeEventListener('change', onRatio)
+        removeEventListener('resize', onResize)
+        ro.disconnect()
+        for (const k of kinds) host?.removeEventListener(k, onInput, { capture: true })
+      },
+    }
+  })
 
 /** Whether the stored world of `root` is still the first map drawn from the file listing (or no world yet): a
  *  repository past the host's first-map size (Termpolis itself) is drawn that way first, with its "Still reading the
