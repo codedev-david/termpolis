@@ -44,7 +44,7 @@ function register(): void {
       outputFrom: (id, from) => term.io().outputFrom(id, from),
       end: (id) => term.io().end(id),
       size: () => ({ cols: 80, rows: 24 }),
-      write: (id, data) => term.io().write(id, data),
+      write: (id, data) => term.io().write(id, data), lastWrite: (id) => term.io().lastWrite?.(id) ?? null,
       sleep: (ms) => term.io().sleep(ms),
       now: () => term.clock,
       shellAlone: async (id) => (await term.io().shellAlone?.(id)) ?? null,
