@@ -43,7 +43,7 @@ import { createWorldProbe, persistenceSnapshot, rootsNow, type WorldProbe, type 
 
 attachRendererLogOnFailure()
 
-/** The OF-3 capture (diagnosis only): a no-op unless TERMPOLIS_E2E_OF3_CAPTURE=1, which only the macOS Lumopolis job sets. */
+/** The OF-3 capture (a standing guard): a no-op unless TERMPOLIS_E2E_OF3_CAPTURE=1, which only the macOS Lumopolis job sets. */
 const worldProbe = createWorldProbe()
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'

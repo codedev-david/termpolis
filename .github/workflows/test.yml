@@ -922,9 +922,9 @@ jobs:
         timeout-minutes: 50
         env:
           RESPONSIVE_REDUCED: '1'
-          # OF-3 capture, diagnosis only, here and nowhere else (e2e/helpers/worldProbe.ts): world-platform's first
+          # OF-3 capture, a standing guard, here and nowhere else (e2e/helpers/worldProbe.ts): world-platform's first
           # open fails at 20 s with a dump, Try again's outcome and, when its retry stalls too, one extra launch.
-          # It comes out once OF-3's cause is fixed.
+          # OF-3's cause is not known yet, so every push watches for the next natural stall and keeps its evidence.
           TERMPOLIS_E2E_OF3_CAPTURE: '1'
         run: npx playwright test e2e/world --reporter=list
       - name: Upload Lumopolis screenshots
