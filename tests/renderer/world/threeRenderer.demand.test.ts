@@ -789,6 +789,22 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  it('a looping view that turns dear holds at its second dear frame, and its loop then asks for no frame at all', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 40
+    const r = idle(DEFAULT_OPTS) // cheap: the looping motions alone, at softwareLoopGap's pace, never sleeping
+    drawnOver(r, 1600)
+    expect(r.motionState().loopsHeld).toBe(false)
+    expect(h.frames.pending()).toBe(1)
+    gpu.fences.signalAfter = 600
+    // At most: the looping frame in flight, then one its cost over the share later; the second dear one holds.
+    expect(drawnOver(r, 8000)).toBeLessThanOrEqual(2)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(h.frames.pending()).toBe(0)
+    r.dispose()
+  })
+
   it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
