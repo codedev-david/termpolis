@@ -40,7 +40,7 @@ import {
   type KeySpan,
 } from '../../src/main/keyMaterial'
 import { COST_SHAPES, within } from './fixtures/costShapes'
-import { JOIN, T1_JOININGS, armor, der, ecKeyOf, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, wrap, type Format, type KeySet } from './fixtures/freshKeys'
+import { JOIN, T1_JOININGS, armor, der, ecKeyOf, leakedWindows, makeKeys, opensshEd25519, pgpPhotoExport, pgpRsaBody, secretLinesOf, shownWhole, ssh2Key, standIn, STAND_IN_SEED, wrap, type Format, type KeySet } from './fixtures/freshKeys'
 
 // Several tests here screen a key in every joining at every cut offset, or 200 trials of 22 kinds of text: 10 to 15 s each on a quiet
 // laptop, 3 to 5 times that under coverage, and 30 to 60 s beside the rest of the suite (two of them failed on the default 30 s). A
@@ -733,8 +733,11 @@ describe('T2 K3: an OpenVPN static key is lines of exactly 32 hex digits, and no
     // The header named in a sentence or a table, and 512 hex digits later in the same 2 KB that are not a key: an RSA-2048 modulus
     // (`openssl x509 -noout -modulus`), a signature, four SHA-512 digests glued, an `xxd -p -c 256` dump, a fingerprint.
     const hex = (n: number): string => randomBytes(n).toString('hex')
-    const modulus = (generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'jwk' }) as { n: string }).n
-    const modHex = Buffer.from(modulus, 'base64url').toString('hex').toUpperCase()
+    // (an RSA-2048 modulus's digits: 256 bytes, the top bit set, from this file's seeded stream. A fresh modulus held nine equal
+    // digits about once in 10^7 runs, and the run was then judged by that, not by where it stands: FLAKES R14b)
+    const modBytes = randomBytes(256)
+    modBytes[0] |= 0x80
+    const modHex = modBytes.toString('hex').toUpperCase()
     expect(modHex.length).toBe(512)
     const docs: Record<string, string> = {
       'a modulus after a sentence naming the header': `ta.key starts with ${HEADER}\n\n$ openssl x509 -in server.crt -noout -modulus\nModulus=${modHex}\n`,
@@ -2532,7 +2535,7 @@ describe("what the round-0 leaks review found crossing: a short last line, a cut
   })
 
   it('F-ROTATION: a key rotated in a git diff, the new one an Ed25519 key or with its first line shared, goes too', () => {
-    const other = makeKeys()
+    const other = makeKeys('other openssh')
     /** A unified diff of a key file from `a` to `b`, the lines they share as context. */
     const diff = (a: string[], b: string[]): string => {
       let i = 0
@@ -2759,7 +2762,7 @@ describe("the round-1 rules at their edges", () => {
   })
 
   it("a DSA key rotated in a diff: the new key's lines under the old block go with it, END line and all", () => {
-    const other = makeKeys()
+    const other = makeKeys('other dsa')
     const a = K.F.dsa
     const b = other.F.dsa
     const diff = ['--- a/k', '+++ b/k', '@@ -1 +1 @@', ` ${a[0]}`, ...a.slice(1, -1).map((l) => `-${l}`), ...b.slice(1, -1).map((l) => `+${l}`), ` ${a[a.length - 1]}`].join('\n')
@@ -3456,6 +3459,30 @@ describe('looksRandom and placeholderWhy', () => {
     expect(looksRandom('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')).toBe(false) // a sequence
     expect(looksRandom('AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'.split('').reverse().join('') + '+/')).toBe(false)
     expect(looksRandom('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/'.repeat(2))).toBe(false) // repeated trigrams
+  })
+
+  it('the stand-in bytes of the key fixtures look random under their seed', () => {
+    // FLAKES R14b: freshKeys' stand-ins (an ssh.com blob, DSA integers, a PuTTY key's lines, 3DES ciphertext) are seeded. Under a
+    // seed that gives one a run of six equal characters, the screen rightly passes it as no key and a test fails on a fake miss,
+    // so the seed is held to this: each body as the screen reads it, of every key set a test makes, looks random.
+    const bodyOf = (lines: string[], from: number): string => lines.slice(from, -1).join('')
+    for (const name of ['K', 'other openssh', 'other dsa']) {
+      const k = makeKeys(name)
+      const at = k.ppk.findIndex((l) => l.startsWith('Private-Lines:'))
+      const bodies: Record<string, string> = {
+        ssh2: bodyOf(k.F.ssh2, 2),
+        dsa: bodyOf(k.F.dsa, 1),
+        'ppk public': k.ppk.slice(4, at).join(''),
+        'ppk private': k.ppk.slice(at + 1, -1).join(''),
+      }
+      for (const [what, body] of Object.entries(bodies)) expect(looksRandom(body), `${STAND_IN_SEED}: ${name} ${what}`).toBe(true)
+    }
+    // ssh2Key's 3DES blob follows the fresh key's size: every size a 1024- or 2048-bit key gives
+    for (const [bits, lo, hi] of [[1024, 440, 496], [2048, 896, 944]]) {
+      for (let size = lo; size <= hi; size += 8) {
+        expect(looksRandom(standIn(`ssh2Key 3des-cbc ${bits}`, size).toString('base64')), `${STAND_IN_SEED}: 3des ${bits} ${size}`).toBe(true)
+      }
+    }
   })
 
   it('names why a value is a placeholder, and passes random ones', () => {
