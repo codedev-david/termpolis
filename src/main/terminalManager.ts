@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 import * as pty from 'node-pty'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
@@ -387,7 +388,7 @@ export function spawnTerminal(
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
+  proc.onData((chunk) => { tqEv('data', id, chunk); coalescer.push(marks.push(chunk)) })
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
