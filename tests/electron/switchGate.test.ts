@@ -2261,9 +2261,12 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     // A title set while the OS was asked (it draws nothing): that try is void, the next one sends the chord.
     let titled = false
     let q!: Probe
+    let qAsks = 0
     q = pwsh(told, {
       onAsk: (raw) => {
-        if (q.keys.length !== 1 || titled) return raw
+        if (q.keys.length !== 1) return raw
+        qAsks++
+        if (titled) return raw
         titled = true
         return raw + `${E}]0;title\x07`
       },
@@ -2272,6 +2275,14 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     expect(await typeAll(qgate, 'cl')).toEqual([true, true])
     expect(titled).toBe(true)
     expect(q.keys).toEqual(['c', BUFFER_CHORD_KEYS, 'l'])
+    // Asked again: the OS is asked once more before the chord than where nothing came while it was asked (HOLD-C R8 mutant k13).
+    let still!: Probe
+    let stillAsks = 0
+    still = pwsh(told, { onAsk: (raw) => { if (still.keys.length === 1) stillAsks++; return raw } })
+    expect(await typeAll(gateOf(still.io), 'cl')).toEqual([true, true])
+    expect(still.keys).toEqual(['c', BUFFER_CHORD_KEYS, 'l'])
+    expect(stillAsks).toBeGreaterThan(0)
+    expect(qAsks).toBe(stillAsks + 1)
   })
 
   it('an answer that is not the draft\'s end: \'screen-mismatch\', and nothing typed', async () => {
@@ -2498,5 +2509,39 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     // only send it again.
     expect(p.keys).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), BUFFER_CHORD_KEYS])
     expect(asked).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), '\x7f'.repeat(ECHO_PROBE_CHARS)])
+  })
+
+  it('typeAtPrompt: the rest of the line refused for no answer to its chord gets no take-back either: \'no-buffer-report\' is futile for any key (TAKE_BACK_FUTILE)', async () => {
+    // The Enter, a fresh prompt that offers the chord, the first part typed at it with a prediction after it; the rest of the line
+    // then needs the chord, which PowerShell never answers. The key refused is no take-back, so only TAKE_BACK_FUTILE keeps a
+    // take-back from being asked of the gate: it would meet the same unanswered chord (HOLD-C R8 mutant k18).
+    let line = ''
+    const p = probe(REPORT + 'PS> ' + OFFERED, {
+      alone: () => true,
+      shell: 'pwsh',
+      onWrite: (key, raw) => {
+        if (key === BUFFER_CHORD_KEYS) return raw
+        if (key === '\r') {
+          line = ''
+          return raw + '\r\n' + REPORT + 'PS> ' + OFFERED
+        }
+        line += key
+        const rest = HISTORY.startsWith(line) ? HISTORY.slice(line.length) : ''
+        return raw + key + (rest ? `${DIM}${rest}${OFF}${E}[${rest.length}D` : '')
+      },
+    })
+    const gate = gateOf(p.io)
+    const asked: string[] = []
+    const counted: SwitchGate = {
+      write: (kind, data, opts) => { asked.push(data); return gate.write(kind, data, opts) },
+      proveLaunch: (until) => gate.proveLaunch(until),
+      get wrote() { return gate.wrote }, get lastAt() { return gate.lastAt }, get lastRefusal() { return gate.lastRefusal },
+      get typed() { return gate.typed }, get left() { return gate.left },
+    }
+    const first = HISTORY.slice(0, ECHO_PROBE_CHARS)
+    const r = await typeAtPrompt(p.io, 'probe', 'posix', HISTORY, 0, Infinity, true, counted, {})
+    expect(r).toMatchObject({ outcome: 'unauthorized', refusal: 'no-buffer-report' })
+    expect(p.keys).toEqual(['\r', first, BUFFER_CHORD_KEYS])
+    expect(asked).toEqual(['\r', first, HISTORY.slice(ECHO_PROBE_CHARS)])
   })
 })
