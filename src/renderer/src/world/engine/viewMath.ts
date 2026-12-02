@@ -493,7 +493,7 @@ export const MAX_FRAME_DT = 0.25
 
 /**
  * A frame's step in seconds, from the clock's delta: never negative, cut only at `max` (MAX_FRAME_DT; drawn in
- * software, SOFTWARE_FRAME_DT, since the looping motions there are drawn up to SOFTWARE_LOOP_MAX_MS apart on purpose).
+ * software, SOFTWARE_FRAME_DT, since frames there come as far apart as the GPU takes to finish one).
  */
 export function frameStep(delta: number, max = MAX_FRAME_DT): number {
   return Math.min(Math.max(0, delta), max)
@@ -518,10 +518,29 @@ export const SOFTWARE_LOOP_MS = 100
 export const SOFTWARE_LOOP_SHARE = 0.25
 
 /**
- * The longest time between two looping frames in software, however long one took once the GPU has finished it: the
- * motions still move twice a second.
+ * The longest time between two looping frames in software. A frame dearer than its share of it (SOFTWARE_LOOP_HOLD_MS)
+ * holds the looping motions instead: a still picture, not a slideshow that breaks the share.
  */
 export const SOFTWARE_LOOP_MAX_MS = 500
+
+/**
+ * The dearest frame the looping motions may keep in software, SOFTWARE_LOOP_SHARE of SOFTWARE_LOOP_MAX_MS: past it they
+ * could only move less than twice a second or take more than the share. At the Termpolis repository's line card on
+ * the Windows runners each frame took the GPU process 555 to 690 ms; with the gap capped at SOFTWARE_LOOP_MAX_MS the
+ * next was drawn as soon as the last was finished, the GPU process ran at 95% for minutes, and screenshots and clicks
+ * waited up to 20 s behind it. SOFTWARE_LOOP_HOLD_FRAMES such frames in a row hold the looping motions where they stand
+ * (as reduced motion does, without putting them at rest), and only a change is drawn; one spike alone holds nothing.
+ */
+export const SOFTWARE_LOOP_HOLD_MS = SOFTWARE_LOOP_MAX_MS * SOFTWARE_LOOP_SHARE
+
+/** How many frames in a row dearer than SOFTWARE_LOOP_HOLD_MS hold the looping motions. */
+export const SOFTWARE_LOOP_HOLD_FRAMES = 2
+
+/**
+ * A held view's looping motions move again after a frame that took the GPU this long or less: below the hold's
+ * SOFTWARE_LOOP_HOLD_MS, so fence reads a screen frame late (they are read once a frame) never flip it on and off.
+ */
+export const SOFTWARE_LOOP_RESUME_MS = 100
 
 /**
  * Drawn in software, no frame (a change's or the looping motions') is drawn while the GPU is still drawing the last
@@ -533,16 +552,46 @@ export const SOFTWARE_LOOP_MAX_MS = 500
  */
 export const SOFTWARE_FENCE_MAX_MS = 10_000
 
-/** The longest frame step drawn in software: the longest wait between looping frames, and a spike's MAX_FRAME_DT. */
-export const SOFTWARE_FRAME_DT = SOFTWARE_LOOP_MAX_MS / 1000 + MAX_FRAME_DT
+/**
+ * The longest frame step drawn in software: the longest a frame waits for the last one's fence, and a spike's
+ * MAX_FRAME_DT. A held view draws only its changes, each as far apart as the GPU takes, and its eases keep wall time.
+ */
+export const SOFTWARE_FRAME_DT = SOFTWARE_FENCE_MAX_MS / 1000 + MAX_FRAME_DT
 
 /**
  * The time from one looping frame in software to the next, from how long the GPU took to finish the last one
  * (`costMs`, from the frame drawn to its fence signalled): at least SOFTWARE_LOOP_MS, so a cheap city keeps that pace,
- * and at most SOFTWARE_LOOP_MAX_MS.
+ * and the frame's cost over SOFTWARE_LOOP_SHARE up to SOFTWARE_LOOP_HOLD_MS. A dearer frame has no next looping frame
+ * (Infinity): its share would put it more than SOFTWARE_LOOP_MAX_MS away, and the looping motions hold (softwareLoopPace).
  */
 export function softwareLoopGap(costMs: number): number {
-  return Math.min(SOFTWARE_LOOP_MAX_MS, Math.max(SOFTWARE_LOOP_MS, costMs / SOFTWARE_LOOP_SHARE))
+  if (costMs > SOFTWARE_LOOP_HOLD_MS) return Infinity
+  return Math.max(SOFTWARE_LOOP_MS, costMs / SOFTWARE_LOOP_SHARE)
+}
+
+/**
+ * The looping motions' pace drawn in software: the time to the next looping frame (`gap`), how many frames in a row
+ * were dearer than SOFTWARE_LOOP_HOLD_MS (`slow`), and whether the looping motions are held (`held`).
+ */
+export interface LoopPace { gap: number; slow: number; held: boolean }
+
+/** The pace before any frame's cost is known (and on a context that has no fences). */
+export const LOOP_PACE: LoopPace = { gap: SOFTWARE_LOOP_MS, slow: 0, held: false }
+
+/**
+ * The pace after a frame that took the GPU `costMs` (one read after the loop slept measures the sleep, and is never
+ * passed in). A frame dearer than SOFTWARE_LOOP_HOLD_MS: the SOFTWARE_LOOP_HOLD_FRAMES-th in a row holds the looping
+ * motions (no next looping frame); one alone waits its own cost over the share, so the next shows whether the view
+ * stays this dear, and the share is kept either way. A cheaper frame keeps softwareLoopGap's pace, and one of
+ * SOFTWARE_LOOP_RESUME_MS or less lets held motions move again.
+ */
+export function softwareLoopPace(last: LoopPace, costMs: number): LoopPace {
+  if (costMs > SOFTWARE_LOOP_HOLD_MS) {
+    const slow = last.slow + 1
+    const held = last.held || slow >= SOFTWARE_LOOP_HOLD_FRAMES
+    return { gap: held ? Infinity : costMs / SOFTWARE_LOOP_SHARE, slow, held }
+  }
+  return { gap: softwareLoopGap(costMs), slow: 0, held: last.held && costMs > SOFTWARE_LOOP_RESUME_MS }
 }
 
 /**

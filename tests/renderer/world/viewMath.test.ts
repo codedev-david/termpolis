@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -773,10 +773,13 @@ describe('frame-rate independent easing', () => {
     expect(frameStep(5)).toBe(MAX_FRAME_DT)
     expect(MAX_FRAME_DT).toBe(0.25)
     expect(frameStep(-0.01)).toBe(0)
-    // Drawn in software the looping motions wait up to SOFTWARE_LOOP_MAX_MS: that step is kept, and a spike after it cut.
-    expect(SOFTWARE_FRAME_DT).toBe(0.75)
+    // Drawn in software a frame waits up to SOFTWARE_FENCE_MAX_MS for the last one's fence (a held view's changes come
+    // as far apart as the GPU takes): that step is kept, and a spike after it cut.
+    expect(SOFTWARE_FRAME_DT).toBe(10.25)
+    expect(SOFTWARE_FRAME_DT).toBe(SOFTWARE_FENCE_MAX_MS / 1000 + MAX_FRAME_DT)
     expect(frameStep(0.5, SOFTWARE_FRAME_DT)).toBe(0.5)
-    expect(frameStep(5, SOFTWARE_FRAME_DT)).toBe(SOFTWARE_FRAME_DT)
+    expect(frameStep(0.7, SOFTWARE_FRAME_DT)).toBe(0.7)
+    expect(frameStep(30, SOFTWARE_FRAME_DT)).toBe(SOFTWARE_FRAME_DT)
   })
 })
 
@@ -801,6 +804,7 @@ describe('softwareRenderer', () => {
   it('spaces the looping frames in software so the GPU spends at most a quarter of the time on them, between 100 and 500 ms', () => {
     expect(SOFTWARE_LOOP_SHARE).toBe(0.25)
     expect(SOFTWARE_LOOP_MAX_MS).toBe(500)
+    expect(SOFTWARE_LOOP_HOLD_MS).toBe(125)
     // A cheap city (or a frame finished by the next screen frame) keeps the 100 ms pace.
     expect(softwareLoopGap(0)).toBe(SOFTWARE_LOOP_MS)
     expect(softwareLoopGap(16)).toBe(SOFTWARE_LOOP_MS)
@@ -808,9 +812,13 @@ describe('softwareRenderer', () => {
     // A frame of 60 or 100 ms: one every 240 or 400 ms.
     expect(softwareLoopGap(60)).toBe(240)
     expect(softwareLoopGap(100)).toBe(400)
-    // The Termpolis repository's city on a 4-core runner (150 to 200 ms a frame), or slower: still two a second.
-    expect(softwareLoopGap(150)).toBe(SOFTWARE_LOOP_MAX_MS)
-    expect(softwareLoopGap(5000)).toBe(SOFTWARE_LOOP_MAX_MS)
+    // The dearest frame the share allows twice a second: 500 ms apart.
+    expect(softwareLoopGap(SOFTWARE_LOOP_HOLD_MS)).toBe(SOFTWARE_LOOP_MAX_MS)
+    // Dearer (the Termpolis repository's city on a 4-core runner, 150 to 200 ms a frame, or its line card on Windows,
+    // 555 to 690 ms): no next looping frame. The looping motions hold (softwareLoopPace).
+    expect(softwareLoopGap(SOFTWARE_LOOP_HOLD_MS + 0.25)).toBe(Infinity)
+    expect(softwareLoopGap(150)).toBe(Infinity)
+    expect(softwareLoopGap(5000)).toBe(Infinity)
   })
 
   // WINFRAME (world-visual 3 on the Windows runners): at the Termpolis repository's line card each looping frame took
@@ -821,6 +829,54 @@ describe('softwareRenderer', () => {
     const over: number[] = []
     for (let cost = 1; cost <= 5000; cost += 0.25) if (!(cost <= SOFTWARE_LOOP_SHARE * softwareLoopGap(cost))) over.push(cost)
     expect({ count: over.length, first: over.slice(0, 3) }).toEqual({ count: 0, first: [] })
+  })
+
+  /** The pace after these frames' costs, from LOOP_PACE. */
+  const paceAfter = (costs: number[], from: LoopPace = LOOP_PACE): LoopPace => costs.reduce(softwareLoopPace, from)
+
+  it('holds the looping motions after SOFTWARE_LOOP_HOLD_FRAMES frames in a row dearer than SOFTWARE_LOOP_HOLD_MS, never after one', () => {
+    expect(LOOP_PACE).toEqual({ gap: SOFTWARE_LOOP_MS, slow: 0, held: false })
+    expect(SOFTWARE_LOOP_HOLD_FRAMES).toBe(2)
+    // One dear frame alone: no hold, and the next looping frame waits that frame's cost over the share (the share kept).
+    expect(paceAfter([600])).toEqual({ gap: 600 / SOFTWARE_LOOP_SHARE, slow: 1, held: false })
+    expect(paceAfter([SOFTWARE_LOOP_HOLD_MS + 1])).toEqual({ gap: (SOFTWARE_LOOP_HOLD_MS + 1) / SOFTWARE_LOOP_SHARE, slow: 1, held: false })
+    // The second in a row holds: no next looping frame.
+    expect(paceAfter([600, 555])).toEqual({ gap: Infinity, slow: 2, held: true })
+    expect(paceAfter([130, 130])).toMatchObject({ held: true })
+    // A frame at the hold's cost or cheaper between two dear ones: not in a row.
+    expect(paceAfter([600, SOFTWARE_LOOP_HOLD_MS, 600])).toEqual({ gap: 600 / SOFTWARE_LOOP_SHARE, slow: 1, held: false })
+    expect(paceAfter([600, 40, 600])).toMatchObject({ slow: 1, held: false })
+    // Cheap frames keep softwareLoopGap's pace.
+    expect(paceAfter([60])).toEqual({ gap: 240, slow: 0, held: false })
+    expect(paceAfter([SOFTWARE_LOOP_HOLD_MS])).toEqual({ gap: SOFTWARE_LOOP_MAX_MS, slow: 0, held: false })
+  })
+
+  it('lets held looping motions move again only after a frame of SOFTWARE_LOOP_RESUME_MS or less', () => {
+    expect(SOFTWARE_LOOP_RESUME_MS).toBe(100)
+    const held = paceAfter([600, 600])
+    // Still dear, or between the two bounds: held (fence reads a screen frame late never flip it on and off).
+    expect(paceAfter([700, 5000], held)).toMatchObject({ held: true, gap: Infinity })
+    expect(paceAfter([SOFTWARE_LOOP_HOLD_MS], held)).toMatchObject({ held: true, slow: 0 })
+    expect(paceAfter([SOFTWARE_LOOP_RESUME_MS + 0.25], held)).toMatchObject({ held: true })
+    expect(paceAfter([110, 120, 110], held)).toMatchObject({ held: true })
+    // A frame of SOFTWARE_LOOP_RESUME_MS or less: moving again, at softwareLoopGap's pace.
+    expect(paceAfter([SOFTWARE_LOOP_RESUME_MS], held)).toEqual({ gap: 400, slow: 0, held: false })
+    expect(paceAfter([16], held)).toEqual({ gap: SOFTWARE_LOOP_MS, slow: 0, held: false })
+    // Once moving again, one dear frame alone holds nothing.
+    expect(paceAfter([50, 600], held)).toMatchObject({ held: false, slow: 1 })
+  })
+
+  it('keeps the share at every cost, held or not', () => {
+    const over: string[] = []
+    for (const from of [LOOP_PACE, paceAfter([600]), paceAfter([600, 600]), paceAfter([110], paceAfter([600, 600]))]) {
+      for (let cost = 1; cost <= 5000; cost += 0.5) {
+        const p = softwareLoopPace(from, cost)
+        // Held: no looping frame at all; else the next waits at least the frame's cost over the share.
+        if (!p.held && !(cost <= SOFTWARE_LOOP_SHARE * p.gap)) over.push(`${JSON.stringify(from)} ${cost}`)
+        if (p.held && p.gap !== Infinity && cost > SOFTWARE_LOOP_HOLD_MS) over.push(`held ${cost}`)
+      }
+    }
+    expect(over.slice(0, 3)).toEqual([])
   })
 })
 

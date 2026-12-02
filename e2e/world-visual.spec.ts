@@ -1121,6 +1121,7 @@ test.describe.serial('Lumopolis draws what the spec describes', () => {
       return JSON.stringify(res.data?.buildings.map((b) => [b.id, b.status, b.members]))
     }, fixtures.find((f) => f.label === 'motion')!.dir)
     // Drawn in software the looping motions are drawn up to SOFTWARE_LOOP_MAX_MS (500 ms) apart: wait for the next one.
+    // (This small city costs the GPU about 50 ms a frame, far under SOFTWARE_LOOP_HOLD_MS: its motions are never held.)
     await expect.poll(async () => (await visual()).ringAngle, { timeout: 5000, message: `no ring turns: ${statuses}` }).toBeGreaterThan(a)
   })
 
