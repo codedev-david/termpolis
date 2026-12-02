@@ -3145,6 +3145,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * view's area or a part that jumps, as with reduced motion): the next that does neither is the map at rest.
    */
   let wasMoving = false
+  /** Frames the last wake still has to settle: held, they are drawn although the last frame drawn was looping (it came
+   *  just before the hold, whose fence it brought). Read only then: a held frame is never looping. */
+  let settleLeft = 0
   let drawnAt = 0
   /** The looping motions' clock (seconds): it runs with the frames' steps, and stops while they are held or reduced. */
   let loopTime = 0
@@ -3170,6 +3173,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    */
   function wake(): void {
     idleLeft = SETTLE_FRAMES
+    settleLeft = SETTLE_FRAMES
     if (!drawing) changed = true
     if (raf !== 0 || !started || disposed || paused || lost) return
     // The loop slept: the next gap is the sleep, not a frame, and so is the last frame's fence's wait. (A wake from
@@ -3203,12 +3207,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // Drawn in software: this frame is skipped while the GPU is still drawing the last (lastDrawn), and, with only
     // the looping motions moving and no change since, until the pace's gap after the last (the clock keeps the wall
     // time, so the motions keep their speed). Held, the looping motions alone draw nothing: the loop sleeps until a
-    // change wakes it.
+    // change wakes it. A change whose frame was drawn looping, just before its fence brought the hold, keeps its
+    // settle frames (drawn held, at once): a hold never cuts a change short.
     const now = performance.now()
     if (software) {
       const busy = !lastDrawn(now)
-      if (!busy && loopOnly && !changed && pace.held) return
-      if (busy || (loopOnly && !changed && now - drawnAt < pace.gap)) {
+      const loopsAlone = loopOnly && !changed && !(pace.held && settleLeft > 0)
+      if (!busy && loopsAlone && pace.held) return
+      if (busy || (loopsAlone && now - drawnAt < pace.gap)) {
         // A wait for the GPU is part of the next frame's time; a frame held back to the pace's gap is not a slow one.
         if (!busy) chained = false
         raf = requestAnimationFrame(animate)
@@ -3233,6 +3239,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     } finally {
       drawing = false
       loopOnly = motion === 'looping'
+      if (settleLeft > 0) settleLeft--
       drawnAt = performance.now()
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
