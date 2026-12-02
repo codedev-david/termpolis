@@ -106,6 +106,9 @@ test.describe.serial('a stuck GPU process', () => {
     expect(s.stuck).toBe(true)
   })
 
+  // Not a red: a green-side measurement (OF3-RESIDUAL) and a check of the in-place upgrade. At base the 2D-then-3D
+  // upgrade does not exist and the renderer's timing line is not logged, so it could only fail on their absence;
+  // WorldViewGpu.test.tsx's late-yes tests pin the upgrade at the component level. It needs test 2's open World.
   test('3. once the GPU answers, the 3D map takes the 2D map\'s place, and the residual main-thread context time is recorded', async () => {
     await page.evaluate(() => (window as unknown as Win).__gpuStuck!.release())
     const host = page.locator('[data-testid="world-canvas-host"]')
