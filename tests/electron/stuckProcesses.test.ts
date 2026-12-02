@@ -3317,6 +3317,22 @@ describe('an incomplete process list (1.63.3 R4)', () => {
     }
   })
 
+  // PORT163: CI runs in UTC, where the PC's own time and UTC are the same; a PC east of Greenwich tells them apart.
+  it('reads an ISO start time with no zone as the PC\'s own time, not as UTC, on a PC outside UTC', () => {
+    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
+    const tz = process.env.TZ
+    process.env.TZ = 'Asia/Kolkata'
+    try {
+      // The zone took: India is 5:30 ahead of UTC all year (no daylight saving).
+      expect(new Date(2026, 10, 30).getTimezoneOffset()).toBe(-330)
+      expect(created('2026-11-30T03:18:02.1234567')).toBe(Date.UTC(2026, 10, 29, 21, 48, 2, 123))
+      expect(created('2026-11-30T03:18:02')).toBe(created('2026-11-30T03:18:02+05:30'))
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
+
   // Opus I-2: the whole row goes through the `?` at once. ConvertTo-Json writes every escape in ASCII (as
   // JSON.stringify does), so the row stays JSON and a `?` replaces only characters, never part of an escape.
   it('a whole row with each non-ASCII character made a `?` is still the same row', () => {
