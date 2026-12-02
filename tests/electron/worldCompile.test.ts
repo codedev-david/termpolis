@@ -2471,6 +2471,12 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
   }
   STAR_IMPORTS['src/app/hub.ts'] = Object.keys(STAR).filter((f) => f !== 'src/app/hub.ts').map((f) => './' + f.slice(8, -3))
   const note = { text: 'Owns the routing table', state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'edited in Lumopolis' }] }
+  // FLOORSTAB holds through a regroup: every file of every building is on exactly one of its floors, and a file that stays
+  // in a building (paired to its old id, or keeping it) stays on the floor it was on.
+  const floorOf = (d: WorldDoc, f: string): string | undefined => d.buildings.flatMap((b) => b.floors).find((x) => x.members.includes(f))?.name
+  const onOneFloor = (d: WorldDoc): void => {
+    for (const b of d.buildings) expect(b.floors.flatMap((x) => x.members).sort()).toEqual([...b.members].sort())
+  }
 
   it('buildings the moves take away hand their saved notes to the one that took their files, and every saved id still points at a building', async () => {
     const snap = snapOf(STAR, STAR_IMPORTS)
@@ -2511,6 +2517,8 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
     const ids = new Set(after.doc.buildings.map((b) => b.id))
     for (const id of Object.keys(stored)) expect(ids.has(id) || ids.has(carried[id])).toBe(true)
     expect(homeOf(after.doc, 'src/app/store00.ts').claims).toContainEqual({ ...note, text: 'The first store' })
+    onOneFloor(first.doc)
+    onOneFloor(after.doc)
   }, 60_000)
 
   it('a building renamed by the regroup is paired with the new one holding most of its files, and keeps its place', async () => {
@@ -2538,5 +2546,8 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
     expect(copyAnnotations.mock.calls[0][0]).toMatchObject({ [hub.id]: hub2.id, [store.id]: store2.id })
     expect(after.doc.layout.positions[hub2.id]).toEqual(first.doc.layout.positions[hub.id])
     expect(after.doc.layout.positions[store2.id]).toEqual(first.doc.layout.positions[store.id])
+    onOneFloor(after.doc)
+    // The hub's 21 files that stayed (its building paired by the majority rule) keep their floors.
+    for (const f of hub2.members) expect(floorOf(after.doc, f)).toBe(floorOf(first.doc, f))
   }, 60_000)
 })
