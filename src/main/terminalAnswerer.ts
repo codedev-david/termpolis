@@ -102,11 +102,7 @@ type ColorEvent =
   | { type: typeof REPORT; index: number }
   | { type: typeof SET; index: number; color: [number, number, number] }
   | { type: typeof RESTORE; index?: number }
-interface InputHandlerLike {
-  onColor(cb: (events: ColorEvent[]) => void): { dispose(): void }
-  /** What xterm's write hands each chunk to (CoreTerminal's WriteBuffer action). */
-  parse(data: string): unknown
-}
+interface InputHandlerLike { onColor(cb: (events: ColorEvent[]) => void): { dispose(): void } }
 
 /** What arrives while a snapshot waits for the parser to finish a sequence, in order. */
 type Held =
@@ -166,8 +162,8 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   const identOf = (index: number): string =>
     index === FG ? '10' : index === BG ? '11' : index === CURSOR ? '12' : `4;${index}`
   const core = (term as unknown as { _core: { _inputHandler: InputHandlerLike } })._core
-  // Every write goes through here, in pieces a round apart (answerPace.ts), never through xterm's own.
-  const tw = pacedWriter((data) => { core._inputHandler.parse(data) })
+  // Every write goes through here: to xterm's write in pieces, round robin with the other models (answerPace.ts).
+  const tw = pacedWriter((data, cb) => { term.write(data, cb) })
   core._inputHandler.onColor((events) => {
     for (const ev of events) {
       switch (ev.type) {
