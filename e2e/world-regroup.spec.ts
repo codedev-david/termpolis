@@ -532,7 +532,23 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       const cols = await page.evaluate(
         () => (window as unknown as { __termpolis_terminal_size?: () => { cols: number } | null }).__termpolis_terminal_size?.()?.cols ?? 0,
       )
-      const lineKeys = Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
+      const room = (): number => Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
+      // A runner's own prompt can leave too little of the pane's line (a macOS runner's names its host, 61 characters
+      // on one): the shell gets a short prompt first, and the keys that took are not counted.
+      if (room() < WARMUP_KEYS && process.platform !== 'win32') {
+        await page.keyboard.type(`unset PROMPT_COMMAND; PS1='$ '`)
+        await page.keyboard.press('Enter')
+        await until('the short prompt', async () => (await cursorLine()).trim() === '$')
+        prompt = '$'
+        await page.evaluate(() => {
+          const s = (window as unknown as { __echo: { down: number[]; echo: number[]; lineBase: number; lineKeys: string } }).__echo
+          s.down = []
+          s.echo = []
+          s.lineBase = 0
+          s.lineKeys = ''
+        })
+      }
+      const lineKeys = room()
       expect(lineKeys, `too little room on the shell line: ${JSON.stringify({ cols, prompt })}`).toBeGreaterThanOrEqual(WARMUP_KEYS)
       // On CI the app is brought to the front first, as test 5 does (never on a developer's machine).
       if (process.env.CI) {
