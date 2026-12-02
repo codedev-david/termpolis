@@ -281,6 +281,11 @@ describe('preload: termpolis API', () => {
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('app-log:clear')
   })
 
+  it('processesCancelScan asks main to stop the scan in flight (1.63.3)', async () => {
+    await exposed.termpolis.processesCancelScan()
+    expect(mockIpcRenderer.invoke).toHaveBeenLastCalledWith('processes:cancel-scan')
+  })
+
   it('processesKillStuck sends stuckOnly only as a real boolean true', async () => {
     const targets = [{ pid: 20, created: 5000 }]
     await exposed.termpolis.processesKillStuck(targets)

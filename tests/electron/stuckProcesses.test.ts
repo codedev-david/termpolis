@@ -6,7 +6,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   classifyProcesses,
+  classifyStuckProcesses,
+  cutCommandLine,
   displayCommand,
+  gitNamesPattern,
   killStuckProcesses,
   normalizeKillTargets,
   parseClock,
@@ -15,10 +18,22 @@ import {
   parseNetstat,
   parsePosixProcesses,
   parseSs,
+  parseWindowsList,
   parseWindowsProcesses,
   scanStuckProcesses,
   takeProcessSnapshot,
   tokenizeCommand,
+  unreadRowsWarning,
+  windowsScanScript,
+  BASIC_KILL_REFUSED,
+  END_MARKER,
+  GIT_NAMES,
+  INCOMPLETE_KILL_REFUSED,
+  INCOMPLETE_WARNING,
+  ROW_LIST_MARKER,
+  SCAN_CANCELLED,
+  START_UNKNOWN_KILL_REFUSED,
+  TIMED_OUT_PARTIAL_WARNING,
   type ProcRecord,
   type ProcSnapshot,
   type StuckClassification,
@@ -438,19 +453,130 @@ describe('parseWindowsProcesses', () => {
 
   it('maps every field, and reads anything malformed as a safe default', () => {
     const out = JSON.stringify([
-      { i: 1234, p: 5, n: 'GIT.EXE', c: 'git status', t: -5, u: 25_000_000, m: 1_048_576, x: 1, s: true },
-      { i: 8 },
-      { i: 9, p: '5', s: 1 },
+      { i: 1234, p: 5, n: 'GIT.EXE', c: 'git status', a: String.raw`C:\Program Files\Git\cmd\git.exe`, t: -5, u: 25_000_000, m: 1_048_576, x: 1, s: true },
+      { i: 8, a: '' },
+      { i: 9, p: '5', s: 1, a: 7 },
     ])
-    expect(parseWindowsProcesses(out)).toEqual([
-      { pid: 1234, ppid: 5, name: 'git', cmd: 'git status', created: 0, cpuSec: 2.5, memBytes: 1_048_576, suspended: true, scope: 1 },
+    const procs = parseWindowsProcesses(out)
+    expect(procs).toEqual([
+      { pid: 1234, ppid: 5, name: 'git', cmd: 'git status', exe: String.raw`C:\Program Files\Git\cmd\git.exe`, created: 0, cpuSec: 2.5, memBytes: 1_048_576, suspended: true, scope: 1 },
       { pid: 8, ppid: 0, name: '', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
       { pid: 9, ppid: 0, name: '', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
     ])
+    // An executable WMI would not give (empty, or not a string) is left out, never kept as a path.
+    expect(procs.map((p) => 'exe' in p)).toEqual([true, false, false])
   })
 
   it('skips entries without a usable pid', () => {
     expect(parseWindowsProcesses('[null, 1, "x", [], {"i":"5"}, {"i":1.5}, {"i":-1}, {"i":7}]').map((p) => p.pid)).toEqual([7])
+  })
+
+  // 1.63.3: in Constrained Language Mode the script cannot do arithmetic on .NET values, so it prints WMI's raw fields
+  // and the parse does the rest: the start time from ConvertTo-Json's date, user plus kernel CPU, and the cut.
+  it('reads the raw WMI row Constrained Language Mode prints', () => {
+    const long = 'node ' + 'a'.repeat(5000)
+    const out = JSON.stringify([
+      { i: 40, p: 4, n: 'node.exe', c: long, d: '/Date(1796008463335)/', u: 20_000_000, k: 5_000_000, m: 7, x: 1, s: true },
+      { i: 41, d: '2026-11-30T03:18:02.000Z' },
+      { i: 42, d: 'x/Date(5)/' },
+      { i: 43, d: '/Date(5)/x' },
+      { i: 44, d: 1796008463335 },
+      { i: 45, d: 'soon' },
+      { i: 46, t: 9, d: '/Date(5)/' },
+    ])
+    const rows = parseWindowsProcesses(out)
+    expect(rows[0]).toEqual({ pid: 40, ppid: 4, name: 'node', cmd: long.slice(0, 4000), created: 1796008463335, cpuSec: 2.5, memBytes: 7, suspended: true, scope: 1, cmdCut: true })
+    expect(rows.map((r) => [r.pid, r.created])).toEqual([[40, 1796008463335], [41, Date.UTC(2026, 10, 30, 3, 18, 2)], [42, 0], [43, 0], [44, 0], [45, 0], [46, 9]])
+  })
+
+  // A character the console's code page could not write arrives as U+FFFD: the row still counts, under the name and
+  // command line it has. (Constrained Language Mode now prints ASCII only, a `?` for anything else.)
+  it('keeps a process whose name or command line came through as replacement characters', () => {
+    const out = '[{"i":50,"n":"caf\uFFFD.exe","c":"C:\\\\Users\\\\J\uFFFDrgen\\\\x.exe --\uFFFD","d":"/Date(10)/","s":false}]'
+    expect(parseWindowsProcesses(out)).toEqual([
+      { pid: 50, ppid: 0, name: 'caf\uFFFD', cmd: 'C:\\Users\\J\uFFFDrgen\\x.exe --\uFFFD', created: 10, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
+    ])
+    // The bytes as a code-page console writes them (é in code page 437 is 0x82), read back as UTF-8 the way the
+    // proc host reads every stdout.
+    const bytes = Buffer.concat([Buffer.from('[{"i":51,"n":"caf'), Buffer.from([0x82]), Buffer.from('","c":"x'), Buffer.from([0x82, 0xe9]), Buffer.from('"}]')])
+    expect(parseWindowsProcesses(bytes.toString('utf8')).map((r) => [r.pid, r.name, r.cmd])).toEqual([[51, 'caf\uFFFD', 'x\uFFFD\uFFFD']])
+  })
+
+  // R3 (Codex): the Constrained Language Mode console writes its own code page and the proc host reads UTF-8. In
+  // Japanese CP932, 表 is 0x95 0x5C: the 0x5C is a backslash, which escaped the next character, so in one JSON array a
+  // single such name broke the whole list. So each row is a line of its own after the marker, and a row that cannot be
+  // read costs that row alone.
+  it('reads one row per line after the marker, and a row a double-byte code page broke costs only that row', () => {
+    const bytes = Buffer.concat([
+      Buffer.from('TERMPOLIS-ROWS\r\n{"i":60,"n":"a.exe","c":"a","d":"/Date(10)/"}\r\n{"i":61,"n":"'),
+      Buffer.from([0x95, 0x5c]),
+      Buffer.from('.exe","c":"x"}\r\n\r\n{"i":62,"n":"b.exe","s":true}\r\n'),
+    ])
+    const out = bytes.toString('utf8')
+    expect(ROW_LIST_MARKER).toBe('TERMPOLIS-ROWS')
+    expect(parseWindowsList(out)).toEqual({
+      procs: [
+        { pid: 60, ppid: 0, name: 'a', cmd: 'a', created: 10, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 },
+        { pid: 62, ppid: 0, name: 'b', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: true, scope: 0 },
+      ],
+      dropped: 1,
+      complete: false,
+    })
+    expect(parseWindowsProcesses(out).map((p) => p.pid)).toEqual([60, 62])
+    // The same rows as one JSON array, as 1.63.3's earlier rounds printed them: the one name breaks the whole list.
+    const array = Buffer.concat([Buffer.from('[{"i":60},{"i":61,"n":"'), Buffer.from([0x95, 0x5c]), Buffer.from('.exe"},{"i":62}]')])
+    expect(() => parseWindowsList(array.toString('utf8'))).toThrow('Could not list processes: PowerShell returned a list that could not be read')
+  })
+
+  it('finds the marker after a BOM or a stray line, counts every row it cannot use, and needs one it can', () => {
+    expect(parseWindowsList('\uFEFFTERMPOLIS-ROWS \n{"i":7}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0, complete: false })
+    expect(parseWindowsList('WARNING: x\nTERMPOLIS-ROWS\n{"i":7}\nnull\n{"i":-1}\n[]\n{"i":"8"}\n{bad').dropped).toBe(5)
+    expect(() => parseWindowsList('TERMPOLIS-ROWS\r\n\r\n')).toThrow('Could not list processes: PowerShell returned nothing')
+    expect(() => parseWindowsList('TERMPOLIS-ROWS\n{bad\n{"i":"1"}')).toThrow('Could not list processes: PowerShell returned a list that could not be read')
+    // The marker counts only as a line of its own, never inside a full list's process name or command line.
+    expect(parseWindowsList('[{"i":4,"c":"TERMPOLIS-ROWS"}]')).toEqual({ procs: [expect.objectContaining({ pid: 4, cmd: 'TERMPOLIS-ROWS' })], dropped: 0, complete: false })
+    expect(parseWindowsList('x TERMPOLIS-ROWS\n[{"i":4}]').procs.map((p) => p.pid)).toEqual([4])
+  })
+
+  it('says how many processes could not be read', () => {
+    expect(unreadRowsWarning(1)).toBe('One process could not be read and is not listed.')
+    expect(unreadRowsWarning(3)).toBe('3 processes could not be read and are not listed.')
+  })
+
+  // R3 (Codex): ConvertTo-Json writes a local DateTime as /Date(<ms>+hhmm)/, whose ms are UTC already. Opus I-1: a date
+  // that carries notes of its own comes out as an object around the same string.
+  it('reads a start time with a zone offset, or wrapped in an object, and nothing else', () => {
+    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
+    expect(created('/Date(5+0530)/')).toBe(5)
+    expect(created('/Date(5-0800)/')).toBe(5)
+    expect(created('/Date(1796008463335+0000)/')).toBe(1796008463335)
+    for (const bad of ['/Date(5+05)/', '/Date(5+05300)/', '/Date(5*0530)/', '/Date(+0530)/', '/Date(-5)/']) expect(created(bad), bad).toBe(0)
+    expect(created({ value: '/Date(7)/', DisplayHint: 2, DateTime: 'Sunday, November 29, 2026 3:18:02 AM' })).toBe(7)
+    expect(created({ value: '/Date(7-0500)/' })).toBe(7)
+    expect(created({ value: 7 })).toBe(0)
+    expect(created({ DateTime: 'Sunday, November 29, 2026 3:18:02 AM' })).toBe(0)
+    expect(created(null)).toBe(0)
+    expect(created(['/Date(7)/'])).toBe(0)
+  })
+
+  // R3 (Codex): the cut never keeps half a surrogate pair, on any path.
+  it('cuts a command line at 4,000 UTF-16 units, one fewer rather than split a surrogate pair', () => {
+    const face = '\u{1F600}'
+    expect(cutCommandLine('a'.repeat(3999) + face + 'b')).toBe('a'.repeat(3999))
+    expect(cutCommandLine('a'.repeat(3998) + face + 'b')).toBe('a'.repeat(3998) + face)
+    expect(cutCommandLine('a'.repeat(5000))).toBe('a'.repeat(4000))
+    expect(cutCommandLine('a'.repeat(3998) + face)).toBe('a'.repeat(3998) + face)
+    expect(cutCommandLine('')).toBe('')
+    const [w] = parseWindowsProcesses(JSON.stringify([{ i: 1, c: 'a'.repeat(3999) + face }]))
+    expect(w.cmd).toBe('a'.repeat(3999))
+    expect(w.cmdCut).toBe(true)
+    const [p] = parsePosixProcesses('  7 1 0 S 01:00 00:00 1 node', `  7 ${'a'.repeat(3999)}${face}`, NOW, 'linux')
+    expect(p.cmd).toBe('a'.repeat(3999))
+    expect(p.cmdCut).toBe(true)
+    // FullLanguage cuts in PowerShell, by the same rule.
+    expect(windowsScanScript()).toContain(
+      '$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt 4000) { $y = 1; $c = $c.Substring(0, 4000); if ([char]::IsHighSurrogate($c, 3999)) { $c = $c.Substring(0, 3999) } }; ',
+    )
   })
 
   it('says what went wrong when there is no list to read', () => {
@@ -635,9 +761,9 @@ function recorder(calls: Call[], respond: (bin: string, args: string[]) => ProcO
   }
 }
 
-const LIST = JSON.stringify([{ i: 4, p: 0, n: 'System', t: 0, x: 0 }])
+const LIST = JSON.stringify([{ i: 4, p: 0, n: 'System', t: 0, x: 0 }]) + '\r\nTERMPOLIS-END {"end":1,"e":0}\r\n'
 const SYSTEM: ProcRecord = { pid: 4, ppid: 0, name: 'system', cmd: '', created: 0, cpuSec: 0, memBytes: 0, suspended: false, scope: 0 }
-const SCAN_OPTS = { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }
+const SCAN_OPTS = { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }
 const isList = (bin: string): boolean => bin.toLowerCase().endsWith('powershell.exe')
 
 describe('takeProcessSnapshot — Windows', () => {
@@ -659,11 +785,17 @@ describe('takeProcessSnapshot — Windows', () => {
     expect(script).toContain('Get-CimInstance Win32_Process')
     // Before anything else it puts itself back to normal priority: the proc host is below normal and Windows hands
     // that down, which made the scan time out on a busy box (1.61.1). Itself only, and never above normal.
-    expect(script.indexOf("[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'")).toBeGreaterThan(0)
-    expect(script.indexOf('PriorityClass')).toBeLessThan(script.indexOf('Get-Process'))
-    expect(script).not.toMatch(/AboveNormal|High|RealTime/)
+    // (FullLanguage only: Constrained Language Mode cannot set its own priority, see the basic-list tests.)
+    const fl = script.slice(script.indexOf(' } else { '))
+    expect(fl.indexOf("[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'")).toBeGreaterThan(0)
+    expect(fl.indexOf('PriorityClass')).toBeLessThan(fl.indexOf('Get-Process'))
+    // As whole words: [char]::IsHighSurrogate (the command-line cut) is not a priority.
+    expect(script).not.toMatch(/\b(AboveNormal|High|RealTime)\b/)
+    expect(script.match(/PriorityClass = '\w+'/g)).toEqual(["PriorityClass = 'Normal'"])
     // A command line is cut to 4,000 characters before it leaves PowerShell.
     expect(script).toContain('$c.Substring(0, 4000)')
+    // The production script: no test delay in front of WMI, and the scan's own pid for the basic list.
+    expect(script).toBe(windowsScanScript(0, process.pid))
     expect(calls[1].args).toEqual(['-ano'])
     for (const c of calls) expect(c.opts).toEqual(SCAN_OPTS)
     expect(out).toEqual({
@@ -711,13 +843,16 @@ describe('takeProcessSnapshot — Windows', () => {
       failWith(() => {
         throw new Error('proc host timed out')
       }),
-    ).rejects.toThrow('Could not list processes: Windows took longer than 120 seconds to answer. Press Scan to try again.')
+    ).rejects.toThrow('Could not list processes: Windows took longer than 300 seconds to answer. Press Scan to try again.')
     // The host's own timeout kills PowerShell: same plain words, not node's "Command failed".
     await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', killed: true, signal: 'SIGTERM' } }))).rejects.toThrow(
-      'Windows took longer than 120 seconds',
+      'Windows took longer than 300 seconds',
     )
     await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', signal: 'SIGTERM' } }))).rejects.toThrow(
-      'Windows took longer than 120 seconds',
+      'Windows took longer than 300 seconds',
+    )
+    await expect(failWith(() => ({ stdout: '', stderr: '', error: { message: 'Command failed', killed: true } }))).rejects.toThrow(
+      'Windows took longer than 300 seconds',
     )
     await expect(
       failWith(() => {
@@ -735,6 +870,20 @@ describe('takeProcessSnapshot — Windows', () => {
       runner: async (bin) => (isList(bin) ? { stdout: LIST, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: '', stderr: '' }),
     })
     expect(out.procs).toEqual([SYSTEM])
+    // It ended with its count, and the error was not a timeout: the list is whole.
+    expect(out.incomplete).toBeUndefined()
+  })
+
+  it('lists the rows it could read from Constrained Language Mode, says how many it could not, even after an error', async () => {
+    const rows = 'TERMPOLIS-ROWS\r\n{"i":4,"p":0,"n":"System","d":"/Date(0)/","x":0}\r\n{"i":5,"n":"\uFFFD\\.exe"}\r\n'
+    const out = await takeProcessSnapshot({
+      platform: 'win32',
+      env: {},
+      runner: async (bin) => (isList(bin) ? { stdout: rows, stderr: 'WARNING', error: { message: 'exit 1', code: 1 } } : { stdout: NETSTAT, stderr: '' }),
+    })
+    expect(out.procs).toEqual([SYSTEM])
+    expect(out.warnings).toEqual(['One process could not be read and is not listed.', INCOMPLETE_WARNING])
+    expect(out.incomplete).toBe(true)
   })
 
   it('marks the port table unknown, rather than empty, when netstat fails outright', async () => {
@@ -767,7 +916,7 @@ describe('takeProcessSnapshot — Windows', () => {
 function listOf(procs: ProcRecord[]): string {
   return JSON.stringify(
     procs.map((p) => ({ i: p.pid, p: p.ppid, n: p.name, c: p.cmd, t: p.created, u: p.cpuSec * 1e7, m: p.memBytes, x: p.scope, s: p.suspended })),
-  )
+  ) + `\r\nTERMPOLIS-END {"end":${procs.length},"e":0}`
 }
 
 const isPs = (bin: string): boolean => bin.toLowerCase().endsWith('\\ps.exe')
@@ -1265,7 +1414,9 @@ describe('classifyProcesses — Windows', () => {
       proc(922, { ...at, name: 'bash', cmd: 'bash -l' }),
       proc(923, { ...at, name: 'node', cmd: 'node server.js' }),
     ])
-    expect(cls.rows).toEqual([])
+    // The shells stay unlisted; the orphaned runtime beside them is listed (Windows), but not stuck under an hour.
+    expect(pids(cls)).toEqual([923])
+    expect(row(cls, 923)).toMatchObject({ category: 'leftover', owner: 'orphaned', stuck: false, tree: [923] })
   })
 
   it('roots a row at the orphaned cmd /c that started a git, naming the git as the detail', () => {
@@ -1681,6 +1832,163 @@ describe('Git Bash programs (Windows)', () => {
   })
 })
 
+describe('orphaned runtimes (Windows)', () => {
+  /** The Node.js installer's node.exe, as WMI resolves it. */
+  const NODE_EXE = String.raw`C:\Program Files\nodejs\node.exe`
+  /** Another app's own node.exe, which it ships in its own folder. */
+  const VENDOR_NODE = String.raw`C:\Program Files\VendorApp\resources\node.exe`
+  /** A node (or other runtime) left running after the Git Bash that started it exited, with a worker of its own. */
+  const orphan = (over: Partial<ProcRecord> = {}): ProcRecord[] => [
+    proc(940, { name: 'node', ppid: 2999, cmd: String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.claude\statusline.js`, exe: NODE_EXE, created: NOW - 61 * MIN, ...over }),
+    proc(941, { name: 'node', ppid: 940, cmd: 'node worker.js', created: (over.created ?? NOW - 61 * MIN) + 100 }),
+  ]
+
+  it.each([
+    ['node', NODE_EXE],
+    ['python', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python312\python.exe`],
+    ['uv', String.raw`C:\Users\Dev\.local\bin\uv.exe`],
+    ['uvx', String.raw`C:\Users\Dev\.local\bin\uvx.exe`],
+  ])('lists an orphaned %s over an hour old as a stuck leftover, with its tree', (name, exe) => {
+    const cls = classify([...base(), ...orphan({ name, exe })])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: true, tree: [940, 941], ageMs: 61 * MIN })
+    expect(row(cls, 940).mcp).toBeUndefined()
+  })
+
+  it('marks one stuck at exactly an hour old', () => {
+    expect(row(classify([...base(), ...orphan({ created: NOW - 60 * MIN })]), 940).stuck).toBe(true)
+  })
+
+  it('lists one under an hour old, but does not mark it stuck', () => {
+    const cls = classify([...base(), ...orphan({ created: NOW - 59 * MIN })])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false })
+  })
+
+  it('never lists one under 5 minutes old', () => {
+    expect(classify([...base(), ...orphan({ created: NOW - 4 * MIN })]).rows).toEqual([])
+  })
+
+  it('never lists a runtime whose parent is still running', () => {
+    expect(classify([...base(), code(), ...orphan({ ppid: 20 })]).rows).toEqual([])
+  })
+
+  it('never lists one from another Windows session', () => {
+    expect(classify([...base(), ...orphan({ scope: 2 })]).rows).toEqual([])
+  })
+
+  it('lists one that listens on a TCP port, but never marks it stuck', () => {
+    const cls = classify([...base(), ...orphan()], { listening: new Map([[941, [3000]]]) })
+    expect(row(cls, 940)).toMatchObject({ owner: 'orphaned', stuck: false, serving: [3000] })
+  })
+
+  it('never lists one whose tree someone is using', () => {
+    const cls = classify([...base(), ...orphan(), proc(942, { name: 'nvim', ppid: 941, cmd: 'nvim notes.md', created: NOW - 30 * MIN })])
+    expect(cls.rows).toEqual([])
+  })
+
+  it.each(['linux', 'darwin'] as const)('never lists an orphaned runtime on %s', (platform) => {
+    const posix = [
+      proc(1, { name: platform === 'linux' ? 'systemd' : 'launchd', ppid: 0, cmd: '/sbin/init', created: NOW - 900 * MIN, scope: 0 }),
+      proc(SELF, { name: 'termpolis', ppid: 1, cmd: '/opt/Termpolis/termpolis', created: NOW - 120 * MIN }),
+      proc(940, { name: 'node', ppid: 1, cmd: 'node /home/dev/server.js', created: NOW - 61 * MIN }),
+    ]
+    expect(classify(posix, { platform }).rows).toEqual([])
+  })
+
+  it('gives an orphaned runtime whose tree holds git the git category and its 30 minutes, not the hour', () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ created: NOW - 40 * MIN }),
+      proc(943, { name: 'git', ppid: 941, cmd: 'git fetch', created: NOW - 35 * MIN }),
+    ])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'git', owner: 'orphaned', stuck: true, detail: 'git fetch', tree: [940, 941, 943] })
+  })
+
+  // A bare runtime is marked stuck only when it is a general-purpose install: another app's own node.exe or
+  // python.exe, its launcher gone, may still be doing that app's work, and the session check does not tell them apart.
+  it.each([
+    ['node', NODE_EXE],
+    ['node', String.raw`C:\Program Files (x86)\nodejs\node.exe`],
+    ['node', String.raw`D:\Program Files\nodejs\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Roaming\nvm\v20.11.1\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Roaming\fnm\node-versions\v22.3.0\installation\node.exe`],
+    ['node', String.raw`C:\Users\Dev\AppData\Local\Volta\tools\image\node\20.11.1\node.exe`],
+    ['node', String.raw`C:\Users\Dev\scoop\apps\nodejs-lts\22.11.0\node.exe`],
+    ['node', String.raw`C:\Users\Dev\scoop\apps\nodejs\current\node.exe`],
+    ['python', String.raw`C:\Users\Dev\scoop\apps\python\3.12.4\python.exe`],
+    ['python', String.raw`C:\Program Files\Python312\python.exe`],
+    ['pythonw', String.raw`C:\Program Files (x86)\Python311-32\pythonw.exe`],
+    ['python', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python312\python.exe`],
+    ['pythonw', String.raw`C:\Users\Dev\AppData\Local\Programs\Python\Python311-32\pythonw.exe`],
+    ['python3.12', String.raw`C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2032.0_x64__qbz5n2kfra8p0\python3.12.exe`],
+    ['python', String.raw`C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2032.0_x64__qbz5n2kfra8p0\python.exe`],
+    ['python', String.raw`C:\Users\Dev\AppData\Roaming\uv\python\cpython-3.12.7-windows-x86_64-none\python.exe`],
+    ['uv', String.raw`C:\Users\Dev\.local\bin\uv.exe`],
+    ['uvx', String.raw`C:\Users\Dev\.local\bin\uvx.exe`],
+    ['node', String.raw`c:\program files\nodejs\node.exe`],
+    ['node', String.raw`C:\PROGRAM FILES\NODEJS\NODE.EXE`],
+  ])('marks an orphaned %s from a general-purpose install stuck at an hour: %s', (name, exe) => {
+    expect(row(classify([...base(), ...orphan({ name, exe, created: NOW - 60 * MIN })]), 940)).toMatchObject({ category: 'leftover', stuck: true })
+  })
+
+  it.each([
+    String.raw`C:\Program Files\VendorApp\resources\node.exe`,
+    String.raw`C:\hostedtoolcache\windows\node\22.11.0\x64\node.exe`,
+    String.raw`C:\Program Files\nodejs\tools\node.exe`,
+    String.raw`C:\Apps\Program Files\nodejs\node.exe`,
+    // A prefixed form WMI does not report for an install: the Program Files patterns are anchored at the drive.
+    String.raw`\\?\C:\Program Files\nodejs\node.exe`,
+    String.raw`\\?\C:\Program Files\Python312\python.exe`,
+    String.raw`C:\Program Files\VendorApp\python\python.exe`,
+    String.raw`C:\Users\Dev\AppData\Local\Programs\VendorApp\python\python.exe`,
+    String.raw`C:\Users\Dev\AppData\Local\VendorApp\.local\bin\node.exe`,
+  ])('lists an orphaned runtime from any other path as a leftover, but never marks it stuck: %s', (exe) => {
+    const cls = classify([...base(), ...orphan({ exe, created: NOW - 600 * MIN })])
+    expect(pids(cls)).toEqual([940])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', reasons: ['orphaned'], stuck: false, tree: [940, 941] })
+  })
+
+  it.each([
+    ['no executable', {}],
+    ['an empty one', { exe: '' }],
+  ])('lists an orphaned runtime with %s as a leftover, but never marks it stuck', (_label, exe) => {
+    const [root, worker] = orphan({ created: NOW - 600 * MIN })
+    const { exe: _dropped, ...bare } = root
+    const cls = classify([...base(), { ...bare, ...exe }, worker])
+    expect(row(cls, 940)).toMatchObject({ category: 'leftover', owner: 'orphaned', stuck: false })
+  })
+
+  it("never marks another app's own node stuck because its tree holds git", () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ exe: VENDOR_NODE, created: NOW - 600 * MIN }),
+      proc(943, { name: 'git', ppid: 941, cmd: 'git fetch', created: NOW - 35 * MIN }),
+    ])
+    expect(row(cls, 940)).toMatchObject({ category: 'git', owner: 'orphaned', stuck: false, tree: [940, 941, 943] })
+  })
+
+  it("never marks another app's own node stuck because its tree holds a headless agent", () => {
+    const cls = classify([
+      ...base(),
+      ...orphan({ exe: VENDOR_NODE, created: NOW - 600 * MIN }),
+      proc(944, { name: 'claude', ppid: 941, cmd: 'claude -p hi', created: NOW - 300 * MIN }),
+    ])
+    expect(row(cls, 940)).toMatchObject({ category: 'agent', owner: 'orphaned', stuck: false })
+  })
+
+  it('still marks an orphaned MCP server stuck as soon as it is listed, wherever its node lives', () => {
+    const cls = classify([...base(), proc(951, { name: 'node', ppid: 2999, cmd: 'node mcp-server.js', exe: VENDOR_NODE, created: NOW - 10 * MIN })])
+    expect(row(cls, 951)).toMatchObject({ category: 'leftover', owner: 'orphaned', mcp: true, stuck: true })
+  })
+
+  it('still marks an orphaned MCP server stuck as soon as it is listed', () => {
+    const cls = classify([...base(), proc(950, { name: 'node', ppid: 2999, cmd: 'node mcp-server.js', created: NOW - 10 * MIN })])
+    expect(row(cls, 950)).toMatchObject({ category: 'leftover', owner: 'orphaned', mcp: true, stuck: true })
+  })
+})
+
 describe('which shells count as running a command', () => {
   it.each([
     ['bash', false],
@@ -1956,7 +2264,7 @@ describe('scanStuckProcesses', () => {
       { i: 10, p: 5, n: 'explorer.exe', c: 'C:\\Windows\\Explorer.EXE', t: NOW - 600 * MIN, x: 1, s: false },
       { i: SELF, p: 10, n: 'Termpolis.exe', c: 'Termpolis.exe', t: NOW - 120 * MIN, x: 1, s: false },
       { i: 500, p: 499, n: 'git.exe', c: 'git status', t: NOW - 10 * MIN, m: 4096, x: 1, s: true },
-    ])
+    ]) + '\r\nTERMPOLIS-END {"end":3,"e":0}'
     const scan = await scanStuckProcesses({
       runner: async (bin) => ({ stdout: isList(bin) ? list : '', stderr: '' }),
       platform: 'win32',
@@ -2271,7 +2579,7 @@ describe('on this machine (read-only)', () => {
     expect(scan.platform).toBe(process.platform)
     expect(scan.processes.some((p) => p.pid === process.pid)).toBe(false)
     expect(scan.warnings).not.toContain(SELF_MISSING)
-  }, 180_000)
+  }, 400_000)
 
   it('refuses to end a pid that is not a listed row, without signalling anything', async () => {
     // Stubbed anyway, so a bug here can never end a real process.
@@ -2283,5 +2591,753 @@ describe('on this machine (read-only)', () => {
       skipped: [{ pid: target, reason: 'already exited' }],
     })
     expect(spy).not.toHaveBeenCalled()
-  }, 90_000)
+  }, 400_000)
+})
+
+// 1.63.3: on a managed Windows laptop WMI's first answer can take minutes, and 120 s was not enough. The scan now waits
+// for it inside PowerShell, in a runspace of its own, and when it has not answered in time hands back what Get-Process
+// alone can say: a basic list, with nothing marked stuck and nothing that can be ended from it.
+describe('Windows: a basic list when WMI does not answer (1.63.3)', () => {
+  const BASIC = 'TERMPOLIS-BASIC-LIST '
+  /** The guard the script opens with: anything but FullLanguage (WDAC, AppLocker) runs the cmdlets-only pass alone. */
+  const GUARD = "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { "
+  /** The whole Constrained Language Mode branch: cmdlets, hashtables and operators, nothing Constrained Language Mode refuses. */
+  const CLM_PASS =
+    "$ErrorActionPreference='SilentlyContinue'; " +
+    "'TERMPOLIS-ROWS'; " +
+    '$s = @{}; foreach ($p in Get-Process) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
+    "if ($t.ThreadState -notlike 'Wait' -or $t.WaitReason -notlike 'Suspended') { $all = $false; break } }; " +
+    "if ($n -gt 0 -and $all) { $s['' + $p.Id] = 1 } }; " +
+    '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; ' +
+    "$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; " +
+    "(ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; p = $w.ParentProcessId; n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; " +
+    "u = $w.UserModeTime; k = $w.KernelModeTime; m = $w.WorkingSetSize; x = $w.SessionId; s = $s['' + $w.ProcessId] -eq 1 }) -creplace '[^\\x20-\\x7E]','?' }; " +
+    "'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })"
+  /** The script's two branches: the cmdlets-only pass for Constrained Language Mode, and the FullLanguage one. */
+  const branches = (script: string): { clm: string; full: string } => {
+    expect(script.startsWith(GUARD)).toBe(true)
+    expect(script.endsWith(' }')).toBe(true)
+    const at = script.indexOf(' } else { ')
+    return { clm: script.slice(GUARD.length, at), full: script.slice(at + ' } else { '.length, -2) }
+  }
+  const fullLanguage = (script: string): string => branches(script).full
+  /** Every `$p.<property>` the text reads, sorted. */
+  const props = (text: string): string[] => [...new Set([...text.matchAll(/\$p\.(\w+)/g)].map((m) => m[1]))].sort()
+  /** What the script prints from Get-Process alone: no parent, no command line. */
+  const basicOut = (procs: ProcRecord[]): string =>
+    BASIC + JSON.stringify(procs.map((p) => ({ i: p.pid, n: p.name, t: p.created, u: p.cpuSec * 1e7, m: p.memBytes, x: p.scope, s: p.suspended })))
+  const basicSnap = (out: ProcOutcome) => {
+    const calls: Call[] = []
+    const run = takeProcessSnapshot({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: recorder(calls, (bin) => (isList(bin) ? out : { stdout: NETSTAT, stderr: '' })),
+    })
+    return { calls, run }
+  }
+
+  it('waits for WMI in a runspace of its own, timed from inside PowerShell, and falls back to Get-Process', () => {
+    const script = fullLanguage(windowsScanScript())
+    expect(script).not.toContain('"')
+    expect(script).toContain('[powershell]::Create()')
+    expect(script).toContain('$h = $q.BeginInvoke()')
+    // 180 s of waiting, measured once PowerShell is already running, not from when it was asked to start.
+    expect(script).toContain('[Diagnostics.Stopwatch]::StartNew()')
+    expect(script).toContain('$h.AsyncWaitHandle.WaitOne([int][Math]::Max(0, 180000 - $w0.ElapsedMilliseconds))')
+    // No answer, or an empty one: the basic list, written straight to stdout, and PowerShell ends without waiting
+    // on the WMI call that never came back.
+    expect(script).toContain('if ($r.Count -gt 0) {')
+    // The marker, then how many processes Get-Process saw (the list itself holds only the few it can name).
+    expect(script).toContain("[Console]::Out.Write('TERMPOLIS-BASIC-LIST ' + $a.Count + ' ' + (ConvertTo-Json -InputObject $b -Compress))")
+    expect(script.indexOf('[Console]::Out.Flush()')).toBeGreaterThan(script.indexOf('TERMPOLIS-BASIC-LIST'))
+    expect(script.indexOf('[Console]::Out.Flush()')).toBeLessThan(script.indexOf('[Environment]::Exit(0)'))
+    // The basic list is Get-Process only: name, start, CPU, memory, session and frozen.
+    expect(script).toContain('n = [string]$p.ProcessName')
+    expect(script).toContain('m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f')
+    // Priority first, as before, then WMI is started before Get-Process so the two run side by side.
+    const at = (t: string): number => script.indexOf(t)
+    expect(at('PriorityClass')).toBeGreaterThan(-1)
+    expect(at('PriorityClass')).toBeLessThan(at('[powershell]::Create()'))
+    expect(at('Get-CimInstance Win32_Process')).toBeLessThan(at('$h = $q.BeginInvoke()'))
+    expect(at('$h = $q.BeginInvoke()')).toBeLessThan(at('Get-Process'))
+    // No test delay unless one is asked for.
+    expect(script).toContain('}).AddArgument(0); ')
+  })
+
+  it('writes nothing in FullLanguage before switching its output to UTF-8, since PowerShell keeps the encoding of its first write', () => {
+    // Windows PowerShell 5.1 fixes a redirected stdout's encoding at the first thing written. After any output the
+    // UTF-8 line has no effect, and names come out in the console's code page (a hosted runner wrote é as 0x82 and 表
+    // as ?). So the script opens with the language-mode guard, and FullLanguage only assigns until the UTF-8 line.
+    const UTF8 = 'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; '
+    const ASSIGNS = /^(try \{ )?(\$\w+|\[[\w.]+\]::\w+(\(\))?(\.\w+)*) ?= ?'[^';]*'( \} catch \{\})?$/
+    const script = windowsScanScript(0, 4242)
+    expect(script.startsWith(GUARD)).toBe(true)
+    const full = fullLanguage(script)
+    expect(full.split(UTF8).length).toBe(2)
+    const before = full.slice(0, full.indexOf(UTF8)).split(';').map((t) => t.trim()).filter((t) => t)
+    expect(before).toEqual(["$ErrorActionPreference='SilentlyContinue'", "try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}"])
+    for (const t of before) expect(t, t).toMatch(ASSIGNS)
+    // A statement that writes (a string, a cmdlet's output) is not an assignment.
+    for (const t of ["'TERMPOLIS-MODE x'", 'Get-Date', '$x', "$x = 'a'; 'b'"]) expect(t, t).not.toMatch(ASSIGNS)
+  })
+
+  it('puts only a whole number of seconds into the script for the test delay', () => {
+    expect(windowsScanScript(130)).toContain('}).AddArgument(130); ')
+    expect(windowsScanScript(2.9)).toContain('}).AddArgument(2); ')
+    expect(windowsScanScript(-5)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(Number.NaN)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(Number.POSITIVE_INFINITY)).toContain('}).AddArgument(86400); ')
+    expect(windowsScanScript(1e12)).toContain('}).AddArgument(86400); ')
+    expect(windowsScanScript('1); Remove-Item x' as unknown as number)).toContain('}).AddArgument(0); ')
+    expect(windowsScanScript(5).replace('}).AddArgument(5); ', '}).AddArgument(0); ')).toBe(windowsScanScript())
+  })
+
+  it('runs a single pass of cmdlets only when PowerShell is not in FullLanguage (WDAC or AppLocker)', () => {
+    const script = windowsScanScript(130, SELF)
+    // The guard is the first thing the script does, so nothing .NET runs ahead of it.
+    expect(script.startsWith(GUARD)).toBe(true)
+    const { clm, full } = branches(script)
+    expect(clm).toBe(CLM_PASS)
+    // Constrained Language Mode refuses conversions to all but its core types, [pscustomobject] among them: v1.63.2
+    // built every row with one, so on such a PC it listed nothing. No type name, no static or instance method call.
+    expect(clm).not.toMatch(/\[[A-Za-z][\w.]*\]/)
+    expect(clm).not.toContain('::')
+    expect(clm).not.toMatch(/\.\w+\(/)
+    expect(clm).not.toContain('pscustomobject')
+    // Every hashtable it builds (each row, and the closing count) is made of plain keys, variables and properties.
+    expect(clm).not.toMatch(/New-Object|Add-Type|Invoke-Expression/i)
+    // What Constrained Language Mode refuses lives in the FullLanguage branch only: no runspace, no stopwatch, no
+    // fallback and no test delay there. The 300 s backstop still covers it.
+    for (const t of ['[Diagnostics.Stopwatch]', '[powershell]::Create()', '[Math]::Max', '[Console]::Out.Write', '[Environment]::Exit', '[Collections.ArrayList]', 'AddArgument(130)', BASIC, 'PriorityClass', '[Console]::OutputEncoding']) {
+      expect(clm).not.toContain(t)
+      expect(full).toContain(t)
+    }
+    expect(windowsScanScript().startsWith(GUARD + CLM_PASS + ' } else { ')).toBe(true)
+  })
+
+  // R3 (Codex): everything the Constrained Language Mode branch prints is printable ASCII, the same bytes on every code
+  // page, so a double-byte code page can never put a backslash into the JSON. R4 (Opus I-2): the whole row at once, after
+  // ConvertTo-Json, and case-sensitively: -replace ignores case, so K (U+212A) and İ (U+0130) passed as the ASCII
+  // letters they fold to. ConvertTo-Json writes every escape in ASCII, so a `?` can never land inside one.
+  it('keeps the Constrained Language Mode output to printable ASCII: each whole row, and the markers', () => {
+    const { clm } = branches(windowsScanScript())
+    const ascii = "-creplace '[^\\x20-\\x7E]','?'"
+    expect(clm.split(ascii)).toHaveLength(2)
+    expect(clm).not.toContain("-replace '[^")
+    expect(clm).toContain(`}) ${ascii} }; `)
+    expect(clm).toContain("n = '' + $w.Name; c = '' + $w.CommandLine; a = '' + $w.ExecutablePath; d = $d; ")
+    // The start time as one invariant ASCII string (ISO 8601 round trip, the same on every culture), never an object.
+    expect(clm).toContain("$d = ''; if ($w.CreationDate) { $d = Get-Date -Date $w.CreationDate -Format o }; ")
+    // The count of rows written and of WMI errors seen, printed last.
+    expect(clm).toContain('-ErrorVariable ce')
+    expect(clm.endsWith("'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })")).toBe(true)
+    // One JSON line per row, after the marker, printed first.
+    expect(clm.indexOf("'TERMPOLIS-ROWS'; ")).toBe("$ErrorActionPreference='SilentlyContinue'; ".length)
+    expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ ')
+    expect(clm).not.toContain('$r')
+    expect(windowsScanScript()).toMatch(/^[\x20-\x7E]*$/)
+  })
+
+  // R3 (Codex): the basic list opens a Git process only for the exact names the page lists as Git, from one place.
+  it('names Git in the basic list by exactly the names the page lists as Git, and spells none of the helpers', () => {
+    expect([...GIT_NAMES].sort()).toEqual(
+      ['git', 'git-credential-manager', 'git-credential-manager-core', 'git-lfs', 'git-receive-pack', 'git-remote-http', 'git-remote-https', 'git-upload-pack'],
+    )
+    const pattern = gitNamesPattern()
+    expect(pattern).toBe(
+      '^(git|git-[r]emote-https|git-[r]emote-http|git-[l]fs|git-[c]redential-manager|git-[c]redential-manager-core|git-[u]pload-pack|git-[r]eceive-pack)$',
+    )
+    expect(fullLanguage(windowsScanScript())).toContain(`$n -match '${pattern}'`)
+    const re = new RegExp(pattern, 'i')
+    for (const n of GIT_NAMES) expect(re.test(n), n).toBe(true)
+    for (const n of ['git-foo', 'xgit', 'gitk', 'git-bash', 'git-lfs-x', 'git-remote-ftp', 'git-remote-httpsx', 'git-', 'git-[c]redential-manager', 'sh']) {
+      expect(re.test(n), n).toBe(false)
+    }
+    expect(gitNamesPattern(['git', 'git-x', 'git-'])).toBe('^(git|git-[x]|git-)$')
+    expect(windowsScanScript()).not.toMatch(/git-\*|credential|git-remote|git-lfs|upload-pack|receive-pack|password|secret|token|oauth/i)
+  })
+
+  it('keeps FullLanguage on UTF-8, set before anything is written', () => {
+    const full = fullLanguage(windowsScanScript())
+    const utf8 = full.indexOf('try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ')
+    expect(utf8).toBeGreaterThan(0)
+    expect(utf8).toBeLessThan(full.indexOf('ConvertTo-Json'))
+    expect(utf8).toBeLessThan(full.indexOf('[Console]::Out.Write'))
+  })
+
+  it('opens no process on the normal path: it reads only the ids and threads Get-Process already holds, as v1.63.2 did', () => {
+    const { clm, full } = branches(windowsScanScript(0, SELF))
+    const wait = full.indexOf('$h.AsyncWaitHandle.WaitOne(')
+    expect(wait).toBeGreaterThan(0)
+    expect(props(clm)).toEqual(['Id', 'Threads'])
+    // Constrained Language Mode too: start times and CPU come from WMI, never from the Get-Process objects, and no
+    // process object goes whole into ConvertTo-Json or Select-Object, which would read every property.
+    for (const h of ['StartTime', 'TotalProcessorTime', 'WorkingSet64', 'Select-Object', '| ConvertTo-Json', 'ConvertTo-Json -InputObject $p', 'ConvertTo-Json -InputObject @(Get-Process']) {
+      expect(clm).not.toContain(h)
+    }
+    // Two: one row per WMI process, and the closing count (R4), both of hashtables built here.
+    expect(clm.match(/ConvertTo-Json/g)).toEqual(['ConvertTo-Json', 'ConvertTo-Json'])
+    expect(clm).toContain('ConvertTo-Json -Compress -InputObject @{ i = $w.ProcessId; ')
+    expect(clm).toContain('(ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })')
+    expect(clm).toContain('foreach ($w in Get-CimInstance Win32_Process ')
+    // Up to the wait for WMI: exactly what v1.63.2 read, so no handle to any process (lsass included).
+    expect(props(full.slice(0, wait))).toEqual(['Id', 'Threads'])
+    expect(full.slice(0, wait)).toContain(
+      '$a = @(Get-Process); $s = @{}; foreach ($p in $a) { $n = 0; $all = $true; foreach ($t in $p.Threads) { $n++; ' +
+        "if ([string]$t.ThreadState -ne 'Wait' -or [string]$t.WaitReason -ne 'Suspended') { $all = $false; break } }; " +
+        'if ($n -gt 0 -and $all) { $s[[string]$p.Id] = 1 } }; ',
+    )
+    // The fallback, and only the fallback, reads what needs a handle: start time and CPU (memory too, read last).
+    const fallback = full.slice(full.indexOf('else { ', wait))
+    expect(full.indexOf('else { ', wait)).toBeGreaterThan(wait)
+    expect(props(full)).toEqual(['Id', 'ProcessName', 'SessionId', 'StartTime', 'Threads', 'TotalProcessorTime', 'WorkingSet64'])
+    expect(props(fallback)).toEqual(['Id', 'ProcessName', 'SessionId', 'StartTime', 'TotalProcessorTime', 'WorkingSet64'])
+    // Its own session first, then the name, and only then anything that opens the process.
+    const session = fallback.indexOf('foreach ($p in $a) { if ($p.SessionId -ne $me) { continue }; ')
+    const filter = fallback.indexOf(
+      "if (-not ($p.Id -eq 100 -or $n -match '^(git|git-[r]emote-https|git-[r]emote-http|git-[l]fs|git-[c]redential-manager|git-[c]redential-manager-core|git-[u]pload-pack|git-[r]eceive-pack)$' -or $g -contains $n -or $n -match '^codex-(x86_64|aarch64|arm64|i686)-' " +
+        "-or ($f -and ($z -contains $n -or $n -match '^python(\\d+(\\.\\d+)*)?w?$')))) { continue }; ",
+    )
+    expect(session).toBeGreaterThan(0)
+    expect(filter).toBeGreaterThan(session)
+    for (const h of ['$p.StartTime', '$p.TotalProcessorTime', '$p.WorkingSet64']) {
+      expect(full.indexOf(h)).toBe(full.lastIndexOf(h))
+      expect(fallback.indexOf(h)).toBeGreaterThan(filter)
+    }
+    // The session is PowerShell's own, which is Termpolis's.
+    expect(fallback).toContain('$me = -1; foreach ($p in $a) { if ($p.Id -eq $PID) { $me = $p.SessionId } }; ')
+    // The names: agents always; shells, tools, runtimes and wrappers only once Get-Process has them frozen.
+    expect(fallback).toContain("$g = @('claude','gemini','agy','codex'); ")
+    expect(fallback).toContain(
+      "$z = @('bash','sh','dash','zsh','fish','ksh','nohup','timeout','env','xargs','watch','sleep','tail','head','cat','tee','grep','egrep'," +
+        "'fgrep','rg','sed','awk','gawk','tr','wc','cut','sort','uniq','find','date','jq','yq','gh','curl','wget','node','bun','deno','npx','npm'," +
+        "'pnpm','yarn','uv','uvx','cmd','powershell','pwsh'); ",
+    )
+    expect(fallback).toContain('$f = $s.ContainsKey([string]$p.Id); ')
+    expect(fallback).toContain("'TERMPOLIS-BASIC-LIST ' + $a.Count + ' ' + ")
+    expect(fallback).toContain('$null = $b.Add([pscustomobject]@{ i = [int]$p.Id; n = $n; t = $t; u = $u; m = [long]$p.WorkingSet64; x = [int]$p.SessionId; s = [bool]$f }) }; ')
+    // Git is matched by its exact names, a letter of each helper's in a class, so no helper's own name is on the command line.
+    expect(windowsScanScript()).not.toMatch(/git-credential|git-remote|git-lfs|upload-pack/)
+  })
+
+  it('puts only a whole positive pid into the script for Termpolis itself', () => {
+    const self = (s: string): string => /\$p\.Id -eq (-?\d+) -or/.exec(s)?.[1] ?? 'none'
+    expect(self(windowsScanScript(0, 4321))).toBe('4321')
+    expect(self(windowsScanScript())).toBe('-1')
+    expect(self(windowsScanScript(0, 0))).toBe('-1')
+    expect(self(windowsScanScript(0, -3))).toBe('-1')
+    expect(self(windowsScanScript(0, 2.5))).toBe('-1')
+    expect(self(windowsScanScript(0, Number.NaN))).toBe('-1')
+    expect(self(windowsScanScript(0, '1 -or 1' as unknown as number))).toBe('-1')
+    expect(windowsScanScript(0, 1)).toContain('$p.Id -eq 1 -or')
+  })
+
+  it('passes the test delay through from the scan', async () => {
+    const calls: Call[] = []
+    await takeProcessSnapshot({ platform: 'win32', env: {}, cimDelaySec: 130, runner: recorder(calls, (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' })) })
+    expect(calls[0].args[3]).toBe(windowsScanScript(130, process.pid))
+    // The scan's own pid goes in too, so Termpolis is in the basic list it is told apart by.
+    calls.length = 0
+    await takeProcessSnapshot({ platform: 'win32', env: {}, selfPid: SELF, runner: recorder(calls, (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' })) })
+    expect(calls[0].args[3]).toBe(windowsScanScript(0, SELF))
+  })
+
+  it('reads the basic list into a snapshot marked basic, and asks nothing else', async () => {
+    const procs = [proc(SELF, { name: 'termpolis' }), proc(201, { name: 'claude', suspended: true, cpuSec: 2, memBytes: 9 })]
+    const { calls, run } = basicSnap({ stdout: basicOut(procs), stderr: '' })
+    const snap = await run
+    expect(snap.basic).toBe(true)
+    expect(snap.procs).toEqual(procs.map((p) => ({ ...p, ppid: 0, cmd: '' })))
+    expect(snap.takenAt).toBe(NOW)
+    expect(snap.msysParents).toBeUndefined()
+    // No command lines, so no Git Bash install is asked about its processes.
+    expect(calls.map((c) => c.bin.split('\\').at(-1))).toEqual(['powershell.exe', 'NETSTAT.EXE'])
+  })
+
+  it('says how many processes Get-Process saw, though the basic list carries only the few it can name', async () => {
+    const out = BASIC + '250 ' + JSON.stringify([{ i: SELF, n: 'Termpolis', t: NOW - 60_000, u: 0, m: 1, x: 1, s: false }])
+    const snap = await basicSnap({ stdout: out, stderr: '' }).run
+    expect(snap.basic).toBe(true)
+    expect(snap.seen).toBe(250)
+    expect(snap.procs.map((p) => p.pid)).toEqual([SELF])
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? out : NETSTAT, stderr: '' }),
+    })
+    expect(scan.totalProcesses).toBe(250)
+    expect(scan.basic).toEqual([])
+    // Without a count (an older script, or a hand-written list) the list's own length stands.
+    expect((await basicSnap({ stdout: basicOut([proc(4), proc(5)]), stderr: '' }).run).seen).toBeUndefined()
+    // A full list never carries one.
+    expect((await basicSnap({ stdout: LIST, stderr: '' }).run).seen).toBeUndefined()
+  })
+
+  it('takes the marker only at the start of the output, never from a process name inside a full list', async () => {
+    const full = JSON.stringify([{ i: 4, p: 0, n: 'TERMPOLIS-BASIC-LIST ', t: 0, x: 0 }])
+    expect((await basicSnap({ stdout: full, stderr: '' }).run).basic).toBeUndefined()
+    expect((await basicSnap({ stdout: `\r\n  ${basicOut([proc(4)])}`, stderr: '' }).run).basic).toBe(true)
+    expect((await basicSnap({ stdout: `x${basicOut([proc(4)])}`, stderr: '' }).run).basic).toBeUndefined()
+  })
+
+  it('classifies nothing from a basic snapshot, not even what would be stuck in a full one', () => {
+    const procs = [
+      ...base(),
+      // Frozen git, orphaned: stuck in a full scan.
+      proc(300, { name: 'git', ppid: 999, cmd: 'git status', suspended: true, created: NOW - 10 * MIN }),
+    ]
+    const full = classify(procs)
+    expect(full.rows.map((r) => [r.pid, r.stuck])).toEqual([[300, true]])
+    const basic = classify(procs, { warnings: ['w'], basic: true })
+    expect(basic.rows).toEqual([])
+    expect(basic.basic).toBe(true)
+    expect(basic.warnings).toEqual(['w'])
+    expect(full.basic).toBeUndefined()
+    // Still a basic list when Termpolis is missing from it, so Kill refuses it for that reason.
+    const lost = classify([proc(201, { name: 'claude' })], { basic: true })
+    expect(lost.rows).toEqual([])
+    expect(lost.basic).toBe(true)
+    expect(lost.warnings).toEqual([SELF_MISSING])
+  })
+
+  it('lists Git and AI agents by name, and frozen shells and tools, from this session only, frozen first', async () => {
+    const at = (min: number) => NOW - min * MIN
+    const procs = [
+      proc(SELF, { name: 'Termpolis', created: at(500) }),
+      proc(201, { name: 'claude', created: at(40), cpuSec: 3, memBytes: 100 }),
+      proc(202, { name: 'Codex', created: at(30) }),
+      proc(203, { name: 'git', created: at(2), suspended: true }),
+      proc(204, { name: 'bash', created: at(5), suspended: true }),
+      // Frozen, but only for half a minute: a blip, not frozen.
+      proc(205, { name: 'bash', created: NOW - 30_000, suspended: true }),
+      proc(206, { name: 'bash', created: at(90) }),
+      proc(207, { name: 'claude', created: at(10), scope: 2 }),
+      proc(208, { name: 'notepad', created: at(90), suspended: true }),
+      proc(209, { name: 'node', created: at(3), suspended: true }),
+      proc(210, { name: 'python3', created: at(4), suspended: true }),
+      proc(211, { name: 'git-remote-https', created: at(20) }),
+      proc(212, { name: 'pwsh', created: at(6), suspended: true }),
+      proc(213, { name: 'jq', created: at(7), suspended: true }),
+      proc(214, { name: 'gemini', created: at(8) }),
+    ]
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.processes).toEqual([])
+    expect(scan.totalProcesses).toBe(procs.length)
+    expect(scan.warnings).toEqual([])
+    const row = (pid: number, kind: string, frozen: boolean, extra: Record<string, unknown> = {}) => {
+      const p = procs.find((q) => q.pid === pid) as ProcRecord
+      return { pid, created: p.created, name: p.name.toLowerCase(), kind, frozen, ageMs: NOW - p.created, cpuSec: p.cpuSec, memBytes: p.memBytes, ...extra }
+    }
+    expect(scan.basic).toEqual([
+      row(213, 'other', true),
+      row(212, 'other', true),
+      row(204, 'other', true),
+      row(210, 'other', true),
+      row(209, 'other', true),
+      row(203, 'git', true),
+      row(201, 'agent', false, { agent: 'claude' }),
+      row(202, 'agent', false, { agent: 'codex' }),
+      row(211, 'git', false),
+      row(214, 'agent', false, { agent: 'gemini' }),
+    ])
+  })
+
+  it('never lists Termpolis itself, whatever its name', async () => {
+    const procs = [proc(SELF, { name: 'git', created: NOW - 50 * MIN }), proc(201, { name: 'git', created: NOW - 5 * MIN })]
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.basic?.map((b) => b.pid)).toEqual([201])
+  })
+
+  // A start time Windows would not give is 0: the age is unknown, so nothing is called frozen, and the P1 rule holds.
+  it('pin: lists a process whose start time is unknown with no age and never as frozen, and a kill of it is refused', async () => {
+    const procs = [
+      proc(SELF, { name: 'Termpolis', created: NOW - 500 * MIN }),
+      proc(201, { name: 'claude', created: 0 }),
+      proc(202, { name: 'bash', created: 0, suspended: true }),
+      proc(203, { name: 'git', created: 0, suspended: true }),
+    ]
+    const deps = {
+      platform: 'win32' as const,
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin: string) => ({ stdout: isList(bin) ? basicOut(procs) : NETSTAT, stderr: '' }),
+    }
+    const scan = await scanStuckProcesses(deps)
+    expect(scan.basic).toEqual([
+      { pid: 201, created: 0, name: 'claude', kind: 'agent', agent: 'claude', frozen: false, ageMs: 0, cpuSec: 0, memBytes: 0 },
+      { pid: 203, created: 0, name: 'git', kind: 'git', frozen: false, ageMs: 0, cpuSec: 0, memBytes: 0 },
+    ])
+    const kill = vi.fn()
+    const result = await killStuckProcesses([{ pid: 201, created: 0 }], {
+      classify: async () => (await classifyStuckProcesses(deps)).cls,
+      kill,
+      platform: 'win32',
+    })
+    expect(result).toEqual({ killed: [], failed: [], skipped: [{ pid: 201, reason: BASIC_KILL_REFUSED }] })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('lists nothing from a basic list that does not hold Termpolis itself, and says so', async () => {
+    const scan = await scanStuckProcesses({
+      platform: 'win32',
+      env: {},
+      now: () => NOW,
+      selfPid: SELF,
+      runner: async (bin) => ({ stdout: isList(bin) ? basicOut([proc(201, { name: 'claude' })]) : NETSTAT, stderr: '' }),
+    })
+    expect(scan.basic).toEqual([])
+    expect(scan.warnings).toEqual([SELF_MISSING])
+  })
+
+  it('a full scan carries no basic list', async () => {
+    const scan = await scanStuckProcesses({ platform: 'win32', env: {}, selfPid: 4, runner: async (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' }) })
+    expect(scan).not.toHaveProperty('basic')
+  })
+
+  it('refuses every kill when the fresh check could only get the basic list', async () => {
+    const kill = vi.fn()
+    const cls: StuckClassification = {
+      rows: [],
+      protectedPids: new Set([SELF]),
+      created: new Map([[20, 5000]]),
+      children: new Map(),
+      selfPid: SELF,
+      warnings: [],
+      basic: true,
+    }
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }, { pid: 21, created: 1 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(result).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 20, reason: BASIC_KILL_REFUSED },
+        { pid: 21, reason: BASIC_KILL_REFUSED },
+      ],
+    })
+    expect(BASIC_KILL_REFUSED).toBe("Windows' process details service did not answer, so it could not be checked")
+    expect(kill).not.toHaveBeenCalled()
+  })
+})
+
+describe('cancel (1.63.3)', () => {
+  it('hands the cancel signal to every command a scan runs, and nothing extra without one', async () => {
+    const seen: unknown[][] = []
+    const runner = (async (...a: unknown[]) => {
+      seen.push(a)
+      return { stdout: isList(a[0] as string) ? LIST : NETSTAT, stderr: '' }
+    }) as StuckRunner
+    await takeProcessSnapshot({ platform: 'win32', env: {}, runner })
+    expect(seen.map((a) => a.length)).toEqual([3, 3])
+    const ctl = new AbortController()
+    seen.length = 0
+    await takeProcessSnapshot({ platform: 'win32', env: {}, runner, signal: ctl.signal })
+    expect(seen.map((a) => a[3])).toEqual([ctl.signal, ctl.signal])
+  })
+
+  it('reports a cancelled scan as cancelled, not as a failed one, on Windows and elsewhere', async () => {
+    expect(SCAN_CANCELLED).toBe('Scan cancelled.')
+    for (const platform of ['win32', 'linux'] as const) {
+      const ctl = new AbortController()
+      const runner: StuckRunner = async () => {
+        ctl.abort()
+        return { stdout: '', stderr: '', error: { message: 'cancelled', code: 'ABORT_ERR' } }
+      }
+      await expect(takeProcessSnapshot({ platform, env: {}, runner, signal: ctl.signal })).rejects.toThrow(/^Scan cancelled\.$/)
+    }
+  })
+
+  it('a signal nobody aborted changes nothing', async () => {
+    const ctl = new AbortController()
+    const out = await takeProcessSnapshot({ platform: 'win32', env: {}, now: () => 1, signal: ctl.signal, runner: async (bin) => ({ stdout: isList(bin) ? LIST : NETSTAT, stderr: '' }) })
+    expect(out.procs).toEqual([SYSTEM])
+  })
+})
+
+// 1.63.3 R4 (Codex R3 HIGH, Opus I-1): a list Windows did not finish must never drive a kill. Each pass ends with the
+// count of rows it wrote and of WMI errors it saw. A list without that line, with another count, with an error or a
+// row that could not be read, or from a run that was killed or timed out, is incomplete: its rows are shown, nothing is
+// marked orphaned or stuck, and Kill refuses everything.
+describe('an incomplete process list (1.63.3 R4)', () => {
+  const KILLED = { message: 'Command failed', killed: true, signal: 'SIGTERM' }
+  const winSnap = (list: ProcOutcome) =>
+    takeProcessSnapshot({ platform: 'win32', env: {}, now: () => NOW, selfPid: SELF, runner: async (bin) => (isList(bin) ? list : { stdout: NETSTAT, stderr: '' }) })
+
+  it('takes a list as whole only when its last line counts every row it wrote and no error', () => {
+    expect(END_MARKER).toBe('TERMPOLIS-END')
+    const rows = 'TERMPOLIS-ROWS\n{"i":7}\n{"i":8}\n'
+    const whole = (out: string): boolean => parseWindowsList(out).complete
+    expect(whole(`${rows}TERMPOLIS-END {"end":2,"e":0}\n`)).toBe(true)
+    expect(whole(`${rows}TERMPOLIS-END {"e":0,"end":2}`)).toBe(true)
+    expect(whole(`${rows.replace(/\n/g, '\r\n')}TERMPOLIS-END {"end":2,"e":0}\r\n\r\n`)).toBe(true)
+    expect(whole(rows)).toBe(false)
+    for (const end of ['{"end":3,"e":0}', '{"end":1,"e":0}', '{"end":2,"e":1}', '{"end":1.5,"e":0}', '{"end":-1,"e":0}', '{"end":2}', '{"e":0}',
+      '{"end":"2","e":0}', '{"end":2,"e":-1}', '{"end":2,"e":0.5}', '{"end":2,"e":"0"}', 'x', '{"end":2,"e":0} x', '[2,0]', 'null', '']) {
+      expect(whole(`${rows}TERMPOLIS-END ${end}\n`), end).toBe(false)
+    }
+    // Rows after the count: it was not the last line.
+    expect(whole('TERMPOLIS-ROWS\n{"i":7}\nTERMPOLIS-END {"end":1,"e":0}\n{"i":8}\n')).toBe(false)
+    // Only the last line counts, even when an earlier count would have matched.
+    expect(whole('TERMPOLIS-ROWS\n{"i":7}\nTERMPOLIS-END {"end":1,"e":0}\nTERMPOLIS-END x\n')).toBe(false)
+    // The count is never a row of its own, and a row that cannot be read leaves the list incomplete even when counted.
+    expect(parseWindowsList(`${rows}TERMPOLIS-END {"end":2,"e":0}`)).toEqual({
+      procs: [expect.objectContaining({ pid: 7 }), expect.objectContaining({ pid: 8 })],
+      dropped: 0,
+      complete: true,
+    })
+    expect(parseWindowsList('TERMPOLIS-ROWS\n{"i":7}\n{bad\nTERMPOLIS-END {"end":2,"e":0}')).toEqual({
+      procs: [expect.objectContaining({ pid: 7 })],
+      dropped: 1,
+      complete: false,
+    })
+  })
+
+  it('reads the count after a FullLanguage list too, and counts a row there it could not use', () => {
+    expect(parseWindowsList('[{"i":7}]\r\nTERMPOLIS-END {"end":1,"e":0}\r\n')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 0, complete: true })
+    expect(parseWindowsList('[{"i":7},{"i":-1}]\r\nTERMPOLIS-END {"end":2,"e":0}')).toEqual({ procs: [expect.objectContaining({ pid: 7 })], dropped: 1, complete: false })
+    expect(parseWindowsList('[{"i":7}]').complete).toBe(false)
+    expect(parseWindowsList('[{"i":7}]\r\nTERMPOLIS-END {"end":1,"e":2}').complete).toBe(false)
+  })
+
+  it('ends every pass with how many rows it wrote and how many WMI errors it saw', () => {
+    const script = windowsScanScript()
+    const at = script.indexOf(' } else { ')
+    const clm = script.slice(0, at)
+    const full = script.slice(at)
+    const each =
+      '$j = 0; foreach ($w in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate,' +
+      'KernelModeTime,UserModeTime,WorkingSetSize,SessionId -ErrorVariable ce) { $j++; '
+    expect(clm.split(each)).toHaveLength(2)
+    expect(full.split(each)).toHaveLength(2)
+    expect(clm.endsWith("'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $j; e = @($ce).Count })")).toBe(true)
+    // FullLanguage: the runspace hands the count back as its last object, which is taken off the rows and printed after
+    // them; and each row says whether its command line was cut.
+    expect(full).toContain('$c = [string]$w.CommandLine; $y = 0; if ($c.Length -gt 4000) { $y = 1; ')
+    expect(full).toContain('x = [int]$w.SessionId; z = $y } }; [pscustomobject]@{ end = $j; e = @($ce).Count } }).AddArgument(')
+    expect(full).toContain(
+      '$fin = $null; if ($r.Count -gt 0 -and $null -ne $r[-1].end) { $fin = $r[-1]; $r = @($r | Select-Object -First ($r.Count - 1)) }; if ($r.Count -gt 0) {',
+    )
+    expect(full).toContain('x = $w.x; z = $w.z; s = [bool]$s.ContainsKey([string]$w.i) } }')
+    // Each row carries the executable WMI resolved (ExecutablePath), which the orphaned-runtime check reads.
+    expect(full).toContain('n = [string]$w.Name; c = $c; a = [string]$w.ExecutablePath; t = $t; ')
+    expect(full).toContain('n = $w.n; c = $w.c; a = $w.a; t = $w.t; ')
+    expect(full).toContain(
+      "ConvertTo-Json -InputObject @($o) -Compress; if ($fin) { 'TERMPOLIS-END ' + (ConvertTo-Json -Compress -InputObject @{ end = $fin.end; e = $fin.e }) } } else { ",
+    )
+  })
+
+  // Opus I-1: the marker is printed before WMI is asked, so it says nothing about whether the list finished.
+  it('says a scan timed out when it was killed before any row, marker or not', async () => {
+    const timedOut = 'Could not list processes: Windows took longer than 300 seconds to answer. Press Scan to try again.'
+    await expect(winSnap({ stdout: 'TERMPOLIS-ROWS\r\n', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+    await expect(winSnap({ stdout: 'TERMPOLIS-ROWS\r\n{bad', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+    // A FullLanguage list cut off part way is no JSON at all.
+    await expect(winSnap({ stdout: '[{"i":4,"p":0},{"i":5', stderr: '', error: KILLED })).rejects.toThrow(timedOut)
+  })
+
+  it('lists what a scan killed part way had written, as incomplete, and says it timed out', async () => {
+    const one = 'TERMPOLIS-ROWS\r\n{"i":4,"p":0,"n":"System","x":0}\r\n'
+    for (const error of [KILLED, { message: 'Command failed', signal: 'SIGTERM' }, { message: 'Command failed', killed: true }, { message: 'Command timed out', code: 1 }]) {
+      const out = await winSnap({ stdout: one, stderr: '', error })
+      expect(out.procs, error.message).toEqual([SYSTEM])
+      expect(out.incomplete, error.message).toBe(true)
+      expect(out.warnings, error.message).toEqual([TIMED_OUT_PARTIAL_WARNING])
+      expect(out.msysParents, error.message).toBeUndefined()
+    }
+    const half = await winSnap({ stdout: `${one}{"i":5,"p":4,"n":"sv`, stderr: '', error: KILLED })
+    expect(half.procs).toEqual([SYSTEM])
+    expect(half.incomplete).toBe(true)
+    expect(half.warnings).toEqual([unreadRowsWarning(1), TIMED_OUT_PARTIAL_WARNING])
+    // Even a list that counted itself whole: the run was cut off, so it is not trusted.
+    const counted = await winSnap({ stdout: LIST, stderr: '', error: KILLED })
+    expect(counted.procs).toEqual([SYSTEM])
+    expect(counted.incomplete).toBe(true)
+    expect(counted.warnings).toEqual([TIMED_OUT_PARTIAL_WARNING])
+  })
+
+  /** A Constrained Language Mode row for `p`, as the script prints it. */
+  const clmRow = (p: ProcRecord): string =>
+    JSON.stringify({ i: p.pid, p: p.ppid, n: `${p.name}.exe`, c: p.cmd, d: new Date(p.created).toISOString(), u: 0, k: 0, m: p.memBytes, x: p.scope, s: p.suspended })
+  const clmList = (lines: string[], end = lines.length): string =>
+    ['TERMPOLIS-ROWS', ...lines, `TERMPOLIS-END {"end":${end},"e":0}`].join('\r\n') + '\r\n'
+  const git600 = (): ProcRecord => proc(600, { name: 'git', ppid: 20, cmd: 'git fetch', created: NOW - 40 * MIN })
+  const deps = (out: string) => ({
+    runner: (async (bin: string) => ({ stdout: isList(bin) ? out : NETSTAT, stderr: '' })) as StuckRunner,
+    platform: 'win32' as const,
+    env: {},
+    selfPid: SELF,
+    homeDir: '',
+    now: () => NOW,
+  })
+
+  // Codex R3: a parent whose row was lost made its child look orphaned, so Kill all could end a git under a live VS Code.
+  it('marks nothing orphaned or stuck when the parent row could not be read, and Kill refuses it', async () => {
+    const lines = [...base(), code(), git600()].map((p) => (p.pid === 20 ? '{"i":20,"n":"\uFFFD\\.exe"}' : clmRow(p)))
+    const out = clmList(lines)
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBe(true)
+    expect(snap.warnings).toEqual([unreadRowsWarning(1), INCOMPLETE_WARNING])
+    expect(snap.msysParents).toBeUndefined()
+    expect(cls.incomplete).toBe(true)
+    expect(row(cls, 600)).toMatchObject({ owner: 'external', stuck: false, reasons: ['long-running'] })
+    const scan = await scanStuckProcesses(deps(out))
+    expect(scan.incomplete).toBe(true)
+    expect(scan.warnings).toEqual([unreadRowsWarning(1), INCOMPLETE_WARNING])
+    expect(scan.processes.map((p) => [p.pid, p.owner, p.stuck])).toEqual([[600, 'external', false]])
+    const kill = vi.fn()
+    const result = await killStuckProcesses([{ pid: 600, created: NOW - 40 * MIN }], {
+      classify: async () => (await classifyStuckProcesses(deps(out))).cls,
+      kill,
+      platform: 'win32',
+    })
+    expect(result).toEqual({ killed: [], failed: [], skipped: [{ pid: 600, reason: INCOMPLETE_KILL_REFUSED }] })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('the same list with the parent truly gone, and counted whole, does mark the child orphaned and stuck', async () => {
+    const out = clmList([...base(), git600()].map(clmRow))
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBeUndefined()
+    expect(snap.warnings).toEqual([])
+    expect(cls.incomplete).toBeUndefined()
+    expect(row(cls, 600)).toMatchObject({ owner: 'orphaned', stuck: true })
+    expect((await scanStuckProcesses(deps(out))).incomplete).toBeUndefined()
+  })
+
+  it('a list that was not counted whole marks nothing orphaned or stuck, even a frozen process', async () => {
+    const frozen = proc(700, { name: 'git', ppid: 20, cmd: 'git status', created: NOW - 10 * MIN, suspended: true })
+    const out = clmList([...base(), code(), frozen, git600()].map(clmRow), 4)
+    const { snap, cls } = await classifyStuckProcesses(deps(out))
+    expect(snap.incomplete).toBe(true)
+    expect(snap.warnings).toEqual([INCOMPLETE_WARNING])
+    expect(cls.rows.filter((r) => r.stuck || r.owner === 'orphaned')).toEqual([])
+    expect(row(cls, 700).reasons).toEqual(['suspended'])
+  })
+
+  it('refuses every kill when the fresh check got an incomplete list', async () => {
+    const kill = vi.fn()
+    const cls: StuckClassification = {
+      rows: [stuckRow(20, [20], 5000)],
+      protectedPids: new Set([SELF]),
+      created: new Map([[20, 5000]]),
+      children: new Map(),
+      selfPid: SELF,
+      warnings: [],
+      incomplete: true,
+    }
+    const result = await killStuckProcesses([{ pid: 20, created: 5000 }, { pid: 21, created: 1 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(result).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 20, reason: INCOMPLETE_KILL_REFUSED },
+        { pid: 21, reason: INCOMPLETE_KILL_REFUSED },
+      ],
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Codex R3 MED: a start time that could not be read is 0, and a 0 on both sides matched, so a reused pid could pass.
+  it('refuses to end a row whose start time is unknown, in the fresh scan or in the list it was picked from', async () => {
+    const kill = vi.fn()
+    const cls = killCls([stuckRow(30, [30], 0)])
+    cls.created.set(30, 0)
+    const both = await killStuckProcesses([{ pid: 30, created: 0 }, { pid: 20, created: 0 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(both).toEqual({
+      killed: [],
+      failed: [],
+      skipped: [
+        { pid: 30, reason: START_UNKNOWN_KILL_REFUSED },
+        { pid: 20, reason: START_UNKNOWN_KILL_REFUSED },
+      ],
+    })
+    const fresh = await killStuckProcesses([{ pid: 30, created: 5 }], { classify: async () => cls, kill, platform: 'win32' })
+    expect(fresh.skipped).toEqual([{ pid: 30, reason: START_UNKNOWN_KILL_REFUSED }])
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  // Codex R3 MED: the display only knew a line was cut when it was 4,000 units long, so one cut to 3,999 (to keep a
+  // surrogate pair whole) showed its last, partial word as if it were whole.
+  it('shows a command line cut at 3,999 units as cut, by a flag the cut sets', () => {
+    const face = '\u{1F600}'
+    const cmd = 'git' + ' '.repeat(3985) + 'x'.repeat(11) + face + 'a'.repeat(30) + ' done'
+    expect(cmd.charCodeAt(3999)).toBe(0xd83d)
+    const cut = cutCommandLine(cmd)
+    expect(cut).toHaveLength(3999)
+    expect(displayCommand(cut, '', true)).toBe('git')
+    expect(displayCommand(cut)).toBe('git ' + 'x'.repeat(11))
+    const gitOver = { name: 'git', ppid: 20, cmd: cut, suspended: true, created: NOW - 10 * MIN }
+    expect(row(classify([...base(), code(), proc(500, { ...gitOver, cmdCut: true })]), 500).command).toBe('git')
+    expect(row(classify([...base(), code(), proc(500, gitOver)]), 500).command).toBe('git ' + 'x'.repeat(11))
+    // The cut command line of the process that defines a row, shown under it.
+    const bash = proc(510, { name: 'bash', ppid: 20, cmd: 'bash -c x', suspended: true, created: NOW - 10 * MIN })
+    const child = proc(511, { name: 'git', ppid: 510, cmd: cut, cmdCut: true, created: NOW - 9 * MIN })
+    expect(row(classify([...base(), code(), bash, child]), 510)).toMatchObject({ command: 'bash -c x', detail: 'git' })
+    // The flag comes from PowerShell (FullLanguage cuts there) or from the cut here.
+    const [z, plain, long] = parseWindowsProcesses(JSON.stringify([{ i: 1, c: 'short', z: 1 }, { i: 2, c: 'short' }, { i: 3, c: cmd }]))
+    expect(z.cmdCut).toBe(true)
+    expect(plain.cmdCut).toBeUndefined()
+    expect(long.cmdCut).toBe(true)
+    const [p] = parsePosixProcesses('  7 1 0 S 01:00 00:00 1 node', '  7 node x', NOW, 'linux')
+    expect(p.cmdCut).toBeUndefined()
+  })
+
+  // Codex R3 MED: Constrained Language Mode now writes the start time as Get-Date's round-trip string.
+  it('reads an ISO 8601 start time, with or without a zone, strictly, and nothing else', () => {
+    const created = (d: unknown): number => parseWindowsProcesses(JSON.stringify([{ i: 1, d }]))[0].created
+    expect(created('2026-11-30T03:18:02.1234567-08:00')).toBe(Date.UTC(2026, 10, 30, 11, 18, 2, 123))
+    expect(created('2026-11-30T03:18:02.5Z')).toBe(Date.UTC(2026, 10, 30, 3, 18, 2, 500))
+    expect(created('2026-11-30T03:18:02Z')).toBe(Date.UTC(2026, 10, 30, 3, 18, 2))
+    expect(created('2026-11-30T03:18:02+05:30')).toBe(Date.UTC(2026, 10, 29, 21, 48, 2))
+    expect(created('2026-11-30T03:18:02+14:00')).toBe(Date.UTC(2026, 10, 29, 13, 18, 2))
+    expect(created('2024-02-29T00:00:00Z')).toBe(Date.UTC(2024, 1, 29))
+    // No zone: the PC's own time.
+    expect(created('2026-11-30T03:18:02.1234567')).toBe(new Date(2026, 10, 30, 3, 18, 2, 123).getTime())
+    for (const bad of ['2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z', '2026-11-00T00:00:00Z', '2026-02-30T00:00:00Z', '2025-02-29T00:00:00Z',
+      '2026-11-31T00:00:00Z', '2026-11-30T24:00:00Z', '2026-11-30T23:60:00Z', '2026-11-30T23:59:60Z', '2026-11-30', 'soon',
+      '2026-11-30T03:18:02+0800', '2026-11-30T03:18:02+15:00', '2026-11-30T03:18:02+05:60', ' 2026-11-30T03:18:02Z', '2026-11-30T03:18:02Z ',
+      '2026-11-30 03:18:02Z', '2026-11-30T03:18:02.Z', '2026-11-30T3:18:02Z', 'Sunday, November 29, 2026 3:18:02 AM', '']) {
+      expect(created(bad), bad).toBe(0)
+    }
+  })
+
+  // Opus I-2: the whole row goes through the `?` at once. ConvertTo-Json writes every escape in ASCII (as
+  // JSON.stringify does), so the row stays JSON and a `?` replaces only characters, never part of an escape.
+  it('a whole row with each non-ASCII character made a `?` is still the same row', () => {
+    const name = 'K\u212A\u0130\u8868\u00e9.exe'
+    const cmd = 'a\u0001b\t"\\ \u2028\u{1F600}<>&\''
+    const line = JSON.stringify({ i: 7, p: 4, n: name, c: cmd, d: '2026-11-30T03:18:02Z' }).replace(/[^\x20-\x7E]/g, '?')
+    expect(line).toMatch(/^[\x20-\x7E]*$/)
+    expect(JSON.parse(line)).toEqual({ i: 7, p: 4, n: 'K????.exe', c: 'a\u0001b\t"\\ ???<>&\'', d: '2026-11-30T03:18:02Z' })
+    const list = parseWindowsList(`TERMPOLIS-ROWS\r\n${line}\r\nTERMPOLIS-END {"end":1,"e":0}\r\n`)
+    expect(list.complete).toBe(true)
+    expect(list.procs).toEqual([expect.objectContaining({ pid: 7, ppid: 4, name: 'k????', created: Date.UTC(2026, 10, 30, 3, 18, 2) })])
+  })
+
+  it('says in plain words why nothing can be marked or ended', () => {
+    expect(INCOMPLETE_WARNING).toBe(
+      'Windows did not return the whole process list, so nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.',
+    )
+    expect(TIMED_OUT_PARTIAL_WARNING).toBe(
+      'Windows took longer than 300 seconds to finish the process list, so it is incomplete: nothing is marked orphaned or stuck, and nothing can be ended from this scan. Press Refresh to try again.',
+    )
+    expect(INCOMPLETE_KILL_REFUSED).toBe('Windows did not return the whole process list, so it could not be checked')
+    expect(START_UNKNOWN_KILL_REFUSED).toBe('start time unknown, so a reused pid could not be ruled out')
+  })
 })
