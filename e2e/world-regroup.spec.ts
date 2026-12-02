@@ -534,8 +534,17 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       )
       const room = (): number => Math.min(LINE_KEYS, cols - ((prompt.length + 1) % cols) - marker.length - MARGIN_COLS)
       // A runner's own prompt can leave too little of the pane's line (a macOS runner's names its host, 61 characters
-      // on one): the shell gets a short prompt first, and the keys that took are not counted.
+      // on one): the shell gets a short prompt first, and the keys that took are not counted. That narrow line is
+      // checked first, so the short prompt hides nothing: a command longer than the room left wraps onto the next row,
+      // runs, prints in full, and the long prompt comes back.
       if (room() < WARMUP_KEYS && process.platform !== 'win32') {
+        const long = `wrapped${'q'.repeat(cols)}`
+        const flat = (): Promise<string> =>
+          page.evaluate(() => ((window as unknown as Hooks).__termpolis_terminal_text?.() ?? '').replace(/\s+/g, ''))
+        await page.keyboard.type(`echo ${long}`)
+        await page.keyboard.press('Enter')
+        await until('the wrapped command to run', async () => (await flat()).split(long).length - 1 >= 2)
+        await until('the long prompt again', async () => (await cursorLine()).trim() === prompt)
         await page.keyboard.type(`unset PROMPT_COMMAND; PS1='$ '`)
         await page.keyboard.press('Enter')
         await until('the short prompt', async () => (await cursorLine()).trim() === '$')
