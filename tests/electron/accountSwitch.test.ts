@@ -17,7 +17,7 @@ import {
 } from '../../src/main/accountSwitch'
 import type { Look, SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { BLIND_EXIT_WAIT_MS, EXIT_CEILING_MS, PROMPT_SETTLE_MS, RESUME_PROBE_MS } from '../../src/renderer/src/lib/modelRelaunch'
-import { HINT_FROM_FOOT_ROWS, LINE_CLEAR, exitHintOf } from '../../src/shared/accountSwitch'
+import { CLEAR_BOX_KEYS, HINT_FROM_FOOT_ROWS, LINE_CLEAR, exitHintOf } from '../../src/shared/accountSwitch'
 import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
 import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExitOutput'
@@ -2188,5 +2188,31 @@ describe('typeAtPrompt: an agent\'s box that comes back after the sacrificial En
     expect(t.writes).not.toContain(line.slice(ECHO_PROBE_CHARS))
     expect(t.writes.slice(-1)).toEqual(['\u0015'.repeat(20)])
     expect(t.writes.filter((w) => w === '\r')).toHaveLength(1)
+  })
+
+  // HOLD-C R8 backfill (accountSwitch.ts inTheBox :868): the probe in the box, the shell's verified prompt since (the gate's line is
+  // taken as empty): the gate left nothing of its own, so the box gets no clear and the card names nothing as left.
+  it('the probe in the box with nothing the gate left: no clear, and no left on the card', async () => {
+    const t = new FakeTerminal(claude({ start: 'gone-hint', family: 'powershell' }))
+    const base = t.io()
+    const line = `& { claude --resume ${ID} }`
+    let drawn = false
+    const io: SwitchIO = {
+      ...base,
+      write: (id, d) => {
+        base.write(id, d)
+        if (d === '\r' && !drawn) {
+          drawn = true
+          t.mode = 'agent'
+          t.out += t.frame()
+        }
+        if (d === line.slice(0, ECHO_PROBE_CHARS) && t.mode === 'agent') t.out += HOOKED_MARK
+      },
+    }
+    const typed = await typeAt(io, 't1', 'powershell', line, io.end('t1'))
+    expect(typed.outcome).toBe('unauthorized')
+    expect(typed).not.toHaveProperty('left')
+    expect(t.writes).toContain(line.slice(0, ECHO_PROBE_CHARS))
+    expect(t.writes).not.toContain(CLEAR_BOX_KEYS)
   })
 })
