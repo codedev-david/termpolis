@@ -25,7 +25,7 @@ import { sweepPause } from './sweepPause'
 // A code-graph JSON is one object (not line-streamable), but reading a file past the V8 string limit
 // as 'utf8' fatals uncatchably (see fileLines.ts). Guard the whole-file reads below with this cliff.
 import { MAX_SINGLE_STRING_BYTES } from './fileLines'
-import { saveGraphFile, removeStaleGraphTemps, type SaveOutcome } from './graphSave'
+import { saveGraphFile, removeOrphanGraphTemps, type SaveOutcome } from './graphSave'
 export { _savesUnderWay } from './graphSave' // the number of graph files with a save under way (tests)
 
 export interface CodeGraphEdge {
@@ -144,6 +144,8 @@ let rebuildChain: Promise<void> = Promise.resolve()
 /** Graphs saved before this format, by project key, being confined to their projects before any query reads them
  *  (WP6 W4-1). Each job belongs to one initCodeGraph (loadGen): a later one discards it. */
 const loading = new Map<string, Promise<void>>()
+/** The last load's removal of temp files saves left (removeOrphanGraphTemps); codeGraphReady waits for it. */
+let tempSweep: Promise<unknown> = Promise.resolve()
 let loadGen = 0
 /** The folder each project was built from (a build's deps.root, or the root saved with its graph): the bound of every
  *  read Explore makes (WP6 W4-3). Never derived from a graph path. */
@@ -306,7 +308,7 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
   } catch {
     return // no dir yet
   }
-  removeStaleGraphTemps(d, names)
+  tempSweep = removeOrphanGraphTemps(d, names)
   for (const name of names) {
     const m = GRAPH_FILE_RE.exec(name)
     if (!m) continue
@@ -647,7 +649,7 @@ export async function exploreOrWaiting(query: string): Promise<ExploreResult | E
 /** Resolves once every saved graph being confined at load (confineSaved) is done. A test seam: production waits per
  *  project, bounded (graphLoaded). */
 export function codeGraphReady(): Promise<void> {
-  return Promise.all([...loading.values()]).then(() => undefined)
+  return Promise.all([...loading.values(), tempSweep]).then(() => undefined)
 }
 
 // Kinds you don't CALL — an interface/type/IaC name followed by `(` is a type annotation, a
