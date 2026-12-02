@@ -9,12 +9,15 @@
  *
  * A round: the flooder writes 8 MiB of mixed output (MIXED_BLOCK) with backpressure, then a sentinel and one ESC[6n; while
  * it runs, keys go to the echo program in the other terminal, one 10 ms after the last came back, each timed until its
- * echo reaches the renderer. Rounds repeat until 200 keys were timed during floods (at most 8 rounds, each started within
- * 20 s of the last kill); no key is typed once a round's sentinel reached the renderer. Then it waits for every round's
- * query to be answered, and the CPU per process is measured from the first round until then.
+ * echo reaches the renderer. Round 1 starts ROUND1_AT_MS after launch on both sides (head's seven kills take about 32 s,
+ * and an app 32 s older echoes slower on Windows whatever it runs, pdiag4: base idling 32 s went 1.43x slower), so base
+ * idles until then where head kills. Rounds repeat until 200 keys were timed during floods (at most 8 rounds, each
+ * started within 20 s of round 1, before head's restart 30 s after the last kill); no key is typed once a round's
+ * sentinel reached the renderer. Then it waits for every round's query to be answered, and the CPU per process is
+ * measured from the first round until then.
  *
  * It prints "[termquery outage] {os, head, kills, echoMs: {n, p50, p95, max}, lost, rounds, floodMs, byRound, unmatched,
- * replyMs, hostDown, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, each
+ * replyMs, hostDown, startMs, idleMs, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, each
  * round's own query was answered exactly once (its reply names its round), and no reply was left unmatched. The gate is across copies: head's median p95 over base's median p95, per OS, at most
  * 1.05.
  */
@@ -82,11 +85,16 @@ function pump() {
 process.stdout.write('FLOOD-' + 'READY\r\n')
 `
 
+/** When round 1 starts, from launch, on both sides: after head's kills (they end 40.1-41.5 s after launch on Windows CI). */
+const ROUND1_AT_MS = 42_000
+
 test.describe.serial('typing echo while another terminal floods, the answer host down', () => {
   test.setTimeout(600_000)
   let tq: TqApp
+  let launchAt = 0
 
   test.beforeAll(async () => {
+    launchAt = Date.now()
     tq = await launchTq('termpolis-tqoutage-', { 'echo.cjs': ECHO, 'flood.cjs': FLOOD }, { TERMPOLIS_NO_PTY_HOST: '1' })
   })
   test.afterAll(async () => {
@@ -172,6 +180,11 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       }
       expect(await utilityPid(app, 'termpolis-answers')).toBe(0)
     }
+    // Both sides start round 1 at the same age of the app: base idles here as long as head's kills leave.
+    const idleMs = Math.max(0, launchAt + ROUND1_AT_MS - Date.now())
+    if (idleMs > 0) await page.waitForTimeout(idleMs)
+    const startMs = Date.now() - launchAt
+    expect(startMs, 'round 1 starts at the same age of the app on both sides').toBeLessThan(ROUND1_AT_MS + 1500)
     const downAt = Date.now()
 
     const meter = cpuMeter(app)
@@ -179,7 +192,8 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const timed: number[] = []
     const floods: number[] = []
     let rounds = 0
-    // A round starts only within 20 s of the last kill, so (floods of a few seconds) all of it runs in the 30 s outage.
+    // A round starts only within 20 s of round 1 (at most a few seconds after the last kill), so (floods of a few seconds)
+    // all of it runs in the 30 s outage; hostDown below checks it.
     while (timed.length < 200 && rounds < 8 && Date.now() - downAt < 20_000) {
       rounds++
       const r = await type(200 - timed.length, rounds)
@@ -215,11 +229,14 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       unmatched: rec.unmatched,
       replyMs: rec.replyMs,
       hostDown,
+      startMs,
+      idleMs,
       downMs,
       answeredMs,
       cpu,
     }
     console.log(`[termquery outage] ${JSON.stringify(line)}`)
+    if (head) expect(hostDown, 'the answer host stayed down through every round').toBe(true)
     expect(line.lost).toBe(0)
     expect(line.echoMs.n).toBeGreaterThanOrEqual(50)
     expect(line.floodMs.every((ms) => ms > 0), 'every round saw its sentinel').toBe(true)
