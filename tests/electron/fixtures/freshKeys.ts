@@ -20,7 +20,7 @@ import { createECDH, createHash, createPrivateKey, generateKeyPairSync, randomBy
 
 /** The seed of every stand-in: one that gives each stand-in body a random one's shape (looksRandom), checked by
  *  keyMaterial.test.ts ('the stand-in bytes look random'). */
-export const STAND_IN_SEED = 'freshKeys R14b'
+export const STAND_IN_SEED = 'freshKeys R14b red 4067672'
 /** `size` stand-in bytes named `label`: a SHA-512 stream of the seed and the name, so a name is the same bytes on every run. */
 export function standIn(label: string, size: number, seed = STAND_IN_SEED): Buffer<ArrayBuffer> {
   const out = Buffer.alloc(size)
