@@ -98,6 +98,9 @@ function oracle() {
   return { out, feed: (d: string) => m.feed(d), done: async () => { await m.flushed(); m.dispose() } }
 }
 
+// Taken before any test runs: the real setTimeout, which every test gets back after one that faked it (afterEach below).
+const REAL_SET_TIMEOUT = globalThis.setTimeout
+
 beforeEach(() => {
   _resetAnswerHostClientForTests()
   hosts = []
@@ -535,5 +538,18 @@ describe("main's fallback: made when needed, drained when retired", () => {
     shutdownAnswerHost()
     await settle()
     expect(write).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the afterEach above leaves the next test on real timers', () => {
+  it('a test spies on a faked setTimeout, as the backoff test does', () => {
+    vi.useFakeTimers()
+    vi.spyOn(globalThis, 'setTimeout')
+    expect(globalThis.setTimeout).not.toBe(REAL_SET_TIMEOUT)
+  })
+
+  it('the next test starts on the real setTimeout: the spies are restored before the real timers come back', () => {
+    // In the other order, restoring the spy put the fake back, and every later wait in this file timed out.
+    expect(globalThis.setTimeout).toBe(REAL_SET_TIMEOUT)
   })
 })
