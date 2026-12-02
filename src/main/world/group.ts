@@ -17,12 +17,14 @@
 // 4. Buildings are capped by merging the smallest into its densest neighbour (link weight over
 //    the neighbour's size) in the same district, never into a process building or channel service;
 //    with no link, its nearest plain building in path order. Those fixed buildings go last.
-//    Passing over a denser link whose merge would dissolve a recognisable part is deferred until
-//    after 2.0 (groupcap R6): every map-wide rule for it tried in five review rounds had a
-//    constructed case where one edit regroups most of the map. Only an exact tie is broken
-//    (GROUPCAP-3): when the pick shares the top link weight with another candidate and taking the
-//    building would bury the pick's leading family, the first such candidate that keeps its own lead
-//    takes it instead.
+//    The cap never passes over a denser link, so it does not promise that every recognisable part
+//    survives, nor that one edit moves only the buildings near it: a building that becomes the
+//    smallest, or a link that changes weight, can change later merges anywhere on the map, since the
+//    building count is capped for the whole map.
+//    What it does promise (GROUPCAP-3) is limited to exact ties: when the pick shares the top link
+//    weight with another candidate and taking the building would bury the pick's leading family (a
+//    lead with the margin to survive any one-file edit), the first other candidate of that weight,
+//    smaller then in path order, that keeps its own lead takes it instead; with none, the pick stands.
 // 5. Names: a process building is named after its process; any other after its front door, the
 //    member reaching most of the building that is no test or type declaration (.d.ts, .d.mts,
 //    .d.cts), then most imported from outside it, skipping names that would pass for the district
