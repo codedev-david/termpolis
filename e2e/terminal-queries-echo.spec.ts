@@ -59,8 +59,12 @@ test.describe.serial('typing echo', () => {
           const ch = String.fromCharCode(97 + (i % 26))
           since = ''
           const back = new Promise<number>((resolve) => {
-            want = { ch, done: resolve }
-            setTimeout(() => { if (want) { want = null; resolve(-1) } }, 5000)
+            const w = { ch, done: resolve }
+            want = w
+            // Only this key's own timeout. An earlier key's timer, firing while this one is in flight, once dropped
+            // this key's waiter: its echo was then ignored, its promise was held by nothing and collected, and
+            // Playwright reported that as "Execution context was destroyed".
+            setTimeout(() => { if (want === w) { want = null; resolve(-1) } }, 5000)
           })
           const t0 = performance.now()
           api.writeToTerminal(id, ch)
