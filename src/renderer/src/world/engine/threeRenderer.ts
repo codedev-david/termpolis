@@ -648,11 +648,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       controls.update()
     },
     // A drag's glide (OrbitControls damping) is spent at once, where the camera is now.
-    halt: () => {
-      controls.enableDamping = false
-      controls.update()
-      controls.enableDamping = true
-    },
+    halt: () => { spendGlide() },
     onMode: () => applyView(false),
     now: () => performance.now(),
     // No frame comes while paused or with the context lost: a flight then lands at once, as under reduced motion.
@@ -726,13 +722,25 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const turning = controls.autoRotate
     pace = p
     controls.autoRotate = !reduced && !turnEnded && !pace.held
-    // The hold stops the opening turn, but OrbitControls keeps what is left of its glide (damping) and would spend it
-    // all on the next change's frame, the camera jumping with it. With nothing else to draw, one more frame spends it
-    // now, and if it still shows it is drawn to its end, as any glide is (a change's frames spend it anyway).
-    if (turning && !controls.autoRotate && loopOnly && !changed) {
+    if (!turning || controls.autoRotate) return
+    // The hold stopped the opening turn. OrbitControls keeps what is left of its glide (damping), and the next
+    // change's frame, seconds later, would spend all of it, the camera jumping with the change: it is spent now, at
+    // once (less than one dear frame's step of the turn), and quietly (drawing it out would take frames the hold is
+    // there to save). With nothing else to draw, one frame shows where the turn stopped; a change's frames show it
+    // anyway, and keep their settle frames.
+    controls.removeEventListener('change', onControlChange)
+    spendGlide()
+    controls.addEventListener('change', onControlChange)
+    if (loopOnly && !changed) {
       changed = true
       idleLeft = 1
     }
+  }
+  /** A glide (OrbitControls damping) spent at once, where the camera is now. */
+  function spendGlide(): void {
+    controls.enableDamping = false
+    controls.update()
+    controls.enableDamping = true
   }
   // A press only stops the turning; the hand takes the camera over once it really moves it (a plain
   // click leaves the camera, its flight and the picture as they are).
