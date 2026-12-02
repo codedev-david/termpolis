@@ -330,7 +330,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
   let SLK = new Map<number, number>()
   /** The cluster graph (nbG) of the cluster being refined: set before its first search. */
   let CLG: Map<number, Set<number>> | null = null
-  let firstMv: Move[] | null = null
+  // Typed by its initializer, not narrowed to null: it is set inside the stage closure, which the checker does not
+  // follow, so a narrowed null made the cast after the loop (fm below) a type error.
+  let firstMv = null as Move[] | null
   const pace = (): void => { nextYield = (Math.floor(ticks / slice) + 1) * slice }
   // TOTAL: past `total` steps for the whole solve, every search, descent and kick loop stops.
   let totalHit = false
