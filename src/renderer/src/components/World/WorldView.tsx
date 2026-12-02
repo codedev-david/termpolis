@@ -1409,7 +1409,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             {rateLine}
           </div>
         )}
-        {opening && doc && (
+        {opening && doc && empty === null && (
           <div
             data-testid="world-webgl-pending"
             role="status"
