@@ -5,9 +5,7 @@
     "find": "c1[x] * 3 >= bSize[x] + 2",
     "replace": "c1[x] * 2 >= bSize[x] + 2",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {
@@ -16,9 +14,7 @@
     "find": "c1[x] * 3 >= bSize[x] + 2",
     "replace": "c1[x] * 3 >= bSize[x] + 1",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {
@@ -27,9 +23,7 @@
     "find": "c1[x] >= c2[x] + 2",
     "replace": "c1[x] >= c2[x] + 1",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {
@@ -38,31 +32,25 @@
     "find": "c1[x] >= c2[x] + 2",
     "replace": "c1[x] > c2[x]",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {
-    "id": "tie-rule-off",
+    "id": "merge-rule-off",
     "file": "src/main/world/group.ts",
-    "find": "if (isTop(near.get(t) as number) && !keeps(b, t)) {",
-    "replace": "if (false && isTop(near.get(t) as number) && !keeps(b, t)) {",
+    "find": "if (t >= 0 && !keeps(b, t)) {",
+    "replace": "if (false && t >= 0 && !keeps(b, t)) {",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {
-    "id": "tie-rule-near-ties",
+    "id": "merge-rule-any-size",
     "file": "src/main/world/group.ts",
-    "find": "const isTop = (w: number): boolean => w === W",
-    "replace": "const isTop = (w: number): boolean => w >= W - 1",
+    "find": "if (fixed(o) || !keeps(b, o) || bSize[o] > bSize[tt]) return",
+    "replace": "if (fixed(o) || !keeps(b, o)) return",
     "tests": [
-      "tests/electron/worldGroup.test.ts",
-      "-t",
-      "GROUPCAP-3"
+      "tests/electron/worldGroup.test.ts"
     ]
   },
   {

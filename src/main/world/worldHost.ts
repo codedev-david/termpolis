@@ -506,6 +506,8 @@ export interface WorldHostDeps {
   refineSteps?: typeof solveSteps
   /** What the post-pass awaits between slices (default: one setImmediate turn, never a timer). */
   yieldSlice?: () => Promise<void>
+  /** e2e only (see testHostDeps): awaited once before a post-pass's first slice. */
+  refineDelay?: () => Promise<void>
 }
 
 /**
@@ -1022,6 +1024,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       return run.cancelled || removed.has(key) || (saved !== undefined && saved !== hash)
     }
     const pass = async (): Promise<void> => {
+      if (deps.refineDelay) await deps.refineDelay()
       const gen = solve(input, { cap: BUILDING_FILES_MAX, rmin: Math.ceil(input.files.length / 180), total: REFINE_TOTAL_STEPS })
       for (;;) {
         // A turn first, so the save that asked for the pass returns before the first slice runs.
@@ -1740,4 +1743,14 @@ export function startWorldHost(port: ParentPortLike, deps?: WorldHostDeps): Worl
 // `process.parentPort` exists only inside a forked utilityProcess, so importing this module from
 // main or from the unit suite starts nothing.
 const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike }).parentPort
-if (parentPort) startWorldHost(parentPort)
+/**
+ * e2e only: with NODE_ENV=test, TERMPOLIS_TEST_REFINE_DELAY_MS holds each post-pass that long before its first slice, so
+ * a spec can start an answer or a tour before the regrouped world arrives (e2e/world-regroup.spec.ts). The real solver
+ * still runs; outside a test the variable is ignored.
+ */
+export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
+  const ms = env.NODE_ENV === 'test' ? Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS) : Number.NaN
+  return Number.isFinite(ms) && ms > 0 ? { refineDelay: () => new Promise<void>((res) => setTimeout(res, ms)) } : {}
+}
+
+if (parentPort) startWorldHost(parentPort, testHostDeps(process.env))
