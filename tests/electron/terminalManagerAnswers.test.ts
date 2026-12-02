@@ -309,3 +309,45 @@ describe('Windows: the model\'s answer is no write to the shell\'s line', () => 
   })
 })
 
+
+// TERMQUERY recovery: with the answer host gone and not coming back, main answers in its place (answerHostClient.ts).
+describe('the answer host dies and its respawn throws: the pty is still answered', () => {
+  it('DA1 fed after the host exits reaches the pty as ESC[?1;2c within 250 ms, once', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    client._resetAnswerHostClientForTests()
+    let exitHost: (code: number) => void = () => {}
+    let spawns = 0
+    const locals: Array<ReturnType<typeof createAnswerHostHandler>> = []
+    client.setAnswerHostSpawner(() => {
+      spawns++
+      if (spawns > 1) throw new Error('no fork')
+      return {
+        postMessage: (m: AnswerHostRequest) => { host.handle(structuredClone(m)) },
+        onMessage: (cb) => {
+          host = createAnswerHostHandler(createTerminalAnswerer, (r) => cb(structuredClone(r)))
+          setTimeout(() => cb({ kind: 'ready' }), 0)
+        },
+        onExit: (cb) => { exitHost = cb },
+        kill: () => {},
+      }
+    }, {
+      fallback: (post: (r: AnswerHostReply) => void) => {
+        const l = createAnswerHostHandler(createTerminalAnswerer, post)
+        locals.push(l)
+        return l
+      },
+    } as Parameters<typeof client.setAnswerHostSpawner>[1])
+    const p = await open('rd1')
+    p.feed('hello')
+    await settled()
+    exitHost(9)
+    expect(spawns).toBe(2)
+    const t0 = performance.now()
+    p.feed(`${E}[c`)
+    await vi.waitFor(() => { expect(writes(p)).toContain(`${E}[?1;2c`) }, { timeout: 250, interval: 2 })
+    expect(performance.now() - t0).toBeLessThan(250)
+    await settled()
+    await Promise.all(locals.map((l) => l.flushed()))
+    expect(writes(p)).toEqual([`${E}[?1;2c`])
+  })
+})
