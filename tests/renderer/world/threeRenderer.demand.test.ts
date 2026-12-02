@@ -818,6 +818,33 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  // WINFRAME (world-visual soak at 4a8797de): a wheel notch's frame came between two dear frames, was drawn looping (the
+  // hold had not come yet) and its own fence brought the hold; the loop slept at once and no frame followed the notch.
+  it('a change drawn just before the hold comes keeps its settle frames: they are drawn held, and then it sleeps', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 40
+    const r = idle(DEFAULT_OPTS)
+    void r.flyTo({ pos: [10, 50, 60], target: [0, 0, 0] }, true) // the turn ended: only the loops move
+    drawnOver(r, 3000)
+    gpu.fences.signalAfter = 600
+    // The looping frame in flight turns out dear: its fence is read (one dear frame, not held yet), and the next
+    // looping frame waits its cost over the share.
+    for (let k = 0; k < 200 && gpu.fences.live.size > 0; k++) h.frames.step()
+    expect(gpu.fences.live.size).toBe(0)
+    expect(r.motionState().loopsHeld).toBe(false)
+    const n = frames(r)
+    r.requestFrame() // a change: drawn on the next frame, looping, and its fence brings the hold
+    h.frames.step()
+    expect(frames(r)).toBe(n + 1)
+    expect(r.motionState().loopsHeld).toBe(false)
+    expect(settle(h.frames)).toBeLessThan(2000)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(frames(r) - n).toBeGreaterThanOrEqual(SETTLE_FRAMES)
+    expect(h.frames.pending()).toBe(0)
+    r.dispose()
+  })
+
   it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
