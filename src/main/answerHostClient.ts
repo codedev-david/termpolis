@@ -1,9 +1,12 @@
 // Main's side of the answer host (answerHost.ts): one sink per pty that lives in main, through which terminalManager
 // feeds the model its output and size, and through which the model's answers come back to that pty.
 //
-// Cheap on main by design: output is handed over as it comes, batched once per turn of the event loop, and nothing is
-// parsed here. Ordering holds across the wire: a resize, a palette, an app-mouse change or a close goes after the output
-// fed before it.
+// Cheap on main by design: nothing is parsed here, and output goes over in few messages. It is held up to FLUSH_MS and
+// sent in one message for every terminal, sooner once FLUSH_CHARS of it is held, and at once when a chunk holds a query
+// (or completes one cut across two chunks): a quick look for the queries the model answers (asksSomething), which can
+// only send early, never answer. Ordering holds across the wire: a resize, a palette, an app-mouse change or a close
+// sends what is held first, so it goes after the output fed before it. What is held is in the journal already, so a
+// restarted host replays it (below).
 //
 // The host restarts if it dies (a few times a minute at most), and each live terminal's model is made again exactly as it
 // was. Every SNAPSHOT_EVERY_CHARS of a terminal's output, main asks its model for a snapshot of its whole state
@@ -50,6 +53,34 @@ export interface AnswerSinkOptions {
 export const SNAPSHOT_EVERY_CHARS = 64 * 1024
 /** Output a terminal's journal holds at most; past it the oldest is dropped (see the top of this file). */
 export const JOURNAL_MAX_CHARS = 1024 * 1024
+/** The longest output waits on main before it goes to the host, and the most held before it goes at once. */
+export const FLUSH_MS = 4
+export const FLUSH_CHARS = 64 * 1024
+/** The end of a chunk kept to find a query cut across two chunks. */
+export const QUERY_SPAN = 128
+
+// The queries the model answers (ANSWERED_CSI, ANSWERED_DCS, ANSWERED_OSC_COLORS in terminalQueries.ts), each up to where
+// it is answered: CSI DA1, DA2, DSR, DECXCPR, DECRQM; DCS DECRQSS to its ST; OSC 4/10/11/12 with a `?` to its BEL or ST.
+// Loose on purpose (a parameter it does not check only sends early); ESC and its C1 form both open a sequence.
+const QUERY = new RegExp([
+  /(?:\x1b\[|\x9b)[?>]?[\d;:]*\$?[cnp]/.source,
+  /(?:\x1bP|\x90)[\d;]*\$q[^\x1b\x9c\x07]*(?:\x1b\\|\x9c)/.source,
+  /(?:\x1b\]|\x9d)(?:4|1[0-2]);[^\x07\x1b\x9c]*\?[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/.source,
+].join('|'), 'g')
+
+/** Whether `chunk` holds a query, or completes one begun in `carry` (the end of the chunk before it). */
+export function asksSomething(carry: string, chunk: string): boolean {
+  QUERY.lastIndex = 0
+  if (QUERY.test(chunk)) return true
+  if (!carry) return false
+  const edge = carry + chunk.slice(0, QUERY_SPAN)
+  QUERY.lastIndex = 0
+  for (let m = QUERY.exec(edge); m; m = QUERY.exec(edge)) {
+    if (m.index + m[0].length > carry.length) return true
+  }
+  return false
+}
+
 /** Restarts allowed in RESTART_WINDOW_MS before the host is left down (terminals then go unanswered). */
 export const MAX_RESTARTS = 3
 export const RESTART_WINDOW_MS = 60_000
@@ -79,11 +110,13 @@ interface Sink {
   asking: boolean
   /** The journal lost its oldest output: a restart can only seed (see the top of this file). */
   degraded: boolean
+  /** The last QUERY_SPAN of output fed, for a query cut across two chunks. */
+  carry: string
 }
 
 export interface AnswerHostClientOptions {
-  /** Runs the batch flush after this turn (setImmediate; tests run it by hand). */
-  schedule?: (fn: () => void) => void
+  /** Runs the batch flush FLUSH_MS from now (an unref'd timer; tests run it by hand), and gives a way to call it off. */
+  schedule?: (fn: () => void) => (() => void) | void
   now?: () => number
 }
 
@@ -91,16 +124,24 @@ let spawner: (() => AnswerHostTransport) | null = null
 let transport: AnswerHostTransport | null = null
 let ready = false
 let dead = false
-let schedule: (fn: () => void) => void = (fn) => { setImmediate(fn) }
+/** A timer that never keeps the process up. */
+function timer(fn: () => void): () => void {
+  const t = setTimeout(fn, FLUSH_MS)
+  t.unref?.()
+  return () => clearTimeout(t)
+}
+let schedule: (fn: () => void) => (() => void) | void = timer
 let now: () => number = Date.now
 let nextKey = 1
 let appMouse = false
 const sinks = new Map<number, Sink>()
 /** Messages for the host before it said ready, in order. */
 let queue: AnswerHostRequest[] = []
-/** Output not yet sent, in order across terminals. */
+/** Output not yet sent, in order across terminals (a terminal's chunks in a row, as one), and how much. */
 let batch: Array<[number, string]> = []
-let flushScheduled = false
+let batchChars = 0
+/** Calls off the flush the timer will run; null when none is due. */
+let cancelFlush: (() => void) | null = null
 let restarts: number[] = []
 let overflows = 0
 
@@ -129,11 +170,21 @@ function send(msg: AnswerHostRequest): void {
   try { transport.postMessage(msg) } catch (e) { console.error('[answer host] post failed:', e) }
 }
 
+/** Drops what is held and its timer: on host exit (the journal has it), on shutdown and reset. */
+function dropBatch(): void {
+  if (cancelFlush) cancelFlush()
+  cancelFlush = null
+  batch = []
+  batchChars = 0
+}
+
 function flush(): void {
-  flushScheduled = false
+  if (cancelFlush) cancelFlush()
+  cancelFlush = null
   if (batch.length === 0) return
   const items = batch
   batch = []
+  batchChars = 0
   send({ kind: 'data', items })
   const asked = new Set<number>()
   for (const [key] of items) {
@@ -315,7 +366,7 @@ function onHostExit(t: AnswerHostTransport, code: number): void {
   ready = false
   queue = []
   // Output batched for the dead host is in each terminal's journal, which the next host replays muted (see the top).
-  batch = []
+  dropBatch()
   for (const s of sinks.values()) s.asking = false
   const at = now()
   restarts = restarts.filter((r) => at - r < RESTART_WINDOW_MS)
@@ -351,6 +402,7 @@ export function openAnswers(opts: AnswerSinkOptions): AnswerSink {
     lastMark: 0,
     asking: false,
     degraded: false,
+    carry: '',
   }
   if (opts.palette) s.palette = opts.palette
   let closed = false
@@ -360,11 +412,14 @@ export function openAnswers(opts: AnswerSinkOptions): AnswerSink {
     feed(data) {
       if (closed || dead || !data) return
       journal(s, { t: 'd', s: data })
-      batch.push([s.key, data])
-      if (!flushScheduled) {
-        flushScheduled = true
-        schedule(flush)
-      }
+      const asks = asksSomething(s.carry, data)
+      s.carry = data.length >= QUERY_SPAN ? data.slice(-QUERY_SPAN) : (s.carry + data).slice(-QUERY_SPAN)
+      const last = batch[batch.length - 1]
+      if (last && last[0] === s.key) last[1] += data
+      else batch.push([s.key, data])
+      batchChars += data.length
+      if (asks || batchChars >= FLUSH_CHARS) flush()
+      else if (!cancelFlush) cancelFlush = schedule(flush) || (() => {})
     },
     resize(cols, rows) {
       if (closed || dead) return
@@ -410,6 +465,7 @@ export function answerSinkCount(): number {
 /** On the way out. */
 export function shutdownAnswerHost(): void {
   dead = true
+  dropBatch()
   const t = transport
   transport = null
   if (t) { try { t.kill() } catch { /* already gone */ } }
@@ -422,14 +478,13 @@ export function _resetAnswerHostClientForTests(): void {
   transport = null
   ready = false
   dead = false
-  schedule = (fn) => { setImmediate(fn) }
+  schedule = timer
   now = Date.now
   nextKey = 1
   appMouse = false
   sinks.clear()
   queue = []
-  batch = []
-  flushScheduled = false
+  dropBatch()
   restarts = []
   overflows = 0
 }
