@@ -18,7 +18,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { RealTerminal, cleanEnv, loadPty, sleep } from './_realPty'
 import type { PtyModule, ShellSpec } from './_realPty'
-import { typeAtPrompt } from '../../src/main/accountSwitch'
+import { typeAt } from './_switchTerminal'
 import { LINE_CLEAR } from '../../src/shared/accountSwitch'
 import { POWERSHELL_INTEGRATION_SCRIPT, integrationArgs, integrationEnv } from '../../src/main/shellIntegration'
 
@@ -149,7 +149,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             const writes: string[] = []
             let outcome = 'threw'
             try {
-              outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
+              outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
             } catch (e) {
               outcome = `threw ${(e as Error).message}`
             }
@@ -187,7 +187,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             const writes: string[] = []
             let outcome = 'threw'
             try {
-              outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
+              outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice)).outcome
             } catch (e) {
               outcome = `threw ${(e as Error).message}`
             }
@@ -208,6 +208,44 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           }, 150_000)
         }
 
+        it.skipIf(!shell.file)(`${shell.name} ${mode} mode, a draft typed at the prompt after the agent exited, ${sacrifice ? 'box gone' : 'box maybe drawn'}: the switch types nothing, and the draft is kept`, async () => {
+          const { t, dir } = await open(shell, mode)
+          const fwd = dir.replace(/\\/g, '/')
+          const marker = join(dir, 'ran-marker')
+          // Where the switch typed the agent's exit: the keys before it went to the agent's box. The agent's last output and the
+          // shell's new prompt follow it (a command's output stands in for them), and then the user types at that prompt.
+          const agentHadUntil = t.total
+          t.write(shell.kind === 'powershell' ? `'agent' + '-gone'\r` : `echo agent-''gone\r`)
+          await t.until(() => t.screen().split('\n').some((l) => l.trim() === 'agent-gone'), 30_000, 'the agent gone')
+          await sleep(1200)
+          const draft = shell.kind === 'powershell' ? `New-Item -ItemType File -Path '${fwd}/ran-marker' | Out-Null` : `touch '${fwd}/ran-marker'`
+          const mark = t.total
+          t.write(draft)
+          await t.until(() => t.screen().includes(draft), 15_000, 'the draft echoed')
+          await sleep(1500)
+          const writes: string[] = []
+          let outcome = 'threw'
+          try {
+            outcome = (await typeAt(t.io(writes), ID, t.shell.family, 'echo switch-line-ran', mark, Date.now() + 90_000, sacrifice, agentHadUntil)).outcome
+          } catch (e) {
+            outcome = `threw ${(e as Error).message}`
+          }
+          await sleep(3000)
+          const ranBySwitch = existsSync(marker)
+          let draftWas: 'RAN' | 'LOST' | 'kept' = 'RAN'
+          if (!ranBySwitch) {
+            t.write('\r')
+            const end = Date.now() + 10_000
+            while (!existsSync(marker) && Date.now() < end) await sleep(200)
+            draftWas = existsSync(marker) ? 'kept' : 'LOST'
+          }
+          console.log(`MATRIX ${process.platform} | ${shell.name} | ${mode} | draft after the agent exited | ${path} | typeAtPrompt ${outcome} | draft ${draftWas} | wrote ${JSON.stringify(writes)}`)
+          expect(ranBySwitch, `the switch ran the user's draft\n${debug(t, writes)}`).toBe(false)
+          expect(outcome, debug(t, writes)).toBe('held')
+          expect(writes, debug(t, writes)).toEqual([])
+          expect(draftWas, `the user's draft after the switch\n${debug(t, writes)}`).toBe('kept')
+        }, 150_000)
+
         it.skipIf(!shell.file)(`${shell.name} ${mode} mode, an empty line, ${sacrifice ? 'box gone' : 'box maybe drawn'}: the switch types its line and enters it, with no line clear`, async () => {
           const { t, dir } = await open(shell, mode)
           const switched = join(dir, 'switched')
@@ -216,12 +254,14 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
             // The click on the account menu takes focus from the pane, and ConPTY asks every Windows terminal for focus reports:
             // xterm writes one. It is no key on the line, and the switch still types there.
             t.write('\x1b[O')
+            await sleep(250)
+            t.write('\x1b[I')
             await sleep(500)
           }
           const writes: string[] = []
           let outcome = 'threw'
           try {
-            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+            outcome = (await typeAt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
           } catch (e) {
             outcome = `threw ${(e as Error).message}`
           }
@@ -242,7 +282,7 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           const writes: string[] = []
           let outcome = 'threw'
           try {
-            outcome = (await typeAtPrompt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
+            outcome = (await typeAt(t.io(writes), ID, t.shell.family, line, t.total, Date.now() + 90_000, sacrifice)).outcome
           } catch (e) {
             outcome = `threw ${(e as Error).message}`
           }

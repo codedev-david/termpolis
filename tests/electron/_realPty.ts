@@ -9,7 +9,7 @@ import { execFileSync } from 'child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { delimiter, dirname, join } from 'path'
-import type { SwitchIO } from '../../src/main/accountSwitch'
+import type { SwitchWiring } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
 import { writeEnds } from '../../src/main/shellLine'
@@ -324,7 +324,7 @@ export class RealTerminal {
   }
 
   /** The switch engine's view of this terminal. `writes` collects every write, for assertions. */
-  io(writes: string[] = []): SwitchIO {
+  io(writes: string[] = []): SwitchWiring {
     return {
       output: () => ({ raw: this.raw, end: this.total }),
       outputFrom: (_id, from) => this.raw.slice(Math.max(0, this.raw.length - (this.total - from))),
