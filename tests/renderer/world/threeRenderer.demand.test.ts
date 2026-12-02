@@ -771,6 +771,27 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  it('a change asked for as the hold begins keeps its settle frames: only a view with nothing but the looping motions sleeps at once', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 40
+    const r = idle(DEFAULT_OPTS)
+    drawnOver(r, 1600)
+    const from = performance.now()
+    gpu.fences.signalAfter = 600
+    // The frame drawn a dear frame's cost over the share after the last (2.4 s): the hold comes at its fence.
+    let at = drawnNext(r)
+    if (at - from < 2000) at = drawnNext(r)
+    expect(at - from).toBeGreaterThanOrEqual(2000)
+    expect(r.motionState().loopsHeld).toBe(false)
+    r.requestFrame()
+    const n = frames(r)
+    expect(settle(h.frames)).toBeLessThan(2000)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(frames(r) - n).toBeGreaterThanOrEqual(SETTLE_FRAMES)
+    r.dispose()
+  })
+
   it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
