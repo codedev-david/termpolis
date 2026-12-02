@@ -1,0 +1,264 @@
+[
+  {
+    "id": "openhang-ws-answer-stale",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "function answer(ask: Asking, data: unknown): void {\n  if (asking !== ask) return\n",
+    "replace": "function answer(ask: Asking, data: unknown): void {\n",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-start-again",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "(!again && known !== null && anyKnown !== null)",
+    "replace": "(known !== null && anyKnown !== null)",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-start-anyknown",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "known !== null && anyKnown !== null)) return",
+    "replace": "known !== null)) return",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-deadline-settle",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "if (asking === ask) settleHardware(null,",
+    "replace": "if (asking === ask) settleHardware('ANGLE (Apple M2)',",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-giveup-late",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "}, WEBGL_GIVE_UP_MS)",
+    "replace": "}, WEBGL_GIVE_UP_MS * 10)",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-forget-anyknown",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "  known = null\n  anyKnown = null\n  stopAsking()",
+    "replace": "  known = null\n  stopAsking()",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-forget-restart-any",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "waiters.length > 0 || anyWatchers.size > 0) startAsking()",
+    "replace": "waiters.length > 0) startAsking()",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-readreply-any",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "any: renderer !== null || d.any === true",
+    "replace": "any: renderer !== null",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-probewebgl-fallback",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "any: probeRenderer(() => getGl('webgl') as WebGL2RenderingContext | null) !== null",
+    "replace": "any: false",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-anynow-nostart",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "return anyKnown\n  startAsking()\n",
+    "replace": "return anyKnown\n",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-hwnow-main",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "  startAsking()\n  return known\n}",
+    "replace": "  return hasHardwareWebgl()\n}",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-ws-asks-in-worker",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "return ProbeWorker !== null",
+    "replace": "return false",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts",
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-ws-settleany-noop",
+    "file": "src/renderer/src/lib/webglSupport.ts",
+    "find": "  anyKnown = any\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/webglSupport.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-tp-lease-pending",
+    "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+    "find": "if (hardwareWebglNow()) leaseWebgl()",
+    "replace": "if (hardwareWebglNow() !== false) leaseWebgl()",
+    "tests": [
+      "tests/components/TerminalPaneCoverage.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-tp-watch-ignore-no",
+    "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+    "find": "if (!ok) return\n",
+    "replace": "",
+    "tests": [
+      "tests/components/TerminalPaneCoverage.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-opening",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "const opening = webglFound === null && !waited",
+    "replace": "const opening = false",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-late-yes-direct",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "else setLateYes(true)",
+    "replace": "else setWebglFound(true)",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-busy-defer",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (!lateYes || (doc && (askBusy || tour2d))) return",
+    "replace": "if (!lateYes) return",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-upgrading-2d",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "const shows2d = map2d || glPaused || upgrading",
+    "replace": "const shows2d = map2d || glPaused",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-upgrade-wait-frame",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "viewer.drawn().presented === 0 && ",
+    "replace": "false && ",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-card-reopen",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (id !== null && cardNowRef.current !== null) void viewer.apply",
+    "replace": "if (false) void viewer.apply",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-recheck-worker",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (asksInWorker()) askAnyWebglAgain()",
+    "replace": "if (asksInWorker()) { /* not asked */ }",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-webgl-asked",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "...(asksInWorker() ? { webglAsked: true } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-map2d-disabled",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "map2dDisabled={glPaused || upgrading}",
+    "replace": "map2dDisabled={glPaused}",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-waited-deadline",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "setWaited(true), HARDWARE_WEBGL_DEADLINE_MS)",
+    "replace": "setWaited(true), HARDWARE_WEBGL_DEADLINE_MS * 100)",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-no-drops-keeps-2d",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (!any) setWebglFound(false)",
+    "replace": "if (!any) return",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-wv-hint-opening",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "doc?.buildings.length === 0 && !opening && (",
+    "replace": "doc?.buildings.length === 0 && (",
+    "tests": [
+      "tests/renderer/world/WorldViewGpu.test.tsx"
+    ]
+  },
+  {
+    "id": "openhang-cwv-asked",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "if (opts.webglAsked === true || hasWebGL())",
+    "replace": "if (hasWebGL())",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  },
+  {
+    "id": "openhang-cwv-time-log",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "console.info(`[lumopolis] 3D renderer made in",
+    "replace": "console.debug(`[lumopolis] 3D renderer made in",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.test.ts"
+    ]
+  }
+]
