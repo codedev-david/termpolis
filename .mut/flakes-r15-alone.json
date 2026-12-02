@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r15-alone-10-at-base",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** Stop every job and call. For quit: a delegated run must not outlive the app. */",
+    "replace": "/** Stop every job and call, for quit: a delegated run must not outlive the app. */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "before-quit tears down shortcuts \\+ terminals"
+    ],
+    "expect": "survive"
+  }
+]
