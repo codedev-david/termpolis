@@ -165,6 +165,28 @@ describe('stdio-adapter announceAgent, in this process', () => {
     expect(gone.agentPosts()).toHaveLength(1)
   })
 
+  // HOLD-C R8 (mutant n-ad-reqerror-kept, stdio-adapter.cjs :159): a request that found no app at all leaves the agent unannounced,
+  // so the next call, with the app up on that port by then, posts it.
+  it('asks again on the next call after its request found no app, and is kept once the app is up on that port', async () => {
+    const port = await closedPort()
+    const none = await appWith({ port })
+    expect(await adapter.announceAgent(IN_TERMINAL, 1)).toBe(false)
+    expect(none.agentPosts()).toEqual([])
+    const posts: string[] = []
+    const up = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        posts.push(req.url ?? '')
+        res.writeHead(req.url === '/mcp/agent' ? 200 : 404)
+        res.end()
+      })
+    })
+    await new Promise<void>((r) => up.listen(port, '127.0.0.1', () => r()))
+    cleanups.push(() => new Promise<void>((r) => { up.closeAllConnections(); up.close(() => r()) }))
+    expect(await adapter.announceAgent(IN_TERMINAL, 1)).toBe(true)
+    expect(posts).toEqual(['/mcp/session', '/mcp/agent'])
+  })
+
   // The retries are counted over the adapter's life, so this is the one test that meets a 409.
   it('asks again on its own after a 409, a second longer each time, stops at the first answer the OS bears out, and five times at most', async () => {
     const first = await appWith({ agent: [409, 200] })

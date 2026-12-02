@@ -96,10 +96,11 @@ export function untilBaseline(id: string, agent: string, ask: (id: string) => un
           else stall()
         })
     }
-    // The card's handle, built once attempt exists: Try again asks main again, Dismiss ends the launch.
+    // The card's handle, built once attempt exists: Try again asks main again, Dismiss ends the launch. The buttons reach it only
+    // through `held`, which finish takes it out of, so Try again never comes after the launch ended.
     const mine: Held = {
       retry: () => {
-        if (settled || useLaunchStalls.getState().stalls[id]?.waiting) return
+        if (useLaunchStalls.getState().stalls[id]?.waiting) return
         show(id, { agent, waiting: true })
         attempt()
       },
