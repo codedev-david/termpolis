@@ -34,6 +34,7 @@
 //  * A write for a terminal this host does not hold (it ended, or opened in main) goes to main as well.
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { raiseHostPriority } from './hostPriority'
+import { tq, tqNow, tqHist, tqStart } from './tqDiag'
 import { directWriteNeedsMain, type DirectFromHost, type DirectToHost } from '../shared/ptyDirect'
 
 /** What main asks. `key` is main's handle for one spawn, never reused: a terminal id can be (a workflow step that
@@ -230,7 +231,10 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
         setConsoleList(p, null)
         const direct = isDirectSpawn(msg.direct) ? openDirect(msg.key, msg.direct) : null
         p.onData((data) => {
+          const t0 = tqNow()
           post({ kind: 'data', key: msg.key, data })
+          tq('ppost', tqNow() - t0, data.length)
+          tqHist('chunk', data.length)
           if (!direct || !data) return
           direct.end += data.length
           if (port && subs.has(direct.id) && directById.get(direct.id) === direct) {
@@ -339,6 +343,7 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
 
 /* c8 ignore start */
 if (parentPort) {
+  tqStart('ptyhost')
   // The typing path: above the shells and agents it serves (Windows does not pass ABOVE_NORMAL on to the processes
   // this one starts). Only ever this process; TERMPOLIS_NO_HOST_PRIORITY turns it off (hostPriority.ts).
   raiseHostPriority({ host: 'pty' })

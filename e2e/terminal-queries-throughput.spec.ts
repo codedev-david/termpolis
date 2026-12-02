@@ -16,7 +16,7 @@ import { test, expect } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
 import { quitApp } from './helpers/launch'
-import { MIXED_BLOCK, launchTq, addTerminal, runNode, writeTo, readJson, type TqApp } from './helpers/termquery'
+import { MIXED_BLOCK, launchTq, addTerminal, runNode, writeTo, readJson, cpuOf, cpuDelta, diagWindow, type TqApp } from './helpers/termquery'
 
 const EMITTER = MIXED_BLOCK + String.raw`
 const fs = require('fs')
@@ -106,7 +106,9 @@ test.describe.serial('terminal output throughput', () => {
     }
 
     await drain(5, 'warm.json')
+    const cpu0 = await cpuOf(tq.app)
     const { paneAt, r } = await drain(50, 'run.json')
+    const cpu1 = await cpuOf(tq.app)
     const line = {
       os: process.platform,
       bytes: r.bytes,
@@ -117,6 +119,9 @@ test.describe.serial('terminal output throughput', () => {
       replies: r.replies,
     }
     console.log(`[termquery throughput] ${JSON.stringify(line)}`)
+    await new Promise((res) => setTimeout(res, 500))
+    const end = Math.max(paneAt, r.cprAt)
+    console.log(`[termquery diag] ${JSON.stringify({ os: process.platform, drainMs: line.drainMs, writeMs: line.writeMs, cpuSecIncl6s: cpuDelta(cpu0, cpu1), procs: diagWindow(dir, r.t0, end) })}`)
     expect(r.bytes).toBeGreaterThanOrEqual(50 * 1024 * 1024)
     expect(r.cprAt).toBeGreaterThan(0)
     expect(r.replies).toBe(1)

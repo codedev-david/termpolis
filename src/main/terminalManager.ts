@@ -30,6 +30,8 @@ import { hasJobControl, shellAlone, readConsoleProcessList } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import type { DirectSpawn } from './ptyHost'
+import { tq, tqNow, tqHist, tqStart } from './tqDiag'
+tqStart('main')
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
 import {
   detectShellKind,
@@ -325,7 +327,12 @@ export function spawnTerminal(
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(chunk))
+  proc.onData((chunk) => {
+    const t1 = tqNow()
+    coalescer.push(chunk)
+    tq('coal', tqNow() - t1, chunk.length)
+    tqHist('chunk', chunk.length)
+  })
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
