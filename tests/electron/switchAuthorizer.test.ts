@@ -17,7 +17,7 @@ import type { SwitchOutcome } from '../../src/shared/accountSwitch'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
 import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import { atShellPrompt, promptReported } from '../../src/renderer/src/lib/promptReport'
-import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
+import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, launchWriteOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { HOOKED_MARK } from '../../src/main/shellIntegration'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
 const runAccountSwitch: typeof runAccountSwitchRaw = (req, ctx) => runAccountSwitchRaw(req, { ...ctx, io: arm(ctx.io) })
@@ -58,10 +58,13 @@ function probe(initial: string, opts: { onWrite?: (key: string, raw: string) => 
   let raw = initial
   let now = 0
   const keys: string[] = []
+  const launch = launchWriteOf(initial)
   const io: SwitchIO = {
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(at),
     end: () => raw.length,
+    // main's record of the last write but the switch's (1.63.4): the launch line's Enter, where the probe starts with one.
+    lastWrite: () => launch,
     size: () => ({ cols: opts.cols ?? 120, rows: opts.rows ?? 30 }),
     write: (_id, key) => {
       keys.push(key)
@@ -342,7 +345,9 @@ describe('the shell\'s word: its verified mark the latest thing there, with the 
     const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + marked('user@host:~$ '), { alone: () => true })
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
-    expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
     // The same screen with no OS answer: the OS can't tell, so nothing is typed (H5-1W/U).
     const blind = probe(before + 'claude\r\n' + FRAME + '\r\n' + marked('user@host:~$ '))
     expect(await switchOf(blind.io, 'claude', { at: before.length, commands: ['claude'] })).toEqual({ kind: 'unknown-exit', refusal: 'no-os' })

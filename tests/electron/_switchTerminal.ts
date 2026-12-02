@@ -642,6 +642,14 @@ export function proofViewOf(claims: AgentClaim[], baseline: number[] | null = [S
 
 /** The state of the verified marks in `raw`, as the filter keeps it (shellIntegration.ts PromptState): how many, whether an accepted
  *  mark followed the latest (HOLD-C R6: never a line feed), and what the latest says. */
+/** The last write main records for a probe's terminal (shellLine.ts, 1.63.4): the user's launch line, its Enter at the end of the
+ *  first agent command line in the output the probe starts with (as FakeTerminal records the launch line's); null where that output
+ *  holds none (nothing has written to the terminal). The switch's own keys are never recorded, as main records none of them. */
+export function launchWriteOf(initial: string): { at: number; enter: boolean } | null {
+  const m = /\b(?:claude|codex|agy)\b[^\r\n\x1b]*\r/.exec(initial)
+  return m ? { at: m.index + m[0].length, enter: true } : null
+}
+
 export function promptStateOf(raw: string): PromptState {
   const m = lastPromptMark(raw)
   if (!m) return { marks: 0, entered: false, hooked: false, continuation: false }
