@@ -3,7 +3,21 @@
 // behalf of the `linked_machines` tool. The bridge is a fake port -- the real
 // one is remoteHost's, covered by remoteHostLinked*. Everything else is real:
 // the stores on a temp userData dir, linkedJobs, linkedTool and the guard.
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, beforeEach, afterEach, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import { createHash } from 'crypto'
 import * as fs from 'fs'
 import * as os from 'os'

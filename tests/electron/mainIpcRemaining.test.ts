@@ -13,7 +13,21 @@
 // / initAutoUpdater / startMcpServer / setMemoryScrubber — those are the app's real lifecycle and
 // they are only reachable through the mock that received them.
 
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
+import { describe as describeOnce, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(name === 'an update restart on macOS')) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import { EventEmitter } from 'events'
 import { homedir } from 'os'
 import { globalHotkeys } from '../../src/main/appMenu'

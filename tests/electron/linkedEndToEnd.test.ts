@@ -11,7 +11,21 @@
 // so a contract that drifted between two slices -- an id formatted one way and
 // parsed another, a refusal that never reaches the agent, a grant read on the
 // wrong side -- fails here while every unit test stays green.
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, afterEach, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'

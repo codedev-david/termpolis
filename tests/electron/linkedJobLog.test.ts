@@ -1,6 +1,20 @@
 // The job history file on the computer doing the work. Real files in a temp dir for everything a
 // disk does; a stand-in fs only for the failures a real disk won't produce on cue.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe as describeOnce, it, expect, beforeEach, afterEach } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
