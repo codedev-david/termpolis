@@ -181,7 +181,7 @@ function pdiag2(probe: { ev: Array<[string, number, string]>; iv: Record<string,
 }
 
 /** DIAG pdiag4 (never lands): which bisect arm this branch is, and the idle wait (ms) R1 runs where head kills. */
-const TQ_ARM = 'HEAD'
+const TQ_ARM = 'R3'
 const TQ_WAIT_MS = 0
 
 test.describe.serial('typing echo while another terminal floods, the answer host down', () => {

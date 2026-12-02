@@ -1100,7 +1100,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // the terminal (terminalAnswerer.ts); an answer from here would be a second one, and an answer to a query replayed
     // from history would reach the program as typing. So xterm never sees them: a cursor, device, mode, status or
     // colour query is consumed here. A colour SET sent with a query (`OSC 10;#fff;?`) still applies to this screen.
-    swallowQueries(term.parser, (seq) => { if (!disposed) term.write(seq) })
+    // DIAG pdiag4 R3 (never lands): no query swallowing in the pane's parser.
+    { const w = window as unknown as { __tqNoSwallow?: number }; w.__tqNoSwallow = (w.__tqNoSwallow || 0) + 1 }
+    void swallowQueries
 
     // Keep the mouse free for text selection unless the user opted into app mouse
     // control: swallow mouse-tracking DECSET (CSI ? 1000-1003 h) so a click-drag
