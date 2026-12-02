@@ -12,6 +12,10 @@
 //     node would be) is listed but never marked stuck, and "Kill all stuck" leaves it running.
 //     Their age is made by moving the scan's clock forward (the `now` seam), not by waiting an hour.
 //
+//   * Cancel during a scan whose WMI never answers ends the scan's PowerShell through main's tree cancel, so the scan
+//     settles as cancelled within seconds, not when the 180 s WMI wait runs out (PORT163: on main a cancel reaches
+//     only a `tree` run, and the scan's default runner asks for one).
+//
 // Constrained Language Mode, where the scan runs its cmdlets-only pass, is proved in stuckProcessesLockdownProof,
 // which locks the runner down and so runs in a vitest process of its own.
 //
@@ -23,7 +27,7 @@ import { describe, it, expect } from 'vitest'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { INCOMPLETE_WARNING, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
+import { INCOMPLETE_WARNING, SCAN_CANCELLED, classifyStuckProcesses, killStuckProcesses, scanStuckProcesses } from '../../src/main/stuckProcesses'
 
 const onRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
 
@@ -62,6 +66,22 @@ describe.runIf(onRunner)('Settings ▸ Processes on a real Windows runner (1.63.
     expect(ms).toBeGreaterThanOrEqual(180_000)
     expect(ms).toBeLessThan(300_000)
   }, 400_000)
+
+  it.concurrent("Cancel ends the real scan's PowerShell: the scan settles as cancelled within seconds, not after the WMI wait", async () => {
+    const ctl = new AbortController()
+    const scan = scanStuckProcesses({ cimDelaySec: 86_400, signal: ctl.signal })
+    void scan.catch(() => undefined)
+    // Long enough for PowerShell to be up and waiting on the held-back WMI.
+    await new Promise((r) => setTimeout(r, 15_000))
+    const aborted = Date.now()
+    ctl.abort()
+    await expect(scan).rejects.toThrow(SCAN_CANCELLED)
+    const ms = Date.now() - aborted
+    console.log(`[windows-proof] Cancel 15 s into a scan whose WMI never answers: settled as cancelled ${(ms / 1000).toFixed(1)} s after the abort`)
+    // A tree run is answered once its tree is ended: TREE_STOP_MAX_MS (23 s) at the very most. A signal that reached no
+    // command would leave the scan to run on to the basic list, 180 s after PowerShell started.
+    expect(ms).toBeLessThan(60_000)
+  }, 120_000)
 
   it.concurrent('a real orphaned node.exe from the Node.js install goes stuck and Kill ends it; one from elsewhere never does', async () => {
     // The Node.js install that the Windows runner image carries; setup-node's own node (process.execPath) lives in the
