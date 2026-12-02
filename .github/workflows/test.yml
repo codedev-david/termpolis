@@ -253,6 +253,29 @@ jobs:
       - name: Unit tests
         if: matrix.os != 'windows-latest'
         run: npx vitest run --retry=2 --reporter=verbose --reporter=json --outputFile.json=test-output.json
+      # The save-splice proof (graphSaveSplice.test.ts) runs 25 rounds of two saves at once, and skips itself when coverage
+      # is on: instrumented, a round takes 130 to 281 s instead of 15 to 35, so 25 would take hours. Here Windows runs it
+      # alone and without coverage, after its covered suite; macOS and ubuntu run it in their whole-suite step, which has no
+      # coverage.
+      - name: Save-splice proof (Windows, without coverage)
+        if: matrix.os == 'windows-latest'
+        run: npx vitest run tests/electron/graphSaveSplice.test.ts --retry=0 --reporter=verbose --reporter=json --outputFile.json=splice-output.json
+      # vitest exits 0 when its one test is skipped, so the proof counts only when its report shows that test passed.
+      - name: Save-splice proof ran (its report shows the test passed)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          node -e '
+            const r = require("./splice-output.json")
+            const files = r.testResults.filter((t) => t.name.split(String.fromCharCode(92)).join("/").endsWith("tests/electron/graphSaveSplice.test.ts"))
+            const tests = files.flatMap((t) => t.assertionResults)
+            const passed = tests.filter((a) => a.status === "passed").length
+            console.log(`save-splice proof: ${files.length} file, ${tests.length} tests, ${passed} passed; report: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`)
+            if (files.length !== 1 || tests.length !== 1 || passed !== 1 || r.numFailedTests !== 0 || r.numPendingTests !== 0) {
+              console.log("::error::the save-splice proof did not run: its report shows no passing test")
+              process.exit(1)
+            }
+          '
       - name: Upload test output on failure
         if: failure()
         uses: actions/upload-artifact@v4
