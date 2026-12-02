@@ -16,7 +16,7 @@ import type { AccountAgent, AgentAccount } from '../../src/shared/agentAccounts'
 import limits from '../fixtures/agentScreensLimit.json'
 import inputScreens from '../fixtures/agentScreensInput.json'
 import agentScreens from '../fixtures/agentScreens.json'
-import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
+import { AGENT_CLAIM, FakeTerminal, ID, arm, holderOf, launchWriteOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import { HOOKED_MARK } from '../../src/main/shellIntegration'
 import { QUIET_MS } from '../../src/main/switchGate'
 // The IO a switch is given is armed, as main's is (accountsIpc.ts): its writer only the gate reaches (HOLD-C R5 H5-5).
@@ -48,10 +48,13 @@ function probe(initial: string, repaint: (raw: string, now: number) => string = 
   let now = 0
   const keys: string[] = []
   const sleeps: number[] = []
+  const launch = launchWriteOf(initial)
   const io: SwitchIO = {
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(at),
     end: () => raw.length,
+    // main's record of the last write but the switch's (1.63.4): the launch line's Enter, where the probe starts with one.
+    lastWrite: () => launch,
     size: () => ({ cols, rows }),
     write: (_id, key) => { keys.push(key) },
     sleep: async (ms) => {
@@ -130,7 +133,9 @@ describe('Opus R3-3: a boxed clock prompt', () => {
     const p = probe(exited, (raw, now) => (ticks && Math.floor(now / 1000) !== second ? raw + `\x1b7${E}[2;1H12:00:0${(second = Math.floor(now / 1000)) % 10}\x1b8` : raw))
     // The agent seen running since its start (main's limit look sets seenUpAt): only then is the OS's "only the shell" its exit (HOLD-C R4, F4).
     await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'], seenUpAt: 0 })
-    expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
     expect(p.keys).not.toContain('/exit')
   })
 
@@ -456,7 +461,9 @@ describe('HOLD-C R2 C2 (Codex MAJOR, accountSwitch.ts:398): /exit goes only to a
     const p = probe(before + 'claude\r\n' + frame + REPORT + PROMPTS[shell] + HOOKED_MARK)
     await switchOf(withOs(p.io, true), 'claude', { at: before.length, commands: ['claude'] })
     expect(p.keys).not.toContain('/exit')
-    expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
   })
 
   it.each(['bash', 'zsh'] as const)('the same exit over %s, the OS saying only the shell is left but no mark of the shell\'s latest, types nothing (HOLD-C R5)', async (shell) => {
