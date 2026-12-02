@@ -2790,4 +2790,33 @@ describe('closing the last window, then quitting', () => {
     expect(M.stopRemoteBridgeHost).toHaveBeenCalledTimes(1)
     expect(app.quit).toHaveBeenCalledTimes(1)
   })
+
+  // R15: a quit holds on the linked host's stop as it does on the memory host's -- the job history's last lines
+  // (a cancelled job, the refusals still being counted) are still on their way when before-quit returns. Both are
+  // started by before-quit, so will-quit waits for them side by side: the longest of the two, not their sum.
+  it('the quit waits for the job history the linked host is still writing, beside the memory host', async () => {
+    const { app } = (await import('electron')) as any
+    let memoryDone: () => void = () => undefined
+    let linkedDone: () => void = () => undefined
+    for (const spy of [MEMC.stopMemoryHost, M.stopLinkedHost, app.quit]) spy.mockClear()
+    MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((r) => { memoryDone = r }) as never)
+    M.stopLinkedHost.mockReturnValueOnce(new Promise<void>((r) => { linkedDone = r }) as never)
+    await fire('before-quit', 'win32')
+    // Both already running when before-quit returns: started together, not one after the other.
+    expect(MEMC.stopMemoryHost).toHaveBeenCalledTimes(1)
+    expect(M.stopLinkedHost).toHaveBeenCalledTimes(1)
+    const willQuit = app.on.mock.calls.find((c: unknown[]) => c[0] === 'will-quit')
+    if (!willQuit) throw new Error('app.on(will-quit) was never registered')
+    const event = { preventDefault: vi.fn() }
+    await withPlatform('win32', () => willQuit[1](event))
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    const settle = async (): Promise<void> => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)) }
+    memoryDone()
+    await settle()
+    // The memory host is done; the history is not, so the quit is still held.
+    expect(app.quit).not.toHaveBeenCalled()
+    linkedDone()
+    await settle()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+  })
 })

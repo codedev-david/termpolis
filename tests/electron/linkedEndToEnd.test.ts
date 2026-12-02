@@ -124,8 +124,9 @@ interface Machine {
   status(): Promise<LinkedStatusView>
   /** The `linked_machines` tool, as an agent on this computer calls it. */
   tool(args: LinkedToolArgs): Promise<ToolAnswer>
-  /** Termpolis quits here, in index.ts's order: Linked machines, then Remote. */
-  quit(): void
+  /** Termpolis quits here, in index.ts's order: Linked machines, then Remote; and, as will-quit
+   *  does, it is over once the job history has the lines the stop wrote. */
+  quit(): Promise<void>
 }
 
 const live: Machine[] = []
@@ -134,8 +135,10 @@ const dirs: string[] = []
 
 afterEach(async () => {
   // Every relay client holds a keepalive, and a dropped one a redial timer: a
-  // machine left running outlives its test.
-  for (const m of live.splice(0)) m.quit()
+  // machine left running outlives its test. Each quit is over once its job history
+  // is written: a line still on its way into a folder being removed fails the
+  // remove (ENOTEMPTY), as a quit that lost it lost the line.
+  await Promise.all(live.splice(0).map((m) => m.quit()))
   for (const relay of relays.splice(0)) await relay.settle()
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
@@ -298,9 +301,10 @@ async function machine(
       return answer.data
     },
     tool: async (args) => (await linked.linkedToolCall(args)) as ToolAnswer,
-    quit() {
-      linked.stopLinkedHost()
+    async quit() {
+      const going = linked.stopLinkedHost()
       remote.stop()
+      await going
     },
   }
 
@@ -1134,7 +1138,7 @@ describe('when the other computer goes away', () => {
   it('fails fast, saying why, when Termpolis is not running over there', async () => {
     const { a, b } = await linkedPair()
 
-    b.quit()
+    await b.quit()
     await until(async () =>
       expect((await a.status()).machines).toEqual([
         expect.objectContaining({ name: BUILDBOX_ON_LAPTOP, online: false, confirmed: true }),
@@ -1174,7 +1178,7 @@ describe('when the other computer goes away', () => {
       b.bridgeSaid.filter((msg) => msg.kind === 'peerRequest' && msg.request.kind === 'peerResult').length
     const running = a.tool({ action: 'run', machine: BUILDBOX_ON_LAPTOP, agent: 'codex', prompt: 'Build it.', waitSec: 30 })
     await until(() => expect(polls()).toBe(1))
-    b.quit()
+    await b.quit()
 
     const jobId = `${idOf(onA)}-${b.execs[0].env?.TERMPOLIS_LINKED_JOB}`
     // Not a failure: as far as the laptop can tell, the job may well still be going.
@@ -1221,8 +1225,8 @@ describe('restarts', () => {
 
     // Both apps quit and start again: nothing to switch on, enter or confirm --
     // the link, its names and its grants are all on disk.
-    a.quit()
-    b.quit()
+    await a.quit()
+    await b.quit()
     const a2 = await machine(relay, LAPTOP, a)
     const b2 = await machine(relay, BUILDBOX, b)
     await until(async () => {
@@ -1246,7 +1250,7 @@ describe('restarts', () => {
   it('a restart whose keychain cannot open the keys mints none: the link waits, untouched, and comes back with the keychain', async () => {
     const { relay, a, b, onA } = await linkedPair()
     const files = ['remote-identity-key', 'linked-machines', 'remote-devices.json'].map((f) => path.join(a.dir, f))
-    a.quit()
+    await a.quit()
     const before = files.map((f) => fs.readFileSync(f))
 
     // The laptop comes back with a keyring that can't open what it sealed. It
@@ -1261,7 +1265,7 @@ describe('restarts', () => {
     await until(async () => expect((await b.status()).machines[0]).toMatchObject({ online: false }))
 
     // The keyring is back: the same identity, the same link, nothing to redo.
-    a2.quit()
+    await a2.quit()
     const a3 = await machine(relay, LAPTOP, a)
     await until(async () => {
       expect((await a3.status()).machines).toEqual([
@@ -1282,7 +1286,7 @@ describe('restarts', () => {
     expect(first.status).toBe('running')
 
     // The laptop restarts; the build box carries on with the job.
-    a.quit()
+    await a.quit()
     const a2 = await machine(relay, LAPTOP, a)
     await until(async () => expect((await a2.status()).machines[0]).toMatchObject({ ref: onA, online: true }))
     expect(await a2.ipc('linked:rename', { ref: onA, name: 'build-server' })).toMatchObject({ success: true })
