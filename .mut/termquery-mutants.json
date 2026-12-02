@@ -1,0 +1,715 @@
+[
+  {
+    "id": "c-ask-at-mark",
+    "file": "src/main/answerHostClient.ts",
+    "find": "s.fed - s.lastMark < SNAPSHOT_EVERY_CHARS",
+    "replace": "s.fed - s.lastMark <= SNAPSHOT_EVERY_CHARS",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-ask-while-asking",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (!s || s.asking || s.fed",
+    "replace": "if (!s || s.fed",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-journal-unbounded",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (s.jChars <= JOURNAL_MAX_CHARS) return",
+    "replace": "if (s.jChars <= 2 * JOURNAL_MAX_CHARS) return",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-drop-op-uncounted",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (head.t !== 'd') { s.journal.shift(); s.jOps++; continue }",
+    "replace": "if (head.t !== 'd') { s.journal.shift(); continue }",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-drop-cut-off-by-one",
+    "file": "src/main/answerHostClient.ts",
+    "find": "s.journal[0] = { t: 'd', s: head.s.slice(over) }",
+    "replace": "s.journal[0] = { t: 'd', s: head.s.slice(over + 1) }",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-overflow-logged-each",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (overflows === 0) {",
+    "replace": "if (overflows >= 0) {",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-overflow-uncounted",
+    "file": "src/main/answerHostClient.ts",
+    "find": "    }\n    overflows++\n",
+    "replace": "    }\n",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-snap-ops-unchecked",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (c !== offset || o !== ops) return",
+    "replace": "if (c !== offset) return",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-snap-cut-off-by-one",
+    "file": "src/main/answerHostClient.ts",
+    "find": "cut = e.s.slice(offset - c)",
+    "replace": "cut = e.s.slice(offset - c + 1)",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-snap-stays-degraded",
+    "file": "src/main/answerHostClient.ts",
+    "find": "  s.snap = snap\n  s.degraded = false\n",
+    "replace": "  s.snap = snap\n",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-no-compact",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (e.t === 'd' && last && last.t === 'd') out",
+    "replace": "if (false) out",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-restart-current-appmouse",
+    "file": "src/main/answerHostClient.ts",
+    "find": "appMouse: o.appMouse,",
+    "replace": "appMouse,",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-seed-at-end",
+    "file": "src/main/answerHostClient.ts",
+    "find": "at: { offset: s.fed - seed.length, ops: s.ops },",
+    "replace": "at: { offset: s.fed, ops: s.ops },",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-restart-no-restore",
+    "file": "src/main/answerHostClient.ts",
+    "find": "...(s.snap ? { restore: s.snap } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-exit-keeps-asking",
+    "file": "src/main/answerHostClient.ts",
+    "find": "for (const s of sinks.values()) s.asking = false",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-reply-keeps-asking",
+    "file": "src/main/answerHostClient.ts",
+    "find": "    s.asking = false\n    if (m.snap",
+    "replace": "    if (m.snap",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-appmouse-unjournaled",
+    "file": "src/main/answerHostClient.ts",
+    "find": "for (const s of sinks.values()) journal(s, { t: 'm', allow: appMouse })",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-snap-counts-unchecked",
+    "file": "src/main/answerHostClient.ts",
+    "find": "Number.isInteger(m.snap.offset) && Number.isInteger(m.snap.ops)",
+    "replace": "true",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "h-stale-snapshot-posted",
+    "file": "src/main/answerHost.ts",
+    "find": "if (models.get(key) === m) post(",
+    "replace": "post(",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-open-disposes-first",
+    "file": "src/main/answerHost.ts",
+    "find": "        models.delete(msg.key)\n        old?.dispose()\n",
+    "replace": "        old?.dispose()\n        models.delete(msg.key)\n",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-close-disposes-first",
+    "file": "src/main/answerHost.ts",
+    "find": "        const m = models.get(msg.key)\n        models.delete(msg.key)\n        m?.dispose()\n",
+    "replace": "        const m = models.get(msg.key)\n        m?.dispose()\n        models.delete(msg.key)\n",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-open-appmouse-ignored",
+    "file": "src/main/answerHost.ts",
+    "find": "appMouse: typeof msg.appMouse === 'boolean' ? msg.appMouse : appMouse,",
+    "replace": "appMouse,",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-open-at-ignored",
+    "file": "src/main/answerHost.ts",
+    "find": "...(msg.at ? { at: msg.at } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-open-restore-ignored",
+    "file": "src/main/answerHost.ts",
+    "find": "...(msg.restore ? { restore: msg.restore } : {}),",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-replay-resize-dropped",
+    "file": "src/main/answerHost.ts",
+    "find": "else if (e.t === 'r') m.resize(e.cols, e.rows)",
+    "replace": "else if (e.t === 'r') void 0",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-replay-answered",
+    "file": "src/main/answerHost.ts",
+    "find": "if (typeof e.s === 'string') m.seed(e.s)",
+    "replace": "if (typeof e.s === 'string') m.feed(e.s)",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-replay-palette-dropped",
+    "file": "src/main/answerHost.ts",
+    "find": "else if (e.t === 'p') m.setPalette(e.palette)",
+    "replace": "else if (e.t === 'p') void 0",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "h-replay-appmouse-dropped",
+    "file": "src/main/answerHost.ts",
+    "find": "else if (e.t === 'm') m.setAppMouse(e.allow === true)",
+    "replace": "else if (e.t === 'm') void 0",
+    "tests": [
+      "tests/electron/answerHost.test.ts"
+    ]
+  },
+  {
+    "id": "a-restore-size-ignored",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "const cols = restore ? restore.term.cols : opts.cols",
+    "replace": "const cols = opts.cols",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-restore-appmouse-ignored",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "let appMouse = restore ? restore.appMouse : opts.appMouse === true",
+    "replace": "let appMouse = opts.appMouse === true",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-restore-palette-ignored",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "let theme: AnswerPalette = restore ? restore.palette :",
+    "replace": "let theme: AnswerPalette = false ? opts.palette :",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-restore-overrides-ignored",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "new Map<number, Rgb>(restore ? restore.overrides : [])",
+    "replace": "new Map<number, Rgb>([])",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-restore-counts-ignored",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "const at = restore ?? opts.at",
+    "replace": "const at = opts.at",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-snapshot-mid-sequence",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "if (parserIdle(term)) { release(g, take()); return }",
+    "replace": "if (true) { release(g, take()); return }",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-parse-past-idle",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "const n = Math.max(1, charsToIdle(term, head.data))",
+    "replace": "const n = head.data.length",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-op-uncounted",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "    ops++\n    fn()\n",
+    "replace": "    fn()\n",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-later-ask-gets-null",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "else if ('snap' in head) g.cbs.push(head.snap)",
+    "replace": "else if ('snap' in head) head.snap(null)",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-dispose-drops-waiters",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "for (const cb of cbs) cb(null)",
+    "replace": "void cbs",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-seed-uncounted",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "      offset += data.length\n      term.write(data, () => { muted = false })",
+    "replace": "      term.write(data, () => { muted = false })",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-feed-uncounted",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "    offset += data.length\n    term.write(data)\n",
+    "replace": "    term.write(data)\n",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "a-feed-skips-gate",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "if (gate) { gate.hold.push({ data }); kick(); return }",
+    "replace": "if (false) { gate.hold.push({ data }); kick(); return }",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "s-limit-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "b.lines.maxLength = Math.max(s.max, b.lines.length)",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-wrap-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "line.isWrapped = s.rows[y].wrapped",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-base-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "b.ybase = s.base",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-tabs-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "for (const t of s.tabs) b.tabs[t] = true",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-saved-x-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "b.savedX = s.savedX",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-saved-charset-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "b.savedCharset = charsetIn(s.savedCharset)",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-protect-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "attr.bg = p ? PROTECTED : 0",
+    "replace": "attr.bg = 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-top-margin-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "b.scrollTop = s.top",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-dec-modes-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "for (const k of Object.keys(modes)) if (typeof s.dec[k] === 'boolean') modes[k] = s.dec[k]",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-insert-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "core.coreService.modes.insertMode = s.insert",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-fg-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "ih._curAttrData.fg = s.fg",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-join-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "ih._parser.precedingJoinState = s.join",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-glevel-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "ih._charsetService.glevel = s.glevel",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-idle-ignores-surrogate",
+    "file": "src/main/answerSnapshot.ts",
+    "find": " && ih._stringDecoder._interim === 0",
+    "replace": "",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-ground-parses-all",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "if (state === GROUND) return data.length === 0 ? 0 : 1",
+    "replace": "if (state === GROUND) return data.length",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-prelude-no-alt",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "return s.alt ? ",
+    "replace": "return false ? ",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-lines-not-padded",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "while (b.lines.length < n) b.lines.push(b.getBlankLine(b.getNullCell()))",
+    "replace": "void n",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-mouse-protocol-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "try { core.coreMouseService.activeProtocol = s.mouseProtocol } catch",
+    "replace": "try { void 0 } catch",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-convert-eol-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "term.options.convertEol = s.convertEol",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cursor-style-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "term.options.cursorStyle = s.cursorStyle",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cursor-hidden-not-restored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "core.coreService.isCursorHidden = s.cursorHidden",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "control-restore-unmuted",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "    muted = true\n    term.write(snapshotPrelude(restore.term), () => {",
+    "replace": "    term.write(snapshotPrelude(restore.term), () => {",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "control-tabs-unsorted",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "tabs.sort((a, c) => a - c)",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "c-boot-starts-on-windows",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (platform !== 'win32') startAnswerHost()",
+    "replace": "startAnswerHost()",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "c-boot-never-starts",
+    "file": "src/main/answerHostClient.ts",
+    "find": "if (platform !== 'win32') startAnswerHost()",
+    "replace": "void platform",
+    "tests": [
+      "tests/electron/answerHostClient.test.ts"
+    ]
+  },
+  {
+    "id": "a-report-unsent",
+    "file": "src/main/terminalAnswerer.ts",
+    "find": "send(colorReply(identOf(ev.index), colorOf(ev.index)))",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/terminalAnswerer.test.ts"
+    ]
+  },
+  {
+    "id": "s-tabs-not-taken",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "const tabs = Object.keys(b.tabs).map(Number)",
+    "replace": "const tabs: number[] = []",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-dec-modes-not-taken",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "{ ...core.coreService.decPrivateModes }",
+    "replace": "{}",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-held-before-ignored",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "let held = ih._stringDecoder._interim",
+    "replace": "let held = 0",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-held-kept",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "    held = 0\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-held-alone",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "if (toGround(high) || toGround(unit)) return i + 1",
+    "replace": "if (toGround(high)) return i + 1",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-held-unit-only",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "if (toGround(high) || toGround(unit)) return i + 1",
+    "replace": "if (toGround(unit)) return i + 1",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-high-not-held",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "} else if (unit >= 0xd800 && unit <= 0xdbff) held = unit",
+    "replace": "} else if (false) held = unit",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-high-from-d801",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "} else if (unit >= 0xd800 && unit <= 0xdbff) held = unit",
+    "replace": "} else if (unit > 0xd800 && unit <= 0xdbff) held = unit",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-high-to-dbfe",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "} else if (unit >= 0xd800 && unit <= 0xdbff) held = unit",
+    "replace": "} else if (unit >= 0xd800 && unit < 0xdbff) held = unit",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-high-no-floor",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "} else if (unit >= 0xd800 && unit <= 0xdbff) held = unit",
+    "replace": "} else if (unit <= 0xdbff && unit >= 0xd7ff) held = unit",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-high-no-ceiling",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "} else if (unit >= 0xd800 && unit <= 0xdbff) held = unit",
+    "replace": "} else if (unit >= 0xd800 && unit <= 0xdc00) held = unit",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  },
+  {
+    "id": "s-cti-bom-parsed",
+    "file": "src/main/answerSnapshot.ts",
+    "find": "else if (unit !== 0xfeff && toGround(unit)) return i + 1",
+    "replace": "else if (toGround(unit)) return i + 1",
+    "tests": [
+      "tests/electron/answerSnapshot.test.ts"
+    ]
+  }
+]
