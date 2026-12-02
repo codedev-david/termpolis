@@ -13,9 +13,9 @@
  * 20 s of the last kill); no key is typed once a round's sentinel reached the renderer. Then it waits for every round's
  * query to be answered, and the CPU per process is measured from the first round until then.
  *
- * It prints "[termquery outage] {os, head, kills, echoMs: {n, p50, p95, max}, lost, rounds, floodMs, replies, replyMs,
- * hostDown, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, and each round's
- * query was answered exactly once. The gate is across copies: head's median p95 over base's median p95, per OS, at most
+ * It prints "[termquery outage] {os, head, kills, echoMs: {n, p50, p95, max}, lost, rounds, floodMs, byRound, unmatched,
+ * replyMs, hostDown, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, each
+ * round's own query was answered exactly once (its reply names its round), and no reply was left unmatched. The gate is across copies: head's median p95 over base's median p95, per OS, at most
  * 1.05.
  */
 import { test, expect } from '@playwright/test'
@@ -35,17 +35,19 @@ process.stdin.on('data', (d) => {
 process.stdout.write('ECHO-' + 'READY\r\n')
 `
 
-/** 'g': one 8 MiB flood, then the sentinel and ESC[6n; 'q': its record, marked done, then exit. The record is written
- *  again at every reply: replies counts them all, and the k-th reply answers round k's query (one query a round, each
- *  answered in order), so replyMs[k - 1] is how long after round k's query went out its answer came. A reply can come
- *  after the next round has started (an answerer behind the output), so they are counted in all, not per round. */
+/** 'g': one 8 MiB flood, then the sentinel, the cursor to row 2, column COL0 + the round, and ESC[6n; 'q': its record,
+ *  marked done, then exit. So each round's reply names its round (ESC[2;<COL0 + round>R), whenever it comes: a reply can
+ *  come after the next round has started (an answerer behind the output). The record is written again at every reply:
+ *  byRound[k - 1] counts round k's replies, replyMs[k - 1] is how long after its query the first came, and a reply that
+ *  names no round sent (another row, or a column past the last round sent) is counted in unmatched. */
 const FLOOD = MIXED_BLOCK + String.raw`
 const fs = require('fs')
 const out = process.argv[2]
 const total = 8 * 1024 * 1024
 const blocks = []
 for (let n = 0; n < 16; n++) blocks.push(block(n))
-const rec = { rounds: 0, replies: 0, replyMs: [], done: false }
+const COL0 = 20
+const rec = { rounds: 0, byRound: [], replyMs: [], unmatched: 0, done: false }
 const sentAt = []
 let buf = ''
 let sent = 0
@@ -56,13 +58,16 @@ process.stdin.resume()
 process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   let m
-  while ((m = /\x1b\[\d+;\d+R/.exec(buf))) {
+  while ((m = /\x1b\[(\d+);(\d+)R/.exec(buf))) {
     buf = buf.slice(m.index + m[0].length)
-    rec.replies++
-    if (rec.replies <= sentAt.length) rec.replyMs.push(Date.now() - sentAt[rec.replies - 1])
+    const r = Number(m[2]) - COL0
+    if (m[1] === '2' && r >= 1 && r <= sentAt.length) {
+      rec.byRound[r - 1]++
+      if (rec.replyMs[r - 1] === null) rec.replyMs[r - 1] = Date.now() - sentAt[r - 1]
+    } else rec.unmatched++
     fs.writeFileSync(out, JSON.stringify(rec))
   }
-  while (buf.includes('g')) { buf = buf.replace('g', ''); round++; rec.rounds = round; sent = 0; pump() }
+  while (buf.includes('g')) { buf = buf.replace('g', ''); round++; rec.rounds = round; rec.byRound.push(0); rec.replyMs.push(null); sent = 0; pump() }
   if (buf.includes('q')) { rec.done = true; fs.writeFileSync(out, JSON.stringify(rec)); process.exit(0) }
 })
 function pump() {
@@ -71,7 +76,7 @@ function pump() {
     sent += Buffer.byteLength(b)
     if (!process.stdout.write(b)) { process.stdout.once('drain', pump); return }
   }
-  process.stdout.write(E + '[0m' + E + '[2J' + E + '[H' + 'FLOOD-' + 'SENTINEL-' + round + E + '[6n')
+  process.stdout.write(E + '[0m' + E + '[2J' + E + '[H' + 'FLOOD-' + 'SENTINEL-' + round + E + '[2;' + (COL0 + round) + 'H' + E + '[6n')
   sentAt.push(Date.now())
 }
 process.stdout.write('FLOOD-' + 'READY\r\n')
@@ -185,9 +190,9 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const hostDown = head ? (await utilityPid(app, 'termpolis-answers')) === 0 : null
     // Every round's query answered: an answerer behind the floods answers the later ones after the last round. The CPU
     // is measured until then, so it counts the work the floods cost, not only the part done while they ran.
-    type Rec = { rounds: number; replies: number; replyMs: number[]; done: boolean }
-    const replies = (): number => { try { return readJson<Rec>(out).replies } catch { return 0 } }
-    await expect.poll(replies, { timeout: 120_000, intervals: [100] }).toBeGreaterThanOrEqual(rounds)
+    type Rec = { rounds: number; byRound: number[]; replyMs: Array<number | null>; unmatched: number; done: boolean }
+    const answered = (): number => { try { return readJson<Rec>(out).byRound.filter((n) => n > 0).length } catch { return 0 } }
+    await expect.poll(answered, { timeout: 120_000, intervals: [100] }).toBe(rounds)
     const cpu = await meter.stop()
     const answeredMs = Date.now() - downAt
     await page.waitForTimeout(1000) // a second answer to any of them would come in this second
@@ -206,7 +211,8 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       lost: timed.filter((x) => x < 0).length,
       rounds,
       floodMs: floods,
-      replies: rec.replies,
+      byRound: rec.byRound,
+      unmatched: rec.unmatched,
       replyMs: rec.replyMs,
       hostDown,
       downMs,
@@ -218,6 +224,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     expect(line.echoMs.n).toBeGreaterThanOrEqual(50)
     expect(line.floodMs.every((ms) => ms > 0), 'every round saw its sentinel').toBe(true)
     expect(rec.rounds).toBe(rounds)
-    expect(rec.replies).toBe(rounds) // each round's query answered, and none twice
+    expect(rec.byRound).toEqual(Array(rounds).fill(1)) // each round's own query answered, and none twice
+    expect(rec.unmatched).toBe(0) // and no reply that answers no round's query
   })
 })
