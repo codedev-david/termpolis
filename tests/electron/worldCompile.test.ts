@@ -2473,7 +2473,8 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
   const note = { text: 'Owns the routing table', state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'edited in Lumopolis' }] }
   // FLOORSTAB holds through a regroup: every file of every building is on exactly one of its floors, and a file that stays
   // in a building (paired to its old id, or keeping it) stays on the floor it was on.
-  const floorOf = (d: WorldDoc, f: string): string | undefined => d.buildings.flatMap((b) => b.floors).find((x) => x.members.includes(f))?.name
+  // The files sharing f's floor (a floor's name follows its files, so a floor is told by who is on it).
+  const matesOf = (d: WorldDoc, f: string): string[] => d.buildings.flatMap((b) => b.floors).find((x) => x.members.includes(f))?.members ?? []
   const onOneFloor = (d: WorldDoc): void => {
     for (const b of d.buildings) expect(b.floors.flatMap((x) => x.members).sort()).toEqual([...b.members].sort())
   }
@@ -2547,8 +2548,10 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
     expect(after.doc.layout.positions[hub2.id]).toEqual(first.doc.layout.positions[hub.id])
     expect(after.doc.layout.positions[store2.id]).toEqual(first.doc.layout.positions[store.id])
     onOneFloor(after.doc)
-    // The hub's 21 files that stayed (its building paired by the majority rule) keep their floors.
-    for (const f of hub2.members) expect(floorOf(after.doc, f)).toBe(floorOf(first.doc, f))
+    // The hub's 21 files that stayed (its building paired by the majority rule) keep their floors: each shares its floor
+    // with the same staying files as before (route11's floor is renamed, as its name lists its files, but keeps the rest).
+    const stay = (xs: string[]): string[] => xs.filter((m) => hub2.members.includes(m)).sort()
+    for (const f of hub2.members) expect(stay(matesOf(after.doc, f))).toEqual(stay(matesOf(first.doc, f)))
   }, 60_000)
 
   it('a building the regroup halves, with no new one holding a strict majority of its files, is still paired by overlap', async () => {
