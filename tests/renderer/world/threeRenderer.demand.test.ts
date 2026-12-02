@@ -763,8 +763,9 @@ describe('threeRenderer drawn in software', () => {
     expect(r.motionState().loopsHeld).toBe(false)
     expect(h.frames.pending()).toBe(1)
     gpu.fences.signalAfter = 600
-    // At most: the looping frame in flight, then one its cost over the share later; the second dear one holds.
-    expect(drawnOver(r, 8000)).toBeLessThanOrEqual(2)
+    // At most: the looping frame in flight, then one its cost over the share later; the second dear one holds, and one
+    // more frame spends what is left of the stopped turn's glide (after a frame 2.4 s long, too little to show).
+    expect(drawnOver(r, 8000)).toBeLessThanOrEqual(3)
     expect(r.motionState().loopsHeld).toBe(true)
     expect(h.frames.pending()).toBe(0)
     r.dispose()

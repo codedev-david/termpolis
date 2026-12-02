@@ -715,8 +715,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * with them, and only changes are drawn; let go, they move on from there.
    */
   function setPace(p: LoopPace): void {
+    const turning = controls.autoRotate
     pace = p
     controls.autoRotate = !reduced && !turnEnded && !pace.held
+    // The hold stops the opening turn, but OrbitControls keeps what is left of its glide (damping) and would spend it
+    // all on the next change's frame, the camera jumping with it. With nothing else to draw, one more frame spends it
+    // now, and if it still shows it is drawn to its end, as any glide is (a change's frames spend it anyway).
+    if (turning && !controls.autoRotate && loopOnly && !changed) {
+      changed = true
+      idleLeft = 1
+    }
   }
   // A press only stops the turning; the hand takes the camera over once it really moves it (a plain
   // click leaves the camera, its flight and the picture as they are).
