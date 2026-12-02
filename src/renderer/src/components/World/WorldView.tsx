@@ -1353,7 +1353,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         onProposal={setProposalPick}
         theme={theme}
         onTheme={onTheme}
-        tours={doc ? doc.tours : []}
+        tours={doc && !opening ? doc.tours : []}
         onTour={onTour}
         onResetView={resetView}
         onRelayout={() => setConfirmRelayout(true)}
