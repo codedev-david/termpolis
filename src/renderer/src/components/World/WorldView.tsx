@@ -1434,7 +1434,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             dangerouslySetInnerHTML={{ __html: fallbackHtml as string }}
           />
         )}
-        {designKey !== null && doc?.buildings.length === 0 && (
+        {designKey !== null && doc?.buildings.length === 0 && !opening && (
           <div className="absolute inset-0 grid place-items-center pointer-events-none text-sm text-[#cccccc]" style={{ zIndex: 1, ...zoom }}>
             <p>Describe what to build.</p>
           </div>
