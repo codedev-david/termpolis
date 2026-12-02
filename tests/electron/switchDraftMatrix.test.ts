@@ -212,6 +212,12 @@ describe.skipIf(!pty)('a draft at the prompt when a switch types its line (typeA
           const { t, dir } = await open(shell, mode)
           const switched = join(dir, 'switched')
           const line = shell.kind === 'powershell' ? 'New-Item -ItemType File -Path switched | Out-Null' : 'touch ./switched'
+          if (process.platform === 'win32') {
+            // The click on the account menu takes focus from the pane, and ConPTY asks every Windows terminal for focus reports:
+            // xterm writes one. It is no key on the line, and the switch still types there.
+            t.write('\x1b[O')
+            await sleep(500)
+          }
           const writes: string[] = []
           let outcome = 'threw'
           try {

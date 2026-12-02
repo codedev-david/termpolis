@@ -10,7 +10,7 @@
 //   - a step Termpolis can't drive says why and types nothing more: no command handed to the user.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { AGY_ENV_AUTH, agyEnvAuth, runAgyStep as runAgyStepRaw, shownEmail } from '../../src/main/agySwitch'
-import { LOCK_MS, POLL_MS, _resetSwitchLocksForTest, locks, relaunchLockReason } from '../../src/main/accountSwitch'
+import { LINE_HELD_WHY, LOCK_MS, POLL_MS, _resetSwitchLocksForTest, locks, relaunchLockReason } from '../../src/main/accountSwitch'
 import { RELAUNCH_HELD } from '../../src/shared/accountSwitch'
 import type { SwitchIO } from '../../src/main/accountSwitch'
 import type { AgyStepRequest } from '../../src/shared/accountSwitch'
@@ -355,21 +355,25 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
   const DRAFT = 'delete the build folder and push'
 
   describe.each([['powershell'], ['cmd'], ['posix']] as const)('(%s)', (family) => {
-    // HOLD-C R4 (H4-1): the first part of the line is a shell key too, and the OS, asked right before it, sees agy running: nothing
-    // at all is typed into its box.
-    it('submits no draft of a live agy, and types nothing into its box', async () => {
+    // HOLD-C R4 (H4-1) and 1.63.4: the shell's line is not proven empty (the launch line's Enter had no prompt after it, the agent
+    // took it), so no key at all goes out, the first part of the line included. In cmd the gate refuses every key, the lasting
+    // reason the card says, so a held line is not said there.
+    it('submits no draft of a live agy, and types nothing into its box: the shell\'s line is not proven empty (1.63.4)', async () => {
       const t = new FakeTerminal(agy({ family }))
       t.box = DRAFT
       const out = await step(t, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p
-      expect(out).toEqual({ kind: 'not-resumed', why: family === 'cmd' ? `agy is running in this terminal again. ${CMD_UNSUPPORTED}` : 'agy is running in this terminal again' })
+      expect(out).toEqual({ kind: 'not-resumed', why: family === 'cmd' ? `agy is running in this terminal again. ${CMD_UNSUPPORTED}` : LINE_HELD_WHY })
       expect(t.sentPrompts).toEqual([])
       expect(t.writes).toEqual([])
       expect(t.box).toBe(DRAFT)
-      // With no OS to ask either, nothing tells who holds the terminal (unknown-exit), and still nothing is typed.
+      // With no OS to ask either, still nothing is typed: the line is held all the same, and cmd still gets no key.
       const blind = new FakeTerminal(agy({ family, os: 'none' }))
       blind.box = DRAFT
-      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual({ kind: 'unknown-exit', refusal: family === 'cmd' ? 'cmd-unsupported' : 'mark-stale' })
+      expect(await step(blind, { step: 'resume', conversationId: ID, shellType: family === 'posix' ? 'gitbash' : family }).p).toEqual(
+        family === 'cmd' ? { kind: 'unknown-exit', refusal: 'cmd-unsupported' } : { kind: 'not-resumed', why: LINE_HELD_WHY },
+      )
       expect(blind.writes).toEqual([])
+      expect(blind.box).toBe(DRAFT)
     })
 
     it('declines no dialog of a live agy with Esc: a question it asks stays unanswered', async () => {
@@ -382,7 +386,7 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
       expect(t.sentPrompts).toEqual([])
     })
 
-    it('still resumes where the shell is back: the first part shows there, the line is cleared and typed from the start', async () => {
+    it('still resumes where the shell is back: the first part shows there, is taken back with Backspaces, and the line typed from the start', async () => {
       const t = new FakeTerminal(agy({ family }))
       await step(t, { shellType: family === 'posix' ? 'gitbash' : family }).p
       t.writes.length = 0
@@ -396,6 +400,8 @@ describe('resume: no key goes to an agy that may be running in the terminal befo
       expect(out).toMatchObject({ kind: 'resumed', fresh: false, conversationId: ID })
       expect(t.ran).toContain(`agy --conversation=${ID}`)
       expect(t.writes[0]).toHaveLength(16)
+      expect(t.writes[1]).toBe('\x7f'.repeat(16))
+      expect(t.writes).not.toContain('\x1b')
     })
   })
 })
@@ -432,6 +438,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       if (after !== Infinity) later.push({ at: now + after, text: d, typed: true })
     }
     const io: SwitchIO = {
+      lastWrite: () => null,
       output: () => { settle(); return { raw, end: raw.length } },
       outputFrom: (_id, from) => { settle(); return raw.slice(Math.min(from, raw.length)) },
       end: () => { settle(); return raw.length },
