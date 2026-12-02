@@ -61,6 +61,8 @@ vi.mock('child_process', async (importOriginal) => {
 vi.mock('../../src/main/shellAlone', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/shellAlone')>()),
   shellAlone: vi.fn(async () => true),
+  // The console reading a Windows prompt is weighed by (terminalBaselineReady): the shell alone, its pid the pty's.
+  inputHolder: vi.fn(async (pid: number) => ({ shell: true, pids: [pid], own: 1 })),
 }))
 
 const tm = await import('../../src/main/terminalManager')
@@ -68,6 +70,9 @@ const client = await import('../../src/main/answerHostClient')
 const { createAnswerHostHandler } = await import('../../src/main/answerHost')
 const { createTerminalAnswerer, liveAnswerers } = await import('../../src/main/terminalAnswerer')
 const { resolvePalette } = await import('../../src/shared/terminalQueries')
+const { isTerminalAnswer } = await import('../../src/shared/terminalAnswers')
+const { lastForeignWrite } = await import('../../src/main/shellLine')
+const nodePty = await import('node-pty')
 import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHost'
 
 const E = '\x1b'
@@ -245,3 +250,62 @@ describe('a terminal in main: its model answers, no pane needed', () => {
     expect(p.write).toHaveBeenCalledTimes(1)
   })
 })
+
+// HOLD-C's baseline (v1.63.4 draft protection): on Windows a launch types at a verified prompt only where nothing was written to the
+// shell's line since that prompt (terminalBaselineReady), and a switch types only where the line's last write ended it (shellLine.ts).
+// An answer to a query is no line input: the model writes it straight to the pty, never through writeToTerminal or noteTerminalWritten,
+// so it neither makes a prompt stale nor stands for a draft. Before TERMQUERY the pane's xterm answered through main's counted write
+// (index.ts terminal:write); the pane now swallows the queries its model answers (TerminalPane.tsx, swallowQueries).
+describe('Windows: the model\'s answer is no write to the shell\'s line', () => {
+  let was: PropertyDescriptor | undefined
+  beforeEach(() => {
+    was = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true, writable: true })
+  })
+  afterEach(() => {
+    if (was) Object.defineProperty(process, 'platform', was)
+  })
+  const mark = (nonce: string): string => `${E}]7378;${nonce};H\x07`
+  const CPR = /^\x1b\[\d+;\d+R$/
+  async function pwsh(id: string): Promise<{ p: MockPty; nonce: string }> {
+    await tm.spawnTerminal(id, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'C:\\tmp', () => {})
+    const nonce = (vi.mocked(nodePty.spawn).mock.calls.at(-1)![2]!.env as Record<string, string>).TERMPOLIS_PROMPT_NONCE
+    expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+    return { p: pty(), nonce }
+  }
+
+  it('Enter, then a prompt drawn with a cursor query, then the model\'s answer: the baseline is ready and the switch may type', async () => {
+    const { p, nonce } = await pwsh('wq1')
+    p.feed(`PS> ${mark(nonce)}`)
+    expect(await tm.terminalBaselineReady('wq1', 2000)).toBe('ready')
+    tm.writeToTerminal('wq1', '\r')
+    expect(await tm.terminalBaselineReady('wq1', 150)).toBe('timeout')
+    // PSReadLine asks where the cursor is as it draws its prompt: the query comes after the prompt's mark.
+    p.feed(`\r\nPS> ${mark(nonce)}${E}[6n`)
+    await vi.waitFor(async () => { await settled(); expect(writes(p)).toHaveLength(2) })
+    await settled()
+    expect(writes(p)[0]).toBe('\r')
+    expect(writes(p)[1]).toMatch(CPR)
+    expect(writes(p)).toHaveLength(2)
+    // Counted, the answer would make that prompt stale: the launch would wait out its cap and type nothing.
+    expect(await tm.terminalBaselineReady('wq1', 2000)).toBe('ready')
+    expect(lastForeignWrite('wq1')).toMatchObject({ enter: true })
+  })
+
+  it('a draft with no Enter, then a query and the model\'s answer: the baseline stays not ready and the draft is never typed over', async () => {
+    const { p, nonce } = await pwsh('wq2')
+    p.feed(`PS> ${mark(nonce)}`)
+    expect(await tm.terminalBaselineReady('wq2', 2000)).toBe('ready')
+    tm.writeToTerminal('wq2', 'git sta')
+    p.feed(`git sta${E}[6n`)
+    await vi.waitFor(async () => { await settled(); expect(writes(p)).toHaveLength(2) })
+    await settled()
+    expect(writes(p)[0]).toBe('git sta')
+    expect(writes(p)[1]).toMatch(CPR)
+    expect(writes(p).slice(1).every((w) => isTerminalAnswer(w))).toBe(true)
+    expect(writes(p)).toHaveLength(2)
+    expect(await tm.terminalBaselineReady('wq2', 300)).toBe('timeout')
+    expect(lastForeignWrite('wq2')).toMatchObject({ enter: false })
+  })
+})
+

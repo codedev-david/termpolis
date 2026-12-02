@@ -1043,6 +1043,25 @@ describe('terminalManager', () => {
         killTerminal('bl-6')
       })
 
+      // HOLD-C's baseline (v1.63.4 draft protection), the base's way: an answer to a query written through main (as the pane's was before
+      // TERMQUERY) after a draft with no Enter leaves the prompt stale and the line's last write the draft. The model's own answer, straight
+      // to the pty, is terminalManagerAnswers.test.ts's.
+      it('a draft with no Enter, then a query and an answer written through main: still not ready, and the draft is never typed over', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        const { out, nonce } = pwsh('bl-q')
+        out(`PS> ${markOf(nonce, ';H')}`)
+        await tick()
+        expect(await terminalBaselineReady('bl-q', 150)).toBe('ready')
+        mockPty.write.mockClear()
+        writeToTerminal('bl-q', 'git sta')
+        out('git sta\x1b[6n')
+        writeToTerminal('bl-q', '\x1b[1;12R')
+        expect(await terminalBaselineReady('bl-q', 150)).toBe('timeout')
+        expect(lastForeignWrite('bl-q')).toMatchObject({ enter: false })
+        expect(mockPty.write.mock.calls.map((c) => c[0])).toEqual(['git sta', '\x1b[1;12R'])
+        killTerminal('bl-q')
+      })
+
       // agentProof.ts announceClaim refuses the shell's own pid twice over: by name, and (Windows) by the baseline holding it, which holds
       // only because terminalManager weighs the baseline's answer (observeHolder) and the announce (announceClaim) against one pid, the pty's.
       it("the baseline's answer and the announce are weighed against the same shell pid, the pty's own; the shell's pid is never the agent", async () => {
