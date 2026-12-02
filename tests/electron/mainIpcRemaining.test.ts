@@ -1524,6 +1524,14 @@ describe('second-instance: relaunching Termpolis surfaces the existing window', 
 // THIS file's module instance, so they cannot disturb the other suites. Linked machines and Remote
 // are the real services here, so "running" is what their own status channels answer.
 describe('shutdown', () => {
+  /** The linked host stopped and its job history written, so the before-quit that follows has no stop of its own to
+   *  hand will-quit (stopLinkedHost is null once its stop is done). Each test that runs will-quit without an event, or
+   *  asserts on what it waits for, calls this itself: it passes alone, sharded or reordered, not only after the test
+   *  above that stops the host by closing the last window. */
+  async function linkedStopped(): Promise<void> {
+    await (await import('../../src/main/linkedHost')).stopLinkedHost()
+  }
+
   it('macOS keeps the app alive with no windows -- and the MCP server, Remote and Linked machines with it', async () => {
     const { app } = (await import('electron')) as any
     app.quit.mockClear()
@@ -1612,6 +1620,7 @@ describe('shutdown', () => {
     // the net above is unreachable on every path a real shutdown actually takes.
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     exitSpy.mockClear()
+    await linkedStopped()
     vi.useFakeTimers()
     try {
       ;(await appCallback('before-quit'))()
@@ -1667,6 +1676,8 @@ describe('shutdown', () => {
     const { app } = (await import('electron')) as any
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     let hostGone: () => void = () => {}
+    // The linked host stopped first, so only the memory host holds this quit.
+    await linkedStopped()
     MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
     app.quit.mockClear()
     try {
@@ -1695,6 +1706,7 @@ describe('shutdown', () => {
   it('under e2e, writes each teardown step to stderr as it is reached, through quit', async () => {
     // A quit that stalls after `quit` has no JS left to run, the watchdog included, so these lines
     // are all an e2e teardown hang leaves behind. They must arrive in the order the steps run.
+    await linkedStopped()
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.useFakeTimers()
     try {
@@ -1723,6 +1735,7 @@ describe('shutdown', () => {
     const nodeEnv = process.env.NODE_ENV
     process.env.NODE_ENV = 'production'
     exitSpy.mockClear()
+    await linkedStopped()
     vi.useFakeTimers()
     try {
       ;(await appCallback('before-quit'))()
@@ -1742,10 +1755,13 @@ describe('shutdown', () => {
 
   it('force-exits on macOS too — will-quit only ever fires when the app is really going', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await linkedStopped()
     exitSpy.mockClear()
     vi.useFakeTimers()
     try {
       await withPlatform('darwin', async () => {
+        // Through before-quit, as every real quit goes: with the host stopped above, it leaves will-quit nothing to wait for.
+        ;(await appCallback('before-quit'))()
         ;(await appCallback('will-quit'))()
         vi.advanceTimersByTime(5000)
       })
@@ -2136,6 +2152,9 @@ describe('an update restart on macOS', () => {
         const first = { preventDefault: vi.fn() }
         willQuit(first)
         expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        // This instance's linked host was running, so the quit also waits for its job history (FLAKES R15) -- beside
+        // the memory host, not instead of it: that is what still holds the quit below.
+        expect(errSpy).toHaveBeenCalledWith('[shutdown] linked job history')
         await new Promise((r) => setTimeout(r, 0))
         expect(app.quit).not.toHaveBeenCalled()
         hostGone()
