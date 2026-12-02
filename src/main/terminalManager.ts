@@ -9,6 +9,7 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
+import { forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
 import {
   byteLength, integrationFileBusy, integrationScriptState, isRenameRefused, keptVerdict, logRenameRefusal, notWhole, RENAME_RETRIES, RENAME_RETRY_MS,
@@ -363,6 +364,8 @@ export function spawnTerminal(
   const own = (): void => {
     registerSpawn(id, spawnValue)
     promptFilters.set(id, marking)
+    // A new shell: nothing has written to its line yet (shellLine.ts).
+    forgetForeignWrites(id)
   }
   const args = launch.args
 
@@ -557,8 +560,11 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
   void readConsoleProcessList(pid).then(finish, () => finish(null))
 }
 
-export function writeToTerminal(id: string, data: string): void {
+/** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
+ *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
+export function writeToTerminal(id: string, data: string, own = false): void {
   noteTerminalWritten(id)
+  if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
