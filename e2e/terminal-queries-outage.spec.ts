@@ -8,13 +8,15 @@
  * 30 s), so the whole measurement runs on the fallback; base has no host, and runs the same rounds unkilled.
  *
  * A round: the flooder writes 8 MiB of mixed output (MIXED_BLOCK) with backpressure, then a sentinel and one ESC[6n; while
- * it runs, keys go to the echo program in the other terminal, one 30 ms after the last came back, each timed until its
+ * it runs, keys go to the echo program in the other terminal, one 10 ms after the last came back, each timed until its
  * echo reaches the renderer. Rounds repeat until 200 keys were timed during floods (at most 8 rounds, each started within
- * 20 s of the last kill); no key is typed once a round's sentinel reached the renderer.
+ * 20 s of the last kill); no key is typed once a round's sentinel reached the renderer. Then it waits for every round's
+ * query to be answered, and the CPU per process is measured from the first round until then.
  *
- * It prints "[termquery outage] {os, head, echoMs: {n, p50, p95, max}, lost, rounds, replies, hostDown, cpu}" and asserts
- * every key came back, and each flood's query was answered exactly once. The gate is across copies: head's median p95
- * over base's median p95, per OS, at most 1.05.
+ * It prints "[termquery outage] {os, head, kills, echoMs: {n, p50, p95, max}, lost, rounds, floodMs, replies, replyMs,
+ * hostDown, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, and each round's
+ * query was answered exactly once. The gate is across copies: head's median p95 over base's median p95, per OS, at most
+ * 1.05.
  */
 import { test, expect } from '@playwright/test'
 import path from 'path'
@@ -33,14 +35,18 @@ process.stdin.on('data', (d) => {
 process.stdout.write('ECHO-' + 'READY\r\n')
 `
 
-/** 'g': one 8 MiB flood, then the sentinel and ESC[6n; 'q': its record, then exit. */
+/** 'g': one 8 MiB flood, then the sentinel and ESC[6n; 'q': its record, marked done, then exit. The record is written
+ *  again at every reply: replies counts them all, and the k-th reply answers round k's query (one query a round, each
+ *  answered in order), so replyMs[k - 1] is how long after round k's query went out its answer came. A reply can come
+ *  after the next round has started (an answerer behind the output), so they are counted in all, not per round. */
 const FLOOD = MIXED_BLOCK + String.raw`
 const fs = require('fs')
 const out = process.argv[2]
 const total = 8 * 1024 * 1024
 const blocks = []
 for (let n = 0; n < 16; n++) blocks.push(block(n))
-const rec = { rounds: 0, replies: [] }
+const rec = { rounds: 0, replies: 0, replyMs: [], done: false }
+const sentAt = []
 let buf = ''
 let sent = 0
 let k = 0
@@ -50,9 +56,14 @@ process.stdin.resume()
 process.stdin.on('data', (d) => {
   buf += d.toString('latin1')
   let m
-  while ((m = /\x1b\[\d+;\d+R/.exec(buf))) { buf = buf.slice(m.index + m[0].length); rec.replies[round - 1] = (rec.replies[round - 1] || 0) + 1 }
-  while (buf.includes('g')) { buf = buf.replace('g', ''); round++; rec.rounds = round; rec.replies[round - 1] = 0; sent = 0; pump() }
-  if (buf.includes('q')) { fs.writeFileSync(out, JSON.stringify(rec)); process.exit(0) }
+  while ((m = /\x1b\[\d+;\d+R/.exec(buf))) {
+    buf = buf.slice(m.index + m[0].length)
+    rec.replies++
+    if (rec.replies <= sentAt.length) rec.replyMs.push(Date.now() - sentAt[rec.replies - 1])
+    fs.writeFileSync(out, JSON.stringify(rec))
+  }
+  while (buf.includes('g')) { buf = buf.replace('g', ''); round++; rec.rounds = round; sent = 0; pump() }
+  if (buf.includes('q')) { rec.done = true; fs.writeFileSync(out, JSON.stringify(rec)); process.exit(0) }
 })
 function pump() {
   while (sent < total) {
@@ -61,6 +72,7 @@ function pump() {
     if (!process.stdout.write(b)) { process.stdout.once('drain', pump); return }
   }
   process.stdout.write(E + '[0m' + E + '[2J' + E + '[H' + 'FLOOD-' + 'SENTINEL-' + round + E + '[6n')
+  sentAt.push(Date.now())
 }
 process.stdout.write('FLOOD-' + 'READY\r\n')
 `
@@ -106,8 +118,11 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       })
       const offF = api.onTerminalDataFor(floodId, (_id: string, data: string) => {
         if (!flooding) return
-        tail = (tail + data).slice(-64)
-        if (tail.includes(`FLOOD-SENTINEL-${round}`)) { flooding = false; floodMs = performance.now() - t0 }
+        // Matched on the whole chunk (with the end of the last one), not on its last 64 characters: ConPTY sends its
+        // own sequences after the text it repaints, in the same chunk. Its CSI sequences come out first.
+        const seen = (tail + data).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+        tail = seen.slice(-64)
+        if (seen.includes(`FLOOD-SENTINEL-${round}`)) { flooding = false; floodMs = performance.now() - t0 }
       })
       const ms: number[] = []
       try {
@@ -124,7 +139,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
           api.writeToTerminal(echoId, ch)
           const at = await back
           ms.push(at < 0 ? -1 : at - s0)
-          await new Promise((r) => setTimeout(r, 30))
+          await new Promise((r) => setTimeout(r, 10))
         }
         // Each round's flood drains before the next starts.
         const until = performance.now() + 120_000
@@ -166,15 +181,22 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       timed.push(...r.ms)
       floods.push(Math.round(r.floodMs))
     }
-    const cpu = await meter.stop()
     const downMs = Date.now() - downAt
     const hostDown = head ? (await utilityPid(app, 'termpolis-answers')) === 0 : null
+    // Every round's query answered: an answerer behind the floods answers the later ones after the last round. The CPU
+    // is measured until then, so it counts the work the floods cost, not only the part done while they ran.
+    type Rec = { rounds: number; replies: number; replyMs: number[]; done: boolean }
+    const replies = (): number => { try { return readJson<Rec>(out).replies } catch { return 0 } }
+    await expect.poll(replies, { timeout: 120_000, intervals: [100] }).toBeGreaterThanOrEqual(rounds)
+    const cpu = await meter.stop()
+    const answeredMs = Date.now() - downAt
+    await page.waitForTimeout(1000) // a second answer to any of them would come in this second
 
     await writeTo(page, echoId, '\x04')
     await expect.poll(() => outputOf(page, echoId), { timeout: 30_000 }).toContain('ECHO-DONE')
     await writeTo(page, floodId, 'q')
-    await expect.poll(() => fs.existsSync(out), { timeout: 60_000 }).toBe(true)
-    const rec = readJson<{ rounds: number; replies: number[] }>(out)
+    await expect.poll(() => { try { return readJson<Rec>(out).done } catch { return false } }, { timeout: 60_000 }).toBe(true)
+    const rec = readJson<Rec>(out)
 
     const line = {
       os: process.platform,
@@ -185,14 +207,17 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       rounds,
       floodMs: floods,
       replies: rec.replies,
+      replyMs: rec.replyMs,
       hostDown,
       downMs,
+      answeredMs,
       cpu,
     }
     console.log(`[termquery outage] ${JSON.stringify(line)}`)
     expect(line.lost).toBe(0)
     expect(line.echoMs.n).toBeGreaterThanOrEqual(50)
+    expect(line.floodMs.every((ms) => ms > 0), 'every round saw its sentinel').toBe(true)
     expect(rec.rounds).toBe(rounds)
-    expect(rec.replies).toEqual(Array(rounds).fill(1))
+    expect(rec.replies).toBe(rounds) // each round's query answered, and none twice
   })
 })
