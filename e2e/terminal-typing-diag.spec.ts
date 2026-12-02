@@ -1,14 +1,15 @@
 /**
- * OPENHANG diagnosis 3 (wip/openhang-diag3 only, never for landing). Diagnosis 2 (46911247682) put the macOS typing
- * plateaus after the chunk reaches the page (arr>parsed 96-99% of slow-key latency) while the page's timers stalled up
- * to 789 ms with no long task. This run is an A/B in every job:
- *  1. The stamp: "parsed" now comes from xterm's own write callback and "painted" from the next animation frame, not
- *     from a setTimeout poll the same starvation could delay. The old poll runs alongside as the second stamp.
- *  2. The fix: writeScheduler's echo path (behind window.__OPENHANG_ECHO_FIX) hands a typed key's echo to xterm in the
- *     IPC task that delivered it. Each test runs the 4 arms with it off and on, 8 runs, in one row of a shift-by-2
- *     order over arm x toggle, so off and on each run early and late.
- * Also: per arriving chunk, when a setTimeout(0) and a MessageChannel message posted on arrival ran; in main, every
- * IPC handler that took 2 ms or more and app/GPU events, to name what main did in each loop-delay window over 50 ms.
+ * OPENHANG diagnosis 4 (wip/openhang-diag4 only, never for landing). Diagnosis 3 (46931386132) found the macOS typing
+ * holds in xterm's write buffer and frames: Chromium deferred timers, MessageChannel and rAF together while input and
+ * IPC ran in about 1 ms, the pattern of background throttling (window hidden, unfocused or occluded, or App Nap).
+ * This run tells the environment from the product: 16 runs, the 4 arms once per test in a shift-by-1 order, the echo
+ * fast path off throughout. Each key and a 100 ms cadence are stamped with the page's document.visibilityState and
+ * document.hasFocus(), the main window's isVisible (false when occluded on macOS), isFocused, isMinimized and
+ * webContents.isFocused, webPreferences.backgroundThrottling as read back, app.isHidden, the system idle time, and
+ * whether a powerSaveBlocker is started; window show/hide/focus/blur/minimize/restore, page visibilitychange,
+ * focus/blur and freeze/resume, and every powerMonitor event are logged. Each slow key (>50 ms to xterm's parse) is
+ * classed CLEAN (window visible, focused, not minimised or hidden, page visible with focus, no hide/blur/power event
+ * over its interval) or ENV (with the states that were off), and fast keys are counted the same way.
  */
 import { spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs'
@@ -34,11 +35,10 @@ const ARMS: Arm[] = [
   { stuck: false, remount: false, name: 'free-still' },
 ]
 type Cond = Arm & { fix: boolean; label: string }
-const cond = (a: number, fix: boolean): Cond => ({ ...ARMS[a], fix, label: `${ARMS[a].name}-${fix ? 'on' : 'off'}` })
-// The 8 runs of a test: each arm with the fix off and on. Row r is the base order shifted by 2r, so off runs first in
-// rows 1-2 and on in rows 3-4, and each condition takes early and late positions across the rows.
-const BASE: Cond[] = [cond(0, false), cond(1, true), cond(2, false), cond(3, true), cond(0, true), cond(1, false), cond(2, true), cond(3, false)]
-const ORDERS = [0, 1, 2, 3].map((r) => BASE.map((_, p) => BASE[(p + 2 * r) % BASE.length]))
+const cond = (a: number): Cond => ({ ...ARMS[a], fix: false, label: `${ARMS[a].name}-off` })
+// The 4 runs of a test: each arm once, fast path off. Row r is the arm order shifted by r, so each arm runs in each
+// position once across the 4 tests.
+const ORDERS = [0, 1, 2, 3].map((r) => [0, 1, 2, 3].map((p) => cond((p + r) % 4)))
 
 // [handed (term.write called), text, parsed (xterm's callback), returned, painted (next frame after parse), terminal id]
 type OhWrite = [number, string, number, number, number, string]
@@ -50,6 +50,12 @@ type PageRec = {
   long: Array<[number, number]>
   lag: Array<[number, number]>
   split: number
+  /** Per key at keydown: 1 document.visibilityState is visible, 2 document.hasFocus(). */
+  vis: number[]
+  /** Every 100 ms (a page timer, so it is late when timers are held): [wall, the same bits]. */
+  pv: Array<[number, number]>
+  /** Page events: visibilitychange, window focus/blur, document freeze/resume, pagehide/pageshow. */
+  pev: Array<[number, string]>
 }
 type Sched = Record<string, unknown>
 type DiagWin = Win & {
@@ -62,12 +68,15 @@ type DiagWin = Win & {
   typingHopsDiag?: { take(): Array<[number, string, number, number]>; clear(): void }
 }
 type MainHops = {
-  recv: Array<[number, string]>
+  recv: Array<[number, string, number]>
   pw: Array<[number, string]>
   raw: Array<[number, string]>
   out: Array<[number, string, boolean]>
   lag: Array<[number, number, number]>
   work: Array<[number, string, number]>
+  win: Array<[number, number, number, number]>
+  ev: Array<[number, string]>
+  throttling: boolean | null
 }
 
 const PROBE = `const fs = require('fs'); const f = process.argv[1]
@@ -102,11 +111,11 @@ const stat = (v: number[]): { n: number; miss: number; p50: number; p95: number;
 const fmt = (x: ReturnType<typeof stat>): string => `p50=${f0(x.p50)} p95=${f0(x.p95)} max=${f0(x.max)}${x.miss ? ` missing ${x.miss}` : ''}`
 const num = (o: Sched | null | undefined, k: string): number => (o && typeof o[k] === 'number' ? (o[k] as number) : Number.NaN)
 
-type Summary = { label: string; parsed: number; poll: number; painted: number; echoPath: number; fastPath: number }
+type Summary = { label: string; slowN: number; slowClean: number; slowEnv: number; fastEnv: number; parsed: number; poll: number; painted: number; echoPath: number; fastPath: number }
 
 async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number; end: number }> {
   ensureE2eBuild()
-  const project = makeRepo(`diag3${c.name.replace('-', '')}${c.fix ? 'on' : 'off'}`, PROJECT_FILES)
+  const project = makeRepo(`diag4${c.name.replace('-', '')}`, PROJECT_FILES)
   const launched = await launchWorldApp(c.stuck ? { init: [GPU_STUCK] } : {})
   const app: ElectronApplication = launched.app
   const page: Page = launched.page
@@ -129,7 +138,21 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
       w.__ohSched0 = w.__termpolis_write_scheduler?.() ?? null
       w.typingHopsDiag?.clear()
       const wall = (): number => performance.timeOrigin + performance.now()
-      const s: PageRec = { down: [], echo: [], keys: '', done: false, long: [], lag: [], split: -1 }
+      const s: PageRec = { down: [], echo: [], keys: '', done: false, long: [], lag: [], split: -1, vis: [], pv: [], pev: [] }
+      const bits = (): number => (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0)
+      const pe = (name: string) => (): void => { if (!s.done) s.pev.push([wall(), `${name} ${document.visibilityState}${document.hasFocus() ? ' focus' : ''}`]) }
+      document.addEventListener('visibilitychange', pe('visibilitychange'))
+      document.addEventListener('freeze', pe('freeze'))
+      document.addEventListener('resume', pe('resume'))
+      window.addEventListener('focus', pe('focus'))
+      window.addEventListener('blur', pe('blur'))
+      window.addEventListener('pagehide', pe('pagehide'))
+      window.addEventListener('pageshow', pe('pageshow'))
+      s.pv.push([wall(), bits()])
+      const visTimer = setInterval(() => {
+        s.pv.push([wall(), bits()])
+        if (s.done) clearInterval(visTimer)
+      }, 100)
       w.__typeEcho = s
       try {
         new PerformanceObserver((l) => { for (const e of l.getEntries()) s.long.push([performance.timeOrigin + e.startTime, e.duration]) }).observe({ type: 'longtask', buffered: false })
@@ -147,6 +170,7 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
         if (!(e.target instanceof Element) || !e.target.closest('.xterm')) return
         s.down.push(performance.timeOrigin + e.timeStamp)
         s.echo.push(Number.NaN)
+        s.vis.push((document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0))
         s.keys += e.key
       }, true)
       // Diagnosis 2's stamp, kept as the second arm of the stamp: a setTimeout poll of xterm's buffer.
@@ -188,7 +212,7 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
       if (w.__ohWrites) w.__ohWrites.on = false
       w.__OPENHANG_ECHO_FIX = false
       return {
-        down: s.down.slice(), echo: s.echo.slice(), long: s.long.slice(), lag: s.lag.slice(), split: s.split,
+        down: s.down.slice(), echo: s.echo.slice(), vis: s.vis.slice(), pv: s.pv.slice(), pev: s.pev.slice(), long: s.long.slice(), lag: s.lag.slice(), split: s.split,
         arrive: w.typingHopsDiag ? w.typingHopsDiag.take() : [],
         writes, sched0: w.__ohSched0 ?? null, sched1: w.__termpolis_write_scheduler?.() ?? null,
         calls: g ? g.calls.slice() : [], probeWorkers: g ? g.probeWorkers : -1,
@@ -196,18 +220,20 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     })
     const m = await app.evaluate(() => {
       const h = (globalThis as unknown as { __typingHops: MainHops }).__typingHops
-      return { recv: h.recv.slice(), pw: h.pw.slice(), raw: h.raw.slice(), out: h.out.slice(), lag: h.lag.slice(), work: h.work.slice() }
+      return { recv: h.recv.slice(), pw: h.pw.slice(), raw: h.raw.slice(), out: h.out.slice(), lag: h.lag.slice(), work: h.work.slice(), win: h.win.slice(), ev: h.ev.slice(), throttling: h.throttling }
     })
     await page.keyboard.press('Enter')
 
     // Key i's write in main: the next write after key i-1's that carries key i's letter.
     const recv: number[] = []
     const pw: number[] = []
+    const recvBits: number[] = []
     let j = 0
     let mismatch = 0
     for (let i = 0; i < KEYS.length; i++) {
       while (j < m.recv.length && m.recv[j][1] !== KEYS[i]) { j++; mismatch++ }
       recv.push(j < m.recv.length ? m.recv[j][0] : Number.NaN)
+      recvBits.push(j < m.recv.length ? m.recv[j][2] : -1)
       pw.push(j < m.pw.length ? m.pw[j][0] : Number.NaN)
       j++
     }
@@ -255,7 +281,7 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     }).join(' ')
     const echoPath = num(r.sched1, 'echoPath') - num(r.sched0, 'echoPath')
     const fastPath = num(r.sched1, 'fastPath') - num(r.sched0, 'fastPath')
-    const p = `[DIAG3 ${process.platform} ${tag} ${c.label}]`
+    const p = `[DIAG4 ${process.platform} ${tag} ${c.label}]`
     console.log(`${p} fix ${c.fix ? 'ON' : 'OFF'}; created ${created} ms, ready ${ready} ms; split at ${r.split < 0 ? 'none' : rel(r.split)}; n=${r.down.length}; PARSED(callback) ${fmt(sParsed)}; poll ${fmt(sPoll)}; painted ${fmt(sPaint)}; scheduler echoPath +${f0(echoPath)} fastPath +${f0(fastPath)}; xterm writes ${ws.length} (ids ${ids.length}, all ${r.writes.length}); main writes ${m.recv.length} skipped ${mismatch}; arrived ${r.arrive.length}`)
     console.log(`${p} keys i@sent:total=${HOPS.join('/')} ${r.down.map((d, i) => `${i}@${rel(d)}:${f0(total[i])}=${hopsOf(i).map(f0).join('/')}`).join(' ')}`)
     console.log(`${p} slow keys (parsed >50 ms) ${slow.length}; their latency by hop: ${share}`)
@@ -272,7 +298,55 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     console.log(`${p} page interval drift over ${SHOW_MS} ms t+ms ${r.lag.filter(([t, d]) => inWin(t) && d > SHOW_MS).map(([t, d]) => `${rel(t)}+${f0(d)}`).join(' ') || 'none'}`)
     console.log(`${p} long tasks t+ms ${r.long.filter(([t]) => inWin(t)).map(([t, d]) => `${rel(t)}+${f0(d)}`).join(' ') || 'none'}`)
     console.log(`${p} window ${rel(origin - 500)}..${rel(end)} (origin wall ${origin.toFixed(1)}); main-thread contexts ${JSON.stringify(r.calls)} probeWorkers ${r.probeWorkers}`)
-    return { label: c.label, parsed: sParsed.p95, poll: sPoll.p95, painted: sPaint.p95, echoPath, fastPath, origin, end }
+    // Diagnosis 4: the state each key met. Main bits: 1 visible, 2 focused, 4 minimised, 8 webContents focused,
+    // 16 backgroundThrottling on, 32 app hidden, 64 powerSaveBlocker started, 128 no window.
+    const badMain = (b: number): string[] => {
+      if (b < 0) return ['main?']
+      if (b & 128) return ['no-window']
+      const o: string[] = []
+      if (!(b & 1)) o.push('not-visible')
+      if (!(b & 2)) o.push('not-focused')
+      if (b & 4) o.push('minimized')
+      if (!(b & 8)) o.push('wc-not-focused')
+      if (b & 16) o.push('throttling-on')
+      if (b & 32) o.push('app-hidden')
+      return o
+    }
+    const badPage = (b: number): string[] =>
+      (!Number.isFinite(b) || b < 0 ? ['page?'] : [...(b & 1 ? [] : ['page-hidden']), ...(b & 2 ? [] : ['page-no-focus'])])
+    const BADEV = /hide|blur|minimize|unresponsive|power |powerSaveBlocker|visibilitychange|freeze|pagehide/
+    // A key's state: the main bits at its receipt and in every 100 ms sample from 100 ms before its keydown to 100 ms
+    // after its parse, the page bits at its keydown, and any hide/blur/power/freeze event over its interval.
+    // webContents focus is reported in STATE but not a class flag (the window's own focus is).
+    const stateOf = (i: number): string[] => {
+      const lo = r.down[i] - 100
+      const hi = Number.isFinite(parsed[i]) ? parsed[i] : r.down[i] + 50
+      const flags = new Set<string>([...badMain(recvBits[i]), ...badPage(r.vis[i] ?? Number.NaN)])
+      for (const [t, b] of m.win) if (t >= lo && t <= hi + 100) for (const f of badMain(b)) flags.add(f)
+      for (const [t, n] of m.ev) if (t >= lo && t <= hi && BADEV.test(n)) flags.add(`ev:${n}`)
+      for (const [t, n] of r.pev) if (t >= lo && t <= hi && BADEV.test(n)) flags.add(`pev:${n}`)
+      flags.delete('wc-not-focused')
+      return Array.from(flags)
+    }
+    const states = r.down.map((_, i) => stateOf(i))
+    const slowClean = slow.filter((i) => states[i].length === 0)
+    const slowEnv = slow.filter((i) => states[i].length > 0)
+    const fastEnv = r.down.map((_, i) => i).filter((i) => !(total[i] > 50) && states[i].length > 0)
+    const bitsSeen = new Map<number, number>()
+    for (const [t, b] of m.win) if (inWin(t)) bitsSeen.set(b, (bitsSeen.get(b) ?? 0) + 1)
+    const idle = m.win.filter(([t]) => inWin(t)).map(([, , id]) => id)
+    const pvSeen = new Map<number, number>()
+    for (const [t, b] of r.pv) if (inWin(t)) pvSeen.set(b, (pvSeen.get(b) ?? 0) + 1)
+    const pvGaps: string[] = []
+    for (let k = 1; k < r.pv.length; k++) {
+      const [t] = r.pv[k]
+      const d = t - r.pv[k - 1][0]
+      if (inWin(t) && d > 150) pvGaps.push(`${rel(t)}+${f0(d)}`)
+    }
+    console.log(`${p} STATE backgroundThrottling ${m.throttling === null ? 'unread' : m.throttling}; main bits in window (count) ${Array.from(bitsSeen).map(([b, n]) => `${b}[${badMain(b).join(',') || 'clean'}]x${n}`).join(' ') || 'no samples'}; page bits (1 visible 2 focus) ${Array.from(pvSeen).map(([b, n]) => `${b}x${n}`).join(' ') || 'none'}; page 100 ms gaps over 150 ms ${pvGaps.slice(0, 30).join(' ') || 'none'}; system idle s ${idle.length ? `${Math.min(...idle)}..${Math.max(...idle)}` : '?'}; keys page bits ${r.vis.join('')}; keys main bits ${recvBits.join(',')}`)
+    console.log(`${p} STATE events in window main ${m.ev.filter(([t]) => inWin(t)).map(([t, n]) => `${rel(t)} ${n}`).join(', ') || 'none'}; page ${r.pev.filter(([t]) => inWin(t)).map(([t, n]) => `${rel(t)} ${n}`).join(', ') || 'none'}; main events before window ${m.ev.filter(([t]) => t < origin - 500).slice(-12).map(([t, n]) => `${rel(t)} ${n}`).join(', ') || 'none'}`)
+    console.log(`${p} CLASS slow ${slow.length}: CLEAN ${slowClean.length} [${slowClean.map((i) => `${i}:${f0(total[i])}`).join(' ')}] ENV ${slowEnv.length} [${slowEnv.map((i) => `${i}:${f0(total[i])}=${states[i].join('+')}`).join(' ')}]; fast keys in an off state ${fastEnv.length} [${fastEnv.map((i) => `${i}:${states[i].join('+')}`).join(' ')}]`)
+    return { label: c.label, slowN: slow.length, slowClean: slowClean.length, slowEnv: slowEnv.length, fastEnv: fastEnv.length, parsed: sParsed.p95, poll: sPoll.p95, painted: sPaint.p95, echoPath, fastPath, origin, end }
   } finally {
     await quitApp(app)
     removeDirs([launched.userDataDir, project])
@@ -280,9 +354,9 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
 }
 
 ORDERS.forEach((order, row) => {
-  test(`typing diag 3, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
+  test(`typing diag 4, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
     test.setTimeout(1_500_000)
-    const dir = mkdtempSync(join(tmpdir(), 'diag3probe-'))
+    const dir = mkdtempSync(join(tmpdir(), 'diag4probe-'))
     const file = join(dir, 'drift.txt')
     const probe: ChildProcess = spawn(process.execPath, ['-e', PROBE, file], { stdio: 'ignore' })
     const runs: Array<Summary & { origin: number; end: number }> = []
@@ -296,10 +370,10 @@ ORDERS.forEach((order, row) => {
       : []
     for (const w of runs) {
       const hit = drift.filter(([t]) => t >= w.origin - 500 && t <= w.end)
-      console.log(`[DIAG3 ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
+      console.log(`[DIAG4 ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
     }
-    console.log(`[DIAG3 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
-    console.log(`[DIAG3 ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath): ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)})`).join('; ')}`)
+    console.log(`[DIAG4 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
+    console.log(`[DIAG4 ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath) slow CLEAN/ENV, fast-in-off-state: ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)}) slow ${s.slowN} C${s.slowClean}/E${s.slowEnv} fastOff ${s.fastEnv}`).join('; ')}`)
     rmSync(dir, { recursive: true, force: true })
   })
 })
