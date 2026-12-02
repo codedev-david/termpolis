@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { render, screen, act, cleanup, fireEvent } from '@testing-library/react'
-import type { WorldDoc, WorldEntry } from '../../../src/shared/world/types'
+import type { WorldDoc, WorldEntry, WorldUpdatedEvent } from '../../../src/shared/world/types'
 import type { WorldViewerOptions } from '../../../src/renderer/src/world/engine'
 import { minimal } from './helpers'
 
@@ -181,6 +181,70 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
       expect(getContext).not.toHaveBeenCalled()
     })
   }
+
+  it('an error while it is opening shows the error card alone, never under "Opening Lumopolis…"', async () => {
+    // The race: a world saved while the first compile runs (a watched change), then that compile fails, all within the
+    // deadline. The pane keeps the saved world and shows the error over it; the error is never held back.
+    let updated: ((e: WorldUpdatedEvent) => void) | null = null
+    let finish: ((r: Res<WorldDoc>) => void) | null = null
+    let gets = 0
+    Object.assign((window as any).termpolis, {
+      worldGet: vi.fn(async (): Promise<Res<WorldDoc | null>> => ok(gets++ === 0 ? null : minimal())),
+      worldCompile: vi.fn(() => new Promise<Res<WorldDoc>>((r) => { finish = r })),
+      onWorldUpdated: vi.fn((cb: (e: WorldUpdatedEvent) => void) => { updated = cb; return () => { updated = null } }),
+    })
+    await open()
+    await act(async () => { updated?.({ root: '/repo', projectKey: minimal().projectKey }) })
+    await settle()
+    expect(screen.getByTestId('world-webgl-pending')).toBeTruthy()
+    await act(async () => { finish?.({ success: false, error: 'The compile failed.' }) })
+    await settle()
+    expect(screen.getByTestId('world-failure')).toHaveTextContent('The compile failed.')
+    expect(screen.queryByTestId('world-webgl-pending')).toBeNull()
+    expect(screen.queryByText('Opening Lumopolis…')).toBeNull()
+  })
+
+  it('offers no tour while it is opening, so none plays before the map the answer brings', async () => {
+    await open()
+    expect(screen.getByRole('combobox', { name: 'Tours' })).toBeDisabled()
+    last().answer(YES)
+    await settle()
+    expect(screen.getByRole('combobox', { name: 'Tours' })).not.toBeDisabled()
+  })
+
+  it('a yes within the deadline waits for the answer under way, then opens the 3D map with no 2D map first', async () => {
+    await open()
+    // On a design the ask bar is live while the pane opens: a change to the design is an answer under way.
+    setBusy(true)
+    last().answer(YES)
+    await settle()
+    expect(h.viewers).toHaveLength(0)
+    expect(screen.getByTestId('world-webgl-pending')).toBeTruthy()
+    setBusy(false)
+    await settle()
+    expect(h.viewers).toHaveLength(1)
+    expect(screen.queryByTestId('world-webgl-pending')).toBeNull()
+    expect(fallback()).toBeNull()
+    expect(host()?.style.visibility).toBe('visible')
+    expect(getContext).not.toHaveBeenCalled()
+  })
+
+  it('a yes within the deadline held by an answer that outlasts it: the 2D map shows at the deadline, the 3D map after the answer', async () => {
+    await open()
+    setBusy(true)
+    last().answer(YES)
+    await settle()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    expect(fallback()).not.toBeNull()
+    expect(h.viewers).toHaveLength(0)
+    setBusy(false)
+    await settle()
+    expect(h.viewers).toHaveLength(1)
+    expect(fallback()).not.toBeNull()
+    h.presented = 1
+    await advance(100)
+    expect(fallback()).toBeNull()
+  })
 
   it('a worker that answered before the pane opened: the 3D map at once', async () => {
     fakeTimers()
