@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 import * as pty from 'node-pty'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
@@ -421,7 +422,10 @@ export function spawnTerminal(
     write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },
   })
   proc.onData((chunk) => {
+    tqEv('data', id, chunk)
+    const tqf = tqAbs()
     answers.feed(chunk)
+    tqIv('post', tqf)
     coalescer.push(marks.push(chunk))
   })
   const pid = proc.pid

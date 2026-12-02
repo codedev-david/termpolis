@@ -82,6 +82,76 @@ function pump() {
 process.stdout.write('FLOOD-' + 'READY\r\n')
 `
 
+/** DIAG: each timed key's latency split (TERMQUERY pdiag, pre-registered in the ledger). Main's clock is put on the
+ *  renderer's by off = min(tIn - s0) over the idle warm keys. Per key: [lat, main = tSend - s0, rend = at - tSend, and the
+ *  overlap of [s0, tSend] with main's busy intervals: parse, mainside (cut + snap + post, less parse), gc, cut, snap, post]. */
+function pdiag(probe: { ev: Array<[string, number, string]>; iv: Record<string, number[]> }, warm: Array<[number, number, string]>, keys: Array<[number, number, string]>) {
+  const pick = (n: string) => probe.ev.filter((e) => e[0] === n)
+  const ins = pick('in'), datas = pick('data'), sends = pick('send')
+  let ii = 0, di = 0, si = 0
+  const match = (k: [number, number, string]): [number, number, number] | null => {
+    while (ii < ins.length && ins[ii][2] !== k[2]) ii++
+    if (ii >= ins.length) return null
+    const tIn = ins[ii++][1]
+    while (di < datas.length && (datas[di][1] < tIn || !datas[di][2].includes(k[2]))) di++
+    if (di >= datas.length) return null
+    const tData = datas[di][1]
+    while (si < sends.length && (sends[si][1] < tData || !sends[si][2].includes(k[2]))) si++
+    if (si >= sends.length) return null
+    return [tIn, tData, sends[si][1]]
+  }
+  const union = (flat: number[]): Array<[number, number]> => {
+    const xs: Array<[number, number]> = []
+    for (let i = 0; i + 1 < flat.length; i += 2) xs.push([flat[i], flat[i + 1]])
+    xs.sort((a, b) => a[0] - b[0])
+    const out: Array<[number, number]> = []
+    for (const x of xs) {
+      const l = out[out.length - 1]
+      if (l && x[0] <= l[1]) l[1] = Math.max(l[1], x[1])
+      else out.push([x[0], x[1]])
+    }
+    return out
+  }
+  const ov = (u: Array<[number, number]>, a: number, b: number): number => {
+    let s = 0
+    for (const [x, y] of u) { if (y <= a) continue; if (x >= b) break; s += Math.min(b, y) - Math.max(a, x) }
+    return s
+  }
+  const iv = probe.iv
+  const U = {
+    parse: union(iv.parse || []),
+    gc: union(iv.gc || []),
+    cut: union(iv.cut || []),
+    snap: union(iv.snap || []),
+    post: union(iv.post || []),
+    side: union([...(iv.cut || []), ...(iv.snap || []), ...(iv.post || [])]),
+    sideParse: union([...(iv.cut || []), ...(iv.snap || []), ...(iv.post || []), ...(iv.parse || [])]),
+  }
+  const r2 = (x: number) => Math.round(x * 100) / 100
+  const wm = warm.map((k) => ({ k, m: match(k) }))
+  const offs = wm.filter((x) => x.m).map((x) => x.m![0] - x.k[0])
+  const off = offs.length ? Math.min(...offs) : 0
+  const rows = keys.map((k) => {
+    const m = match(k)
+    if (!m || k[1] < 0) return null
+    const a = k[0] + off, b = m[2]
+    const parse = ov(U.parse, a, b)
+    return [k[1] - k[0], b - off - k[0], k[1] - (b - off), parse, ov(U.sideParse, a, b) - parse, ov(U.gc, a, b), ov(U.cut, a, b), ov(U.snap, a, b), ov(U.post, a, b)].map(r2)
+  })
+  const t0 = keys.length ? keys[0][0] + off : 0, t1 = keys.length ? keys[keys.length - 1][1] + off : 0
+  const tot: Record<string, [number, number, number]> = {}
+  for (const [c, flat] of Object.entries(iv)) {
+    let n = 0, s = 0, mx = 0
+    for (let i = 0; i + 1 < flat.length; i += 2) {
+      if (flat[i + 1] < t0 || flat[i] > t1) continue
+      const d = flat[i + 1] - flat[i]
+      n++; s += d; if (d > mx) mx = d
+    }
+    tot[c] = [n, r2(s), r2(mx)]
+  }
+  return { os: process.platform, off: r2(off), offSpread: offs.length ? r2(Math.max(...offs) - off) : null, warmMatched: offs.length, unmatched: rows.filter((r) => r === null).length, spanMs: r2(t1 - t0), tot, rows }
+}
+
 test.describe.serial('typing echo while another terminal floods, the answer host down', () => {
   test.setTimeout(600_000)
   let tq: TqApp
@@ -98,6 +168,11 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const { app, page, dir } = tq
     const echoId = await addTerminal(page, 'Echo')
     const floodId = await addTerminal(page, 'Flood')
+    await app.evaluate((_e, id) => {
+      const g = globalThis as any
+      const st = g.__tqProbe || (g.__tqProbe = { echo: '', on: false, ev: [], iv: {} })
+      st.echo = id
+    }, echoId)
     await page.waitForTimeout(4000) // the shells' prompts
     await runNode(page, echoId, dir, 'echo.cjs')
     const out = path.join(dir, 'flood.json')
@@ -108,7 +183,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
 
     /** Types keys into the echo terminal, timing each; with `round`, sends the flooder 'g' first and stops once that
      *  round's sentinel reached the renderer (or after `max` keys). */
-    const type = (max: number, round: number): Promise<{ ms: number[]; floodMs: number }> => page.evaluate(async ({ echoId, floodId, max, round }) => {
+    const type = (max: number, round: number): Promise<{ ms: number[]; floodMs: number; st: Array<[number, number, string]> }> => page.evaluate(async ({ echoId, floodId, max, round }) => {
       const api = (window as any).termpolis
       let want: { ch: string; done: (at: number) => void } | null = null
       let since = ''
@@ -130,6 +205,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
         if (seen.includes(`FLOOD-SENTINEL-${round}`)) { flooding = false; floodMs = performance.now() - t0 }
       })
       const ms: number[] = []
+      const st: Array<[number, number, string]> = []
       try {
         if (round > 0) api.writeToTerminal(floodId, 'g')
         for (let i = 0; i < max && (round === 0 || flooding); i++) {
@@ -144,6 +220,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
           api.writeToTerminal(echoId, ch)
           const at = await back
           ms.push(at < 0 ? -1 : at - s0)
+          st.push([performance.timeOrigin + s0, at < 0 ? -1 : performance.timeOrigin + at, ch])
           await new Promise((r) => setTimeout(r, 10))
         }
         // Each round's flood drains before the next starts.
@@ -153,11 +230,13 @@ test.describe.serial('typing echo while another terminal floods, the answer host
         offE()
         offF()
       }
-      return { ms, floodMs }
+      return { ms, floodMs, st }
     }, { echoId, floodId, max, round })
 
     // Warm the echo path, then a line per letter from 'a' again (a round's keys start at 'a' on a fresh line).
-    await type(26, 0)
+    await app.evaluate(() => { (globalThis as any).__tqProbe.on = true })
+    const warm = await type(26, 0)
+    const keys: Array<[number, number, string]> = []
 
     // Head: kill the answer host until its next restart waits 30 s. Base has none.
     const head = (await utilityPid(app, 'termpolis-answers')) > 0
@@ -184,6 +263,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       rounds++
       const r = await type(200 - timed.length, rounds)
       timed.push(...r.ms)
+      keys.push(...r.st)
       floods.push(Math.round(r.floodMs))
     }
     const downMs = Date.now() - downAt
@@ -194,6 +274,8 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const answered = (): number => { try { return readJson<Rec>(out).byRound.filter((n) => n > 0).length } catch { return 0 } }
     await expect.poll(answered, { timeout: 120_000, intervals: [100] }).toBe(rounds)
     const cpu = await meter.stop()
+    const probe = await app.evaluate(() => { const p = (globalThis as any).__tqProbe; p.on = false; return { ev: p.ev, iv: p.iv } }) as { ev: Array<[string, number, string]>; iv: Record<string, number[]> }
+    console.log(`[termquery pdiag] ${JSON.stringify(pdiag(probe, warm.st, keys))}`)
     const answeredMs = Date.now() - downAt
     await page.waitForTimeout(1000) // a second answer to any of them would come in this second
 
