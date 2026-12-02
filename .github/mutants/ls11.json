@@ -263,11 +263,21 @@
   {
     "id": "carry-overlap-off",
     "file": "src/main/world/idMigration.ts",
-    "find": "    pairByOverlap(new Map(previous.buildings.map((b) => [b.id, b.members])), new Map(g.buildings.map((b) => [b.id, b.members])), out)\n",
+    "find": "    if (opts.regrouped === true) pairByOverlap(old, now, found, relabel)\n",
     "replace": "",
     "tests": [
       "tests/electron/worldIdMigration.test.ts",
       "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "carry-overlap-relabel",
+    "file": "src/main/world/idMigration.ts",
+    "find": "    relabel?.add(p.to)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts",
+      "tests/electron/worldCompile.test.ts"
     ]
   },
   {
@@ -284,8 +294,8 @@
   {
     "id": "carry-regroup-flag",
     "file": "src/main/world/compile.ts",
-    "find": "const renames = previous ? idRenames(previous, g, ext, orbKey, { regrouped: regroup }) : new Map<string, string>()",
-    "replace": "const renames = previous ? idRenames(previous, g, ext, orbKey) : new Map<string, string>()",
+    "find": "const renames = previous ? idRenames(previous, g, ext, orbKey, relabel, { regrouped: regroup }) : new Map<string, string>()",
+    "replace": "const renames = previous ? idRenames(previous, g, ext, orbKey, relabel) : new Map<string, string>()",
     "tests": [
       "tests/electron/worldIdMigration.test.ts",
       "tests/electron/worldHostRefine.test.ts",

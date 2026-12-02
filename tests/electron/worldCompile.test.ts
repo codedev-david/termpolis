@@ -2550,4 +2550,33 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
     // The hub's 21 files that stayed (its building paired by the majority rule) keep their floors.
     for (const f of hub2.members) expect(floorOf(after.doc, f)).toBe(floorOf(first.doc, f))
   }, 60_000)
+
+  it('a building the regroup halves, with no new one holding a strict majority of its files, is still paired by overlap', async () => {
+    // Half the hub's building moves to the store's: the majority rule pairs the store's building (its one file), and leaves
+    // the hub's to the regroup's overlap rule, which pairs it with the half that keeps the hub file. An ordinary compile
+    // would drop its id, and with it the person's notes and its place.
+    const snap = snapOf(STAR, STAR_IMPORTS)
+    const first = await compileWorldStaged({ snap, projectKey: 'rg', head: HEAD, previous: null }, mkDeps(STAR, { glob: async () => [] }))
+    const input = first.cache.grouping!.cap!.input
+    const atomOf = (f: string): number => input.owner[input.files.indexOf(f)]
+    const homeOf = (d: WorldDoc, f: string) => d.buildings.find((b) => b.members.includes(f))!
+    const hub = homeOf(first.doc, 'src/app/hub.ts'), store = homeOf(first.doc, 'src/app/store03.ts')
+    const into = input.root[atomOf('src/app/store03.ts')]
+    const atoms = [...new Set(hub.members.map(atomOf))].filter((a) => a !== atomOf('src/app/hub.ts')).slice(0, 11)
+    const copyAnnotations = vi.fn(async (_renames: Record<string, string>) => undefined)
+    const after = await compileWorldStaged(
+      { snap, projectKey: 'rg', head: HEAD, previous: first.doc, cache: first.cache, changed: [], reread: [], capMoves: atoms.map((a): [number, number] => [a, into]) },
+      mkDeps(STAR, { glob: async () => [], copyAnnotations })
+    )
+    expectValid(after.doc)
+    onOneFloor(after.doc)
+    const hub2 = homeOf(after.doc, 'src/app/hub.ts'), store2 = homeOf(after.doc, 'src/app/store03.ts')
+    expect([hub2.id, store2.id]).not.toContain(hub.id)
+    // No part holds more than half of the hub's old files: only the overlap rule can pair it.
+    for (const b of after.doc.buildings) expect(2 * b.members.filter((f) => hub.members.includes(f)).length).toBeLessThanOrEqual(hub.members.length)
+    const carried = copyAnnotations.mock.calls[0][0]
+    expect(carried[hub.id]).toBe(hub2.id)
+    expect(after.doc.layout.positions[hub2.id]).toEqual(first.doc.layout.positions[hub.id])
+    if (store2.id !== store.id) expect(carried[store.id]).toBe(store2.id)
+  }, 60_000)
 })
