@@ -8,12 +8,14 @@
 // from [0, X) muted and answers only what comes after. So a query cut across X is answered once, by the side that sees
 // its final byte, and a query in a chunk that arrives during a host's ready handshake is answered once.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHost'
 import { createAnswerHostHandler } from '../../src/main/answerHost'
 import { createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import {
   _resetAnswerHostClientForTests, bootAnswerHost, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
-  startAnswerHost, FLUSH_MS, SNAPSHOT_EVERY_CHARS, type AnswerFallback, type AnswerHostTransport,
+  startAnswerHost, FLUSH_CHARS, FLUSH_MS, SNAPSHOT_EVERY_CHARS, type AnswerFallback, type AnswerHostTransport,
 } from '../../src/main/answerHostClient'
 import { resolvePalette } from '../../src/shared/terminalQueries'
 
@@ -626,6 +628,169 @@ describe("main's fallback: made when needed, drained when retired", () => {
     shutdownAnswerHost()
     await settle()
     expect(write).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('pins for the two branches removed as unreachable', () => {
+  it('a flush sends whole feeds: over seeded random feeds, flushes and cutovers, every side gets each output once', async () => {
+    // journalTo takes every output entry before a sink's sent whole, which is right only while sent lands between two
+    // feeds. A flush that sent part of a feed and held the rest would replay that rest to the next side and then send it
+    // live too. So each side's stream, per terminal, is checked against the output fed: rebuilt from its offset (replay
+    // or seed), then live, every char exactly once, and every rebuild and every data item ending where a feed ended.
+    let seed = 0x2f6e2b1
+    const rnd = (n: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n }
+    let clock = 0
+    let timer: (() => void) | null = null
+    const sides: AnswerHostRequest[][] = []
+    setAnswerHostSpawner(spawn, {
+      fallback: (post) => {
+        const h = fallback(post)
+        const got: AnswerHostRequest[] = []
+        sides.push(got)
+        return { handle: (m) => { got.push(structuredClone(m)); h.handle(m) }, flushed: () => h.flushed() }
+      },
+      now: () => clock,
+      // The FLUSH_MS timer, fired by the test.
+      schedule: (fn) => { timer = fn; return () => { if (timer === fn) timer = null } },
+      retry: (ms, fn) => { retries.push({ ms, fn }) },
+    })
+    startAnswerHost()
+    const fed = ['', '']
+    const ends = [new Set([0]), new Set([0])]
+    const sinks = [0, 1].map(() => openAnswers({ cols: 80, rows: 24, write: () => {} }))
+    const k0 = (sides[0][0] as Extract<AnswerHostRequest, { kind: 'open' }>).key
+    const keys = [k0, k0 + 1]
+    const give = (i: number, n: number): void => {
+      let d = ''
+      for (let j = 0; j < n; j++) d += String.fromCharCode((i ? 65 : 97) + ((fed[i].length + j) % 23))
+      if (rnd(6) === 0) d += CPR // asks: flushed at once
+      fed[i] += d
+      ends[i].add(fed[i].length)
+      sinks[i].feed(d)
+    }
+    let up = false
+    let cutovers = 0
+    for (let step = 0; step < 260; step++) {
+      const r = rnd(100)
+      const i = rnd(2)
+      if (r < 40) give(i, 1 + rnd(300))
+      else if (r < 58) give(i, 1000 + rnd(19_000))
+      else if (r < 66) give(i, FLUSH_CHARS - 2000 + rnd(6000))
+      else if (r < 74) { const t = timer as (() => void) | null; if (t) t() } // the FLUSH_MS timer fires
+      else if (r < 79) sinks[i].resize(80 + rnd(40), 24)
+      else if (r < 90) {
+        const h = hosts[hosts.length - 1]
+        cutovers++
+        if (up) { clock += UP_RESET_MS + 1; up = false; h.exit(9) } else { clock += 1; up = true; h.ready() }
+      } else await new Promise((res) => setImmediate(res))
+    }
+    const t = timer as (() => void) | null
+    if (t) t()
+    await settle()
+    expect(retries).toEqual([]) // every restart was at once (up 60 s first), so the hosts above are all there were
+    expect(cutovers).toBeGreaterThan(20)
+
+    const bad: string[] = []
+    let rebuilds = 0
+    let restored = 0
+    const ended: Array<Map<number, number>> = []
+    for (const got of [...hosts.map((h) => h.posts), ...sides]) {
+      const pos = new Map<number, number>()
+      for (const m of got) {
+        if (m.kind === 'open') {
+          const i = keys.indexOf(m.key)
+          let p = m.at ? m.at.offset : 0
+          if (m.restore) restored++
+          for (const s of [...(m.replay ?? []).map((e) => (e.t === 'd' ? e.s : '')), m.seed ?? '']) {
+            if (!fed[i].startsWith(s, p)) bad.push(`open ${m.key}: replay at ${p} is not the output fed there`)
+            p += s.length
+          }
+          if (m.at) {
+            rebuilds++
+            if (!ends[i].has(p)) bad.push(`open ${m.key}: rebuilt to ${p}, inside a feed`)
+          }
+          pos.set(m.key, p)
+        } else if (m.kind === 'data') {
+          for (const [k, d] of m.items) {
+            const i = keys.indexOf(k)
+            const p = pos.get(k)!
+            if (!fed[i].startsWith(d, p)) bad.push(`data ${k}: ${d.length} chars at ${p} are not the output fed there`)
+            if (!ends[i].has(p + d.length)) bad.push(`data ${k}: ends at ${p + d.length}, inside a feed`)
+            pos.set(k, p + d.length)
+          }
+        }
+      }
+      ended.push(pos)
+    }
+    expect(bad.slice(0, 5)).toEqual([])
+    expect(rebuilds).toBeGreaterThan(20)
+    expect(restored).toBeGreaterThan(0) // some rebuilt from a snapshot, so the journal was cut at one too
+    // The side answering now has been given all of it.
+    const now = up ? ended[hosts.length - 1] : ended[ended.length - 1]
+    expect(keys.map((k) => now.get(k))).toEqual(fed.map((f) => f.length))
+  })
+
+  it('retired while it waits a turn between two opens, the fallback opens both before it closes either', async () => {
+    const got: string[] = []
+    setAnswerHostSpawner(spawn, {
+      fallback: (post) => {
+        const h = fallback(post)
+        return { handle: (m) => { got.push(`${m.kind} ${'key' in m ? m.key : ''}`); h.handle(m) }, flushed: () => h.flushed() }
+      },
+      retry: (ms, fn) => { retries.push({ ms, fn }) },
+    })
+    startAnswerHost()
+    hosts[0].ready()
+    const a = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    const b = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    a.feed('a')
+    b.feed('b')
+    await settle()
+    hosts[0].exit(9) // restarted at once, not ready: the fallback opens a now, b after a turn
+    expect(got.filter((g) => g.startsWith('open'))).toHaveLength(1)
+    hosts[1].ready() // retired while it waits for that turn
+    await settle()
+    const [ka, kb] = got.slice(0, 2).map((g) => g.split(' ')[1])
+    expect(got).toEqual([`open ${ka}`, `open ${kb}`, `close ${ka}`, `close ${kb}`])
+    expect(locals[0].size).toBe(0)
+    expect(vi.mocked(console.error).mock.calls.filter((c) => /fallback failed/.test(String(c[0])))).toEqual([])
+  })
+
+  it('retired before it is made (loaded on first use), the fallback is made, handles what it was given, then closes', async () => {
+    let release = (): void => {}
+    const loaded = new Promise<void>((r) => { release = r })
+    const got: string[] = []
+    setAnswerHostSpawner(spawn, {
+      fallback: async (post) => {
+        await loaded
+        const h = fallback(post)
+        return { handle: (m) => { got.push(m.kind); h.handle(m) }, flushed: () => h.flushed() }
+      },
+    })
+    startAnswerHost()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed(`${E}[c`) // flushed at once, to the fallback still being made
+    hosts[0].ready() // retired before it is made
+    release()
+    await settle()
+    expect(got).toEqual(['open', 'data', 'close'])
+    expect(locals[0].size).toBe(0)
+    expect(write.mock.calls).toEqual([[DA1]]) // before X, so the fallback's to answer; the host replays it muted
+  })
+
+  it('closeLocal is called from one place, the end of pumpLocal, past its returns for no handler and a turn waited for', () => {
+    const src = readFileSync(resolve(__dirname, '../../src/main/answerHostClient.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const calls = [...src.matchAll(/(?<!function )\bcloseLocal\(/g)]
+    expect(calls).toHaveLength(1)
+    const start = src.indexOf('\nfunction pumpLocal(l: Local): void {\n')
+    const end = src.indexOf('\n}\n', start)
+    expect(start).toBeGreaterThan(0)
+    expect(calls[0].index).toBeGreaterThan(start)
+    expect(calls[0].index).toBeLessThan(end)
+    const body = src.slice(start + 1, end + 2)
+    expect(body.startsWith('function pumpLocal(l: Local): void {\n  if (l.busy || l.broken) return\n  if (!l.handler) {\n')).toBe(true)
+    expect(body.endsWith('\n  if (l.retired) closeLocal(l)\n}')).toBe(true)
   })
 })
 
