@@ -1,5 +1,6 @@
 import { switchEnabled, SWITCH_ECHO_NUDGE } from './paneSwitches'
 import { isUserInput } from './writeScheduler'
+import { exposesEchoNudgeProbe } from './testAgents'
 
 /**
  * The keystroke echo's one synchronous parse (MACTYPE).
@@ -23,7 +24,8 @@ import { isUserInput } from './writeScheduler'
  * The hook is xterm's private WriteBuffer.handleUserInput, read here and nowhere else. It is looked up at each use; if
  * it is missing (an xterm upgrade moved it) or throws, the nudge does nothing and the write goes the normal way. The
  * unit tests call it on the installed xterm, so an upgrade that moves it fails CI. localStorage 'termpolis.echoNudge'
- * = '0' turns the nudge off, read at each write.
+ * = '0' turns the nudge off, read at each write. Under the e2e flag TERMPOLIS_TEST_ECHO_NUDGE_PROBE the count of
+ * nudges is readable as window.__termpolis_echo_nudge().
  */
 
 /** The biggest chunk the nudge parses at once: a key's echo, a prompt redraw, not a burst of output. */
@@ -57,7 +59,10 @@ export interface EchoNudge {
 
 let totalFired = 0
 
-/** Debug and e2e: the nudges fired in this renderer, as window.__termpolis_echo_nudge(). */
+/**
+ * E2E only (TERMPOLIS_TEST_ECHO_NUDGE_PROBE=1, ferried by the preload like the world probe): the nudges fired in this
+ * renderer, as window.__termpolis_echo_nudge(). A normal run never puts it on window.
+ */
 function exposeCounter(): void {
   ;(window as unknown as { __termpolis_echo_nudge?: () => number }).__termpolis_echo_nudge = () => totalFired
 }
@@ -81,7 +86,7 @@ export function createEchoNudge(term: unknown, opts: EchoNudgeOptions = {}): Ech
   let lastKeyAt = Number.NEGATIVE_INFINITY
   let credits = 0
   let fired = 0
-  exposeCounter()
+  if (exposesEchoNudgeProbe()) exposeCounter()
   return {
     keyDown: (e) => {
       if (e.type !== 'keydown' || MODIFIER_KEYS.has(e.key) || !trusted(e)) return
