@@ -1,0 +1,4 @@
+[
+  { "id": "a-answer-counted", "file": "src/main/terminalManager.ts", "find": "write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },", "replace": "write: (answer) => { noteTerminalWritten(id); try { proc.write(answer) } catch { /* closed */ } },", "tests": ["tests/electron/terminalManagerAnswers.test.ts"] },
+  { "id": "a-answer-as-main-write", "file": "src/main/terminalManager.ts", "find": "write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },", "replace": "write: (answer) => { writeToTerminal(id, answer) },", "tests": ["tests/electron/terminalManagerAnswers.test.ts"] }
+]
