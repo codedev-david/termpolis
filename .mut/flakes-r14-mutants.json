@@ -1,0 +1,123 @@
+[
+  {
+    "id": "r14-short-words-anywhere",
+    "file": "src/main/keyMaterial.ts",
+    "find": "new RegExp(WORDS.filter((w) => w.length >= 7).flatMap(wordForms).join('|'))",
+    "replace": "new RegExp(WORDS.flatMap(wordForms).join('|'))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-no-whole-part-check",
+    "file": "src/main/keyMaterial.ts",
+    "find": "PLACEHOLDER_WORDS.test(body) || body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "PLACEHOLDER_WORDS.test(body)",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-long-threshold-6",
+    "file": "src/main/keyMaterial.ts",
+    "find": "new RegExp(WORDS.filter((w) => w.length >= 7)",
+    "replace": "new RegExp(WORDS.filter((w) => w.length >= 6)",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-short-threshold-6",
+    "file": "src/main/keyMaterial.ts",
+    "find": "new Set(WORDS.filter((w) => w.length < 7)",
+    "replace": "new Set(WORDS.filter((w) => w.length < 6)",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-short-lower-case-only",
+    "file": "src/main/keyMaterial.ts",
+    "find": "new Set(WORDS.filter((w) => w.length < 7).flatMap(wordForms))",
+    "replace": "new Set(WORDS.filter((w) => w.length < 7))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-short-any-case",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x) || SHORT_PLACEHOLDER_WORDS.has(x.toLowerCase()))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-camel-case-is-an-edge",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z0-9]+|(?=[A-Z])/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-digits-are-edges",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-start-of-value-not-an-edge",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z0-9]+/).slice(1).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-end-of-value-not-an-edge",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z0-9]+/).slice(0, -1).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  },
+  {
+    "id": "r14-plus-slash-not-edges",
+    "file": "src/main/keyMaterial.ts",
+    "find": "body.split(/[^A-Za-z0-9]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "replace": "body.split(/[^A-Za-z0-9+/]+/).some((x) => SHORT_PLACEHOLDER_WORDS.has(x))",
+    "tests": [
+      "tests/electron/keyMaterial.test.ts",
+      "-t",
+      "names why a value is a placeholder"
+    ]
+  }
+]
