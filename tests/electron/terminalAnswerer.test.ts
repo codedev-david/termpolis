@@ -427,7 +427,7 @@ describe('terminalAnswerer: parsed in pieces, round robin with the other models'
     expect(await ask(a, writes, `${E}[2J${E}[H${'x'.repeat(PIECE - 8)}\u{1F600}${E}[6n`)).toEqual([`${E}[24;59R`])
   })
 
-  it('a query asked mid-flood, after the flooded model's first xterm slice, waits for at most one more piece of it', async () => {
+  it('a query asked mid-flood, after the flooded model\'s first xterm slice, waits for at most one more piece of it', async () => {
     const { a } = answerer()
     const flooded = parses()
     const total = 8 * 1024 * 1024 // more than xterm parses in one 12 ms slice on any runner
