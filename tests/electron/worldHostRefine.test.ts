@@ -359,9 +359,10 @@ describe('the building-cap post-pass (ls11)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const s = setup()
     await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
-    s.refineSteps.mockImplementationOnce(function* (): Generator<void, CapResult, unknown> {
-      throw new Error('solver broke')
-    })
+    // A solver whose first step throws (an object, not a generator: lint refuses a generator with no yield).
+    s.refineSteps.mockImplementationOnce(() => ({
+      next: () => { throw new Error('solver broke') },
+    }) as unknown as Generator<void, CapResult, unknown>)
     await s.compile('k1')
     await s.compile('k2')
     await s.compile('k3')
