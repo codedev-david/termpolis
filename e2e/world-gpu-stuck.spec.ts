@@ -18,51 +18,9 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, paletteType, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure, rendererLog } from './helpers/rendererLog'
+import { GPU_STUCK, type Stuck, type Win } from './helpers/gpuStuck'
 
 attachRendererLogOnFailure()
-
-/** How long one context made on the main thread blocks while the GPU process is stuck. */
-const STUCK_MS = 25_000
-
-const GPU_STUCK = `(() => {
-  const STUCK_MS = ${STUCK_MS}
-  const state = { stuck: true, calls: [], probeWorkers: 0, held: 0 }
-  const release = []
-  state.release = () => {
-    state.stuck = false
-    for (const go of release.splice(0)) go()
-  }
-  window.__gpuStuck = state
-  const get = HTMLCanvasElement.prototype.getContext
-  HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
-    if (!/webgl/i.test(String(type))) return get.call(this, type, ...rest)
-    const start = performance.now()
-    const stuck = state.stuck
-    if (stuck) { const until = start + STUCK_MS; while (performance.now() < until) { /* the GPU process never answers */ } }
-    const made = get.call(this, type, ...rest)
-    state.calls.push({ type: String(type), stuck, ms: Math.round(performance.now() - start) })
-    return made
-  }
-  const Base = window.Worker
-  window.Worker = class extends Base {
-    constructor(url, options) {
-      super(url, options)
-      if (!/webglProbe/i.test(String(url))) return
-      state.probeWorkers++
-      let onmessage = null
-      Object.defineProperty(this, 'onmessage', { configurable: true, get: () => onmessage, set: (fn) => { onmessage = fn } })
-      Base.prototype.addEventListener.call(this, 'message', (e) => {
-        const deliver = () => { if (typeof onmessage === 'function') onmessage.call(this, e) }
-        if (!state.stuck) { deliver(); return }
-        state.held++
-        release.push(deliver)
-      })
-    }
-  }
-})()`
-
-type Stuck = { stuck: boolean; calls: Array<{ type: string; stuck: boolean; ms: number }>; probeWorkers: number; held: number; release(): void }
-type Win = { __gpuStuck?: Stuck }
 
 let app: ElectronApplication
 let page: Page
