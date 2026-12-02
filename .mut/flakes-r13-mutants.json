@@ -1,0 +1,68 @@
+[
+  {
+    "id": "r13-no-drain-message",
+    "file": "src/main/memoryClient.ts",
+    "find": "  if (t && mode === 'host') stopping = drainThenKill(t)",
+    "replace": "  if (t && mode === 'never') stopping = drainThenKill(t)",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "r13-kill-before-ack",
+    "file": "src/main/memoryClient.ts",
+    "find": "    try { t.postMessage({ kind: 'drain' }) } catch",
+    "replace": "    try { t.postMessage({ kind: 'drain' }); t.kill() } catch",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "r13-no-bound",
+    "file": "src/main/memoryClient.ts",
+    "find": "    const timer = setTimeout(() => draining?.end('timeout'), MEMORY_HOST_DRAIN_MS)",
+    "replace": "    const timer = undefined as unknown as ReturnType<typeof setTimeout>",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a host that never answers is killed once the bound runs out"
+    ]
+  },
+  {
+    "id": "r13-drain-skips-running-calls",
+    "file": "src/main/memoryHost.ts",
+    "find": "  while (running.size > 0) await Promise.all(running)",
+    "replace": "  while (running.size < 0) await Promise.all(running)",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a call still running when the quit comes"
+    ]
+  },
+  {
+    "id": "r13-drain-skips-thread-pool",
+    "file": "src/main/memoryHost.ts",
+    "find": "  await offMainFiles.idle()\n  return { kind: 'drained' }",
+    "replace": "  return { kind: 'drained' }",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "the audit line of a write the host still has on the thread pool"
+    ]
+  },
+  {
+    "id": "r13-exit-does-not-end-wait",
+    "file": "src/main/memoryClient.ts",
+    "find": "      if (draining?.from === t) draining.end('exited') //",
+    "replace": "      if (draining?.from === null) draining.end('exited') //",
+    "tests": [
+      "tests/electron/memoryHostDrain.test.ts",
+      "-t",
+      "a host that exits on its own while the quit waits"
+    ]
+  }
+]
