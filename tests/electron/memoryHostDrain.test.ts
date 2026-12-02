@@ -12,13 +12,23 @@ import * as path from 'path'
 import { randomUUID } from 'crypto'
 
 // The memory audit appends through fs/promises on the thread pool (memoryAudit.ts): one gate in front of those appends.
-const audit = vi.hoisted(() => ({ gate: null as Promise<void> | null, started: 0, killed: false }))
+// Each append that starts also wakes whoever waits for it (appendStarted): the wait is on that signal, never on a count of
+// loop turns. Before its first append the audit stats its file for real on the thread pool (memoryAudit.ts), and on
+// Windows that stat could outlast 200 turns (FLAKES R13).
+const audit = vi.hoisted(() => ({
+  gate: null as Promise<void> | null, started: 0, killed: false,
+  waiters: [] as Array<{ n: number; wake: () => void }>,
+}))
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>()
   return {
     ...real,
     appendFile: async (...a: Parameters<typeof real.appendFile>): Promise<void> => {
       audit.started++
+      for (const w of audit.waiters.filter((x) => audit.started >= x.n)) {
+        audit.waiters.splice(audit.waiters.indexOf(w), 1)
+        w.wake()
+      }
       if (audit.gate) await audit.gate
       if (audit.killed) return // the host process is gone: what it still held never lands
       return real.appendFile(...a)
@@ -87,17 +97,22 @@ let tmp = ''
 const releases: Array<() => void> = []
 const hold = (): Promise<void> => new Promise<void>((r) => releases.push(r))
 
-/** Whether `p` has settled after a few turns of the event loop. */
+/** Whether `p` has settled after a few turns of the event loop. Used only to say a stop has NOT ended yet, and a few turns
+ *  are enough for that: a stop that ends too early does it with no real file work in between (a drained answer sent
+ *  without waiting for the thread pool, a kill before the answer), in microtasks, which the OF-1b mutants prove. */
 const settled = async (p: Promise<unknown>): Promise<boolean> => {
   let done = false
   void p.then(() => { done = true })
   for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r))
   return done
 }
-const until = async (ok: () => boolean): Promise<void> => {
-  for (let i = 0; i < 200 && !ok(); i++) await new Promise<void>((r) => setImmediate(r))
-  expect(ok()).toBe(true)
-}
+
+/** Resolves once `n` audit appends have started, on the append's own signal (see the fs/promises mock). Only the test
+ *  timeout bounds the wait. */
+const appendStarted = (n: number): Promise<void> => new Promise<void>((wake) => {
+  if (audit.started >= n) wake()
+  else audit.waiters.push({ n, wake })
+})
 
 async function startHost(opts: FakeOpts = {}): Promise<FakeHost> {
   let host: FakeHost | null = null
@@ -112,7 +127,8 @@ async function writeWithHeldAudit(content: string): Promise<void> {
   audit.gate = hold()
   const before = audit.started
   await client.memoryWrite({ agentId: 'a', kind: 'decision', content })
-  await until(() => audit.started > before)
+  await appendStarted(before + 1)
+  expect(audit.started).toBeGreaterThan(before)
 }
 
 const auditText = (): string => {
@@ -124,6 +140,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memhost-drain-'))
   audit.gate = null
   audit.started = 0
+  audit.waiters.length = 0
   audit.killed = false
   _resetHostForTests()
   client._resetMemoryClientForTests()
@@ -183,7 +200,8 @@ describe('quitting waits for the memory host to finish its writes', () => {
     // Its caller is answered at once (the app is quitting); the host still finishes the write.
     await expect(client.memoryWrite({ agentId: 'a', kind: 'decision', content: 'a write the quit caught mid-call' })).rejects.toThrow(/memory host stopped/)
     expect(going).not.toBeNull()
-    await until(() => audit.started > before)
+    await appendStarted(before + 1)
+    expect(audit.started).toBeGreaterThan(before)
     expect(host.killed()).toBe(false)
     releases.shift()!()
     await going
@@ -230,9 +248,12 @@ describe('quitting waits for the memory host to finish its writes', () => {
 
   it('a host still starting is killed at once as before, and a kill that throws there is swallowed too', async () => {
     const spawned: FakeHost[] = []
-    client.setMemoryHostSpawner(() => { const h = makeFakeHost({ ignore: ['init'], killThrows: true }); spawned.push(h); return h.transport })
+    let spawnedOne: () => void = () => {}
+    const spawn = new Promise<void>((r) => { spawnedOne = r })
+    client.setMemoryHostSpawner(() => { const h = makeFakeHost({ ignore: ['init'], killThrows: true }); spawned.push(h); spawnedOne(); return h.transport })
     const started = client.startMemoryHost({ userDataPath: tmp, syncDir: null })
-    await until(() => spawned.length === 1)
+    await spawn // on the spawn itself, not a count of loop turns
+    expect(spawned).toHaveLength(1)
     expect(client.stopMemoryHost()).toBeNull()
     expect(spawned[0].killed()).toBe(true)
     spawned[0].exit(9)
@@ -248,13 +269,16 @@ describe('quitting waits for the memory host to finish its writes', () => {
 
   it('measure: 200 writes the quit catches with their audit lines all held are all finished, every audit line on disk', async () => {
     const N = 200
-    const host = await startHost()
+    let dispatched = 0
+    let allDispatched: () => void = () => {}
+    const all = new Promise<void>((r) => { allDispatched = r })
+    const host = await startHost({ afterDispatch: (m) => { if (m.kind === 'call' && m.fn === 'memoryWrite' && ++dispatched === N) allDispatched() } })
     await offMainFiles.idle()
     audit.gate = hold()
     const writes = Array.from({ length: N }, () =>
       client.memoryWrite({ agentId: 'a', kind: 'decision', content: `${randomUUID()} ${randomUUID()}` }).catch(() => null))
     const sent = (): number => host.posted.filter((m) => m.kind === 'call' && m.fn === 'memoryWrite').length
-    for (let i = 0; i < 5000 && sent() < N; i++) await new Promise<void>((r) => setImmediate(r))
+    await all // on the host's own dispatch of the last write, not a count of loop turns
     expect(sent()).toBe(N)
     const t0 = performance.now()
     const going = client.stopMemoryHost()
