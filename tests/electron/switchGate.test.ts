@@ -2380,15 +2380,15 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
   })
 
   it('the chord goes only while the prompt still offers it and the prediction is still there, read again after output during the ask', async () => {
-    // A prompt drawn while the OS was asked whose mark no longer offers it (";H"): the refusal as before, no chord.
+    // A prompt drawn while the OS was asked whose mark no longer offers it (";H"), its line empty with a prediction after the cursor: the
+    // new prompt empties the gate's draft, so all that differs is the prediction, the refusal as before ('after-cursor-pwsh'), no chord.
     let redrawn = false
     let p!: Probe
     p = pwsh(told, {
       onAsk: (raw) => {
         if (p.keys.length !== 1 || redrawn) return raw
         redrawn = true
-        const rest = HISTORY.slice(1)
-        return raw + '\r\nPS> ' + HOOKED_MARK + 'c' + `${DIM}${rest}${OFF}${E}[${rest.length}D`
+        return raw + '\r\nPS> ' + HOOKED_MARK + `${DIM}${HISTORY}${OFF}${E}[${HISTORY.length}D`
       },
     })
     const gate = gateOf(p.io)
@@ -2410,6 +2410,26 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     expect(await typeAll(qgate, 'cl')).toEqual([true, true])
     expect(erased).toBe(true)
     expect(q.keys).toEqual(['c', 'l'])
+  })
+
+  it('pin: a fresh prompt mark drawn after the gate\'s key while the OS was asked, the key on its line again: the draft is emptied, so the line is not the gate\'s, \'screen-mismatch\', no chord', async () => {
+    let redrawn = false
+    let p!: Probe
+    p = pwsh(told, {
+      onAsk: (raw) => {
+        if (p.keys.length !== 1 || redrawn) return raw
+        redrawn = true
+        const rest = HISTORY.slice(1)
+        return raw + '\r\nPS> ' + HOOKED_MARK + 'c' + `${DIM}${rest}${OFF}${E}[${rest.length}D`
+      },
+    })
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(redrawn).toBe(true)
+    expect(gate.lastRefusal).toBe('screen-mismatch')
+    expect(p.keys).toEqual(['c'])
+    expect(gate.typed).toBe('')
+    expect(gate.wrote).toBe(1)
   })
 
   it('a prediction the prompt offers to report on is asked about at once, not waited out for the prompt report\'s ceiling first', async () => {
