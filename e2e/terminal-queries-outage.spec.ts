@@ -185,7 +185,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
   let tq: TqApp
 
   test.beforeAll(async () => {
-    tq = await launchTq('termpolis-tqoutage-', { 'echo.cjs': ECHO, 'flood.cjs': FLOOD }, { TERMPOLIS_NO_PTY_HOST: '1' })
+    tq = await launchTq('termpolis-tqoutage-', { 'echo.cjs': ECHO, 'flood.cjs': FLOOD }, { TERMPOLIS_NO_PTY_HOST: '1', TERMPOLIS_TQ_INERT: '1' })
   })
   test.afterAll(async () => {
     await quitApp(tq.app)
