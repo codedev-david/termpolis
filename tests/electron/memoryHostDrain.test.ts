@@ -5,7 +5,9 @@
 //
 // The fake host runs the REAL dispatcher (handleMessage) across structuredClone, as memoryHost.test.ts does. Its kill
 // stands for the end of the process: an append it still held never reaches the disk.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe as describeOnce, expect, it, vi } from 'vitest'
+// wip soak: the describe runs 50 times, in order, under the same top-level hooks.
+const describe = (name: string, fn: () => void): void => { for (let k = 0; k < 50; k++) describeOnce(`${name} #${k}`, fn) }
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
