@@ -27,7 +27,7 @@ import { AGY_SIGNED_IN, EXIT_COMMAND } from '../shared/accountSwitch'
 import { redactSecrets } from '../shared/appLog'
 import { EXIT_CONFIRM_MS, atIdleBox, typeIntoBox, waitFor } from './accountSwitch'
 import type { SwitchIO } from './accountSwitch'
-import type { KeyKind, SwitchGate } from './switchGate'
+import type { BoxGate, KeyKind } from './switchGate'
 import { nextDraft } from './switchGate'
 import { shownEmail } from './agySwitch'
 
@@ -339,14 +339,13 @@ function intoAgyBox(s: Session, deps: SessionDeps, text: string): Promise<'enter
  *  writer: no shell runs in it, so the agy it started is all that can take a key, and every key goes out. The user does type in it, in
  *  "Let me type here", the live mode that forwards their keys (the session's input, its default case); the sheet takes those only while
  *  it shows a screen it can't read, and agyType shows its own step meanwhile, so none lands among this gate's. */
-function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): SwitchGate {
+function ownPtyGate(io: SwitchIO, id: string, write: (data: string) => void): BoxGate {
   const gate = {
     wrote: 0,
     lastAt: io.end(id),
     lastRefusal: null,
     typed: '',
     left: '',
-    async proveLaunch(): Promise<void> {},
     async write(_kind: KeyKind, data: string): Promise<boolean> {
       gate.lastAt = io.end(id)
       write(data)

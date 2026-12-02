@@ -327,7 +327,7 @@ export function spawnTerminal(
   const shellKind = detectShellKind(executable)
   const integrate = !integrationDisabled()
   // bash started as sh reads no rcfile (it reads $ENV, in POSIX mode), so it gets none, and no nonce with it.
-  const bashAsSh = shellKind === 'bash' && /^sh(\.exe)?$/i.test(executable.replace(/\\/g, '/').split('/').pop() ?? '')
+  const bashAsSh = shellKind === 'bash' && /(?:^|[\\/])sh(?:\.exe)?$/i.test(executable)
   const file = integrate && !bashAsSh ? integrationFile(shellKind) : null
   const scriptPath = file ? (prep ? prep.integrationScript : ensureIntegrationScript(file)) : null
   // The run's nonce, which the `lumopolis` command repeats back (src/main/world/lumopolisOpen.ts).
@@ -733,7 +733,8 @@ function askBaseline(id: string): void {
   baselineAsks.add(id)
   void terminalInputHolder(id).catch(() => null).then(() => {
     baselineAsks.delete(id)
-    if (baselineAgain.delete(id) && processes.has(id)) askBaseline(id)
+    // A terminal gone meanwhile is asked nothing: terminalInputHolder answers null for it without asking the OS.
+    if (baselineAgain.delete(id)) askBaseline(id)
   })
 }
 
@@ -778,8 +779,8 @@ export async function announceAgent(id: string, spawn: unknown, pid: unknown): P
 /** The switch's launch Enter brought `h` into terminal `id` (switchGate.ts proveLaunch, macOS and Linux): its leader is kept as the
  *  agent where no prompt came since the ask that found it began (agentProof.ts launchClaim). */
 export function noteLaunch(id: string, h: InputHolder): void {
-  if (h.epoch === undefined || !processes.has(id)) return
-  launchClaim(id, { epoch: h.epoch, accepted: true }, h)
+  // A terminal gone has no proof state, which launchClaim refuses on its own.
+  if (h.epoch !== undefined) launchClaim(id, { epoch: h.epoch, accepted: true }, h)
 }
 
 /** The OS's last answer for terminal `id`'s shell, if it was asked at `since` or later; null otherwise. Never asks: the usage-limit

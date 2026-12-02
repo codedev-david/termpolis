@@ -71,12 +71,14 @@ const {
   terminalBaselineReady,
   noteTerminalWritten,
   announceAgent,
+  noteLaunch,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
 const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
 // The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
 const { lastForeignWrite } = await import('../../src/main/shellLine')
-const { observeHolder, announceClaim, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
+const { observeHolder, announceClaim, proofView, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
+type InputHolder = import('../../src/main/shellAlone').InputHolder
 
 afterAll(async () => {
   const { rmSync } = await vi.importActual<typeof import('fs')>('fs')
@@ -166,6 +168,7 @@ describe('terminalManager', () => {
     expect(file).toBe('/bin/sh')
     expect(args).not.toContain('--rcfile')
     expect(opts?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_BASH_LOGIN')
+    expect(opts?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_PROMPT_NONCE')
   })
 
   it('spawnTerminal passes --login args for zsh', () => {
@@ -1085,6 +1088,123 @@ describe('terminalManager', () => {
         killTerminal('bl-re')
       })
 
+      // HOLD-C R8 backfill: a late mark from a shell gone since, an answer of null, one for a terminal replaced meanwhile, a prompt while a
+      // reading is in flight, a reading that fails, and the announce's own refusals.
+      it("a mark the shell gone since prints moves nothing: the new spawn's claim stays, and the OS is asked nothing (terminalManager :353)", async () => {
+        const old = pwsh('bl-late')
+        killTerminal('bl-late')
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        const { out, nonce } = pwsh('bl-late')
+        const spawn = (lastCall()[2]!.env as Record<string, string>)[TERMINAL_SPAWN_ENV]
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-late', 150)).toBe('ready')
+        out(markOf(nonce, ';C'))
+        expect(await announceAgent('bl-late', spawn, 600)).toBe('ok')
+        vi.mocked(inputHolder).mockClear()
+        old.out(`PS> ${markOf(old.nonce, ';H')}`)
+        await tick()
+        expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+        expect(proofView('bl-late').claims.map((c) => c.pid)).toEqual([600])
+        // The new shell's own prompt is what ends the claim.
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(proofView('bl-late').claims).toEqual([])
+        killTerminal('bl-late')
+      })
+
+      it('an answer of null is no reading, and a reading that comes back after its terminal was replaced is no baseline for the new one (terminalManager :716, :717)', async () => {
+        pwsh('bl-null')
+        vi.mocked(inputHolder).mockResolvedValueOnce(null)
+        expect(await terminalInputHolder('bl-null')).toBeNull()
+        killTerminal('bl-null')
+
+        let answer!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
+        const old = pwsh('bl-swap')
+        old.out(markOf(old.nonce, ';H'))
+        await tick()
+        killTerminal('bl-swap')
+        const { out, nonce } = pwsh('bl-swap')
+        // The new shell's first prompt (its proof at the epoch the old reading was asked at): its reading is owed behind the old one.
+        out(markOf(nonce, ';H'))
+        vi.mocked(inputHolder).mockResolvedValueOnce({ shell: false, pids: [12345, 600], own: 1 })
+        answer(ALONE)
+        await new Promise((r) => setTimeout(r, 20))
+        // The old shell's reading had it alone; the new one's shows a program: no baseline.
+        expect(await terminalBaselineReady('bl-swap', 150)).toBe('timeout')
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-swap', 150)).toBe('ready')
+        killTerminal('bl-swap')
+      })
+
+      it('one reading at a time: a prompt during one is owed another after it, and a terminal gone meanwhile is asked nothing more (terminalManager :729, :736)', async () => {
+        let answer!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
+        const { out, nonce } = pwsh('bl-two')
+        vi.mocked(inputHolder).mockClear()
+        out(markOf(nonce, ';H'))
+        await tick()
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(1)
+        // The first reading was asked before the second prompt, so it is no baseline: the one owed is, with the shell alone.
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        answer({ shell: false, pids: [12345, 600], own: 1 })
+        await new Promise((r) => setTimeout(r, 20))
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(2)
+        expect(await terminalBaselineReady('bl-two', 150)).toBe('ready')
+
+        // Ended with a reading in flight and another owed: terminalInputHolder answers null for it, and the OS is asked nothing more.
+        let late!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { late = r as (h: unknown) => void }))
+        out(markOf(nonce, ';H'))
+        await tick()
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(3)
+        killTerminal('bl-two')
+        late(ALONE)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(3)
+        expect(await terminalInputHolder('bl-two')).toBeNull()
+        expect(vi.mocked(inputHolder)).toHaveBeenCalledTimes(3)
+      })
+
+      it('a reading that fails is no baseline, and the next prompt is read again (terminalManager :734)', async () => {
+        vi.mocked(inputHolder).mockRejectedValueOnce(new Error('console read failed'))
+        const { out, nonce } = pwsh('bl-fail')
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-fail', 150)).toBe('timeout')
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE)
+        out(markOf(nonce, ';H'))
+        await tick()
+        expect(await terminalBaselineReady('bl-fail', 150)).toBe('ready')
+        killTerminal('bl-fail')
+      })
+
+      it('announceAgent: no-terminal for no such terminal, a spawn value not its own, or one ended while the OS was asked; unproven for a pid that is no number or a reading that fails (terminalManager :770-:774)', async () => {
+        pwsh('bl-ann')
+        const spawn = (lastCall()[2]!.env as Record<string, string>)[TERMINAL_SPAWN_ENV]
+        vi.mocked(inputHolder).mockClear()
+        expect(await announceAgent('bl-nobody', spawn, 600)).toBe('no-terminal')
+        expect(await announceAgent('bl-ann', 'not-its-spawn', 600)).toBe('no-terminal')
+        expect(await announceAgent('bl-ann', spawn, '600')).toBe('unproven')
+        expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+        vi.mocked(inputHolder).mockRejectedValueOnce(new Error('console read failed'))
+        expect(await announceAgent('bl-ann', spawn, 600)).toBe('unproven')
+        let answer!: (h: unknown) => void
+        vi.mocked(inputHolder).mockImplementationOnce(() => new Promise((r) => { answer = r as (h: unknown) => void }))
+        const asked = announceAgent('bl-ann', spawn, 600)
+        await tick()
+        killTerminal('bl-ann')
+        answer({ shell: false, pids: [12345, 600], own: 1 })
+        expect(await asked).toBe('no-terminal')
+      })
+
       it('gone for no such terminal and for one that ends while it waits; ready at once for a shell given no nonce (cmd)', async () => {
         expect(await terminalBaselineReady('bl-none')).toBe('gone')
         pwsh('bl-3')
@@ -1125,6 +1245,19 @@ describe('terminalManager', () => {
       expect(env.PATH).toContain('C:\\Program Files\\Git\\usr\\bin')
       // And System32 stays reachable for win32-native binaries
       expect(env.PATH).toContain('C:\\Windows\\System32')
+    })
+
+    // HOLD-C R8 backfill (terminalManager :330): bash started as sh, by a Windows path as by a POSIX one, reads no rcfile, so it is given
+    // none and no prompt nonce; the bash.exe beside it is given both.
+    it("Git's sh.exe is bash started as sh: no rcfile and no prompt nonce, where bash.exe beside it gets both", () => {
+      spawnTerminal('sv-sh', 'C:\\Program Files\\Git\\bin\\sh.exe', 'C:\\tmp', vi.fn())
+      const sh = lastCall()
+      expect(terminalShellKind('sv-sh')).toBe('bash')
+      expect(sh[1]).not.toContain('--rcfile')
+      expect(sh[2]?.env as Record<string, string>).not.toHaveProperty('TERMPOLIS_PROMPT_NONCE')
+      spawnTerminal('sv-sh-bash', 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\tmp', vi.fn())
+      expect(lastCall()[1][0]).toBe('--rcfile')
+      expect(lastCall()[2]?.env as Record<string, string>).toHaveProperty('TERMPOLIS_PROMPT_NONCE')
     })
 
     it('all four shells produce distinct, non-empty PATHs (no cross-contamination)', () => {
@@ -1175,6 +1308,73 @@ describe('terminalManager', () => {
 
     it('falls back to winpty/0 when the release string has no build (mirrors node-pty)', () => {
       expect(computeWindowsPty('win32', 'weird-release')).toEqual({ backend: 'winpty', buildNumber: 0 })
+    })
+  })
+
+  // HOLD-C R8 backfill, macOS and Linux: a verified prompt asks the OS nothing there, and the switch's launch is kept as the agent
+  // (switchGate.ts proveLaunch, by index.ts's SwitchIO noteLaunch).
+  describe('macOS and Linux: prompt marks and the launch claim (noteLaunch)', () => {
+    let origPlatform: PropertyDescriptor | undefined
+    beforeEach(() => {
+      origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true, writable: true })
+    })
+    afterEach(() => {
+      if (origPlatform) Object.defineProperty(process, 'platform', origPlatform)
+    })
+    const markOf = (nonce: string, suffix = ''): string => `\x1b]7378;${nonce}${suffix}\x07`
+    function bash(id: string): { out: (s: string) => void; nonce: string } {
+      spawnTerminal(id, '/bin/bash', '/tmp', vi.fn())
+      const calls = vi.mocked(pty.spawn).mock.calls
+      const nonce = (calls[calls.length - 1][2]!.env as Record<string, string>).TERMPOLIS_PROMPT_NONCE
+      return { out: mockPty.onData.mock.calls.at(-1)![0], nonce }
+    }
+    const START = 'Wed Dec  2 10:00:00 2026'
+    const LAUNCHED: InputHolder = {
+      shell: false,
+      rows: [{ pid: 12345, ppid: 1, pgid: 12345, tpgid: 600, comm: 'bash' }, { pid: 600, ppid: 12345, pgid: 600, tpgid: 600, start: START, comm: 'claude' }],
+      child: true,
+      leader: 600,
+    }
+
+    it('a verified prompt is counted and asks the OS nothing; the launch waits for no baseline (terminalManager :357)', async () => {
+      const { out, nonce } = bash('lx-mark')
+      expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+      vi.mocked(inputHolder).mockClear()
+      out(`$ ${markOf(nonce, ';H')}`)
+      await new Promise((r) => setTimeout(r, 0))
+      expect(terminalPromptState('lx-mark')).toMatchObject({ marks: 1, hooked: true })
+      expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
+      expect(await terminalBaselineReady('lx-mark', 150)).toBe('ready')
+      killTerminal('lx-mark')
+    })
+
+    it('noteLaunch keeps the launched leader as the agent only for an answer stamped since the latest prompt, and none for a terminal that ended (terminalManager :780)', async () => {
+      const { out, nonce } = bash('lx-launch')
+      vi.mocked(inputHolder).mockResolvedValueOnce(LAUNCHED)
+      const h = await terminalInputHolder('lx-launch')
+      expect(h?.epoch).toBe(0)
+      noteLaunch('lx-launch', h!)
+      expect(proofView('lx-launch').claims).toEqual([{ pid: 600, start: START }])
+      // A prompt ends it; an answer with no epoch stamped, or one asked before that prompt, is no launch.
+      out(`$ ${markOf(nonce, ';H')}`)
+      expect(proofView('lx-launch').claims).toEqual([])
+      noteLaunch('lx-launch', { ...LAUNCHED })
+      noteLaunch('lx-launch', h!)
+      expect(proofView('lx-launch').claims).toEqual([])
+      vi.mocked(inputHolder).mockResolvedValueOnce(LAUNCHED)
+      const fresh = await terminalInputHolder('lx-launch')
+      expect(fresh?.epoch).toBe(1)
+      noteLaunch('lx-launch', fresh!)
+      expect(proofView('lx-launch').claims).toEqual([{ pid: 600, start: START }])
+      // Ended: its proof is gone with it, so launchClaim refuses the launch on its own (no throw, no claim), and terminalInputHolder
+      // answers null for it without asking the OS.
+      killTerminal('lx-launch')
+      vi.mocked(inputHolder).mockClear()
+      expect(() => noteLaunch('lx-launch', fresh!)).not.toThrow()
+      expect(proofView('lx-launch').claims).toEqual([])
+      expect(await terminalInputHolder('lx-launch')).toBeNull()
+      expect(vi.mocked(inputHolder)).not.toHaveBeenCalled()
     })
   })
 
