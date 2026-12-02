@@ -24,7 +24,7 @@ import type { GateLease, GateOptions, SwitchGate } from '../../src/main/switchGa
 import type { SwitchWiring } from '../../src/main/accountSwitch'
 import type { InputHolder } from '../../src/main/shellAlone'
 import type { PromptState, ShellKind } from '../../src/main/shellIntegration'
-import { AGENT_CLAIM, AGENT_PID, AGENT_START, FakeTerminal, SHELL_PID, agentInForeground, agentRows, arm, holderOf, promptStateOf, proofViewOf } from './_switchTerminal'
+import { AGENT_CLAIM, AGENT_PID, AGENT_START, FakeTerminal, SHELL_PID, agentInForeground, agentRows, arm, holderOf, launchWriteOf, promptStateOf, proofViewOf } from './_switchTerminal'
 import type { AgentClaim } from '../../src/main/agentProof'
 import type { TermScript } from './_switchTerminal'
 import { agentUiAtFoot } from '../../src/shared/agentStatusDetector'
@@ -96,10 +96,13 @@ function probe(initial: string, opts: {
     if (opts.onAsk) raw = opts.onAsk(raw)
     return answer()
   })
+  const launch = launchWriteOf(initial)
   const wiring: SwitchWiring = {
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(Math.max(0, at)),
     end: () => raw.length,
+    // main's record of the last write but the switch's (1.63.4): the launch line's Enter, where the probe starts with one.
+    lastWrite: () => launch,
     size: () => ({ cols: opts.cols ?? 120, rows: opts.rows ?? 30 }),
     write: (_id, key) => {
       keys.push(key)
@@ -176,7 +179,9 @@ describe('Codex R3 probes (hold-c-round3.test.ts)', () => {
     // R5 (H5-1W/U): the OS, asked, sees only the shell; the mark ends the prompt.
     const p = probe(before + 'claude\r\n' + LIMIT_MENU.join('\r\n') + '\r\n' + prompted('  user@host:~$ '), { alone: () => true })
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] }, true)
-    expect(p.keys[0]).toBe(LINE_CLEAR.posix)
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
   })
 
   it(':101 the agent exiting while the switch waits for its idle box gets no /exit, no Ctrl+U: each key asks the OS afresh (H4-2)', async () => {
@@ -233,7 +238,9 @@ describe('Opus R4', () => {
     const p = probe(before + 'claude\r\n' + FRAME + '\r\n' + prompted('user@host ~/repo\r\n❯ '), { alone: () => true })
     expect(markLatest(p.io, 'probe', before.length)).toBe(true)
     await switchOf(p.io, 'claude', { at: before.length, commands: ['claude'] })
-    expect(p.keys.slice(0, 2)).toEqual([LINE_CLEAR.posix, '\r'])
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
   })
 
   it('F2: the OS seeing the agent\'s process gone outweighs the screen\'s veto, as "only the shell" does', async () => {
@@ -254,7 +261,9 @@ describe('Opus R4', () => {
     // Judged the same on a pane whose size is not known.
     expect(await exitVetoed({ ...p.io, size: () => null }, 'probe', 'claude', { known: false }, start)).toBeNull()
     await switchOf(p.io, 'claude', start, true)
-    expect(p.keys[0]).toBe(LINE_CLEAR.posix)
+    // The line is proven empty: its first key is the Enter, and no line clear is ever typed (1.63.4).
+    expect(p.keys[0]).toBe('\r')
+    expect(p.keys.some((k) => k.includes(LINE_CLEAR.posix))).toBe(false)
   })
 
   it('F4: the OS\'s "only the shell" is the agent\'s exit only once the agent was seen running', async () => {
@@ -1054,11 +1063,12 @@ describe('the gate', () => {
       }
       const r = await typeAtPrompt(io, 'probe', 'posix', LINE, 0, Infinity, false, counted, {})
       expect(r, String(shell)).toEqual({ outcome: 'unauthorized', refusal: code, left: LINE.slice(0, ECHO_PROBE_CHARS) })
-      // The probe went; the line clear after it met the suggestion the probe drew, so nothing more was typed.
+      // The probe went; its take-back (Backspaces, never a line clear: 1.63.4) met the suggestion the probe drew, so nothing more
+      // was typed.
       expect(p.keys, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS)])
       expect(p.keys.join('')).not.toContain('\x7f')
-      // A take-back would meet the same refusal (TAKE_BACK_FUTILE): the gate is not asked for one, so it is not waited out again.
-      expect(asked, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS), LINE_CLEAR.posix])
+      // A second take-back would meet the same refusal (TAKE_BACK_FUTILE): the gate is not asked for one, so it is not waited out again.
+      expect(asked, String(shell)).toEqual([LINE.slice(0, ECHO_PROBE_CHARS), '\x7f'.repeat(ECHO_PROBE_CHARS)])
     }
   })
 
@@ -2468,8 +2478,9 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     }
     const r = await typeAtPrompt(p.io, 'probe', 'posix', HISTORY, 0, Infinity, false, counted, {})
     expect(r).toEqual({ outcome: 'unauthorized', refusal: 'no-buffer-report', left: HISTORY.slice(0, ECHO_PROBE_CHARS) })
-    // The probe went, then the chord for the line clear after it, unanswered; a take-back would only send it again.
+    // The probe went, then the chord for its take-back (Backspaces, never a line clear: 1.63.4), unanswered; a second take-back would
+    // only send it again.
     expect(p.keys).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), BUFFER_CHORD_KEYS])
-    expect(asked).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), LINE_CLEAR.posix])
+    expect(asked).toEqual([HISTORY.slice(0, ECHO_PROBE_CHARS), '\x7f'.repeat(ECHO_PROBE_CHARS)])
   })
 })
