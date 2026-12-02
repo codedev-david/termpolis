@@ -1,5 +1,5 @@
 /**
- * OF-3 capture: diagnosis only, and it comes out once the cause is fixed. On a macOS runner the World chunk's
+ * OF-3 capture: a standing guard while OF-3's cause is unknown. On a macOS runner the World chunk's
  * import has stayed pending on world-platform's first open (5 of 56 Tests jobs, 2026-11-30 to 12-01), and in 3 of
  * those 5 the retry, a new launch, stalled too. This module records such a stall in the regular Tests job, so the
  * next natural one is caught in full.
