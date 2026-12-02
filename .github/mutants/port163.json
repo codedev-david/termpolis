@@ -1050,7 +1050,9 @@
     "replace": "count.end === procs.length && ",
     "tests": [
       "tests/electron/stuckProcesses.test.ts"
-    ]
+    ],
+    "expect": "survive",
+    "reason": "Equivalent (lead ruling a): whole() also requires dropped === 0, so \"+ dropped\" never changes its result."
   },
   {
     "id": "end-negative-ok",
@@ -1059,7 +1061,9 @@
     "replace": "false",
     "tests": [
       "tests/electron/stuckProcesses.test.ts"
-    ]
+    ],
+    "expect": "survive",
+    "reason": "Equivalent (lead ruling a): a negative end never equals procs.length + dropped (>= 0), and a negative e already fails e === 0."
   },
   {
     "id": "end-fraction-ok",
@@ -1068,7 +1072,9 @@
     "replace": "typeof v.end !== 'number' || typeof v.e !== 'number'",
     "tests": [
       "tests/electron/stuckProcesses.test.ts"
-    ]
+    ],
+    "expect": "survive",
+    "reason": "Equivalent (lead ruling a): JSON gives only finite numbers; a non-integer never equals an integer row count or 0."
   },
   {
     "id": "snapshot-killed-ignored",
