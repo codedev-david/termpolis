@@ -196,6 +196,53 @@ describe('Claude Code: the whole switch (§7.2)', () => {
       expect(kept.t.box).toBe('half a prompt')
     }
   })
+
+  // 1.63.4: the agent had only the keys made before the switch typed its exit. A draft the user typed at the shell's prompt once
+  // the agent was gone is on the shell's line: nothing is typed after it, and it stays there.
+  it('types nothing after a draft the user typed at the shell\'s prompt once the agent exited: that line is the shell\'s', async () => {
+    for (const family of ['posix', 'powershell'] as const) {
+      const r = await run(claude({ family }), {}, {}, (t) => {
+        const io = t.io.bind(t)
+        t.io = () => {
+          const x = io()
+          let typed = false
+          return { ...x, sleep: async (ms: number) => { await x.sleep(ms); if (!typed && t.mode === 'shell') { typed = true; t.userTypes('git com') } } }
+        }
+      })
+      expect(r.t.exits).toBe(1)
+      expect(r.t.userWrite).toEqual({ at: expect.any(Number), enter: false })
+      expect(r.outcome).toEqual({ kind: 'refused', why: LINE_HELD_WHY })
+      expect(r.t.line).toBe('git com')
+      expect(r.t.ran).toEqual([])
+      expect(r.t.writes).toEqual(['/exit', '\r'])
+    }
+  })
+
+  // 1.63.4: a focus report (clicking the account menu sends one on Windows) is no key on the shell's line; a write with anything
+  // else in it is.
+  describe.each([['powershell'], ['posix']] as const)('focus reports at a shell the agent left (%s)', (family) => {
+    const left = (keys: string[]) => run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true }, (t) => { for (const k of keys) t.userTypes(k) })
+
+    // pin: passes before the source half of the port, where no switch reads the last write; it guards that half against reading a
+    // focus report as a key on the line.
+    it('pin: switches after focus reports alone: out and in, in one write or two', async () => {
+      for (const keys of [['\x1b[O\x1b[I'], ['\x1b[O', '\x1b[I']]) {
+        const r = await left(keys)
+        expect(r.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
+        expect(r.t.writes[0]).toBe('\r')
+      }
+    })
+
+    it.each([
+      ['a focus report, then a character', ['\x1b[Ox']],
+      ['a character, then a focus report', ['x\x1b[I']],
+      ['an ESC [ and its letter in two writes', ['\x1b[', 'O']],
+    ])('types nothing after %s: the line may hold it', async (_name, keys) => {
+      const r = await left(keys)
+      expect(r.outcome).toEqual({ kind: 'refused', why: LINE_HELD_WHY })
+      expect(r.t.writes).toEqual([])
+    })
+  })
 })
 
 describe('R2: nothing goes to an agent that is gone', () => {
