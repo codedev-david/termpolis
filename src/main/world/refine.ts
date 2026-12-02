@@ -188,9 +188,26 @@ export function refineSync(input: CapInput, opts: RefineOptions = {}): CapResult
 
 interface Score { viol: number; short: number; maxSize: number; capFail: number }
 interface Con { anc: number; nf: number; t: number; S: number; fl: Array<Array<[number, number]>> }
-interface Entry { L: number[]; f: number; n: number; empty: boolean; orphan: boolean }
+interface Entry { L: number[]; f: number; n: number; empty: boolean }
 interface TupleOk { rank: number; moves: Array<[number, number]>; f: number; n: number }
-type SearchRes = { status: 'ok'; movedFiles: number; movedAtoms: number; moves: Move[] } | { status: 'budget' } | null
+type ExactOk = { status: 'ok'; movedFiles: number; movedAtoms: number; moves: Move[] }
+type SearchRes = ExactOk | { status: 'budget' } | null
+
+/**
+ * What one width of the exact search decides (W 1, then 2), from its answer: 'budget' stops on a spent budget; 'take' keeps an
+ * exact answer; 'lost' (width 1 only) records an answer worse than the incumbent and goes on to width 2; 'keep' stops on the
+ * incumbent, when width 2 is worse too or, after width 1 lost, finds nothing; 'next' goes on. The two 'keep' cases are the ESC
+ * rule's guards: width 2's region adds only buildings that are neither over the cap nor failing R (any such building is a
+ * seed of the same cluster), so no generated input has reached them. Exported for the tests that call it directly.
+ */
+export function exactStep(
+  W: number, status: 'ok' | 'budget' | null, resWorse: boolean, w1lost: boolean,
+): 'budget' | 'take' | 'lost' | 'keep' | 'next' {
+  if (status === 'budget') return 'budget'
+  if (status === null) return W === 2 && w1lost ? 'keep' : 'next'
+  if (!resWorse) return 'take'
+  return W === 1 ? 'lost' : 'keep'
+}
 
 function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice: number): Gen<CapResult> {
   const { files, owner, dist, adj, kin } = input
@@ -573,16 +590,14 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       const reg = regionOf(cs, W)
       SLK = new Map()
       const res = yield* search(reg, W, seedSet)
-      if (res && res.status === 'budget') { hit = true; done = true; break }
-      // ESC: width 1 lost to the incumbent and width 2 finds nothing: keep the incumbent.
-      if (!res && W === 2 && w1lost) { done = true; break }
-      if (res && res.status === 'ok') {
-        // ESC: an exact result worse than the incumbent on (cap, viol, short, files, atoms) does not replace it.
-        const resWorse = ESC && less(incK.slice(0, 5), keyOf(res.moves, reg2).slice(0, 5))
-        if (W === 1 && resWorse) { w1lost = true; offer(res.moves, reg2); continue }
-        if (W === 2 && resWorse) { done = true; break }
-        inc = res.moves; incK = keyOf(inc, reg); done = true; break
-      }
+      const ok = res !== null && res.status === 'ok' ? res : null
+      // ESC: an exact result worse than the incumbent on (cap, viol, short, files, atoms) does not replace it.
+      const resWorse = ok !== null && ESC && less(incK.slice(0, 5), keyOf(ok.moves, reg2).slice(0, 5))
+      const step = exactStep(W, res === null ? null : res.status, resWorse, w1lost)
+      if (step === 'lost') { w1lost = true; offer((ok as ExactOk).moves, reg2); continue }
+      if (step === 'take') { inc = (ok as ExactOk).moves; incK = keyOf(inc, reg) }
+      if (step === 'budget') hit = true
+      if (step !== 'next') { done = true; break }
     }
 
     if (!done) {
@@ -621,9 +636,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       }
       for (const Q of Qs) {
         if (hit || incK[0] || incK[1] < vstar) break
-        let hi = incK[1] === vstar ? incK[2] - 1 : 1e6, lo = Q.length
+        let hi = incK[2] - 1, lo = Q.length
         if (hi < lo) continue
-        if (!(yield* feasAt(Q, hi === 1e6 ? 1e6 : hi))) continue
+        if (!(yield* feasAt(Q, hi))) continue
         hi = Math.min(hi, incK[2])
         while (lo < hi && !hit) { const mid = (lo + hi) >> 1; if (yield* feasAt(Q, mid)) hi = Math.min(mid, incK[2]); else lo = mid + 1 }
       }
@@ -673,8 +688,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
           }
         }
       }
-      // The best other building first: the least key of the relocation alone (then anchor and building index).
-      cands.sort((x, y) => (less(x[3], y[3]) ? -1 : less(y[3], x[3]) ? 1 : x[0] - y[0] || x[2] - y[2]))
+      // The best other building first: the least key of the relocation alone. Keys never tie, since their rank is
+      // ix(a) * |reg2| + index(h), one value per (anchor, building) pair.
+      cands.sort((x, y) => (less(x[3], y[3]) ? -1 : +less(y[3], x[3])))
       for (const [a, g, h] of cands) {
         const nr = root0.slice()
         nr[a] = roots[h]
@@ -693,7 +709,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     }
 
     if (hit) budgetHit++
-    if (NOSPLIT) { const nr = rootC.slice(); for (const [a, r] of inc) nr[a] = r; if (!nosplitOk(nr)) splitIllegal++ }
+    if (NOSPLIT) { const nr = rootC.slice(); for (const [a, r] of inc) nr[a] = r; splitIllegal += Number(!nosplitOk(nr)) }
     if (!legal(inc)) finalIllegal++
     const fm = firstMv as Move[]
     for (const [a, r] of fm) appliedF[a] = r
@@ -848,16 +864,18 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         if (lf > B) return true
         if (totS - lf - M.slice(k).reduce((acc, x) => acc + (canGo[x] ? sz[x] : 0), 0) > cap) return true
         if (k === m) {
-          const rf = totS - lf
+          // Rule R on the kept atoms needs no check here: keptBad passed when the last of them was kept, on these same atoms.
           if (!keep.length && !multi) return true
-          if (!ruleOk(keep, rf)) return true
           if (keep.length && !pieceOk(keep, s)) {
             if (!multi) return true
             for (const c of pieces(keep)) if (!c.some((x) => otherSeedAdj[x])) return true
           }
-          let orphan = false
-          for (const c of pieces(L)) if (!c.some((x) => outAdj[x])) { if (!multi) return true; orphan = true }
-          lst.push({ L: L.slice(), f: lf, n: L.length, empty: !keep.length, orphan })
+          // A leaving piece that touches no other open building (an orphan) can only end in a building whose base is empty, so
+          // in a seed that empties: alone, a seed has none to empty. With several seeds, partialOk's connectivity check makes the
+          // same refusal, since every other building holds atoms in those searches (the input's map, or it with one anchor moved
+          // out of a building that keeps another).
+          if (!multi) for (const c of pieces(L)) if (!c.some((x) => outAdj[x])) return true
+          lst.push({ L: L.slice(), f: lf, n: L.length, empty: !keep.length })
           return true
         }
         const i = M[k]
@@ -1051,9 +1069,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       function* rec(k: number, f: number): Gen<boolean> {
         if (k === order.length) {
           if (f !== F) return true
-          const Ls: Entry[] = []
-          for (const e of ch) { if (!e) return true; Ls.push(e) }
-          if (Ls.some((e) => e.orphan) && !Ls.some((e) => e.empty)) return true
+          const Ls = ch.slice() as Entry[]
           const n = Ls.reduce((s, e) => s + e.n, 0)
           if (found && n > found.n) return true
           const r = yield* solveTuple(Ls, found && n === found.n ? found.rank : Infinity)

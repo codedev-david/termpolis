@@ -35,7 +35,7 @@
   {
     "id": "ls11-esc-exact-only",
     "file": "src/main/world/refine.ts",
-    "find": "const resWorse = ESC && less(incK.slice(0, 5), keyOf(res.moves, reg2).slice(0, 5))",
+    "find": "const resWorse = ok !== null && ESC && less(incK.slice(0, 5), keyOf(ok.moves, reg2).slice(0, 5))",
     "replace": "const resWorse = false",
     "tests": [
       "tests/electron/ls11Tie.test.ts",
