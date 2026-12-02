@@ -118,6 +118,24 @@ describe('threeRenderer keys', () => {
 })
 
 describe('threeRenderer wheel and orbit limits', () => {
+  it('drawnCamera is the camera the last presented frame showed: none before a frame, the old one after a notch until a frame draws the move', async () => {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion: true })
+    readyCanvas(r)
+    expect(r.drawnCounts().drawnCamera).toBeNull()
+    await r.overview(true)
+    for (let n = 0; h.frames.pending() > 0 && n < 2000; n++) h.frames.step()
+    const shown = r.getCamera()
+    expect(r.drawnCounts().drawnCamera).toEqual(shown)
+    wheel(r, -100)
+    expect(distOf(r)).toBeLessThan(Math.hypot(shown.pos[0] - shown.target[0], shown.pos[1] - shown.target[1], shown.pos[2] - shown.target[2]))
+    expect(r.drawnCounts().drawnCamera).toEqual(shown) // moved, not drawn yet
+    h.frames.step()
+    expect(r.drawnCounts().drawnCamera).toEqual(r.getCamera())
+    expect(r.drawnCounts().drawnCamera).not.toEqual(shown)
+    r.dispose()
+  })
+
   it('at a ratio of 1, OrbitControls zooms a notch to 0.95 of the distance, and out by 1/0.95', async () => {
     vi.stubGlobal('devicePixelRatio', 1)
     const r = createThreeRenderer(h.host, { quality: 'high', reducedMotion: true })
