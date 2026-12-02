@@ -1586,6 +1586,16 @@ describe('shutdown', () => {
 
   it('before-quit tears down shortcuts + terminals and tolerates an already-stopped MCP server', async () => {
     const { globalShortcut } = (await import('electron')) as any
+    // Its own state, not the test above's: the last window closed on Windows, which stops the MCP server and nulls its
+    // handle. Fake timers absorb the force-exit that close arms; dropped unfired when they are put back.
+    vi.useFakeTimers()
+    try {
+      await withPlatform('win32', async () => {
+        ;(await appCallback('window-all-closed'))()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
     globalShortcut.unregisterAll.mockClear()
     M.killAll.mockClear()
     M.stopMcpServer.mockClear()
@@ -1595,7 +1605,7 @@ describe('shutdown', () => {
 
     expect(globalShortcut.unregisterAll).toHaveBeenCalledTimes(1)
     expect(M.killAll).toHaveBeenCalledTimes(1)
-    // window-all-closed already nulled the handle — a second stop would throw inside electron.
+    // window-all-closed (above) already nulled the handle — a second stop would throw inside electron.
     expect(M.stopMcpServer).not.toHaveBeenCalled()
   })
 
