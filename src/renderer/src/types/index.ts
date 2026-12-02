@@ -197,6 +197,8 @@ export interface CodeGraphStats {
   edges: number
   /** A Rebuild refused: the name of the folder, differing only in letter case, that owns the project (WP6 W5-3). */
   caseVariantOf?: string
+  /** A build whose graph could not be saved: the error code. Queries use the graph in memory; the next update saves it. */
+  saveError?: string
 }
 export interface CodeSymbolHit {
   id: string
