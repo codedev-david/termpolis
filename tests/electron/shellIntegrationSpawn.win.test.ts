@@ -73,6 +73,16 @@ function start(file: string, args: string[], env: Record<string, string>, cwd: s
   }
 }
 
+/** Termpolis's PowerShell launch (integrationArgs) with PSReadLine's history file pointed into `root` first. PSReadLine takes its
+ *  default file from the Windows known folder, not HOME, USERPROFILE or APPDATA, and saves each line as it is entered: the lines
+ *  typed here would land in the runner's own file, which seeds every later PowerShell's predictions there, and switchDraftMatrix
+ *  fails when that file changes (1.63.4, cca5672b). A -Command is not added to history. */
+function psLaunch(script: string, root: string): string[] {
+  const launch = ['-NoProfile', ...integrationArgs('powershell', script)]
+  launch[launch.length - 1] = `Set-PSReadLineOption -HistorySavePath '${join(root, 'ps_history.txt').replace(/'/g, "''")}'; ${launch[launch.length - 1]}`
+  return launch
+}
+
 /** The environment terminalManager would give the shell: the parent's, the integration's, and this run's nonce. */
 /** This process's environment without the developer's own cmd prompt, which is not under test: what integrationEnv is given. */
 function plainEnv(): Record<string, string> {
@@ -101,7 +111,7 @@ describe.runIf(process.platform === 'win32')('Windows shells started for real wi
       writeFileSync(script, file.content, 'utf8')
       const work = join(root, 'work')
       mkdirSync(work)
-      const sh = start(powershellPath(), ['-NoProfile', ...integrationArgs('powershell', script)], envFor('powershell', script), work)
+      const sh = start(powershellPath(), psLaunch(script, root), envFor('powershell', script), work)
       try {
         // The prompt wrapper reports the folder (OSC 9;9) only once the integration has loaded.
         await waitFor(sh.out, new RegExp(`\\x1b\\]9;9;"?${escapeRe(work)}`), "the first prompt's folder report")
@@ -155,7 +165,7 @@ describe.runIf(process.platform === 'win32')('the prompt mark, from a real Windo
     const nonce = promptNonce()
     const base = plainEnv()
     const env = { ...base, ...integrationEnv('powershell', base, script, nonce), [PROMPT_NONCE_ENV]: nonce }
-    const sh = start(powershellPath(), ['-NoProfile', ...integrationArgs('powershell', script)], env, root)
+    const sh = start(powershellPath(), psLaunch(script, root), env, root)
     try {
       await promptMarksEndToEnd(sh, nonce, {
         say: "echo ('R5-' + 'ok')",
