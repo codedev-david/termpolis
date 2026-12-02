@@ -34,14 +34,14 @@ function block(n) {
 }
 `
 
-export async function launchTq(prefix: string, programs: Record<string, string>): Promise<TqApp> {
+export async function launchTq(prefix: string, programs: Record<string, string>, env: Record<string, string> = {}): Promise<TqApp> {
   ensureE2eBuild()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ terminals: [], workspaces: [], defaultShell: process.platform === 'win32' ? 'powershell' : 'bash', viewMode: 'tabs' }))
   for (const [f, src] of Object.entries(programs)) fs.writeFileSync(path.join(dir, f), src, 'utf8')
   const app = await electron.launch({
     args: [path.resolve('out/main/index.js'), `--user-data-dir=${dir}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', ...env },
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
@@ -108,3 +108,22 @@ export const stats = (xs: number[]): { n: number; p50: number; p95: number; max:
 }
 
 export const readJson = <T>(file: string): T => JSON.parse(fs.readFileSync(file, 'utf8')) as T
+
+/** CPU seconds per process over a stretch: `start()` before it, `stop()` after (Electron's percentCPUUsage counts since
+ *  the last getAppMetrics, so nothing else may read the metrics in between). Keyed by process type, a utility by its
+ *  name, e.g. "Browser" (main), "Tab", "GPU", "Utility:termpolis-answers". */
+export function cpuMeter(app: ElectronApplication): { start(): Promise<void>; stop(): Promise<Record<string, number>> } {
+  let t0 = 0
+  const read = (): Promise<Array<{ k: string; pct: number }>> => app.evaluate(({ app }) => app.getAppMetrics().map((m) =>
+    ({ k: m.type === 'Utility' ? `Utility:${m.name}` : m.type, pct: m.cpu.percentCPUUsage })))
+  return {
+    async start() { await read(); t0 = Date.now() },
+    async stop() {
+      const ms = await read()
+      const secs = (Date.now() - t0) / 1000
+      const out: Record<string, number> = {}
+      for (const m of ms) out[m.k] = Math.round(((out[m.k] ?? 0) + (m.pct / 100) * secs) * 100) / 100
+      return out
+    },
+  }
+}

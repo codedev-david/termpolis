@@ -8,7 +8,7 @@
  * answered (at base the pane answers it, at head the model does), so drainMs = the later of the two, from the emitter's
  * first write. A 5 MiB run first warms the path; only the 50 MiB run counts.
  *
- * It prints "[termquery throughput] {...}" and asserts only that the run was a run (sentinel seen, query answered once).
+ * It prints "[termquery throughput] {...}" (with each process's CPU seconds over the 50 MiB run) and asserts only that the run was a run (sentinel seen, query answered once).
  * The gate is across copies: the median drainMs of head's copies over the median of base's, per OS, at most 1.05.
  * Every clock is the same machine's wall clock (the emitter's Date.now and the renderer's).
  */
@@ -16,7 +16,7 @@ import { test, expect } from '@playwright/test'
 import path from 'path'
 import fs from 'fs'
 import { quitApp } from './helpers/launch'
-import { MIXED_BLOCK, launchTq, addTerminal, runNode, writeTo, readJson, type TqApp } from './helpers/termquery'
+import { MIXED_BLOCK, launchTq, addTerminal, runNode, writeTo, readJson, cpuMeter, type TqApp } from './helpers/termquery'
 
 const EMITTER = MIXED_BLOCK + String.raw`
 const fs = require('fs')
@@ -106,7 +106,10 @@ test.describe.serial('terminal output throughput', () => {
     }
 
     await drain(5, 'warm.json')
+    const meter = cpuMeter(tq.app)
+    await meter.start()
     const { paneAt, r } = await drain(50, 'run.json')
+    const cpu = await meter.stop() // CPU seconds per process over the 50 MiB run (and drain's waits after it)
     const line = {
       os: process.platform,
       bytes: r.bytes,
@@ -115,6 +118,7 @@ test.describe.serial('terminal output throughput', () => {
       cprMs: r.cprAt - r.t0,
       writeMs: r.wroteAt - r.t0,
       replies: r.replies,
+      cpu,
     }
     console.log(`[termquery throughput] ${JSON.stringify(line)}`)
     expect(r.bytes).toBeGreaterThanOrEqual(50 * 1024 * 1024)
