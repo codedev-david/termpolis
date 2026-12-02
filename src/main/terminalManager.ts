@@ -424,7 +424,8 @@ export function spawnTerminal(
   proc.onData((chunk) => {
     tqEv('data', id, chunk)
     const tqf = tqAbs()
-    answers.feed(chunk)
+    // DIAG pdiag4 R2 (never lands): the answer path gets nothing; the host still forks, so the spec's kills run the same.
+    { const g = globalThis as unknown as { __tqNoFeed?: number }; g.__tqNoFeed = (g.__tqNoFeed || 0) + 1 }
     tqIv('feed', tqf)
     tqEv('fed', id, chunk)
     const tqc = tqAbs()
