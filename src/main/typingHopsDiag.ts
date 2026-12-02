@@ -2,6 +2,7 @@
 // Every stamp is performance.timeOrigin + performance.now(), the clock the page and the runner probe use too.
 // Read and cleared by the spec through electronApp.evaluate(() => globalThis.__typingHops).
 import { monitorEventLoopDelay } from 'perf_hooks'
+import { app, ipcMain } from 'electron'
 
 type Rec = [number, string]
 interface Hops {
@@ -10,6 +11,8 @@ interface Hops {
   raw: Rec[]
   out: Array<[number, string, boolean]>
   lag: Array<[number, number, number]>
+  /** Diagnosis 3: [start wall, what, sync ms] for every IPC handler run in main that took 2 ms or more, and app events. */
+  work: Array<[number, string, number]>
   clear(): void
 }
 
@@ -23,7 +26,9 @@ const hops: Hops = {
   raw: [],
   out: [],
   lag: [],
+  work: [],
   clear() {
+    hops.work.length = 0
     hops.recv.length = 0
     hops.pw.length = 0
     hops.raw.length = 0
@@ -56,3 +61,30 @@ try {
   }, 100)
   t.unref?.()
 } catch { /* no histogram: the lag list stays empty */ }
+
+// Diagnosis 3: what main was doing in a lag window. Every ipcMain.on listener (through emit) and ipcMain.handle handler
+// is timed (its synchronous part: that is what blocks the loop), and app/GPU/child-process events are logged.
+const WORK_MIN_MS = 2
+const work = (what: string, t0: number): void => {
+  const ms = performance.now() - t0
+  if (ms >= WORK_MIN_MS) push(hops.work, [performance.timeOrigin + t0, what, ms])
+}
+try {
+  const emit = ipcMain.emit.bind(ipcMain) as (event: string | symbol, ...args: unknown[]) => boolean
+  ;(ipcMain as unknown as { emit: typeof emit }).emit = (event: string | symbol, ...args: unknown[]): boolean => {
+    const t0 = performance.now()
+    try { return emit(event, ...args) } finally { work(`on ${String(event)}`, t0) }
+  }
+  const handle = ipcMain.handle.bind(ipcMain)
+  ;(ipcMain as unknown as { handle: typeof handle }).handle = (channel, fn) =>
+    handle(channel, (e, ...args) => {
+      const t0 = performance.now()
+      try { return fn(e, ...args) } finally { work(`handle ${channel}`, t0) }
+    })
+  const mark = (what: string): void => push(hops.work, [wall(), what, 0])
+  app.on('child-process-gone', (_e, d) => mark(`child-process-gone ${d.type} ${d.reason}`))
+  app.on('render-process-gone', (_e, _w, d) => mark(`render-process-gone ${d.reason}`))
+  app.on('gpu-info-update', () => mark('gpu-info-update'))
+  app.on('browser-window-created', () => mark('browser-window-created'))
+  app.on('web-contents-created', () => mark('web-contents-created'))
+} catch { /* the work list stays empty */ }
