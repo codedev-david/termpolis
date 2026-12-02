@@ -6,7 +6,7 @@
 // closing rule not drawn yet, a lost launch echo and a second look are never an exit: without evidence the switch types
 // nothing ("unknown-exit"), and the limit look keeps the agent live. The probes are Codex R3's and Opus R3's (holdb review 3).
 import { describe, it, expect, beforeEach } from 'vitest'
-import { _resetSwitchLocksForTest, atIdleBox, livenessNow, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
+import { EXIT_CONFIRM_MS, HINT_GRACE_MS, _resetSwitchLocksForTest, atIdleBox, exitConfirmed, liveness, livenessNow, runAccountSwitch as runAccountSwitchRaw } from '../../src/main/accountSwitch'
 import type { SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { lookForLimit, noteEnteredLine } from '../../src/main/limitLook'
 import type { LiveStart } from '../../src/main/limitLook'
@@ -284,6 +284,72 @@ describe('HOLD-C R1 F1: resume-not-found only where the shell is proven back', (
     expect(s.said()).toBe(true)
     expect(outcome).toEqual({ kind: 'exit-unconfirmed', osSees: true, relaunched: true })
     expect(s.writesAfter).toEqual([])
+  })
+
+  // HOLD-C R8 backfill (accountSwitch.ts shellBack :1044, exitUnconfirmed :1291): the OS that can't tell is asked, and then only the
+  // shell's own prompt says it is back. Codex that stays up after saying it can't see the session gets nothing typed after it, and the
+  // card does not say the OS sees it (the OS never said so); a prompt after the same words is the shell back, and a new session goes in.
+  it('Codex that says it can\'t see the session and stays up, the OS unable to tell: exit-unconfirmed, nothing typed after, no osSees', async () => {
+    const s = staysUp('codex', (line) => line.includes(' resume '), `ERROR: No saved session found with ID ${ID}. Run \`codex resume\` without an ID to choose from existing sessions.`, { start: 'gone-hint' })
+    const io: SwitchIO = { ...s.io, shellAlone: async () => null }
+    const outcome = await runAccountSwitch({ terminalId: 't1', targetId: CODEX_TARGET.id, shellType: 'powershell' }, {
+      io, agent: 'codex', start: { at: s.t.launchedAt, commands: [s.t.launchLine()] }, target: CODEX_TARGET, newSessionId: () => NEW_ID, record: () => {},
+    })
+    expect(s.said()).toBe(true)
+    expect(outcome).toEqual({ kind: 'exit-unconfirmed', relaunched: true })
+    expect(s.writesAfter).toEqual([])
+  })
+
+  it('Codex that says it and goes, its shell\'s prompt after it, the OS unable to tell: the shell is back, a new session in place', async () => {
+    const t = new FakeTerminal({ agent: 'codex', family: 'powershell', reports: true, os: 'tells', start: 'gone-hint', exit: 'hint', relaunch: ['not-found', 'box'] })
+    const io: SwitchIO = { ...t.io(), shellAlone: async () => null }
+    const outcome = await runAccountSwitch({ terminalId: 't1', targetId: CODEX_TARGET.id, shellType: 'powershell' }, {
+      io, agent: 'codex', start: { at: t.launchedAt, commands: [t.launchLine()] }, target: CODEX_TARGET, newSessionId: () => NEW_ID, record: () => {},
+    })
+    expect(outcome).toMatchObject({ kind: 'fresh', why: 'not-found' })
+  })
+})
+
+// HOLD-C R8 backfill (accountSwitch.ts livenessNow :573, exitConfirmed :715 and :725-726): the exit on the OS's word or the shell's,
+// at the line that decides it.
+describe('HOLD-C R8: the exit on the OS\'s or the shell\'s word, at the lines that decide it', () => {
+  it('a hint under the box, no word from the shell, the OS seeing a program that then goes: gone, the hint naming the session (livenessNow :573)', async () => {
+    const t = new FakeTerminal({ agent: 'claude', family: 'powershell', reports: true, os: 'tells', start: 'idle', exit: 'hint' })
+    t.out += t.hint()
+    // The OS: a program at the first ask, the shell alone at every one after (the program went while it was waited for).
+    let asks = 0
+    const io: SwitchIO = { ...t.io(), shellAlone: async () => ++asks > 1 }
+    const start = { at: t.launchedAt, commands: [t.launchLine()] }
+    // The screen alone: a hint is no exit.
+    expect(liveness(io, 't1', 'claude', start)).toEqual({ state: 'unknown' })
+    const memo = { known: false }
+    expect(await livenessNow(io, 't1', 'claude', start, memo)).toMatchObject({ state: 'gone', hint: { id: ID } })
+    expect(memo.known).toBe(true)
+    expect(asks).toBeGreaterThan(1)
+  })
+
+  it('the shell in the PTY\'s foreground with no hint, the OS unable to tell: the exit, once that held HINT_GRACE_MS (exitConfirmed :715)', async () => {
+    const t = new FakeTerminal({ agent: 'claude', family: 'posix', os: 'none', start: 'idle' })
+    const mark = t.out.length
+    const io: SwitchIO = { ...t.io(), atShell: () => true }
+    expect(await exitConfirmed(io, 't1', 'claude', mark, { known: false })).toEqual({ hint: null })
+    expect(io.now()).toBeGreaterThanOrEqual(HINT_GRACE_MS)
+    expect(io.now()).toBeLessThan(EXIT_CONFIRM_MS)
+  })
+
+  it('a hint printed, the OS unable to tell: the exit once the shell has the foreground, its hint naming the session; never on the hint alone (exitConfirmed :725-726)', async () => {
+    for (const back of [true, false]) {
+      const t = new FakeTerminal({ agent: 'claude', family: 'posix', os: 'none', start: 'idle', exit: 'hint' })
+      const mark = t.out.length
+      t.out += t.hint()
+      const base = t.io()
+      const io: SwitchIO = { ...base, atShell: () => back && base.now() >= 2000 }
+      const r = await exitConfirmed(io, 't1', 'claude', mark, { known: false })
+      if (back) {
+        expect(r?.hint?.id).toBe(ID)
+        expect(base.now()).toBeGreaterThanOrEqual(2000 + HINT_GRACE_MS)
+      } else expect(r).toBeNull()
+    }
   })
 })
 

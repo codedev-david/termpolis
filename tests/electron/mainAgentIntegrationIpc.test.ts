@@ -122,6 +122,9 @@ const H = vi.hoisted(() => {
     shellAloneSince: vi.fn((_id: string, _since: number): boolean | null => null),
     terminalInputHolder: vi.fn(async (_id: string): Promise<{ shell: boolean } | null> => null),
     terminalPromptState: vi.fn((_id: string): { marks: number; entered: boolean; hooked: boolean; path: string | null } | null => null),
+    terminalShellKind: vi.fn((_id: string): string | null => null),
+    noteLaunch: vi.fn((_id: string, _holder: unknown) => undefined),
+    announceAgent: vi.fn(async (_id: string, _spawn: unknown, _pid: unknown): Promise<'ok' | 'no-terminal' | 'unproven'> => 'no-terminal'),
     takeLease: vi.fn((_id: string, _kind: string, _now?: number, _until?: number): null | { held: () => boolean } => null),
     releaseLease: vi.fn(),
     mcpHandlers: null as null | Record<string, (...a: any[]) => any>,
@@ -289,6 +292,9 @@ vi.mock('../../src/main/terminalManager', () => ({
   shellAloneSince: H.shellAloneSince,
   terminalInputHolder: H.terminalInputHolder,
   terminalPromptState: H.terminalPromptState,
+  terminalShellKind: H.terminalShellKind,
+  noteLaunch: H.noteLaunch,
+  announceAgent: H.announceAgent,
 }))
 vi.mock('../../src/main/shellDetector', () => ({ detectAvailableShells: mockDetectAvailableShells }))
 vi.mock('../../src/main/sessionStore', () => ({ loadSession: mockLoadSession, loadRestoreSession: mockLoadRestoreSession, saveSession: mockSaveSession }))
@@ -1109,6 +1115,19 @@ describe('Settings ▸ Accounts wiring', () => {
     io.log!('[switch gate] t-sw: shell key refused: no-hook')
     expect(warn).toHaveBeenCalledWith('[switch gate] t-sw: shell key refused: no-hook')
     warn.mockRestore()
+    // HOLD-C R8 backfill (index.ts :3962-3964, :4743): the terminal's shell kind (cmd gets no key, H7-3), its agent-proof state (a
+    // terminal with none: no claims, no baseline) and the launch the gate proved, each handed to the terminal's own; and the MCP
+    // server's agent note goes to the terminal's announce, its answer back as it came.
+    H.terminalShellKind.mockReturnValueOnce('cmd')
+    expect(io.shell!('t-sw')).toBe('cmd')
+    expect(H.terminalShellKind).toHaveBeenLastCalledWith('t-sw')
+    expect(io.agentProof!('t-sw')).toEqual({ claims: [], baseline: null })
+    const launched = { shell: false as const, leader: 7, child: true, group: [7], fg: 7 }
+    io.noteLaunch!('t-sw', launched)
+    expect(H.noteLaunch).toHaveBeenLastCalledWith('t-sw', launched)
+    H.announceAgent.mockResolvedValueOnce('unproven')
+    expect(await H.mcpHandlers!.noteAgent('t-sw', 'v1', 4242)).toBe('unproven')
+    expect(H.announceAgent).toHaveBeenLastCalledWith('t-sw', 'v1', 4242)
     vi.useFakeTimers()
     const slept = io.sleep(250)
     vi.advanceTimersByTime(250)

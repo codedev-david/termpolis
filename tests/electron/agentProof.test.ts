@@ -477,6 +477,29 @@ describe('POST /mcp/agent: an adapter\'s word on its agent', () => {
     expect(await post(port, key, note('t1', 'v1', 9))).toMatchObject({ status: 429 })
     expect(noted).toEqual([])
   })
+
+  // HOLD-C R8 backfill (mcpServer.ts :2017): a request whose end still comes after the 413 (a socket that delivered it before the
+  // destroy took) gets no second answer, and its body, whole and well formed, is never noted.
+  it('a note over 1 MiB whose end still comes: one 413, the request destroyed, nothing noted, no second answer', async () => {
+    const hs: Record<string, Array<(a?: unknown) => void>> = {}
+    const req = {
+      method: 'POST', url: '/mcp/agent', headers: { authorization: `Bearer ${key}` },
+      on(ev: string, h: (a?: unknown) => void) { (hs[ev] ||= []).push(h); return req },
+      destroy: vi.fn(),
+    }
+    const heads: number[] = []
+    const res = { setHeader: () => {}, writeHead: (status: number) => { heads.push(status); return res }, end: () => {} }
+    ;(server as unknown as { emit(ev: string, a: unknown, b: unknown): boolean }).emit('request', req, res)
+    await new Promise((r) => setTimeout(r, 0))
+    const emit = (ev: string, a?: unknown): void => { for (const h of hs[ev] ?? []) h(a) }
+    emit('data', JSON.stringify({ terminal: 't1', spawn: 'v1', pid: 9, pad: 'x'.repeat(1024 * 1024 + 10) }))
+    emit('data', 'more')
+    emit('end')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(heads).toEqual([413])
+    expect(req.destroy).toHaveBeenCalledTimes(1)
+    expect(noted).toEqual([])
+  })
 })
 
 describe('POST /mcp/agent on a server with no agent notes', () => {

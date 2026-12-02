@@ -377,6 +377,19 @@ describe('the proof of who holds the input (H7-5, H8-1, H8-2)', () => {
     }
   })
 
+  it('proof (ii): an ask the OS can\'t answer is looked past, and the next, the agent with its rows, goes to noteLaunch (switchGate.ts :549)', async () => {
+    const child: InputHolder = { shell: false, leader: 77, child: true, group: [77], fg: 77, rows: agentRows('node', 77) }
+    let launched = false
+    let after = 0
+    const p = probe(REPORT + '$ ' + HOOKED_MARK, { onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (!launched ? SHELL : after++ === 0 ? null : child) })
+    const gate = gateOf(p.io, { record: () => {} })
+    expect(await gate.write('shell', 'claude')).toBe(true)
+    expect(await gate.write('shell', '\r', { launch: {} })).toBe(true)
+    await gate.proveLaunch(Infinity)
+    expect(after).toBe(2)
+    expect(p.notes).toEqual([child])
+  })
+
   it('proof (ii) on Windows: a console answer (no rows) is never noted, its agent is proven by its announce alone (H8-7)', async () => {
     let launched = false
     const p = probe(REPORT + hooked('$ ') + '$ ', { conpty: true, onWrite: (k, raw) => { if (k === '\r') launched = true; return echo(k, raw) }, holder: () => (launched ? { shell: false, pids: [10, 55], own: 1 } : { shell: true, pids: [10] }) })
