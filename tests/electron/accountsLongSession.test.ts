@@ -44,6 +44,7 @@ function mainTerminal(live: boolean) {
     end: (id) => readOutputFrom(buffers, id, 0).nextOffset,
     size: () => size,
     write: () => undefined,
+    lastWrite: () => null,
     sleep: async () => undefined,
     now: () => 0,
     ...(live ? { screen: (id: string) => liveScreen(buffers, id) } : {}),
@@ -60,11 +61,11 @@ describe('a long-running Claude Code terminal (its box scrolled out of the 32 KB
     t.feed(paintClaude(['❯ Build the login page.', '']))
     expect(watchScreen(t.buffers, ID, t.size)).toBe(true)
     t.feed(working(PAST_THE_WINDOW))
-    t.feed(']0;⠐ Claude Code')
+    t.feed('\x1b]0;⠐ Claude Code\x07')
     expect(look(t.io, ID).title).toBe('⠐ Claude Code')
     expect(look(t.io, ID).box).toBeGreaterThanOrEqual(0)
     expect(lookForLimit(t.io, ID, { at: 0, commands: ['claude'], agent: 'claude', time: 0 }, 1000).status.status).toBe('working')
-    t.feed(']0;Claude Code')
+    t.feed('\x1b]0;Claude Code\x07')
     expect(look(t.io, ID).title).toBe('Claude Code')
     expect(lookForLimit(t.io, ID, { at: 0, commands: ['claude'], agent: 'claude', time: 0 }, 1000).status.status).not.toBe('working')
   })
@@ -222,6 +223,7 @@ describe('accounts:limit-look on a terminal whose agent worked past the window (
         watch: (id) => { watchScreen(buffers, id, size) },
         reported: (id) => reportedFamilies(buffers, id),
         write: () => undefined,
+        lastWrite: () => null,
         sleep: async () => undefined,
         now: () => clock,
       },

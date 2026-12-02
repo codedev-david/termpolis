@@ -2676,6 +2676,10 @@ describe('the direct typing line, main side', () => {
     expect(M.writeToTerminal).not.toHaveBeenCalled()
     // Each is counted as typed all the same (HOLD-C R8, Windows soak 46326630435): a launch's wait for its prompt reads the count.
     expect(M.noteTerminalWritten.mock.calls).toEqual([['dt-1'], ['dt-1']])
+    // What the host wrote is the last write to the shell's line, stamped where the output ended (shellLine.ts, 1.63.4): text with no
+    // Enter after it, so a switch types nothing there.
+    const { lastForeignWrite } = await import('../../src/main/shellLine')
+    expect(lastForeignWrite('dt-1')).toEqual({ at: expect.any(Number), enter: false })
     // The watchers ran: the agent session was noticed and the draft is staged.
     expect(await invoke('aiSecurity:input-pending', { id: 'dt-1' })).toEqual({ success: true, data: true })
     M.hostInput!({ kind: 'via-main', key: 4, id: 'dt-1', data: '\r' })

@@ -73,6 +73,7 @@ function register(): void {
     restarted: (id: string) => takeRestarted(buffers, id),
     ...(shell === 'foreground' ? { atShell: () => atShell } : {}),
     write: () => undefined,
+    lastWrite: () => null,
     sleep: async () => undefined,
     now: () => clock,
   } as unknown as SwitchIO
