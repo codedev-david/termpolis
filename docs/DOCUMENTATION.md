@@ -202,6 +202,10 @@ Once running, the terminal supports:
 - Full 256-color + truecolor palettes.
 - Right-click for a context menu: the three copy shortcuts, **Paste**, **Select All**, **Find...**, **Export Full Scrollback...** and **Export Visible Output...**, **Start Recording**, **Pin Selection** (keeps the selected text pinned above the terminal until you unpin it), **View as Diff**, and in split view **Split Right** and **Split Down**.
 
+### Terminal queries
+
+Programs ask the terminal questions (its type, the cursor position, the background color) and wait for the answer. Termpolis answers every terminal, even one with no pane on screen, from a model of each terminal kept in a separate answer host process. If that process dies, Termpolis restarts it, waiting 1, 2, 4 … up to 30 seconds between tries, and answers in the main process meanwhile; after 10 failures in a row it stops restarting it and keeps answering in the main process. Each crash is logged in app.log with the count since start. A question the host had read but not yet answered when it died is not answered: answering it again could answer it twice, and a second answer would be typed into the shell as stray text.
+
 ### Close confirmation
 
 Closing a single terminal doesn't ask first: it ends whatever is running in it. Closing Termpolis while AI agents are running shows **AI Agents Running**, where you choose **Cancel** or **Close Anyway**.

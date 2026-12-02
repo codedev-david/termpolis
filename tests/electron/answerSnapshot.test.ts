@@ -8,10 +8,11 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import {
-  SNAPSHOT_XTERM_VERSION, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude,
+  APPLY_STEP_CELLS, SNAPSHOT_XTERM_VERSION, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude,
+  snapshotSteps,
 } from '../../src/main/answerSnapshot'
 import { type AnswererSnapshot, type TerminalAnswerer, createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import { type AnswerPalette, colorReply, resolvePalette } from '../../src/shared/terminalQueries'
@@ -380,6 +381,72 @@ describe('answerSnapshot: every answer that reads state reads it from the snapsh
       console.log(`[answerSnapshot] snapshot of a full ${cols}x${rows} screen: ${bytes} bytes of JSON`)
       expect(bytes).toBeLessThan(cols * rows * 16)
     }
+  })
+
+  it('a big snapshot goes back in steps of at most APPLY_STEP_CELLS cells, to the same state as all at once', async () => {
+    const [cols, rows] = [600, 200] // 120K cells a screen, both screens full; nothing clamps a terminal's size
+    const t = plain(cols, rows)
+    await write(t, `${E}[31m` + '漢x'.repeat(cols * rows / 3) + `${E}[?1049h` + 'a'.repeat(cols * rows - 1))
+    const snap = snapshotOf(t)
+    t.dispose()
+    const fresh = async (): Promise<Terminal> => { const m = plain(cols, rows); await write(m, snapshotPrelude(snap)); return m }
+    const whole = await fresh()
+    applySnapshot(whole, structuredClone(snap))
+    const stepped = await fresh()
+    const proto = Object.getPrototypeOf((stepped as unknown as {
+      _core: { _bufferService: { buffers: { normal: { lines: { get(y: number): object } } } } }
+    })._core._bufferService.buffers.normal.lines.get(0)) as { setCellFromCodepoint: (...a: unknown[]) => void }
+    const real = proto.setCellFromCodepoint
+    let cells = 0
+    proto.setCellFromCodepoint = function (...a: unknown[]) { cells++; real.apply(this, a) }
+    const per: number[] = []
+    const ms: number[] = []
+    try {
+      for (const step of snapshotSteps(stepped, structuredClone(snap))) {
+        cells = 0
+        const t0 = performance.now()
+        step()
+        ms.push(performance.now() - t0)
+        per.push(cells)
+      }
+    } finally {
+      proto.setCellFromCodepoint = real
+    }
+    const total = per.reduce((a, b) => a + b, 0)
+    console.log(`[answerSnapshot] ${cols}x${rows} put back: ${total} cells in ${per.length} steps, the longest ` +
+      `${Math.max(...ms).toFixed(1)} ms, all ${ms.reduce((a, b) => a + b, 0).toFixed(1)} ms`)
+    expect(total).toBeGreaterThan(cols * rows)
+    expect(Math.max(...per)).toBeLessThanOrEqual(APPLY_STEP_CELLS)
+    expect(per.length).toBeGreaterThanOrEqual(Math.ceil(total / APPLY_STEP_CELLS))
+    expect(snapshotOf(stepped)).toEqual(snapshotOf(whole))
+    expect(snapshotOf(stepped)).toEqual(snap)
+    whole.dispose()
+    stepped.dispose()
+  })
+
+  it('a model rebuilt from a big snapshot sets it one step per xterm write, muted, then answers from it', async () => {
+    const [cols, rows] = [600, 200]
+    const A = createTerminalAnswerer({ cols, rows, write: () => undefined })
+    A.feed('漢x'.repeat(cols * rows / 3) + `${E}[7;9H`)
+    const snap = (await snapOf(A)) as AnswererSnapshot
+    A.dispose()
+    const steps = snapshotSteps(plain(cols, rows), snap.term).length
+    expect(steps).toBeGreaterThan(Math.ceil(cols * rows / APPLY_STEP_CELLS))
+    expect(steps).toBeGreaterThan(Math.ceil(cols * rows / (16 * 1024))) // the bound the design states, not the constant
+    const spy = vi.spyOn(Terminal.prototype, 'write')
+    const out: string[] = []
+    try {
+      const B = createTerminalAnswerer({ cols: 1, rows: 1, write: (d) => out.push(d), restore: structuredClone(snap) })
+      await B.flushed()
+      const writes = spy.mock.calls.length
+      expect(writes).toBeGreaterThanOrEqual(steps) // each step its own write (the first shares the prelude's)
+      B.feed(`${E}[6n`)
+      await B.flushed()
+      B.dispose()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(out).toEqual([`${E}[7;9R`])
   })
 
   it('rebuilds and replays without a byte to the pty, then answers each live query once', async () => {
