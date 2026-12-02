@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 // FIRST, and it must stay first: it sets UV_THREADPOOL_SIZE before anything can start libuv's thread pool (see
 // threadpoolEnv.ts; tests/electron/threadpoolEnv.test.ts pins this line). Kill switch TERMPOLIS_NO_GOVERNOR=1.
 import './threadpoolEnv'
@@ -1306,7 +1307,11 @@ ipcMain.handle('ai-security:sensitive-reads', async (_, { terminalId }: { termin
 // paste actually reached a terminal. Only populated under NODE_ENV=test.
 const __testTerminalWrites: Array<{ id: string; data: string }> = []
 ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: string; data: string; key?: string; t?: number }) => {
+  tqEv('in', id, data)
+  const tqt = tqAbs()
   handleTerminalWrite(id, data, typeof key === 'string' ? key : undefined)
+  tqIv('ptyw', tqt)
+  tqEv('wr', id, data)
 }))
 
 /**

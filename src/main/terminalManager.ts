@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 import * as pty from 'node-pty'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
@@ -386,8 +387,8 @@ export function spawnTerminal(
 
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
-  const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
+  const coalescer = createOutputCoalescer((d) => { tqEv('emit', id, d); const tqd = tqAbs(); onData(d); tqIv('down', tqd) })
+  proc.onData((chunk) => { tqEv('data', id, chunk); const tqc = tqAbs(); coalescer.push(marks.push(chunk)); tqIv('coal', tqc); tqEv('push', id, chunk) })
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
@@ -430,7 +431,7 @@ function spawnHosted(
     ? (direct.until !== undefined ? { id, base: direct.base, until: direct.until } : { id, base: direct.base })
     : undefined
   const proc = spawnInPtyHost(executable, args, opts, spec ? { direct: spec } : {})
-  const coalescer = createOutputCoalescer(onData)
+  const coalescer = createOutputCoalescer((d) => { tqEv('emit', id, d); const tqd = tqAbs(); onData(d); tqIv('down', tqd) })
   proc.onData((chunk) => coalescer.push(marks.push(chunk)))
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
   const shell: RunningShell = { pid: 0 }
