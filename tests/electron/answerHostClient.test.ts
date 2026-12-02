@@ -922,5 +922,8 @@ describe('answer host client: output held a moment, a query sent at once', () =>
     expect(asksSomething(`${E}[6n${E}`, '[c')).toBe(true)
     expect(asksSomething(`${E}[6n`, `${'.'.repeat(QUERY_SPAN)}${E}[`)).toBe(false)
     expect(asksSomething('x'.repeat(QUERY_SPAN), 'y')).toBe(false)
+    // A query far into a chunk, then one far into the next: each call searches its chunk from the start.
+    expect(asksSomething('', `${'.'.repeat(200)}${E}[6n`)).toBe(true)
+    expect(asksSomething('x', `${'.'.repeat(150)}${E}[6n${'.'.repeat(150)}`)).toBe(true)
   })
 })

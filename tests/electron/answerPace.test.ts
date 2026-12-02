@@ -79,6 +79,10 @@ describe('answerPace', () => {
     expect(log).toEqual([
       `A:${PIECE_CHARS}`, `B:${PIECE_CHARS}`, `A:${PIECE_CHARS}`, `B:${PIECE_CHARS}`, `A:${PIECE_CHARS}`, `A:${PIECE_CHARS}`,
     ])
+    // Done waiting for rounds: a later write goes straight to xterm again.
+    a.write('z', () => log.push('again'))
+    await idle()
+    expect(log.slice(-2)).toEqual(['A:1', 'again'])
   })
 
   it('a query written to B mid-flood on A is parsed after at most one more piece of A, before A\'s flood ends', async () => {
@@ -161,6 +165,7 @@ describe('answerPace', () => {
     await idle()
     // xterm parses the one write it held; its callback does not run again, and nothing more is handed over.
     expect(log).toEqual(['cb0', 'cb1', 'cb2', 'A:1', `B:${PIECE_CHARS}`, `B:${PIECE_CHARS}`, `B:${PIECE_CHARS}`])
+    expect(b.x.slices).toBe(1) // A no longer counts as busy: B, alone, runs on within its slice
   })
 
   it('a write after dispose goes nowhere; its callback runs on a later turn, never inside write()', async () => {
