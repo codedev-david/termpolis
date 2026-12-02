@@ -2,9 +2,9 @@
 // Keys are [capFail, viol, short, files, atoms]: a building over the cap, anchors the R rule leaves failing, the files
 // short of R, then the files and atoms moved. Lower is better, field by field (ls11-design.md, sections 1 and 5).
 import { describe, expect, it } from 'vitest'
-import { BUILDING_FILES_MAX, groupProject } from '../../src/main/world/group'
+import { BUILDING_FILES_MAX, groupProject, type Grouping } from '../../src/main/world/group'
 import { FIRST_STEPS, firstRepair, refineSync, type CapInput } from '../../src/main/world/refine'
-import { drawOf, keyAtMost } from './ls11Draws'
+import { buried, drawOf, keyAtMost } from './ls11Draws'
 
 const inputOf = (k: number, d: number): CapInput => {
   const { snap, bounds } = drawOf(k, d)
@@ -93,24 +93,57 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
   }, 120_000)
 
   it('the first stage alone, as group.ts runs it, is cut on no draw: 8/147, the longest, runs its 8,623 steps', () => {
+    // The cap holds the worst first stage the code allows to 300 ms on low-end hardware: 8/147 ran 8,623 steps in 60.8 ms
+    // on the Windows runner, so 100 ms (300 ms over 3) allows 14,182. Every draw of this tree stays under it (ls11-design.md).
     const input = inputOf(8, 147)
     const f = firstRepair(input, { cap: BUILDING_FILES_MAX, rmin: Math.ceil(input.files.length / 180) })
-    expect(FIRST_STEPS).toBe(20_000)
+    expect(FIRST_STEPS).toBe(14_182)
     expect(f.firstSteps).toBe(8623)
   }, 120_000)
 
-  it.each([200, 1000, 4000])('a first stage cut at %i steps stops there, and the pass starts from the cut map', (c) => {
-    // 8/147's first stage takes about 8,600 steps, so each cap here cuts it (no draw of this tree reaches 20,000).
-    const input = inputOf(8, 147)
+  // [draw, cap, steps run, first key, pass's final key, pass's evaluation steps]. 8/147 has nothing over the cap at the start, so its caps cut the
+  // descent; 8/80 and 8/93 start with buildings over the cap, so theirs cut greedy, and 8/80's 500 cuts it in a later cluster.
+  it.each<[number, number, number, number[], number[], number]>([
+    [147, 200, 198, [0, 4, 25, 1, 1], [0, 3, 6, 22, 8], 408596],
+    [147, 1000, 999, [0, 4, 13, 14, 6], [0, 3, 6, 22, 8], 408611],
+    [147, 4000, 3999, [0, 3, 11, 16, 7], [0, 3, 6, 22, 8], 411452],
+    [147, 8000, 7998, [0, 3, 6, 22, 8], [0, 3, 6, 22, 8], 411635],
+    [80, 22, 22, [2, 3, 12, 0, 0], [0, 0, 0, 23, 11], 1174],
+    [80, 100, 100, [2, 2, 7, 6, 3], [0, 0, 0, 23, 11], 1158],
+    [80, 500, 500, [1, 1, 2, 19, 10], [0, 0, 0, 23, 11], 760],
+    [93, 100, 99, [1, 4, 29, 3, 1], [0, 3, 13, 34, 11], 2974],
+  ])('a first stage cut on 8/%i at %i steps stops there with the best map so far, a valid grouping with dominance 0', (d, c, steps, first, last, ls) => {
+    const { snap, bounds } = drawOf(8, d)
+    const input = inputOf(8, d)
     const f = firstRepair(input, { firstCap: c })
-    const w = Math.ceil(input.fixed.length / 32)
-    expect(f.firstSteps).toBeGreaterThan(c)
-    expect(f.firstSteps).toBeLessThanOrEqual(c + w)
-    // The cut ends the stage on the spot: no descent runs after it, so the count is the cut evaluation's, exactly.
-    expect(f.firstSteps).toBe(({ 200: 201, 1000: 1002, 4000: 4002 } as Record<number, number>)[c])
+    // The stage never runs past its cap: it stops before an evaluation that would pass it, so the count is exact.
+    expect(f.firstSteps).toBeLessThanOrEqual(c)
+    expect(f.firstSteps).toBe(steps)
+    // The best found so far: each move greedy or the descent took is kept, and the map is no worse than where the stage
+    // started (a cap of 0 runs nothing).
+    const start = firstRepair(input, { firstCap: 0 })
+    expect(start.firstSteps).toBe(0)
+    expect(start.moves).toEqual([])
+    expect(key5(f.finalKey)).toEqual(first)
+    expect(keyAtMost(f.finalKey, start.finalKey)).toBe(true)
+    // The cut map is a valid grouping: every file in exactly one building, no named part buried. (A cut inside greedy may
+    // leave a building over the cap: that is the best map so far, and the post-pass goes on from it.)
+    const g: Grouping = groupProject(snap, bounds, { capMoves: f.moves })
+    const all = g.buildings.flatMap((b) => b.members)
+    expect(all.length).toBe(snap.files.length)
+    expect(new Set(all).size).toBe(snap.files.length)
+    expect(buried(g)).toEqual([])
+    // The full pass starts from that same cut map and goes on to a map with every plain building at the cap.
     const r = refineSync(input, { firstCap: c })
     expect(r.firstKey).toEqual(f.finalKey)
     expect(r.firstSteps).toBe(f.firstSteps)
-    expect(keyAtMost(r.finalKey, r.firstKey)).toBe(true)
+    expect(r.splitIllegal).toBe(0)
+    expect(r.guard).toBe(0)
+    expect(key5(r.finalKey)).toEqual(last)
+    // A cluster reached after the cut scores its first map afresh before its kicks (one evaluation), and the steps pin it.
+    expect(r.lsSteps).toBe(ls)
+    const gr = groupProject(snap, bounds, { capMoves: r.moves })
+    expect(buried(gr)).toEqual([])
+    expect(Math.max(...gr.buildings.filter((b) => b.growth?.start !== 'process' && b.growth?.start !== 'service').map((b) => b.members.length))).toBeLessThanOrEqual(BUILDING_FILES_MAX)
   }, 300_000)
 })

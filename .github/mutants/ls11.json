@@ -112,7 +112,7 @@
   {
     "id": "ls11-first-cap-default",
     "file": "src/main/world/refine.ts",
-    "find": "export const FIRST_STEPS = 20_000",
+    "find": "export const FIRST_STEPS = 14_182",
     "replace": "export const FIRST_STEPS = 200",
     "tests": [
       "tests/electron/ls11Tie.test.ts",
@@ -123,8 +123,41 @@
   {
     "id": "ls11-first-cut-ignored",
     "file": "src/main/world/refine.ts",
-    "find": "if (firstCut) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv }",
-    "replace": "if (false) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv }",
+    "find": "if (firstCut) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv; cur = evalW() }",
+    "replace": "if (false) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv; cur = evalW() }",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "first stage cut"
+    ]
+  },
+  {
+    "id": "ls11-first-cap-check-greedy-off",
+    "file": "src/main/world/refine.ts",
+    "find": "            if (firstSteps + w > FIRST) { firstCut = true; break grow }\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "first stage cut"
+    ]
+  },
+  {
+    "id": "ls11-first-cap-check-eval-off",
+    "file": "src/main/world/refine.ts",
+    "find": "if (firstStage) { if (firstSteps + w > FIRST) { firstCut = true; return CUT_KEY } firstSteps += w }",
+    "replace": "if (firstStage) { firstSteps += w }",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "first stage cut"
+    ]
+  },
+  {
+    "id": "ls11-first-cap-overrun",
+    "file": "src/main/world/refine.ts",
+    "find": "            if (firstSteps + w > FIRST) { firstCut = true; break grow }\n            ticks += w; firstSteps += w\n",
+    "replace": "            ticks += w; firstSteps += w\n            if (firstSteps > FIRST) { firstCut = true; break grow }\n",
     "tests": [
       "tests/electron/ls11Tie.test.ts",
       "-t",

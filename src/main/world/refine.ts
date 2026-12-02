@@ -107,11 +107,18 @@ export interface CapResult {
   finalIllegal: number
 }
 
-/** Step cap of the first stage (firstRepair), greedy evaluations and descent evaluations together. */
-export const FIRST_STEPS = 20_000
+/**
+ * Step cap of the first stage (firstRepair), greedy evaluations and descent evaluations together. The stage stops before
+ * an evaluation that would take it past the cap, so it never runs more. The cap holds the worst first stage the code
+ * allows to 300 ms on low-end hardware (three times the slowest CI runner): draw 8/147, the corpus's longest, ran 8,623
+ * steps in 60.8 ms on the Windows runner, and 100 ms / (60.8 ms / 8,623 steps) = 14,182 steps. No draw reaches it.
+ */
+export const FIRST_STEPS = 14_182
 
 /** Weight of one evaluation over a region of n atoms. */
 const evalWeight = (n: number): number => Math.ceil(n / 32)
+/** What evalW returns for an evaluation the first stage's cap stopped: never read, as the stage ends at once. */
+const CUT_KEY: Key5 = [Infinity, Infinity, Infinity, Infinity, Infinity]
 
 const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0)
 const less = (x: readonly number[], y: readonly number[]): boolean => {
@@ -413,9 +420,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
           // step count then bounds this loop's work too (a building with no neighbour costs one pass, not one per atom).
           if (!dests.size || !conn(here.filter((x) => x !== i))) continue
           for (const h of dests) {
-            // A candidate evaluation costs what a descent evaluation costs; the first stage stops past its cap.
+            // A candidate evaluation costs what a descent evaluation costs; the first stage stops before one would pass its cap.
+            if (firstSteps + w > FIRST) { firstCut = true; break grow }
             ticks += w; firstSteps += w
-            if (firstSteps > FIRST) { firstCut = true; break grow }
             const t = new Map(mv)
             t.set(i, roots[h])
             const k = keyOf([...t], reg)
@@ -444,7 +451,10 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       const regFixed = new Map(reg.map((g) => [g, gfixed[g]]))
       const movesNow = (): Move[] => mova.filter((a) => where.get(a) !== home.get(a)).map((a): Move => [a, roots[at(a)]])
       const evalW = (): Key5 => {
-        { const w = evalWeight(RAr.length); lsSteps += w; ticks += w; if (inKicks) gsteps += w; if (firstStage) { firstSteps += w; if (firstSteps > FIRST) firstCut = true } }
+        const w = evalWeight(RAr.length)
+        // In the first stage, an evaluation that would pass the cap is not run: the stage is cut, and the caller drops the key.
+        if (firstStage) { if (firstSteps + w > FIRST) { firstCut = true; return CUT_KEY } firstSteps += w }
+        lsSteps += w; ticks += w; if (inKicks) gsteps += w
         const sz = new Map(reg.map((g) => [g, 0])), ff = new Map(reg.map((g): [number, Map<number, number>] => [g, new Map()]))
         for (const a of RAr) { const g = at(a); sz.set(g, req(sz.get(g)) + msz[a]); const m = req(ff.get(g)); for (const [f, v] of req(fam.get(a))) m.set(f, (m.get(f) ?? 0) + v) }
         let capFail = 0, viol = 0, short = 0
@@ -479,10 +489,11 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         if (!rest.length || !conn(rest)) return []
         return [...ds]
       }
-      // The stage was cut before this cluster's descent could start: its first map is the greedy state. The full pass goes
-      // on from that same map (kicks, then the exact search), so it starts from exactly what firstRepair showed.
-      if (firstCut) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv }
-      let cur = evalW()
+      // The stage was cut before this cluster's descent could start, or its first evaluation would pass the cap: its first
+      // map is the greedy state. The full pass goes on from that same map (kicks, then the exact search), so it starts from
+      // exactly what firstRepair showed; its own first evaluation runs outside the stage.
+      let cur = firstCut ? CUT_KEY : evalW()
+      if (firstCut) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv; cur = evalW() }
       if (ticks >= nextYield) { pace(); yield }
       function* descend(): Gen<void> {
         for (let it = 0; it < 200 && (!inKicks || !overTotal()); it++) {
