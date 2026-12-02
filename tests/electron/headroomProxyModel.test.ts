@@ -10,6 +10,7 @@ import type { WireStats } from '../../src/main/headroomProxy/wireCompress'
 import {
   recordProxyResult, currentModelTotals, resetProxyLedger, resetProxyCounters, loadProxyBaseFromDisk, saveProxyTotalsToDisk,
 } from '../../src/main/headroomProxy/proxyLedger'
+import { offMainFiles } from '../../src/main/offMainFiles'
 
 // A partial tally, as a child older than the app sends: the ledger reads every absent counter as 0.
 const stats = { trBlocks: 0, trOrigChars: 0, trCompChars: 0, images: 0, imgOrigBytes: 0, imgCompBytes: 0 } as unknown as WireStats
@@ -64,7 +65,10 @@ describe('the model of every request', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tp-bymodel-'))
     recordProxyResult(result('sonnet', { input_tokens: 4, output_tokens: 6 }))
     saveProxyTotalsToDisk(dir)
-    for (let i = 0; i < 50 && !readFileSafe(join(dir, 'proxy-totals.json')).includes('byModel'); i++) await new Promise((r) => setTimeout(r, 20))
+    // The save goes through offMainFiles (a real mkdir and write on the thread pool): wait for that queue under
+    // the folder to drain, not for a poll of about 1 s that could give up quietly on a slow disk (FLAKES R13b).
+    await offMainFiles.idleUnder(dir)
+    expect(readFileSafe(join(dir, 'proxy-totals.json'))).toContain('byModel')
     resetProxyLedger()
     loadProxyBaseFromDisk(dir)
     recordProxyResult(result('sonnet', { output_tokens: 1 }))

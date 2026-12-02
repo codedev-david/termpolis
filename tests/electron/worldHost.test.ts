@@ -1603,8 +1603,10 @@ describe('createWorldHost cloneSource / cancelClone', () => {
 
   describe('access, sign-in and background updates', () => {
     const VALUE = 'neutral-value-1'
-    // A token run stats the askpass file at the start of its run, on the libuv pool, so one timer turn is
-    // not always enough under load: each tick here also lets two stats of that file go through.
+    // A token run stats the askpass file at the start of its run, on the libuv pool. Each tick here also lets
+    // two stats of that file go through, but that is only a likelihood: every wait for a run to START uses
+    // pending()'s started(n) signal, and tick()/settle() remain only where a machine run (no IO) is let in or
+    // in front of a check that something did not happen.
     const tick = async (): Promise<void> => {
       for (let i = 0; i < 2; i++) {
         await stat(join(dir, 'askpass.sh')).catch(() => undefined)
@@ -1629,22 +1631,38 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       await h.send({ kind: 'init', userDataPath: '/ud', labelling: true, askpassPath: p })
       return p
     }
-    /** A cloneRepo that records each run and waits until the test releases it. */
+    /**
+     * A cloneRepo that records each run and waits until the test releases it. `started(n)` resolves once the
+     * n-th run has reached cloneRepo: a token run gets there only after a real stat of the askpass file on the
+     * libuv pool, so a test that needs a run to have started waits on this signal, never on a count of turns
+     * (FLAKES R13b). tick() and settle() stay only in front of checks that a run did NOT start (a cancelled or
+     * timed-out waiter answers without the stat, so nothing real is pending there).
+     */
     const pending = (extra: WorldHostDeps = {}) => {
       const runs: (LoginRun | undefined)[] = []
       const timeouts: (number | undefined)[] = []
       const releases: ((r: CloneResult | Error) => void)[] = []
+      const waiters: { n: number; wake: () => void }[] = []
+      const started = (n: number): Promise<void> =>
+        new Promise<void>((wake) => {
+          if (runs.length >= n) wake()
+          else waiters.push({ n, wake })
+        })
       const h = harness({
         ...extra,
         cloneRepo: (_u, _r, d, run) => {
           runs.push(run)
           timeouts.push(d.timeoutMs)
+          for (const w of waiters.splice(0)) {
+            if (runs.length >= w.n) w.wake()
+            else waiters.push(w)
+          }
           return new Promise<CloneResult>((resolve, reject) => {
             releases.push((r) => (r instanceof Error ? reject(r) : resolve(r)))
           })
         }
       })
-      return { h, runs, timeouts, releases }
+      return { h, runs, timeouts, releases, started }
     }
 
     it('maps each access to the right run', async () => {
@@ -1772,7 +1790,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('a token request during a running machine run waits for it, then git sees the token run', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await initWithAskpass(h)
       const a = call(h.send, 1, 'updateSource', [URL1, undefined, 'machine'])
       await tick()
@@ -1781,7 +1799,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       expect(runs).toEqual([{ mode: 'machine', interactive: false }])
       releases[0]({ ok: false, error: 'needs sign-in', needsLogin: { host: 'github.com', helper: true } })
       await a
-      for (let i = 0; i < 5 && runs.length < 2; i++) await tick()
+      await started(2)
       expect(runs).toEqual([{ mode: 'machine', interactive: false }, { mode: 'token', value: VALUE }])
       releases[1]({ ok: true, root: '/r', changed: true })
       await b
@@ -1789,7 +1807,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('an interactive sign-in during a background update is a second, interactive run, even if the first fails', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await h.init()
       const a = call(h.send, 1, 'updateSource', [URL1, undefined, 'machine'])
       await tick()
@@ -1798,7 +1816,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       expect(runs).toHaveLength(1)
       releases[0](new Error('boom'))
       await a
-      for (let i = 0; i < 5 && runs.length < 2; i++) await tick()
+      await started(2)
       expect(runs).toEqual([{ mode: 'machine', interactive: false }, { mode: 'machine', interactive: true }])
       releases[1]({ ok: true, root: '/r', changed: true })
       await b
@@ -1945,7 +1963,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('a request queued after a cancel still runs normally', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await initWithAskpass(h)
       const a = call(h.send, 1, 'updateSource', [URL1, undefined, 'machine'])
       await tick()
@@ -1956,6 +1974,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       await tick()
       releases[0]({ ok: false, error: CANCELLED_MESSAGE })
       await Promise.all([a, b])
+      await started(2)
       await settle()
       expect(resultOf(h, 2)).toMatchObject({ ok: true, result: { ok: false, error: CANCELLED_MESSAGE } })
       expect(runs).toEqual([{ mode: 'machine', interactive: false }, { mode: 'token', value: VALUE }])
@@ -1997,7 +2016,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
 
     it('a queued run gets only the time its wait left; a fresh run gets the full time', async () => {
       let clock = 1_000
-      const { h, runs, timeouts, releases } = pending({ now: () => clock })
+      const { h, runs, timeouts, releases, started } = pending({ now: () => clock })
       await initWithAskpass(h)
       const a = call(h.send, 1, 'updateSource', [URL1, undefined, 'machine'])
       await tick()
@@ -2006,7 +2025,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       clock += 60_000
       releases[0]({ ok: true, root: '/r', changed: false })
       await a
-      await settle()
+      await started(2)
       expect(runs).toEqual([{ mode: 'machine', interactive: false }, { mode: 'token', value: VALUE }])
       expect(timeouts).toEqual([CLONE_TIMEOUT_MS, CLONE_TIMEOUT_MS - 60_000])
       releases[1]({ ok: true, root: '/r', changed: true })
@@ -2016,13 +2035,14 @@ describe('createWorldHost cloneSource / cancelClone', () => {
 
     it('waits add up across re-queues: token, machine, token times out with no git of its own', async () => {
       let clock = 1_000
-      const { h, runs, timeouts, releases } = pending({ now: () => clock })
+      const { h, runs, timeouts, releases, started } = pending({ now: () => clock })
       await initWithAskpass(h)
       const a = call(h.send, 1, 'cloneSource', [URL1, undefined, { mode: 'token', value: VALUE }])
       await tick()
       const b = call(h.send, 2, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
       const c = call(h.send, 3, 'cloneSource', [URL1, undefined, { mode: 'token', value: 'neutral-value-2' }])
       await tick()
+      await started(1)
       // A takes 200 s; B starts, C queues again behind B
       clock += 200_000
       releases[0]({ ok: true, root: '/r', changed: true })
@@ -2045,13 +2065,14 @@ describe('createWorldHost cloneSource / cancelClone', () => {
 
     it('a call that re-queued still runs with the rest of its time when the waits stay short', async () => {
       let clock = 1_000
-      const { h, runs, timeouts, releases } = pending({ now: () => clock })
+      const { h, runs, timeouts, releases, started } = pending({ now: () => clock })
       await initWithAskpass(h)
       const a = call(h.send, 1, 'cloneSource', [URL1, undefined, { mode: 'token', value: VALUE }])
       await tick()
       const b = call(h.send, 2, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
       const c = call(h.send, 3, 'cloneSource', [URL1, undefined, { mode: 'token', value: 'neutral-value-2' }])
       await tick()
+      await started(1)
       clock += 10_000
       releases[0]({ ok: true, root: '/r', changed: true })
       await a
@@ -2059,7 +2080,7 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       clock += 20_000
       releases[1]({ ok: true, root: '/r', changed: true })
       await b
-      await settle()
+      await started(3)
       expect(runs).toEqual([
         { mode: 'token', value: VALUE },
         { mode: 'machine', interactive: true },
@@ -2072,13 +2093,14 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('a cancel in the first wait stops every waiter, the one that would have re-queued included', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await initWithAskpass(h)
       const a = call(h.send, 1, 'cloneSource', [URL1, undefined, { mode: 'token', value: VALUE }])
       await tick()
       const b = call(h.send, 2, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
       const c = call(h.send, 3, 'cloneSource', [URL1, undefined, { mode: 'token', value: 'neutral-value-2' }])
       await tick()
+      await started(1)
       await call(h.send, 4, 'cancelClone', [URL1])
       expect(resultOf(h, 4)).toMatchObject({ ok: true, result: true })
       releases[0]({ ok: false, error: CANCELLED_MESSAGE })
@@ -2090,13 +2112,14 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('a cancel while a re-queued call waits a second time stops it too', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await initWithAskpass(h)
       const a = call(h.send, 1, 'cloneSource', [URL1, undefined, { mode: 'token', value: VALUE }])
       await tick()
       const b = call(h.send, 2, 'cloneSource', [URL1, undefined, { mode: 'machine' }])
       const c = call(h.send, 3, 'cloneSource', [URL1, undefined, { mode: 'token', value: 'neutral-value-2' }])
       await tick()
+      await started(1)
       releases[0]({ ok: true, root: '/r', changed: true })
       await a
       await settle()
@@ -2119,12 +2142,13 @@ describe('createWorldHost cloneSource / cancelClone', () => {
     })
 
     it('an identical request still joins; an open joining a silent run turns its progress on', async () => {
-      const { h, runs, releases } = pending()
+      const { h, runs, releases, started } = pending()
       await initWithAskpass(h)
       const a = call(h.send, 1, 'cloneSource', [URL1, undefined, { mode: 'token', value: VALUE }])
       await tick()
       const b = call(h.send, 2, 'updateSource', [URL1, undefined, 'token', { mode: 'token', value: ` ${VALUE} ` }])
       await tick()
+      await started(1)
       expect(runs).toHaveLength(1)
       releases[0]({ ok: true, root: '/r', changed: true })
       await Promise.all([a, b])
@@ -2133,10 +2157,11 @@ describe('createWorldHost cloneSource / cancelClone', () => {
       await tick()
       const d = call(h.send, 4, 'cloneSource', [URL1, undefined, { mode: 'token', value: 'neutral-value-2' }])
       await tick()
+      await started(2)
       expect(runs).toHaveLength(2)
       releases[1]({ ok: true, root: '/r', changed: false })
       await c
-      for (let i = 0; i < 5 && runs.length < 3; i++) await tick()
+      await started(3)
       expect(runs[2]).toEqual({ mode: 'token', value: 'neutral-value-2' })
       releases[2]({ ok: true, root: '/r', changed: false })
       await d
