@@ -656,6 +656,10 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       const idleStats = idle.length ? `n=${idle.length} p50=${idle[Math.floor(idle.length / 2)].toFixed(1)} ms max=${idle[idle.length - 1].toFixed(1)} ms` : 'none'
       const summary = `samples=${n} (of ${r.down.length} keys, ${WARMUP_KEYS} warm-up) over ${r.runs.length} post-passes [${runs}], p50=${p50?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms; no pass running: ${idleStats}`
       console.log(`[typing while the post-pass runs] ${summary}`)
+      // Where the slow keys fall: each of the eight slowest, as its time into its pass (ms), its share of the pass, and its echo.
+      const slow = [...during].sort((x, y) => y.ms - x.ms).slice(0, 8)
+        .map((x) => `${(x.d - r.runs[x.run].start).toFixed(0)}ms(${((x.d - r.runs[x.run].start) / (r.runs[x.run].end - r.runs[x.run].start)).toFixed(2)})=${x.ms.toFixed(1)}`)
+      console.log(`[typing while the post-pass runs] slowest keys: ${slow.join(' ')}`)
       expect(n, `too few keys pressed during the post-passes: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
       expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
       expect(errors).toEqual([])
