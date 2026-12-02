@@ -223,9 +223,10 @@ describe('Claude Code: the whole switch (§7.2)', () => {
   describe.each([['powershell'], ['posix']] as const)('focus reports at a shell the agent left (%s)', (family) => {
     const left = (keys: string[]) => run(claude({ family, start: 'gone-quiet' }), {}, { assumeExited: true }, (t) => { for (const k of keys) t.userTypes(k) })
 
-    // pin: passes before the source half of the port, where no switch reads the last write; it guards that half against reading a
-    // focus report as a key on the line.
-    it('pin: switches after focus reports alone: out and in, in one write or two', async () => {
+    // Not a pin: before the port the switch typed a line clear (Esc in PowerShell, ^E^U in posix) ahead of the sacrificial Enter,
+    // so the first write is no Enter there (48604267 takes the clear out). The outcome half held before the port too, where no
+    // switch read the last write; it guards the port's lineHeld against reading a focus report as a key on the line (1ec60836).
+    it('switches after focus reports alone: out and in, in one write or two', async () => {
       for (const keys of [['\x1b[O\x1b[I'], ['\x1b[O', '\x1b[I']]) {
         const r = await left(keys)
         expect(r.outcome).toMatchObject({ kind: 'fresh', why: 'no-session' })
