@@ -23,9 +23,10 @@ import { exposesEchoNudgeProbe } from './testAgents'
  *
  * The hook is xterm's private WriteBuffer.handleUserInput, read here and nowhere else. It is looked up at each use; if
  * it is missing (an xterm upgrade moved it) or throws, the nudge does nothing and the write goes the normal way. The
- * unit tests call it on the installed xterm, so an upgrade that moves it fails CI. localStorage 'termpolis.echoNudge'
- * = '0' turns the nudge off, read at each write. Under the e2e flag TERMPOLIS_TEST_ECHO_NUDGE_PROBE the count of
- * nudges is readable as window.__termpolis_echo_nudge().
+ * three outcomes are counted apart: calls (the hook ran), missing (no hook, so no call) and failed (the hook threw),
+ * so neither a moved hook nor a changed one can pass as a call. The unit tests call it on the installed xterm, so an
+ * upgrade that moves it fails CI. localStorage 'termpolis.echoNudge' = '0' turns the nudge off, read at each write.
+ * Under the e2e flag TERMPOLIS_TEST_ECHO_NUDGE_PROBE the counts are readable on window (see exposeCounters).
  */
 
 /** The biggest chunk the nudge parses at once: a key's echo, a prompt redraw, not a burst of output. */
@@ -53,18 +54,35 @@ export interface EchoNudge {
   data: (data: string) => void
   /** A live-output chunk is about to be handed to term.write. */
   beforeWrite: (chunk: string) => void
-  /** How many times this nudge has set xterm's flag. */
-  readonly fired: number
+  /** How many times this nudge has set xterm's flag (the hook ran). */
+  readonly calls: number
+  /** How many credits found no hook to call (an xterm without WriteBuffer.handleUserInput). */
+  readonly missing: number
+  /** How many times the hook threw. */
+  readonly failed: number
 }
 
-let totalFired = 0
+/** Every nudge in this renderer, by outcome. */
+export interface EchoNudgeOutcomes {
+  calls: number
+  missing: number
+  failed: number
+}
+
+const totals: EchoNudgeOutcomes = { calls: 0, missing: 0, failed: 0 }
 
 /**
- * E2E only (TERMPOLIS_TEST_ECHO_NUDGE_PROBE=1, ferried by the preload like the world probe): the nudges fired in this
- * renderer, as window.__termpolis_echo_nudge(). A normal run never puts it on window.
+ * E2E only (TERMPOLIS_TEST_ECHO_NUDGE_PROBE=1, ferried by the preload like the world probe): the nudges set in this
+ * renderer as window.__termpolis_echo_nudge(), and all three outcomes as window.__termpolis_echo_nudge_outcomes().
+ * A normal run never puts either on window.
  */
-function exposeCounter(): void {
-  ;(window as unknown as { __termpolis_echo_nudge?: () => number }).__termpolis_echo_nudge = () => totalFired
+function exposeCounters(): void {
+  const w = window as unknown as {
+    __termpolis_echo_nudge?: () => number
+    __termpolis_echo_nudge_outcomes?: () => EchoNudgeOutcomes
+  }
+  w.__termpolis_echo_nudge = () => totals.calls
+  w.__termpolis_echo_nudge_outcomes = () => ({ calls: totals.calls, missing: totals.missing, failed: totals.failed })
 }
 
 /** xterm's "the next write is user input" hook, bound to its write buffer, or null when it is not there. */
@@ -85,8 +103,12 @@ export function createEchoNudge(term: unknown, opts: EchoNudgeOptions = {}): Ech
   let armedAt = Number.NEGATIVE_INFINITY
   let lastKeyAt = Number.NEGATIVE_INFINITY
   let credits = 0
-  let fired = 0
-  if (exposesEchoNudgeProbe()) exposeCounter()
+  const mine: EchoNudgeOutcomes = { calls: 0, missing: 0, failed: 0 }
+  const count = (k: keyof EchoNudgeOutcomes): void => {
+    mine[k]++
+    totals[k]++
+  }
+  if (exposesEchoNudgeProbe()) exposeCounters()
   return {
     keyDown: (e) => {
       if (e.type !== 'keydown' || MODIFIER_KEYS.has(e.key) || !trusted(e)) return
@@ -106,17 +128,26 @@ export function createEchoNudge(term: unknown, opts: EchoNudgeOptions = {}): Ech
       if (chunk.length > NUDGE_MAX_CHARS || !enabled()) return
       credits--
       const hook = readUserInputHook(term)
-      if (!hook) return
+      if (!hook) {
+        count('missing')
+        return
+      }
       try {
         hook()
-        fired++
-        totalFired++
       } catch {
-        // the write goes xterm's normal way
+        count('failed') // the write goes xterm's normal way
+        return
       }
+      count('calls')
     },
-    get fired() {
-      return fired
+    get calls() {
+      return mine.calls
+    },
+    get missing() {
+      return mine.missing
+    },
+    get failed() {
+      return mine.failed
     },
   }
 }
