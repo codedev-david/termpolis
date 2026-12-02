@@ -1,0 +1,84 @@
+// ls11: the building-cap post-pass reaches the referee's answer, and never ends worse than where it started.
+// Keys are [capFail, viol, short, files, atoms]: a building over the cap, anchors the R rule leaves failing, the files
+// short of R, then the files and atoms moved. Lower is better, field by field (ls11-design.md, sections 1 and 5).
+import { describe, expect, it } from 'vitest'
+import { groupProject } from '../../src/main/world/group'
+import { FIRST_STEPS, firstRepair, refineSync, type CapInput } from '../../src/main/world/refine'
+import { drawOf, keyAtMost } from './ls11Draws'
+
+const inputOf = (k: number, d: number): CapInput => {
+  const { snap, bounds } = drawOf(k, d)
+  const cap = groupProject(snap, bounds).cap
+  if (!cap) throw new Error(`draw ${k}/${d} has nothing to repair`)
+  return cap.input
+}
+const key5 = (k: readonly number[]): number[] => k.slice(0, 5)
+
+describe('ls11 post-pass against the referee (ls11Tie)', () => {
+  // The three draws where the old engine stopped above the MILP: a tie at the best key that only the tie probe finds.
+  it.each([
+    [7, [0, 2, 6, 20, 9]],
+    [63, [0, 2, 6, 18, 8]],
+    [109, [0, 1, 4, 28, 12]],
+  ])('draw 8/%i reaches the MILP key', (d, milp) => {
+    const r = refineSync(inputOf(8, d))
+    expect(key5(r.finalKey)).toEqual(milp)
+    expect(r.guard).toBe(0)
+  }, 120_000)
+})
+
+describe('ls11 root cause: a pass never ends worse than its first map', () => {
+  it('draw 8/38: a building split at the start takes no atom that adds a piece, and the pass keeps its first key', () => {
+    // The old rule let descent grow building 15 around a detached atom the exact search could not keep; the W1 answer then
+    // replaced the incumbent and ended one failing anchor worse (0,2,10,11,5), which only the whole-map guard caught.
+    const r = refineSync(inputOf(8, 38))
+    expect(keyAtMost(r.finalKey, r.firstKey)).toBe(true)
+    expect(key5(r.finalKey)).toEqual([0, 2, 10, 11, 4])
+    expect(r.guard).toBe(0)
+  }, 120_000)
+
+  it('draw 8/20: the receiver may stay split, so the over-cap building is repaired', () => {
+    // A strict receiver (every building that takes an atom must end connected) keeps a building over 32 here.
+    const r = refineSync(inputOf(8, 20))
+    expect(r.finalKey[0]).toBe(0)
+    expect(key5(r.finalKey)).toEqual([0, 0, 0, 28, 14])
+    expect(r.guard).toBe(0)
+  }, 120_000)
+
+  it('draw 8/69 ends at its first key with no guard', () => {
+    const r = refineSync(inputOf(8, 69))
+    expect(key5(r.finalKey)).toEqual(key5(r.firstKey))
+    expect(r.guard).toBe(0)
+  }, 120_000)
+
+  it('the whole-map guard: under the old rule 8/38 ends worse, and the guard puts the first map back', () => {
+    // The product never turns these rules off; the switches exist so the guard has a case where it must fire.
+    const input = inputOf(8, 38)
+    const old = { noSplit: false, escalate: false }
+    const r = refineSync(input, old)
+    expect(r.guard).toBe(1)
+    expect(key5(r.firstKey)).toEqual([0, 2, 10, 11, 4])
+    expect(key5(r.finalKey)).toEqual(key5(r.firstKey))
+    expect(r.moves).toEqual(firstRepair(input, old).moves)
+  }, 120_000)
+
+  it('the first stage alone is the first map the pass starts from', () => {
+    const input = inputOf(8, 38)
+    const f = firstRepair(input)
+    expect(f.firstSteps).toBeLessThanOrEqual(FIRST_STEPS)
+    expect(key5(f.finalKey)).toEqual(key5(refineSync(input).firstKey))
+  }, 120_000)
+
+  it.each([200, 1000, 4000])('a first stage cut at %i steps stops there, and the pass starts from the cut map', (c) => {
+    // 8/147's first stage takes about 8,600 steps, so each cap here cuts it (no draw of this tree reaches 20,000).
+    const input = inputOf(8, 147)
+    const f = firstRepair(input, { firstCap: c })
+    const w = Math.ceil(input.fixed.length / 32)
+    expect(f.firstSteps).toBeGreaterThan(c)
+    expect(f.firstSteps).toBeLessThanOrEqual(c + w)
+    const r = refineSync(input, { firstCap: c })
+    expect(r.firstKey).toEqual(f.finalKey)
+    expect(r.firstSteps).toBe(f.firstSteps)
+    expect(keyAtMost(r.finalKey, r.firstKey)).toBe(true)
+  }, 300_000)
+})

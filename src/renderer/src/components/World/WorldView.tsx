@@ -57,6 +57,7 @@ import { LEGEND_CHIP_RESERVE, LEGEND_RESERVE, legendDefaultOpen, legendReserveFr
 import { ASK_BOTTOM_PX, ASK_SLOT_MAX_HEIGHT, ASK_SLOT_WIDTH, askReserve, cardMaxHeight, cardMeetsLegend, cardReserve, noticeBox, UiScaleContext, useUiScale, worldPaneStyle } from './worldPane'
 import type { WorldPaneOverlay } from './worldPane'
 import { rightInset } from '../../world/engine/viewMath'
+import { regroupFollow } from '../../world/engine/createWorldViewer'
 import { tourStopText, type TourStop } from '../../world/engine/cards'
 import type { AskPlayer } from './useWorldAsk'
 import type { CardTour } from './WorldCard'
@@ -174,6 +175,15 @@ const hasPart = (d: WorldDoc, id: string): boolean =>
   d.buildings.some((b) => b.id === id) || d.externals.some((x) => x.id === id) || d.edges.some((e) => e.id === id) || d.districts.some((x) => x.id === id)
 
 const partCard = (d: WorldDoc, id: string): string | null => buildingCard(d, id) || edgeCard(d, id) || null
+
+/** The files a world's buildings draw, as one comparable string (code-unit order). */
+const filesOf = (d: WorldDoc): string => d.buildings.flatMap((b) => b.members).sort().join('\n')
+/**
+ * Whether `next` can be a regroup of `prev` (ls11): the same project, drawing the same files. A regroup moves files
+ * between buildings and never adds or drops one, so a world with other files is no regroup of the one shown.
+ */
+const regroupOf = (prev: WorldDoc, next: WorldDoc): boolean =>
+  prev.projectKey === next.projectKey && prev.provisional !== true && filesOf(prev) === filesOf(next)
 /**
  * The ids a tour stop or an answer names that the 2D map shows: a part the world has, and a district with its
  * buildings (as the 3D map lights them); an id the world no longer has is dropped (A11Y Y2).
@@ -259,6 +269,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [tour2d, setTour2d] = useState<{ stops: Tour['steps']; i: number; title?: string } | null>(null)
   const tour2dRef = useRef(tour2d)
   tour2dRef.current = tour2d
+  /** A tour plays, on the 3D map (a stop shown) or the 2D map: a regrouped world waits for it to end (ls11). */
+  const touringRef = useRef(false)
+  touringRef.current = tourStop3d !== null || tour2d !== null
   // A 3D tour's stop is forgotten when the 2D map takes over (the graphics lost, a switch): the 3D map's tour stopped,
   // so the stop is not said again when the graphics come back (A11Y fix round 1).
   useEffect(() => { if (flat) setTourStop3d(null) }, [flat])
@@ -395,6 +408,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
   const statusOnlyRef = useRef<WorldDoc | null>(null)
+  /**
+   * The docs the building-cap post-pass's pushes brought (ls11), each a regroup of the world shown when it came: the
+   * viewer draws them in place, held back while an answer, a tour or speech runs, and never moves the camera.
+   */
+  const regroupedDocsRef = useRef(new WeakSet<WorldDoc>())
   /** Tours waiting for the complete world to be shown (askLink.whenComplete): let go when the pane's doc is no first map. */
   const completeWaitersRef = useRef<Array<() => void>>([])
   /** Lets every waiting tour go (each then checks whether the pane is still on its world). */
@@ -413,6 +431,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       askBusyRef.current = b
       const held = heldDocRef.current
       if (b || held === null) return
+      // A regrouped world waits for a tour still under way too: the tour's end lets it go (below).
+      if (touringRef.current && regroupedDocsRef.current.has(held)) return
       heldDocRef.current = null
       if (!mountedRef.current) return
       setError(null)
@@ -611,7 +631,22 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
           // so it skips the wait only when its parts are the ones shown (fix round 2, N1).
           const shown = docRef.current
           const statusOnly = e.statusOnly === true && shown !== null && sameParts(shown, got)
-          if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || heldDocRef.current !== null)) { heldDocRef.current = got; return }
+          // A regrouped world (ls11) is drawn in place, and waits like any newer world while an answer or speech runs,
+          // and also while a tour plays. It stays a regroup only while every world held back is one too (a held
+          // ordinary world brings other changes, so the newest loads as an ordinary world then). A status-only world
+          // landing while a regroup is held is that regroup with new status: it is held, and loads, as one.
+          const held = heldDocRef.current
+          const heldIsRegroup = held !== null && regroupedDocsRef.current.has(held)
+          const regrouped =
+            (e.regrouped === true || (e.statusOnly === true && heldIsRegroup)) &&
+            shown !== null &&
+            regroupOf(shown, got) &&
+            (held === null || heldIsRegroup)
+          if (regrouped) regroupedDocsRef.current.add(got)
+          if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || held !== null)) { heldDocRef.current = got; return }
+          if (regrouped && touringRef.current) { heldDocRef.current = got; return }
+          // A world loading now replaces one held for a tour.
+          heldDocRef.current = null
           if (statusOnly) statusOnlyRef.current = got
           setError(null)
           setDoc(got)
@@ -789,9 +824,23 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     // A status-only world (late CI) is restyled in place, when the viewer finds its parts are the ones it holds.
     const statusOnly = statusOnlyRef.current === doc
     statusOnlyRef.current = null
-    if (held !== null && held.projectKey === doc.projectKey) viewer.load(doc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}) })
-    else viewer.load(doc)
+    // A regrouped world (ls11) is drawn in place: the camera, the open building and the selection stay.
+    const regrouped = regroupedDocsRef.current.has(doc)
+    if (held !== null && held.projectKey === doc.projectKey) {
+      viewer.load(doc, { animateFrom: held, ...(statusOnly ? { statusOnly: true as const } : {}), ...(regrouped ? { regrouped: true as const } : {}) })
+    } else viewer.load(doc)
   }, [viewer, doc])
+
+  // A regrouped world held back while a tour played (above) loads once the tour ended, unless an answer still runs
+  // (its end lets it go then, askLink.setBusy).
+  useEffect(() => {
+    if (tourStop3d !== null || tour2d !== null || askBusyRef.current) return
+    const held = heldDocRef.current
+    if (held === null || !regroupedDocsRef.current.has(held)) return
+    heldDocRef.current = null
+    setError(null)
+    setDoc(held)
+  }, [tourStop3d, tour2d])
 
   // The e2e probe (only under the test flag), while the viewer holds the world the pane shows. While another world
   // loads, the viewer still holds the last one, paused under the loading screen: a probe up then answered for a world
@@ -809,6 +858,20 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // A tour waiting for the complete world (whenComplete) goes once the doc is no first map: it was loaded just above.
   useEffect(() => {
     if (doc?.provisional !== true) releaseWaiters()
+  }, [doc])
+
+  // A regrouped world (ls11) moves the 2D map's open card to the building or district that took most of its part's
+  // files, when its own is gone; any other newer world closes it then (just below).
+  const followDocRef = useRef<WorldDoc | null>(null)
+  useEffect(() => {
+    const prev = followDocRef.current
+    followDocRef.current = doc
+    const id = fallbackIdRef.current
+    if (prev === null || doc === null || id === null || prev.projectKey !== doc.projectKey || !regroupedDocsRef.current.has(doc)) return
+    if (doc.buildings.some((b) => b.id === id) || doc.districts.some((x) => x.id === id)) return
+    const kind = prev.buildings.some((b) => b.id === id) ? 'building' : prev.districts.some((x) => x.id === id) ? 'district' : null
+    const to = kind === null ? null : regroupFollow(prev, doc, id, kind)
+    if (to !== null) fallbackIdRef.current = to
   }, [doc])
 
   // In 2D the card is built from the doc: a newer world rebuilds the open one (or closes it when

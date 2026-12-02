@@ -139,6 +139,12 @@ export interface WorldUpdatedEvent {
   root: string; projectKey: string; error?: string
   /** The world changed test status only (CI's late answer, WP4b fix round 1, M6): the pane restyles the parts in place. */
   statusOnly?: true
+  /**
+   * The building-cap post-pass (ls11) regrouped the same structure: a few files moved between buildings, every other part
+   * stays. The pane loads it in place (held like any newer world while an answer, a tour or speech runs) and never moves
+   * the camera, the open building or the selection.
+   */
+  regrouped?: true
 }
 /** PENDING SIGN-OFF (WP4b F-R6): what a mapping the person stopped (world:compile-cancel) answers. */
 export const COMPILE_STOPPED_MESSAGE = 'Lumopolis stopped mapping this project.'

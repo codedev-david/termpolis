@@ -30,9 +30,11 @@ export interface StageFile {
  * import reader, the package reader, the service-name reader or the grouping rules (group.ts) change: a cache written by an
  * older version is then ignored and the next compile reads and groups every file afresh, so a detector
  * fix reaches worlds that already exist. 11: packages and apps can seed districts together,
- * package locks are excluded, and oversized reads are recorded.
+ * package locks are excluded, and oversized reads are recorded. 12 (ls11): kin families, the exact-tie rule
+ * and the building-cap repair change groupings, and the grouping now carries the repair's input and moves
+ * (`grouping.cap`), which the background post-pass (worldHost.ts, refine.ts) reads and replaces.
  */
-export const STAGE_CACHE_VERSION = 11
+export const STAGE_CACHE_VERSION = 12
 
 export interface StageCache {
   /** STAGE_CACHE_VERSION of the compiler that wrote it; any other value is no cache. */
@@ -67,6 +69,33 @@ function isBoundary(v: unknown): v is Boundary {
 
 const boundaries = (v: unknown): v is Boundary[] => Array.isArray(v) && v.every(isBoundary)
 
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
+const ints = (v: unknown): v is number[] => Array.isArray(v) && v.every(isInt)
+
+/**
+ * The building-cap repair a grouping carries (ls11): the solver's input and the moves applied to it. Every field
+ * the solver reads is checked for its element type, so a torn or hand-edited cap reads as no cache (a fresh
+ * compile) rather than reaching refine.ts as garbage. A move is an [atom, root] pair of building indices.
+ */
+function isGroupingCap(v: unknown): boolean {
+  if (!isObj(v) || typeof v.refined !== 'boolean' || !Array.isArray(v.moves)) return false
+  if (!v.moves.every((m) => Array.isArray(m) && m.length === 2 && isInt(m[0]) && isInt(m[1]))) return false
+  const i = v.input
+  return (
+    isObj(i) &&
+    Array.isArray(i.fixed) &&
+    i.fixed.every((x) => typeof x === 'boolean') &&
+    ints(i.kin) &&
+    ints(i.dist) &&
+    ints(i.bMin) &&
+    Array.isArray(i.adj) &&
+    i.adj.every((row) => Array.isArray(row) && row.every((e) => Array.isArray(e) && e.length === 2 && isInt(e[0]) && typeof e[1] === 'number' && Number.isFinite(e[1]))) &&
+    ints(i.owner) &&
+    ints(i.root) &&
+    strings(i.files)
+  )
+}
+
 function isStageFile(v: unknown): v is StageFile {
   return (
     isObj(v) &&
@@ -88,7 +117,8 @@ function isGrouping(v: unknown): v is Grouping {
     v.buildings.every(
       (b) => isObj(b) && isStr(b.id) && isStr(b.districtId) && isStr(b.name) && strings(b.members) && isStr(b.process) && boundaries(b.boundaries)
     ) &&
-    v.edges.every((e) => isObj(e) && isStr(e.from) && isStr(e.to) && boundaries(e.via))
+    v.edges.every((e) => isObj(e) && isStr(e.from) && isStr(e.to) && boundaries(e.via)) &&
+    (v.cap === undefined || isGroupingCap(v.cap))
   )
 }
 
