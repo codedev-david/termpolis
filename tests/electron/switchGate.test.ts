@@ -1319,12 +1319,23 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
     ['a shell that stops reading in the line', { shellCharMs: 40, shellStallsAfter: ECHO_PROBE_CHARS }, true, 'didnt-start'],
   ])('%s: each key refused in turn is the last that goes out, unauthorized', async (_name, over, sacrifice, full) => {
     const open = new FakeTerminal(claude(over))
+    // A live agent's box is typed at only after the switch typed the agent's exit into it (runAccountSwitch's agentHadUntil): every
+    // write before that went to the agent's box, not the shell's line (lineHeld, 1.63.4). Without that word the same line is held,
+    // and not one key goes out.
+    const had = (t: FakeTerminal): number | undefined => (over.start === 'idle' ? t.io().end('t1') : undefined)
+    if (over.start === 'idle') {
+      const blind = new FakeTerminal(claude(over))
+      const none = allowing(blind.io(), 't1', Infinity)
+      expect((await typeAtPrompt(blind.io(), 't1', 'posix', LINE, 0, Infinity, sacrifice, none, {})).outcome).toBe('held')
+      expect(blind.writes).toEqual([])
+      expect(none.asked).toBe(0)
+    }
     const all = allowing(open.io(), 't1', Infinity)
-    expect((await typeAtPrompt(open.io(), 't1', 'posix', LINE, 0, Infinity, sacrifice, all, {})).outcome).toBe(full)
+    expect((await typeAtPrompt(open.io(), 't1', 'posix', LINE, 0, Infinity, sacrifice, all, {}, had(open))).outcome).toBe(full)
     for (let n = 0; n < all.wrote; n++) {
       const t = new FakeTerminal(claude(over))
       const gate = allowing(t.io(), 't1', n)
-      expect((await typeAtPrompt(t.io(), 't1', 'posix', LINE, 0, Infinity, sacrifice, gate, {})).outcome, `key ${n}`).toBe('unauthorized')
+      expect((await typeAtPrompt(t.io(), 't1', 'posix', LINE, 0, Infinity, sacrifice, gate, {}, had(t))).outcome, `key ${n}`).toBe('unauthorized')
       expect(t.writes, `key ${n}`).toHaveLength(n)
     }
   })
@@ -1337,7 +1348,8 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
     const typing: SwitchGate & { asked: number } = { ...gate, async write(kind: string, data: string) { const ok = await gate.write(kind, data); io.write('t1', 'mine'); return ok } } as never
     Object.defineProperty(typing, 'left', { get: () => gate.left })
     Object.defineProperty(typing, 'wrote', { get: () => gate.wrote })
-    const r = await typeAtPrompt(io, 't1', 'posix', LINE, 0, Infinity, false, typing, {})
+    // Typed after the switch typed the agent's exit into its box (agentHadUntil), as the rows above.
+    const r = await typeAtPrompt(io, 't1', 'posix', LINE, 0, Infinity, false, typing, {}, io.end('t1'))
     expect(r.outcome).toBe('unauthorized')
     expect(r.left).toBe(gate.left)
     expect(gate.left).not.toBe('')
@@ -1857,6 +1869,9 @@ function world(seed: number, marks: 'hooked' | 'unhooked' | 'zsh' = 'hooked'): W
   const agentRedraw = (): void => emit(WIPE + 'Claude Code\r\n' + RULE + '\r\n❯ ' + box + '\r\n' + RULE + '\r\n' + FOOTER)
   // The agent's launch, then what it printed.
   emit(shellPrompt())
+  // The user's launch line, its Enter pressed once "claude" was echoed: the last write main records for the terminal (shellLine.ts),
+  // which records none of a switch's own (lineHeld, 1.63.4).
+  const launchEnterAt = raw.length + 'claude'.length
   emit('claude\r\n')
   accepted()
   const start: AgentStartRecord = { at: raw.length, commands: ['claude'], ...(rnd() < 0.3 ? { prompted: true as const } : {}), ...(rnd() < 0.5 ? { seenUpAt: 0 } : {}) }
@@ -1890,6 +1905,7 @@ function world(seed: number, marks: 'hooked' | 'unhooked' | 'zsh' = 'hooked'): W
     output: () => ({ raw, end: raw.length }),
     outputFrom: (_id, at) => raw.slice(at),
     end: () => raw.length,
+    lastWrite: () => ({ at: launchEnterAt, enter: true }),
     size: () => ({ cols: 80, rows: 24 }),
     sleep: async (ms) => {
       now += ms
