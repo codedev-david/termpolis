@@ -263,13 +263,13 @@ describe('idRenames: a building that keeps most of its files under a new id (FLO
     expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-old': 'b-b' })
   })
 
-  it('gives a previous id two new buildings take alike to the first of them', () => {
+  it('gives a previous id two new buildings take alike to the first of them, in whichever order they come', () => {
     const prev = doc({ buildings: [B('b-old', 'd', ['a.ts', 'b.ts', 'c.ts', 'd.ts'])] })
-    const g = grouping([
-      { id: 'b-two', districtId: 'd', members: ['c.ts', 'd.ts'] },
-      { id: 'b-one', districtId: 'd', members: ['a.ts', 'b.ts'] }
-    ])
-    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-old': 'b-one' })
+    const two = { id: 'b-two', districtId: 'd', members: ['c.ts', 'd.ts'] }
+    const one = { id: 'b-one', districtId: 'd', members: ['a.ts', 'b.ts'] }
+    for (const order of [[two, one], [one, two]]) {
+      expect(Object.fromEntries(idRenames(prev, grouping(order), noExt, orbKey))).toEqual({ 'b-old': 'b-one' })
+    }
   })
 
   it('moves a district whose id changed with most of its files, by the same rule', () => {

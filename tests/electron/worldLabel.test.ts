@@ -2870,6 +2870,62 @@ describe('FLOORSTAB: a file that stays keeps its floor when its building gains o
       ])
     })
 
+    it("a model floor's file the previous floors left on no floor stays on none", async () => {
+      const before: Before = { floors: [{ name: 'Core', tech: [], members: [P('alpha'), P('beta')] }], members: FOUR }
+      const said = [{ name: 'X', members: [P('alpha'), P('beta'), P('gamma')] }, { name: 'Y', members: [P('delta')] }]
+      expect(await label(FOUR, reply(said), before)).toEqual([{ name: 'X', tech: [], members: [P('alpha'), P('beta')] }])
+    })
+
+    it('a floor the model named, with tech, keeps its name and tech when it loses a file', () => {
+      const before: Before = {
+        floors: [
+          { name: 'Core', tech: ['React'], members: [P('alpha'), P('beta')] },
+          { name: 'Edge', tech: [], members: [P('gamma'), P('delta')] }
+        ],
+        members: FOUR
+      }
+      expect(fallbackFloors([P('alpha'), P('gamma'), P('delta')], before)).toEqual([
+        { name: 'Core', tech: ['React'], members: [P('alpha')] },
+        { name: 'Edge', tech: [], members: [P('gamma'), P('delta')] }
+      ])
+    })
+
+    it('a file a previous doc put on two floors stays on the first, and the second keeps its name', () => {
+      const three = [P('alpha'), P('beta'), P('gamma')]
+      const before: Before = {
+        floors: [
+          { name: 'First', tech: [], members: [P('alpha')] },
+          { name: 'Second', tech: [], members: three }
+        ],
+        members: three
+      }
+      expect(fallbackFloors([P('alpha'), P('beta')], before)).toEqual([
+        { name: 'First', tech: [], members: [P('alpha')] },
+        { name: 'Second', tech: [], members: [P('beta')] }
+      ])
+    })
+
+    it('a floor the code named that shrinks to one file is named again by the code', () => {
+      const before: Before = { floors: [{ name: 'alpha, beta', tech: [], members: [P('alpha'), P('beta')] }], members: [P('alpha'), P('beta')] }
+      expect(fallbackFloors([P('alpha')], before)).toEqual([{ name: 'alpha', tech: [], members: [P('alpha')] }])
+    })
+
+    it("a floor named again whose every name is taken is called by its file's path and a number", () => {
+      const before: Before = {
+        floors: [
+          { name: 'a, b', tech: [], members: ['a.ts', 'b.ts'] },
+          { name: 'a', tech: [], members: ['c.ts'] },
+          { name: 'a.ts', tech: [], members: ['d.ts'] }
+        ],
+        members: ['a.ts', 'b.ts', 'c.ts', 'd.ts']
+      }
+      expect(fallbackFloors(['a.ts', 'c.ts', 'd.ts'], before)).toEqual([
+        { name: 'a.ts (2)', tech: [], members: ['a.ts'] },
+        { name: 'a', tech: [], members: ['c.ts'] },
+        { name: 'a.ts', tech: [], members: ['d.ts'] }
+      ])
+    })
+
     it('with no reply for the building, its previous floors stay as they were, names and all', async () => {
       expect(await label(FOUR, async () => '{}', CORE_EDGE)).toEqual(CORE_EDGE.floors)
       expect(await label(FOUR, null, CORE_EDGE)).toEqual(CORE_EDGE.floors)
