@@ -1,5 +1,5 @@
 // answerFallback — main's fallback for the answer host (src/main/answerFallback.ts): the host's own handler over
-// in-process models, loaded on first use, with every paced piece waiting for a round.
+// in-process models (code loaded with main, models made on first use), every paced piece waiting for a round.
 import { describe, it, expect, vi, afterAll } from 'vitest'
 import type { AnswerHostReply } from '../../src/main/answerHost'
 

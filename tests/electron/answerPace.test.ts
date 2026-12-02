@@ -69,7 +69,7 @@ describe('answerPace', () => {
     expect(a.x.slices).toBe(1) // no timer, and no round, between pieces
   })
 
-  it('yield-always (main): a model alone waits a round between pieces, so the turn's other work runs between', async () => {
+  it("yield-always (main): a model alone waits a round between pieces, so the turn's other work runs between", async () => {
     setPaceYieldAlways(true)
     const a = writer('A')
     a.write('x'.repeat(2 * PIECE_CHARS + 100), () => log.push('done'))
