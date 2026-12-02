@@ -299,6 +299,10 @@ const noop = (): void => undefined
 /** A frame at 60 Hz, in ms: the pass interval the budgets are written for. */
 const FRAME_MS = 16
 
+// OPENHANG diag 3 (wip/openhang-diag3 only): the echo-path A/B toggle the spec sets per arm, and its per-key cap.
+const ECHO_CAP = 4096
+const echoFixOn = (): boolean => (globalThis as { __OPENHANG_ECHO_FIX?: boolean }).__OPENHANG_ECHO_FIX === true
+
 const byLeastRecentlyServed = (a: PaneState, b: PaneState): number => a.servedAt - b.servedAt || a.seq - b.seq
 
 export function createWriteScheduler(options: SchedulerOptions = {}): WriteScheduler {
@@ -317,6 +321,8 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
   let seq = 0
   let lastKeyAt = Number.NEGATIVE_INFINITY
   let typedId: string | undefined
+  // OPENHANG diag 3: chars the echo path may still hand over for the last key (reset to ECHO_CAP by each key).
+  let echoBudget = 0
   let armed = false
   let frameHandle: unknown = null
   let timerHandle: unknown
@@ -324,7 +330,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
 
   const counters = {
     ticks: 0, handoffs: 0, handedChars: 0, ackedChars: 0, fastPath: 0, rationedPasses: 0, timerTicks: 0, starveServes: 0,
-    ackTimeouts: 0, refusals: 0, drops: 0, keys: 0, discardedChars: 0,
+    ackTimeouts: 0, refusals: 0, drops: 0, keys: 0, discardedChars: 0, echoPath: 0,
   }
   const maxInflight: Record<PaneClass, number> = { focused: 0, visible: 0, hidden: 0 }
 
@@ -681,6 +687,27 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
       const now = clock.now()
       const typing = isTyping(now)
       const cls = classOf(p, typing)
+      // OPENHANG diag 3 (wip only; behind window.__OPENHANG_ECHO_FIX): the echo of a key just typed into THIS pane is
+      // handed to xterm in the IPC task that delivered it, whatever xterm has in flight, so it never waits for a
+      // tick (a frame, or a timer the page may be deferring). Narrow: the focused pane, a key typed into it within
+      // typingWindowMs (300 ms: a local echo takes a few ms, a remote shell's round trip up to a few hundred), no
+      // resize waiting on the pane, and at most ECHO_CAP chars per key, what is queued included. What is queued
+      // goes first, in order, in the same write. Anything bigger, or a flood, stays on the passes below.
+      if (
+        echoFixOn() && typing && typedId === p.id && cls === 'focused' && p.failures === 0 && p.waiters.length === 0 &&
+        p.queue.length + data.length <= echoBudget
+      ) {
+        echoBudget -= p.queue.length + data.length
+        accounted = true
+        counters.echoPath++
+        let out = data
+        if (p.queue.length > 0) {
+          p.queue.push(data)
+          out = p.queue.take(p.queue.length)
+        }
+        if (!handOver(p, out, now)) ensureTick()
+        return
+      }
       // The keystroke-echo path. The PTY echoes each typed char straight back, and an echo that waits for the
       // next frame is felt as lag. Any pane has it while nobody is typing (it is what the output throttle gave
       // every pane); while a key is going in only the terminal it went into does, because what another pane is
@@ -747,6 +774,7 @@ export function createWriteScheduler(options: SchedulerOptions = {}): WriteSched
     if (pane && classOf(pane, false) === 'hidden') return
     lastKeyAt = clock.now()
     typedId = id
+    echoBudget = ECHO_CAP
     counters.keys++
   }
 
