@@ -118,6 +118,8 @@ export interface WorldAppOptions {
   appPath?: string
   /** Added to the launch's arguments, e.g. the OF-3 capture's net-log (worldProbe.ts). */
   extraArgs?: string[]
+  /** Scripts run in the page before its own, from its first byte (e.g. world-gpu-stuck.spec.ts's stuck GPU). */
+  init?: string[]
 }
 
 export interface WorldApp {
@@ -152,6 +154,9 @@ export async function launchWorldApp(opts: WorldAppOptions = {}): Promise<WorldA
     env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1', ...opts.env },
     ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: { width: 1280, height: 800 } } } : {}),
   })
+  // Before the window exists (it opens a few seconds after the process starts), so the scripts are in the document
+  // from its first byte.
+  for (const content of opts.init ?? []) await app.context().addInitScript({ content })
   // From launch, so a load that never finishes still leaves the renderer's log behind (OF-3).
   recordRenderer(app)
   try {
