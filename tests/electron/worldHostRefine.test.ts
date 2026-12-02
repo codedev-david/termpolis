@@ -10,7 +10,7 @@ import type { GraphSnapshot } from '../../src/main/codeGraph'
 import type { StagedInput } from '../../src/main/world/compile'
 import type { CapInput, CapMove, CapResult } from '../../src/main/world/refine'
 import { STAGE_CACHE_VERSION, type StageCache } from '../../src/main/world/stageCache'
-import { createWorldHost, REFINE_TOTAL_STEPS, regroupedFiles, type WorldHostDeps, type WorldHostRequest, type WorldHostResponse } from '../../src/main/world/worldHost'
+import { createWorldHost, REFINE_TOTAL_STEPS, regroupedFiles, testHostDeps, type WorldHostDeps, type WorldHostRequest, type WorldHostResponse } from '../../src/main/world/worldHost'
 import type { WorldStore } from '../../src/main/world/worldStore'
 import type { Building, WorldDoc } from '../../src/shared/world/types'
 
@@ -104,7 +104,7 @@ function gate() {
  * `world.solved` what the solver returns after `world.slices` slices. `events` records each compile (with ` moves` for
  * one given capMoves) and each solve's first slice, in order.
  */
-function setup() {
+function setup(extra: Partial<WorldHostDeps> = {}) {
   const store = stagedStore()
   const g = gate()
   const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false }
@@ -133,6 +133,7 @@ function setup() {
     compileStaged: compileStaged as unknown as WorldHostDeps['compileStaged'],
     refineSteps: refineSteps as unknown as WorldHostDeps['refineSteps'],
     yieldSlice: g.yieldSlice,
+    ...extra,
   }
   const host = createWorldHost((m) => out.push(m), deps)
   const send = (m: WorldHostRequest): Promise<void> => host.handle(m)
@@ -297,6 +298,37 @@ describe('the building-cap post-pass (ls11)', () => {
     await s.compile('k3')
     await s.g.settle()
     expect(s.events).toEqual(['compile k3', 'solve k3', 'compile k3 moves'])
+  })
+})
+
+describe('the e2e post-pass delay (testHostDeps)', () => {
+  it('holds a pass before its first slice only under NODE_ENV=test with a positive TERMPOLIS_TEST_REFINE_DELAY_MS', () => {
+    expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_DELAY_MS: '8000' }).refineDelay).toBeTypeOf('function')
+    expect(testHostDeps({ NODE_ENV: 'production', TERMPOLIS_TEST_REFINE_DELAY_MS: '8000' })).toEqual({})
+    expect(testHostDeps({ TERMPOLIS_TEST_REFINE_DELAY_MS: '8000' })).toEqual({})
+    expect(testHostDeps({ NODE_ENV: 'test' })).toEqual({})
+    expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_DELAY_MS: '0' })).toEqual({})
+    expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_DELAY_MS: 'soon' })).toEqual({})
+  })
+
+  it('the delay resolves after the given time, and the pass waits for it before its first slice', async () => {
+    const d = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_DELAY_MS: '30' }).refineDelay as () => Promise<void>
+    const t0 = Date.now()
+    await d()
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(25)
+    let open: () => void = () => undefined
+    const held = new Promise<void>((r) => { open = r })
+    const s = setup({ refineDelay: () => held })
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    for (let i = 0; i < 10; i++) await tick()
+    // Held: no slice is waiting and the solver has not started.
+    expect(s.g.pending()).toBe(0)
+    expect(s.refineSteps).not.toHaveBeenCalled()
+    open()
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1 moves'])
+    expect(s.updated('k1')).toHaveLength(2)
   })
 })
 

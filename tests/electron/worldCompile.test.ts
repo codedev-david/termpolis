@@ -2245,3 +2245,59 @@ describe('message ports are called message ports, not TCP (WP-LOOK Task 9)', () 
     expect(kept.glossary.TCP).toBe(OLD)
   })
 })
+
+describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
+  // One folder of 80 files around one hub: the first map leaves a building past the 32-file cap, so the grouping carries
+  // the post-pass's input. The moves here are chosen by hand (compile.ts applies any moves solved for this structure):
+  // two buildings' only files move into a third, so both their ids go and one building takes both.
+  const STAR: Record<string, string> = { 'src/app/hub.ts': 'export const h = 1\n' }
+  const STAR_IMPORTS: Record<string, string[]> = {}
+  for (let i = 0; i < 80; i++) {
+    const f = `src/app/${['store', 'view', 'route'][i % 3]}${String(i).padStart(2, '0')}.ts`
+    STAR[f] = `export const v${i} = ${i}\n`
+    STAR_IMPORTS[f] = ['./hub']
+  }
+  STAR_IMPORTS['src/app/hub.ts'] = Object.keys(STAR).filter((f) => f !== 'src/app/hub.ts').map((f) => './' + f.slice(8, -3))
+  const note = { text: 'Owns the routing table', state: 'verified' as const, evidence: [{ kind: 'person' as const, ref: 'edited in Lumopolis' }] }
+
+  it('buildings the moves take away hand their saved notes to the one that took their files, and every saved id still points at a building', async () => {
+    const snap = snapOf(STAR, STAR_IMPORTS)
+    const first = await compileWorldStaged({ snap, projectKey: 'rg', head: HEAD, previous: null }, mkDeps(STAR, { glob: async () => [] }))
+    const cap = first.cache.grouping?.cap
+    expect(cap?.refined).toBe(false)
+    const input = cap!.input
+    const atomOf = (f: string): number => input.owner[input.files.indexOf(f)]
+    const homeOf = (d: WorldDoc, f: string) => d.buildings.find((b) => b.members.includes(f))!
+    const goneId = homeOf(first.doc, 'src/app/route77.ts').id
+    const gone2 = homeOf(first.doc, 'src/app/route74.ts').id
+    const keptId = homeOf(first.doc, 'src/app/store00.ts').id
+    expect(homeOf(first.doc, 'src/app/route77.ts').members).toEqual(['src/app/route77.ts'])
+    expect(homeOf(first.doc, 'src/app/route74.ts').members).toEqual(['src/app/route74.ts'])
+    // The person labelled three buildings; the open selection is one about to go.
+    const note2 = { ...note, text: 'Owns the second table' }
+    const stored: Record<string, (typeof note)[]> = { [goneId]: [note], [gone2]: [note2], [keptId]: [{ ...note, text: 'The first store' }] }
+    const copyAnnotations = vi.fn(async (_renames: Record<string, string>) => undefined)
+    const into = input.root[atomOf('src/app/store03.ts')]
+    const moves: [number, number][] = [[atomOf('src/app/route74.ts'), into], [atomOf('src/app/route77.ts'), into]]
+    const after = await compileWorldStaged(
+      { snap, projectKey: 'rg', head: HEAD, previous: first.doc, cache: first.cache, changed: [], reread: [], capMoves: moves },
+      mkDeps(STAR, { glob: async () => [], annotations: async () => stored, copyAnnotations })
+    )
+    expectValid(after.doc)
+    expect(after.cache.grouping?.cap?.refined).toBe(true)
+    const took = homeOf(after.doc, 'src/app/route77.ts')
+    expect(took.members).toEqual(expect.arrayContaining(['src/app/route74.ts', 'src/app/store03.ts']))
+    // Both buildings are gone, the selected one among them: their notes move to the one that took their files.
+    expect(after.doc.buildings.some((b) => b.id === goneId || b.id === gone2)).toBe(false)
+    expect(copyAnnotations.mock.calls).toHaveLength(1)
+    const carried = copyAnnotations.mock.calls[0][0]
+    expect(carried[goneId]).toBe(took.id)
+    expect(carried[gone2]).toBe(took.id)
+    expect(took.claims).toContainEqual(note)
+    expect(took.claims).toContainEqual(note2)
+    // Nothing saved is left pointing at no building: each id is still there, or is carried to one that is.
+    const ids = new Set(after.doc.buildings.map((b) => b.id))
+    for (const id of Object.keys(stored)) expect(ids.has(id) || ids.has(carried[id])).toBe(true)
+    expect(homeOf(after.doc, 'src/app/store00.ts').claims).toContainEqual({ ...note, text: 'The first store' })
+  }, 60_000)
+})

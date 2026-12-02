@@ -196,7 +196,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
   const CHAINB = opts.chainBudget ?? 3_000_000
   const KICKS = opts.kicks ?? 100
   const FIRST = opts.firstCap ?? FIRST_STEPS
-  const NOSPLIT = opts.noSplit ?? false, ESC = opts.escalate ?? false
+  const NOSPLIT = opts.noSplit ?? true, ESC = opts.escalate ?? true
   const nb = fixed.length
 
   const afiles: number[][] = Array.from({ length: nb }, () => [])
@@ -528,7 +528,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         firstStage = false
         firstMv = movesNow()
       }
-      if (firstOnly) return firstMv
+      if (firstOnly) return firstMv ?? movesNow()
       // Kicks (iterated descent): KICKS times, apply 1 to 4 random legal moves (cap ignored) to the best state and descend
       // again; keep the result only when it is better. The generator is seeded by the cluster, so the output is deterministic.
       let rng = 0x9e3779b9 ^ ((cs[0] * 2654435761) >>> 0)

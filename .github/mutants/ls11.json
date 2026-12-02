@@ -1,0 +1,369 @@
+[
+  {
+    "id": "ls11-rule-revert",
+    "file": "src/main/world/refine.ts",
+    "find": "const NOSPLIT = opts.noSplit ?? true, ESC = opts.escalate ?? true",
+    "replace": "const NOSPLIT = opts.noSplit ?? false, ESC = opts.escalate ?? false",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "root cause"
+    ]
+  },
+  {
+    "id": "ls11-nosplit-off",
+    "file": "src/main/world/refine.ts",
+    "find": "const NOSPLIT = opts.noSplit ?? true, ESC = opts.escalate ?? true",
+    "replace": "const NOSPLIT = opts.noSplit ?? false, ESC = opts.escalate ?? true",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "root cause"
+    ]
+  },
+  {
+    "id": "ls11-esc-off",
+    "file": "src/main/world/refine.ts",
+    "find": "const NOSPLIT = opts.noSplit ?? true, ESC = opts.escalate ?? true",
+    "replace": "const NOSPLIT = opts.noSplit ?? true, ESC = opts.escalate ?? false",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "narrow region"
+    ]
+  },
+  {
+    "id": "ls11-esc-exact-only",
+    "file": "src/main/world/refine.ts",
+    "find": "const resWorse = ESC && less(incK.slice(0, 5), keyOf(res.moves, reg2).slice(0, 5))",
+    "replace": "const resWorse = false",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "narrow region"
+    ]
+  },
+  {
+    "id": "ls11-strict-exact",
+    "file": "src/main/world/refine.ts",
+    "find": "bcomp[g] = Math.max(1, pieces(atomsIn[g]).length)",
+    "replace": "bcomp[g] = 1",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "root cause"
+    ]
+  },
+  {
+    "id": "ls11-cg-off",
+    "file": "src/main/world/refine.ts",
+    "find": "CLG = nbG",
+    "replace": "CLG = null",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "root cause"
+    ]
+  },
+  {
+    "id": "ls11-guard-off",
+    "file": "src/main/world/refine.ts",
+    "find": "const guard: 0 | 1 = less(firstKey, finalKey) ? 1 : 0",
+    "replace": "const guard: 0 | 1 = 0",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "whole-map guard"
+    ]
+  },
+  {
+    "id": "ls11-guard-keeps-final",
+    "file": "src/main/world/refine.ts",
+    "find": "status: 'ok', moves: movesFirst,",
+    "replace": "status: 'ok', moves: movesAll,",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "whole-map guard"
+    ]
+  },
+  {
+    "id": "ls11-total-off-by-one",
+    "file": "src/main/world/refine.ts",
+    "find": "if (gsteps > LIM) { totalHit = true; return true }",
+    "replace": "if (gsteps >= LIM) { totalHit = true; return true }",
+    "tests": [
+      "tests/electron/ls11Determinism.test.ts",
+      "-t",
+      "boundary"
+    ]
+  },
+  {
+    "id": "ls11-total-default",
+    "file": "src/main/world/refine.ts",
+    "find": "const LIM = opts.total ?? 500_000",
+    "replace": "const LIM = opts.total ?? 400_000",
+    "tests": [
+      "tests/electron/ls11Determinism.test.ts",
+      "-t",
+      "default cap"
+    ]
+  },
+  {
+    "id": "ls11-first-cap-default",
+    "file": "src/main/world/refine.ts",
+    "find": "export const FIRST_STEPS = 20_000",
+    "replace": "export const FIRST_STEPS = 200",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "first stage alone"
+    ]
+  },
+  {
+    "id": "ls11-first-cut-ignored",
+    "file": "src/main/world/refine.ts",
+    "find": "if (firstCut) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv }",
+    "replace": "if (false) { firstStage = false; firstMv = movesNow(); if (firstOnly) return firstMv }",
+    "tests": [
+      "tests/electron/ls11Tie.test.ts",
+      "-t",
+      "first stage cut"
+    ]
+  },
+  {
+    "id": "ls11-hascap-always",
+    "file": "src/main/world/group.ts",
+    "find": "const hasCap = refined || (first as CapResult).status === 'ok'",
+    "replace": "const hasCap = true",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "tolerates empty input"
+    ]
+  },
+  {
+    "id": "ls11-growth-start",
+    "file": "src/main/world/group.ts",
+    "find": "if (b === f || s === undefined || (s !== f && capMin[b] < capMin[s])) startOf.set(f, b)",
+    "replace": "if (s === undefined) startOf.set(f, b)",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "growth"
+    ]
+  },
+  {
+    "id": "ls11-repair-off",
+    "file": "src/main/world/group.ts",
+    "find": "const capMoves = opts.capMoves ? opts.capMoves.map(([a, r]): CapMove => [a, r]) : (first as CapResult).moves",
+    "replace": "const capMoves: CapMove[] = opts.capMoves ? opts.capMoves.map(([a, r]): CapMove => [a, r]) : []",
+    "tests": [
+      "tests/electron/worldGroup.test.ts",
+      "-t",
+      "ls11"
+    ]
+  },
+  {
+    "id": "refine-nocancel",
+    "file": "src/main/world/worldHost.ts",
+    "find": "return run.cancelled || removed.has(key) || (saved !== undefined && saved !== hash)",
+    "replace": "return removed.has(key) || (saved !== undefined && saved !== hash)",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-removed",
+    "file": "src/main/world/worldHost.ts",
+    "find": "return run.cancelled || removed.has(key) || (saved !== undefined && saved !== hash)",
+    "replace": "return run.cancelled || (saved !== undefined && saved !== hash)",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-new-structure",
+    "file": "src/main/world/worldHost.ts",
+    "find": "return run.cancelled || removed.has(key) || (saved !== undefined && saved !== hash)",
+    "replace": "return run.cancelled || removed.has(key)",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-same-moves",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (sameMoves(moves, cap.moves)) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-no-yield",
+    "file": "src/main/world/worldHost.ts",
+    "find": "        await yieldSlice()\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-no-queue",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (run.key !== key && !open) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "refine-other-structure-saved",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (out.cache?.grouping?.cap?.refined !== true || removed.has(key)) return",
+    "replace": "if (removed.has(key)) return",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "carry-overlap-off",
+    "file": "src/main/world/idMigration.ts",
+    "find": "    pairByOverlap(new Map(previous.buildings.map((b) => [b.id, b.members])), new Map(g.buildings.map((b) => [b.id, b.members])), out)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts",
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "carry-absorbed-off",
+    "file": "src/main/world/idMigration.ts",
+    "find": "if (best !== null) out.set(b.id, best)",
+    "replace": "if (false) out.set(b.id, best as string)",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts",
+      "tests/electron/worldHostRefine.test.ts",
+      "tests/electron/worldCompile.test.ts"
+    ]
+  },
+  {
+    "id": "carry-regroup-flag",
+    "file": "src/main/world/compile.ts",
+    "find": "const renames = previous ? idRenames(previous, g, ext, orbKey, { regrouped: regroup }) : new Map<string, string>()",
+    "replace": "const renames = previous ? idRenames(previous, g, ext, orbKey) : new Map<string, string>()",
+    "tests": [
+      "tests/electron/worldIdMigration.test.ts",
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "viewer-regrouped",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.regroup.test.ts"
+    ]
+  },
+  {
+    "id": "viewer-drag",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "if (r3 && pressed) regroupWaiting = d",
+    "replace": "if (false) regroupWaiting = d",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.regroup.test.ts"
+    ]
+  },
+  {
+    "id": "viewer-follow",
+    "file": "src/renderer/src/world/engine/createWorldViewer.ts",
+    "find": "selection = to !== null && kindMatches(to, selection.kind) ? { kind: selection.kind, id: to } : null",
+    "replace": "selection = null",
+    "tests": [
+      "tests/renderer/world/createWorldViewer.regroup.test.ts"
+    ]
+  },
+  {
+    "id": "host-delay-ignored",
+    "file": "src/main/world/worldHost.ts",
+    "find": "if (deps.refineDelay) await deps.refineDelay()",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "host-delay-any-env",
+    "file": "src/main/world/worldHost.ts",
+    "find": "const ms = env.NODE_ENV === 'test' ? Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS) : Number.NaN",
+    "replace": "const ms = Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS)",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "ls11-bookmarks-follow-regroup",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "if (moved !== null) setBookmarks(renameBookmarkSelections(moved.projectKey, moved.step))",
+    "replace": "if (moved !== null) setBookmarks((list) => list)",
+    "tests": [
+      "tests/renderer/world/WorldViewRegroup.test.tsx"
+    ]
+  },
+  {
+    "id": "ls11-bookmarks-rename",
+    "file": "src/renderer/src/world/engine/bookmarks.ts",
+    "find": "return changed ? store(projectKey, next) : list",
+    "replace": "return list",
+    "tests": [
+      "tests/renderer/world/bookmarks.test.ts"
+    ]
+  },
+  {
+    "id": "ls11-chips-ask-resolves",
+    "file": "src/renderer/src/components/World/WorldAsk.tsx",
+    "find": "const currentId = (id: string): string => link?.currentId?.(id) ?? id",
+    "replace": "const currentId = (id: string): string => id",
+    "tests": [
+      "tests/renderer/world/WorldAsk.test.tsx"
+    ]
+  },
+  {
+    "id": "ls11-chips-pane-map",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "return regroupIdsRef.current.get(id) ?? id",
+    "replace": "return id",
+    "tests": [
+      "tests/renderer/world/WorldViewRegroup.test.tsx"
+    ]
+  },
+  {
+    "id": "ls11-chips-compose",
+    "file": "src/renderer/src/world/engine/regroupIds.ts",
+    "find": "for (const [from, to] of older) out.set(from, step.get(to) ?? to)",
+    "replace": "for (const [from, to] of older) out.set(from, to)",
+    "tests": [
+      "tests/renderer/world/regroupIds.test.ts"
+    ]
+  },
+  {
+    "id": "ls11-line-follow-direction",
+    "file": "src/renderer/src/world/engine/regroupIds.ts",
+    "find": "return after.edges.find((e) => e.from === from && e.to === to)?.id ?? null",
+    "replace": "return after.edges.find((e) => (e.from === from && e.to === to) || (e.from === to && e.to === from))?.id ?? null",
+    "tests": [
+      "tests/renderer/world/regroupIds.test.ts"
+    ]
+  },
+  {
+    "id": "ls11-probe-selection",
+    "file": "src/renderer/src/components/World/WorldView.tsx",
+    "find": "selection: () => viewer.getSelection()",
+    "replace": "selection: () => []",
+    "tests": [
+      "tests/renderer/world/WorldView.test.tsx"
+    ]
+  }
+]
