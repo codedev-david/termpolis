@@ -125,6 +125,7 @@ import { prepareSpawn, type SpawnPrep } from './terminalSpawnPrep'
 import { createTerminalNameLookup } from './terminalNames'
 import { initAppLog, logToApp, readAppLog, clearAppLog, appLogFilePath, captureConsole } from './appLog'
 import { startTypingTrace, traceTerminalWrite, noteTerminalOutput, timedIpc, registerTypingTraceSource } from './typingTrace'
+import { hopRecv, hopPtyWritten, hopOut } from './typingHopsDiag'
 import { normalizeLevel } from '../shared/appLog'
 import {
   appendOutput,
@@ -1113,7 +1114,7 @@ ipcMain.handle('terminal:create', async (_, { id, shellType, cwd, extraPaths, cl
           // replaying the buffer on mount compares it with the reply's nextOffset, to drop a
           // chunk that is both in its replay and on its way live instead of drawing it twice.
           const end = appendOutput(terminalOutputBuffers, id, data)
-          sendTerminalData(mainWindow, id, data, end)
+          hopOut(data, sendTerminalData(mainWindow, id, data, end))
           noteTerminalOutput(id)
           // Mark only. The remote pump reads the buffer on its own 50ms tick, so a
           // paired phone never adds work proportional to PTY chatter -- and with no
@@ -1306,7 +1307,9 @@ ipcMain.handle('ai-security:sensitive-reads', async (_, { terminalId }: { termin
 // paste actually reached a terminal. Only populated under NODE_ENV=test.
 const __testTerminalWrites: Array<{ id: string; data: string }> = []
 ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: string; data: string; key?: string; t?: number }) => {
+  hopRecv(data)
   handleTerminalWrite(id, data, typeof key === 'string' ? key : undefined)
+  hopPtyWritten(data)
 }))
 
 /**
