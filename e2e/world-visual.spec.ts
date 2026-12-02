@@ -55,6 +55,51 @@ const wfMeasure = async (pg: Page, what: string): Promise<void> => {
   const t0 = Date.now()
   try { wfLog('measure', `${what} ${JSON.stringify(await pg.evaluate(() => (window as unknown as { __wfMeasure: () => Record<string, number> }).__wfMeasure()))} (${Date.now() - t0}ms)`) } catch (e) { wfLog('measure', `${what} failed ${String(e).slice(0, 200)}`) }
 }
+// D3 (never landed): what the GPU process turns a frame round in, with the line card open as styled, with its
+// compositing-heavy properties off (A: backdrop-filter, filter, box-shadow; B: A + mask-image, border-radius,
+// text-shadow), with the card hidden (visibility, so the layout and the camera stay), and restored. Each switch
+// logs the page time it took effect at, so the fence records are bucketed by their own page time.
+const WF_D3_MS = 6000
+const WF_D3_A = '.world-card,.world-card *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;box-shadow:none!important}'
+const WF_D3_B = WF_D3_A + '.world-card,.world-card *{-webkit-mask-image:none!important;mask-image:none!important;border-radius:0!important;text-shadow:none!important}'
+const WF_D3_HIDDEN = '[data-testid="world-card"]{visibility:hidden!important}'
+const wfD3 = async (pg: Page): Promise<void> => {
+  test.info().setTimeout(test.info().timeout + 120_000)
+  try {
+    const styles = await pg.evaluate(() => {
+      const props = ['backdrop-filter', 'filter', 'box-shadow', 'mask-image', '-webkit-mask-image', 'opacity', 'transform', 'will-change', 'mix-blend-mode', 'isolation', 'clip-path', 'border-radius', 'overflow', 'text-shadow', 'contain', 'zoom', 'position', 'z-index']
+      const dull = new Set(['none', 'auto', 'normal', '1', '0px', 'visible', 'static'])
+      const card = document.querySelector('[data-testid="world-card"]') as HTMLElement | null
+      if (!card) return null
+      const heavy = (el: Element): Record<string, string> => { const cs = getComputedStyle(el); const o: Record<string, string> = {}; for (const k of props) { const v = cs.getPropertyValue(k); if (v && !dull.has(v)) o[k] = v } return o }
+      const name = (el: Element): string => el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\s+/).join('.') : '') + (el.getAttribute('data-testid') ? `[${el.getAttribute('data-testid')}]` : '')
+      const out: { who: string; s: Record<string, string> }[] = []
+      for (const el of [card, ...Array.from(card.querySelectorAll('*'))]) { const s = heavy(el); if (Object.keys(s).length > 1 || (Object.keys(s).length === 1 && !('position' in s))) out.push({ who: name(el), s }) }
+      for (let a = card.parentElement; a; a = a.parentElement) out.push({ who: 'ancestor ' + name(a), s: heavy(a) })
+      const sib = card.parentElement ? Array.from(card.parentElement.children).filter((e) => e !== card).map((e) => ({ who: 'sibling ' + name(e), s: heavy(e), r: e.getBoundingClientRect().toJSON() })) : []
+      return { out: out.slice(0, 80), sib, card: card.getBoundingClientRect().toJSON(), labels: document.querySelectorAll('.lw-labels > *').length, dpr: devicePixelRatio }
+    })
+    wfLog('d3', `styles ${JSON.stringify(styles)}`)
+  } catch (e) { wfLog('d3', `styles failed ${String(e).slice(0, 200)}`) }
+  const set = async (what: string, css: string): Promise<void> => {
+    wfLog('mark', `d3 ${what} pending`)
+    try {
+      const t = await pg.evaluate((c) => {
+        let el = document.getElementById('wf-d3')
+        if (!el) { el = document.createElement('style'); el.id = 'wf-d3'; document.head.appendChild(el) }
+        el.textContent = c
+        return Math.round(performance.now())
+      }, css)
+      wfLog('mark', `d3 ${what} @${t}`)
+    } catch (e) { wfLog('mark', `d3 ${what} failed ${String(e).slice(0, 200)}`) }
+    await pg.waitForTimeout(WF_D3_MS)
+  }
+  await set('styled', '')
+  await set('unstyledA', WF_D3_A)
+  await set('unstyledB', WF_D3_B)
+  await set('hidden', WF_D3_HIDDEN)
+  await set('restored', '')
+}
 test.beforeEach(async ({}, info) => { wfLog('mark', `begin ${info.title}`) })
 test.afterEach(async ({}, info) => { wfLog('mark', `end ${info.title} ${info.status} ${info.duration}ms`) })
 
@@ -722,7 +767,6 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
 
     const m = await measure(`${tag}-${theme}-canvas.png`)
     wfLog('mark', `${tag} overview measured`)
-    await wfMeasure(page, `${tag} overview`)
     console.log(`[world-visual] ${tag} ${theme}: mean ${m.mean.toFixed(1)} (background ${m.bgY.toFixed(1)}), lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%`)
     expect(m.mean - m.bgY, `${tag}/${theme}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
     expect(m.lit, `${tag}/${theme}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
@@ -797,12 +841,12 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await page.mouse.move(2, 400)
     await page.waitForTimeout(1800)
     wfLog('mark', `${tag} line card waited`)
+    if (tag === 'termpolis') await wfD3(page)
     const line = cardLine(w, over.id, tagPt!.text, (await card().locator('p.muted').first().textContent()) ?? '')
     expect(line, `${tag}/${theme}: the line card names no line of the world`).toBeTruthy()
     // The shot first, so a failing end below can be seen.
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-line-card.png`) })
     wfLog('mark', `${tag} line card shot`)
-    await wfMeasure(page, `${tag} line card`)
     for (const end of [line!.from, line!.to]) {
       if (!names[end]) continue // an external: an orb, not a building
       expect(await probePoint(end), `${tag}/${theme}: ${names[end]}, an end of "${tagPt!.text}", is not in view`).not.toBeNull()
