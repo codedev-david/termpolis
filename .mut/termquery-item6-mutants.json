@@ -1,0 +1,49 @@
+[
+ {
+  "id": "i6-flush-partial",
+  "file": "src/main/answerHostClient.ts",
+  "find": "  const items = batch\n  batch = []\n  batchChars = 0\n",
+  "replace": "  const items = batch.map(([k, d]) => [k, d.length > 1000 ? d.slice(0, -7) : d] as [number, string])\n  batch = batch.filter(([, d]) => d.length > 1000).map(([k, d]) => [k, d.slice(-7)] as [number, string])\n  batchChars = batch.reduce((n, [, d]) => n + d.length, 0)\n",
+  "tests": [
+   "tests/electron/answerHostRecovery.test.ts"
+  ]
+ },
+ {
+  "id": "i6-retire-close-direct",
+  "file": "src/main/answerHostClient.ts",
+  "find": "      l.retired = true\n      pumpLocal(l)\n",
+  "replace": "      l.retired = true\n      closeLocal(l)\n",
+  "tests": [
+   "tests/electron/answerHostRecovery.test.ts"
+  ]
+ },
+ {
+  "id": "i6-shutdown-close-direct",
+  "file": "src/main/answerHostClient.ts",
+  "find": "if (l) { l.retired = true; l.pending = []; pumpLocal(l) }",
+  "occurrence": 1,
+  "replace": "if (l) { l.retired = true; l.pending = []; closeLocal(l) }",
+  "tests": [
+   "tests/electron/answerHostRecovery.test.ts"
+  ]
+ },
+ {
+  "id": "i6-reset-close-direct",
+  "file": "src/main/answerHostClient.ts",
+  "find": "if (l) { l.retired = true; l.pending = []; pumpLocal(l) }",
+  "occurrence": 2,
+  "replace": "if (l) { l.retired = true; l.pending = []; closeLocal(l) }",
+  "tests": [
+   "tests/electron/answerHostRecovery.test.ts"
+  ]
+ },
+ {
+  "id": "i6-close-in-loop",
+  "file": "src/main/answerHostClient.ts",
+  "find": "      setImmediate(() => { l.busy = false; pumpLocal(l) })\n      return\n",
+  "replace": "      setImmediate(() => { l.busy = false; pumpLocal(l) })\n      if (l.retired) closeLocal(l)\n      return\n",
+  "tests": [
+   "tests/electron/answerHostRecovery.test.ts"
+  ]
+ }
+]
