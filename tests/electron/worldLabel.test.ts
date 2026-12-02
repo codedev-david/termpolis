@@ -3022,3 +3022,72 @@ describe('FLOORSTAB: a file that stays keeps its floor when its building gains o
     })
   })
 })
+
+// FLOORSTAB: the invariants label.ts leans on where it no longer checks (heldFloors' `scratch.get(m) as readonly
+// string[]` and codeNames' one-or-more members), tried on seeded random buildings.
+describe('FLOORSTAB property: every file is on exactly one floor', () => {
+  // mulberry32: the same cases on every machine.
+  const rng = (seed: number): (() => number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const pick = <T,>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]
+  const DIRS = ['', 'core/', 'ui/', 'ui/panes/', 'm03/', 'm10/', 'lib/', 'lib/util/']
+  const STEMS = ['index', 'order', 'orderBook', 'order_item', 'order-line', 'item', 'item2', 'item10', 'useThing', 'use-thing', 'a', 'ab', 'alpha', 'beta', 'terminalManager', 'terminal']
+  const EXTS = ['.ts', '.tsx', '.css', '.test.ts']
+  const files = (r: () => number, n: number): string[] => {
+    const out = new Set<string>()
+    while (out.size < n) out.add(`src/x/${pick(r, DIRS)}${pick(r, STEMS)}${r() < 0.4 ? Math.floor(r() * 30) : ''}${pick(r, EXTS)}`)
+    return [...out]
+  }
+  const size = (r: () => number): number => (r() < 0.8 ? 1 + Math.floor(r() * 40) : 41 + Math.floor(r() * 120))
+  const placed = (floors: Floor[]): string[] => floors.flatMap((f) => f.members).sort()
+  const CASES = 300
+
+  it('a first build puts every file on exactly one floor, at most 12 floors, none empty or unnamed', () => {
+    const r = rng(1)
+    for (let c = 0; c < CASES; c++) {
+      const members = files(r, size(r))
+      const floors = fallbackFloors(members)
+      expect(placed(floors)).toEqual([...members].sort())
+      expect(floors.length).toBeLessThanOrEqual(12)
+      expect(floors.every((f) => f.members.length > 0 && f.name !== '')).toBe(true)
+    }
+  })
+
+  it('a later build of floors that held every file puts every file, kept or new, on exactly one floor', () => {
+    const r = rng(2)
+    for (let c = 0; c < CASES; c++) {
+      const old = files(r, size(r))
+      const kept = old.filter(() => r() < 0.7)
+      const members = [...new Set([...kept, ...files(r, Math.floor(r() * 12))])]
+      if (members.length === 0) continue
+      const floors = fallbackFloors(members, { floors: fallbackFloors(old), members: old })
+      expect(placed(floors)).toEqual([...members].sort())
+      expect(floors.length).toBeLessThanOrEqual(12)
+      expect(floors.every((f) => f.members.length > 0 && f.name !== '')).toBe(true)
+    }
+  })
+
+  it('with any previous floors (gaps, a file twice, files gone), a file is on one floor if it was on one or is new, else on none', () => {
+    const r = rng(3)
+    for (let c = 0; c < CASES; c++) {
+      const old = files(r, size(r))
+      const prevFloors: Floor[] = Array.from({ length: 1 + Math.floor(r() * 12) }, (_, k) => ({
+        name: r() < 0.5 ? `F${k}` : pick(r, STEMS),
+        tech: r() < 0.3 ? ['T'] : [],
+        members: old.filter(() => r() < 0.25)
+      }))
+      const prevMembers = old.filter(() => r() < 0.8)
+      const members = [...new Set([...old.filter(() => r() < 0.7), ...files(r, Math.floor(r() * 12))])]
+      if (members.length === 0) continue
+      const onBefore = new Set(prevFloors.flatMap((f) => f.members))
+      const was = new Set([...prevMembers, ...onBefore])
+      const floors = fallbackFloors(members, { floors: prevFloors, members: prevMembers })
+      expect(placed(floors)).toEqual(members.filter((m) => onBefore.has(m) || !was.has(m)).sort())
+      expect(floors.every((f) => f.members.length > 0 && f.name !== '')).toBe(true)
+    }
+  })
+})

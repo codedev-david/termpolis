@@ -485,6 +485,7 @@ function codeNames(groups: readonly (readonly string[])[], members: readonly str
     else for (const c of n.children.values()) walk(c)
   }
   const sorted = [...members].sort(natural)
+  // Never empty: heldFloors calls this only for floors holding files (pinned by "FLOORSTAB property" in worldLabel.test.ts).
   if (sorted.length === 1) walk(floorTree(sorted))
   else for (const n of splitFloor(floorTree(sorted))) walk(n)
   const rank = new Map(parts.flat().sort(natural).map((name, r) => [name, r]))
@@ -528,7 +529,7 @@ function heldFloors(members: readonly string[], previous: PreviousFloors, reply:
     for (const m of fresh) {
       if (!ref.has(m)) {
         scratch ??= new Map(scratchFloors([...members]).flatMap((f) => f.members.map((x): [string, readonly string[]] => [x, f.members])))
-        // scratchFloors puts every member on a floor.
+        // scratchFloors puts every member on exactly one floor (pinned by "FLOORSTAB property" in worldLabel.test.ts).
         ref.set(m, scratch.get(m) as readonly string[])
       }
       const count = new Map<number, number>()
