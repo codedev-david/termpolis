@@ -21,7 +21,8 @@ import { edgeId, groupProject, idSlug, isIgnored, resolveImport, shortHash, tool
 import { isIndexableCodeFile } from '../codeFileFilter'
 import { languageForFile } from '../codeGraphExtract'
 import { mergeAnnotations } from './annotations'
-import { idRenames, renameClaims, renameDoc } from './idMigration'
+import { absorbedIds, idRenames, renameClaims, renameDoc } from './idMigration'
+import type { CapMove } from './refine'
 import { relativeImports, withImports } from './imports'
 import { goModulePath, resolveLangImports, scanLangImports, type GoModule } from './langImports'
 import { BUILTIN_TECH, detectStack, packageImports, techChips } from './techStack'
@@ -73,6 +74,13 @@ export interface CompileInput {
   changed?: string[]
   /** The project's linked design, laid over the world as plan versus built (planOverlay.ts). */
   plan?: WorldDoc
+  /**
+   * ls11: the moves a finished building-cap post-pass (refine.ts refineSteps, run by worldHost.ts) found for this same
+   * structure. Taken only when the stage cache's structureHash equals the one this compile computes: the grouping is then
+   * groupProject with these moves in place of the first stage's, marked refined, and later compiles of the same structure
+   * keep it through the reuse path. On any other structure they are ignored (the files moved under the pass).
+   */
+  capMoves?: readonly CapMove[]
 }
 
 /** One plain-English line per code-derived tech word. Wins over a model's definition of the same term. */
@@ -831,7 +839,10 @@ function regroupLines(g: Grouping, prior: StageCache, entries: Map<string, Stage
   return {
     districts: g.districts,
     buildings: g.buildings.map((b) => ({ ...b, boundaries: fix(b.boundaries) })),
-    edges: g.edges.map((e) => ({ ...e, via: fix(e.via) }))
+    edges: g.edges.map((e) => ({ ...e, via: fix(e.via) })),
+    // The cap repair's input and moves go with the grouping they made (ls11): a refined grouping stays refined, so a
+    // reopen of the same structure starts no second post-pass.
+    ...(g.cap ? { cap: g.cap } : {})
   }
 }
 
@@ -1072,16 +1083,27 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   snap = withImports(snap, scanned)
   progress('grouping', 45)
   const structureHash = structureHashOf(snap, files, entries)
-  const reused = prior?.grouping !== undefined && prior.structureHash === structureHash
-  const g = reused ? regroupLines(prior.grouping as Grouping, prior, entries) : groupProject(snap, bounds)
+  // ls11: a finished post-pass's moves regroup the same structure (the files and their links are what the pass solved).
+  // The regrouped map is not `reused`: its buildings' files changed, so status and labels are judged again for those.
+  const capMoves = prior !== null && prior.structureHash === structureHash ? input.capMoves : undefined
+  const regroup = capMoves !== undefined
+  const reused = !regroup && prior?.grouping !== undefined && prior.structureHash === structureHash
+  const g = capMoves !== undefined
+    ? groupProject(snap, bounds, { capMoves })
+    : reused
+      ? regroupLines(prior.grouping as Grouping, prior, entries)
+      : groupProject(snap, bounds)
   const changed = input.changed ? [...new Set([...input.changed, ...differs])].sort() : undefined
   const ext = externalsOf(g)
   // A world compiled under the old id rules: its parts the new rules renamed take their new ids before anything reads them by id.
-  const renames = previous ? idRenames(previous, g, ext, orbKey) : new Map<string, string>()
-  if (renames.size > 0) {
-    previous = renameDoc(previous as WorldDoc, renames)
-    await deps.copyAnnotations?.(Object.fromEntries(renames))
-  }
+  // A regroup also pairs a building the pass renamed (its anchor file moved out) with the one holding most of its files.
+  const renames = previous ? idRenames(previous, g, ext, orbKey, { regrouped: regroup }) : new Map<string, string>()
+  // A building the pass emptied has no id to move to: the person's notes on it (and on its lines) go to the building that
+  // took most of its files. Notes only (copyAnnotations, renameClaims), never renameDoc: many old ids can name one survivor.
+  const absorbed = regroup && previous ? absorbedIds(previous, g, renames) : new Map<string, string>()
+  const carried = absorbed.size > 0 ? new Map([...renames, ...absorbed]) : renames
+  if (renames.size > 0) previous = renameDoc(previous as WorldDoc, renames)
+  if (carried.size > 0) await deps.copyAnnotations?.(Object.fromEntries(carried))
 
   progress('status', 55)
   const [inTime, found] = await beating(Promise.all([listingSeen, runsFound]),
@@ -1238,7 +1260,7 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
   // Annotations are merged by item id before the plan is laid over, so a recompile never loses one. The older
   // compiler's TCP definition goes once nothing shows TCP (the plan brings its own definitions with it).
   const tidy = withoutUnusedOldPort(doc)
-  const merged = deps.annotations ? mergeAnnotations(tidy, renameClaims(await deps.annotations(), renames)) : tidy
+  const merged = deps.annotations ? mergeAnnotations(tidy, renameClaims(await deps.annotations(), carried)) : tidy
   progress('layout', 100)
   logSlow(input.projectKey, stages, Date.now(), ranOut)
   return { doc: input.plan ? overlayPlan(merged, input.plan, previous) : merged, cache }

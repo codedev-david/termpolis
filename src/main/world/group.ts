@@ -41,6 +41,7 @@ import type { BuildingGrowth, District } from '../../shared/world/types'
 import { baseKey, type Boundary } from './detectors/common'
 import { BRIDGE_PREFIX } from './detectors/ipc'
 import { isIgnoredPath } from '../repoFileList'
+import { firstRepair, type CapInput, type CapMove, type CapResult } from './refine'
 
 export interface GroupBuilding {
   id: string
@@ -70,12 +71,22 @@ export interface Grouping {
   districts: Omit<District, 'hue' | 'subtitle' | 'nameState'>[]
   buildings: GroupBuilding[]
   edges: GroupEdge[]
+  /**
+   * The building-cap repair (ls11): the solver's input for this grouping, and the moves applied to it (the first stage's,
+   * or a finished post-pass's when `refined`). Absent on a grouping with nothing to repair.
+   */
+  cap?: { input: CapInput; moves: CapMove[]; refined: boolean }
 }
 
 export interface GroupOptions {
   maxDistricts?: number
   maxBuildings?: number
+  /** Moves from a finished post-pass (refine.ts) for this same structure: applied in place of the first stage's. */
+  capMoves?: readonly CapMove[]
 }
+
+/** The most files a plain building should hold; the cap repair moves parts out of a building past it. */
+export const BUILDING_FILES_MAX = 32
 
 export const DEFAULT_MAX_DISTRICTS = 12
 export const DEFAULT_MAX_BUILDINGS = 60
@@ -797,6 +808,16 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     } else family[i] = r
   }
   const fileUf = clusterFree(imports, district, owner, family)
+  // Kin (ls11): a file of a small folder's whole-folder family counts, for the building rules below, with the family of the
+  // same stem as its folder in the parent folder (src/main/world/ with src/main/world.ts), so a folder and the file that
+  // fronts it lead one building together instead of burying each other.
+  const kin = Int32Array.from(family)
+  for (let i = 0; i < n; i++) {
+    if (owner[i] >= 0 || stemOf.get(family[i]) !== '/') continue
+    const D = fileDir[i]
+    const r = firstOf.get(`${district[i]}\0${dirOf(D)}\0${nameStem(lastSeg(D))}`)
+    if (r !== undefined && stemOf.get(r) !== '/') kin[i] = r
+  }
   // Files in each family (counted at its root): a family of one file is just that file.
   const famSize = new Int32Array(n)
   for (let i = 0; i < n; i++) if (owner[i] < 0) famSize[family[i]]++
@@ -911,12 +932,12 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   for (let b = 0; b < nb; b++) {
     const m = bFiles[b]
     if (m.length === 1) {
-      f1[b] = family[m[0]]
+      f1[b] = kin[m[0]]
       c1[b] = 1
       continue
     }
     const c = new Map<number, number>()
-    for (let j = 0; j < m.length; j++) c.set(family[m[j]], (c.get(family[m[j]]) ?? 0) + 1)
+    for (let j = 0; j < m.length; j++) c.set(kin[m[j]], (c.get(kin[m[j]]) ?? 0) + 1)
     bFam[b] = c
     retop(b, c.keys())
   }
@@ -930,8 +951,8 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     if (!dominated(o)) return true
     const F = f1[o]
     const own = c1[o] + famCount(b, F)
-    // o has a family map here: a one-file building never passes dominated().
-    const small = (bFam[b]?.size ?? 1) <= (bFam[o] as Map<number, number>).size ? b : o
+    // A building of one family keeps no map: it counts as one family.
+    const small = (bFam[b]?.size ?? 1) <= (bFam[o]?.size ?? 1) ? b : o
     let rival = 0
     const look = (g: number): void => {
       if (g < 0 || g === F) return
@@ -976,7 +997,15 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
   const cohesive = (b: number): boolean => bTop[b] >= COHESIVE_MIN && bTop[b] >= bSize[b] * COHESIVE_SHARE
   // Weighted sizes reach COHESIVE_WEIGHT * n, so fixed buildings sit above every plain key.
   const key = (b: number): number =>
-    (fixed(b) ? (COHESIVE_WEIGHT + 1) * K * K : 0) + bSize[b] * (cohesive(b) ? COHESIVE_WEIGHT : 1) * K + bMin[b]
+    (fixed(b) ? (COHESIVE_WEIGHT + 1) * K * K : 0) + bSize[b] * (cohesive(b) || dominated(b) ? COHESIVE_WEIGHT : 1) * K + bMin[b]
+  // The cap repair's view of the buildings before any merge: the merges below fold links and first files together.
+  const capFixed = Array.from({ length: nb }, (_, b) => fixed(b))
+  const capMin = Array.from(bMin)
+  const capAdj = Array.from({ length: nb }, (_, b) => {
+    const r: [number, number][] = []
+    bAdj.of(b).forEach((w, o) => r.push([o, w]))
+    return r
+  })
   const heap = new Heap<[number, number, number]>((x, y) => x[0] < y[0])
   for (let b = 0; b < nb; b++) heap.push([key(b), b, 0])
   const bUf = new UnionFind(nb)
@@ -999,25 +1028,18 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
       const d = t < 0 ? 1 : w * bSize[t] - (near.get(t) as number) * bSize[o]
       if (d > 0 || (d === 0 && bMin[o] < bMin[t])) t = o
     })
-    // Exact ties only, and no new constant: when the pick shares the top link weight with another candidate and taking b
-    // would bury the pick's leading family, the first other candidate of that same weight, in the order above (smaller,
-    // then path), that keeps its own lead takes b. A link of less weight is never preferred, so this passes over nothing
-    // the plan's rule would not have weighed equally; with no such candidate the pick stands.
-    if (t >= 0) {
-      let W = 0
+    // The pick must not bury b's leading family (ls11): when it would, the densest candidate that keeps it and is no larger
+    // than the pick takes b, ties to the first in path order; with none, the pick stands. Density compares w * size across,
+    // so the order is exact in integers.
+    if (t >= 0 && !keeps(b, t)) {
+      const tt = t
+      let best = -1
       near.forEach((w, o) => {
-        if (!fixed(o) && w > W) W = w
+        if (fixed(o) || !keeps(b, o) || bSize[o] > bSize[tt]) return
+        const d = best < 0 ? 1 : w * bSize[best] - (near.get(best) as number) * bSize[o]
+        if (d > 0 || (d === 0 && bMin[o] < bMin[best])) best = o
       })
-      const isTop = (w: number): boolean => w === W
-      if (isTop(near.get(t) as number) && !keeps(b, t)) {
-        let best = -1
-        near.forEach((w, o) => {
-          if (o === t || fixed(o) || !isTop(w)) return
-          if (best >= 0 && (bSize[o] > bSize[best] || (bSize[o] === bSize[best] && bMin[o] > bMin[best]))) return
-          if (keeps(b, o)) best = o
-        })
-        if (best >= 0) t = best
-      }
+      if (best >= 0) t = best
     }
     if (t < 0) {
       // Nearest in path order, skipping fixed buildings while a plain one is left.
@@ -1075,8 +1097,28 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     heap.push([key(t), t, bStamp[t]])
   }
 
+  // 4b. The building-cap repair (ls11). Each pre-merge building is an atom; a move sends an atom to another merged building
+  // (named by its root). The first stage (greedy and one descent, a fixed step cap) runs here; the post-pass runs later,
+  // off this path, and comes back as opts.capMoves for the same structure.
+  const capInput: CapInput = {
+    fixed: capFixed,
+    kin: Array.from(kin),
+    dist: bDist.slice(),
+    bMin: capMin,
+    adj: capAdj,
+    owner: Array.from(owner),
+    root: Array.from({ length: nb }, (_, b) => bUf.find(b)),
+    files: files.slice(),
+  }
+  const refined = opts.capMoves !== undefined
+  const first = opts.capMoves ? null : firstRepair(capInput, { cap: BUILDING_FILES_MAX, rmin: Math.ceil(n / 180) })
+  const capMoves = opts.capMoves ? opts.capMoves.map(([a, r]): CapMove => [a, r]) : (first as CapResult).moves
+  // Nothing over the cap and no lead buried: no repair, and nothing for a post-pass to do.
+  const hasCap = refined || (first as CapResult).status === 'ok'
+  const movedTo = new Map<number, number>(capMoves)
+
   // 5. Ids and names.
-  const finalOf = (i: number): number => bUf.find(owner[i])
+  const finalOf = (i: number): number => movedTo.get(owner[i]) ?? bUf.find(owner[i])
   const members = new Map<number, string[]>()
   const fin = new Int32Array(n)
   for (let i = 0; i < n; i++) {
@@ -1087,9 +1129,17 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     else members.set(b, [files[i]])
   }
   const liveB = [...members.keys()].sort((x, y) => x - y)
-  // Buildings the cap folded into each live one.
+  // Buildings the cap folded into each live one, after the repair moved its parts.
   const folded = new Map<number, number>()
-  for (let b = 0; b < nb; b++) folded.set(bUf.find(b), (folded.get(bUf.find(b)) ?? -1) + 1)
+  // Whose growth each live building reports: its root's, unless the repair moved the root out to another building; then
+  // that of the atom left in it with the first file in path order (the root's facts describe files it no longer holds).
+  const startOf = new Map<number, number>()
+  for (let b = 0; b < nb; b++) {
+    const f = movedTo.get(b) ?? bUf.find(b)
+    folded.set(f, (folded.get(f) ?? -1) + 1)
+    const s = startOf.get(f)
+    if (b === f || s === undefined || (s !== f && capMin[b] < capMin[s])) startOf.set(f, b)
+  }
   const districtRoots = [...new Set(district)].sort((x, y) => x - y)
   const dIds = uniqueIds(districtRoots.map((d) => ({ base: `d-${idSlug(dirs[d]) || 'root'}`, tag: '', order: dirs[d] })))
   const dIdOf = new Map(districtRoots.map((d, i) => [d, dIds[i]]))
@@ -1221,7 +1271,7 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
       members: m,
       process: bEntry[b] >= 0 ? runsIn(bProc[b]) : ENTRY_PROCESSES.has(dName) ? runsIn(dName) : '',
       boundaries: boundariesOf.get(b) as Boundary[],
-      growth: { ...bStart[b], folded: folded.get(b) as number, cap: maxBuildings }
+      growth: { ...bStart[startOf.get(b) as number], folded: folded.get(b) as number, cap: maxBuildings }
     }
   })
   buildings.sort((x, y) => cmp(x.id, y.id))
@@ -1276,5 +1326,5 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     return { from: e.from, to: e.to, via }
   })
 
-  return { districts, buildings, edges }
+  return { districts, buildings, edges, ...(hasCap ? { cap: { input: capInput, moves: capMoves, refined } } : {}) }
 }

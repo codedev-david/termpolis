@@ -24,6 +24,8 @@ import { createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotati
 import { compileWorld, compileWorldStaged, createRecompileScheduler, firstMap, readProgress, scanFile, type CompileDeps, type CompileStage, type StagedInput } from './compile'
 import { snapshotFromFiles, type FileListing } from './fileSnapshot'
 import type { StageCache, StageFile } from './stageCache'
+import { BUILDING_FILES_MAX } from './group'
+import { refineSteps as solveSteps, type CapInput, type CapMove } from './refine'
 import { RUNS_WAIT_MS, type TestRun } from './testStatus'
 import { cleanTranscriptFiles, readTranscriptRuns, TRANSCRIPT_CACHE_MS } from './transcriptRuns'
 import { MAX_DETECT_FILE_CHARS } from './detectors'
@@ -143,6 +145,11 @@ export interface WorldUpdatedMsg {
   kind: 'updated'; projectKey: string; error?: string
   /** Only test status changed (the late CI recompile, WP4b fix round 1, M6): the pane restyles the parts in place. */
   statusOnly?: true
+  /**
+   * The building-cap post-pass (ls11) regrouped the same structure: a few files moved between buildings. The pane loads
+   * it in place, held like any newer world while an answer, a tour or speech runs, and never moves the camera.
+   */
+  regrouped?: true
 }
 export interface WorldLlmMsg { kind: 'llm'; id: number; projectKey: string; prompt: string }
 /** The host stopped waiting for a labelling request (its limit passed): main drops it, and never starts it if it still waits. */
@@ -493,6 +500,12 @@ export interface WorldHostDeps {
   provisionalMinFiles?: number
   /** How long a compile waits for its first map still being drawn (default FIRST_MAP_WAIT_MS). */
   firstMapWaitMs?: number
+  /** The staged compile (default compileWorldStaged); tests hand one that returns a chosen stage cache. Unused with `compile`. */
+  compileStaged?: typeof compileWorldStaged
+  /** The building-cap post-pass solver (default refine.ts refineSteps). */
+  refineSteps?: typeof solveSteps
+  /** What the post-pass awaits between slices (default: one setImmediate turn, never a timer). */
+  yieldSlice?: () => Promise<void>
 }
 
 /**
@@ -536,6 +549,37 @@ export const stoppable = (d: CompileDeps, stop: Stop): CompileDeps => {
 const MAX_PRESCANS = 4
 /** How long a compile waits for its first map still being drawn before it starts without it (M4). */
 export const FIRST_MAP_WAIT_MS = 10_000
+/**
+ * The building-cap post-pass's whole step budget for one world (ls11 design section 3): the same residual as 1M or 2M on
+ * the measured draws at half the time of 1M. A pass restarted from a new map starts a fresh budget.
+ */
+export const REFINE_TOTAL_STEPS = 500_000
+
+/** One building-cap post-pass in flight: its world, the structure it solves, and whether it was told to stop. */
+interface RefineRun { key: string; hash: string; cancelled: boolean }
+
+/** Two move lists are the same moves, in the same order (the solver's order is deterministic). */
+const sameMoves = (a: readonly CapMove[], b: readonly CapMove[]): boolean =>
+  a.length === b.length && a.every(([atom, root], i) => b[i][0] === atom && b[i][1] === root)
+
+/** A building's files as one comparable string (code-unit order). */
+const memberKey = (members: readonly string[]): string => [...members].sort().join('\n')
+
+/** The files of every building of `doc` that is new, or whose files differ from the building of the same id in `before`. */
+export function regroupedFiles(before: WorldDoc, doc: WorldDoc): { files: string[]; buildings: number; newIds: number } {
+  const was = new Map(before.buildings.map((b) => [b.id, memberKey(b.members)]))
+  const files = new Set<string>()
+  let buildings = 0
+  let newIds = 0
+  for (const b of doc.buildings) {
+    const old = was.get(b.id)
+    if (old === undefined) newIds++
+    if (old === memberKey(b.members)) continue
+    buildings++
+    for (const f of b.members) files.add(f)
+  }
+  return { files: [...files].sort(), buildings, newIds }
+}
 
 const slashRoot = (root: string): string => root.replace(/\\/g, '/').replace(/\/+$/, '')
 
@@ -621,8 +665,11 @@ interface HostState {
 
 export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: WorldHostDeps = {}): WorldHost {
   const plain = deps.compile
+  const staged = deps.compileStaged ?? compileWorldStaged
   const compile = async (input: StagedInput, d: CompileDeps): Promise<{ doc: WorldDoc; cache: StageCache | null }> =>
-    plain ? { doc: await plain(input, d), cache: null } : compileWorldStaged(input, d)
+    plain ? { doc: await plain(input, d), cache: null } : staged(input, d)
+  const solve = deps.refineSteps ?? solveSteps
+  const yieldSlice = deps.yieldSlice ?? ((): Promise<void> => new Promise<void>((res) => setImmediate(res)))
   const createStore = deps.createStore ?? createWorldStore
   const createAnnotations = deps.createAnnotations ?? createAnnotationStore
   const readFile = deps.readFile ?? ((p: string) => readCapped(p))
@@ -880,14 +927,155 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const bump = (key: string): void => void generations.set(key, (generations.get(key) ?? 0) + 1)
 
   /** Saves a compiled world and its stage cache, records what it came from, and pushes `updated` (`statusOnly`: the
-   *  world changed test status only). */
-  const saveCompiled = async (st: HostState, key: string, out: { doc: WorldDoc; cache: StageCache | null }, from: Latest, statusOnly = false): Promise<void> => {
+   *  world changed test status only; `regrouped`: the building-cap post-pass regrouped it). A saved world whose grouping
+   *  is not refined yet asks for its post-pass (refineFor). */
+  const saveCompiled = async (
+    st: HostState,
+    key: string,
+    out: { doc: WorldDoc; cache: StageCache | null },
+    from: Latest,
+    mark?: 'statusOnly' | 'regrouped'
+  ): Promise<void> => {
     await st.store.save(out.doc)
     await keepStages(st, key, out.cache)
     bump(key)
     compiledFrom.set(key, from)
-    post({ kind: 'updated', projectKey: key, ...(statusOnly ? { statusOnly: true as const } : {}) })
+    // A save with no stage cache (a plain compile) has no structure to solve: '' stops a pass on the old one.
+    savedHash.set(key, out.cache?.structureHash ?? '')
+    post({
+      kind: 'updated',
+      projectKey: key,
+      ...(mark === 'statusOnly' ? { statusOnly: true as const } : {}),
+      ...(mark === 'regrouped' ? { regrouped: true as const } : {})
+    })
+    refineFor(st, key, out.cache, false)
   }
+
+  // -- The building-cap post-pass (ls11) --
+  // The first map's cap repair (group.ts, refine.ts firstRepair) is a short greedy pass. The full solve (refineSteps:
+  // kicks, exact search, soft phase, chain; up to REFINE_TOTAL_STEPS) runs here afterwards, in slices of about 1,000
+  // steps with a setImmediate turn between them, so this process keeps serving its port (an open, a compile, an ask,
+  // label replies) while it runs. At most one pass runs in the whole host. A pass is cancelled at its next slice when
+  // a world of another structure is saved for its project (savedHash), when the world is removed, or when the person
+  // opens another world (that world's pass then starts at once; the cancelled world is not queued again, and its pass
+  // starts over on its next save or open: the solve is deterministic, so a restart finds the same moves). A save of
+  // another world while a pass runs queues that world's pass behind it.
+  //
+  // When the pass ends, in the project's queue, the stored stage cache must still be the structure it solved. Moves
+  // equal to the first map's only mark the grouping refined and push nothing (the map is already the solved one).
+  // Other moves compile the newest stored world again (so labels saved meanwhile are kept) from what it was compiled
+  // from, with no file read again, and with the moves (compile.ts capMoves): ids the moves change are carried over
+  // there (idMigration.ts idRenames with regrouped, absorbedIds). It is saved and pushed as `regrouped`, and the
+  // buildings whose files changed are labelled again through labelLater, as after any edit.
+  //
+  // Known gap: a world opened but not compiled in this host's lifetime has no `compiledFrom` (the snapshot it was
+  // compiled from), so its pass waits for its next compile, whose save starts it.
+  let refining: RefineRun | null = null
+  /** Worlds whose pass waits for the running one, oldest first. */
+  const refineWaiting: string[] = []
+  /** Per project: the structureHash of the world last saved in this lifetime ('' for a save with no stage cache). */
+  const savedHash = new Map<string, string>()
+
+  /**
+   * Asks for a project's post-pass with the stage cache just saved or loaded. `open`: the person opened this world, so a
+   * pass running for another world is cancelled for it; otherwise it waits its turn. Nothing to do when the grouping is
+   * already refined or has no cap data, the world was removed, or it has no `compiledFrom` to compile it again from.
+   */
+  const refineFor = (st: HostState, key: string, cache: StageCache | null, open: boolean): void => {
+    const at = refineWaiting.indexOf(key)
+    if (at >= 0) refineWaiting.splice(at, 1)
+    const cap = cache?.grouping?.cap
+    if (!cache || !cap || cap.refined || removed.has(key) || !compiledFrom.has(key)) return
+    const run = refining
+    if (run !== null && !run.cancelled) {
+      // The same pass already runs for this structure.
+      if (run.key === key && run.hash === cache.structureHash) return
+      if (run.key !== key && !open) {
+        refineWaiting.push(key)
+        return
+      }
+      // A new structure for the same world, or another world opened: the running pass stops at its next slice.
+      run.cancelled = true
+    }
+    startRefine(st, key, cache.structureHash, cap.input)
+  }
+
+  /** Starts the next waiting world's pass from its stored stage cache, skipping any that has nothing to do. */
+  const nextRefine = (st: HostState): void => {
+    const key = refineWaiting.shift()
+    if (key === undefined) return
+    void stagesOf(st, key)
+      .then(
+        (c) => refineFor(st, key, c, false),
+        () => undefined
+      )
+      .finally(() => {
+        if (refining === null) nextRefine(st)
+      })
+  }
+
+  const startRefine = (st: HostState, key: string, hash: string, input: CapInput): void => {
+    const run: RefineRun = { key, hash, cancelled: false }
+    refining = run
+    const stale = (): boolean => {
+      const saved = savedHash.get(key)
+      return run.cancelled || removed.has(key) || (saved !== undefined && saved !== hash)
+    }
+    const pass = async (): Promise<void> => {
+      const gen = solve(input, { cap: BUILDING_FILES_MAX, rmin: Math.ceil(input.files.length / 180), total: REFINE_TOTAL_STEPS })
+      for (;;) {
+        // A turn first, so the save that asked for the pass returns before the first slice runs.
+        await yieldSlice()
+        if (stale()) return
+        const r = gen.next()
+        if (r.done === true) return applyRefine(st, run, r.value.moves)
+      }
+    }
+    void pass()
+      .catch((err: unknown) => console.warn('[world host] the building-cap post-pass failed:', err))
+      .finally(() => {
+        if (refining !== run) return
+        refining = null
+        nextRefine(st)
+      })
+  }
+
+  /** Applies a finished pass's moves (see above), in the project's queue. */
+  const applyRefine = (st: HostState, run: RefineRun, moves: CapMove[]): Promise<void> =>
+    serial(run.key, async () => {
+      const key = run.key
+      if (removed.has(key)) return
+      const cache = await stagesOf(st, key)
+      const grouping = cache?.grouping
+      const cap = grouping?.cap
+      if (!cache || !grouping || !cap || cap.refined || cache.structureHash !== run.hash) return
+      if (sameMoves(moves, cap.moves)) {
+        await keepStages(st, key, { ...cache, grouping: { ...grouping, cap: { ...cap, refined: true } } })
+        // A label run that loaded the unmarked cache before this must not save it back over the mark: the bump makes
+        // it compile once more from the stored (marked) one, as after any newer save.
+        bump(key)
+        return
+      }
+      const from = compiledFrom.get(key)
+      const previous = await st.store.load(key)
+      if (!from || !previous) return
+      let missed = false
+      const cacheOnly = async (): Promise<null> => {
+        missed = true
+        return null
+      }
+      const out = await compile(
+        { snap: from.snap, projectKey: key, head: from.head, previous, changed: [], capMoves: moves, ...stagedArg(cache, []), ...planArg(from.plan) },
+        depsFor(st, key, from.snap, from.head, st.labelling ? cacheOnly : null)
+      )
+      // The compile saw another structure (its snapshot no longer matches the cache, so the moves were not applied):
+      // nothing is saved, and the next save asks for a pass on the new structure.
+      if (out.cache?.grouping?.cap?.refined !== true || removed.has(key)) return
+      await saveCompiled(st, key, out, from, 'regrouped')
+      const moved = regroupedFiles(previous, out.doc)
+      console.info(`[world host] ${key}: the building-cap post-pass regrouped ${moved.buildings} buildings (${moved.newIds} new ids)`)
+      if (missed) labelLater(st, key, out.doc, from, out.cache, moved.files)
+    })
 
   /** One labelled run in flight. `again` asks for one more after it, for `changed` files (null: every file). */
   interface LabelRun { again: boolean; changed: string[] | null }
@@ -992,7 +1180,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       )
       // Nothing but the status stage ran again: the pane restyles the parts in place, and a tour or a flight under way
       // goes on (fix round 1, M6). The pane's viewer checks the parts really are the same before it does.
-      await saveCompiled(st, key, out, from, true)
+      await saveCompiled(st, key, out, from, 'statusOnly')
     }).catch((err: unknown) => console.warn('[world host] the late CI results could not be added:', err))
   }
 
@@ -1212,7 +1400,17 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     get: async (projectKey: unknown, opts?: { provisional?: unknown }) => {
       const key = needKey(projectKey)
       const stored = await st.store.load(key)
-      if (stored) return stored
+      if (stored) {
+        // The pane asks for the world it shows (provisional): its building-cap post-pass goes first (ls11), cancelling
+        // one running for another world. Not awaited: the answer never waits for it.
+        if (opts?.provisional === true) {
+          void stagesOf(st, key).then(
+            (c) => refineFor(st, key, c, true),
+            () => undefined
+          )
+        }
+        return stored
+      }
       if (opts?.provisional !== true) return null
       // A first map whose compile never came (the call that asked for it failed before it) is dropped, and the
       // panes still on it are told (fix round 2, m3). Timed from the end of the read, as sweepRuns times it (N1).
@@ -1448,6 +1646,9 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
           if (!isStr(msg.userDataPath) || msg.userDataPath === '') throw new Error('worldHost: userDataPath required')
           for (const s of schedulers.values()) s.dispose()
           schedulers.clear()
+          // A building-cap post-pass of the old state stops at its next slice; waiting ones are dropped.
+          if (refining) refining.cancelled = true
+          refineWaiting.length = 0
           const annotations = createAnnotations(msg.userDataPath)
           state = {
             store: withAnnotations(createStore(msg.userDataPath), annotations),
