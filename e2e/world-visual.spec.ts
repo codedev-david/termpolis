@@ -323,14 +323,21 @@ async function world(root: string): Promise<World> {
   }, root)
 }
 
-/** The tier, and the frames drawn, as the last frame drawn left them, and the camera's distance now. */
-const zoomState = (): Promise<{ tier: string; frames: number; dist: number }> =>
+/**
+ * The tier as the last frame drawn left it, the camera's distance now, and the distance of the camera the last
+ * presented frame showed (NaN before the first), worked out the same way.
+ */
+const zoomState = (): Promise<{ tier: string; dist: number; drawnDist: number }> =>
   page.evaluate(() => {
-    const probe = (window as unknown as { __termpolis_world: { drawn(): { tier: string; frames: number }; cameraState(): { pos: number[]; target: number[] } } }).__termpolis_world
+    type Cam = { pos: number[]; target: number[] }
+    const probe = (window as unknown as { __termpolis_world: { drawn(): { tier: string; drawnCamera: Cam | null }; cameraState(): Cam } }).__termpolis_world
     const d = probe.drawn()
-    const c = probe.cameraState()
-    return { tier: d.tier, frames: d.frames, dist: Math.hypot(...c.pos.map((v, k) => v - c.target[k])) }
+    const distOf = (c: Cam): number => Math.hypot(...c.pos.map((v, k) => v - c.target[k]))
+    return { tier: d.tier, dist: distOf(probe.cameraState()), drawnDist: d.drawnCamera ? distOf(d.drawnCamera) : NaN }
   })
+
+/** Wheel notches that passed, and how many of them a frame drew at a distance other than the one before the wheel. */
+const notches = { passed: 0, drawnMoved: 0 }
 
 /**
  * One wheel notch in (the pointer must be over the canvas), and the tier for the camera after it. The tier is set as
@@ -338,14 +345,24 @@ const zoomState = (): Promise<{ tier: string; frames: number; dist: number }> =>
  * drawn while the GPU is still drawing the last (SOFTWARE_FENCE_MAX_MS, 10 s at most), so the tier can trail a notch
  * by a frame. Read at a fixed time after the notch it named the tier of one notch earlier now and then, the wheeling
  * stopped a notch early or late, and the click checks below came in at another camera than the one their aim point
- * was found from.
+ * was found from. A frame counted after the notch is no proof either: a held software view draws its settle frames
+ * and sleeps, so the count can stop before it is read, and a count read before the wheel can take a frame drawn
+ * between it and the wheel, which showed the camera unmoved. So the notch waits until the camera the last presented
+ * frame showed is the camera now (the same exact compare as the move's), at a distance other than the one before.
  */
 async function notch(): Promise<string> {
   const before = (await zoomState()).dist
   await page.mouse.wheel(0, -100)
   await expect.poll(async () => (await zoomState()).dist, { message: 'a wheel notch never moved the camera', timeout: 5_000 }).not.toBe(before)
-  const moved = (await zoomState()).frames
-  await expect.poll(async () => (await zoomState()).frames, { message: 'no frame was drawn after a wheel notch', timeout: 15_000 }).toBeGreaterThan(moved)
+  let seen = { before, dist: NaN, drawnDist: NaN, shown: false }
+  await expect.poll(async () => {
+    const z = await zoomState()
+    seen = { before, dist: z.dist, drawnDist: z.drawnDist, shown: z.dist !== before && z.drawnDist === z.dist }
+    return seen
+  }, { message: 'no frame was drawn after a wheel notch', timeout: 15_000 }).toMatchObject({ shown: true })
+  notches.passed++
+  if (seen.drawnDist !== before) notches.drawnMoved++
+  console.log(`[notch] ${notches.drawnMoved}/${notches.passed} notches drew a camera moved from before the wheel (before ${before}, drawn ${seen.drawnDist}, now ${seen.dist})`)
   return (await zoomState()).tier
 }
 

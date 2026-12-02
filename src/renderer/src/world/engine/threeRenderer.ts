@@ -167,9 +167,10 @@ export interface ThreeRenderer {
    * How many process shells and conduits the last draw put up, and how many changes are still animating (as of
    * now: the changes run on the wall clock, so a count read between frames is not a frame old). `frames`: how many
    * frames have been drawn since the renderer was built (nothing is drawn while nothing changes). `software`: the
-   * context is drawn in software (softwareRenderer), as read when it was made or last came back.
+   * context is drawn in software (softwareRenderer), as read when it was made or last came back. `drawnCamera`: the
+   * camera the last presented frame showed (null before the first), so a move is known drawn, not only made.
    */
-  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; frames: number; software: boolean; presented: number; contextLost: boolean; perf: RendererPerf }
+  drawnCounts(): { processShells: number; conduits: number; changing: number; tier: ZoomTier; drawCalls: number; triangles: number; buildings: number; districts: number; slabs: number; slabLooks: SlabSignals[]; frames: number; software: boolean; presented: number; contextLost: boolean; drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null; perf: RendererPerf }
   /**
    * Reduced motion was switched on or off while the view is open. On: the looping motions stand still at once, and
    * a flight, a pulse or a change under way ends where it was going; the next flights land at once. Off: they move again.
@@ -970,6 +971,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * firstFrameMs is timed at the same point, so it is the time to a frame drawn, not shown.
    */
   let presented = 0
+  /** The camera the last presented frame showed (drawnCounts().drawnCamera); null before the first. */
+  let drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null = null
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -3407,6 +3410,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (composer) composer.render()
     else renderer.render(scene, camera)
     presented++
+    drawnCamera = { pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
@@ -3536,7 +3540,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // comes (a starved frame rate, a 5K view drawn in software, must not hold a finished change open).
       tickChanges()
       return {
-        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
+        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(), drawnCamera,
         perf: perfNow(),
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
