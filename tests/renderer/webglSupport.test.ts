@@ -396,6 +396,18 @@ describe("the World's question", () => {
     expect(FakeWorker.made).toHaveLength(1)
   })
 
+  it("is still asked of the worker when the terminals' answer was kept on the page's own thread before a worker was given", () => {
+    const spy = stubContext(fakeGl({ renderer: 'NVIDIA GeForce RTX 4080' }).gl)
+    expect(hasHardwareWebgl()).toBe(true) // the terminals' answer is kept; the World's is not
+    expect(anyWebglNow()).toBeNull()
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    expect(FakeWorker.made).toHaveLength(1)
+    FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+    expect(anyWebglNow()).toBe(true)
+    expect(hardwareWebglNow()).toBe(true)
+    expect(spy).toHaveBeenCalledTimes(1) // the one main-thread probe, before the worker: none after it
+  })
+
   it('reads each kind of reply: an older bare name, WebGL1 only, none, and anything else', () => {
     warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
     FakeWorker.made[0].answer('NVIDIA')
