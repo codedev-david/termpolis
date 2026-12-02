@@ -489,7 +489,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
           if (s) { viol++; short += s }
         }
         let nFiles = 0, n = 0
-        for (const a of mova) if (where.get(a) !== home.get(a)) { nFiles += msz[a]; n++ }
+        // Branchless on purpose: V8 counts an unbraced loop-body if from the enclosing function, so the coverage remap
+        // gave its implicit else a negative count.
+        for (const a of mova) { const d = Number(where.get(a) !== home.get(a)); nFiles += d * msz[a]; n += d }
         return [capFail, viol, short, nFiles, n]
       }
       const sizeOf = (g: number): number => { let s = 0; for (const a of RAr) if (where.get(a) === g) s += msz[a]; return s }
@@ -623,7 +625,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         }
         if (Qs.length) break
       }
-      if (!hit && vstar !== Infinity && !Qs.length) Qs = [...subsets(ancs, vstar)]
+      // A conditional, not an if: right after a loop that breaks, V8 gives an if a smaller count than its own body, and
+      // the coverage remap turned the difference into a negative implicit else.
+      Qs = !hit && vstar !== Infinity && !Qs.length ? [...subsets(ancs, vstar)] : Qs
       // (b) The least total shortfall over the release sets of size v*: for each set, is a total below the best so far
       // feasible (some split into allowances of at least 1 each)? If so, bisect down to its least feasible total.
       const feasAt = function* (Q: readonly number[], S: number): Gen<boolean> {
