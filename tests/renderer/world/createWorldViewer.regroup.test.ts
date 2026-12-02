@@ -215,6 +215,38 @@ describe('load with regrouped', () => {
     expect(r.setHovered).toHaveBeenLastCalledWith('b5')
   })
 
+  it('after a regroup, each time the map comes to rest the hover is picked again under the still pointer, until the pointer moves', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    const a = before()
+    const { viewer, r, aim, at } = setup(a)
+    const rest = (createThreeRenderer.mock.calls[createThreeRenderer.mock.calls.length - 1][1] as { onRest: () => void }).onRest
+    const hovers: (string | null)[] = []
+    viewer.on('hover', (id) => { hovers.push(id) })
+    aim({ kind: 'node', id: 'b1' })
+    at('pointermove')
+    // No regroup yet: the map coming to rest picks nothing.
+    aim({ kind: 'node', id: 'b3' })
+    rest()
+    expect(hovers).toEqual(['b1'])
+    // b1 stays in the regroup, but the view settles after it (the ask bar shrank): b3 is under the pointer now.
+    viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    expect(hovers).toEqual(['b1'])
+    rest()
+    expect(hovers).toEqual(['b1', 'b3'])
+    expect(r.setHovered).toHaveBeenLastCalledWith('b3')
+    // A move picks for itself: rests after it pick nothing.
+    at('pointermove')
+    aim({ kind: 'node', id: 'b1' })
+    rest()
+    expect(hovers).toEqual(['b1', 'b3'])
+    // A pointer that left the map is no hover to pick again.
+    const b = regrouped(a)
+    viewer.load({ ...b, generatedAt: b.generatedAt + 1 }, { animateFrom: b, regrouped: true })
+    at('pointerleave')
+    rest()
+    expect(hovers).toEqual(['b1', 'b3', null])
+  })
+
   it('a regrouped world of another project, or a Re-layout, is loaded as an ordinary world', () => {
     const a = before()
     const { viewer, r } = setup(a)
