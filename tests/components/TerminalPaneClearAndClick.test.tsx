@@ -132,9 +132,6 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => {
   return { useTerminalStore: fn }
 })
 
-vi.mock('../../src/renderer/src/completions/completionEngine', () => ({
-  getCompletions: vi.fn(() => Promise.resolve([])),
-}))
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({
   getSuggestion: mocks.mockGetSuggestion,
 }))
@@ -172,21 +169,6 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
   COMPACTION_PATTERN: /compacting conversation/i,
 }))
 
-vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
-  useCompletionDropdown: vi.fn(() => ({
-    suggestions: [],
-    selectedIndex: 0,
-    dropdownPosition: { x: 0, y: 0 },
-    dropdownVisible: false,
-    dismissDropdown: mocks.mockCompletionDismiss,
-    triggerCompletions: mocks.mockTriggerCompletions,
-    acceptSuggestion: vi.fn(),
-    handleDropdownKeyIntercept: mocks.mockHandleDropdownKeyIntercept,
-    isDropdownVisibleRef: { current: false },
-    suggestionsRef: { current: [] },
-    autocompleteEnabledRef: { current: true },
-  })),
-}))
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
   useAgentDetection: vi.fn(() => ({
     detectedAgent: detectedAgentValue,
@@ -208,9 +190,6 @@ vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
 }))
 
 // --- Child components ---
-vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({
-  CompletionDropdown: () => <div data-testid="completion-dropdown" />,
-}))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({
   CommandFixBanner: ({ suggestion }: any) => <div data-testid="command-fix-banner">{suggestion}</div>,
 }))
@@ -367,7 +346,6 @@ describe('TerminalPane — click forwarding and clear (v1.39.1)', () => {
       focusActiveTerminal: mocks.mockFocusActiveTerminal,
       setShowSettings: mocks.mockSetShowSettings,
       focusNonce: 0,
-      autocompleteEnabled: true,
       allowAppMouseControl: false,
       voiceSettings: { enabled: false },
       keybindings: { ...DEFAULT_KEYBINDINGS },
@@ -488,7 +466,6 @@ describe('TerminalPane — click forwarding and clear (v1.39.1)', () => {
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
         setShowSettings: mocks.mockSetShowSettings,
         focusNonce: 0,
-        autocompleteEnabled: true,
         allowAppMouseControl: true,
         voiceSettings: { enabled: false },
         keybindings: { ...DEFAULT_KEYBINDINGS },
@@ -1025,7 +1002,6 @@ describe('TerminalPane — click forwarding and clear (v1.39.1)', () => {
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
         setShowSettings: mocks.mockSetShowSettings,
         focusNonce: 0,
-        autocompleteEnabled: true,
         allowAppMouseControl: false,
         voiceSettings: { enabled: false },
         keybindings: { ...DEFAULT_KEYBINDINGS, clearTerminal: 'Ctrl+Alt+K' },
@@ -1086,7 +1062,6 @@ describe('TerminalPane — the account switch', () => {
     focusActiveTerminal: mocks.mockFocusActiveTerminal,
     setShowSettings: mocks.mockSetShowSettings,
     focusNonce: 0,
-    autocompleteEnabled: true,
     allowAppMouseControl: false,
     voiceSettings: { enabled: false },
     keybindings: { ...DEFAULT_KEYBINDINGS },

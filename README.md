@@ -818,7 +818,7 @@ termpolis/
 │   │   ├── mcpServer.ts             # MCP protocol server (HTTP/SSE, JSON-RPC 2.0)
 │   │   ├── agentCommandSanitizer.ts  # Swarm agent command enforcement (allowlist + flag stripping)
 │   │   ├── terminalManager.ts       # node-pty wrapper + bundled tools PATH injection
-│   │   ├── completionService.ts     # PATH scanning, file listing, env vars for autocomplete
+│   │   ├── completionService.ts     # PATH scanning, file listing, env vars (context panel, corrections)
 │   │   ├── shellDetector.ts         # OS-aware shell discovery
 │   │   ├── sessionStore.ts          # JSON session persistence with migration
 │   │   ├── historyStore.ts          # Cross-terminal command history
@@ -844,7 +844,6 @@ termpolis/
 │       │   └── terminalDefaults.ts  # Default fontSize, theme, fontFamily
 │       ├── themes/
 │       │   └── terminalThemes.ts    # 7 curated xterm ITheme definitions
-│       ├── completions/             # Autocomplete engine, input parser, spec loader, 20 specs
 │       ├── corrections/             # Command correction engine + rules
 │       └── components/
 │           ├── Sidebar/             # Terminal tabs, AI profiles, git panel, workspace list, collapse
@@ -857,7 +856,6 @@ termpolis/
 │           ├── ConversationSearch/  # AI conversation history search
 │           ├── DiffViewer/          # Syntax-highlighted diff rendering
 │           ├── PinnedOutput/        # Persistent pinned output panel
-│           ├── CompletionDropdown/  # Autocomplete dropdown overlay
 │           ├── CommandFix/          # Inline correction banner
 │           ├── StatusBar/           # App footer + per-terminal status bar
 │           ├── SettingsPane/        # Settings + keybindings + Monaco config editor

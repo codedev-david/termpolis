@@ -1660,6 +1660,38 @@ describe('shutdown', () => {
     }
   })
 
+  it('holds the quit until the memory host has finished its writes, on Windows too, then quits again once and goes through', async () => {
+    // OF-1b: the host's last audit and correction lines sit on its own thread pool, and a host killed at before-quit lost
+    // them. before-quit starts the stop (stopMemoryHost drains the host, then kills it), and will-quit holds the quit
+    // until that is done. Windows has no shells to wait for here (ConPTY), so only the memory host holds it.
+    const { app } = (await import('electron')) as any
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let hostGone: () => void = () => {}
+    MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
+    app.quit.mockClear()
+    try {
+      await withPlatform('win32', async () => {
+        ;(await appCallback('before-quit'))()
+        const willQuit = await appCallback('will-quit')
+        const first = { preventDefault: vi.fn() }
+        willQuit(first)
+        expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        expect(app.quit).not.toHaveBeenCalled()
+        hostGone()
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).toHaveBeenCalledTimes(1)
+        // The quit it re-issues emits before-quit again; the host is gone by then, and this time the quit goes through.
+        ;(await appCallback('before-quit'))()
+        const second = { preventDefault: vi.fn() }
+        willQuit(second)
+        expect(second.preventDefault).not.toHaveBeenCalled()
+        expect(app.quit).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
   it('under e2e, writes each teardown step to stderr as it is reached, through quit', async () => {
     // A quit that stalls after `quit` has no JS left to run, the watchdog included, so these lines
     // are all an e2e teardown hang leaves behind. They must arrive in the order the steps run.
@@ -2067,5 +2099,58 @@ describe('single-instance lock', () => {
     // the first instance for the port and the session file.
     expect(app.on.mock.calls.map((c: unknown[]) => c[0])).not.toContain('window-all-closed')
     expect(M.startMcpServer).not.toHaveBeenCalled()
+  })
+})
+
+describe('an update restart on macOS', () => {
+  it('holds the quit for the memory host when the windows closed before before-quit, whoever called app.quit', async () => {
+    // OF-1b, macOS: autoUpdater.quitAndInstall() closes every window first and calls app.quit() itself once they are gone,
+    // so before-quit comes AFTER the windows' close (electron.d.ts:168-170, 1922-1924). The window going must not stop the
+    // host, and the quit Electron issues must still be held at will-quit until the host has finished its writes.
+    // A fresh instance, so the will-quit latches start clear; app.on is cleared so the lookups below find its handlers.
+    const { app } = (await import('electron')) as any
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    M.singleInstanceLock.mockReturnValue(true)
+    app.on.mockClear()
+    mockMainWindow.on.mockClear()
+    vi.resetModules()
+    await import('../../src/main/index')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    let hostGone: () => void = () => {}
+    MEMC.stopMemoryHost.mockReset()
+    MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
+    app.quit.mockClear()
+    try {
+      await withPlatform('darwin', async () => {
+        // The updater closes the window, and every window is gone, before anything quits.
+        const closed = mockMainWindow.on.mock.calls.find((c: unknown[]) => c[0] === 'closed')
+        expect(closed).toBeDefined()
+        ;(closed![1] as Function)()
+        ;(await appCallback('window-all-closed'))()
+        expect(MEMC.stopMemoryHost).not.toHaveBeenCalled()
+        expect(app.quit).not.toHaveBeenCalled()
+        // Then Electron calls app.quit() (not this app): before-quit starts the host's stop, will-quit holds for it.
+        ;(await appCallback('before-quit'))()
+        expect(MEMC.stopMemoryHost).toHaveBeenCalledTimes(1)
+        const willQuit = await appCallback('will-quit')
+        const first = { preventDefault: vi.fn() }
+        willQuit(first)
+        expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).not.toHaveBeenCalled()
+        hostGone()
+        await new Promise((r) => setTimeout(r, 0))
+        expect(app.quit).toHaveBeenCalledTimes(1)
+        // The quit it re-issues runs before-quit again, with the host already gone, and goes through.
+        ;(await appCallback('before-quit'))()
+        const second = { preventDefault: vi.fn() }
+        willQuit(second)
+        expect(second.preventDefault).not.toHaveBeenCalled()
+        expect(app.quit).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      MEMC.stopMemoryHost.mockReset()
+      errSpy.mockRestore()
+    }
   })
 })

@@ -420,3 +420,66 @@ describe('OffMainFiles: modes, failures and the edges of each operation', () => 
     }
   })
 })
+
+describe('OffMainFiles.idleUnder: what a store closing its folder waits for', () => {
+  /** Whether `p` has settled after a few turns of the event loop. */
+  const settled = async (p: Promise<unknown>): Promise<boolean> => {
+    let done = false
+    void p.then(() => { done = true })
+    for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r))
+    return done
+  }
+  const heldCount = async (f: ReturnType<typeof fakeFs>, n: number): Promise<void> => {
+    for (let i = 0; i < 50 && f.held.length < n; i++) await new Promise<void>((r) => setImmediate(r))
+    expect(f.held).toHaveLength(n)
+  }
+  const root = join(tmpdir(), 'idle-under')
+  const dir = join(root, 'store')
+
+  it('waits for every write in flight inside the folder, a folder inside it included', async () => {
+    const f = fakeFs({ hold: true })
+    const q = new OffMainFiles({ fs: f.fs })
+    void q.append(join(dir, 'log.jsonl'), 'a\n')
+    void q.write(join(dir, 'sub', 'state.json'), '{}')
+    await heldCount(f, 2)
+    const closing = q.idleUnder(dir)
+    expect(await settled(closing)).toBe(false)
+    f.held.shift()!()
+    expect(await settled(closing)).toBe(false) // the other one is still out
+    f.held.shift()!()
+    await closing
+    expect(f.data.get(join(dir, 'log.jsonl'))).toBe('a\n')
+    expect(f.data.get(join(dir, 'sub', 'state.json'))).toBe('{}')
+  })
+
+  it('does not wait for a path outside the folder: its parent, a sibling whose name starts the same, or another root', async () => {
+    const f = fakeFs({ hold: true })
+    const q = new OffMainFiles({ fs: f.fs, concurrency: 3 })
+    const elsewhere = process.platform === 'win32' ? 'Z:\\elsewhere\\y.log' : '/elsewhere/y.log'
+    void q.append(join(root, 'parent.log'), 'p\n')
+    void q.append(join(root, 'store-2', 'x.log'), 's\n')
+    void q.append(elsewhere, 'e\n')
+    await heldCount(f, 3)
+    expect(await settled(q.idleUnder(dir))).toBe(true)
+    expect(f.held).toHaveLength(3) // all three still out
+    for (const r of f.held.splice(0)) r()
+    await q.idle()
+  })
+
+  it('writes a writeSoon inside the folder now and waits for it, and leaves one outside on its timer', async () => {
+    const f = fakeFs()
+    const q = new OffMainFiles({ fs: f.fs })
+    q.writeSoon(join(dir, 'soon.json'), 'in', { delayMs: 60_000 })
+    q.writeSoon(join(root, 'other.json'), 'out', { delayMs: 60_000 })
+    await q.idleUnder(dir)
+    expect(f.data.get(join(dir, 'soon.json'))).toBe('in')
+    expect(f.data.has(join(root, 'other.json'))).toBe(false)
+    await q.idle() // the outside one too, so its timer does not outlive the test
+    expect(f.data.get(join(root, 'other.json'))).toBe('out')
+  })
+
+  it('resolves at once when nothing under the folder is waiting', async () => {
+    const q = new OffMainFiles({ fs: fakeFs().fs })
+    expect(await settled(q.idleUnder(dir))).toBe(true)
+  })
+})

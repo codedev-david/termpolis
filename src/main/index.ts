@@ -6119,6 +6119,8 @@ async function semanticPoolOptions(
     shutdownStage = stage
     if (process.env.NODE_ENV === 'test') console.error(`[shutdown] ${stage}`)
   }
+  // OF-1b: the memory host's stop, started at before-quit and waited for at will-quit (null: nothing to wait for).
+  let memoryHostGoing: Promise<void> | null = null
   app.on('before-quit', () => {
     appQuitting = true
     shutdownStep('start')
@@ -6147,9 +6149,11 @@ async function semanticPoolOptions(
     // correct: there is no event loop left to await on.
     try { flushHistorySync() } catch {}
     shutdownStep('history')
-    // Reap the memory process. The store is already durable on disk (every write is appended before
-    // its RPC resolves), so this loses nothing — it just stops the child outliving the app.
-    try { stopMemoryHost() } catch {}
+    // Stop the memory process. The store's own lines are on disk before each write's RPC resolves, but the audit and
+    // correction lines its calls queued on its thread pool are not (OF-1b): the host finishes those first and is killed
+    // after, within a bound (memoryClient MEMORY_HOST_DRAIN_MS). Started here, so it runs beside the rest of the teardown;
+    // will-quit holds the quit until it is done.
+    try { memoryHostGoing = stopMemoryHost() } catch {}
     // Stop the Lumopolis world process, if a world was ever asked for. Worlds are saved atomically, so nothing is lost.
     try { worldClient.dispose() } catch {}
     // Jobs a linked computer started here stop with the app, as do calls waiting on one.
@@ -6185,9 +6189,12 @@ async function semanticPoolOptions(
   // to `will-quit`. So the net has to be armed here too, or one stray handle hangs the quit forever
   // with no window left to show for it. `will-quit` is the right place rather than `before-quit`:
   // it only fires once the quit is really happening, so a close the user cancels never arms this.
-  // Set once will-quit has waited for the shells, so the quit it re-issues goes straight through.
+  // Set once will-quit has waited for the shells, or for the memory host, so the quit it re-issues goes straight through.
   let terminalsReaped = false
+  let memoryHostWaited = false
   app.on('will-quit', (event) => {
+    // Everything this quit waits for, gathered in one pass: one preventDefault, and app.quit() re-issued once, after all of it.
+    const waits: Array<Promise<unknown>> = []
     if (!terminalsReaped && process.platform !== 'win32' && runningShellCount() > 0) {
       // Every shell has to be gone, and its exit delivered, before Node tears down. node-pty
       // waits on each shell from a thread of its own, and reports the exit by calling into JS.
@@ -6197,10 +6204,19 @@ async function semanticPoolOptions(
       // the teardown open forever instead. So: wait here, SIGKILL whatever is left after a
       // second, and quit for real once they're all reported. (Windows: ConPTY, which neither
       // waits nor calls back like this.)
-      event.preventDefault()
       terminalsReaped = true
       shutdownStep('terminals exiting')
-      void whenTerminalsExit().finally(() => app.quit())
+      waits.push(whenTerminalsExit())
+    }
+    // OF-1b: the memory host finishing its writes, on every platform. Bounded in memoryClient, so a hung host cannot hold the quit.
+    if (!memoryHostWaited && memoryHostGoing) {
+      memoryHostWaited = true
+      shutdownStep('memory host finishing its writes')
+      waits.push(memoryHostGoing)
+    }
+    if (waits.length > 0) {
+      event.preventDefault()
+      void Promise.allSettled(waits).finally(() => app.quit())
       return
     }
     shutdownStep('windows closed')

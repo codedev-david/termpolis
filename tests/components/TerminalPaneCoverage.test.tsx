@@ -320,7 +320,6 @@ function setStore(over: Record<string, any> = {}): void {
     activeTerminalId: null,
     focusNonce: 0,
     allowAppMouseControl: false,
-    autocompleteEnabled: true,
     keybindings: { ...DEFAULT_KEYBINDINGS },
     customKeybindings: [],
     voiceSettings: {

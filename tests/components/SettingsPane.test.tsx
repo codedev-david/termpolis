@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 
 const mockSetDefaultShell = vi.fn()
-const mockSetAutocompleteEnabled = vi.fn()
 const mockSetAllowAppMouseControl = vi.fn()
 const mockSetKeybinding = vi.fn()
 const mockResetKeybindings = vi.fn()
@@ -93,8 +92,6 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
       const state = {
         defaultShell: 'bash',
         setDefaultShell: mockSetDefaultShell,
-        autocompleteEnabled: true,
-        setAutocompleteEnabled: mockSetAutocompleteEnabled,
         allowAppMouseControl: false,
         setAllowAppMouseControl: mockSetAllowAppMouseControl,
         keybindings: {},
@@ -112,7 +109,6 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => ({
     {
       getState: vi.fn(() => ({
         defaultShell: 'bash',
-        autocompleteEnabled: true,
         allowAppMouseControl: false,
         keybindings: {},
         customKeybindings: [],

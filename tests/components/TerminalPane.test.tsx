@@ -101,7 +101,6 @@ mocks.mockGetState.mockImplementation(() => ({
   removeTerminal: mocks.mockRemoveTerminal,
   focusActiveTerminal: mocks.mockFocusActiveTerminal,
   focusNonce: 0,
-  autocompleteEnabled: true,
   allowAppMouseControl: false,
   keybindings: { ...DEFAULT_KEYBINDINGS },
   customKeybindings: [],
@@ -170,10 +169,6 @@ vi.mock('../../src/renderer/src/store/terminalStore', () => {
   return { useTerminalStore: fn }
 })
 
-// --- Mock completionEngine ---
-vi.mock('../../src/renderer/src/completions/completionEngine', () => ({
-  getCompletions: vi.fn(() => Promise.resolve([])),
-}))
 
 // --- Mock correctionEngine ---
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({
@@ -227,21 +222,6 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
 }))
 
 // --- Mock hooks ---
-vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
-  useCompletionDropdown: vi.fn(() => ({
-    suggestions: [],
-    selectedIndex: 0,
-    dropdownPosition: { x: 0, y: 0 },
-    dropdownVisible: false,
-    dismissDropdown: mocks.mockCompletionDismiss,
-    triggerCompletions: mocks.mockTriggerCompletions,
-    acceptSuggestion: vi.fn(),
-    handleDropdownKeyIntercept: mocks.mockHandleDropdownKeyIntercept,
-    isDropdownVisibleRef: { current: false },
-    suggestionsRef: { current: [] },
-    autocompleteEnabledRef: { current: true },
-  })),
-}))
 
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
   useAgentDetection: vi.fn(() => ({
@@ -269,9 +249,6 @@ vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
 }))
 
 // --- Mock child components ---
-vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({
-  CompletionDropdown: () => <div data-testid="completion-dropdown">CompletionDropdown</div>,
-}))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({
   CommandFixBanner: ({ suggestion, onAccept, onDismiss }: any) => (
     <div data-testid="command-fix-banner">
@@ -419,7 +396,6 @@ describe('TerminalPane', () => {
       terminals: [{ id: 'term-1', isSwarm: false }],
       addTerminal: mocks.mockAddTerminal,
       removeTerminal: mocks.mockRemoveTerminal,
-      autocompleteEnabled: true,
       allowAppMouseControl: false,
       keybindings: { ...DEFAULT_KEYBINDINGS },
       customKeybindings: [],
@@ -743,7 +719,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         allowAppMouseControl: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -848,7 +823,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         allowAppMouseControl: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -1028,7 +1002,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand: 'claude --dangerously-skip-permissions' }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         allowAppMouseControl: false,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
@@ -1143,7 +1116,6 @@ describe('TerminalPane', () => {
         activeTerminalId,
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
       }))
@@ -1351,7 +1323,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -1444,7 +1415,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -1470,7 +1440,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand: FLAGS, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2237,7 +2206,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2451,7 +2419,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false, agentCommand }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -2591,7 +2558,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         focusActiveTerminal: mocks.mockFocusActiveTerminal,
@@ -3098,7 +3064,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS, ...over },
         customKeybindings: [],
       }))
@@ -3173,7 +3138,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [{ id: 'rogue', label: 'Rogue', combo: 'Ctrl+Shift+K', text: 'rm -rf /', runOnSend: true }],
       }))
@@ -3218,7 +3182,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         setActiveTerminal,
@@ -3246,7 +3209,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }, { id: 'term-2', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [],
         setActiveTerminal,
@@ -3276,7 +3238,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
         keybindings: { ...DEFAULT_KEYBINDINGS },
         customKeybindings: [{ id: 'm', label: 'GS', combo: 'Ctrl+Alt+G', text: 'git status', runOnSend: true }],
       }))
@@ -4579,32 +4540,6 @@ describe('TerminalPane', () => {
   // keys the dropdown used to intercept (Tab, arrows) now pass straight to the PTY.
   // =====================================================
   describe('autocomplete dropdown removed', () => {
-    it('typing does not trigger completion lookups', async () => {
-      const { getCompletions } = await import('../../src/renderer/src/completions/completionEngine')
-      ;(getCompletions as any).mockClear()
-
-      render(<TerminalPane {...defaultProps} />)
-
-      act(() => { mockOnDataCb?.('g') })
-      act(() => { mockOnDataCb?.('i') })
-      act(() => { mockOnDataCb?.('t') })
-
-      expect(getCompletions).not.toHaveBeenCalled()
-    })
-
-    it('Ctrl+Space no longer triggers completions (binding removed)', async () => {
-      const { getCompletions } = await import('../../src/renderer/src/completions/completionEngine')
-      ;(getCompletions as any).mockClear()
-
-      render(<TerminalPane {...defaultProps} />)
-
-      act(() => { mockOnDataCb?.('g') })
-      act(() => { mockOnDataCb?.('i') })
-      act(() => { mockKeyHandlerCb?.(new KeyboardEvent('keydown', { ctrlKey: true, key: ' ' })) })
-
-      expect(getCompletions).not.toHaveBeenCalled()
-    })
-
     it('Tab passes straight through to the PTY (no dropdown to intercept it)', () => {
       render(<TerminalPane {...defaultProps} />)
       mockWriteToTerminal.mockClear()
@@ -4780,7 +4715,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: true }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
       }))
 
       render(<TerminalPane {...defaultProps} />)
@@ -4792,7 +4726,6 @@ describe('TerminalPane', () => {
         terminals: [{ id: 'term-1', isSwarm: false }],
         addTerminal: mocks.mockAddTerminal,
         removeTerminal: mocks.mockRemoveTerminal,
-        autocompleteEnabled: true,
       }))
     })
   })

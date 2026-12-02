@@ -57,6 +57,7 @@ import { setRerankEnabled, prewarmRerank, setRerankWorkerSpawner } from './cross
 import { createRerankWorkerTransport } from './rerankWorker'
 import { setWorkerSpawner, runAsBackgroundEmbeds } from './localEmbedder'
 import { createWorkerTransport } from './embedWorker'
+import { offMainFiles } from './offMainFiles'
 
 // ── Wire protocol ────────────────────────────────────────────────────────────────────────────────
 // Discriminated on `kind` rather than "the first message is init, the rest are calls" — an ordering
@@ -108,13 +109,20 @@ export interface HostCancelMsg {
   kind: 'cancel'
   id: number
 }
-export type HostRequest = HostInitMsg | HostCallMsg | HostCancelMsg
+/** OF-1b: the app is quitting. Finish every call already here and every write they put on this process's thread pool
+ *  (offMainFiles: the audit and correction lines), then answer 'drained'; main kills the host only after that answer, or
+ *  once its bound (memoryClient MEMORY_HOST_DRAIN_MS) runs out. Main sends no call after this. */
+export interface HostDrainMsg {
+  kind: 'drain'
+}
+export type HostRequest = HostInitMsg | HostCallMsg | HostCancelMsg | HostDrainMsg
 
 export interface HostReadyMsg { kind: 'ready'; pid: number; entries: number }
 export interface HostInitErrorMsg { kind: 'init-error'; error: SerializedError }
 export interface HostOkMsg { kind: 'result'; id: number; ok: true; result: unknown }
 export interface HostErrMsg { kind: 'result'; id: number; ok: false; error: SerializedError }
-export type HostResponse = HostReadyMsg | HostInitErrorMsg | HostOkMsg | HostErrMsg
+export interface HostDrainedMsg { kind: 'drained' }
+export type HostResponse = HostReadyMsg | HostInitErrorMsg | HostOkMsg | HostErrMsg | HostDrainedMsg
 
 /** Errors do not survive structured clone — an Error posted as-is arrives as `{}`. Flatten it, or a
  *  failed RPC reaches the client as a mystery and the caller sees "memory is empty" instead of why. */
@@ -370,6 +378,8 @@ export function argsWithSignal(fn: string, args: unknown[], signal: AbortSignal 
 }
 
 const inflight = new Map<number, AbortController>()
+// OF-1b: every call this host is running, so a drain waits for the writes they have yet to queue.
+const running = new Set<Promise<HostResponse>>()
 
 /** Calls that warm this thread's embedder, so they embed here whatever lane they come on: the startup warm probe and the
  *  router's seed embeds. Every interactive embed runs on this thread, so a warm-up sent to the worker would leave the model the
@@ -468,9 +478,24 @@ export function handleInit(msg: HostInitMsg): HostResponse {
 export async function handleMessage(msg: HostRequest): Promise<HostResponse | null> {
   if (!msg || typeof msg !== 'object') return null
   if (msg.kind === 'init') return handleInit(msg)
-  if (msg.kind === 'call') return await handleCall(msg)
+  if (msg.kind === 'call') {
+    const call = handleCall(msg)
+    running.add(call)
+    try { return await call } finally { running.delete(call) }
+  }
   if (msg.kind === 'cancel') { handleCancel(msg); return null }
+  if (msg.kind === 'drain') return await handleDrain()
   return null
+}
+
+/** OF-1b: resolves once no call is running and nothing is waiting or running on this process's thread pool. The calls
+ *  first, since a call that finishes may queue a write. Every call main sent before the drain is in `running` by now
+ *  (each message is dispatched in order, and a call enters `running` before its first await), and main sends none after
+ *  it, so once `running` is empty it stays empty; offMainFiles.idle() itself waits for a write that queues another. */
+export async function handleDrain(): Promise<HostDrainedMsg> {
+  while (running.size > 0) await Promise.all(running) // handleCall never rejects: it answers an error instead
+  await offMainFiles.idle()
+  return { kind: 'drained' }
 }
 
 /** @internal test-only — the child is a module singleton; let the suite re-drive init. */

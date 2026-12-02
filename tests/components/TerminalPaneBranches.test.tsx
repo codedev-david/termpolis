@@ -136,9 +136,6 @@ vi.mock('../../src/renderer/src/lib/secondOpinion', async (importOriginal) => {
   return { ...actual, buildSecondOpinionMenu: mocks.mockBuildSecondOpinionMenu }
 })
 
-vi.mock('../../src/renderer/src/completions/completionEngine', () => ({
-  getCompletions: vi.fn(() => Promise.resolve([])),
-}))
 vi.mock('../../src/renderer/src/corrections/correctionEngine', () => ({
   getSuggestion: vi.fn(() => Promise.resolve(null)),
 }))
@@ -176,21 +173,6 @@ vi.mock('../../src/renderer/src/lib/outputPatterns', () => ({
   COMPACTION_PATTERN: /compacting conversation/i,
 }))
 
-vi.mock('../../src/renderer/src/hooks/useCompletionDropdown', () => ({
-  useCompletionDropdown: vi.fn(() => ({
-    suggestions: [],
-    selectedIndex: 0,
-    dropdownPosition: { x: 0, y: 0 },
-    dropdownVisible: false,
-    dismissDropdown: mocks.mockCompletionDismiss,
-    triggerCompletions: mocks.mockTriggerCompletions,
-    acceptSuggestion: vi.fn(),
-    handleDropdownKeyIntercept: mocks.mockHandleDropdownKeyIntercept,
-    isDropdownVisibleRef: { current: false },
-    suggestionsRef: { current: [] },
-    autocompleteEnabledRef: { current: true },
-  })),
-}))
 vi.mock('../../src/renderer/src/hooks/useAgentDetection', () => ({
   useAgentDetection: vi.fn(() => ({
     detectedAgent: detectedAgentValue,
@@ -212,9 +194,6 @@ vi.mock('../../src/renderer/src/lib/voice/voiceEngines', () => ({
 }))
 
 // --- Child components ---
-vi.mock('../../src/renderer/src/components/CompletionDropdown/CompletionDropdown', () => ({
-  CompletionDropdown: () => <div data-testid="completion-dropdown" />,
-}))
 vi.mock('../../src/renderer/src/components/CommandFix/CommandFixBanner', () => ({
   CommandFixBanner: () => <div data-testid="command-fix-banner" />,
 }))
@@ -338,7 +317,6 @@ describe('TerminalPane — defensive branches', () => {
       focusActiveTerminal: mocks.mockFocusActiveTerminal,
       setShowSettings: mocks.mockSetShowSettings,
       focusNonce: 0,
-      autocompleteEnabled: true,
       allowAppMouseControl: false,
       voiceSettings: { enabled: false },
       keybindings: { ...DEFAULT_KEYBINDINGS },
