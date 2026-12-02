@@ -37,6 +37,7 @@ import { isRuntimeText, runtimeText } from '../../../../shared/world/runtimeName
 import { buildingCard, createWorldViewer, DEFAULT_LAYERS, edgeCard, escapeHtml, hasWebGL, loadBookmarks, removeBookmark, renderFallback, saveBookmark, techCard, THEMES, usesTech } from '../../world/engine'
 import type { Bookmark, CameraState, LayerState, ThemeName, WorldDrawn, WorldQuality, WorldViewer, WorldViewerOptions } from '../../world/engine'
 import { exposesWorldProbe } from '../../lib/testAgents'
+import { anyWebglNow, askAnyWebglAgain, asksInWorker, HARDWARE_WEBGL_DEADLINE_MS, watchAnyWebgl } from '../../lib/webglSupport'
 import { TOOLBAR_FOLD_PX, WorldToolbar } from './WorldToolbar'
 import { WorldCard } from './WorldCard'
 import { EvidenceView } from './EvidenceView'
@@ -194,6 +195,17 @@ export const GRAPHICS_FLAT = 'The graphics stopped again, so the map shows in 2D
 /** The notice once the 3D map never drew a frame, or the GPU could not hold its smallest buffer (look spec §5.3). */
 export const GRAPHICS_WATCHDOG = 'Lumopolis switched to the 2D map because this graphics card could not draw the 3D view.'
 
+/** How often a 3D map made behind the 2D map is asked whether it has drawn its first frame (OPENHANG). */
+const UPGRADE_POLL_MS = 100
+/** A 3D map made behind the 2D map that has drawn nothing by then takes its place anyway (its own watchdog then acts). */
+const UPGRADE_GIVE_UP_MS = 20_000
+
+/**
+ * Whether the page can make a WebGL context: the probe worker's answer in the app (null until it comes), so opening
+ * the pane makes no context on the main thread (OPENHANG, OF-3); with no worker given (tests) the page asks itself.
+ */
+const webglNow = (): boolean | null => (asksInWorker() ? anyWebglNow() : hasWebGL())
+
 export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WIDTH, overlay = null, request, exportRequest }: WorldViewProps): JSX.Element {
   const { world, open, goHome, entries, listError, refresh, ticket, repoUpdate, repoBusy, repoTry, repoStopping, repoError, repoChanged, signIn, useToken, tryAgain, stopRepoUpdate, dismissRepoUpdate, clearRepoError } = useOpenWorld(root, request)
   const [tokenOpen, setTokenOpen] = useState(false)
@@ -203,10 +215,43 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     setTokenOpen(false)
   }
   useEffect(() => { if (!repoUpdate) setTokenOpen(false) }, [repoUpdate])
-  const [webglFound, setWebglFound] = useState(() => hasWebGL())
+  // OPENHANG (OF-3): the pane once asked on the page's main thread, and with the GPU process stuck that one context
+  // froze the whole page, the slow line and Try again with it. In the app the probe worker answers: null until it does.
+  const [webglFound, setWebglFound] = useState<boolean | null>(webglNow)
+  const webglFoundRef = useRef(webglFound)
+  webglFoundRef.current = webglFound
+  /** The worker had not answered HARDWARE_WEBGL_DEADLINE_MS after the pane opened: the 2D map shows meanwhile. */
+  const [waited, setWaited] = useState(false)
+  const waitedRef = useRef(waited)
+  waitedRef.current = waited
+  useEffect(() => {
+    if (webglFound !== null) return
+    const timer = window.setTimeout(() => setWaited(true), HARDWARE_WEBGL_DEADLINE_MS)
+    return () => window.clearTimeout(timer)
+  }, [webglFound])
+  /** The worker said yes once the 2D map was on show: the 3D map takes its place when nothing plays on it. */
+  const [lateYes, setLateYes] = useState(false)
+  /** The 3D map is being made behind the 2D map, which stays on show until the 3D map's first frame (no blank flash). */
+  const [upgrading, setUpgrading] = useState(false)
+  useEffect(() => {
+    if (!asksInWorker()) return
+    const onAny = (any: boolean): void => {
+      if (webglFoundRef.current === true) return
+      if (!any) setWebglFound(false)
+      else if (webglFoundRef.current === null && !waitedRef.current) setWebglFound(true)
+      else setLateYes(true)
+    }
+    const stop = watchAnyWebgl(onAny)
+    // An answer that came between the first render and this watch.
+    const now = anyWebglNow()
+    if (now !== null) onAny(now)
+    return stop
+  }, [])
+  /** The worker has not answered and the pane has not waited long: it says it is opening, and shows no map yet. */
+  const opening = webglFound === null && !waited
   /** The graphics were lost twice while open: the 2D map shows from then on. */
   const [glGone, setGlGone] = useState(false)
-  const webgl = webglFound && !glGone
+  const webgl = webglFound === true && !glGone
   /** The 3D map is drawn in software (WorldDrawn.software): the card and the legend over it are opaque, not blurred glass. */
   const [software, setSoftware] = useState(false)
   // With no WebGL at all (a blocklisted GPU, hardware acceleration off) the page is composited in software too, so the
@@ -215,9 +260,14 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // WebGL missing at the start (a GPU blocked for a while, a driver update) is looked for again when the window comes
   // back to the front, so the 3D map appears without reopening the pane. Only while it is missing: a live map's own
   // context is never crowded by a test context, and a map that loses its graphics says so itself (onGraphics).
+  // In the app the worker is asked again (its yes comes as a late one, so the 3D map takes the 2D map's place in place).
   useEffect(() => {
-    if (webglFound || glGone) return
-    const recheck = (): void => { if (document.visibilityState !== 'hidden' && hasWebGL()) setWebglFound(true) }
+    if (webglFound !== false || glGone) return
+    const recheck = (): void => {
+      if (document.visibilityState === 'hidden') return
+      if (asksInWorker()) askAnyWebglAgain()
+      else if (hasWebGL()) setWebglFound(true)
+    }
     window.addEventListener('focus', recheck)
     document.addEventListener('visibilitychange', recheck)
     return () => {
@@ -236,8 +286,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
    * that never comes back never leaves a blank map, and the 3D map returns by itself when they do.
    */
   const [glPaused, setGlPaused] = useState(false)
-  /** The 2D map shows in place of a live 3D map: the switch is on, or its graphics are lost for now. */
-  const shows2d = map2d || glPaused
+  /**
+   * The 2D map shows in place of a live 3D map: the switch is on, its graphics are lost for now, or it is being made
+   * behind the 2D map (a late yes).
+   */
+  const shows2d = map2d || glPaused || upgrading
   /** The flat map shows: no WebGL, or the 2D map in place of the 3D one. */
   const flat = !webgl || shows2d
   const [viewer, setViewer] = useState<WorldViewer | null>(null)
@@ -392,6 +445,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // The ask box's side: its Esc handler, whether it is answering, and a world held back meanwhile.
   const askEscRef = useRef<(() => boolean) | null>(null)
   const askBusyRef = useRef(false)
+  /** askBusyRef as state: a late yes waits for the answer under way to end (OPENHANG). */
+  const [askBusy, setAskBusy] = useState(false)
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
   const statusOnlyRef = useRef<WorldDoc | null>(null)
@@ -411,6 +466,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     onEscape: (fn) => { askEscRef.current = fn },
     setBusy: (b) => {
       askBusyRef.current = b
+      setAskBusy(b)
       const held = heldDocRef.current
       if (b || held === null) return
       heldDocRef.current = null
@@ -714,6 +770,8 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         setClickThrough(fromClick === true)
       },
       onTourStop: setTourStop3d,
+      // The probe worker said a context can be made: the viewer does not ask again on the main thread first (OF-3).
+      ...(asksInWorker() ? { webglAsked: true } : {}),
       // A lost WebGL context: the first is waited out on the 2D map, the second leaves the 2D map for good, as a map that never drew a frame does (watchdog).
       onGraphics: (g) => {
         if (g === 'lost') {
@@ -746,12 +804,37 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     }
   }, [webgl])
 
+  // OPENHANG (OF-3): a yes from the worker after the 2D map showed. The 3D map is made behind the 2D map, never while an
+  // answer or a 2D tour plays on it, and takes the 2D map's place at its first frame, the open part's card with it.
+  useEffect(() => {
+    if (!lateYes || (doc && (askBusy || tour2d))) return
+    setLateYes(false)
+    if (doc && !map2d) setUpgrading(true)
+    setWebglFound(true)
+  }, [lateYes, doc, askBusy, tour2d, map2d])
+  useEffect(() => { if (!webgl) setUpgrading(false) }, [webgl])
+  useEffect(() => {
+    if (!upgrading || !viewer) return
+    const started = Date.now()
+    const timer = window.setInterval(() => {
+      if (viewer.drawn().presented === 0 && Date.now() - started < UPGRADE_GIVE_UP_MS) return
+      // An answer or a tour begun on the 2D map meanwhile ends there first.
+      if (askBusyRef.current || tour2dRef.current) return
+      window.clearInterval(timer)
+      setUpgrading(false)
+      const id = fallbackIdRef.current
+      if (id !== null && cardNowRef.current !== null) void viewer.apply({ type: 'openCard', id })
+    }, UPGRADE_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [upgrading, viewer])
+
   // The Quality menu's choice reaches the viewer as it is read from the settings and as it is picked.
   useEffect(() => { viewer?.setQuality(quality) }, [viewer, quality])
 
   // Nothing to draw while the home or a loading screen covers the map: stop the render loop.
   const covered = world.kind === 'home' || !doc
-  useEffect(() => { viewer?.setPaused(covered || shows2d || !shown) }, [viewer, covered, shows2d, shown])
+  // A 3D map made behind the 2D map (upgrading) draws, so its first frame is there when it takes the 2D map's place.
+  useEffect(() => { viewer?.setPaused(covered || map2d || glPaused || !shown) }, [viewer, covered, map2d, glPaused, shown])
 
   // The frame-time window for e2e/world-perf.spec.ts, while this viewer is up (and only under the test flag).
   useEffect(() => {
@@ -1289,7 +1372,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         bookmarkSaveDisabled={!viewer || !doc}
         // While the graphics are away the switch shows the 2D map that is on show, and waits for them.
         map2d={shows2d}
-        map2dDisabled={glPaused}
+        map2dDisabled={glPaused || upgrading}
         onMap2d={onMap2d}
         // The Quality menu, where the map is drawn in 3D.
         quality={quality}
@@ -1326,7 +1409,16 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             {rateLine}
           </div>
         )}
-        {flat && doc && (
+        {opening && doc && (
+          <div
+            data-testid="world-webgl-pending"
+            role="status"
+            style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ca3af', ...zoom }}
+          >
+            Opening Lumopolis…
+          </div>
+        )}
+        {flat && doc && !opening && (
           <div
             data-testid="world-fallback"
             // Drawn at the pane's scale, wrapping long names, and ending above the ask bar laid over the
@@ -1425,7 +1517,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         )}
         {askSlot && !home && (
           <div ref={askRef} style={{ position: 'absolute', bottom: ASK_BOTTOM_PX, left: '50%', transform: 'translateX(-50%)', width: ASK_SLOT_WIDTH, maxHeight: ASK_SLOT_MAX_HEIGHT, overflowY: 'auto', zIndex: 3, ...zoom }} data-testid="world-ask-slot">
-            {askSlot(flat ? (doc ? map2dPlayer : null) : viewer, doc, worldKey, askLink, proposal)}
+            {askSlot(opening ? null : flat ? (doc ? map2dPlayer : null) : viewer, doc, worldKey, askLink, proposal)}
           </div>
         )}
       </div>
