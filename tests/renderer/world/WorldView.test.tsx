@@ -1301,6 +1301,28 @@ describe('WorldView', () => {
       expect(probe()).toBeUndefined()
     })
 
+    // ls11: e2e/world-regroup.spec.ts reads the selection and the hover across a regrouped world.
+    it('under the flag, reports the selection and the last hover of the viewer, kept across a newer world', async () => {
+      ;(window as any).termpolisTestFlags = { worldProbe: true }
+      const b = bridge({ worldGet: vi.fn().mockResolvedValueOnce(ok(minimal())).mockResolvedValue(ok({ ...minimal(), generatedAt: 2 })) })
+      await mount()
+      const v = viewer()
+      expect(probe().hovered()).toBeNull()
+      v.getSelection.mockReturnValue(['b1'])
+      expect(probe().selection()).toEqual(['b1'])
+      const hover = (v.on.mock.calls as unknown as Array<[string, (id: string | null) => void]>).find(([ev]) => ev === 'hover')![1]
+      hover('b2')
+      expect(probe().hovered()).toBe('b2')
+      // A newer world puts a new probe up; the hover it reports is still the viewer's last.
+      const before = probe()
+      await b.updated({ root: '/repo', projectKey: 'x' })
+      await settle()
+      expect(probe()).not.toBe(before)
+      expect(probe().hovered()).toBe('b2')
+      hover(null)
+      expect(probe().hovered()).toBeNull()
+    })
+
     it('leaves a probe that a later pane put up', async () => {
       ;(window as any).termpolisTestFlags = { worldProbe: true }
       bridge()

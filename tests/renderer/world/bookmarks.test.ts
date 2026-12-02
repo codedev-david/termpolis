@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadBookmarks, MAX_BOOKMARKS, removeBookmark, saveBookmark, type Bookmark } from '../../../src/renderer/src/world/engine/bookmarks'
+import { loadBookmarks, MAX_BOOKMARKS, removeBookmark, renameBookmarkSelections, saveBookmark, type Bookmark } from '../../../src/renderer/src/world/engine/bookmarks'
 
 const KEY = 'termpolis.world.bookmarks.p1'
 const mk = (name: string, over: Partial<Bookmark> = {}): Bookmark => ({ name, camera: { pos: [1, 2, 3], target: [4, 5, 6] }, selection: ['b1'], ...over })
@@ -84,5 +84,35 @@ describe('bookmarks', () => {
     expect(loadBookmarks('p1', ['oldA', 'p1'])).toEqual([])
     expect(localStorage.getItem(KEY)).toBeNull()
     expect(loadBookmarks('p1', [])).toEqual([])
+  })
+
+  // ls11, ruling 4: a regroup that took a part away must not orphan the saved views that selected it.
+  it('renameBookmarkSelections moves each selection to the parts that took its ids over, in order, an id once, and saves it', () => {
+    saveBookmark('p1', mk('kept', { selection: ['b1', 'x1'] }))
+    saveBookmark('p1', mk('moved', { selection: ['b2', 'b1', 'b1>b2', 'gone'] }))
+    saveBookmark('p1', mk('merged', { selection: ['b2', 'b9'] }))
+    const map = new Map([['b2', 'b5'], ['b1>b2', 'b1>b5'], ['b9', 'b5']])
+    const list = renameBookmarkSelections('p1', map)
+    expect(list.map((b) => [b.name, b.selection])).toEqual([
+      ['merged', ['b5']],
+      ['moved', ['b5', 'b1', 'b1>b5', 'gone']],
+      ['kept', ['b1', 'x1']],
+    ])
+    // The camera of each view is left as it was saved.
+    expect(list.every((b) => b.camera.pos[0] === 1 && b.camera.target[2] === 6)).toBe(true)
+    expect(JSON.parse(localStorage.getItem(KEY) as string)).toEqual(list)
+    expect(loadBookmarks('p1')).toEqual(list)
+  })
+
+  it('renameBookmarkSelections returns the list as it is, and writes nothing, when no saved view names a moved id', () => {
+    saveBookmark('p1', mk('a', { selection: ['b1'] }))
+    saveBookmark('p1', mk('b', { selection: [] }))
+    const before = localStorage.getItem(KEY)
+    const set = vi.spyOn(Storage.prototype, 'setItem')
+    expect(renameBookmarkSelections('p1', new Map([['b2', 'b5']]))).toEqual(JSON.parse(before as string))
+    expect(renameBookmarkSelections('p1', new Map())).toEqual(JSON.parse(before as string))
+    expect(renameBookmarkSelections('other', new Map([['b1', 'b5']]))).toEqual([])
+    expect(set).not.toHaveBeenCalled()
+    expect(localStorage.getItem(KEY)).toBe(before)
   })
 })

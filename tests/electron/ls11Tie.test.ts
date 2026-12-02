@@ -38,7 +38,8 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
   }, 120_000)
 
   it('draw 8/20: the receiver may stay split, so the over-cap building is repaired', () => {
-    // A strict receiver (every building that takes an atom must end connected) keeps a building over 32 here.
+    // A strict receiver in the exact search (every building that takes an atom must end connected) keeps a building over 32
+    // here. The same strictness in the descent alone changes no draw of 8/1..200, with escalation on or off.
     const r = refineSync(inputOf(8, 20))
     expect(r.finalKey[0]).toBe(0)
     expect(key5(r.finalKey)).toEqual([0, 0, 0, 28, 14])
@@ -48,6 +49,17 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
   it('draw 8/69 ends at its first key with no guard', () => {
     const r = refineSync(inputOf(8, 69))
     expect(key5(r.finalKey)).toEqual(key5(r.firstKey))
+    expect(r.guard).toBe(0)
+  }, 120_000)
+
+  it.each([
+    [39, [0, 0, 0, 11, 5]],
+    [45, [0, 0, 0, 33, 10]],
+    [61, [0, 0, 0, 17, 9]],
+  ])('draw 8/%i: the exact search may answer in the narrow region, so the pass needs no guard', (d, want) => {
+    // Without that offer (only the wide region's answer), 8/39 and 8/45 end on the guard and 8/45 and 8/61 one atom worse.
+    const r = refineSync(inputOf(8, d))
+    expect(key5(r.finalKey)).toEqual(want)
     expect(r.guard).toBe(0)
   }, 120_000)
 
@@ -76,6 +88,8 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
     const w = Math.ceil(input.fixed.length / 32)
     expect(f.firstSteps).toBeGreaterThan(c)
     expect(f.firstSteps).toBeLessThanOrEqual(c + w)
+    // The cut ends the stage on the spot: no descent runs after it, so the count is the cut evaluation's, exactly.
+    expect(f.firstSteps).toBe(({ 200: 201, 1000: 1002, 4000: 4002 } as Record<number, number>)[c])
     const r = refineSync(input, { firstCap: c })
     expect(r.firstKey).toEqual(f.finalKey)
     expect(r.firstSteps).toBe(f.firstSteps)

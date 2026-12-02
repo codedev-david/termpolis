@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Building, Claim, District, External, Proposal, WorldDoc, WorldEdge } from '../../src/shared/world/types'
 import { edgeId, type Grouping } from '../../src/main/world/group'
-import { copyClaims, idRenames, renameClaims, renameDoc } from '../../src/main/world/idMigration'
+import { absorbedIds, copyClaims, idRenames, renameClaims, renameDoc } from '../../src/main/world/idMigration'
 
 const orbKey = (x: Pick<External, 'kind' | 'name'>): string => `${x.kind}\0${x.name}`
 const B = (id: string, districtId: string, members: string[]): Building => ({ id, districtId, members }) as unknown as Building
@@ -130,6 +130,107 @@ describe('idRenames', () => {
       [{ from: 'b-u222222', to: 'b-q' }]
     )
     expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey))).toEqual({ 'b-root': 'b-u222222' })
+  })
+})
+
+describe('idRenames with regrouped (ls11 carry-over)', () => {
+  // The building-cap post-pass moved a.ts (the file that named b-a) into b-q: b-a comes back as b-c with its other files.
+  const prev = doc({
+    districts: [D('d', ['b-a', 'b-q'])],
+    buildings: [B('b-a', 'd', ['a.ts', 'c.ts', 'e.ts']), B('b-q', 'd', ['q.ts'])],
+    edges: [E('b-a', 'b-q')]
+  })
+  const g = grouping(
+    [
+      { id: 'b-c', districtId: 'd', members: ['c.ts', 'e.ts'] },
+      { id: 'b-q', districtId: 'd', members: ['a.ts', 'q.ts'] }
+    ],
+    [{ from: 'b-c', to: 'b-q' }]
+  )
+
+  it('pairs a building whose anchor file moved out with the new id holding most of its files, and its line', () => {
+    expect(Object.fromEntries(idRenames(prev, g, noExt, orbKey, undefined, { regrouped: true }))).toEqual({
+      'b-a': 'b-c',
+      [edgeId({ from: 'b-a', to: 'b-q' })]: edgeId({ from: 'b-c', to: 'b-q' })
+    })
+  })
+
+  it('pairs by overlap only with the flag, where no new part holds a strict majority of an old one (FLOORSTAB majority rule)', () => {
+    // The pass moved a.ts into b-p and p1.ts into b-c: b-c holds one file of b-a and one of b-p, so the majority rule pairs
+    // nothing, and only a regroup pairs b-a (gone) with b-c (new), labelling b-c again.
+    const half = doc({ buildings: [B('b-a', 'd', ['a.ts', 'c.ts']), B('b-p', 'd', ['p1.ts', 'p2.ts'])] })
+    const gh = grouping([
+      { id: 'b-c', districtId: 'd', members: ['c.ts', 'p1.ts'] },
+      { id: 'b-p', districtId: 'd', members: ['a.ts', 'p2.ts'] }
+    ])
+    expect(idRenames(half, gh, noExt, orbKey).size).toBe(0)
+    const relabel = new Set<string>()
+    expect(Object.fromEntries(idRenames(half, gh, noExt, orbKey, relabel, { regrouped: true }))).toEqual({ 'b-a': 'b-c' })
+    expect([...relabel]).toEqual(['b-c'])
+  })
+
+  it('is one to one: the old id sharing the most files wins the new id, a tie goes to the old id first in code-unit order', () => {
+    const two = doc({
+      buildings: [B('b-x', 'd', ['x1.ts', 'x2.ts', 's.ts']), B('b-y', 'd', ['y1.ts', 's2.ts']), B('b-w', 'd', ['w1.ts', 'w2.ts'])]
+    })
+    // b-x and b-y both feed b-n: b-x with 2 files takes it. b-v, b-w, b-x and b-y share one file each with b-k: b-x is
+    // paired already, b-v sorts first and takes b-k, then b-w takes b-m (b-v's other match), and b-y has none left.
+    const g2 = grouping([
+      { id: 'b-n', districtId: 'd', members: ['x2.ts', 's.ts', 's2.ts'] },
+      { id: 'b-m', districtId: 'd', members: ['w2.ts', 'v2.ts'] },
+      { id: 'b-k', districtId: 'd', members: ['x1.ts', 'y1.ts', 'w1.ts', 'v1.ts'] }
+    ])
+    const withV = { ...two, buildings: [...two.buildings, B('b-v', 'd', ['v1.ts', 'v2.ts'])] }
+    const r = Object.fromEntries(idRenames(withV, g2, noExt, orbKey, undefined, { regrouped: true }))
+    expect(r['b-x']).toBe('b-n')
+    expect(r['b-v']).toBe('b-k')
+    expect(r['b-w']).toBe('b-m')
+    expect(r['b-y']).toBeUndefined()
+    expect(new Set(Object.values(r)).size).toBe(Object.keys(r).length)
+  })
+
+  it('pairs a district by its files the same way', () => {
+    const pd = doc({ districts: [D('d-old', ['b-a'])], buildings: [B('b-a', 'd-old', ['a.ts', 'b.ts', 'c.ts'])] })
+    const gd = grouping([{ id: 'b-a', districtId: 'd-new', members: ['a.ts', 'b.ts'] }, { id: 'b-z', districtId: 'd-z', members: ['c.ts'] }])
+    expect(idRenames(pd, gd, noExt, orbKey, undefined, { regrouped: true }).get('d-old')).toBe('d-new')
+  })
+})
+
+describe('absorbedIds (ls11 carry-over)', () => {
+  it('sends a building the pass emptied to the one that took most of its files, and its line to the line that is left', () => {
+    const prev = doc({
+      buildings: [B('b-a', 'd', ['a1.ts', 'a2.ts', 'a3.ts']), B('b-p', 'd', ['p.ts']), B('b-q', 'd', ['q.ts']), B('b-z', 'd', ['z.ts'])],
+      edges: [E('b-a', 'b-z'), E('b-p', 'b-z')]
+    })
+    const g = grouping(
+      [
+        { id: 'b-p', districtId: 'd', members: ['p.ts', 'a1.ts'] },
+        { id: 'b-q', districtId: 'd', members: ['q.ts', 'a2.ts', 'a3.ts'] },
+        { id: 'b-z', districtId: 'd', members: ['z.ts'] }
+      ],
+      [{ from: 'b-q', to: 'b-z' }]
+    )
+    const renames = idRenames(prev, g, noExt, orbKey, undefined, { regrouped: true })
+    expect(renames.size).toBe(0)
+    expect(Object.fromEntries(absorbedIds(prev, g, renames))).toEqual({
+      'b-a': 'b-q',
+      [edgeId({ from: 'b-a', to: 'b-z' })]: edgeId({ from: 'b-q', to: 'b-z' })
+    })
+  })
+
+  it('breaks a tie of files by the id first in code-unit order, and lists no id the renames already carry', () => {
+    const prev = doc({ buildings: [B('b-a', 'd', ['a1.ts', 'a2.ts']), B('b-r', 'd', ['r.ts']), B('b-m', 'd', ['m.ts'])] })
+    const g = grouping([
+      { id: 'b-r', districtId: 'd', members: ['r.ts', 'a2.ts'] },
+      { id: 'b-m', districtId: 'd', members: ['m.ts', 'a1.ts'] }
+    ])
+    expect(Object.fromEntries(absorbedIds(prev, g, new Map()))).toEqual({ 'b-a': 'b-m' })
+    expect(absorbedIds(prev, g, new Map([['b-a', 'b-r']])).size).toBe(0)
+  })
+
+  it('is empty when every old building is still there', () => {
+    const prev = doc({ buildings: [B('b-a', 'd', ['a.ts'])] })
+    expect(absorbedIds(prev, grouping([{ id: 'b-a', districtId: 'd', members: ['a.ts', 'b.ts'] }]), new Map()).size).toBe(0)
   })
 })
 

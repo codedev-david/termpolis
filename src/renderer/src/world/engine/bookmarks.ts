@@ -63,3 +63,26 @@ export function saveBookmark(projectKey: string, b: Bookmark): Bookmark[] {
 export function removeBookmark(projectKey: string, name: string): Bookmark[] {
   return store(projectKey, loadBookmarks(projectKey).filter((x) => x.name !== name))
 }
+
+/**
+ * ls11, ruling 4: a regroup took some parts away (a building emptied, a district gone, a line redrawn), so the saved
+ * views that selected one select the part that took it over instead: `map` holds old id to new id. The order of a
+ * selection is kept, as its first id is the card a restore opens, and an id two old ones now share is kept once. An id
+ * the map does not hold stays as it is. When no saved view changes, the list is returned as it is and nothing is
+ * written. Never throws.
+ */
+export function renameBookmarkSelections(projectKey: string, map: ReadonlyMap<string, string>): Bookmark[] {
+  const list = loadBookmarks(projectKey)
+  let changed = false
+  const next = list.map((b) => {
+    const selection: string[] = []
+    for (const id of b.selection) {
+      const to = map.get(id) ?? id
+      if (!selection.includes(to)) selection.push(to)
+    }
+    if (selection.length === b.selection.length && selection.every((id, i) => id === b.selection[i])) return b
+    changed = true
+    return { ...b, selection }
+  })
+  return changed ? store(projectKey, next) : list
+}

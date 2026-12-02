@@ -1028,9 +1028,9 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
       const d = t < 0 ? 1 : w * bSize[t] - (near.get(t) as number) * bSize[o]
       if (d > 0 || (d === 0 && bMin[o] < bMin[t])) t = o
     })
-    // The pick must not bury b's leading family (ls11): when it would, the densest candidate that keeps it and is no larger
-    // than the pick takes b, ties to the first in path order; with none, the pick stands. Density compares w * size across,
-    // so the order is exact in integers.
+    // b must not bury the pick's own leading family (ls11, keeps): when it would, the densest candidate whose lead survives
+    // b and is no larger than the pick takes b, ties to the first in path order; with none, the pick stands. Density
+    // compares w * size across, so the order is exact in integers.
     if (t >= 0 && !keeps(b, t)) {
       const tt = t
       let best = -1

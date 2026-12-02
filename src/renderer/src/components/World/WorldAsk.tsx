@@ -287,6 +287,12 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
     said.current.count = revealed
   }, [state, answer, revealed])
 
+  /**
+   * The id a cited part has now (ls11, ruling 4): a regroup that landed after the answer may have taken the part away,
+   * and the pane knows which part took it over. Without the pane, or for a part it still has, the id as cited.
+   */
+  const currentId = (id: string): string => link?.currentId?.(id) ?? id
+
   const disabled = root === '' || (viewer === null && !design)
   const placeholder = design ? 'Change the design…' : 'Ask about this project…'
   // A disabled button gets no release, so a press in progress ends here rather than firing late.
@@ -318,14 +324,21 @@ export function WorldAsk({ viewer, doc, root, voice: voiceOverride, link, propos
           cited={cited}
           revealed={revealed}
           noMemory={noMemory}
-          isPart={(id) => !!doc && (doc.buildings.some((b) => b.id === id) || doc.edges.some((e) => e.id === id))}
+          isPart={(id) => {
+            const now = currentId(id)
+            return !!doc && (doc.buildings.some((b) => b.id === now) || doc.edges.some((e) => e.id === now))
+          }}
           onClose={() => { hush(); dropMic(); dismiss(); refocus() }}
           onReplay={replay}
-          partName={(id) => doc?.buildings.find((b) => b.id === id)?.name ?? doc?.edges.find((e) => e.id === id)?.label}
+          partName={(id) => {
+            const now = currentId(id)
+            return doc?.buildings.find((b) => b.id === now)?.name ?? doc?.edges.find((e) => e.id === now)?.label
+          }}
           onOpenPart={(id, highlight) => {
+            const ids = [...new Set(highlight.map(currentId))]
             // Open the part first: opening a card moves the focus, so the highlight follows it.
-            void Promise.resolve(viewer?.apply({ type: 'openCard', id }))
-              .then(() => (highlight.length > 0 ? viewer?.apply({ type: 'highlight', ids: highlight }) : undefined))
+            void Promise.resolve(viewer?.apply({ type: 'openCard', id: currentId(id) }))
+              .then(() => (ids.length > 0 ? viewer?.apply({ type: 'highlight', ids }) : undefined))
               .catch(() => undefined)
           }}
         />
