@@ -482,6 +482,25 @@ describe('the host routes a cancel to the request it names', () => {
     expect(await handleProcMessage({ kind: 'cancel', id: 7 })).toBeNull()
     expect(H.endProcessTree).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps no controller for a request once it is answered, so a long session of scans leaks none (PORT163)', async () => {
+    // The host's requests are private; a controller it still held would be aborted by a late cancel of its id.
+    const abort = vi.spyOn(AbortController.prototype, 'abort')
+    try {
+      const answer = handleProcMessage({ kind: 'exec', id: 8, bin: 'claude', args: ['-p'], opts: { tree: true } })
+      done(null, 'ok', '')
+      expect(await answer).toMatchObject({ kind: 'result', id: 8, stdout: 'ok' })
+      expect(await handleProcMessage({ kind: 'cancel', id: 8 })).toBeNull()
+      expect(abort).not.toHaveBeenCalled()
+      // The spy does see a controller the host holds: a cancel of a request in flight aborts it.
+      const inFlight = handleProcMessage({ kind: 'exec', id: 9, bin: 'claude', args: ['-p'], opts: { tree: true } })
+      void inFlight.catch(() => undefined)
+      expect(await handleProcMessage({ kind: 'cancel', id: 9 })).toBeNull()
+      expect(abort).toHaveBeenCalledTimes(1)
+    } finally {
+      abort.mockRestore()
+    }
+  })
 })
 
 function withPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
