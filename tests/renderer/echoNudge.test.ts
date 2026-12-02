@@ -18,6 +18,7 @@ afterEach(() => {
   window.localStorage.removeItem('termpolis.echoNudge')
   delete (globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags
   delete (window as unknown as { __termpolis_echo_nudge?: unknown }).__termpolis_echo_nudge
+  delete (window as unknown as { __termpolis_echo_nudge_outcomes?: unknown }).__termpolis_echo_nudge_outcomes
 })
 
 /** A real xterm (not opened: parsing needs no DOM) and a nudge wired the way TerminalPane wires it. */
@@ -64,7 +65,7 @@ describe('echoNudge: the second key of an overlap is parsed at once (MACTYPE red
     expect(cb1).toHaveBeenCalledTimes(1)
     const cb2 = r.write('2')
     expect(cb2).toHaveBeenCalledTimes(1)
-    expect(r.nudge.fired).toBe(2)
+    expect(r.nudge.calls).toBe(2)
   })
 
   it('with the nudge, a third write for two keys still waits for its timer', () => {
@@ -152,7 +153,7 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     r.nudge.beforeWrite('a')
     r.nudge.beforeWrite('b')
     expect(r.calls()).toBe(1)
-    expect(r.nudge.fired).toBe(1)
+    expect(r.nudge.calls).toBe(1)
   })
 
   it('no key, no nudge', () => {
@@ -358,14 +359,16 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     expect(ft.buffer.calls).toBe(1)
   })
 
-  it('a term with no hook: nothing is thrown and nothing counts', () => {
+  it('a term with no hook: nothing is thrown, and the credit counts as missing, not as a call or a failure', () => {
     const r = rule({ term: {} })
+    r.nudge.beforeWrite('a') // no credit: no outcome at all
+    expect([r.nudge.calls, r.nudge.missing, r.nudge.failed]).toEqual([0, 0, 0])
     r.key()
     expect(() => r.nudge.beforeWrite('a')).not.toThrow()
-    expect(r.nudge.fired).toBe(0)
+    expect([r.nudge.calls, r.nudge.missing, r.nudge.failed]).toEqual([0, 1, 0])
   })
 
-  it('a hook that throws: nothing is thrown and nothing counts', () => {
+  it('a hook that throws: nothing is thrown, and it counts as failed, not as a call', () => {
     const r = rule({
       hook: () => {
         throw new Error('moved')
@@ -373,7 +376,14 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     })
     r.key()
     expect(() => r.nudge.beforeWrite('a')).not.toThrow()
-    expect(r.nudge.fired).toBe(0)
+    expect([r.nudge.calls, r.nudge.missing, r.nudge.failed]).toEqual([0, 0, 1])
+  })
+
+  it('a hook that runs counts as a call only', () => {
+    const r = rule()
+    r.key()
+    r.nudge.beforeWrite('a')
+    expect([r.nudge.calls, r.nudge.missing, r.nudge.failed]).toEqual([1, 0, 0])
   })
 
   it('NEGATIVE CONTROL: with the e2e flag off (a normal run), the counter is never put on window', () => {
@@ -383,11 +393,13 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     const r = rule()
     r.key()
     r.nudge.beforeWrite('a')
-    expect(r.nudge.fired).toBe(1)
+    expect(r.nudge.calls).toBe(1)
     expect('__termpolis_echo_nudge' in window).toBe(false)
+    expect('__termpolis_echo_nudge_outcomes' in window).toBe(false)
     delete (globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags
     rule() // and with no flags at all (no bridge, no env), neither
     expect('__termpolis_echo_nudge' in window).toBe(false)
+    expect('__termpolis_echo_nudge_outcomes' in window).toBe(false)
   })
 
   it('window.__termpolis_echo_nudge() counts the nudges of every pane, under the e2e flag', () => {
@@ -401,7 +413,36 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     b.key()
     b.nudge.beforeWrite('b')
     expect(total() - before).toBe(2)
-    expect(a.nudge.fired).toBe(1)
-    expect(b.nudge.fired).toBe(1)
+    expect(a.nudge.calls).toBe(1)
+    expect(b.nudge.calls).toBe(1)
+  })
+
+  it('window.__termpolis_echo_nudge_outcomes() keeps calls, missing and failed apart across panes, under the e2e flag', () => {
+    ;(globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags = { echoNudgeProbe: true }
+    type O = { calls: number; missing: number; failed: number }
+    const ok = rule()
+    const none = rule({ term: {} })
+    const bad = rule({
+      hook: () => {
+        throw new Error('changed')
+      },
+    })
+    const w = window as unknown as { __termpolis_echo_nudge: () => number; __termpolis_echo_nudge_outcomes: () => O }
+    const before = w.__termpolis_echo_nudge_outcomes()
+    for (const r of [ok, none, bad]) {
+      r.key()
+      r.nudge.beforeWrite('a')
+    }
+    none.key()
+    none.nudge.beforeWrite('b')
+    const after = w.__termpolis_echo_nudge_outcomes()
+    expect({ calls: after.calls - before.calls, missing: after.missing - before.missing, failed: after.failed - before.failed }).toEqual({
+      calls: 1,
+      missing: 2,
+      failed: 1,
+    })
+    expect(w.__termpolis_echo_nudge()).toBe(after.calls)
+    after.calls = -1 // a copy: the reader cannot change the counts
+    expect(w.__termpolis_echo_nudge_outcomes().calls).toBe(before.calls + 1)
   })
 })
