@@ -178,6 +178,24 @@ describe('Claude Code: the whole switch (§7.2)', () => {
       expect(held.sentPrompts).toEqual([])
     }
   })
+
+  // 1.63.4 (bb1f89e6), on the gate: keys the user typed while the agent ran went into its box, not onto the shell's line. A draft
+  // the user typed there and took back leaves the box empty: those keys were the agent's, and the switch still types its line. A
+  // draft left in the box is the user's own, and H8-6 refuses before the shell's line is looked at (above), never LINE_HELD_WHY.
+  // pin: passes before the source half of the port (no line is held there); it guards that half against holding the agent's keys.
+  it('pin: switches where the user\'s last keys were a draft in the live agent\'s box: they were the agent\'s, not the shell line\'s (1.63.4)', async () => {
+    for (const family of ['posix', 'powershell'] as const) {
+      const r = await run(claude({ family }), {}, {}, (t) => { t.userTypes('half a prompt'); t.userTypes('\x7f'.repeat('half a prompt'.length)) })
+      expect(r.t.userWrite).toEqual({ at: expect.any(Number), enter: false })
+      expect(r.outcome).toMatchObject({ kind: 'switched', resumed: true })
+      expect(r.t.sentPrompts).toEqual([])
+      const kept = await run(claude({ family }), {}, {}, (t) => { t.userTypes('half a prompt') })
+      expect(kept.t.userWrite).toEqual({ at: expect.any(Number), enter: false })
+      expect(kept.outcome).toMatchObject({ kind: 'unknown-exit' })
+      expect(kept.t.writes).toEqual([])
+      expect(kept.t.box).toBe('half a prompt')
+    }
+  })
 })
 
 describe('R2: nothing goes to an agent that is gone', () => {
