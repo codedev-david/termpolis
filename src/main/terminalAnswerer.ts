@@ -183,6 +183,9 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
 
   if (restore) {
     // Muted, although nothing in it asks anything: the alternate screen if that is the active one, then the state set in.
+    // Today the mute changes nothing (the prelude is '' or ESC[?1047h, neither answered, and applySnapshot sets state
+    // without parsing), so the control mutant that drops it survives by design. It stays as a guard: a later prelude
+    // that does draw an answer must not send it to the shell.
     muted = true
     term.write(snapshotPrelude(restore.term), () => {
       if (disposed) return
