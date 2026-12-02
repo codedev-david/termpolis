@@ -5,7 +5,8 @@
 // reports the browser Terminal adds (_handleColorEvent), from the terminal's theme. It is fed whether or not a pane is
 // mounted, and only live output ever reaches it, so a pane replaying history can no longer answer anything twice.
 //
-// Ordering: xterm parses writes in order and answers while parsing, so an answer follows the output before its query.
+// Ordering: the model parses writes in order (in pieces, round robin with the other models of its process:
+// answerPace.ts) and answers while parsing, so an answer follows the output before its query.
 // A resize is queued behind the output already fed (`write('', cb)`), so a query is answered at the size the program
 // saw when it asked.
 //
@@ -21,6 +22,7 @@
 import { Terminal } from '@xterm/headless'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type AnswerPalette, type Rgb, colorReply, isAnswerPalette, resolvePalette, swallowsMouseDecset } from '../shared/terminalQueries'
+import { pacedWriter } from './answerPace'
 import { type TermSnapshot, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude } from './answerSnapshot'
 
 /** A model's whole state at one point of its terminal's stream. */
@@ -100,7 +102,11 @@ type ColorEvent =
   | { type: typeof REPORT; index: number }
   | { type: typeof SET; index: number; color: [number, number, number] }
   | { type: typeof RESTORE; index?: number }
-interface InputHandlerLike { onColor(cb: (events: ColorEvent[]) => void): { dispose(): void } }
+interface InputHandlerLike {
+  onColor(cb: (events: ColorEvent[]) => void): { dispose(): void }
+  /** What xterm's write hands each chunk to (CoreTerminal's WriteBuffer action). */
+  parse(data: string): unknown
+}
 
 /** What arrives while a snapshot waits for the parser to finish a sequence, in order. */
 type Held =
@@ -160,6 +166,8 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   const identOf = (index: number): string =>
     index === FG ? '10' : index === BG ? '11' : index === CURSOR ? '12' : `4;${index}`
   const core = (term as unknown as { _core: { _inputHandler: InputHandlerLike } })._core
+  // Every write goes through here, in pieces a round apart (answerPace.ts), never through xterm's own.
+  const tw = pacedWriter((data) => { core._inputHandler.parse(data) })
   core._inputHandler.onColor((events) => {
     for (const ev of events) {
       switch (ev.type) {
@@ -187,7 +195,7 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
     // without parsing), so the control mutant that drops it survives by design. It stays as a guard: a later prelude
     // that does draw an answer must not send it to the shell.
     muted = true
-    term.write(snapshotPrelude(restore.term), () => {
+    tw.write(snapshotPrelude(restore.term), () => {
       if (disposed) return
       applySnapshot(term, restore.term)
       muted = false
@@ -212,26 +220,26 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
     if (disposed) return
     if (gate) { gate.hold.push({ op: fn }); kick(); return }
     // Behind the output already fed, so it lands in stream order.
-    term.write('', () => { if (!disposed) applyOp(fn) })
+    tw.write('', () => { if (!disposed) applyOp(fn) })
   }
   const feed = (data: string): void => {
     if (disposed || !data) return
     if (gate) { gate.hold.push({ data }); kick(); return }
     offset += data.length
-    term.write(data)
+    tw.write(data)
   }
   const snapshot = (cb: (s: AnswererSnapshot | null) => void): void => {
     if (disposed) { cb(null); return }
     if (gate) { gate.hold.push({ snap: cb }); kick(); return }
     const g: Gate = { hold: [], busy: true, cbs: [cb] }
     gate = g
-    term.write('', () => { g.busy = false; pump() })
+    tw.write('', () => { g.busy = false; pump() })
   }
   const flushed = (): Promise<void> => {
     if (disposed) return Promise.resolve()
     return new Promise((resolve) => {
       if (gate) { gate.hold.push({ flush: resolve }); kick(); return }
-      term.write('', () => resolve())
+      tw.write('', () => resolve())
     })
   }
   const release = (g: Gate, snap: AnswererSnapshot | null): void => {
@@ -260,7 +268,7 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
         else head.data = head.data.slice(n)
         g.busy = true
         offset += piece.length
-        term.write(piece, pump)
+        tw.write(piece, pump)
         return
       }
       g.hold.shift()
@@ -277,9 +285,9 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
     feed,
     seed(data) {
       if (disposed || !data) return
-      term.write('', () => { muted = true })
+      tw.write('', () => { muted = true })
       offset += data.length
-      term.write(data, () => { muted = false })
+      tw.write(data, () => { muted = false })
     },
     resize(cols, rows) {
       op(() => { if (!disposed && validSize(cols) && validSize(rows)) term.resize(cols, rows) })
@@ -306,6 +314,7 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
         gate = null
         for (const cb of cbs) cb(null)
       }
+      tw.dispose()
       term.dispose()
     },
   }

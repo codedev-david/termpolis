@@ -3,8 +3,8 @@
 // pty host live there instead (ptyHost.ts). One model per spawn (terminalAnswerer.ts), keyed by main's handle.
 //
 // Not on main's thread: a model parses every byte its terminal writes, and on main a flood in one terminal would cost
-// every other terminal's typing that parse. Here it costs only this process. Each model's parse yields in slices, so a
-// cursor query from one terminal is not stuck behind another's flood.
+// every other terminal's typing that parse. Here it costs only this process. The models parse in pieces, round robin
+// (answerPace.ts), so a cursor query from one terminal waits for at most one piece of another's flood.
 //
 // Constraints, as the other hosts: plain data on the wire; it never forks; a model that throws loses its terminal's
 // answers, never the host. Its answers go back to main, which writes them to the pty (answerHostClient.ts).
