@@ -800,6 +800,24 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  it('a looping view whose opening turn has ended holds at its second dear frame and sleeps there, no frame asked for', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 40
+    const r = idle(DEFAULT_OPTS)
+    void r.flyTo({ pos: [10, 50, 60], target: [0, 0, 0] }, true) // a flight ends the turn: only the loops move
+    drawnOver(r, 3000)
+    expect(r.motionState().loopsHeld).toBe(false)
+    expect(h.frames.pending()).toBe(1)
+    gpu.fences.signalAfter = 600
+    // The looping frame in flight, then one its cost over the share later; the second dear one holds, and with no turn
+    // to stop nothing more is drawn.
+    expect(drawnOver(r, 8000)).toBeLessThanOrEqual(2)
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(h.frames.pending()).toBe(0)
+    r.dispose()
+  })
+
   it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
