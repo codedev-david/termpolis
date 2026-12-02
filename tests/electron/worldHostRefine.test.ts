@@ -1,0 +1,311 @@
+// ls11: the building-cap post-pass in the world host. A saved world whose grouping is not refined yet asks for the full
+// solve (refine.ts refineSteps), run in slices with a turn between them, one pass at a time in the whole host. Its moves
+// are applied by compiling the newest stored world again with them (compile.ts capMoves), saved and pushed as
+// `regrouped`; moves equal to the first map's only mark the grouping refined. A newer structure, a removed world or the
+// person opening another world stops a pass at its next slice. The compile and the solver are stand-ins here: the
+// compile returns a chosen stage cache, the solver yields a few slices and returns chosen moves, and every slice waits
+// for the test to let it go.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { GraphSnapshot } from '../../src/main/codeGraph'
+import type { StagedInput } from '../../src/main/world/compile'
+import type { CapInput, CapMove, CapResult } from '../../src/main/world/refine'
+import { STAGE_CACHE_VERSION, type StageCache } from '../../src/main/world/stageCache'
+import { createWorldHost, REFINE_TOTAL_STEPS, regroupedFiles, type WorldHostDeps, type WorldHostRequest, type WorldHostResponse } from '../../src/main/world/worldHost'
+import type { WorldStore } from '../../src/main/world/worldStore'
+import type { Building, WorldDoc } from '../../src/shared/world/types'
+
+const building = (id: string, members: string[]): Building => ({
+  id, districtId: 'd1', name: id, techLabel: 'Node', process: 'main', floors: [], stack: [], how: [], why: [], status: 'built', members, claims: [], nameState: 'observed',
+})
+
+function doc(projectKey: string, generatedAt = 1): WorldDoc {
+  return {
+    version: 1,
+    projectKey,
+    generatedAt,
+    sourceRevision: { head: 'abc', dirty: false },
+    districts: [{ id: 'd1', name: 'Core', subtitle: '', hue: 1, members: ['b1', 'b2'], nameState: 'observed' }],
+    buildings: [building('b1', ['src/a.ts']), building('b2', ['src/b.ts'])],
+    edges: [],
+    externals: [],
+    glossary: {},
+    cargo: {},
+    processes: {},
+    tours: [],
+    layout: { seed: 1, positions: {} },
+    runtimeNames: {},
+    layers: { plan: [] },
+  }
+}
+
+const snap = (): GraphSnapshot => ({ root: '/repo', files: ['src/a.ts', 'src/b.ts'], symbols: [], callEdges: [], fileImports: {} })
+const HEAD = { head: 'h1', dirty: false }
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
+
+/** An in-memory store with a stage cache per project. */
+function stagedStore(): WorldStore & { docs: Map<string, WorldDoc>; saves: WorldDoc[]; stages: Map<string, StageCache> } {
+  const docs = new Map<string, WorldDoc>()
+  const saves: WorldDoc[] = []
+  const stages = new Map<string, StageCache>()
+  return {
+    docs,
+    saves,
+    stages,
+    load: async (k) => docs.get(k) ?? null,
+    save: async (d) => {
+      saves.push(d)
+      docs.set(d.projectKey, d)
+    },
+    labelCache: { get: async () => null, set: async () => undefined },
+    loadStages: async (k: string) => stages.get(k) ?? null,
+    saveStages: async (k: string, c: StageCache) => void stages.set(k, c),
+  }
+}
+
+/** The solver's input for a project: two files, named after it so a slice can tell whose pass it is. */
+const capInput = (key: string): CapInput => ({ fixed: [false, false], kin: [0, 0], dist: [0, 0], bMin: [0, 1], adj: [[], []], owner: [0, 1], root: [0, 1], files: [`${key}/a.ts`, `${key}/b.ts`] })
+
+const stages = (key: string, hash: string, moves: CapMove[], refined: boolean): StageCache => ({
+  version: STAGE_CACHE_VERSION,
+  files: {},
+  structureHash: hash,
+  grouping: { districts: [], buildings: [], edges: [], cap: { input: capInput(key), moves, refined } },
+})
+
+/** Every slice of every pass waits here until the test lets it go. */
+function gate() {
+  const waiting: (() => void)[] = []
+  const settle = async (): Promise<void> => {
+    let idle = 0
+    for (let i = 0; i < 2000 && idle < 10; i++) {
+      const w = waiting.shift()
+      if (w) {
+        idle = 0
+        w()
+      } else idle++
+      await tick()
+    }
+  }
+  return {
+    yieldSlice: (): Promise<void> => new Promise<void>((r) => { waiting.push(r) }),
+    pending: (): number => waiting.length,
+    /** Lets one slice go, and the turns after it. */
+    step: async (): Promise<void> => {
+      waiting.shift()?.()
+      for (let j = 0; j < 5; j++) await tick()
+    },
+    /** Lets every slice go until no pass is left. */
+    settle,
+  }
+}
+
+/**
+ * A host over the stand-ins. `world.hash` is the structure the next compile finds; `world.first` the first map's moves;
+ * `world.solved` what the solver returns after `world.slices` slices. `events` records each compile (with ` moves` for
+ * one given capMoves) and each solve's first slice, in order.
+ */
+function setup() {
+  const store = stagedStore()
+  const g = gate()
+  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false }
+  const events: string[] = []
+  const compiles: StagedInput[] = []
+  const compileStaged = async (input: StagedInput): Promise<{ doc: WorldDoc; cache: StageCache }> => {
+    compiles.push(input)
+    events.push(`compile ${input.projectKey}${input.capMoves ? ' moves' : ''}`)
+    // compile.ts applies capMoves only to the structure they were solved for.
+    const applied = input.capMoves !== undefined && input.cache?.structureHash === world.hash
+    const base = input.previous ?? doc(input.projectKey)
+    const cache = stages(input.projectKey, world.hash, applied && input.capMoves ? [...input.capMoves] : world.first, applied)
+    // A grouping with no building past the cap carries no cap data.
+    if (world.capless) cache.grouping = { districts: [], buildings: [], edges: [] }
+    return { doc: { ...base, generatedAt: base.generatedAt + 1 }, cache }
+  }
+  const refineSteps = vi.fn(function* (input: CapInput, _opts?: unknown): Generator<void, CapResult, unknown> {
+    events.push(`solve ${input.files[0].split('/')[0]}`)
+    for (let i = 0; i < world.slices; i++) yield
+    return { moves: world.solved } as unknown as CapResult
+  })
+  const out: WorldHostResponse[] = []
+  const deps: WorldHostDeps = {
+    createStore: () => store,
+    runsTimeoutMs: 5,
+    compileStaged: compileStaged as unknown as WorldHostDeps['compileStaged'],
+    refineSteps: refineSteps as unknown as WorldHostDeps['refineSteps'],
+    yieldSlice: g.yieldSlice,
+  }
+  const host = createWorldHost((m) => out.push(m), deps)
+  const send = (m: WorldHostRequest): Promise<void> => host.handle(m)
+  let id = 0
+  const call = (fn: string, args: unknown[]): Promise<void> => send({ kind: 'call', id: ++id, fn, args } as WorldHostRequest)
+  const compile = (key: string): Promise<void> => call('compile', [key, snap(), HEAD])
+  const updated = (key?: string) => out.filter((m) => m.kind === 'updated' && (key === undefined || m.projectKey === key))
+  return { store, g, world, events, compiles, refineSteps, out, send, call, compile, updated }
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'info').mockImplementation(() => undefined)
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('the building-cap post-pass (ls11)', () => {
+  it('a save with an unrefined grouping starts the full solve; moves equal to the first map\'s only mark it refined', async () => {
+    const s = setup()
+    s.world.solved = s.world.first
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    expect(s.updated()).toEqual([{ kind: 'updated', projectKey: 'k1' }])
+    // The pass waits for its first turn: the compile answered before any slice ran.
+    expect(s.events).toEqual(['compile k1'])
+    await s.g.settle()
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+    expect(s.refineSteps.mock.calls[0][1]).toEqual({ cap: 32, rmin: 1, total: REFINE_TOTAL_STEPS })
+    expect(s.events).toEqual(['compile k1', 'solve k1'])
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(true)
+    expect(s.store.saves).toHaveLength(1)
+    expect(s.updated()).toHaveLength(1)
+  })
+
+  it('other moves compile the stored world again with them, no file read again, and push one updated marked regrouped', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1 moves'])
+    const again = s.compiles[1]
+    expect(again.capMoves).toEqual(s.world.solved)
+    expect(again.changed).toEqual([])
+    expect(again.reread).toEqual([])
+    expect(again.snap).toEqual(snap())
+    expect(again.previous).toBe(s.store.saves[0])
+    expect(s.updated()).toEqual([{ kind: 'updated', projectKey: 'k1' }, { kind: 'updated', projectKey: 'k1', regrouped: true }])
+    expect(s.store.saves).toHaveLength(2)
+    // Saved refined: the regrouped world asks for no pass of its own.
+    expect(s.store.stages.get('k1')?.grouping?.cap).toMatchObject({ refined: true, moves: s.world.solved })
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+  })
+
+  it('a world saved for the same structure while the pass runs (labels arriving) is what the regroup builds on', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    await s.g.step()
+    // The same structure saved again mid-pass: the pass under way goes on, none starts beside it.
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1', 'compile k1 moves'])
+    expect(s.compiles[2].previous).toBe(s.store.saves[1])
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+  })
+
+  it('a world of another structure saved mid-pass stops it; the new structure gets its own pass', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    s.world.hash = 'h2'
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1', 'solve k1', 'compile k1 moves'])
+    expect(s.compiles[2].cache?.structureHash).toBe('h2')
+    expect(s.updated().filter((m) => m.kind === 'updated' && m.regrouped === true)).toHaveLength(1)
+  })
+
+  it('a regroup compile that finds another structure (its moves not applied) saves and pushes nothing', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    // The files changed and nothing was saved yet: the regroup's compile sees the new structure.
+    s.world.hash = 'h2'
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1 moves'])
+    expect(s.store.saves).toHaveLength(1)
+    expect(s.updated()).toHaveLength(1)
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(false)
+  })
+
+  it('one pass at a time in the whole host: a second world saved meanwhile waits its turn', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'compile k2', 'solve k1', 'compile k1 moves', 'solve k2', 'compile k2 moves'])
+    expect(s.updated('k2')).toEqual([{ kind: 'updated', projectKey: 'k2' }, { kind: 'updated', projectKey: 'k2', regrouped: true }])
+  })
+
+  it('opening another world stops the pass under way for it; the stopped world starts over on its next save', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.g.step()
+    await s.g.step()
+    expect(s.events).toEqual(['compile k1', 'compile k2', 'solve k1'])
+    await s.call('get', ['k2', { provisional: true }])
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'compile k2', 'solve k1', 'solve k2', 'compile k2 moves'])
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(false)
+    // An open with no pass to run (k2 is refined now) starts nothing.
+    await s.call('get', ['k2', { provisional: true }])
+    await s.g.settle()
+    expect(s.refineSteps).toHaveBeenCalledTimes(2)
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events.slice(5)).toEqual(['compile k1', 'solve k1', 'compile k1 moves'])
+  })
+
+  it('a world removed (labelling-stopped) mid-pass stops it and saves nothing', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    await s.send({ kind: 'labelling-stopped', keys: ['k1'] })
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1'])
+    expect(s.store.saves).toHaveLength(1)
+    expect(s.updated()).toHaveLength(1)
+  })
+
+  it('a world with nothing to repair asks for no pass, on its save or on open', async () => {
+    const s = setup()
+    s.world.capless = true
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.call('get', ['k1', { provisional: true }])
+    await s.g.settle()
+    expect(s.refineSteps).not.toHaveBeenCalled()
+    expect(s.events).toEqual(['compile k1'])
+  })
+
+  it('a world opened but never compiled in this lifetime waits for its next compile (nothing to compile it again from)', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    s.store.stages.set('k3', stages('k3', 'h1', s.world.first, false))
+    s.store.docs.set('k3', doc('k3'))
+    await s.call('get', ['k3', { provisional: true }])
+    await s.g.settle()
+    expect(s.refineSteps).not.toHaveBeenCalled()
+    await s.compile('k3')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k3', 'solve k3', 'compile k3 moves'])
+  })
+})
+
+describe('regroupedFiles', () => {
+  it('names every file of a building whose files changed or that is new, those buildings, and the new ids', () => {
+    const before = doc('k1')
+    const after = { ...before, buildings: [building('b1', ['src/a.ts', 'src/b.ts']), building('b9', [])] }
+    // b1 changed (it took b.ts), b9 is new; b2 is gone and has nothing to label.
+    expect(regroupedFiles(before, after)).toEqual({ files: ['src/a.ts', 'src/b.ts'], buildings: 2, newIds: 1 })
+    expect(regroupedFiles(before, doc('k1'))).toEqual({ files: [], buildings: 0, newIds: 0 })
+  })
+})

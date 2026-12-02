@@ -93,19 +93,75 @@ function pairByMost(
   }
 }
 
+const cmpStr = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0)
+
+/**
+ * ls11 regroup: pairs, one to one, each old id that vanished with the new id that appeared and shares the most of its
+ * files. The building-cap post-pass moves whole atoms between buildings of the same files, so a building whose anchor file
+ * (the file that names it, group.ts uniqueIds) moved out comes back under another id with most of its other files: that is
+ * the same building, and what was attached to it follows. Greedy by shared files, most first; a tie goes to the pair
+ * whose old id, then new id, sorts first by code unit, so the result depends only on the two maps. A pair shares at least
+ * one file. Ids already paired (`out`) are skipped. Each new id paired here goes in `relabel`, as the majority rule's do.
+ */
+function pairByOverlap(
+  old: ReadonlyMap<string, readonly string[]>,
+  now: ReadonlyMap<string, readonly string[]>,
+  out: Map<string, string>,
+  relabel: Set<string> | undefined
+): void {
+  const taken = new Set(out.values())
+  const gone = [...old.keys()].filter((id) => !now.has(id) && !out.has(id)).sort(cmpStr)
+  const came = [...now.keys()].filter((id) => !old.has(id) && !taken.has(id)).sort(cmpStr)
+  if (gone.length === 0 || came.length === 0) return
+  const fileOf = new Map<string, string>()
+  for (const id of came) for (const f of now.get(id) ?? []) fileOf.set(f, id)
+  const pairs: { from: string; to: string; shared: number }[] = []
+  for (const from of gone) {
+    const counts = new Map<string, number>()
+    for (const f of old.get(from) ?? []) {
+      const to = fileOf.get(f)
+      if (to !== undefined) counts.set(to, (counts.get(to) ?? 0) + 1)
+    }
+    for (const [to, shared] of counts) pairs.push({ from, to, shared })
+  }
+  pairs.sort((a, b) => b.shared - a.shared || cmpStr(a.from, b.from) || cmpStr(a.to, b.to))
+  const used = new Set<string>()
+  for (const p of pairs) {
+    if (out.has(p.from) || used.has(p.to)) continue
+    out.set(p.from, p.to)
+    used.add(p.to)
+    relabel?.add(p.to)
+  }
+}
+
+/** What a regroup (`idRenames` with `regrouped`) adds to the exact pairing. */
+export interface RenameOptions {
+  /**
+   * The grouping is the same structure regrouped by the building-cap post-pass (ls11, compile.ts `capMoves`): files only
+   * moved between buildings, so a vanished building or district the majority rule left unpaired also pairs with the new
+   * one that holds most of its files (pairByOverlap).
+   */
+  regrouped?: boolean
+}
+
 /**
  * Old id → new id for every part of `previous` whose id moved: buildings and districts holding exactly the same files
  * under a shaped id (shapedPair), then the rest by the majority rule (pairByMost), orbs of the same kind and host, and
  * the lines between renamed ends. It runs on every compile, so a part a new sibling's collision renames later, or a new
  * file re-anchors, keeps what was attached to it too. Empty when nothing was renamed. The new ids of the buildings and
  * districts the majority rule paired, which the compile labels again, go in `relabel`.
+ * With `opts.regrouped` (ls11), a building or district still unpaired after the majority rule (the post-pass moved its
+ * anchor file out and no new part holds a strict majority of it) is paired too, one to one, with the new part that holds
+ * most of its files (pairByOverlap); those new ids go in `relabel` too. The map stays one to one, so renameDoc never makes
+ * two parts share an id. A part that vanished with no new id left to pair is listed by absorbedIds instead.
  */
 export function idRenames(
   previous: WorldDoc,
   g: Grouping,
   ext: { externals: readonly External[]; edges: readonly WorldEdge[] },
   orbKey: OrbKey,
-  relabel?: Set<string>
+  relabel?: Set<string>,
+  opts: RenameOptions = {}
 ): Map<string, string> {
   const out = new Map<string, string>()
   const keys = (m: ReadonlyMap<string, readonly string[]>): Map<string, string> => new Map([...m].map(([id, files]) => [id, filesKey([...files])]))
@@ -113,6 +169,7 @@ export function idRenames(
     const found = new Map<string, string>()
     pairUp(keys(old), keys(now), shapedPair, found)
     pairByMost(old, now, found, relabel)
+    if (opts.regrouped === true) pairByOverlap(old, now, found, relabel)
     for (const [from, to] of found) out.set(from, to)
   }
   pairParts(new Map(previous.buildings.map((b) => [b.id, b.members])), new Map(g.buildings.map((b) => [b.id, b.members])))
@@ -143,6 +200,49 @@ export function idRenames(
     () => true,
     out
   )
+  return out
+}
+
+/**
+ * ls11 regroup: old id → surviving id for every building of `previous` the post-pass emptied (all its atoms moved into
+ * other buildings) and idRenames could not pair, because no new id was left over for it. Each goes to the new building
+ * holding most of its files (a tie to the id that sorts first by code unit), and each line of `previous` that vanished goes
+ * to the line between its ends' new ids when that line exists. Many old ids can name one survivor, so this map is for the
+ * person's notes only (compile.ts hands it to copyAnnotations and renameClaims, which merge into the survivor and keep a
+ * claim once); never to renameDoc, which would give two parts one id. A survivor is touched (its files changed), so it is
+ * labelled again, and the renderer's selection follows by shared files (createWorldViewer regrouped load).
+ */
+export function absorbedIds(previous: WorldDoc, g: Grouping, renames: ReadonlyMap<string, string>): Map<string, string> {
+  const out = new Map<string, string>()
+  const now = new Set(g.buildings.map((b) => b.id))
+  const holder = new Map<string, string>()
+  for (const b of g.buildings) for (const f of b.members) holder.set(f, b.id)
+  for (const b of previous.buildings) {
+    if (now.has(b.id) || renames.has(b.id)) continue
+    const counts = new Map<string, number>()
+    for (const f of b.members) {
+      const to = holder.get(f)
+      if (to !== undefined) counts.set(to, (counts.get(to) ?? 0) + 1)
+    }
+    let best: string | null = null
+    let most = 0
+    for (const [to, n] of counts) {
+      if (n > most || (n === most && best !== null && cmpStr(to, best) < 0)) {
+        best = to
+        most = n
+      }
+    }
+    if (best !== null) out.set(b.id, best)
+  }
+  if (out.size === 0) return out
+  const m = (id: string): string => renames.get(id) ?? out.get(id) ?? id
+  const nowEdges = new Set(g.edges.map((e) => edgeId(e)))
+  for (const e of previous.edges) {
+    if (nowEdges.has(e.id) || renames.has(e.id)) continue
+    if (!out.has(e.from) && !out.has(e.to)) continue
+    const to = edgeId({ from: m(e.from), to: m(e.to) })
+    if (to !== e.id && nowEdges.has(to)) out.set(e.id, to)
+  }
   return out
 }
 
