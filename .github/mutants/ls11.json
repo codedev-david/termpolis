@@ -341,8 +341,17 @@
   {
     "id": "host-delay-any-env",
     "file": "src/main/world/worldHost.ts",
-    "find": "const ms = env.NODE_ENV === 'test' ? Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS) : Number.NaN",
-    "replace": "const ms = Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS)",
+    "find": "  if (env.NODE_ENV !== 'test') return {}\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/worldHostRefine.test.ts"
+    ]
+  },
+  {
+    "id": "host-trace-never-written",
+    "file": "src/main/world/worldHost.ts",
+    "find": "      flushing ??= setTimeout(flush, 100)\n",
+    "replace": "",
     "tests": [
       "tests/electron/worldHostRefine.test.ts"
     ]

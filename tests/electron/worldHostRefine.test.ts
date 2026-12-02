@@ -380,6 +380,42 @@ describe('the e2e post-pass delay (testHostDeps)', () => {
   })
 })
 
+describe('the e2e post-pass trace (testHostDeps)', () => {
+  it('writes each turn between slices to TERMPOLIS_TEST_REFINE_TRACE only under NODE_ENV=test, as wall-clock start and end', async () => {
+    const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'tp-trace-'))
+    try {
+      const file = join(dir, 'slices.txt')
+      expect(testHostDeps({ NODE_ENV: 'production', TERMPOLIS_TEST_REFINE_TRACE: file })).toEqual({})
+      expect(testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_TRACE: '' })).toEqual({})
+      const both = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_TRACE: file, TERMPOLIS_TEST_REFINE_DELAY_MS: '5' })
+      expect(both.refineDelay).toBeTypeOf('function')
+      const turn = both.yieldSlice as () => Promise<void>
+      const t0 = performance.timeOrigin + performance.now()
+      await turn()
+      await turn()
+      await new Promise((r) => setTimeout(r, 250))
+      await turn()
+      await new Promise((r) => setTimeout(r, 250))
+      const rows = readFileSync(file, 'utf8').trim().split('\n').map((l) => l.split(' ').map(Number))
+      expect(rows).toHaveLength(3)
+      for (const [a, b] of rows) {
+        expect(a).toBeGreaterThanOrEqual(t0 - 1)
+        expect(b).toBeGreaterThanOrEqual(a)
+      }
+      expect(rows[1][0]).toBeGreaterThanOrEqual(rows[0][1])
+      // A trace that cannot be written (here a folder) loses its lines and never fails the pass.
+      const lost = testHostDeps({ NODE_ENV: 'test', TERMPOLIS_TEST_REFINE_TRACE: dir }).yieldSlice as () => Promise<void>
+      await expect(lost()).resolves.toBeUndefined()
+      await new Promise((r) => setTimeout(r, 250))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('regroupedFiles', () => {
   it('names every file of a building whose files changed or that is new, those buildings, and the new ids', () => {
     const before = doc('k1')

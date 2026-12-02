@@ -112,7 +112,7 @@ async function probe<T>(page: Page, fn: keyof Probe, ...args: unknown[]): Promis
 }
 
 /** The app with the mock agent first on PATH (world-ask.spec.ts), and the folders the test removes afterwards. */
-async function launchRegroupApp(label: string, errors: string[], refineDelayMs = 0): Promise<WorldApp & { temp: string[] }> {
+async function launchRegroupApp(label: string, errors: string[], refineDelayMs = 0, extraEnv: Record<string, string> = {}): Promise<WorldApp & { temp: string[] }> {
   const shims = e2eShimEnv(label)
   const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), `termpolis-${label}-shim-`))
   const pidDir = fs.mkdtempSync(path.join(os.tmpdir(), `termpolis-${label}-pids-`))
@@ -133,6 +133,7 @@ async function launchRegroupApp(label: string, errors: string[], refineDelayMs =
       MOCK_CLAUDE_HANG_MATCH: 'stalls',
       // worldHost.ts testHostDeps: the pass waits this long before its first slice (the solver itself is real).
       ...(refineDelayMs > 0 ? { TERMPOLIS_TEST_REFINE_DELAY_MS: String(refineDelayMs) } : {}),
+      ...extraEnv,
     },
     onPage: (page) => {
       page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
@@ -424,9 +425,12 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
     const errors: string[] = []
     const repos = Array.from({ length: TYPING_PROJECTS }, (_, k) => makeRepo(`regroup-type${k}`, regroupFiles()))
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-type-'))
+    // worldHost.ts testHostDeps: the host writes each turn between post-pass slices here (wall clock).
+    const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-trace-'))
+    const traceFile = path.join(traceDir, 'slices.txt')
     let w: (WorldApp & { temp: string[] }) | null = null
     try {
-      w = await launchRegroupApp('regroup-type', errors)
+      w = await launchRegroupApp('regroup-type', errors, 0, { TERMPOLIS_TEST_REFINE_TRACE: traceFile })
       const { app, page } = w
       await createTerminal(page, 'Typing', home)
 
@@ -571,6 +575,32 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
         await until('the terminal to have focus again', () => page.evaluate(() => !!document.activeElement?.classList.contains('xterm-helper-textarea')))
       }
 
+      // What was busy when a key was slow, on one wall clock (performance.timeOrigin + now) in every process: in the
+      // page, a 5 ms timer's late fires, frames over 50 ms apart and long tasks; in main, a 5 ms timer's late fires
+      // with the CPU main used meanwhile (a late fire with little CPU means the timer was held back, not main busy).
+      await page.evaluate(() => {
+        const wall = (): number => performance.timeOrigin + performance.now()
+        const b = { gaps: [] as number[][], frames: [] as number[][], long: [] as number[][] }
+        ;(window as unknown as { __busy: typeof b }).__busy = b
+        let last = wall()
+        setInterval(() => { const n = wall(); if (n - last > 20) b.gaps.push([last, n]); last = n }, 5)
+        let lastFrame = wall()
+        const frame = (): void => { const n = wall(); if (n - lastFrame > 50) b.frames.push([lastFrame, n]); lastFrame = n; requestAnimationFrame(frame) }
+        requestAnimationFrame(frame)
+        try {
+          new PerformanceObserver((l) => { for (const e of l.getEntries()) b.long.push([performance.timeOrigin + e.startTime, performance.timeOrigin + e.startTime + e.duration]) })
+            .observe({ type: 'longtask', buffered: true })
+        } catch { /* no long-task timing: gaps and frames still say it */ }
+      })
+      await app.evaluate(() => {
+        const g = globalThis as unknown as { __tpLag: number[][] }
+        const wall = (): number => performance.timeOrigin + performance.now()
+        const cpu = (): number => { const u = process.cpuUsage(); return (u.user + u.system) / 1000 }
+        g.__tpLag = []
+        let last = wall(), lastCpu = cpu()
+        setInterval(() => { const n = wall(), c = cpu(); if (n - last > 20) g.__tpLag.push([last, n, c - lastCpu]); last = n; lastCpu = c }, 5)
+      })
+
       // Warm-up, before any load: typed and echoed, and not counted.
       await page.keyboard.type(marker, { delay: KEY_GAP_MS })
       await until('the marker', markerShown)
@@ -641,8 +671,12 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       const r = await page.evaluate(() => {
         const s = (window as unknown as { __echo: { down: number[]; echo: number[]; compiling: boolean; runs: { start: number; end: number }[]; compileError?: string; done: boolean } }).__echo
         s.done = true
-        return { down: s.down, echo: s.echo, compiling: s.compiling, runs: s.runs, compileError: s.compileError }
+        const busy = (window as unknown as { __busy: { gaps: number[][]; frames: number[][]; long: number[][] } }).__busy
+        return { down: s.down, echo: s.echo, compiling: s.compiling, runs: s.runs, compileError: s.compileError, origin: performance.timeOrigin, busy }
       })
+      const mainLag = await app.evaluate(() => (globalThis as unknown as { __tpLag: number[][] }).__tpLag)
+      await new Promise((res) => setTimeout(res, 300))
+      const turns = (fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => l.split(' ').map(Number))
       expect(r.compiling, 'the post-passes were still running after 120 s of typing').toBe(false)
       expect(r.compileError ?? null).toBeNull()
       const runOf = (d: number): number => r.runs.findIndex((x) => d >= x.start && d < x.end)
@@ -660,12 +694,33 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       const slow = [...during].sort((x, y) => y.ms - x.ms).slice(0, 8)
         .map((x) => `${(x.d - r.runs[x.run].start).toFixed(0)}ms(${((x.d - r.runs[x.run].start) / (r.runs[x.run].end - r.runs[x.run].start)).toFixed(2)})=${x.ms.toFixed(1)}`)
       console.log(`[typing while the post-pass runs] slowest keys: ${slow.join(' ')}`)
+      // The same keys against what was busy (wall clock). Phase: "wait" before the pass's first slice, "solve" through its
+      // last turn, "apply" after it (last slice, the compile with the moves, the save and the push). host = the longest
+      // slice overlapping the key; main = its timer's longest late fire and the CPU main used then; page = late timer,
+      // frame gap, long task. Each is the longest overlap in ms, 0 when none.
+      const over = (xs: number[][], a: number, b: number): number[] | undefined =>
+        xs.filter((x) => x[0] < b && x[1] > a).sort((x, y) => y[1] - y[0] - (x[1] - x[0]))[0]
+      const len = (x: number[] | undefined): string => (x ? (x[1] - x[0]).toFixed(0) : '0')
+      const slices = turns.slice(1).map((t, k) => [turns[k][1], t[0]])
+      const wallOf = (t: number): number => r.origin + t
+      const busyKeys = [...during].sort((x, y) => y.ms - x.ms).slice(0, 8).map((x) => {
+        const a = wallOf(x.d), b = a + x.ms, run = r.runs[x.run], rs = wallOf(run.start), re = wallOf(run.end)
+        const mine = turns.filter((t) => t[0] >= rs - 2000 && t[0] <= re)
+        const phase = mine.length === 0 || a < mine[0][0] ? 'wait' : a <= mine[mine.length - 1][1] ? 'solve' : 'apply'
+        const m = over(mainLag, a, b)
+        return `t=${(a - rs).toFixed(0)}ms echo=${x.ms.toFixed(1)} ${phase} host=${len(over(slices, a, b))} main=${len(m)}${m ? `/cpu${m[2].toFixed(0)}` : ''}` +
+          ` page=${len(over(r.busy.gaps, a, b))}/${len(over(r.busy.frames, a, b))}/${len(over(r.busy.long, a, b))}`
+      })
+      const inPass = (x: number[]): boolean => r.runs.some((run) => x[0] < wallOf(run.end) && x[1] > wallOf(run.start))
+      const worst = (xs: number[][]): string => xs.length ? Math.max(...xs.map((x) => x[1] - x[0])).toFixed(0) : '0'
+      console.log(`[typing while the post-pass runs] busy at the slowest keys: ${busyKeys.join(' | ')}`)
+      console.log(`[typing while the post-pass runs] during passes: slices=${slices.length} longest=${worst(slices)} ms; main late fires=${mainLag.filter(inPass).length} longest=${worst(mainLag.filter(inPass))} ms; page late timers=${r.busy.gaps.filter(inPass).length} frame gaps=${r.busy.frames.filter(inPass).length} long tasks=${r.busy.long.filter(inPass).length} longest=${worst(r.busy.long.filter(inPass))} ms`)
       expect(n, `too few keys pressed during the post-passes: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
       expect(p95, `p95 keystroke echo over budget: ${summary}`).toBeLessThan(P95_BUDGET_MS)
       expect(errors).toEqual([])
     } finally {
       await quitApp(w?.app)
-      removeDirs([...repos, home, ...(w?.temp ?? [])])
+      removeDirs([...repos, home, traceDir, ...(w?.temp ?? [])])
     }
   })
 })

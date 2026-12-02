@@ -1747,10 +1747,36 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
  * e2e only: with NODE_ENV=test, TERMPOLIS_TEST_REFINE_DELAY_MS holds each post-pass that long before its first slice, so
  * a spec can start an answer or a tour before the regrouped world arrives (e2e/world-regroup.spec.ts). The real solver
  * still runs; outside a test the variable is ignored.
+ *
+ * TERMPOLIS_TEST_REFINE_TRACE names a file the post-pass appends its turns to, one line per turn between slices:
+ * "<ms the turn began> <ms it ended>" on the wall clock (performance.timeOrigin + now, as the page and main stamp keys),
+ * so a slice is the time from one line's end to the next line's start. The typing spec reads it to tell, for each slow key,
+ * whether a slice was running. The turn itself is the default one (setImmediate); lines are written about every 100 ms.
  */
 export function testHostDeps(env: NodeJS.ProcessEnv): WorldHostDeps {
-  const ms = env.NODE_ENV === 'test' ? Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS) : Number.NaN
-  return Number.isFinite(ms) && ms > 0 ? { refineDelay: () => new Promise<void>((res) => setTimeout(res, ms)) } : {}
+  if (env.NODE_ENV !== 'test') return {}
+  const deps: WorldHostDeps = {}
+  const ms = Number(env.TERMPOLIS_TEST_REFINE_DELAY_MS)
+  if (Number.isFinite(ms) && ms > 0) deps.refineDelay = () => new Promise<void>((res) => setTimeout(res, ms))
+  const file = env.TERMPOLIS_TEST_REFINE_TRACE
+  if (file) {
+    const wall = (): number => performance.timeOrigin + performance.now()
+    let lines: string[] = []
+    let flushing: ReturnType<typeof setTimeout> | null = null
+    const flush = (): void => {
+      flushing = null
+      const text = lines.join('')
+      lines = []
+      void fsp.appendFile(file, text).catch(() => undefined)
+    }
+    deps.yieldSlice = async () => {
+      const began = wall()
+      await new Promise<void>((res) => setImmediate(res))
+      lines.push(`${began.toFixed(1)} ${wall().toFixed(1)}\n`)
+      flushing ??= setTimeout(flush, 100)
+    }
+  }
+  return deps
 }
 
 if (parentPort) startWorldHost(parentPort, testHostDeps(process.env))
