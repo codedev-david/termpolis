@@ -16,6 +16,8 @@ afterEach(() => {
   for (const t of terms.splice(0)) t.dispose()
   vi.useRealTimers()
   window.localStorage.removeItem('termpolis.echoNudge')
+  delete (globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags
+  delete (window as unknown as { __termpolis_echo_nudge?: unknown }).__termpolis_echo_nudge
 })
 
 /** A real xterm (not opened: parsing needs no DOM) and a nudge wired the way TerminalPane wires it. */
@@ -350,7 +352,22 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     expect(r.nudge.fired).toBe(0)
   })
 
-  it('window.__termpolis_echo_nudge() counts the nudges of every pane', () => {
+  it('NEGATIVE CONTROL: with the e2e flag off (a normal run), the counter is never put on window', () => {
+    const w = window as unknown as { __termpolis_echo_nudge?: unknown }
+    delete w.__termpolis_echo_nudge
+    ;(globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags = { agents: false, timing: false, promptTrace: false, worldProbe: false, echoNudgeProbe: false, worldHang: false }
+    const r = rule()
+    r.key()
+    r.nudge.beforeWrite('a')
+    expect(r.nudge.fired).toBe(1)
+    expect('__termpolis_echo_nudge' in window).toBe(false)
+    delete (globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags
+    rule() // and with no flags at all (no bridge, no env), neither
+    expect('__termpolis_echo_nudge' in window).toBe(false)
+  })
+
+  it('window.__termpolis_echo_nudge() counts the nudges of every pane, under the e2e flag', () => {
+    ;(globalThis as { termpolisTestFlags?: unknown }).termpolisTestFlags = { echoNudgeProbe: true }
     const a = rule()
     const b = rule()
     const total = (): number => (window as unknown as { __termpolis_echo_nudge: () => number }).__termpolis_echo_nudge()
