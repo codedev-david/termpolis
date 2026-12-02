@@ -1,0 +1,68 @@
+[
+  {
+    "id": "r15-ceiling-never-fires",
+    "file": "src/main/linkedHost.ts",
+    "find": "const ceiling = clock.setTimeout(resolve, ms)",
+    "replace": "const ceiling = clock.setTimeout(() => undefined, ms)",
+    "tests": [
+      "tests/electron/linkedHost.test.ts",
+      "-t",
+      "when the disk never answers"
+    ]
+  },
+  {
+    "id": "r15-drain-ignored",
+    "file": "src/main/linkedHost.ts",
+    "find": "return drainWithin(jobLog.settled(), LINKED_LOG_DRAIN_MS, b.clock ?? realClock)",
+    "replace": "return Promise.resolve()",
+    "tests": [
+      "tests/electron/linkedHost.test.ts",
+      "-t",
+      "quitting while the job history is still being written"
+    ]
+  },
+  {
+    "id": "r15-ceiling-not-cleared",
+    "file": "src/main/linkedHost.ts",
+    "find": "clock.clearTimeout(ceiling)",
+    "replace": "void ceiling",
+    "tests": [
+      "tests/electron/linkedHost.test.ts",
+      "-t",
+      "quitting while the job history is still being written"
+    ]
+  },
+  {
+    "id": "r15-second-call-restarts",
+    "file": "src/main/linkedHost.ts",
+    "find": "going = stopping",
+    "replace": "going = null",
+    "tests": [
+      "tests/electron/linkedHost.test.ts",
+      "-t",
+      "stops once however often"
+    ]
+  },
+  {
+    "id": "r15-will-quit-skips-linked",
+    "file": "src/main/index.ts",
+    "find": "waits.push(linkedHostGoing)",
+    "replace": "void linkedHostGoing",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the quit waits for the job history"
+    ]
+  },
+  {
+    "id": "r15-before-quit-drops-promise",
+    "file": "src/main/index.ts",
+    "find": "try { linkedHostGoing = stopLinkedHost() } catch {}",
+    "replace": "try { stopLinkedHost() } catch {}",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the quit waits for the job history"
+    ]
+  }
+]
