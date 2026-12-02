@@ -12,6 +12,7 @@ const TEST_FLAG_ENV = {
   promptTrace: 'TERMPOLIS_TEST_PROMPT_TRACE',
   worldProbe: 'TERMPOLIS_TEST_WORLD_PROBE',
   worldHang: 'TERMPOLIS_TEST_WORLD_HANG',
+  echoNudgeProbe: 'TERMPOLIS_TEST_ECHO_NUDGE_PROBE',
 } as const
 
 /**
@@ -39,6 +40,11 @@ export function tracesPromptParses(): boolean {
 /** E2E only: expose the Lumopolis map's read-only probe (window.__termpolis_world, set by WorldView). */
 export function exposesWorldProbe(): boolean {
   return testFlag('worldProbe')
+}
+
+/** E2E only: expose the echo nudge's counter (window.__termpolis_echo_nudge, set by lib/echoNudge.ts). */
+export function exposesEchoNudgeProbe(): boolean {
+  return testFlag('echoNudgeProbe')
 }
 
 /** E2E only: hold the first load of the Lumopolis chunk forever (OF-3; see components/World/worldChunk.ts). */
