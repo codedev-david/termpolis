@@ -2642,6 +2642,17 @@ describe('HOLD-C R8: the gate where the buffer holds no mark, or none at all', (
     }
   })
 
+  it('an agent key at a line not entered, the buffer gone (a terminal closed): main\'s word on the continuation prompt names the refusal (atContinuation :282)', async () => {
+    for (const continuation of [true, false]) {
+      const p = probe(LIVE, { holder: async () => agentInForeground('claude'), marks: { marks: 1, entered: false, hooked: true, continuation } })
+      p.io.output = () => null
+      const gate = gateOf(p.io)
+      expect(await gate.write('agent', ESC), String(continuation)).toBe(false)
+      expect(gate.lastRefusal, String(continuation)).toBe(continuation ? 'continuation' : 'not-entered')
+      expect(p.keys, String(continuation)).toEqual([])
+    }
+  })
+
   it('the gate\'s draft with the buffer gone (a terminal closed): what its keys left, never an empty line (typedNow :327)', async () => {
     const p = probe(prompted('$ '), { alone: () => true, onWrite: (key, raw) => raw + key })
     const gate = gateOf(p.io)
