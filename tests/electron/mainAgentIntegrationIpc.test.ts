@@ -1072,7 +1072,10 @@ describe('Settings ▸ Accounts wiring', () => {
     H.getTerminalSize.mockReturnValueOnce({ cols: 120, rows: 30 })
     expect(io.size('t-sw')).toEqual({ cols: 120, rows: 30 })
     io.write('t-sw', '/exit')
-    expect(mockWriteToTerminal).toHaveBeenLastCalledWith('t-sw', '/exit')
+    // The switch's own keys, marked so: not recorded as a write to the shell's line (shellLine.ts, 1.63.4).
+    expect(mockWriteToTerminal).toHaveBeenLastCalledWith('t-sw', '/exit', true)
+    // The record of every other write: none for a terminal nothing has typed into.
+    expect(io.lastWrite!('t-sw')).toBeNull()
     expect(typeof io.now()).toBe('number')
     // macOS and Linux: whether the shell is the PTY's foreground again (terminalManager.ts).
     H.isShellInForeground.mockReturnValueOnce(true)
