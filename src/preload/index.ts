@@ -457,6 +457,16 @@ const api: TermpolisAPI = {
 
 contextBridge.exposeInMainWorld('termpolis', api)
 
+// OPENHANG diagnosis 2 (wip/openhang-diag2 only): when each terminal:data chunk reaches this page, on the shared clock.
+const typingHopsArrive: Array<[number, string]> = []
+ipcRenderer.on('terminal:data', (_e: unknown, _id: unknown, data: unknown) => {
+  if (typingHopsArrive.length < 4000) typingHopsArrive.push([performance.timeOrigin + performance.now(), typeof data === 'string' ? data.slice(0, 200) : ''])
+})
+contextBridge.exposeInMainWorld('typingHopsDiag', {
+  take: () => typingHopsArrive.slice(),
+  clear: () => { typingHopsArrive.length = 0 },
+})
+
 // E2E switches. The renderer has no `process` of its own (contextIsolation on,
 // nodeIntegration off), so lib/testAgents.ts could never see these and every UI-driven
 // agent launch under test quietly ran the REAL claude/codex at full delays. Ferried here
