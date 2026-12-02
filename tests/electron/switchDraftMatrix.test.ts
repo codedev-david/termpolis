@@ -120,12 +120,14 @@ async function open(shell: Shell, mode: string, swallow = false): Promise<{ t: R
     spec = { shellType: process.platform === 'win32' ? 'gitbash' : 'bash', family: 'posix', file: shell.file!, args: ['--noprofile', '--norc', '-i'] }
     extra = { ...extra, ...integrationEnv('bash', {}) }
   } else {
-    // zsh has no Termpolis integration (shellIntegration.ts: deliberately absent); -f reads no rc file of the runner's.
+    // zsh with no Termpolis integration, as the release's harness started it (it gave no shell one): -f reads no rc file of the
+    // runner's. Started bare, so RealTerminal gives it no integration of its own either: it is spawned with the posix family's
+    // shellType, and an integrated start would hand zsh bash's --rcfile launch (integrationLaunch), which zsh refuses.
     spec = { shellType: 'bash', family: 'posix', file: shell.file!, args: ['-f', '-i'] }
     extra = { ...extra, ZDOTDIR: home }
   }
   // Wide enough that no line here wraps.
-  const t = new RealTerminal(pty as PtyModule, spec, { cwd: dir, env: cleanEnv(extra), cols: 220, rows: 30 })
+  const t = new RealTerminal(pty as PtyModule, spec, { cwd: dir, env: cleanEnv(extra), cols: 220, rows: 30, bare: shell.kind === 'zsh' })
   terminals.push(t)
   await t.until(() => t.total > 0, 30_000, 'the shell to start')
   let last = -1
