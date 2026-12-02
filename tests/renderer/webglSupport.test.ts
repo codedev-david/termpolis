@@ -296,6 +296,40 @@ describe('the probe worker', () => {
     expect(hardwareWebglNow()).toBe(true)
   })
 
+  // OPENHANG (OF-3): each ask's deadline and give-up first check that the ask is still the page's. An ask's end clears
+  // both, so this shows what one that fires anyway (its clear lost) does: nothing, to whichever generation asks now.
+  it("an ended ask's deadline and give-up that fire anyway change nothing for the next generation's ask", async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    const seen: boolean[] = []
+    watchHardwareWebgl((hardware) => seen.push(hardware))
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => undefined)
+    FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+    expect(seen).toEqual([true])
+    await vi.advanceTimersByTimeAsync(1000)
+    forgetHardwareWebgl()
+    expect(FakeWorker.made).toHaveLength(2)
+    // The first ask's deadline (t = 3000) finds the second asking: the second's answer is still to come.
+    await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS - 1000)
+    expect(hardwareWebglNow()).toBeNull()
+    expect(seen).toEqual([true])
+    // The second ask's own deadline (t = 4000) does settle the terminals' answer.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(seen).toEqual([true, false])
+    // The first ask's give-up (t = 300000) finds the second still asking for the World: its worker goes on.
+    await vi.advanceTimersByTimeAsync(WEBGL_GIVE_UP_MS - HARDWARE_WEBGL_DEADLINE_MS - 1000)
+    expect(FakeWorker.made[1].terminate).not.toHaveBeenCalled()
+    expect(anyWebglNow()).toBeNull()
+    expect(info.mock.calls.map((c) => c[0])).toEqual([
+      '[webgl] terminals render on the WebGL canvas (NVIDIA)',
+      '[webgl] terminals render on the DOM (no answer in 3000 ms)',
+    ])
+    FakeWorker.made[1].answer({ renderer: 'NVIDIA', any: true })
+    expect(anyWebglNow()).toBe(true)
+    expect(FakeWorker.made).toHaveLength(2)
+  })
+
   // Codex probe: 'shows that a failed startup has no retry until another ask' (webglSupport.ts:46/:104/:124). Every
   // pane waiting when an answer comes is offered it, not only the panes that mount after.
   it('every pane waiting when the answer comes is offered it, again after a lost context, until it stops watching', () => {
