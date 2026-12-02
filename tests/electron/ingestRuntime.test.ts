@@ -3,7 +3,21 @@
 // watermark, the byte budget, the time slices, the typing gate and the pause switch. The counters are the
 // real fs.promises calls and the pass ring, never clocks.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, beforeEach, afterEach, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(name === 'the typing gate')) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as fs from 'fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'fs'
 import { tmpdir } from 'os'

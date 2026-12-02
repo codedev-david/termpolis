@@ -2,7 +2,21 @@
 // landing in it (ENOTEMPTY in fs.rmSync, run 46600268786, primerOrderStore on Ubuntu). Each test here holds the store's
 // own write mid-flight, resets the store, and checks the reset resolves only once that write is on disk, so a folder
 // removed after the reset stays removed.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe as describeOnce, expect, it, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
