@@ -95,7 +95,8 @@ export interface RendererOptions {
   onFrameWindow?: (stats: FrameStats, spanMs: number) => void
   /**
    * The map came to rest: the first frame after one that moved (the camera, the view's area as a panel grows or
-   * shrinks, a part rising or falling) in which nothing moves but the looping motions, which never stop. A pointer
+   * shrinks, a part rising or falling) or that drew a change at once (reduced motion's jumps), in which nothing moves
+   * but the looping motions, which never stop, and nothing new is drawn. A pointer
    * held still over the map may be over another part now than when it last picked: the viewer picks its hover again
    * here after a regroup (ls11).
    */
@@ -3109,7 +3110,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let changed = true
   /** The last frame drawn had only the looping motions moving, and when it was drawn (performance.now). */
   let loopOnly = false
-  /** The last frame drawn moved something (drawFrame said 'moving'): the next that does not is the map at rest. */
+  /**
+   * The last frame drawn moved something (drawFrame said 'moving'), or drew a change asked for from outside a frame (a
+   * view's area or a part that jumps, as with reduced motion): the next that does neither is the map at rest.
+   */
   let wasMoving = false
   let drawnAt = 0
   /**
@@ -3180,6 +3184,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       bench?.push(gap)
     }
     chained = true
+    const woken = changed
     changed = false
     if (counted) countWindow(gap)
     let motion: FrameMotion = 'moving' // a frame that throws keeps the loop going, as it always did
@@ -3193,8 +3198,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       if (raf === 0 && !disposed && !paused && !lost && idleLeft > 0) raf = requestAnimationFrame(animate)
-      if (wasMoving && motion !== 'moving') opts.onRest?.()
-      wasMoving = motion === 'moving'
+      const moved = motion === 'moving' || woken
+      if (wasMoving && !moved) opts.onRest?.()
+      wasMoving = moved
     }
   }
   /**
