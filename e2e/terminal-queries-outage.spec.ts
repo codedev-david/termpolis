@@ -180,11 +180,17 @@ function pdiag2(probe: { ev: Array<[string, number, string]>; iv: Record<string,
   return { os: process.platform, hasFed, off: r2(off), offSpread: offs.length ? r2(Math.max(...offs) - off) : null, warmMatched: offs.length, unmatched: rows.filter((r) => r === null).length, spanMs: r2(t1 - t0), promiseInits: probe.promiseInits, elu, tot, cols, rows }
 }
 
+/** DIAG pdiag4 (never lands): which bisect arm this branch is, and the idle wait (ms) R1 runs where head kills. */
+const TQ_ARM = 'R0'
+const TQ_WAIT_MS = 0
+
 test.describe.serial('typing echo while another terminal floods, the answer host down', () => {
   test.setTimeout(600_000)
   let tq: TqApp
+  let launchAt = 0
 
   test.beforeAll(async () => {
+    launchAt = Date.now()
     tq = await launchTq('termpolis-tqoutage-', { 'echo.cjs': ECHO, 'flood.cjs': FLOOD }, { TERMPOLIS_NO_PTY_HOST: '1' })
   })
   test.afterAll(async () => {
@@ -265,6 +271,7 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     // Head: kill the answer host until its next restart waits 30 s. Base has none.
     const head = (await utilityPid(app, 'termpolis-answers')) > 0
     let kills = 0
+    const killFrom = Date.now()
     if (head) {
       for (; kills < 7; kills++) {
         const pid = await utilityPid(app, 'termpolis-answers')
@@ -275,6 +282,12 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       }
       expect(await utilityPid(app, 'termpolis-answers')).toBe(0)
     }
+    const killPhaseMs = head ? Date.now() - killFrom : 0
+    const waitFrom = Date.now()
+    // pdiag4 R1: the app stays up and idle for head's kill-phase time, nothing else changed.
+    if (TQ_WAIT_MS > 0) await page.waitForTimeout(TQ_WAIT_MS)
+    const waitMs = Date.now() - waitFrom
+    let r1At = 0
     const downAt = Date.now()
 
     const meter = cpuMeter(app)
@@ -285,9 +298,18 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     // A round starts only within 20 s of the last kill, so (floods of a few seconds) all of it runs in the 30 s outage.
     while (timed.length < 200 && rounds < 8 && Date.now() - downAt < 20_000) {
       rounds++
-      await app.evaluate((_e, l) => { (globalThis as any).__tqProbe.mark(l) }, 's' + rounds)
+      if (rounds === 1) r1At = Date.now()
+      await app.evaluate(({ app: a }, l) => {
+        const p = (globalThis as any).__tqProbe
+        p.mark(l)
+        ;(p.cpu || (p.cpu = [])).push([l, Date.now(), a.getAppMetrics().map((m: any) => [m.type, m.serviceName || m.name || '', m.pid, m.cpu.cumulativeCPUUsage ?? -1])])
+      }, 's' + rounds)
       const r = await type(200 - timed.length, rounds)
-      await app.evaluate((_e, l) => { (globalThis as any).__tqProbe.mark(l) }, 'e' + rounds)
+      await app.evaluate(({ app: a }, l) => {
+        const p = (globalThis as any).__tqProbe
+        p.mark(l)
+        ;(p.cpu || (p.cpu = [])).push([l, Date.now(), a.getAppMetrics().map((m: any) => [m.type, m.serviceName || m.name || '', m.pid, m.cpu.cumulativeCPUUsage ?? -1])])
+      }, 'e' + rounds)
       timed.push(...r.ms)
       keys.push(...r.st)
       floods.push(Math.round(r.floodMs))
@@ -302,6 +324,11 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const cpu = await meter.stop()
     const probe = await app.evaluate(() => { const p = (globalThis as any).__tqProbe; p.on = false; return { ev: p.ev, iv: p.iv, elu: p.elu, promiseInits: p.promiseInits } }) as any
     console.log(`[termquery pdiag2] ${JSON.stringify(pdiag2(probe, warm.st, keys))}`)
+    const extra = await app.evaluate(() => { const p = (globalThis as any).__tqProbe; return { inertEnv: process.env.TERMPOLIS_TQ_INERT || '', inert: (globalThis as any).__tqInert || null, cpu: p.cpu || [], elu: p.elu } }) as any
+    console.log(`[termquery pdiag3] ${JSON.stringify(extra)}`)
+    const arm = await app.evaluate(() => ({ noFeed: (globalThis as any).__tqNoFeed ?? null })) as any
+    const noSwallow = await page.evaluate(() => (window as any).__tqNoSwallow ?? null)
+    console.log(`[termquery pdiag4] ${JSON.stringify({ arm: TQ_ARM, head, waitSet: TQ_WAIT_MS, waitMs, killPhaseMs, launchToR1Ms: r1At - launchAt, noFeed: arm.noFeed, noSwallow })}`)
     const answeredMs = Date.now() - downAt
     await page.waitForTimeout(1000) // a second answer to any of them would come in this second
 
