@@ -42,24 +42,28 @@ const snap = (): GraphSnapshot => ({ root: '/repo', files: ['src/a.ts', 'src/b.t
 const HEAD = { head: 'h1', dirty: false }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 
-/** An in-memory store with a stage cache per project. */
-function stagedStore(): WorldStore & { docs: Map<string, WorldDoc>; saves: WorldDoc[]; stages: Map<string, StageCache> } {
+/** An in-memory store with a stage cache per project. `read` reads a stage cache: a test swaps it to fail or change one. */
+type StagedStore = WorldStore & { docs: Map<string, WorldDoc>; saves: WorldDoc[]; stages: Map<string, StageCache>; read: (k: string) => Promise<StageCache | null> }
+function stagedStore(): StagedStore {
   const docs = new Map<string, WorldDoc>()
   const saves: WorldDoc[] = []
   const stages = new Map<string, StageCache>()
-  return {
+  const store: StagedStore = {
     docs,
     saves,
     stages,
+    read: async (k) => stages.get(k) ?? null,
     load: async (k) => docs.get(k) ?? null,
     save: async (d) => {
       saves.push(d)
       docs.set(d.projectKey, d)
     },
     labelCache: { get: async () => null, set: async () => undefined },
-    loadStages: async (k: string) => stages.get(k) ?? null,
+    // Through `read`, looked up at each call: the host copies the store's methods at init.
+    loadStages: (k: string) => store.read(k),
     saveStages: async (k: string, c: StageCache) => void stages.set(k, c),
   }
+  return store
 }
 
 /** The solver's input for a project: two files, named after it so a slice can tell whose pass it is. */
@@ -107,12 +111,14 @@ function gate() {
 function setup(extra: Partial<WorldHostDeps> = {}) {
   const store = stagedStore()
   const g = gate()
-  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false, yields: 0, askOnRegroup: false }
+  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false, yields: 0, askOnRegroup: false, hold: null as Promise<void> | null }
   const events: string[] = []
   const compiles: StagedInput[] = []
   const compileStaged = async (input: StagedInput, d?: { label?: { llm?: ((p: string) => Promise<string | null>) | null } }): Promise<{ doc: WorldDoc; cache: StageCache }> => {
     compiles.push(input)
     events.push(`compile ${input.projectKey}${input.capMoves ? ' moves' : ''}`)
+    // A compile still under way: the project's queue waits behind it.
+    if (world.hold) await world.hold
     // A regroup's new building the label cache lacks: the compile asks the model it was given.
     if (world.askOnRegroup && input.capMoves) events.push(`asked ${await d?.label?.llm?.('name this building')}`)
     // compile.ts applies capMoves only to the structure they were solved for.
@@ -317,7 +323,7 @@ describe('the building-cap post-pass (ls11)', () => {
     const s = setup()
     await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
     s.store.docs.set('k4', doc('k4'))
-    s.store.loadStages = async () => { throw new Error('disk said no') }
+    s.store.read = async () => { throw new Error('disk said no') }
     await s.call('get', ['k4', { provisional: true }])
     await s.g.settle()
     expect(s.out.find((m) => m.kind === 'result')).toMatchObject({ ok: true, result: s.store.docs.get('k4') })
@@ -346,6 +352,94 @@ describe('the building-cap post-pass (ls11)', () => {
     await s.compile('k3')
     await s.g.settle()
     expect(s.events).toEqual(['compile k3', 'solve k3', 'compile k3 moves'])
+  })
+
+  // The recovery paths: a failure or a change met along the way stops or skips the pass, and the host goes on.
+  it('a pass that fails is logged, and the waiting worlds get their turn; one whose stage cache cannot be read is skipped', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    s.refineSteps.mockImplementationOnce(function* (): Generator<void, CapResult, unknown> {
+      throw new Error('solver broke')
+    })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.compile('k3')
+    // k2's stage cache cannot be read when its turn comes: it is skipped, and k3 goes next.
+    const read = s.store.read
+    s.store.read = async (k) => {
+      if (k === 'k2') throw new Error('disk said no')
+      return read(k)
+    }
+    await s.g.settle()
+    expect(warn).toHaveBeenCalledWith('[world host] the building-cap post-pass failed:', expect.objectContaining({ message: 'solver broke' }))
+    expect(s.events).toEqual(['compile k1', 'compile k2', 'compile k3', 'solve k3', 'compile k3 moves'])
+    expect(s.updated('k1')).toHaveLength(1)
+    expect(s.updated('k2')).toHaveLength(1)
+    expect(s.updated('k3')).toEqual([{ kind: 'updated', projectKey: 'k3' }, { kind: 'updated', projectKey: 'k3', regrouped: true }])
+  })
+
+  it('init sent again mid-pass stops the pass at its next slice and drops the worlds waiting', async () => {
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.compile('k2')
+    await s.g.step()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'compile k2', 'solve k1'])
+    expect(s.world.yields).toBe(1)
+    expect(s.refineSteps).toHaveBeenCalledTimes(1)
+    expect(s.store.saves).toHaveLength(2)
+  })
+
+  it('a world removed after its pass finished, while the regroup waits in the queue behind a compile, gets no regroup', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    await s.g.step()
+    // The same structure compiles again, held: the finished pass's regroup waits in the project's queue behind it.
+    let release: () => void = () => undefined
+    s.world.hold = new Promise<void>((r) => { release = r })
+    const again = s.compile('k1')
+    // The last slice: the solver is done and its regroup queued.
+    await s.g.step()
+    expect(s.world.yields).toBe(2)
+    await s.send({ kind: 'labelling-stopped', keys: ['k1'] })
+    s.world.hold = null
+    release()
+    await again
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1'])
+    expect(s.updated().filter((m) => m.kind === 'updated' && m.regrouped === true)).toHaveLength(0)
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(false)
+  })
+
+  it('a pass whose stored stage cache is another structure by the time it finishes applies nothing', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    s.store.read = async () => stages('k1', 'h9', s.world.first, false)
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1'])
+    expect(s.store.saves).toHaveLength(1)
+    expect(s.updated()).toHaveLength(1)
+  })
+
+  it('a stored world gone by the time its pass finishes is not compiled again', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    s.store.docs.delete('k1')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1'])
+    expect(s.store.saves).toHaveLength(1)
+    expect(s.updated()).toHaveLength(1)
+    expect(s.store.stages.get('k1')?.grouping?.cap?.refined).toBe(false)
   })
 })
 
