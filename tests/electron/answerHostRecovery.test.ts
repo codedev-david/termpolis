@@ -404,7 +404,7 @@ describe('the cutover is by offset: each query is answered by exactly one side',
   })
 })
 
-describe('main's fallback: made when needed, drained when retired', () => {
+describe("main's fallback: made when needed, drained when retired", () => {
   /** Wires the client with the given fallback, restarts waiting for the test. */
   const wireWith = (fb: AnswerFallback): void => {
     setAnswerHostSpawner(spawn, { fallback: fb, retry: (ms: number, fn: () => void) => { retries.push({ ms, fn }) } })
@@ -423,7 +423,7 @@ describe('main's fallback: made when needed, drained when retired', () => {
     expect(made).toBe(1)
   })
 
-  it('a cutover opens one model a turn, so main's thread is never held by every terminal's rebuild at once', async () => {
+  it("a cutover opens one model a turn, so main's thread is never held by every terminal's rebuild at once", async () => {
     wire()
     failSpawn = (n) => n > 1
     startAnswerHost()
@@ -498,7 +498,7 @@ describe('main's fallback: made when needed, drained when retired', () => {
     expect(hosts[0].handler.size).toBe(1)
   })
 
-  it('a snapshot the fallback takes is kept, so the next host is rebuilt from it; a retired one's is not asked for', async () => {
+  it("a snapshot the fallback takes is kept, so the next host is rebuilt from it; a retired one's is not asked for", async () => {
     wire()
     failSpawn = (n) => n === 2
     startAnswerHost()
