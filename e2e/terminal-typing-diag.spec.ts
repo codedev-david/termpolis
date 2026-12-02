@@ -1,16 +1,14 @@
 /**
- * OPENHANG diagnosis 2 (wip/openhang-diag2 only, never for landing). Why terminal-gpu-stuck.spec.ts's typing p95 runs
- * 270-1530 ms on macOS runners while Linux and Windows stay near 25 ms. Diagnosis 1 (46845404133) showed plateaus: many
- * keys' echoes land at one instant, with no long task on the page, in GPU-stuck and GPU-free arms alike.
- *
- * Four tests, one per shard, each running the four arms (GPU stuck or free, crossed with the Split View remount after
- * key 4 or none) in the order of one row of a cyclic Latin square, so each arm runs once in each position. Each arm is
- * its own app. For every key it stamps, on one clock (performance.timeOrigin + performance.now() in the page, in main and
- * in the probe): the keydown on the page, terminal:write received in main, main's write to the pty returned, the echo's
- * first raw pty chunk in main, the coalesced chunk handed to the window, its arrival in the page (preload), and the
- * echo seen in xterm's buffer. Main's loop delay (Node's histogram, 10 ms resolution, read every 100 ms), the page's
- * 10 ms interval drift and its long tasks are recorded too, and a separate node child samples its own 10 ms interval
- * drift for the whole test: if it stalls with the plateaus, the machine stalled, not the app.
+ * OPENHANG diagnosis 3 (wip/openhang-diag3 only, never for landing). Diagnosis 2 (46911247682) put the macOS typing
+ * plateaus after the chunk reaches the page (arr>parsed 96-99% of slow-key latency) while the page's timers stalled up
+ * to 789 ms with no long task. This run is an A/B in every job:
+ *  1. The stamp: "parsed" now comes from xterm's own write callback and "painted" from the next animation frame, not
+ *     from a setTimeout poll the same starvation could delay. The old poll runs alongside as the second stamp.
+ *  2. The fix: writeScheduler's echo path (behind window.__OPENHANG_ECHO_FIX) hands a typed key's echo to xterm in the
+ *     IPC task that delivered it. Each test runs the 4 arms with it off and on, 8 runs, in one row of a shift-by-2
+ *     order over arm x toggle, so off and on each run early and late.
+ * Also: per arriving chunk, when a setTimeout(0) and a MessageChannel message posted on arrival ran; in main, every
+ * IPC handler that took 2 ms or more and app/GPU events, to name what main did in each loop-delay window over 50 ms.
  */
 import { spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs'
@@ -35,9 +33,15 @@ const ARMS: Arm[] = [
   { stuck: false, remount: true, name: 'free-remount' },
   { stuck: false, remount: false, name: 'free-still' },
 ]
-// Row r of the cyclic Latin square: arm (r + p) % 4 at position p.
-const ORDERS = [0, 1, 2, 3].map((r) => [0, 1, 2, 3].map((p) => ARMS[(r + p) % 4]))
+type Cond = Arm & { fix: boolean; label: string }
+const cond = (a: number, fix: boolean): Cond => ({ ...ARMS[a], fix, label: `${ARMS[a].name}-${fix ? 'on' : 'off'}` })
+// The 8 runs of a test: each arm with the fix off and on. Row r is the base order shifted by 2r, so off runs first in
+// rows 1-2 and on in rows 3-4, and each condition takes early and late positions across the rows.
+const BASE: Cond[] = [cond(0, false), cond(1, true), cond(2, false), cond(3, true), cond(0, true), cond(1, false), cond(2, true), cond(3, false)]
+const ORDERS = [0, 1, 2, 3].map((r) => BASE.map((_, p) => BASE[(p + 2 * r) % BASE.length]))
 
+// [handed (term.write called), text, parsed (xterm's callback), returned, painted (next frame after parse), terminal id]
+type OhWrite = [number, string, number, number, number, string]
 type PageRec = {
   down: number[]
   echo: number[]
@@ -47,10 +51,15 @@ type PageRec = {
   lag: Array<[number, number]>
   split: number
 }
+type Sched = Record<string, unknown>
 type DiagWin = Win & {
   __typeEcho?: PageRec
   __termpolis_terminal_lines?: () => string[]
-  typingHopsDiag?: { take(): Array<[number, string]>; clear(): void }
+  __termpolis_write_scheduler?: () => Sched
+  __ohWrites?: { on: boolean; list: OhWrite[] }
+  __OPENHANG_ECHO_FIX?: boolean
+  __ohSched0?: Sched | null
+  typingHopsDiag?: { take(): Array<[number, string, number, number]>; clear(): void }
 }
 type MainHops = {
   recv: Array<[number, string]>
@@ -58,6 +67,7 @@ type MainHops = {
   raw: Array<[number, string]>
   out: Array<[number, string, boolean]>
   lag: Array<[number, number, number]>
+  work: Array<[number, string, number]>
 }
 
 const PROBE = `const fs = require('fs'); const f = process.argv[1]
@@ -85,11 +95,19 @@ function echoTimes(chunks: Array<[number, string]>): number[] {
 
 const f0 = (n: number): string => (Number.isFinite(n) ? n.toFixed(0) : '?')
 const pct = (s: number[], q: number): number => s[Math.min(s.length - 1, Math.max(0, Math.ceil(s.length * q) - 1))]
+const stat = (v: number[]): { n: number; miss: number; p50: number; p95: number; max: number } => {
+  const s = v.filter(Number.isFinite).sort((a, b) => a - b)
+  return { n: s.length, miss: v.length - s.length, p50: s.length ? pct(s, 0.5) : Number.NaN, p95: s.length ? pct(s, 0.95) : Number.NaN, max: s.length ? s[s.length - 1] : Number.NaN }
+}
+const fmt = (x: ReturnType<typeof stat>): string => `p50=${f0(x.p50)} p95=${f0(x.p95)} max=${f0(x.max)}${x.miss ? ` missing ${x.miss}` : ''}`
+const num = (o: Sched | null | undefined, k: string): number => (o && typeof o[k] === 'number' ? (o[k] as number) : Number.NaN)
 
-async function runArm(arm: Arm, tag: string): Promise<void> {
+type Summary = { label: string; parsed: number; poll: number; painted: number; echoPath: number; fastPath: number }
+
+async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number; end: number }> {
   ensureE2eBuild()
-  const project = makeRepo(`diag2${arm.name.replace('-', '')}`, PROJECT_FILES)
-  const launched = await launchWorldApp(arm.stuck ? { init: [GPU_STUCK] } : {})
+  const project = makeRepo(`diag3${c.name.replace('-', '')}${c.fix ? 'on' : 'off'}`, PROJECT_FILES)
+  const launched = await launchWorldApp(c.stuck ? { init: [GPU_STUCK] } : {})
   const app: ElectronApplication = launched.app
   const page: Page = launched.page
   try {
@@ -104,8 +122,11 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
     await page.locator('.xterm-helper-textarea').first().focus()
     await page.keyboard.type('echo ')
     await app.evaluate(() => (globalThis as unknown as { __typingHops: { clear(): void } }).__typingHops.clear())
-    await page.evaluate(() => {
+    await page.evaluate((fix: boolean) => {
       const w = window as unknown as DiagWin
+      w.__OPENHANG_ECHO_FIX = fix
+      w.__ohWrites = { on: true, list: [] }
+      w.__ohSched0 = w.__termpolis_write_scheduler?.() ?? null
       w.typingHopsDiag?.clear()
       const wall = (): number => performance.timeOrigin + performance.now()
       const s: PageRec = { down: [], echo: [], keys: '', done: false, long: [], lag: [], split: -1 }
@@ -128,6 +149,7 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
         s.echo.push(Number.NaN)
         s.keys += e.key
       }, true)
+      // Diagnosis 2's stamp, kept as the second arm of the stamp: a setTimeout poll of xterm's buffer.
       const poll = (): void => {
         if (s.done) return
         const lines = w.__termpolis_terminal_lines?.() ?? []
@@ -139,11 +161,11 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
         setTimeout(poll, 1)
       }
       poll()
-    })
+    }, c.fix)
     const sent: Promise<void>[] = []
     for (let i = 0; i < KEYS.length; i++) {
       sent.push(page.keyboard.press(KEYS[i]))
-      if (arm.remount && i === REMOUNT_AFTER - 1) {
+      if (c.remount && i === REMOUNT_AFTER - 1) {
         await page.evaluate(() => {
           setTimeout(() => {
             (window as unknown as DiagWin).__typeEcho!.split = performance.timeOrigin + performance.now()
@@ -155,20 +177,26 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
     }
     await Promise.all(sent)
     await test.expect.poll(() => page.evaluate(() => (window as unknown as DiagWin).__typeEcho!.echo.filter((t) => Number.isNaN(t)).length), { timeout: 60_000 }).toBe(0)
+    // One more second for the last paints and callbacks.
+    await new Promise((resolve) => setTimeout(resolve, 1000))
     const r = await page.evaluate(() => {
       const w = window as unknown as DiagWin
       const s = w.__typeEcho!
       s.done = true
       const g = w.__gpuStuck
+      const writes = w.__ohWrites ? w.__ohWrites.list.slice() : []
+      if (w.__ohWrites) w.__ohWrites.on = false
+      w.__OPENHANG_ECHO_FIX = false
       return {
         down: s.down.slice(), echo: s.echo.slice(), long: s.long.slice(), lag: s.lag.slice(), split: s.split,
         arrive: w.typingHopsDiag ? w.typingHopsDiag.take() : [],
+        writes, sched0: w.__ohSched0 ?? null, sched1: w.__termpolis_write_scheduler?.() ?? null,
         calls: g ? g.calls.slice() : [], probeWorkers: g ? g.probeWorkers : -1,
       }
     })
     const m = await app.evaluate(() => {
       const h = (globalThis as unknown as { __typingHops: MainHops }).__typingHops
-      return { recv: h.recv.slice(), pw: h.pw.slice(), raw: h.raw.slice(), out: h.out.slice(), lag: h.lag.slice() }
+      return { recv: h.recv.slice(), pw: h.pw.slice(), raw: h.raw.slice(), out: h.out.slice(), lag: h.lag.slice(), work: h.work.slice() }
     })
     await page.keyboard.press('Enter')
 
@@ -185,31 +213,66 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
     }
     const raw = echoTimes(m.raw)
     const out = echoTimes(m.out.map(([t, d]) => [t, d] as [number, string]))
-    const arr = echoTimes(r.arrive)
+    const arr = echoTimes(r.arrive.map(([t, d]) => [t, d] as [number, string]))
+    // The typed terminal's xterm writes: the id whose writes carry the most of the keys.
+    const ids = Array.from(new Set(r.writes.map((w) => w[5])))
+    const byId = (id: string): OhWrite[] => r.writes.filter((w) => w[5] === id)
+    const score = (id: string): number => echoTimes(byId(id).map((w) => [w[0], w[1]] as [number, string])).filter(Number.isFinite).length
+    ids.sort((a, b) => score(b) - score(a))
+    const ws = ids.length ? byId(ids[0]) : []
+    const by = (k: 0 | 2 | 4): number[] =>
+      echoTimes(ws.filter((w) => Number.isFinite(w[k])).sort((a, b) => a[k] - b[k]).map((w) => [w[k], w[1]] as [number, string]))
+    const handed = by(0)
+    const parsed = by(2)
+    const painted = by(4)
     const origin = r.down[0] ?? 0
-    const end = Math.max(...r.echo.filter(Number.isFinite)) + 500
+    const end = Math.max(...r.echo.filter(Number.isFinite), ...parsed.filter(Number.isFinite)) + 500
     const rel = (t: number): string => f0(t - origin)
-    const total = r.down.map((d, i) => r.echo[i] - d)
-    const sorted = total.slice().sort((a, b) => a - b)
-    const n = sorted.length
-    const hopsOf = (i: number): number[] => [recv[i] - r.down[i], pw[i] - recv[i], raw[i] - pw[i], out[i] - raw[i], arr[i] - out[i], r.echo[i] - arr[i]]
-    const HOPS = ['kd>recv', 'recv>pw', 'pw>raw', 'raw>out', 'out>arr', 'arr>parsed']
+    const inWin = (t: number): boolean => t >= origin - 500 && t <= end
+    const total = r.down.map((d, i) => parsed[i] - d)
+    const sParsed = stat(total)
+    const sPoll = stat(r.down.map((d, i) => r.echo[i] - d))
+    const sPaint = stat(r.down.map((d, i) => painted[i] - d))
+    const hopsOf = (i: number): number[] => [
+      recv[i] - r.down[i], pw[i] - recv[i], raw[i] - pw[i], out[i] - raw[i], arr[i] - out[i], handed[i] - arr[i], parsed[i] - handed[i], painted[i] - parsed[i],
+    ]
+    const HOPS = ['kd>recv', 'recv>pw', 'pw>raw', 'raw>out', 'out>arr', 'arr>handed', 'handed>parsed', 'parsed>painted']
     const slow = total.map((t, i) => (t > 50 ? i : -1)).filter((i) => i >= 0)
+    const all = slow.reduce((a, i) => a + total[i], 0)
     const share = HOPS.map((name, k) => {
       const sum = slow.reduce((a, i) => a + (Number.isFinite(hopsOf(i)[k]) ? hopsOf(i)[k] : 0), 0)
-      const all = slow.reduce((a, i) => a + total[i], 0)
       return `${name} ${all > 0 ? ((100 * sum) / all).toFixed(0) : '-'}%`
     }).join(' ')
-    const inWin = (t: number): boolean => t >= origin - 500 && t <= end
-    const p = `[DIAG2 ${process.platform} ${tag} ${arm.name}]`
-    console.log(`${p} created ${created} ms, ready ${ready} ms; split at ${r.split < 0 ? 'none' : rel(r.split)}; n=${n} p50=${sorted[Math.floor(n / 2)]?.toFixed(1)} p95=${pct(sorted, 0.95)?.toFixed(1)} max=${sorted[n - 1]?.toFixed(1)}; writes ${m.recv.length} skipped ${mismatch}; chunks raw ${m.raw.length} out ${m.out.length} (unsent ${m.out.filter((o) => !o[2]).length}) arrived ${r.arrive.length}`)
+    // Probes on each arriving chunk: how late a setTimeout(0) and a MessageChannel message posted on arrival ran.
+    const arrIn = r.arrive.filter(([t]) => inWin(t))
+    const toD = arrIn.map(([t, , to]) => to - t)
+    const mcD = arrIn.map(([t, , , mc]) => mc - t)
+    const heldMcRan = arrIn.filter(([t, , to, mc]) => to - t > 50 && mc - t <= 10).length
+    const heldBoth = arrIn.filter(([t, , to, mc]) => to - t > 50 && mc - t > 10).length
+    const slowProbe = slow.map((i) => {
+      const a = r.arrive.find(([t]) => t === arr[i])
+      return `${i}:to+${a ? f0(a[2] - a[0]) : '?'}/mc+${a ? f0(a[3] - a[0]) : '?'}`
+    }).join(' ')
+    const echoPath = num(r.sched1, 'echoPath') - num(r.sched0, 'echoPath')
+    const fastPath = num(r.sched1, 'fastPath') - num(r.sched0, 'fastPath')
+    const p = `[DIAG3 ${process.platform} ${tag} ${c.label}]`
+    console.log(`${p} fix ${c.fix ? 'ON' : 'OFF'}; created ${created} ms, ready ${ready} ms; split at ${r.split < 0 ? 'none' : rel(r.split)}; n=${r.down.length}; PARSED(callback) ${fmt(sParsed)}; poll ${fmt(sPoll)}; painted ${fmt(sPaint)}; scheduler echoPath +${f0(echoPath)} fastPath +${f0(fastPath)}; xterm writes ${ws.length} (ids ${ids.length}, all ${r.writes.length}); main writes ${m.recv.length} skipped ${mismatch}; arrived ${r.arrive.length}`)
     console.log(`${p} keys i@sent:total=${HOPS.join('/')} ${r.down.map((d, i) => `${i}@${rel(d)}:${f0(total[i])}=${hopsOf(i).map(f0).join('/')}`).join(' ')}`)
-    console.log(`${p} slow keys (>50 ms) ${slow.length}; their latency by hop: ${share}`)
-    console.log(`${p} main loop (100 ms windows, histogram max over ${SHOW_MS} ms or reader late over ${SHOW_MS} ms) t:max/late ${m.lag.filter(([t, mx, late]) => inWin(t) && (mx > SHOW_MS || late > SHOW_MS)).map(([t, mx, late]) => `${rel(t)}:${f0(mx)}/${f0(late)}`).join(' ') || 'none'}; window max ${f0(Math.max(0, ...m.lag.filter(([t]) => inWin(t)).map(([, mx]) => mx)))}`)
+    console.log(`${p} slow keys (parsed >50 ms) ${slow.length}; their latency by hop: ${share}`)
+    console.log(`${p} arrival probes (${arrIn.length} chunks): setTimeout(0) ${fmt(stat(toD))}; MessageChannel ${fmt(stat(mcD))}; timeout held >50 ms with MC run <=10 ms: ${heldMcRan}, both held: ${heldBoth}; slow keys' chunk ${slowProbe || 'none'}`)
+    console.log(`${p} main loop (100 ms windows, max over ${SHOW_MS} ms or reader late over ${SHOW_MS} ms) t:max/late ${m.lag.filter(([t, mx, late]) => inWin(t) && (mx > SHOW_MS || late > SHOW_MS)).map(([t, mx, late]) => `${rel(t)}:${f0(mx)}/${f0(late)}`).join(' ') || 'none'}; window max ${f0(Math.max(0, ...m.lag.filter(([t]) => inWin(t)).map(([, mx]) => mx)))}`)
+    const big = m.lag.filter(([t, mx]) => inWin(t) && mx > 50)
+    for (const [t, mx, late] of big) {
+      const lo = t - 100 - mx
+      const hit = m.work.filter(([s, , ms]) => s + ms >= lo && s <= t)
+      console.log(`${p} B window ${rel(t)}:${f0(mx)}/${f0(late)} [${rel(lo)}..${rel(t)}] main did: ${hit.map(([s, w, ms]) => `${rel(s)}+${ms.toFixed(1)} ${w}`).join(', ') || 'nothing timed (no IPC handler >=2 ms, no app event)'}`)
+    }
+    const wk = m.work.filter(([s, , ms]) => inWin(s) && (ms >= 10 || ms === 0))
+    console.log(`${p} main work >=10 ms and app events in window: ${wk.slice(0, 60).map(([s, w, ms]) => `${rel(s)}+${ms.toFixed(1)} ${w}`).join(', ') || 'none'}${wk.length > 60 ? ` (+${wk.length - 60} more)` : ''}`)
     console.log(`${p} page interval drift over ${SHOW_MS} ms t+ms ${r.lag.filter(([t, d]) => inWin(t) && d > SHOW_MS).map(([t, d]) => `${rel(t)}+${f0(d)}`).join(' ') || 'none'}`)
     console.log(`${p} long tasks t+ms ${r.long.filter(([t]) => inWin(t)).map(([t, d]) => `${rel(t)}+${f0(d)}`).join(' ') || 'none'}`)
     console.log(`${p} window ${rel(origin - 500)}..${rel(end)} (origin wall ${origin.toFixed(1)}); main-thread contexts ${JSON.stringify(r.calls)} probeWorkers ${r.probeWorkers}`)
-    ;(runArm as unknown as { last?: { origin: number; end: number } }).last = { origin, end }
+    return { label: c.label, parsed: sParsed.p95, poll: sPoll.p95, painted: sPaint.p95, echoPath, fastPath, origin, end }
   } finally {
     await quitApp(app)
     removeDirs([launched.userDataDir, project])
@@ -217,30 +280,26 @@ async function runArm(arm: Arm, tag: string): Promise<void> {
 }
 
 ORDERS.forEach((order, row) => {
-  test(`typing diag 2, order ${row + 1}: ${order.map((a) => a.name).join(', ')}`, async () => {
-    test.setTimeout(900_000)
-    const dir = mkdtempSync(join(tmpdir(), 'diag2probe-'))
+  test(`typing diag 3, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
+    test.setTimeout(1_500_000)
+    const dir = mkdtempSync(join(tmpdir(), 'diag3probe-'))
     const file = join(dir, 'drift.txt')
     const probe: ChildProcess = spawn(process.execPath, ['-e', PROBE, file], { stdio: 'ignore' })
-    const windows: Array<{ name: string; origin: number; end: number }> = []
+    const runs: Array<Summary & { origin: number; end: number }> = []
     try {
-      for (let pos = 0; pos < order.length; pos++) {
-        const arm = order[pos]
-        await runArm(arm, `o${row + 1} pos${pos + 1}`)
-        const last = (runArm as unknown as { last?: { origin: number; end: number } }).last
-        if (last) windows.push({ name: arm.name, ...last })
-      }
+      for (let pos = 0; pos < order.length; pos++) runs.push(await runArm(order[pos], `o${row + 1} pos${pos + 1}`))
     } finally {
       probe.kill()
     }
     const drift = existsSync(file)
       ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split(' ').map(Number) as [number, number])
       : []
-    for (const w of windows) {
+    for (const w of runs) {
       const hit = drift.filter(([t]) => t >= w.origin - 500 && t <= w.end)
-      console.log(`[DIAG2 ${process.platform} o${row + 1} ${w.name}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
+      console.log(`[DIAG3 ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
     }
-    console.log(`[DIAG2 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
+    console.log(`[DIAG3 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
+    console.log(`[DIAG3 ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath): ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)})`).join('; ')}`)
     rmSync(dir, { recursive: true, force: true })
   })
 })

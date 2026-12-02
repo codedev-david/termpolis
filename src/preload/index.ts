@@ -457,14 +457,29 @@ const api: TermpolisAPI = {
 
 contextBridge.exposeInMainWorld('termpolis', api)
 
-// OPENHANG diagnosis 2 (wip/openhang-diag2 only): when each terminal:data chunk reaches this page, on the shared clock.
-const typingHopsArrive: Array<[number, string]> = []
+// OPENHANG diagnosis 2/3 (wip only): when each terminal:data chunk reaches this page, on the shared clock, and when a
+// setTimeout(0) and a MessageChannel message posted on its arrival ran: [arrived, text, timeout ran, message ran].
+// Diagnosis 3 asks whether a MessageChannel task still runs while the page holds its timers back.
+const typingHopsArrive: Array<[number, string, number, number]> = []
+const ohChannel = new MessageChannel()
+const ohPosted = new Map<number, [number, string, number, number]>()
+let ohSeq = 0
+ohChannel.port1.onmessage = (ev: MessageEvent): void => {
+  const r = ohPosted.get(ev.data as number)
+  ohPosted.delete(ev.data as number)
+  if (r) r[3] = performance.timeOrigin + performance.now()
+}
 ipcRenderer.on('terminal:data', (_e: unknown, _id: unknown, data: unknown) => {
-  if (typingHopsArrive.length < 4000) typingHopsArrive.push([performance.timeOrigin + performance.now(), typeof data === 'string' ? data.slice(0, 200) : ''])
+  if (typingHopsArrive.length >= 4000) return
+  const r: [number, string, number, number] = [performance.timeOrigin + performance.now(), typeof data === 'string' ? data.slice(0, 200) : '', Number.NaN, Number.NaN]
+  typingHopsArrive.push(r)
+  setTimeout(() => { r[2] = performance.timeOrigin + performance.now() }, 0)
+  ohPosted.set(++ohSeq, r)
+  ohChannel.port2.postMessage(ohSeq)
 })
 contextBridge.exposeInMainWorld('typingHopsDiag', {
   take: () => typingHopsArrive.slice(),
-  clear: () => { typingHopsArrive.length = 0 },
+  clear: () => { typingHopsArrive.length = 0; ohPosted.clear() },
 })
 
 // E2E switches. The renderer has no `process` of its own (contextIsolation on,

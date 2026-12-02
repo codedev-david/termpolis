@@ -1095,6 +1095,29 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       windowsPty: window.termpolis?.platformInfo?.windowsPty ?? null,
     }))
 
+    // OPENHANG diagnosis 3 (wip/openhang-diag3 only): every string write into this xterm while the spec records, stamped
+    // on the shared clock when it is handed (term.write called), parsed (xterm's own callback), when term.write
+    // returned, and painted (the first animation frame after the parse). [handed, text, parsed, returned, painted, id].
+    {
+      type OhWrite = [number, string, number, number, number, string]
+      const ohWin = window as unknown as { __ohWrites?: { on: boolean; list: OhWrite[] } }
+      const ohWall = (): number => performance.timeOrigin + performance.now()
+      const ohWrite = term.write.bind(term)
+      term.write = ((data: string | Uint8Array, cb?: () => void): void => {
+        const rec = ohWin.__ohWrites
+        if (!rec?.on || typeof data !== 'string') return ohWrite(data, cb)
+        // The tail of a long write (a replay ends on the line being typed), the whole of a short one.
+        const e: OhWrite = [ohWall(), data.length > 200 ? data.slice(-200) : data, Number.NaN, Number.NaN, Number.NaN, terminalId]
+        if (rec.list.length < 8000) rec.list.push(e)
+        ohWrite(data, () => {
+          e[2] = ohWall()
+          requestAnimationFrame(() => { e[4] = ohWall() })
+          cb?.()
+        })
+        e[3] = ohWall()
+      }) as typeof term.write
+    }
+
     // Keep the mouse free for text selection unless the user opted into app mouse
     // control: swallow mouse-tracking DECSET (CSI ? 1000-1003 h) so a click-drag
     // selects text — making right-click Copy work — instead of being captured by the
