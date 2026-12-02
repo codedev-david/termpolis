@@ -707,12 +707,16 @@ describe('threeRenderer drawn in software', () => {
     h.frames.run(1250) // 20 s
     expect(frames(r)).toBe(n)
     expect(r.motionState()).toMatchObject({ ringAngle: ring, wirePulse: pulse })
-    // A change is drawn, the motions standing still in it, and the loop sleeps again once it has settled.
+    // A change is drawn, the motions standing still in it (the opening turn too), and the loop sleeps again once it
+    // has settled.
+    const cam = r.getCamera()
     r.setHovered('a')
     drawnNext(r)
     expect(settle(h.frames)).toBeLessThan(2000)
     expect(frames(r)).toBeGreaterThan(n + 1)
     expect(r.motionState()).toMatchObject({ loopsHeld: true, ringAngle: ring, wirePulse: pulse }) // their clock stopped too
+    const at = r.getCamera().pos
+    expect(Math.hypot(at[0] - cam.pos[0], at[1] - cam.pos[1], at[2] - cam.pos[2])).toBeLessThan(0.01)
     expect(h.frames.pending()).toBe(0)
     r.dispose()
   })
