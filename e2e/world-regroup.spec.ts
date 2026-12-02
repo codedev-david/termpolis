@@ -349,6 +349,7 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
         if (c) samples.push(c)
         await page.waitForTimeout(100)
       }
+      const landedHover = await probe<string>(page, 'hovered')
       const drift = Math.max(0, ...samples.map((c) => camDiff(c, before)))
       expect(drift, `the camera moved ${drift} while the regroup landed (${samples.length} reads)`).toBeLessThan(EPSILON)
 
@@ -358,11 +359,15 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
       await expect.poll(() => probe<string[]>(page, 'selection')).toEqual([want])
       await expect(page.locator('[data-testid="world-card"]')).toBeVisible()
       // The hovered building went with the regroup: the hover is whatever is under the pointer now, picked again.
-      await expect.poll(async () => {
+      const seen: unknown[] = []
+      await test.step('hover picked again', async () => { try { await expect.poll(async () => {
         const now = await probe<string>(page, 'hovered')
         const under = await probe<{ id: string }>(page, 'pickAt', goneHover.x, goneHover.y)
+        const top = await page.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName}.${e.className}` : null }, goneHover)
+        seen.push({ now, under: under?.id ?? null, top, cam: await cam(page) })
         return now !== goneHover.id && now === (under?.id ?? null)
-      }, { timeout: 5_000, message: 'the hover was not picked again under the pointer after the regroup' }).toBe(true)
+      }, { timeout: 5_000, message: 'the hover was not picked again under the pointer after the regroup' }).toBe(true) } catch (e) { throw new Error(`${(e as Error).message}
+hover ${goneHover.id} at ${goneHover.x},${goneHover.y}; landed ${landedHover}; reads ${JSON.stringify([seen[0], seen[seen.length - 1]])}`) } })
       expect(errors).toEqual([])
     } finally {
       await quitApp(w?.app)
@@ -423,7 +428,7 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
     test.setTimeout(240_000)
     const errors: string[] = []
     const repos = Array.from({ length: TYPING_PROJECTS }, (_, k) => makeRepo(`regroup-type${k}`, regroupFiles()))
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-regroup-typing-'))
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-type-'))
     let w: (WorldApp & { temp: string[] }) | null = null
     try {
       w = await launchRegroupApp('regroup-type', errors)
