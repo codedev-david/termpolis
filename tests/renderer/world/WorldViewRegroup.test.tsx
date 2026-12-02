@@ -243,7 +243,7 @@ describe('a regrouped world orphans no saved view and no evidence chip (ls11, ru
     expect(card()).toHaveTextContent('Memory store')
   })
 
-  it('a regroup held for an answer waits on when the answer ends while a tour still plays, and loads at the tour's end', async () => {
+  it('a regroup held for an answer waits on when the answer ends while a tour still plays, and loads when the tour ends', async () => {
     const a = first()
     const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
     const text = 'It keeps notes.'

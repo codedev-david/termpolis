@@ -135,6 +135,9 @@ const req = <T>(v: T | undefined): T => {
   return v
 }
 
+/** The helpers whose defensive arms no solve reaches, for tests that call them directly. */
+export const _refineHelpersForTest = { cmp, req, compositions }
+
 /** Every v-subset of xs, in index order. */
 function* subsets(xs: readonly number[], v: number, from = 0, acc: number[] = []): Generator<number[], void, unknown> {
   if (acc.length === v) {
@@ -381,7 +384,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       const s = scoreRoots(nr, only)
       const RAr = reg.flatMap((g) => atomsOf[g]).sort((x, y) => cmp(amin(x), amin(y))), ix = new Map(RAr.map((a, i) => [a, i]))
       let nFiles = 0, rank = 0
-      for (const [a, r] of mv) { nFiles += msz[a]; rank += (ix.get(a) ?? 0) * reg.length + reg.indexOf(gOf(r)) }
+      for (const [a, r] of mv) { nFiles += msz[a]; rank += req(ix.get(a)) * reg.length + reg.indexOf(gOf(r)) }
       return [s.capFail, s.viol, s.short, nFiles, mv.length, rank]
     }
 
@@ -462,7 +465,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         for (const a of ancs) {
           const g = at(a)
           if (regFixed.get(g)) continue
-          const F = req(PROT.get(a)), m = req(ff.get(g)), own = m.get(F) ?? 0
+          const F = req(PROT.get(a)), m = req(ff.get(g)), own = req(m.get(F))
           let rc = 0
           for (const [f, v] of m) if (f !== F && v > rc) rc = v
           const s = Math.max(0, req(sz.get(g)) - 3 * own) + Math.max(0, rc + 1 - own)
@@ -497,7 +500,6 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       if (ticks >= nextYield) { pace(); yield }
       function* descend(): Gen<void> {
         for (let it = 0; it < 200 && (!inKicks || !overTotal()); it++) {
-          if (firstStage && firstCut) return
           let best = null as { k: Key5; ms: Array<[number, number]> } | null
           for (const i of mova) for (const h of movesOf(i)) {
             const g = at(i)
@@ -540,7 +542,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         firstStage = false
         firstMv = movesNow()
       }
-      if (firstOnly) return firstMv ?? movesNow()
+      if (firstOnly) return firstMv as Move[]
       // Kicks (iterated descent): KICKS times, apply 1 to 4 random legal moves (cap ignored) to the best state and descend
       // again; keep the result only when it is better. The generator is seeded by the cluster, so the output is deterministic.
       let rng = 0x9e3779b9 ^ ((cs[0] * 2654435761) >>> 0)
@@ -549,9 +551,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         inKicks = true
         const save = new Map(where), saveK = cur, nk = 1 + rand(4)
         for (let q = 0; q < nk; q++) {
-          const pick = rand(mova.length)
-          if (!mova.length) continue
-          const i = mova[pick], ms = movesOf(i)
+          const i = mova[rand(mova.length)], ms = movesOf(i)
           if (ms.length) where.set(i, ms[rand(ms.length)])
         }
         cur = evalW()
@@ -658,7 +658,6 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       const overNow = cs.filter((s) => !gfixed[s] && gsize[s] > cap)
       const cands: Array<[number, number, number, Key6]> = []
       for (const g of cs) {
-        if (gfixed[g]) continue
         const an = atomsOf[g].filter((a) => PROT.has(a))
         if (an.length < 2) continue
         for (const a of an) {
@@ -696,7 +695,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     if (hit) budgetHit++
     if (NOSPLIT) { const nr = rootC.slice(); for (const [a, r] of inc) nr[a] = r; if (!nosplitOk(nr)) splitIllegal++ }
     if (!legal(inc)) finalIllegal++
-    const fm: Move[] = firstMv ?? []
+    const fm = firstMv as Move[]
     for (const [a, r] of fm) appliedF[a] = r
     for (const m of fm) movesFirst.push(m)
     fFiles += filesOf(fm); fAtoms += fm.length
