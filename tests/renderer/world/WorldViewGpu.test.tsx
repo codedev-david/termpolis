@@ -154,6 +154,34 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(getContext).not.toHaveBeenCalled()
   })
 
+  for (const answer of ['a yes (the 3D map)', 'no answer within the deadline (the 2D map)'] as const) {
+    it(`an empty design opened while the worker asks: no "Describe what to build." under "Opening Lumopolis…", then it shows with ${answer}`, async () => {
+      const design: WorldEntry = { key: 'design:d1', source: { kind: 'design', id: 'd1', title: 'Pet shop' }, title: 'Pet shop', lastOpened: 2 }
+      const empty: WorldDoc = { ...minimal(), projectKey: 'design:d1', districts: [], buildings: [], edges: [] }
+      Object.assign((window as any).termpolis, {
+        worldSourcesList: vi.fn(async () => ok<WorldEntry[]>([design])),
+        worldDesignGet: vi.fn(async () => ok(empty)),
+        worldTouchSource: vi.fn(async () => ok<WorldEntry | null>(null)),
+      })
+      await open()
+      fireEvent.change(screen.getByRole('combobox', { name: 'Worlds' }), { target: { value: 'design:d1' } })
+      await settle()
+      expect(screen.getByTestId('world-webgl-pending')).toHaveTextContent('Opening Lumopolis…')
+      expect(screen.queryByText('Describe what to build.')).toBeNull()
+      if (answer === 'a yes (the 3D map)') {
+        last().answer(YES)
+        await settle()
+        expect(h.viewers).toHaveLength(1)
+      } else {
+        await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+        expect(fallback()).not.toBeNull()
+      }
+      expect(screen.queryByTestId('world-webgl-pending')).toBeNull()
+      expect(screen.getByText('Describe what to build.')).toBeTruthy()
+      expect(getContext).not.toHaveBeenCalled()
+    })
+  }
+
   it('a worker that answered before the pane opened: the 3D map at once', async () => {
     fakeTimers()
     probe.warmHardwareWebgl?.(Answers as unknown as new () => Worker)
