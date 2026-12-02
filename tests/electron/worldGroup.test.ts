@@ -17,6 +17,7 @@ import {
   uniqueIds,
   type Grouping
 } from '../../src/main/world/group'
+import { drawOf } from './ls11Draws'
 
 /** Snapshot whose files are the keys of `fileImports` plus `extra`. */
 function snap(fileImports: Record<string, string[]>, extra: string[] = []): GraphSnapshot {
@@ -1544,6 +1545,14 @@ describe('how a building grew', () => {
     'src/solo/only.ts': ['../m/a1']
   })
   const bounds = [B('worker', 'pa', 'consume', 'src/solo/only.ts', 1), B('worker', 'pb', 'consume', 'src/solo/only.ts', 2)]
+
+  it('a building folded from several reports what its own root started as, not the first part folded into it (draw 8/1)', () => {
+    const { snap, bounds } = drawOf(8, 1)
+    const g = groupProject(snap, bounds)
+    const growthOf = (id: string) => g.buildings.find((b) => b.id === id)?.growth
+    expect(growthOf('b-src-main--gitcache')).toMatchObject({ start: 'family', seed: 'git', folder: 'src/main', folded: 3 })
+    expect(growthOf('b-src-main--elisionhealth')).toMatchObject({ start: 'family', seed: 'elision', folder: 'src/main/headroom', folded: 6 })
+  })
 
   it('a plain building records what it started as, and that nothing joined it', () => {
     const g = groupProject(s, bounds)

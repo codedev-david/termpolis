@@ -150,7 +150,7 @@
     "tests": [
       "tests/electron/worldGroup.test.ts",
       "-t",
-      "growth"
+      "started as"
     ]
   },
   {
@@ -255,7 +255,8 @@
     "replace": "const renames = previous ? idRenames(previous, g, ext, orbKey) : new Map<string, string>()",
     "tests": [
       "tests/electron/worldIdMigration.test.ts",
-      "tests/electron/worldHostRefine.test.ts"
+      "tests/electron/worldHostRefine.test.ts",
+      "tests/electron/worldCompile.test.ts"
     ]
   },
   {
