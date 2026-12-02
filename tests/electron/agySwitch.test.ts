@@ -162,9 +162,13 @@ describe('resume: the conversation by its exact id', () => {
     expect(await step(quiet, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'agy didn\'t come back within 30 seconds' })
   })
 
-  it('takes the line back out of an agy that is running in the terminal again', async () => {
+  // 1.63.4 design rule (lineHeld): a line not proven empty is held, and nothing at all is typed over it. A live agy means no prompt
+  // has shown since the launch line's Enter, so the step refuses with LINE_HELD_WHY and types no key, into agy's box or anywhere.
+  it('types nothing into an agy that is running in the terminal again: the shell\'s line is not proven empty (1.63.4)', async () => {
     const t = new FakeTerminal(agy())
-    expect(await step(t, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: 'agy is running in this terminal again' })
+    expect(await step(t, { step: 'resume', conversationId: ID }).p).toEqual({ kind: 'not-resumed', why: LINE_HELD_WHY })
+    expect(t.writes).toEqual([])
+    expect(t.sentPrompts).toEqual([])
   })
 })
 
