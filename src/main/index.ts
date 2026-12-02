@@ -6196,6 +6196,9 @@ async function semanticPoolOptions(
   }
   // OF-1b: the memory host's stop, started at before-quit and waited for at will-quit (null: nothing to wait for).
   let memoryHostGoing: Promise<void> | null = null
+  // The linked host's stop writing its last job-history lines, the same way: started at before-quit (or by
+  // window-all-closed, whose promise the call here gets back) and waited for at will-quit (null: nothing to wait for).
+  let linkedHostGoing: Promise<void> | null = null
   app.on('before-quit', () => {
     appQuitting = true
     shutdownStep('start')
@@ -6233,7 +6236,7 @@ async function semanticPoolOptions(
     try { worldClient.dispose() } catch {}
     // Jobs a linked computer started here stop with the app, as do calls waiting on one.
     // Before the bridge: a job's cancellation is the last thing it reports.
-    try { stopLinkedHost() } catch {}
+    try { linkedHostGoing = stopLinkedHost() } catch {}
     // Ask the bridge to close its relay rooms before the process goes. A seat is
     // exclusive -- the relay answers a second desktop socket for the same room
     // with 409 -- so a killed child leaves the next launch racing its timeout.
@@ -6267,6 +6270,7 @@ async function semanticPoolOptions(
   // Set once will-quit has waited for the shells, or for the memory host, so the quit it re-issues goes straight through.
   let terminalsReaped = false
   let memoryHostWaited = false
+  let linkedHostWaited = false
   app.on('will-quit', (event) => {
     // Everything this quit waits for, gathered in one pass: one preventDefault, and app.quit() re-issued once, after all of it.
     const waits: Array<Promise<unknown>> = []
@@ -6288,6 +6292,14 @@ async function semanticPoolOptions(
       memoryHostWaited = true
       shutdownStep('memory host finishing its writes')
       waits.push(memoryHostGoing)
+    }
+    // The job history's last lines (a cancelled job, the refusals still being counted), on every platform. Bounded in
+    // linkedHost (LINKED_LOG_DRAIN_MS), so a disk that never answers cannot hold the quit. Waited for beside the
+    // others: every wait here is already running, so the quit takes the longest of them, not their sum.
+    if (!linkedHostWaited && linkedHostGoing) {
+      linkedHostWaited = true
+      shutdownStep('linked job history')
+      waits.push(linkedHostGoing)
     }
     if (waits.length > 0) {
       event.preventDefault()

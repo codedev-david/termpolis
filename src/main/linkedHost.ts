@@ -44,7 +44,7 @@ import { isSecureRelayUrl } from './remoteBridge/relayUrl'
 import { localDesktopName } from './remoteBridge/desktopName'
 import { sanitizeDeviceLabel } from './remoteBridge/deviceLabel'
 import { loadLinkedSettings, notifiesJobs, saveLinkedSettings, type LinkedSettings } from './linkedSettings'
-import { createLinkedJobLog, MAX_REASON_CHARS, type LinkedJobRecord } from './linkedJobLog'
+import { createLinkedJobLog, MAX_REASON_CHARS, type JobLogFs, type LinkedJobRecord } from './linkedJobLog'
 import { retireLinkedStateFile } from './remoteKeyFiles'
 import {
   DEFAULT_GRANTS,
@@ -124,6 +124,40 @@ export const NOTICE_GROUP_MS = 60_000
 
 /** Refusals of one computer's jobs within this long of its first are written as one line. */
 export const REFUSAL_WINDOW_MS = 60_000
+
+/** How long a stop waits for the job history's last lines (a job's "cancelled", the refusals still
+ *  being counted) to reach the disk. The quit waits for them; a disk that never answers must not
+ *  hold it, so past this the quit goes on without them. */
+export const LINKED_LOG_DRAIN_MS = 1_000
+
+/** The timer that caps that wait. The real one by default; a test hands in its own. */
+export interface LinkedClock {
+  setTimeout(fire: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+const realClock: LinkedClock = {
+  setTimeout: (fire, ms) => {
+    const t = setTimeout(fire, ms)
+    // Waited on by the quit, which keeps the process up; never the reason it stays up.
+    t.unref()
+    return t
+  },
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+/** `drain`, or `ms` from now, whichever comes first. The timer goes when the drain wins, so a
+ *  stop that finished leaves nothing behind. */
+function drainWithin(drain: Promise<void>, ms: number, clock: LinkedClock): Promise<void> {
+  return new Promise((resolve) => {
+    const ceiling = clock.setTimeout(resolve, ms)
+    const done = (): void => {
+      clock.clearTimeout(ceiling)
+      resolve()
+    }
+    drain.then(done, done)
+  })
+}
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
 
@@ -234,6 +268,9 @@ export interface LinkedHostBinding {
   bridge?: LinkedBridgeAccess
   machineName?: string
   now?: () => number
+  /** The job history's file calls, and the timer a stop's wait for them is capped with. */
+  jobLogFs?: JobLogFs
+  clock?: LinkedClock
 }
 
 /** Answered by every channel before the service has started -- which is every
@@ -332,7 +369,8 @@ interface PendingJoin {
 
 interface LinkedHost {
   start(): void
-  stop(): void
+  /** Settles once the job history has every line the stop wrote, or LINKED_LOG_DRAIN_MS on. */
+  stop(): Promise<void>
   status(): LinkedStatusView
   initForRemote(): LinkedInit
   toolCall(opts: LinkedToolArgs): Promise<unknown>
@@ -433,7 +471,7 @@ function createLinkedHost(b: LinkedHostBinding): LinkedHost {
   /** What `keepAwake` was last told. */
   let awake = false
   let agentsCache: { at: number; value: Promise<AgentsInstalled> } | null = null
-  const jobLog = createLinkedJobLog(b.userDataDir)
+  const jobLog = createLinkedJobLog(b.userDataDir, b.jobLogFs ? { fs: b.jobLogFs } : {})
   /** Bumped per line queued, for the pane: it reads the history again when this moves. */
   let jobLogVersion = 0
   /** Per computer: when its latest notification's minute began, and how many came after it. */
@@ -1374,7 +1412,7 @@ function createLinkedHost(b: LinkedHostBinding): LinkedHost {
       changed()
     },
 
-    stop(): void {
+    stop(): Promise<void> {
       started = false
       unsubscribe?.()
       unsubscribe = null
@@ -1385,6 +1423,8 @@ function createLinkedHost(b: LinkedHostBinding): LinkedHost {
       stayAwake()
       // Refusals still being counted are written now, not lost with their timers.
       for (const [ref, w] of [...refusals]) closeRefusals(ref, w)
+      // Every line above is queued; the job history is asked once they are all down.
+      return drainWithin(jobLog.settled(), LINKED_LOG_DRAIN_MS, b.clock ?? realClock)
     },
 
     status,
@@ -1412,20 +1452,32 @@ function createLinkedHost(b: LinkedHostBinding): LinkedHost {
 }
 
 let host: LinkedHost | null = null
+/** The stop still writing the job history; null once it is done, or when there was none. */
+let going: Promise<void> | null = null
 
 /** Load the state, subscribe to the bridge and start serving. Idempotent. */
 export function startLinkedHost(binding: LinkedHostBinding): void {
   if (host) return
+  going = null
   // Assigned before start(): start() asks the bridge to refresh, and the
   // bridge asks `linkedInitForRemote()` -- which has to find this host.
   host = createLinkedHost(binding)
   host.start()
 }
 
-/** Stop every job and call. For quit: a delegated run must not outlive the app. */
-export function stopLinkedHost(): void {
-  host?.stop()
+/** Stop every job and call. For quit: a delegated run must not outlive the app. Settles once the
+ *  job history has the lines the stop wrote, within LINKED_LOG_DRAIN_MS: the quit waits on it.
+ *  Idempotent: a second call, while that is going, stops nothing and returns the same promise.
+ *  Null when there is nothing to wait for (never started, or the last stop is done). */
+export function stopLinkedHost(): Promise<void> | null {
+  if (!host) return going
+  const stopping = host.stop()
   host = null
+  going = stopping
+  void stopping.then(() => {
+    if (going === stopping) going = null
+  })
+  return stopping
 }
 
 /** The `linked_machines` MCP tool. Safe before start: it then answers that
@@ -1479,6 +1531,7 @@ export function registerLinkedIpc(ipc: LinkedIpcLike): void {
 
 /** @internal test-only */
 export function _resetLinkedHostForTests(): void {
-  host?.stop()
+  void host?.stop()
   host = null
+  going = null
 }

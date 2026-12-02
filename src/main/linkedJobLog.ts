@@ -64,6 +64,9 @@ export interface LinkedJobLog {
   append(record: LinkedJobRecord): void
   /** The latest lines, newest first, once every line queued before the call has landed. */
   recent(limit?: number): Promise<LinkedJobRecord[]>
+  /** Settles once every line queued before the call has landed or failed, a rotation on its way
+   *  included. Never rejects. For a stop: the lines a quit writes are still on the queue. */
+  settled(): Promise<void>
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
@@ -170,5 +173,8 @@ export function createLinkedJobLog(
       if (lines.length < n) lines = [...(await readTail(fs, prev, READ_TAIL_BYTES)), ...lines]
       return lines.slice(-n).reverse()
     },
+
+    // The queue swallows every failure, so this never rejects.
+    settled: () => queue,
   }
 }
