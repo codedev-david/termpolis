@@ -101,13 +101,13 @@ function gate() {
 
 /**
  * A host over the stand-ins. `world.hash` is the structure the next compile finds; `world.first` the first map's moves;
- * `world.solved` what the solver returns after `world.slices` slices. `events` records each compile (with ` moves` for
- * one given capMoves) and each solve's first slice, in order.
+ * `world.solved` what the solver returns after `world.slices` slices, and `world.yields` the slices solvers ran. `events`
+ * records each compile (with ` moves` for one given capMoves) and each solve's first slice, in order.
  */
 function setup(extra: Partial<WorldHostDeps> = {}) {
   const store = stagedStore()
   const g = gate()
-  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false }
+  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false, yields: 0 }
   const events: string[] = []
   const compiles: StagedInput[] = []
   const compileStaged = async (input: StagedInput): Promise<{ doc: WorldDoc; cache: StageCache }> => {
@@ -123,7 +123,10 @@ function setup(extra: Partial<WorldHostDeps> = {}) {
   }
   const refineSteps = vi.fn(function* (input: CapInput, _opts?: unknown): Generator<void, CapResult, unknown> {
     events.push(`solve ${input.files[0].split('/')[0]}`)
-    for (let i = 0; i < world.slices; i++) yield
+    for (let i = 0; i < world.slices; i++) {
+      world.yields++
+      yield
+    }
     return { moves: world.solved } as unknown as CapResult
   })
   const out: WorldHostResponse[] = []
@@ -274,6 +277,25 @@ describe('the building-cap post-pass (ls11)', () => {
     expect(s.events).toEqual(['compile k1', 'solve k1'])
     expect(s.store.saves).toHaveLength(1)
     expect(s.updated()).toHaveLength(1)
+    // It stops at its next slice: the solver ran one slice of four.
+    expect(s.world.yields).toBe(1)
+  })
+
+  it('a world of another structure with nothing to repair, saved mid-pass, stops it at its next slice', async () => {
+    // That save asks for no pass of its own, so nothing cancels the run: the pass sees the saved structure is not its own.
+    const s = setup()
+    s.world.slices = 4
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    await s.compile('k1')
+    await s.g.step()
+    s.world.hash = 'h2'
+    s.world.capless = true
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events).toEqual(['compile k1', 'solve k1', 'compile k1'])
+    expect(s.world.yields).toBe(1)
+    expect(s.store.saves).toHaveLength(2)
+    expect(s.updated().filter((m) => m.kind === 'updated' && m.regrouped === true)).toHaveLength(0)
   })
 
   it('a world with nothing to repair asks for no pass, on its save or on open', async () => {

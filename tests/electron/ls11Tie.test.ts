@@ -2,7 +2,7 @@
 // Keys are [capFail, viol, short, files, atoms]: a building over the cap, anchors the R rule leaves failing, the files
 // short of R, then the files and atoms moved. Lower is better, field by field (ls11-design.md, sections 1 and 5).
 import { describe, expect, it } from 'vitest'
-import { groupProject } from '../../src/main/world/group'
+import { BUILDING_FILES_MAX, groupProject } from '../../src/main/world/group'
 import { FIRST_STEPS, firstRepair, refineSync, type CapInput } from '../../src/main/world/refine'
 import { drawOf, keyAtMost } from './ls11Draws'
 
@@ -63,6 +63,17 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
     expect(r.guard).toBe(0)
   }, 120_000)
 
+  it.each([
+    [17, [0, 0, 0, 22, 10]],
+    [31, [0, 0, 0, 16, 8]],
+  ])('draw 8/%i: the rule holds in every phase, over one region graph per cluster', (d, want) => {
+    // 8/17 ends one atom worse with the rule off in the descent, or with a strict receiver in the exact search; 8/31
+    // keeps its first map (0,0,0,23,5) when the exact search builds a region graph of its own instead of the cluster's.
+    const r = refineSync(inputOf(8, d))
+    expect(key5(r.finalKey)).toEqual(want)
+    expect(r.guard).toBe(0)
+  }, 120_000)
+
   it('the whole-map guard: under the old rule 8/38 ends worse, and the guard puts the first map back', () => {
     // The product never turns these rules off; the switches exist so the guard has a case where it must fire.
     const input = inputOf(8, 38)
@@ -79,6 +90,13 @@ describe('ls11 root cause: a pass never ends worse than its first map', () => {
     const f = firstRepair(input)
     expect(f.firstSteps).toBeLessThanOrEqual(FIRST_STEPS)
     expect(key5(f.finalKey)).toEqual(key5(refineSync(input).firstKey))
+  }, 120_000)
+
+  it('the first stage alone, as group.ts runs it, is cut on no draw: 8/147, the longest, runs its 8,623 steps', () => {
+    const input = inputOf(8, 147)
+    const f = firstRepair(input, { cap: BUILDING_FILES_MAX, rmin: Math.ceil(input.files.length / 180) })
+    expect(FIRST_STEPS).toBe(20_000)
+    expect(f.firstSteps).toBe(8623)
   }, 120_000)
 
   it.each([200, 1000, 4000])('a first stage cut at %i steps stops there, and the pass starts from the cut map', (c) => {
