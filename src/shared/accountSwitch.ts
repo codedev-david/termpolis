@@ -35,10 +35,10 @@ export const EXIT_COMMAND: Readonly<Record<AccountAgent, string>> = { claude: '/
  *  write: eighty read to Claude Code as a paste. At a shell's prompt it clears the line. */
 export const CLEAR_BOX_KEYS = '\u0015'.repeat(20)
 
-/** What clears a shell's line before Termpolis types on it (R7): Ctrl+E then Ctrl+U in bash, zsh and fish (Ctrl+U kills
- *  only what is left of the cursor, so the end of the line comes first: text a user left to its right would run with the
- *  Enter), Esc in PowerShell (PSReadLine's RevertLine) and cmd. Whatever was left there (a conductor's text, the phone,
- *  keys typed during the switch) would otherwise run with the Enter. */
+/** The keys that clear a shell's line: Ctrl+E then Ctrl+U in bash, zsh and fish, Esc in PowerShell (PSReadLine's RevertLine)
+ *  and cmd. A switch NEVER types them (1.63.4): Esc puts a Vi-mode PowerShell line in command mode, where what is typed next is
+ *  read as commands, and the text a clear would remove is the user's. A switch types at a prompt only where its line is proven
+ *  empty (accountSwitch.ts lineHeld) and takes back its own keys with Backspaces. Kept so the tests can say these never go out. */
 export const LINE_CLEAR: Readonly<Record<ShellFamily, string>> = { posix: '\u0005\u0015', powershell: '\u001b', cmd: '\u001b' }
 
 export interface ExitHint {

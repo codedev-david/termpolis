@@ -11,8 +11,9 @@
 //       out; nowhere, nothing is entered.
 //   R7  While it runs, the terminal's relaunch lock is held: main drops the renderer's keys for it,
 //       and MCP's write_to_terminal and run_command (the phone's too) are refused, so nothing sits
-//       on the shell's line for the Enter to run. The line is cleared before it is typed all the
-//       same. The lock is let go on every outcome, and after LOCK_MS whatever happens.
+//       on the shell's line for the Enter to run. All the same, nothing is typed at the prompt unless
+//       its line is proven empty (lineHeld, 1.63.4): no line clear is ever typed. The lock is let go
+//       on every outcome, and after LOCK_MS whatever happens.
 //   R8  The session is resumed by its exact id: the one in the exit hint, or the one Termpolis
 //       started a Claude Code session with. Never --continue or resume --last.
 //   R25 A Claude Code transcript the target can't see is carried there first (accountCarry.ts).
@@ -31,7 +32,7 @@ import { randomUUID } from 'crypto'
 import { isBusyOnScreen, inputBoxRow, inputBoxRows, emptyInputBox, detectAgentStatus, stopKind, boxAtFoot, agentUiAtFoot } from '../shared/agentStatusDetector'
 import type { ScreenSize } from '../shared/terminalScreen'
 import {
-  ASKS_USER, CLEAR_BOX_KEYS, CODEX_STARTING, EXIT_COMMAND, LINE_CLEAR, RELAUNCH_HELD, RESUME_NOT_FOUND, SIGN_IN_SCREEN, carryForSwitch, exitHintOf,
+  ASKS_USER, CLEAR_BOX_KEYS, CODEX_STARTING, EXIT_COMMAND, RELAUNCH_HELD, RESUME_NOT_FOUND, SIGN_IN_SCREEN, carryForSwitch, exitHintOf,
   NO_HOOK_WHY, PROMPT_REPORT, nestedShellReported, ownReport, relaunchCommand,
 } from '../shared/accountSwitch'
 import type { ExitHint, RelaunchHold, RelaunchSpec, SwitchOutcome, SwitchProgress, SwitchRequest } from '../shared/accountSwitch'
@@ -114,6 +115,9 @@ export interface SwitchIO {
    *  next recorded start keeps one again (SAFETY-R3-8). */
   unwatch?(terminalId: string): void
   // No write member: a switch types only through its gate, which alone holds the writer (switchGate.ts armSwitchIO, HOLD-C R5 H5-5).
+  /** The last write anything but the switch made to the terminal's PTY, and where its output ended then (shellLine.ts); null where
+   *  nothing has. Absent: nothing says what is on the shell's line, and the switch types nothing at its prompt (1.63.4). */
+  lastWrite?(terminalId: string): { at: number; enter: boolean } | null
   sleep(ms: number): Promise<void>
   now(): number
   progress?(p: SwitchProgress): void
@@ -767,7 +771,7 @@ function echoDrawn(l: Look, echo: string, typedAt: number): string {
  *  and not entered (HOLD-C R7 H7-6, Opus R6 L4), once the one take-back allowed was tried. */
 export type Typed =
   | { outcome: 'entered'; enterAt: number }
-  | { outcome: 'agent-alive' | 'didnt-start' | 'mismatch' }
+  | { outcome: 'agent-alive' | 'didnt-start' | 'mismatch' | 'held' }
   | { outcome: 'unauthorized'; refusal?: Refusal; left?: string }
 
 /** The terminal's output as far as main still holds it: what the shell wrote before the switch is in it. */
@@ -788,25 +792,58 @@ function ownShellHeard(io: SwitchIO, id: string, family: ShellFamily): boolean {
  *  act on, where the line clear PowerShell and cmd use (Esc) stops a turn, closes a menu and declines a question (SW3-8). */
 const takeBack = (text: string): string => '\x7f'.repeat(text.length)
 
+/** A continuation prompt on the screen's last row: bash's and zsh's PS2 ("> ", "quote> ", "dquote> ", "cmdsubst> "), PowerShell's
+ *  ">> " and cmd's "More? ". The shell is reading more of a command it holds. */
+const CONTINUATION_ROW = /^(?:(?:[a-z]+ )*[a-z]*>{1,2}|More\?)$/
+
+/** Why a switch typed nothing at a shell whose line it could not prove empty (1.63.4). */
+export const LINE_HELD_WHY = 'the shell\'s line may hold text you typed, so Termpolis typed nothing over it: enter or clear it, then switch again'
+
+/**
+ * Whether the shell's line may hold text the switch did not type (1.63.4): what was typed there and not entered (a draft, typed
+ * ahead or recalled), or a command left open by an Enter (an open quote, an open block, a trailing backslash), which the next line
+ * typed would join and an Enter would run. A key typed over either loses it or runs it. Proven empty only where the last write to
+ * the terminal (shellLine.ts) ended in an Enter or a Ctrl+C and the shell then drew a prompt that is not a continuation prompt: its
+ * prompt report after it, or, for a shell that reports none, any output after it, and in both cases a last row that is no
+ * continuation prompt (a shell that reports prints no report for one; typed-ahead text echoes after a report). A write the switch
+ * found the agent's box taking (`agentHadUntil`: at or before the switch typed the agent's exit into it) went to the agent. Anything
+ * unknown is held: a false refusal costs a click, a key over a held line costs a command.
+ */
+export function lineHeld(io: SwitchIO, id: string, reporting: boolean, agentHadUntil?: number): boolean {
+  if (!io.lastWrite) return true
+  const w = io.lastWrite(id)
+  if (w === null) return false
+  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false
+  if (!w.enter) return true
+  const after = io.outputFrom(id, w.at)
+  if (reporting ? after.search(PROMPT_REPORT) < 0 : plain(after).trim() === '') return true
+  const rows = look(io, id).lines.map((r) => r.trim()).filter((r) => r !== '')
+  return rows.length === 0 || CONTINUATION_ROW.test(rows[rows.length - 1])
+}
+
 /** The refusals a take-back, itself a shell key, would meet as well: the line not what the gate typed, no verified prompt, a shell
  *  Termpolis types nothing into, or the lease or its deadline gone. Trying it would only wait out the gate again. */
 const TAKE_BACK_FUTILE: ReadonlySet<Refusal> = new Set<Refusal>([
   'screen-mismatch', 'after-cursor', 'after-cursor-zsh', 'after-cursor-fish', 'after-cursor-pwsh', 'no-buffer-report', 'mark-stale', 'accepted-after-prompt', 'continuation', 'no-hook', 'cmd-unsupported', 'no-marks', 'lease', 'deadline',
 ])
 
-/** Types an account line at the shell's prompt (step 8): the line cleared, a sacrificial Enter and
+/** Types an account line at the shell's prompt (step 8), only where its line is proven empty (lineHeld, 1.63.4): a sacrificial Enter and
  *  the shell's answer to it, then the line without its Enter, which is pressed only once the line
  *  shows outside every agent box. `enterAt` is where the output ended before that Enter. Every key goes through `gate` (HOLD-C R4):
  *  the clear of an agent's box is the agent's key, every other the shell's, and the Enter that enters the line records `launch`. */
-export async function typeAtPrompt(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object): Promise<Typed> {
-  const typed = await typeLine(io, id, family, line, mark, until, sacrifice, gate, launch)
+export async function typeAtPrompt(
+  io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object, agentHadUntil?: number,
+): Promise<Typed> {
+  const typed = await typeLine(io, id, family, line, mark, until, sacrifice, gate, launch, agentHadUntil)
   // A key refused where a shell of another family has reported since: one started inside this one holds the prompt, so this shell's
   // mark is not the latest thing there (HOLD-C R5), and the card says which (SWITCH-R1 F2). Nothing was entered either way.
   if (typed.outcome === 'unauthorized' && nestedShellReported(io.outputFrom(id, mark), family, ownShellHeard(io, id, family))) return { outcome: 'mismatch' }
   return typed
 }
 
-async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object): Promise<Typed> {
+async function typeLine(
+  io: SwitchIO, id: string, family: ShellFamily, line: string, mark: number, until: number, sacrifice: boolean, gate: SwitchGate, launch: object, agentHadUntil?: number,
+): Promise<Typed> {
   // The first refusal, which the card says (a take-back that goes out after it clears the gate's own).
   let refusal: Refusal | null = null
   let lastWasTakeBack = false
@@ -841,24 +878,30 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
   // the report) may be busy drawing a git-aware prompt for seconds, silent, and then echoes what it was sent (4.9 to 15.5 s, SW2-5).
   // It is given the same ceiling a reporting one is given for its report, whatever the output does (SW3-5).
   const silentFor = reporting ? 0 : PROMPT_REPORT_WAIT_MS
+  // Nothing is typed over a line that may hold the user's text: no key at all, not even the first part (1.63.4). In cmd the gate
+  // refuses every key (HOLD-C R7 H7-3), and that lasting reason is the one the card says: entering or clearing the line would not help.
+  if (io.shell?.(id) !== 'cmd' && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }
   // Where the screen still draws an agent's box and shows nothing of the shell (SW2-7, MODELS-R2-1), the receiver of a key is
-  // not known: a sacrificial Enter would submit a draft in a live agent's box, and the line clear PowerShell and cmd use (Esc)
-  // interrupts a turn at work. The first part of the line alone is typed and looked at. Where it lands in an agent's box it is
-  // taken back out of it (the draft with it, never submitted). Where it lands at the shell, the receiver is proven to be the
-  // shell, which a clear and an Enter are safe for: the line is cleared (what was left on it goes with the probe) and the
-  // ordinary steps run, from the start. Where it lands nowhere, it is taken back out with Backspaces and nothing more (SW3-8).
+  // not known: a sacrificial Enter would submit a draft in a live agent's box. The first part of the line alone is typed and
+  // looked at. Where it lands in an agent's box it is taken back out of it (the draft with it, never submitted). Where it lands at
+  // the shell, the receiver is proven to be the shell, which an Enter is safe for on the line proven empty: the first part is
+  // taken back with Backspaces and the ordinary steps run, from the start. Where it lands nowhere, it is taken back out with
+  // Backspaces and nothing more (SW3-8).
   if (!sacrifice) {
     const at = io.end(id)
     if (!(await key('shell', probe))) return refused()
     const where = await waitFor(io, wait(Math.max(ECHO_MS + probe.length * ECHO_SLOW_CHAR_MS, silentFor)), () => landed(look(io, id), probe, io.outputFrom(id, at)))
     if (where === 'box') return inTheBox()
     if (where === 'shell') {
-      if (!(await key('shell', LINE_CLEAR[family]))) return refused()
-      return typeLine(io, id, family, line, mark, until, true, gate, launch)
+      // The line was proven empty before the first part was typed: Backspaces take that part back out, and nothing else
+      // (PowerShell's clear, Esc, puts a Vi-mode line in command mode, where what is typed next is read as commands; 1.63.4).
+      if (!(await key('shell', takeBack(probe)))) return refused()
+      return typeLine(io, id, family, line, mark, until, true, gate, launch, agentHadUntil)
     }
     return (await key('shell', takeBack(probe))) ? { outcome: 'didnt-start' } : refused()
   }
-  if (!(await key('shell', LINE_CLEAR[family]))) return refused()
+  // The line is proven empty (lineHeld): the Enter that shows the shell reads keys goes on it with no clear before it. A clear is
+  // no help on an empty line, and PowerShell's (Esc) puts a Vi-mode line in command mode (1.63.4).
   const before = io.end(id)
   if (!(await key('shell', '\r'))) return refused()
   // Timed from the write, not from the gate's quiet spell and OS ask before it (H7-1 (e)).
@@ -913,8 +956,10 @@ async function typeLine(io: SwitchIO, id: string, family: ShellFamily, line: str
     typedText = line
     const whole = await waitFor(io, wait(ECHO_MS + (line.length - probe.length) * perChar * 2), () => lineShown(look(io, id), line, io.outputFrom(id, typedAt), typedAt, typedSize))
     if (!whole) {
-      // The first part showed at the shell, so it is the shell that holds the rest, and its own clear takes all of it.
-      return (await key('shell', LINE_CLEAR[family])) ? { outcome: 'didnt-start' } : refused()
+      // The first part showed at the shell, so it is the shell that holds the rest: a Backspace for each character typed takes it
+      // back out, on a line that held nothing before it (lineHeld). The shell's own clear would put a Vi-mode PowerShell line in
+      // command mode with the text still on it (1.63.4).
+      return (await key('shell', takeBack(typedText))) ? { outcome: 'didnt-start' } : refused()
     }
   }
   if (where === 'box') return inTheBox()
@@ -1086,8 +1131,9 @@ export function gateSays(from: { lastRefusal?: Refusal | null; refusal?: Refusal
 
 /** A line typed and never entered (or never built), as the switch's outcome. A shell of another kind
  *  (one started inside the terminal) has no line to type: the agent has exited and nothing was entered. */
-function notEntered(typed: { outcome: 'agent-alive' | 'didnt-start' | 'mismatch'; line: string } | { outcome: 'refused'; why: string }): SwitchOutcome {
+function notEntered(typed: { outcome: 'agent-alive' | 'didnt-start' | 'mismatch' | 'held'; line: string } | { outcome: 'refused'; why: string }): SwitchOutcome {
   if (typed.outcome === 'refused') return { kind: 'refused', why: typed.why }
+  if (typed.outcome === 'held') return { kind: 'refused', why: LINE_HELD_WHY }
   if (typed.outcome === 'mismatch') return { kind: 'didnt-start', line: typed.line, otherShell: true }
   return typed.outcome === 'agent-alive' ? { kind: 'agent-alive' } : { kind: 'didnt-start', line: typed.line }
 }
@@ -1121,6 +1167,9 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
   // The user's word that it exited, with nothing on screen that shows the shell is back (see typeAtPrompt): no sacrificial key
   // goes in there, an agent's box drawn or not.
   let boxStillDrawn = false
+  // Where the switch found the agent's box taking keys and typed its exit into it: the output's end then. Every write before it went
+  // to the agent, not to the shell's line (lineHeld).
+  let agentHadUntil: number | undefined
 
   // What the agent was started with is decided before anything is typed: a relaunch that could not
   // repeat it would come back without it, and some of it is a restriction (carryForSwitch).
@@ -1184,6 +1233,8 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
       // Step 3: its own exit command, entered only once its box shows it; each of its keys asks the OS again (H4-2).
       io.progress?.({ terminalId: id, step: 'exiting' })
       const exitMark = io.end(id)
+      // Every write before this went to the agent's box, not to the shell's line (lineHeld, 1.63.4).
+      agentHadUntil = exitMark
       const typed = await typeIntoBox(io, id, EXIT_COMMAND[agent], idle, gate, exitMark)
       // The clear went out, so the draft it left is "typed nothing more", never "nothing was typed" (HOLD-C R2, Codex MINOR 5). The
       // same goes for an Enter withheld: the OS no longer sees the agent, or the shell reported its prompt (H3-2). Nothing went out at
@@ -1224,7 +1275,7 @@ async function switchLocked(req: SwitchRequest, ctx: SwitchContext, family: Shel
     const at = io.end(id)
     // Step 9: the terminal runs on the target from the line's Enter, whatever the agent does next; the gate records it then.
     const launch = { accountId: target.id, start: { at, commands: [built.line] }, sessionId: sessionOf }
-    return { ...(await typeAtPrompt(io, id, family, built.line, mark, until, !boxStillDrawn, gate, launch)), line: built.line, at }
+    return { ...(await typeAtPrompt(io, id, family, built.line, mark, until, !boxStillDrawn, gate, launch, agentHadUntil)), line: built.line, at }
   }
   let typed = await run(spec, sessionId ?? fresh ?? null)
   if (typed.outcome === 'unauthorized') return stopped(false, gateSays(typed))
