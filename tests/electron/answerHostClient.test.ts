@@ -947,3 +947,48 @@ describe('answer host client: output held a moment, a query sent at once', () =>
     expect(asksSomething('x', `${'.'.repeat(150)}${E}[6n${'.'.repeat(150)}`)).toBe(true)
   })
 })
+
+describe('answer host client: what a host or a schedule may do that the app never asks of it', () => {
+  it('a host that says ready twice: the second changes nothing, nor restarts the 60 s that reset the backoff', () => {
+    sink()
+    made[0].exit(1) // failure 1: restarted at once
+    made[1].exit(1) // failure 2: restarted after 1 s
+    expect(retries).toEqual([1000])
+    const t = made[2]
+    t.reply({ kind: 'ready' })
+    const posted = t.posts.length
+    clock += UP_RESET_MS - 1000
+    t.reply({ kind: 'ready' })
+    expect(t.posts).toHaveLength(posted)
+    clock += 2000 // up 61 s since its first ready
+    t.exit(1)
+    expect(retries).toEqual([1000]) // the backoff started over: restarted at once, not after 2 s
+    expect(made).toHaveLength(4)
+  })
+
+  it('a reply of a kind it does not know, or no object at all, is ignored; the next answer still goes', () => {
+    const { write } = sink()
+    const t = made[0]
+    t.reply({ kind: 'ready' })
+    const key = (t.posts.find((p) => p.kind === 'open') as Extract<AnswerHostRequest, { kind: 'open' }>).key
+    t.reply({ kind: 'bogus', key, data: 'no' } as unknown as AnswerHostReply)
+    t.reply(null as unknown as AnswerHostReply)
+    t.reply({ kind: 'answer', key, data: 'ok' })
+    expect(write.mock.calls).toEqual([['ok']])
+  })
+
+  it('a schedule that gives no way to call it off: what is held waits for its one flush, then goes in one message', () => {
+    _resetAnswerHostClientForTests()
+    const t = fakeTransport()
+    setAnswerHostSpawner(() => t, { schedule: (fn) => { pending.push(fn) } })
+    startAnswerHost()
+    t.reply({ kind: 'ready' })
+    const s = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    s.feed('a')
+    s.feed('b')
+    expect(pending).toHaveLength(1)
+    expect(t.posts.filter((p) => p.kind === 'data')).toEqual([])
+    runTurn()
+    expect(t.posts.filter((p) => p.kind === 'data')).toEqual([{ kind: 'data', items: [[expect.any(Number), 'ab']] }])
+  })
+})

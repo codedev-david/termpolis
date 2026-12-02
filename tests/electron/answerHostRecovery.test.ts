@@ -291,6 +291,42 @@ describe('the backoff between restarts', () => {
   })
 })
 
+describe('when the fallback is wired, and a host that never said ready', () => {
+  it('a fallback wired once a host is ready is made only when that host dies, and answers from then on', async () => {
+    setAnswerHostSpawner(spawn, { retry: (ms: number, fn: () => void) => { retries.push({ ms, fn }) } })
+    failSpawn = (n) => n > 1
+    startAnswerHost()
+    hosts[0].ready()
+    wire() // the fallback, wired while the host answers
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed(`ab${CPR}`)
+    await settle()
+    expect(locals).toHaveLength(0)
+    expect(write.mock.calls).toEqual([[`${E}[1;3R`]])
+    hosts[0].exit(9) // its restart throws: the fallback answers
+    s.feed(CPR)
+    await settle()
+    expect(locals).toHaveLength(1)
+    expect(write.mock.calls).toEqual([[`${E}[1;3R`], [`${E}[1;3R`]])
+  })
+
+  it('a host that dies before it says ready: the fallback goes on answering as it was, not rebuilt', async () => {
+    wire()
+    startAnswerHost()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed(`ab${CPR}`)
+    await settle()
+    hosts[0].exit(9) // never ready: restarted at once
+    expect(hosts).toHaveLength(2)
+    s.feed(CPR)
+    await settle()
+    expect(locals).toHaveLength(1)
+    expect(write.mock.calls).toEqual([[`${E}[1;3R`], [`${E}[1;3R`]])
+  })
+})
+
 describe('the cutover is by offset: each query is answered by exactly one side', () => {
   it('never twice: the host has read a DA1 and dies before answering it; the fallback does not answer it, the next DA1 is answered once', async () => {
     wire()
