@@ -14,6 +14,7 @@
  * was made for.
  */
 import * as fs from 'fs'
+import * as fsp from 'fs/promises'
 import * as path from 'path'
 
 export type SaveOutcome = { ok: true } | { ok: false; code: string }
@@ -113,29 +114,34 @@ function codeOf(e: unknown): string {
   return e instanceof Error ? e.name : 'ERROR'
 }
 
-/** A save's temp file: `code-graph[-<key>].json.<pid>.<n>.tmp`, or `code-graph[-<key>].json.tmp` from before 1.63.5. */
-const GRAPH_TMP_RE = /^code-graph(?:-[0-9a-f]{16})?\.json(?:\.\d+\.\d+)?\.tmp$/
+/** A save's temp file: `code-graph[-<key>].json.<pid>.<n>.tmp` (its pid is group 1), or `code-graph[-<key>].json.tmp`
+ *  from before 1.63.5. */
+const GRAPH_TMP_RE = /^code-graph(?:-[0-9a-f]{16})?\.json(?:\.(\d+)\.\d+)?\.tmp$/
 
-/** When this process started, in ms since the epoch. */
-const PROCESS_START_MS = Math.floor(performance.timeOrigin)
+/** How old another process's temp file must be before a load removes it: older than any save takes, so a save of
+ *  another Termpolis using the same folder is never cut short. */
+export const ORPHAN_TMP_AGE_MS = 10 * 60_000
 
 /**
- * Removes the temp files in `d` that saves left before this process started (a crash, or a failed save from before
- * 1.63.5, leaves one), and returns how many it removed. A temp file written since this process started is a save of
- * this process: it is never touched. Nothing else in `d` is.
+ * Removes the temp files in `d` that saves of other processes left (a crash, or a failed save from before 1.63.5,
+ * leaves one) once they are older than ORPHAN_TMP_AGE_MS, and resolves to how many it removed. A temp file whose
+ * name holds this process's pid is a save of this process, under way or to come: it is never touched, whatever its
+ * time reads (a clock stepped back makes a new file look old). Nothing else in `d` is. Off the main thread (fs
+ * promises), and it never rejects.
  */
-export function removeStaleGraphTemps(d: string, names: readonly string[], startedAt = PROCESS_START_MS): number {
+export async function removeOrphanGraphTemps(d: string, names: readonly string[]): Promise<number> {
   let removed = 0
   for (const name of names) {
-    if (!GRAPH_TMP_RE.test(name)) continue
+    const m = GRAPH_TMP_RE.exec(name)
+    if (!m || m[1] === String(process.pid)) continue
     const file = path.join(d, name)
     try {
-      if (fs.statSync(file).mtimeMs < startedAt) {
-        fs.unlinkSync(file)
+      if (Date.now() - (await fsp.stat(file)).mtimeMs > ORPHAN_TMP_AGE_MS) {
+        await fsp.unlink(file)
         removed++
       }
     } catch {
-      /* gone already */
+      /* gone already, or out of reach: left as it is */
     }
   }
   return removed
