@@ -426,13 +426,20 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
     // The shell's own verified prompt mark (HOLD-C R4, H4-3), and an OS that sees only the shell: the gate's word for each key.
     let raw = `me@host MINGW64 /c/repo\r\n$ ${HOOKED_MARK}`
     let probes = 0
-    // What the line shows of what was typed since its prompt: the line clear (^E^U) Backspaces over it and erases to the end, as readline.
+    // What the line shows of what was typed since its prompt. A take-back (a Backspace for each character, 1.63.4) is read in turn,
+    // after any echo still to be drawn, and takes that many characters off the line, as readline does; the gate counts on it.
     let shown = 0
-    const later: Array<{ at: number; text: string; typed?: true }> = []
+    const later: Array<{ at: number; text: string; typed?: true; back?: number }> = []
     const settle = (): void => {
       later.sort((a, b) => a.at - b.at)
       while (later.length > 0 && later[0].at <= now) {
         const l = later.shift()!
+        if (l.back !== undefined) {
+          const n = Math.min(l.back, shown)
+          raw += '\b'.repeat(n) + '\x1b[K'
+          shown -= n
+          continue
+        }
         raw += l.text
         shown = l.typed ? shown + l.text.length : l.text.includes(HOOKED_MARK) ? 0 : shown
       }
@@ -450,10 +457,7 @@ describe('resume: no wait outlasts the lock the step holds the terminal under (M
       write: (_id, d) => {
         settle()
         if (d === '\r') later.push({ at: now + 30, text: `\r\n$ ${HOOKED_MARK}` })
-        else if (d === '\u0005\u0015') {
-          raw += '\b'.repeat(shown) + '\x1b[K'
-          shown = 0
-        }
+        else if (/^\x7f+$/.test(d)) later.push({ at: Math.max(now, ...later.filter((l) => l.typed).map((l) => l.at)), text: '', back: d.length })
         else if (d === PROBE) echo(d, probeMs[Math.min(probes++, 1)])
         else if (d === REST) echo(d, restMs)
       },
