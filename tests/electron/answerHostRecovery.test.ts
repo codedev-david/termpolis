@@ -347,6 +347,21 @@ describe('the cutover is by offset: each query is answered by exactly one side',
     expect(write.mock.calls).toEqual([[DA1], [`${E}[1;2R`]])
   })
 
+  it('output still held on main when a host dies reaches the fallback once: live, and not in its rebuild as well', async () => {
+    wire()
+    failSpawn = (n) => n > 1
+    startAnswerHost()
+    hosts[0].ready()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    await settle()
+    s.feed('ab') // held for FLUSH_MS: past X, so the fallback is rebuilt without it
+    hosts[0].exit(9)
+    s.feed(CPR)
+    await settle()
+    expect(write.mock.calls).toEqual([[`${E}[1;3R`]]) // 'ab' parsed once: a rebuild up to what was fed would put it twice
+  })
+
   it('a DA1 cut across X as a host says ready (its introducer to the fallback, its final byte after): answered once', async () => {
     wire()
     startAnswerHost()
@@ -485,6 +500,23 @@ describe("main's fallback: made when needed, drained when retired", () => {
     expect(vi.mocked(console.error).mock.calls.some((c) => /fallback failed a message/.test(String(c[0])))).toBe(true)
   })
 
+  it('a message the fallback throws on does not hold up the ones queued behind it', async () => {
+    let first = true
+    wireWith(async (post) => {
+      await sleep(30) // loaded on first use: both data messages wait for it
+      const h = fallback(post)
+      return { handle: (m) => { if (first && m.kind === 'data') { first = false; throw new Error('bad') } h.handle(m) }, flushed: () => h.flushed() }
+    })
+    startAnswerHost()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed('x') // the message it throws on
+    await sleep(FLUSH_MS * 3)
+    s.feed(`${E}[c`) // a message of its own, queued behind it
+    await vi.waitFor(() => { expect(write).toHaveBeenCalledWith(DA1) }, { timeout: 1000, interval: 2 })
+    expect(write.mock.calls).toEqual([[DA1]])
+  })
+
   it('retired when a host is ready: it answers what it was given first, then closes its models', async () => {
     wire()
     startAnswerHost()
@@ -500,6 +532,26 @@ describe("main's fallback: made when needed, drained when retired", () => {
     expect(locals).toHaveLength(1)
     expect(locals[0].size).toBe(0) // its models closed once drained
     expect(hosts[0].handler.size).toBe(1)
+  })
+
+  it('a snapshot a retired fallback sends after the cutover is not kept: the next rebuild is from the journal', async () => {
+    wire()
+    startAnswerHost()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed('z'.repeat(SNAPSHOT_EVERY_CHARS)) // the fallback is asked for a snapshot
+    hosts[0].ready() // before it has parsed the output: it sends the snapshot once retired
+    await settle()
+    expect(locals[0].size).toBe(0) // drained, so its snapshot came back
+    hosts[0].exit(9) // restarted at once; the fallback answers until the new host is ready
+    await settle()
+    hosts[1].ready()
+    const open = hosts[1].posts.find((p) => p.kind === 'open') as Extract<AnswerHostRequest, { kind: 'open' }>
+    expect(open.restore).toBeUndefined()
+    expect(open.at).toEqual({ offset: 0, ops: 0 })
+    s.feed(CPR)
+    await settle()
+    expect(write.mock.calls).toEqual([[`${E}[24;17R`]])
   })
 
   it("a snapshot the fallback takes is kept, so the next host is rebuilt from it; a retired one's is not asked for", async () => {
