@@ -112,6 +112,7 @@ import {
   CODE_GRAPH_VERSION,
   _resetCodeGraphForTests,
 } from '../../src/main/codeGraph'
+import { RENAME_TRIES } from '../../src/main/graphSave'
 
 let base = ''
 let gdir = ''
@@ -420,6 +421,14 @@ describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves no
   }
   const eperm = (): Promise<never> => Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
   const temps = (): string[] => fs.readdirSync(gdir).filter((n) => n.endsWith('.tmp'))
+  /** fs.promises.rename failing with EPERM on its first `n` calls: since 1.63.5 a save tries a rename that fails
+   *  with EPERM RENAME_TRIES times, so n = RENAME_TRIES fails one save. */
+  function epermFirst(n: number): { mockRestore: () => void } {
+    const realRename = fs.promises.rename
+    let calls = 0
+    return vi.spyOn(fs.promises, 'rename').mockImplementation(((...a: Parameters<typeof realRename>) =>
+      ++calls <= n ? eperm() : realRename(...a)) as typeof realRename)
+  }
 
   it('two saves of one key asked for at once run one after the other: write, rename, write, rename', async () => {
     const key = await savedProj()
@@ -441,21 +450,24 @@ describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves no
 
   it('a save whose rename fails (EPERM) leaves no temp file, and the graph saved before it stays', async () => {
     const key = await savedProj()
-    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    const before = fs.readFileSync(savedPath(key), 'utf8')
+    const rename = epermFirst(RENAME_TRIES)
     try {
-      await persistCodeGraph(key)
+      expect(await persistCodeGraph(key)).toEqual({ ok: false, code: 'EPERM' })
     } finally {
       rename.mockRestore()
     }
-    expect({ temps: temps(), names: saved(key).symbols.map((s) => s.name) }).toEqual({ temps: [], names: ['alpha'] })
+    expect({ temps: temps(), file: fs.readFileSync(savedPath(key), 'utf8') }).toEqual({ temps: [], file: before })
   })
 
   it('pin: a save that fails does not stop the next save of its key: that one lands', async () => {
     const key = await savedProj()
     fs.rmSync(savedPath(key))
-    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    const rename = epermFirst(RENAME_TRIES)
     try {
-      await Promise.all([persistCodeGraph(key), persistCodeGraph(key)])
+      // One of the two fails (which one is the first to take its turn), and the other lands.
+      const outcomes = await Promise.all([persistCodeGraph(key), persistCodeGraph(key)])
+      expect(outcomes.map((o) => (o.ok ? 'ok' : o.code)).sort()).toEqual(['EPERM', 'ok'])
     } finally {
       rename.mockRestore()
     }
@@ -488,7 +500,7 @@ describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves no
 
   it('once its saves have settled, a key keeps no entry in the saves under way', async () => {
     const key = await savedProj()
-    const rename = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(eperm)
+    const rename = epermFirst(RENAME_TRIES)
     try {
       await Promise.all([persistCodeGraph(key), persistCodeGraph(key), persistCodeGraph(key)])
     } finally {

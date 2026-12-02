@@ -25,6 +25,8 @@ import { sweepPause } from './sweepPause'
 // A code-graph JSON is one object (not line-streamable), but reading a file past the V8 string limit
 // as 'utf8' fatals uncatchably (see fileLines.ts). Guard the whole-file reads below with this cliff.
 import { MAX_SINGLE_STRING_BYTES } from './fileLines'
+import { saveGraphFile, removeStaleGraphTemps, type SaveOutcome } from './graphSave'
+export { _savesUnderWay } from './graphSave' // the number of graph files with a save under way (tests)
 
 export interface CodeGraphEdge {
   from: string // caller symbol id
@@ -50,6 +52,9 @@ export interface CodeGraphStats {
   /** Set when a build was refused because another folder whose name differs only in letter case owns the project
    *  (W5-3): that folder's name (not its path). The counts are then the owner's graph, not this folder's. */
   caseVariantOf?: string
+  /** A build whose graph could not be saved: the error code (1.63.5). Queries use the graph in memory; the next update
+   *  saves it. */
+  saveError?: string
 }
 export interface ExploreResult {
   symbol: SymbolHit
@@ -136,8 +141,6 @@ const unplaced = new Set<string>()
 let rebuildFn: ((root: string) => Promise<unknown> | void) | null = null
 /** Rebuilds scheduled at load run one after another, never all at once. */
 let rebuildChain: Promise<void> = Promise.resolve()
-/** Each save writes its own temp file (W5 :717): two saves of one project never write one temp name. */
-let persistSeq = 0
 /** Graphs saved before this format, by project key, being confined to their projects before any query reads them
  *  (WP6 W4-1). Each job belongs to one initCodeGraph (loadGen): a later one discards it. */
 const loading = new Map<string, Promise<void>>()
@@ -155,10 +158,6 @@ let activeKey = ''
 /** How many times the user's work made a project the active one: a build the user started, or a folder the user opened
  *  joining a background build of it (activateAfter). A join activates only if nothing of the user's came after it. */
 let userSeq = 0
-/** A temp file a save writes (persistCodeGraph), with the pid of the process that wrote it. */
-const GRAPH_TMP_RE = /^code-graph(?:-[0-9a-f]{16})?\.json\.(\d+)\.\d+\.tmp$/
-/** How old another process's temp file must be before a load takes it for one a crash left (W6-5). */
-export const ORPHAN_TMP_AGE_MS = 10 * 60_000
 /** What a query reads for a project with no graph: queries never register one. */
 const EMPTY: GraphState = newState()
 
@@ -307,12 +306,10 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
   } catch {
     return // no dir yet
   }
+  removeStaleGraphTemps(d, names)
   for (const name of names) {
     const m = GRAPH_FILE_RE.exec(name)
-    if (!m) {
-      removeIfOrphan(d, name)
-      continue
-    }
+    if (!m) continue
     const key = m[1] ?? ''
     const file = path.join(d, name)
     try {
@@ -339,21 +336,6 @@ export function initCodeGraph(d: string, opts: { rebuild?: (root: string) => Pro
       /* skip a corrupt graph file */
     }
   }
-}
-
-/**
- * Removes `name` from `d` if it is a save's temp file another process left (W6-5): a crash between its write and its
- * rename leaves one per crash, and nothing else removes it. This process's own (its pid) are never touched, and nor is
- * one written in the last ORPHAN_TMP_AGE_MS: the single-instance lock (index.ts, before app ready) keeps a second app
- * on this folder from loading it, but a save under way in any other process is never taken for an orphan.
- */
-function removeIfOrphan(d: string, name: string): void {
-  const t = GRAPH_TMP_RE.exec(name)
-  if (t === null || Number(t[1]) === process.pid) return
-  const file = path.join(d, name)
-  void fsp.stat(file)
-    .then((st) => (Date.now() - st.mtimeMs > ORPHAN_TMP_AGE_MS ? fsp.unlink(file) : undefined))
-    .catch(() => { /* gone already, or not ours to remove */ })
 }
 
 /** The folder of `file` keyed `key` (a graph path is the project's folder joined to the file's path in it), or null. */
@@ -932,8 +914,8 @@ async function fillAndSwap(deps: CodeGraphDeps, projectKey: string, next: GraphS
   }
   graphs.set(projectKey, next) // next.stale is false: every file listed was read again, so the graph is this format's
   edgesOf(next)
-  await persistCodeGraph(projectKey)
-  return statsOf(next)
+  const saved = await persistCodeGraph(projectKey)
+  return saved.ok ? statsOf(next) : { ...statsOf(next), saveError: saved.code }
 }
 
 /** Fills `st` (a new graph, not yet read by any query) from `files`, yielding to the event loop as it goes.
@@ -1084,57 +1066,35 @@ export async function reindexWatchedChange(
   }
 }
 
-/** Each key's last save asked for, so the next save of that key waits for it (persistCodeGraph). */
-const saving = new Map<string, Promise<void>>()
-
-/** Saves a key's graph after the save of it asked for before, failed or not: two renames onto one file at once can fail
- *  on Windows (EPERM), which lost a save and left its temp file. One at a time, a key's saves land in the order asked. */
-export async function persistCodeGraph(projectKey?: string): Promise<void> {
+/**
+ * Saves a project's graph (graphSave, 1.63.5): after the save of its file under way, if one is, and as the graph is when
+ * its turn comes, so the newest graph is the last one written. Never rejects: a save that fails returns its error code,
+ * and the graph rebuilds from source on the next full index.
+ */
+export async function persistCodeGraph(projectKey?: string): Promise<SaveOutcome> {
   const key = projectKey ?? activeKey
-  const save = (): Promise<void> => saveGraph(key)
-  const turn = (saving.get(key) ?? Promise.resolve()).then(save, save)
-  saving.set(key, turn)
-  try {
-    await turn
-  } catch {
-    /* best effort — the graph rebuilds from source on next full index */
-  } finally {
-    if (saving.get(key) === turn) saving.delete(key) // the last save asked for: the key has none waiting
-  }
-}
-
-/** The number of keys with a save under way (tests). */
-export function _savesUnderWay(): number {
-  return saving.size
-}
-
-async function saveGraph(key: string): Promise<void> {
-  if (!dir) return
-  const st = graphs.get(key)
-  if (st === undefined) return // no graph: nothing to save (an edit never makes one, W5-1)
-  const target = path.join(dir, graphFileFor(key))
-  const tmp = `${target}.${process.pid}.${++persistSeq}.tmp` // its own name per save (W5): never another save's
-  // The write and the rename are async. This was the last synchronous tail in a file whose sweep had
-  // already been moved onto setImmediate yields (see yieldToEventLoop: 645 files went from 2,777 ms
-  // of unbroken starvation to a 68 ms worst-case stall) — and it runs on the 2-second-debounced
-  // file-watch reindex, so an edit storm paid a full blocking writeFileSync per save on the thread
-  // that pumps every PTY. Atomicity is unchanged: still temp-file + rename, just without blocking.
-  // JSON.stringify is still synchronous, but it is bounded by graph size rather than by disk.
-  try {
+  const root = roots.get(key)
+  // The device of its folder (W7-4), looked up before the save waits its turn: the text is made synchronously then.
+  if (root !== undefined) await deviceOf(root, key)
+  const d = dir // read after the lookup: no folder to save to (none loaded yet, or a reset meanwhile) saves nothing
+  if (!d) return { ok: true }
+  return saveGraphFile(path.join(d, graphFileFor(key)), () => {
+    const st = graphs.get(key)
+    if (st === undefined) return null // no graph: nothing to save (an edit never makes one, W5-1; a reload dropped it)
     // A stale graph is saved without the version, so an edit's re-index never makes an old graph pass for current.
-    const symbols = [...st.symbolsById.values()]
-    const imports = [...st.fileImports.entries()]
-    const root = roots.get(key)
-    // The device of its folder (W7-4): an optional field, so the format is unchanged (CODE_GRAPH_VERSION). A build of
-    // this format reads it back, an older one ignores it, and a graph without it has no device recorded.
-    const dev = root === undefined ? undefined : await deviceOf(root, key)
-    const data = { ...(st.stale ? {} : { version: CODE_GRAPH_VERSION }), ...(root === undefined ? {} : { root }), ...(dev === undefined ? {} : { dev }), symbols, imports }
-    await fs.promises.writeFile(tmp, JSON.stringify(data))
-    await fs.promises.rename(tmp, target) // atomic replace
-  } catch (e) {
-    await fs.promises.rm(tmp, { force: true }) // a failed save leaves no temp file behind
-    throw e
-  }
+    // The root and the device are an optional field each, so the format is unchanged (CODE_GRAPH_VERSION): a build of
+    // this format reads them back, an older one ignores them.
+    const r = roots.get(key)
+    const dev = r === undefined ? undefined : devs.get(key)
+    const data = {
+      ...(st.stale ? {} : { version: CODE_GRAPH_VERSION }),
+      ...(r === undefined ? {} : { root: r }),
+      ...(dev === undefined ? {} : { dev }),
+      symbols: [...st.symbolsById.values()],
+      imports: [...st.fileImports.entries()],
+    }
+    return JSON.stringify(data)
+  })
 }
 
 // ---- Queries ---------------------------------------------------------------
@@ -1456,7 +1416,6 @@ export function _resetCodeGraphForTests(): void {
   loading.clear()
   roots.clear()
   devs.clear()
-  saving.clear()
   loadGen++
   activeKey = ''
   sweepCounters.parsed = sweepCounters.skippedLarge = sweepCounters.pauses = 0

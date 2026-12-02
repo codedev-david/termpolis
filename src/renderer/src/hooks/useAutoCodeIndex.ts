@@ -59,10 +59,11 @@ export async function autoIndexRepo(cwd: string): Promise<boolean> {
     // git-tracked files); the slower semantic embedding runs on inside the same handler.
     const ingest = await api.memoryIngestCode(root)
     const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'repo'
-    const cg = ingest?.success ? (ingest.data as { codeGraph?: { symbols?: number } } | undefined)?.codeGraph : null
+    const cg = ingest?.success ? (ingest.data as { codeGraph?: { symbols?: number; saveError?: string } } | undefined)?.codeGraph : null
     try {
       if (cg && typeof cg.symbols === 'number' && cg.symbols > 0) {
-        useTerminalStore.getState().setMemoryNotice(codeGraphNotice(cg.symbols, name))
+        const unsaved = cg.saveError ? `. Couldn't save the code graph (${cg.saveError}). Searches use the current graph for now; it will be saved again on the next update.` : ''
+        useTerminalStore.getState().setMemoryNotice(`${codeGraphNotice(cg.symbols, name)}${unsaved}`)
       }
     } catch {
       /* store may be unavailable in some test contexts */
