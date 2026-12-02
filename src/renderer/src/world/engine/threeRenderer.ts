@@ -93,6 +93,13 @@ export interface RendererOptions {
    * whichever comes first, with the time its counted frames cover. A tier change starts a new window.
    */
   onFrameWindow?: (stats: FrameStats, spanMs: number) => void
+  /**
+   * The map came to rest: the first frame after one that moved (the camera, the view's area as a panel grows or
+   * shrinks, a part rising or falling) in which nothing moves but the looping motions, which never stop. A pointer
+   * held still over the map may be over another part now than when it last picked: the viewer picks its hover again
+   * here after a regroup (ls11).
+   */
+  onRest?: () => void
 }
 
 export interface ThreeRenderer {
@@ -3102,6 +3109,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let changed = true
   /** The last frame drawn had only the looping motions moving, and when it was drawn (performance.now). */
   let loopOnly = false
+  /** The last frame drawn moved something (drawFrame said 'moving'): the next that does not is the map at rest. */
+  let wasMoving = false
   let drawnAt = 0
   /**
    * Drawn in software: whether the GPU has finished the last frame (its fence is signalled, or SOFTWARE_FENCE_MAX_MS
@@ -3184,6 +3193,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       if (raf === 0 && !disposed && !paused && !lost && idleLeft > 0) raf = requestAnimationFrame(animate)
+      if (wasMoving && motion !== 'moving') opts.onRest?.()
+      wasMoving = motion === 'moving'
     }
   }
   /**

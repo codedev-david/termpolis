@@ -951,8 +951,8 @@ export function groupProject(snap: GraphSnapshot, bounds: Boundary[], opts: Grou
     if (!dominated(o)) return true
     const F = f1[o]
     const own = c1[o] + famCount(b, F)
-    // A building of one family keeps no map: it counts as one family.
-    const small = (bFam[b]?.size ?? 1) <= (bFam[o]?.size ?? 1) ? b : o
+    // o has a family map here: a one-file building never passes dominated().
+    const small = (bFam[b]?.size ?? 1) <= (bFam[o] as Map<number, number>).size ? b : o
     let rival = 0
     const look = (g: number): void => {
       if (g < 0 || g === F) return
