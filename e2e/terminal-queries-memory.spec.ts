@@ -17,7 +17,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp } from './helpers/launch'
-import { MIXED_BLOCK, launchTq, appMetrics, outputOf, quoted, type TqApp } from './helpers/termquery'
+import { MIXED_BLOCK, launchTq, appMetrics, isUtility, outputOf, quoted, type TqApp } from './helpers/termquery'
 
 const CHATTER = MIXED_BLOCK + String.raw`
 for (let n = 0; n < 16; n++) process.stdout.write(block(n))
@@ -49,8 +49,8 @@ test.describe.serial('hidden worker terminals: memory', () => {
         const ws = (f: (m: (typeof ms)[number]) => boolean): number => ms.filter(f).reduce((a, m) => a + m.ws, 0)
         runs.push({
           main: ws((m) => m.type === 'Browser'),
-          ptyHost: ws((m) => m.type === 'Utility' && m.serviceName === 'termpolis-pty'),
-          answerHost: ws((m) => m.type === 'Utility' && m.serviceName === 'termpolis-answers'),
+          ptyHost: ws((m) => isUtility(m, 'termpolis-pty')),
+          answerHost: ws((m) => isUtility(m, 'termpolis-answers')),
         })
         await page.waitForTimeout(1000)
       }
@@ -84,5 +84,12 @@ test.describe.serial('hidden worker terminals: memory', () => {
     }
     console.log(`[termquery memory] ${JSON.stringify(line)}`)
     expect(ids.length).toBe(WORKERS)
+    // The host this build answers queries in is measured, not read as 0: the pty host on Windows, and on macOS and
+    // Linux the answer host when the build has one (head; base has none). The same spec runs at base and head.
+    const host = process.platform === 'win32' ? 'ptyHost' : fs.existsSync(path.resolve('out/main/answerHost.js')) ? 'answerHost' : null
+    if (host) {
+      expect(before[host], `${host} working set before`).toBeGreaterThan(0)
+      expect(after[host], `${host} working set after`).toBeGreaterThan(0)
+    }
   })
 })
