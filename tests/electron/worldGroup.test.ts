@@ -801,13 +801,26 @@ describe('groupProject', () => {
     })
 
     it('merges the smallest building into its most-connected neighbour, else its nearest in path order', () => {
-      const g = groupProject(s, bounds, { maxBuildings: 9 })
+      // The merge stage alone (capMoves: [] skips the cap repair).
+      const g = groupProject(s, bounds, { maxBuildings: 9, capMoves: [] })
       checkInvariants(g, s.files)
       expect(g.buildings).toHaveLength(9)
       // a1 has no same-district neighbour: it joins a2, the next building in path order.
       expect(together(g, 'src/m/a1.ts', 'src/m/a2.ts')).toBe(true)
       // b links to the c and d clusters equally: the first in path order wins.
       expect(together(g, 'src/m/b.ts', 'src/m/c1.ts')).toBe(true)
+      expect(together(g, 'src/m/b.ts', 'src/m/d1.ts')).toBe(false)
+    })
+
+    it('the cap repair then moves a2 out, so a1 is no longer buried (ls11)', () => {
+      // Every file here is a name family of one, and on a project under 180 files a family of one is a lead (rule R,
+      // rmin 1). a1 and a2 bury each other (one of two each, no lead); moving a2 to b's building leaves a1 alone and
+      // ends one failing anchor fewer, the same number of buildings.
+      const g = groupProject(s, bounds, { maxBuildings: 9 })
+      checkInvariants(g, s.files)
+      expect(g.buildings).toHaveLength(9)
+      expect(home(g, 'src/m/a1.ts').members).toEqual(['src/m/a1.ts'])
+      expect(home(g, 'src/m/a2.ts').members).toEqual(['src/m/a2.ts', 'src/m/b.ts', 'src/m/c1.ts', 'src/m/c2.ts'])
       expect(together(g, 'src/m/b.ts', 'src/m/d1.ts')).toBe(false)
     })
 
@@ -980,27 +993,40 @@ describe('groupProject', () => {
   })
 
   describe('building cap targets', () => {
+    const dense = snap({
+      'src/m/a.ts': ['./big1', './big2', './small'],
+      'src/m/big1.ts': ['./big2', './big3', './big4'],
+      'src/m/big2.ts': ['./big1', './big3', './big4'],
+      'src/m/big3.ts': ['./big1', './big2', './big4'],
+      'src/m/big4.ts': ['./big1', './big2', './big3'],
+      'src/m/small.ts': ['./smallb'],
+      'src/m/smallb.ts': ['./small']
+    })
+
     it('prefers the densest link over the heaviest one', () => {
-      const s = snap({
-        'src/m/a.ts': ['./big1', './big2', './small'],
-        'src/m/big1.ts': ['./big2', './big3', './big4'],
-        'src/m/big2.ts': ['./big1', './big3', './big4'],
-        'src/m/big3.ts': ['./big1', './big2', './big4'],
-        'src/m/big4.ts': ['./big1', './big2', './big3'],
-        'src/m/small.ts': ['./smallb'],
-        'src/m/smallb.ts': ['./small']
-      })
+      const s = dense
       const free = groupProject(s, [])
       expect(free.buildings).toHaveLength(3)
       // a links twice to the four-file cluster (2/4) and once to the pair (1/2): a tie on density,
-      // broken by path order, so a joins big1's building.
-      const g = groupProject(s, [], { maxBuildings: 2 })
+      // broken by path order, so the merge stage (capMoves: [] skips the cap repair) puts a in big1's building.
+      const merge = { maxBuildings: 2, capMoves: [] }
+      const g = groupProject(s, [], merge)
       checkInvariants(g, s.files)
       expect(home(g, 'src/m/a.ts').id).toBe(home(g, 'src/m/big1.ts').id)
       const t = snap({ ...s.fileImports, 'src/m/a.ts': ['./big1', './small', './smallb'] })
-      const g2 = groupProject(t, [], { maxBuildings: 2 })
+      const g2 = groupProject(t, [], merge)
       // Now 1/4 against 2/2: the pair is denser although the cluster is bigger.
       expect(home(g2, 'src/m/a.ts').id).toBe(home(g2, 'src/m/small.ts').id)
+    })
+
+    it('the cap repair then gives a back its own building (ls11)', () => {
+      // Every file is a name family of one, a lead on a project this small (rule R, rmin 1). a is buried in big's
+      // building (one of five), and with two buildings the only way to free it is to move the big cluster to the pair.
+      const g = groupProject(dense, [], { maxBuildings: 2 })
+      checkInvariants(g, dense.files)
+      expect(home(g, 'src/m/a.ts').members).toEqual(['src/m/a.ts'])
+      expect(home(g, 'src/m/big1.ts').id).toBe(home(g, 'src/m/small.ts').id)
+      expect(g.cap?.moves).toEqual([[1, 2]])
     })
 
     it('over the cap, a mixed building gives way before a named module of the same size', () => {
@@ -1236,14 +1262,18 @@ describe('groupProject', () => {
       expect([churn(g, g2), churn(g2, g)]).toEqual([1, 1])
     })
 
-    it('breaks an exact tie toward the wave hub where the code would be buried: the hub holds 15 (GROUPCAP-3)', () => {
-      // Two links from the leaf's second file tie the wave with the code. The leaf joins the hub, where the wave family
-      // still leads, rather than burying the code family; round 5's pass-over reached the same 15 by passing over links.
+    it('on an exact tie, the leaf goes where its own family still leads: the hub stays at 11 (ls11, the merge rule)', () => {
+      // Two links from the leaf's second file tie the wave with the code. In the hub the leaf would be 4 of 15 under the
+      // wave's 5; with the code and guard it leads 4 of 10 and names the building. GROUPCAP-3 sent it to the hub (15).
       const s = codexProject(7, 11, 2, 25, 4)
-      const g = groupProject(s, [], o)
-      checkInvariants(g, s.files)
-      expect([largest(g), hubOf(g).members.length]).toEqual([15, 15])
-      expect(hubOf(g).members).toEqual(expect.arrayContaining(['src/a/alpha0x0File.ts', 'src/a/zeta0File.ts']))
+      for (const g of [groupProject(s, [], o), groupProject(s, [], { ...o, capMoves: [] })]) {
+        checkInvariants(g, s.files)
+        expect([largest(g), hubOf(g).members.length]).toEqual([11, 11])
+        expect(hubOf(g).members).toContain('src/a/zeta0File.ts')
+        const leaf = home(g, 'src/a/alpha0x0File.ts')
+        expect([leaf.name, leaf.members.length]).toEqual(['alpha0x0File', 10])
+        expect(leaf.members).toEqual(expect.arrayContaining(['src/a/code0File0.ts', 'src/a/guard0x0File.ts']))
+      }
     })
 
     // GROUPCAP-3: the cap's exact-tie rule and the name pass. A one-district fixture in a big folder (families by leading
@@ -1268,25 +1298,30 @@ describe('groupProject', () => {
     const where = (g: Grouping, f: string): string => `${home(g, f).name}(${home(g, f).members.length})`
 
     it('on an exact tie, a popped building goes where it buries no leading family (GROUPCAP-3, the f0af shape)', () => {
-      // tango leads its 7 (3 of 7, every other family one file). bee ties tango and cliff at one link each; the plan's
-      // rule takes the smaller, tango, and buries it (3 of 11, named after bee). Cliff keeps its lead with bee in it.
+      // tango leads its 7 (3 of 7, every other family one file). bee ties tango and cliff at one link each; the merge
+      // stage takes the smaller, tango, and buries it (3 of 11, named after bee). The cap repair moves bee to cliff, which
+      // keeps its lead with bee in it (8 of 12).
       const s = tieProject()
+      expect(where(groupProject(s, [], { ...two, capMoves: [] }), 'src/a/bee/kiwi.ts')).toBe('kiwi(11)')
       const g = groupProject(s, [], two)
       checkInvariants(g, s.files)
       expect(where(g, 'src/a/bee/kiwi.ts')).toBe('cliffAx(12)')
       expect(where(g, 'src/a/tangoAlpha.ts')).toBe('tangoAlpha(7)')
     })
 
-    it("pin: a lead within one file of the edge is no part, so the tie goes the plan's way (GROUPCAP-3)", () => {
-      // 3*c1 >= |x|+2: tango holds 3 of 8, which one more file would tip, so the smaller tied building takes bee.
-      expect(where(groupProject(tieProject({ singles: 5 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(12)')
-      // c1 >= c2+2: tango holds 3 of 7 but pecan holds 2, which one more file would tie.
-      expect(where(groupProject(tieProject({ singles: 2, pair: 2 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(11)')
-    })
-
-    it('pin: a near tie is no tie, so the denser link wins as the plan says (GROUPCAP-3)', () => {
-      // bee has two links to tango and one to cliff: tango is the only top-weight candidate, so nothing is passed over.
-      expect(where(groupProject(tieProject({ beeToTango: 2 }), [], two), 'src/a/bee/kiwi.ts')).toBe('kiwi(11)')
+    it("pin: the merge stage sends bee the plan's way, and the cap repair moves it to cliff (ls11)", () => {
+      // bee leads no family of its own, so the merge rule keeps the plan's pick: the smaller tied building (tango with its
+      // singles), or the denser link (two to tango). tango is then buried there (3 of 11 or 12), and the repair moves bee to
+      // cliff, where cliff still leads (8 of 12). GROUPCAP-3's near-tie pins (a lead within one file of the edge, a near
+      // tie) were merge-stage rules; under ls11 the repair decides these.
+      const merge = { ...two, capMoves: [] }
+      for (const [opts, m] of [[{ singles: 5 }, 'kiwi(12)'], [{ singles: 2, pair: 2 }, 'kiwi(11)'], [{ beeToTango: 2 }, 'kiwi(11)']] as const) {
+        const s = tieProject(opts)
+        expect(where(groupProject(s, [], merge), 'src/a/bee/kiwi.ts')).toBe(m)
+        const g = groupProject(s, [], two)
+        checkInvariants(g, s.files)
+        expect(where(g, 'src/a/bee/kiwi.ts')).toBe('cliffAx(12)')
+      }
     })
 
     // One building, a clique of `names` in a big folder (filled by a zulu family of 16), and the first name imported
@@ -1343,14 +1378,18 @@ describe('groupProject', () => {
       return a.buildings.filter((x) => x.members.some((m) => common.has(m) && inB.get(m) !== key(x))).length
     }
 
-    it('known case: unrelated files touch 6 buildings of edge seed 260, one over the bar of 5 (GROUPCAP-3 characterization)', () => {
-      // Edge sizes: most name families of 4 to 6 files. A building with a 4 of 10 lead pops and ties a 5 of 10 lead with
-      // a building of none; the tie rule sends it to the latter, and the 5 of 10 pops next anyway. The unrelated files
-      // make that building a part, so the divert goes away. The plan's rule touches 3 here. Pinned so it cannot grow.
+    it('known case: unrelated files touch at most 5 buildings of edge seed 260, the bar (ls11 characterization)', () => {
+      // Edge sizes: most name families of 4 to 6 files. GROUPCAP-3's tie rule touched 6 here, one over the bar of 5; the
+      // merge rule alone touches 0 to 2. The cap repair moves atoms to unbury leads, and a new clique changes which
+      // moves pay, so it touches up to 5. Pinned so it cannot grow.
       const s = randomProject(260, (r, int) => (r() < 0.8 ? 4 + int(3) : 3 + int(18)))
       expect(s.files).toHaveLength(924)
-      const g = groupProject(s, [], o)
-      expect([3, 6, 10, 16].map((k) => touched(g, groupProject(unrelated(s, 260, k), [], o), s.files))).toEqual([6, 6, 0, 2])
+      const at = (opts: typeof o & { capMoves?: [number, number][] }): number[] => {
+        const g = groupProject(s, [], opts)
+        return [3, 6, 10, 16].map((k) => touched(g, groupProject(unrelated(s, 260, k), [], opts), s.files))
+      }
+      expect(at({ ...o, capMoves: [] })).toEqual([0, 0, 2, 2])
+      expect(at(o)).toEqual([0, 4, 5, 5])
     })
 
     it('names a building after its code before a type declaration, as after a test (review R3-m1)', () => {
@@ -1540,9 +1579,15 @@ describe('how a building grew', () => {
   })
 
   it('a cap-folded building counts the buildings folded into it, and the cap', () => {
+    // The merge stage alone (capMoves: [] skips the cap repair): a1 has no same-district neighbour and joins a2, the next
+    // building in path order.
+    const m = groupProject(s, bounds, { maxBuildings: 9, capMoves: [] })
+    expect(home(m, 'src/m/a2.ts').growth).toEqual({ start: 'file', seed: 'src/m/a2.ts', merged: 0, mergedFiles: 0, folded: 1, cap: 9 })
+    // The cap repair then moves a2 (the root of a1's building) to b's: a1, left alone, reports its own start, and b's
+    // building counts a2, which it took, as one more building folded into it.
     const g = groupProject(s, bounds, { maxBuildings: 9 })
-    // a1 has no same-district neighbour and joins a2, the next building in path order.
-    expect(home(g, 'src/m/a2.ts').growth).toEqual({ start: 'file', seed: 'src/m/a2.ts', merged: 0, mergedFiles: 0, folded: 1, cap: 9 })
+    expect(home(g, 'src/m/a1.ts').growth).toEqual({ start: 'file', seed: 'src/m/a1.ts', merged: 0, mergedFiles: 0, folded: 0, cap: 9 })
+    expect(home(g, 'src/m/a2.ts').growth).toEqual({ start: 'file', seed: 'src/m/c1.ts', merged: 0, mergedFiles: 1, folded: 2, cap: 9 })
     const g2 = groupProject(s, bounds, { maxBuildings: 2 })
     // Everything in src/m ends in pa's building at the last.
     expect(home(g2, 'src/m/a1.ts').growth).toEqual({ start: 'process', seed: 'pa', merged: 0, mergedFiles: 0, reached: 0, inFolder: 0, folded: 9, cap: 2 })
