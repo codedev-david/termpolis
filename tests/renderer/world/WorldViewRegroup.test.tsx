@@ -202,4 +202,44 @@ describe('a regrouped world orphans no saved view and no evidence chip (ls11, ru
     await settle()
     expect(v.apply.mock.calls).toEqual([[{ type: 'openCard', id: 'b1>b6' }], [{ type: 'highlight', ids: ['b1>b6'] }]])
   })
+
+  it('a regroup that comes while a tour plays (no answer running) waits for the tour, then loads in place', async () => {
+    const a = first()
+    const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    const br = bridge([a, b])
+    await mount()
+    const v = viewer()
+    act(() => { v.opts.onTourStop?.({ n: 1, of: 2, caption: 'The app.' }) })
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(1)
+    // The next stop is no end: the regroup still waits.
+    act(() => { v.opts.onTourStop?.({ n: 2, of: 2, caption: 'The store.' }) })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(1)
+    act(() => { v.opts.onTourStop?.(null) })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(2)
+    expect(v.load).toHaveBeenLastCalledWith(b, { animateFrom: a, regrouped: true })
+  })
+
+  it("on the 2D map a regroup moves the open card to the part that took its building's files; a card whose part stays keeps it", async () => {
+    const a = first()
+    const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    const c = { ...JSON.parse(JSON.stringify(b)) as WorldDoc, generatedAt: b.generatedAt + 1 }
+    c.buildings.find((x) => x.id === 'b1')!.name = 'Desk app'
+    const br = bridge([a, b, c])
+    await mount()
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    fireEvent.click(screen.getByTestId('world-fallback').querySelector('svg rect[data-id="b2"]') as Element)
+    const card = () => screen.queryByTestId('world-card')
+    expect(card()).toHaveTextContent('Memory host')
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(card()).toHaveTextContent('Memory store')
+    // b5 is still there in the next regroup: the card stays on it.
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(card()).toHaveTextContent('Memory store')
+  })
 })

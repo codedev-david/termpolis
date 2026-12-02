@@ -107,12 +107,14 @@ function gate() {
 function setup(extra: Partial<WorldHostDeps> = {}) {
   const store = stagedStore()
   const g = gate()
-  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false, yields: 0 }
+  const world = { hash: 'h1', first: [[0, 1]] as CapMove[], solved: [[1, 0]] as CapMove[], slices: 2, capless: false, yields: 0, askOnRegroup: false }
   const events: string[] = []
   const compiles: StagedInput[] = []
-  const compileStaged = async (input: StagedInput): Promise<{ doc: WorldDoc; cache: StageCache }> => {
+  const compileStaged = async (input: StagedInput, d?: { label?: { llm?: ((p: string) => Promise<string | null>) | null } }): Promise<{ doc: WorldDoc; cache: StageCache }> => {
     compiles.push(input)
     events.push(`compile ${input.projectKey}${input.capMoves ? ' moves' : ''}`)
+    // A regroup's new building the label cache lacks: the compile asks the model it was given.
+    if (world.askOnRegroup && input.capMoves) events.push(`asked ${await d?.label?.llm?.('name this building')}`)
     // compile.ts applies capMoves only to the structure they were solved for.
     const applied = input.capMoves !== undefined && input.cache?.structureHash === world.hash
     const base = input.previous ?? doc(input.projectKey)
@@ -296,6 +298,30 @@ describe('the building-cap post-pass (ls11)', () => {
     expect(s.world.yields).toBe(1)
     expect(s.store.saves).toHaveLength(2)
     expect(s.updated().filter((m) => m.kind === 'updated' && m.regrouped === true)).toHaveLength(0)
+  })
+
+  it('a regroup under labelling asks no model: it is saved at once, then a labelled run follows it', async () => {
+    const s = setup()
+    s.world.askOnRegroup = true
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: true })
+    await s.compile('k1')
+    await s.g.settle()
+    expect(s.events.slice(0, 4)).toEqual(['compile k1', 'solve k1', 'compile k1 moves', 'asked null'])
+    expect(s.updated('k1')[1]).toEqual({ kind: 'updated', projectKey: 'k1', regrouped: true })
+    // The labelled run compiles the regrouped world again, after it was saved.
+    expect(s.events[4]).toBe('compile k1')
+    expect(s.compiles[2].previous).toBe(s.store.saves[1])
+  })
+
+  it('a world opened whose stage cache cannot be read answers all the same, and starts no pass', async () => {
+    const s = setup()
+    await s.send({ kind: 'init', userDataPath: '/ud', labelling: false })
+    s.store.docs.set('k4', doc('k4'))
+    s.store.loadStages = async () => { throw new Error('disk said no') }
+    await s.call('get', ['k4', { provisional: true }])
+    await s.g.settle()
+    expect(s.out.find((m) => m.kind === 'result')).toMatchObject({ ok: true, result: s.store.docs.get('k4') })
+    expect(s.refineSteps).not.toHaveBeenCalled()
   })
 
   it('a world with nothing to repair asks for no pass, on its save or on open', async () => {

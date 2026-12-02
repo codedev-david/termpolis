@@ -57,8 +57,8 @@
   {
     "id": "ls11-cg-off",
     "file": "src/main/world/refine.ts",
-    "find": "CLG = nbG",
-    "replace": "CLG = null",
+    "find": "    RA.forEach((a, i) => { for (const y of req(clg.get(a))) { const yi = idx.get(y); if (yi !== undefined) nbr[i].add(yi) } })\n",
+    "replace": "    void clg\n    RA.forEach((a, i) => { for (const [o] of adj[a]) { const oi = idx.get(o); if (oi !== undefined) nbr[i].add(oi) } })\n    const byD = new Map<number, number[]>()\n    RA.forEach((a, i) => { let q = byD.get(dist[a]); if (!q) { q = []; byD.set(dist[a], q) } q.push(i) })\n    byD.forEach((seq) => { for (let j = 1; j < seq.length; j++) { nbr[seq[j - 1]].add(seq[j]); nbr[seq[j]].add(seq[j - 1]) } })\n",
     "tests": [
       "tests/electron/ls11Tie.test.ts",
       "-t",
