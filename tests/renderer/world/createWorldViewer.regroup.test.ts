@@ -158,7 +158,8 @@ describe('load with regrouped', () => {
     const a = before()
     const { viewer, r, at } = setup(a)
     at('pointerdown')
-    r.draw.mockClear()
+    // The first load flew to the overview; only what the regrouped load does counts.
+    for (const f of [r.draw, ...moving(r)]) f.mockClear()
     viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
     expect(r.draw).not.toHaveBeenCalled()
     at('pointermove', { buttons: 1 }) // still dragging
