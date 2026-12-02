@@ -24,7 +24,8 @@ function filesUnder(rel: string, ext: RegExp): string[] {
 
 /** The lines of one job in a workflow: from its key to the next job's. */
 function job(yml: string, name: string): string {
-  const lines = yml.split('\n')
+  // A Windows checkout has CRLF line ends, so a line is matched without its \r.
+  const lines = yml.split(/\r?\n/)
   const start = lines.indexOf(`  ${name}:`)
   expect(start, `no job ${name}`).toBeGreaterThan(-1)
   const end = lines.findIndex((l, i) => i > start && /^ {2}[A-Za-z0-9_-]+:\s*$/.test(l))
