@@ -471,6 +471,7 @@ contextBridge.exposeInMainWorld('termpolisTestFlags', {
   timing: process.env.TERMPOLIS_TEST_TIMING === '1',
   promptTrace: process.env.TERMPOLIS_TEST_PROMPT_TRACE === '1',
   worldProbe: process.env.TERMPOLIS_TEST_WORLD_PROBE === '1',
+  echoNudgeProbe: process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE === '1',
   // Only in a test run: it holds the first load of the Lumopolis chunk forever (OF-3).
   worldHang: process.env.NODE_ENV === 'test' && process.env.TERMPOLIS_TEST_WORLD_HANG === '1',
 })
