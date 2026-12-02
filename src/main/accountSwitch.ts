@@ -607,7 +607,8 @@ function boxShows(l: Look, text: string): boolean {
 /** The agent's box holds exactly `text` and nothing else (HOLD-C R8 H8-6): its first row the glyph and `text`, every other row
  *  blank. */
 function boxHoldsExactly(l: Look, text: string): boolean {
-  const rows = l.box >= 0 ? inputBoxRows(l.lines) : null
+  // No box (l.box -1) is no rows: inputBoxRows reads the same row l.box was read from.
+  const rows = inputBoxRows(l.lines)
   // A screen shows no blanks at either end of what is typed (the probe ends in one): only the text between is compared.
   const shown = text.trim()
   if (!rows || shown === '') return false
