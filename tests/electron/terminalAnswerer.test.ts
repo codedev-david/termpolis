@@ -11,13 +11,14 @@ import {
 import { colorReply, resolvePalette } from '../../src/shared/terminalQueries'
 
 // Every headless screen's options as the model built it: what the scrollback pin reads. Otherwise the real xterm.
-const headless = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }))
+const headless = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>>, terms: [] as unknown[] }))
 vi.mock('@xterm/headless', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xterm/headless')>()
   class Recorded extends actual.Terminal {
     constructor(opts?: ConstructorParameters<typeof actual.Terminal>[0]) {
       super(opts)
       headless.options.push({ ...(opts ?? {}) })
+      headless.terms.push(this)
     }
   }
   return { ...actual, Terminal: Recorded }
@@ -372,5 +373,89 @@ describe('terminalAnswerer: rebuilt from a snapshot', () => {
     b.dispose()
     await tick()
     expect(liveAnswerers()).toBe(before)
+  })
+})
+
+// Paced (TERMQUERY throughput): a model parses in pieces of at most 16K, round robin with the other models, so a query
+// in a quiet terminal is answered after at most a piece of a flooded one (answerPace.ts).
+describe('terminalAnswerer: parsed in pieces, round robin with the other models', () => {
+  const PIECE = 16 * 1024
+  type Parser = { parse(d: string, p?: unknown): unknown }
+  /** The sizes of every parse call the model made last gets from here on. */
+  const parses = (): number[] => {
+    const t = headless.terms.at(-1) as { _core: { _inputHandler: Parser } }
+    const ih = t._core._inputHandler
+    const orig = ih.parse.bind(ih)
+    const sizes: number[] = []
+    ih.parse = (d, p) => { sizes.push(d.length); return orig(d, p) }
+    return sizes
+  }
+  const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+
+  it('1 MiB fed at once is parsed whole, no call over 16K, and the query after it answered', async () => {
+    const { a, writes } = answerer()
+    const sizes = parses()
+    const flood = 'x'.repeat(1024 * 1024)
+    expect(await ask(a, writes, `${flood}${E}[H${E}[6n`)).toEqual([`${E}[1;1R`])
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(PIECE)
+    expect(sum(sizes)).toBe(flood.length + 7)
+  })
+
+  it('a query in a quiet model is answered after at most a piece of a flooded one', async () => {
+    const { a } = answerer()
+    const flooded = parses()
+    let atAnswer = -1
+    const got: string[] = []
+    const b = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { got.push(d); atAnswer = sum(flooded) } })
+    made.push(b)
+    a.feed('y'.repeat(1024 * 1024))
+    b.feed(`${E}[6n`)
+    await b.flushed()
+    expect(got).toEqual([`${E}[1;1R`])
+    expect(atAnswer).toBeGreaterThan(0)
+    expect(atAnswer).toBeLessThanOrEqual(PIECE)
+    await a.flushed()
+    expect(sum(flooded)).toBe(1024 * 1024)
+  })
+
+  it('a sequence and a surrogate pair cut between two pieces parse as if whole', async () => {
+    const { a, writes } = answerer()
+    // ESC [ ends the first piece, 3;5H starts the second.
+    expect(await ask(a, writes, `${E}[H${'x'.repeat(PIECE - 5)}${E}[3;5H${E}[6n`)).toEqual([`${E}[3;5R`])
+    // The emoji's high surrogate ends the first piece: 16376 x's leave the cursor at column 57 of the last row, and the
+    // emoji takes two cells.
+    expect(await ask(a, writes, `${E}[2J${E}[H${'x'.repeat(PIECE - 8)}\u{1F600}${E}[6n`)).toEqual([`${E}[24;59R`])
+  })
+
+  it('a query asked mid-flood, after the flooded model\'s first xterm slice, waits for at most one more piece of it', async () => {
+    const { a } = answerer()
+    const flooded = parses()
+    const total = 8 * 1024 * 1024 // more than xterm parses in one 12 ms slice on any runner
+    let atAnswer = -1
+    const got: string[] = []
+    const b = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { got.push(d); atAnswer = sum(flooded) } })
+    made.push(b)
+    a.feed('y'.repeat(total))
+    for (let i = 0; i < 10000 && sum(flooded) === 0; i++) await new Promise((r) => setImmediate(r))
+    const asked = sum(flooded) // A's slice is over: xterm yielded, holding A's next piece
+    expect(asked).toBeGreaterThan(0)
+    b.feed(`${E}[6n`)
+    await b.flushed()
+    expect(got).toEqual([`${E}[1;1R`])
+    expect(atAnswer - asked).toBeLessThanOrEqual(PIECE)
+    expect(atAnswer).toBeLessThan(total)
+    await a.flushed()
+    expect(sum(flooded)).toBe(total)
+  })
+
+  it('disposed mid-flood: at most the piece xterm held is parsed, and a flushed() asked before it resolves', async () => {
+    const { a } = answerer()
+    const sizes = parses()
+    a.feed('z'.repeat(1024 * 1024))
+    const done = a.flushed()
+    a.dispose()
+    await done
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sum(sizes)).toBeLessThanOrEqual(PIECE)
   })
 })
