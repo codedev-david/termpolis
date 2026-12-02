@@ -23,7 +23,7 @@ import { Terminal } from '@xterm/headless'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type AnswerPalette, type Rgb, colorReply, isAnswerPalette, resolvePalette, swallowsMouseDecset } from '../shared/terminalQueries'
 import { pacedWriter } from './answerPace'
-import { type TermSnapshot, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude } from './answerSnapshot'
+import { type TermSnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude, snapshotSteps } from './answerSnapshot'
 
 /** A model's whole state at one point of its terminal's stream. */
 export interface AnswererSnapshot {
@@ -187,14 +187,20 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
 
   if (restore) {
     // Muted, although nothing in it asks anything: the alternate screen if that is the active one, then the state set in.
-    // Today the mute changes nothing (the prelude is '' or ESC[?1047h, neither answered, and applySnapshot sets state
+    // Today the mute changes nothing (the prelude is '' or ESC[?1047h, neither answered, and snapshotSteps set state
     // without parsing), so the control mutant that drops it survives by design. It stays as a guard: a later prelude
     // that does draw an answer must not send it to the shell.
+    // Set in steps, each its own write callback, so a large screen is put back across xterm's slices, never in one block
+    // (answerSnapshot.ts, snapshotSteps); nothing is parsed between them, as all later output is written after.
     muted = true
-    tw.write(snapshotPrelude(restore.term), () => {
-      if (disposed) return
-      applySnapshot(term, restore.term)
-      muted = false
+    tw.write(snapshotPrelude(restore.term))
+    const steps = snapshotSteps(term, restore.term)
+    steps.forEach((step, i) => {
+      tw.write('', () => {
+        if (disposed) return
+        step()
+        if (i === steps.length - 1) muted = false
+      })
     })
   }
 

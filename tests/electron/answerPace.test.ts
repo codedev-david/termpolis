@@ -3,7 +3,7 @@
 // after it is parsed and before the next write is.
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { PIECE_CHARS, pacedWriter } from '../../src/main/answerPace'
+import { PIECE_CHARS, pacedWriter, setPaceYieldAlways } from '../../src/main/answerPace'
 
 /** What happened, in order: `name:chars` for each write xterm parses, and whatever a callback logs. */
 let log: string[] = []
@@ -42,6 +42,7 @@ const until = async (f: () => boolean): Promise<void> => {
 }
 
 afterEach(() => {
+  setPaceYieldAlways(false)
   log = []
   vi.restoreAllMocks()
 })
@@ -66,6 +67,32 @@ describe('answerPace', () => {
     await idle()
     expect(log).toEqual([`A:${PIECE_CHARS}`, `A:${PIECE_CHARS}`, 'A:100', 'done'])
     expect(a.x.slices).toBe(1) // no timer, and no round, between pieces
+  })
+
+  it('yield-always (main): a model alone waits a round between pieces, so the turn's other work runs between', async () => {
+    setPaceYieldAlways(true)
+    const a = writer('A')
+    a.write('x'.repeat(2 * PIECE_CHARS + 100), () => log.push('done'))
+    await idle()
+    expect(log).toEqual([`A:${PIECE_CHARS}`, `A:${PIECE_CHARS}`, 'A:100', 'done'])
+    expect(a.x.slices).toBe(3) // a round, then xterm's timer, between pieces
+    // An xterm that parses at once: one piece per round, never two in a turn.
+    log = []
+    const sync = pacedWriter((d, cb) => { log.push(`S:${d.length}`); cb() })
+    sync.write('y'.repeat(2 * PIECE_CHARS + 1), () => log.push('done'))
+    expect(log).toEqual([`S:${PIECE_CHARS}`])
+    await new Promise((r) => setImmediate(r))
+    expect(log).toEqual([`S:${PIECE_CHARS}`, `S:${PIECE_CHARS}`])
+    await new Promise((r) => setImmediate(r))
+    expect(log).toEqual([`S:${PIECE_CHARS}`, `S:${PIECE_CHARS}`, 'S:1', 'done'])
+    // off again: a lone model's pieces run on in one slice
+    setPaceYieldAlways(false)
+    log = []
+    const b = writer('B')
+    b.write('z'.repeat(2 * PIECE_CHARS), () => log.push('done'))
+    await idle()
+    expect(log).toEqual([`B:${PIECE_CHARS}`, `B:${PIECE_CHARS}`, 'done'])
+    expect(b.x.slices).toBe(1)
   })
 
   it('every model with work gets a piece before any gets a second, however many writes it has queued', async () => {

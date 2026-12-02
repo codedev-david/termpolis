@@ -147,6 +147,7 @@ import { proofView } from './agentProof'
 import { spawnTerminal, killTerminal, writeToTerminal, noteTerminalWritten, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
 import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
+import { inProcessAnswers } from './answerFallback'
 import { createAnswerHostTransport } from './answerHostTransport'
 import { primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
@@ -4604,7 +4605,8 @@ if (!gotTheLock) {
     }
     // TERMQUERY: the answer host, for the models of terminals whose pty is in this process. Linux and macOS: every
     // terminal, so it starts now. Windows: only a terminal opened without the pty host, so it starts with the first.
-    bootAnswerHost(() => createAnswerHostTransport(), process.platform)
+    // While no host is ready (starting, restarting, or given up on), this process answers itself (answerFallback.ts).
+    bootAnswerHost(() => createAnswerHostTransport(), process.platform, inProcessAnswers)
     // Warm the shell-PATH cache off-thread so the sync readers of it never fork a login shell.
     // No-op on Windows, where PATH is global and the sync version short-circuits anyway.
     void primeInteractiveShellPath()

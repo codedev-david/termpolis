@@ -7,7 +7,9 @@
 // behind them. Here a model holds at most one piece in xterm. When its piece is parsed (xterm's write callback) and
 // another model has work, its next piece waits for a round (a setImmediate), so the others' pieces, and the process's
 // messages, come first: a query in a quiet terminal is answered after at most one piece of each busy model. A model
-// with the process to itself hands its next piece from the callback, inside xterm's slice, and costs no timer.
+// with the process to itself hands its next piece from the callback, inside xterm's slice, and costs no timer; except in
+// main (the in-process fallback, setPaceYieldAlways), where every piece waits for a round, so the user's keys never wait
+// behind more than one piece.
 //
 // Only xterm's public write: xterm keeps a sequence or a surrogate pair cut between pieces, as it does one cut between
 // two writes, and waits on a parser handler that returns a promise.
@@ -44,6 +46,9 @@ interface Pacer {
 
 /** Models with output queued or a piece in xterm. */
 const busy = new Set<Pacer>()
+/** Every piece, even a lone model's, waits for a round (main's in-process fallback, answerHostClient.ts): there, xterm's
+ *  own slice (12 ms of parsing before it yields) would stand between the user's keys and their echo. */
+let yieldAlways = false
 /** Models waiting for the next round, in order. */
 let waitingRound: Pacer[] = []
 let scheduled = false
@@ -92,7 +97,7 @@ function done(p: Pacer): void {
   p.inFlight = null
   if (p.disposed) return
   if (p.q.length === 0) { busy.delete(p); return }
-  if (busy.size > 1) {
+  if (busy.size > 1 || yieldAlways) {
     p.waiting = true
     waitingRound.push(p)
     if (!scheduled) {
@@ -113,6 +118,11 @@ function round(): void {
     // Nothing in xterm while it waits (write() holds back); disposed, its queue is empty.
     if (p.q.length > 0) send(p)
   }
+}
+
+/** Whether every piece waits for a round, a lone model's too: on in main, which has the user's keys to echo. */
+export function setPaceYieldAlways(on: boolean): void {
+  yieldAlways = on === true
 }
 
 /** A model's way to its xterm. */
