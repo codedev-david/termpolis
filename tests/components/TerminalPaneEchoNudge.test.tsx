@@ -61,7 +61,7 @@ const mocks = vi.hoisted(() => {
     mockEchoAttach: vi.fn(),
     // The echo nudge, as a recording fake.
     mockNudgeCreate: vi.fn(),
-    mockNudge: { keyDown: vi.fn(), data: vi.fn(), beforeWrite: vi.fn(), fired: 0 },
+    mockNudge: { keyDown: vi.fn(), data: vi.fn(), beforeWrite: vi.fn(), calls: 0, missing: 0, failed: 0 },
     mockEchoPane: {
       write: vi.fn(),
       tap: vi.fn((fn: (data: string) => void) => fn),
