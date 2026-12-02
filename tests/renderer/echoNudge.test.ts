@@ -321,6 +321,30 @@ describe('echoNudge: one synchronous parse per real key, and only for a small ch
     expect(ft.buffer.calls).toBe(1)
   })
 
+  it('by default the clock really is performance.now: a write 251 ms after the key gets no nudge, one 250 ms after does', () => {
+    let t = 1_000
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => t)
+    try {
+      const late = fakeTerm()
+      const n1 = createEchoNudge(late, { isTrusted: () => true })
+      n1.keyDown(new KeyboardEvent('keydown', { key: 'a' }))
+      n1.data('a')
+      t = 1_251
+      n1.beforeWrite('a')
+      expect(late.buffer.calls).toBe(0)
+      t = 2_000
+      const onTime = fakeTerm()
+      const n2 = createEchoNudge(onTime, { isTrusted: () => true })
+      n2.keyDown(new KeyboardEvent('keydown', { key: 'a' }))
+      n2.data('a')
+      t = 2_250
+      n2.beforeWrite('a')
+      expect(onTime.buffer.calls).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it("the switch: localStorage 'termpolis.echoNudge' = '0' stops it, read at each write, and the credit waits", () => {
     const ft = fakeTerm()
     const nudge = createEchoNudge(ft, { now: () => 0, isTrusted: () => true })
