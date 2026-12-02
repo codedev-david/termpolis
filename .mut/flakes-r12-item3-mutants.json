@@ -1,0 +1,145 @@
+[
+  {
+    "id": "cg3-gate-ignored",
+    "find": "if (!opts?.force && !compactionMayBeWorthwhile())",
+    "replace": "if (!opts?.force && false)",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "declines a mostly-live shard WITHOUT a single read"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-estimate-inverted",
+    "find": "return (ownShardAddIds.size - liveOwn) / ownShardAddIds.size >= COMPACT_DEAD_ADD_RATIO",
+    "replace": "return (ownShardAddIds.size - liveOwn) / ownShardAddIds.size < COMPACT_DEAD_ADD_RATIO",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "the estimate says NO for a healthy store"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-dead-line-trigger-off",
+    "find": "if (estimatedDeadRatio >= COMPACT_DEAD_RATIO) return true",
+    "replace": "if (estimatedDeadRatio > 1) return true",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "says YES once reinforce churn outweighs the entries"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-estimate-always-no",
+    "find": "  if (ownShardLines < COMPACT_MIN_LINES) return false",
+    "replace": "  if (ownShardLines >= 0) return false",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction is LOSSLESS"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-compaction-drops-notes",
+    "find": "if (e) yield emit(serializeEntry(e)) }",
+    "replace": "if (e && e.kind !== 'note') yield emit(serializeEntry(e)) }",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction is LOSSLESS"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-force-ignored",
+    "find": "if (!opts?.force && !compactionMayBeWorthwhile())",
+    "replace": "if (!compactionMayBeWorthwhile())",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "force: true still bypasses the gate entirely"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-dead-add-0.35",
+    "find": "const COMPACT_DEAD_ADD_RATIO = 0.15",
+    "replace": "const COMPACT_DEAD_ADD_RATIO = 0.35",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "says YES to a store that is a quarter dead"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-dead-add-0.05",
+    "find": "const COMPACT_DEAD_ADD_RATIO = 0.15",
+    "replace": "const COMPACT_DEAD_ADD_RATIO = 0.05",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "still declines the ordinary churn of a healthy store"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-durable-estimate-always-no",
+    "find": "  if (ownShardLines < COMPACT_MIN_LINES) return false",
+    "replace": "  if (ownShardLines >= 0) return false",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction keeps every decision, fact and result byte for byte"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-fsync-kinds-empty",
+    "find": "const FSYNC_KINDS = new Set<MemoryEntry['kind']>(['decision', 'fact', 'result'])",
+    "replace": "const FSYNC_KINDS = new Set<MemoryEntry['kind']>([])",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction keeps every decision, fact and result byte for byte"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-fsync-kinds-note",
+    "find": "const FSYNC_KINDS = new Set<MemoryEntry['kind']>(['decision', 'fact', 'result'])",
+    "replace": "const FSYNC_KINDS = new Set<MemoryEntry['kind']>(['decision', 'fact', 'result', 'note'])",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction keeps every decision, fact and result byte for byte"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-compaction-drops-decisions",
+    "find": "if (e) yield emit(serializeEntry(e)) }",
+    "replace": "if (e && e.kind !== 'decision') yield emit(serializeEntry(e)) }",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction keeps every decision, fact and result byte for byte"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  },
+  {
+    "id": "cg3-compaction-rewrites-bytes",
+    "find": "if (e) yield emit(serializeEntry(e)) }",
+    "replace": "if (e) yield emit(serializeEntry(e).replace('\"kind\":', '\"kind\" :')) }",
+    "tests": [
+      "tests/electron/compactionGate.test.ts",
+      "-t",
+      "compaction keeps every decision, fact and result byte for byte"
+    ],
+    "file": "src/main/swarmMemory.ts"
+  }
+]
