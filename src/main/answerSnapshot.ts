@@ -232,6 +232,8 @@ function bufferOf(term: Terminal, b: BufferLike, which: 'normal' | 'alternate'):
     out.push({ wrapped: line.isWrapped, runs })
   }
   const tabs = Object.keys(b.tabs).map(Number)
+  // Already ascending (integer keys of a plain object come back in numeric order), so the control mutant that drops
+  // this survives by design; it stays in case xterm's tabs ever stop being a plain object.
   tabs.sort((a, c) => a - c)
   return {
     rows: out,
