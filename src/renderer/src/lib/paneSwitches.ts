@@ -49,6 +49,12 @@ export const SWITCH_DATA_ROUTING = 'termpolis.dataRouting'
  */
 export const SWITCH_PANE_EFFECTS = 'termpolis.paneEffects'
 
+/**
+ * Echo nudge (MACTYPE): '0' leaves every write to xterm's own scheduling, as before, instead of giving each real key's
+ * echo its one synchronous parse (echoNudge.ts). Read at each write, not when the pane mounts.
+ */
+export const SWITCH_ECHO_NUDGE = 'termpolis.echoNudge'
+
 export function switchEnabled(key: string): boolean {
   try {
     return window.localStorage.getItem(key) !== '0'
