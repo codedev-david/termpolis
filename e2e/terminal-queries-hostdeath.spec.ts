@@ -84,9 +84,11 @@ process.stdin.on('data', (d) => {
   }
 })
 const ask = (label, query) => new Promise((resolve) => {
-  pending = (r) => { st.replies.push(label + ' ' + r); resolve(r) }
+  const p = (r) => { st.replies.push(label + ' ' + r); resolve(r) }
+  pending = p
   process.stdout.write(query)
-  setTimeout(() => { if (pending) { pending = null; st.replies.push(label + ' none'); resolve('none') } }, 5000)
+  // Only this query's own timeout: an earlier query's timer must not drop a later query's waiter.
+  setTimeout(() => { if (pending === p) { pending = null; st.replies.push(label + ' none'); resolve('none') } }, 5000)
 })
 const go = () => new Promise((resolve) => {
   if (goes > used) { used++; resolve(); return }

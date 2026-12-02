@@ -37,9 +37,12 @@ process.stdin.on('data', (d) => {
 })
 const ask = () => new Promise((resolve) => {
   const t0 = Date.now()
-  waiting = () => resolve(Date.now() - t0)
+  const w = () => resolve(Date.now() - t0)
+  waiting = w
   process.stdout.write('\\x1b[6n')
-  setTimeout(() => { if (waiting) { waiting = null; resolve(-1) } }, 3000)
+  // Only this query's own timeout. An earlier query's timer, firing while this one is in flight, once dropped this
+  // query's waiter: its answer was ignored, and the asker waited forever.
+  setTimeout(() => { if (waiting === w) { waiting = null; resolve(-1) } }, 3000)
 })
 ;(async () => {
   process.stdout.write('ASK' + 'ER-READY\\r\\n')
