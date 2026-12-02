@@ -760,10 +760,11 @@ describe('answer host client: output held a moment, a query sent at once', () =>
     }
   })
 
-  it('output that only looks like a query waits: SGR, an OSC title, a colour set, a DECRQSS or OSC query not yet ended', () => {
+  it('output that only looks like a query waits: SGR, an OSC title, a colour set, a DECRQSS or OSC query not yet ended, an OSC query the model does not answer', () => {
     ready()
     const { s } = sink()
-    for (const c of [`${E}[31mred`, `${E}]0;title\x07`, `${E}]11;rgb:00/00/00\x07`, `${E}P$qm`, `${E}]11;?`, 'cnp $q ?', `${E}[2J`]) {
+    for (const c of [`${E}[31mred`, `${E}]0;title\x07`, `${E}]11;rgb:00/00/00\x07`, `${E}P$qm`, `${E}]11;?`, 'cnp $q ?', `${E}[2J`,
+      `${E}]52;c;?\x07`, `${E}]13;?${E}\\`, `${E}]104;?\x07`]) {
       s.feed(c)
     }
     expect(dataPosts(made[0])).toEqual([])
