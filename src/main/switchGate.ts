@@ -82,6 +82,9 @@ export interface SwitchGate {
   readonly left: string
 }
 
+/** What typing into an agent's box needs of a gate (accountSwitch.ts typeIntoBox): its writes, and what they left there. */
+export type BoxGate = Pick<SwitchGate, 'write' | 'left'>
+
 /** What a switch's lease says to the gate (accountSwitch.ts Lease): whether it is still held, the deadline past which nothing is typed,
  *  and the count of keys written under it, which the gate adds to. */
 export interface GateLease {
