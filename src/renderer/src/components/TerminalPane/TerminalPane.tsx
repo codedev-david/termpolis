@@ -1111,6 +1111,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         if (rec.list.length < 8000) rec.list.push(e)
         ohWrite(data, () => {
           e[2] = ohWall()
+          // MACTYPE diagnosis 5: the parse on the trace's clock (blink.user_timing).
+          try { performance.mark(`diag5-p-${e[2].toFixed(1)}`) } catch { /* no marks */ }
           requestAnimationFrame(() => { e[4] = ohWall() })
           cb?.()
         })

@@ -1,4 +1,11 @@
 /**
+ * MACTYPE diagnosis 5 (wip/mactype-diag5 only, never for landing). Diagnosis 4's free-still typing run, with two
+ * changes. Each launch is GL (the SwiftShader flags every diagnosis used) or NOGL (launchWorldApp's noWebGL:
+ * --disable-gpu --disable-software-rasterizer, so no GPU-process GL and CPU raster), in a Latin square over launch
+ * position. Every launch also records a Chromium trace from main (contentTracing) around its typing window, saved
+ * under test-results/diag5-traces/. The page marks each keydown, and each xterm parse, with its wall time in the mark's
+ * name, so the trace's clock maps onto the stamps below. Rules: progress.md, 2026-12-02 "MACTYPE diag5".
+ *
  * OPENHANG diagnosis 4 (wip/openhang-diag4 only, never for landing). Diagnosis 3 (46931386132) found the macOS typing
  * holds in xterm's write buffer and frames: Chromium deferred timers, MessageChannel and rAF together while input and
  * IPC ran in about 1 ms, the pattern of background throttling (window hidden, unfocused or occluded, or App Nap).
@@ -12,9 +19,9 @@
  * over its interval) or ENV (with the states that were off), and fast keys are counted the same way.
  */
 import { spawn, type ChildProcess } from 'child_process'
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'fs'
+import { cpus, tmpdir } from 'os'
+import { join, resolve as resolvePath } from 'path'
 import { test, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
@@ -35,12 +42,21 @@ const ARMS: Arm[] = [
   { stuck: false, remount: true, name: 'free-remount' },
   { stuck: false, remount: false, name: 'free-still' },
 ]
-type Cond = Arm & { fix: boolean; label: string }
-const cond = (a: number): Cond => ({ ...ARMS[a], fix: false, label: `${ARMS[a].name}-off` })
+type Cond = Arm & { fix: boolean; label: string; nogl: boolean }
+const cond = (a: number, nogl = false): Cond => ({ ...ARMS[a], fix: false, nogl, label: `${ARMS[a].name}-${nogl ? 'nogl' : 'gl'}` })
 // The 4 runs of a test: each arm once, fast path off. Row r is the arm order shifted by r, so each arm runs in each
 // position once across the 4 tests.
 // A/B variant (OPENHANG landing, clause (x)): every run is free-still, 4 per test, at base main and at the chain.
-const ORDERS = [0, 1, 2, 3].map(() => [0, 1, 2, 3].map(() => cond(3)))
+// Diagnosis 5: free-still only, GL (G) or NOGL (N) by row: GNGN, NGNG, GNNG, NGGN, so each position has 2 of each per
+// copy (the soak runs 2 copies: 16 launches per arm, each arm 4 times at each position).
+const ORDERS = ['GNGN', 'NGNG', 'GNNG', 'NGGN'].map((row) => row.split('').map((a) => cond(3, a === 'N')))
+// The trace: the lead's categories, plus blink.user_timing (the page's marks) and V8's compile and detailed GC events
+// and the task queues' own events, so rule (B) can name the queue a held task waited in.
+const TRACE_CATEGORIES = [
+  'blink.scheduler', 'renderer.scheduler', 'toplevel', 'cc', 'gpu', 'viz', 'v8.gc', 'blink.user_timing',
+  'v8', 'disabled-by-default-v8.gc', 'disabled-by-default-sequence_manager',
+]
+const TRACE_BUFFER_KB = 400_000
 
 // [handed (term.write called), text, parsed (xterm's callback), returned, painted (next frame after parse), terminal id]
 type OhWrite = [number, string, number, number, number, string]
@@ -117,8 +133,8 @@ type Summary = { label: string; slowN: number; slowClean: number; slowEnv: numbe
 
 async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number; end: number }> {
   ensureE2eBuild()
-  const project = makeRepo(`diag4${c.name.replace('-', '')}`, PROJECT_FILES)
-  const launched = await launchWorldApp({})
+  const project = makeRepo(`diag5${c.name.replace('-', '')}`, PROJECT_FILES)
+  const launched = await launchWorldApp({ noWebGL: c.nogl })
   const app: ElectronApplication = launched.app
   const page: Page = launched.page
   try {
@@ -132,6 +148,11 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     const ready = Date.now() - t0
     await page.locator('.xterm-helper-textarea').first().focus()
     await page.keyboard.type('echo ')
+    // Diagnosis 5: the trace starts here, and the keys a second later, so tracing's own start is outside the window.
+    await app.evaluate(async ({ contentTracing }, o: { cats: string[]; kb: number }) => {
+      await contentTracing.startRecording({ included_categories: o.cats, recording_mode: 'record-until-full', trace_buffer_size_in_kb: o.kb })
+    }, { cats: TRACE_CATEGORIES, kb: TRACE_BUFFER_KB })
+    await new Promise((resolve) => setTimeout(resolve, 1000))
     await app.evaluate(() => (globalThis as unknown as { __typingHops: { clear(): void } }).__typingHops.clear())
     await page.evaluate((fix: boolean) => {
       const w = window as unknown as DiagWin
@@ -174,7 +195,9 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
         s.echo.push(Number.NaN)
         s.vis.push((document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0))
         s.keys += e.key
+        performance.mark(`diag5-kd-${s.down.length - 1}-${s.down[s.down.length - 1].toFixed(1)}`)
       }, true)
+      performance.mark(`diag5-start-${wall().toFixed(1)}`)
       // Diagnosis 2's stamp, kept as the second arm of the stamp: a setTimeout poll of xterm's buffer.
       const poll = (): void => {
         if (s.done) return
@@ -222,6 +245,17 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
         renderer: Array.from(document.querySelectorAll('.xterm')).map((x) => (x.querySelector('.xterm-screen canvas') ? 'webgl' : x.querySelector('.xterm-rows') ? 'dom' : 'other')).join(','),
       }
     })
+    // Diagnosis 5: an end mark after every echo and parse, the buffer's fill, then the trace to disk.
+    await page.evaluate(() => { performance.mark(`diag5-end-${(performance.timeOrigin + performance.now()).toFixed(1)}`) })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const traceDir = resolvePath('test-results', 'diag5-traces')
+    mkdirSync(traceDir, { recursive: true })
+    const traceFile = join(traceDir, `${tag.replace(/ /g, '-')}-${c.label}.json`)
+    const traced = await app.evaluate(async ({ contentTracing }, file: string) => {
+      const use = await contentTracing.getTraceBufferUsage()
+      const saved = await contentTracing.stopRecording(file)
+      return { value: use.value, percentage: use.percentage, saved }
+    }, traceFile)
     const gpu = await app.evaluate(async ({ app: a }) => {
       const info = (await a.getGPUInfo('basic').catch(() => null)) as { gpuDevice?: Array<Record<string, unknown>>; machineModelName?: string; machineModelVersion?: string } | null
       return { status: a.getGPUFeatureStatus() as unknown as Record<string, string>, devices: info?.gpuDevice ?? [], model: `${info?.machineModelName ?? '?'} ${info?.machineModelVersion ?? ''}` }
@@ -289,7 +323,10 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     }).join(' ')
     const echoPath = num(r.sched1, 'echoPath') - num(r.sched0, 'echoPath')
     const fastPath = num(r.sched1, 'fastPath') - num(r.sched0, 'fastPath')
-    const p = `[DIAG4X ${process.platform} ${tag} ${c.label}]`
+    const p = `[DIAG5 ${process.platform} ${tag} ${c.label}]`
+    const st = gpu.status
+    const noglOk = !c.nogl ? 'n/a' : /^disabled/.test(st.gpu_compositing ?? '') && !/^enabled/.test(st.webgl ?? '') && !/^enabled/.test(st.webgl2 ?? '') ? 'ok' : 'BAD'
+    console.log(`${p} TRACE arm ${c.nogl ? 'NOGL' : 'GL'} ${tag}; file ${traced.saved}; buffer usage value ${traced.value} percentage ${traced.percentage}; cpus ${cpus().length}; multiple_raster_threads ${st.multiple_raster_threads ?? '?'}; gpu_compositing ${st.gpu_compositing ?? '?'}; webgl ${st.webgl ?? '?'}; webgl2 ${st.webgl2 ?? '?'}; rasterization ${st.rasterization ?? '?'}; NOGL-CHECK ${noglOk}`)
     console.log(`${p} RENDERER panes ${r.renderer || 'none'}; GPU model ${gpu.model}; devices ${JSON.stringify(gpu.devices)}; status ${JSON.stringify(gpu.status)}`)
     console.log(`${p} fix ${c.fix ? 'ON' : 'OFF'}; created ${created} ms, ready ${ready} ms; split at ${r.split < 0 ? 'none' : rel(r.split)}; n=${r.down.length}; PARSED(callback) ${fmt(sParsed)}; poll ${fmt(sPoll)}; painted ${fmt(sPaint)}; scheduler echoPath +${f0(echoPath)} fastPath +${f0(fastPath)}; xterm writes ${ws.length} (ids ${ids.length}, all ${r.writes.length}); main writes ${m.recv.length} skipped ${mismatch}; arrived ${r.arrive.length}`)
     console.log(`${p} keys i@sent:total=${HOPS.join('/')} ${r.down.map((d, i) => `${i}@${rel(d)}:${f0(total[i])}=${hopsOf(i).map(f0).join('/')}`).join(' ')}`)
@@ -363,9 +400,9 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
 }
 
 ORDERS.forEach((order, row) => {
-  test(`typing diag 4x, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
+  test(`typing diag 5, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
     test.setTimeout(1_500_000)
-    const dir = mkdtempSync(join(tmpdir(), 'diag4xprobe-'))
+    const dir = mkdtempSync(join(tmpdir(), 'diag5probe-'))
     const file = join(dir, 'drift.txt')
     const probe: ChildProcess = spawn(process.execPath, ['-e', PROBE, file], { stdio: 'ignore' })
     const runs: Array<Summary & { origin: number; end: number }> = []
@@ -379,10 +416,10 @@ ORDERS.forEach((order, row) => {
       : []
     for (const w of runs) {
       const hit = drift.filter(([t]) => t >= w.origin - 500 && t <= w.end)
-      console.log(`[DIAG4X ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
+      console.log(`[DIAG5 ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
     }
-    console.log(`[DIAG4X ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
-    console.log(`[DIAG4X ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath) slow CLEAN/ENV, fast-in-off-state: ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)}) slow ${s.slowN} C${s.slowClean}/E${s.slowEnv} fastOff ${s.fastEnv}`).join('; ')}`)
+    console.log(`[DIAG5 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
+    console.log(`[DIAG5 ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath) slow CLEAN/ENV, fast-in-off-state: ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)}) slow ${s.slowN} C${s.slowClean}/E${s.slowEnv} fastOff ${s.fastEnv}`).join('; ')}`)
     rmSync(dir, { recursive: true, force: true })
   })
 })
