@@ -4,7 +4,7 @@
 // change animator read.
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
+import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, smallCity, smallText, withHarness, type Frames } from './threeHarness'
@@ -627,11 +627,11 @@ describe('threeRenderer drawn in software', () => {
   // world-visual 3 on the Windows runners: the Termpolis repository's own city took the GPU process 150 to 200 ms a
   // frame, so even 100 ms apart its looping motions held three of the four cores, the map's compile was starved past
   // 240 s and every call into the page waited seconds. With fences the next looping frame waits for the last to be
-  // finished, then four times what it took (softwareLoopGap).
+  // finished, then four times what it took (softwareLoopGap). (Dearer than SOFTWARE_LOOP_HOLD_MS, they hold: below.)
   it('with fences, waits for the GPU to finish a looping frame, then softwareLoopGap of what it took', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
-    for (const [after, ms] of [[0, 1600], [60, 3200], [150, 4800]] as const) {
+    for (const [after, ms] of [[0, 1600], [60, 3200], [100, 4800]] as const) {
       gpu.fences.signalAfter = after
       const r = idle(DEFAULT_OPTS)
       drawnOver(r, 1000) // a looping frame's fence has been read: the pace is its cost's
@@ -648,7 +648,7 @@ describe('threeRenderer drawn in software', () => {
       expect(drawn, `signalled after ${after} ms`).toBeLessThanOrEqual(ms / most + 1)
       expect(drawn, `signalled after ${after} ms`).toBeGreaterThanOrEqual(Math.floor(ms / least))
       // The motions keep their speed however far apart the frames are drawn.
-      // (Frames 500 ms apart take their whole step: MAX_FRAME_DT would cut it to 250 ms and halve the speed.)
+      // (Frames 450 ms apart take their whole step: MAX_FRAME_DT would cut it to 250 ms and halve the speed.)
       expect(r.motionState().ringAngle - before).toBeCloseTo(span * 0.8, 2)
       // One fence a frame, each after the frame's commands, and only the last one kept.
       expect(gpu.fences.made.length).toBeGreaterThan(drawn)
@@ -664,9 +664,10 @@ describe('threeRenderer drawn in software', () => {
   })
 
   // WINFRAME (world-visual 3 on the Windows runners): at the Termpolis repository's line card each looping frame took
-  // the GPU process 555 to 690 ms, and with the gap capped at SOFTWARE_LOOP_MAX_MS the next was drawn as soon as the
-  // last was finished. The GPU process ran at 95% for minutes; screenshots and clicks waited up to 20 s behind it.
-  it('a looping frame dearer than the share allows at SOFTWARE_LOOP_MAX_MS still keeps the GPU to SOFTWARE_LOOP_SHARE', () => {
+  // the GPU process 555 to 690 ms, and with the gap capped at 500 ms (two looping frames a second) the next was drawn as
+  // soon as the last was finished. The GPU process ran at 95% for minutes; screenshots and clicks waited up to 20 s
+  // behind it.
+  it('a looping frame dearer than the share allows twice a second still keeps the GPU to SOFTWARE_LOOP_SHARE', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
     for (const cost of [555, 700]) {
@@ -691,14 +692,97 @@ describe('threeRenderer drawn in software', () => {
     return performance.now()
   }
 
+  // WINFRAME: frames too dear for the share twice in a row hold the looping motions where they stand, as reduced
+  // motion does (without putting them at rest), and the loop then draws only a change.
+  it('frames dearer than SOFTWARE_LOOP_HOLD_MS twice in a row hold the looping motions where they stand, and draw nothing until a change', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const r = idle(DEFAULT_OPTS) // held: the loop sleeps
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(h.frames.pending()).toBe(0)
+    const { ringAngle: ring, wirePulse: pulse } = r.motionState()
+    expect(ring).not.toBe(0) // they had moved: held where they stood, not put at rest
+    const n = frames(r)
+    h.frames.run(1250) // 20 s
+    expect(frames(r)).toBe(n)
+    expect(r.motionState()).toMatchObject({ ringAngle: ring, wirePulse: pulse })
+    // A change is drawn, the motions standing still in it, and the loop sleeps again once it has settled.
+    r.setHovered('a')
+    drawnNext(r)
+    expect(settle(h.frames)).toBeLessThan(2000)
+    expect(frames(r)).toBeGreaterThan(n + 1)
+    expect(r.motionState()).toMatchObject({ loopsHeld: true, ringAngle: ring, wirePulse: pulse }) // their clock stopped too
+    expect(h.frames.pending()).toBe(0)
+    r.dispose()
+  })
+
+  it('held looping motions move on from where they stood after a frame of SOFTWARE_LOOP_RESUME_MS or less, and not before', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const r = idle(DEFAULT_OPTS)
+    const ring = r.motionState().ringAngle
+    // Between the bounds (110 ms, read on the screen frame after: 112): a change's frames do not let go.
+    gpu.fences.signalAfter = 110
+    r.setHovered('a')
+    settle(h.frames)
+    expect(r.motionState()).toMatchObject({ loopsHeld: true, ringAngle: ring })
+    expect(h.frames.pending()).toBe(0)
+    // Cheap again. The change's frame is drawn still held (the fence before it timed the sleep); its own fence lets go.
+    gpu.fences.signalAfter = 40
+    r.setHovered('b')
+    drawnNext(r)
+    expect(r.motionState()).toMatchObject({ loopsHeld: true, ringAngle: ring })
+    drawnNext(r)
+    expect(r.motionState().loopsHeld).toBe(false)
+    // From the angle it stood at, one frame's step on (48 ms), not as far as the clock went meanwhile.
+    const moved = r.motionState().ringAngle - ring
+    expect(moved).toBeGreaterThan(0)
+    expect(moved).toBeLessThan(0.1)
+    // Moving again, at their pace and their speed, and never sleeping.
+    const before = r.motionState().ringAngle
+    const from = performance.now()
+    expect(drawnOver(r, 1600)).toBeGreaterThan(0)
+    toNextFrame(r)
+    expect(r.motionState().ringAngle - before).toBeCloseTo(((performance.now() - from) / 1000) * 0.8, 2)
+    expect(h.frames.pending()).toBe(1)
+    r.dispose()
+  })
+
+  it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 50
+    const r = idle(REDUCED, still())
+    expect(h.frames.pending()).toBe(0) // asleep, the last frame's fence kept
+    expect(gpu.fences.live.size).toBe(1)
+    h.frames.advance(1000)
+    gpu.fences.signalAfter = 600 // the view turns dear
+    r.setHovered('p')
+    drawnNext(r) // the fence read before it: a second since its frame, the sleep
+    drawnNext(r) // the first dear frame's
+    expect(r.motionState().loopsHeld).toBe(false)
+    drawnNext(r) // the second dear frame in a row
+    expect(r.motionState().loopsHeld).toBe(true)
+    r.dispose()
+  })
+
   // world-responsive on the Linux runners: a change was drawn on the next frame whatever the GPU process was still
-  // doing, and a looping frame whose fence had not come was drawn SOFTWARE_LOOP_MAX_MS after the last, so frames
-  // queued in the GPU process, a draw call blocked the page for up to 18 s and Chromium's GPU watchdog ended it.
-  it('a fence that never signals holds every frame back SOFTWARE_FENCE_MAX_MS, a change and the looping motions alike', () => {
+  // doing, and a looping frame whose fence had not come was drawn 500 ms after the last, so frames queued in the GPU
+  // process, a draw call blocked the page for up to 18 s and Chromium's GPU watchdog ended it.
+  it('a fence that never signals holds every frame back SOFTWARE_FENCE_MAX_MS, and two in a row hold the looping motions', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
     gpu.fences.signalAfter = null
-    const r = idle(DEFAULT_OPTS)
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    expect(settle(h.frames, 20_000)).toBeLessThan(20_000) // a frame each 10 s: it sleeps once they are held and settled
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(h.frames.pending()).toBe(0)
+    // A change and its settling frames: each one SOFTWARE_FENCE_MAX_MS after the last.
+    r.setHovered('a')
     let at = drawnNext(r)
     for (let k = 0; k < 3; k++) {
       const next = drawnNext(r)
@@ -707,7 +791,7 @@ describe('threeRenderer drawn in software', () => {
       at = next
     }
     // A change just after a frame waits for that frame's fence too, and is never given up on.
-    r.setHovered('a')
+    r.setHovered('b')
     expect(drawnOver(r, SOFTWARE_FENCE_MAX_MS - 32)).toBe(0)
     expect(h.frames.pending()).toBe(1)
     expect(drawnNext(r) - at).toBeLessThan(SOFTWARE_FENCE_MAX_MS + 16)
@@ -756,10 +840,10 @@ describe('threeRenderer drawn in software', () => {
     h.host.remove()
     h.host = makeHost(800, 600)
     gpu.gpuName = SWIFTSHADER
-    gpu.fences.signalAfter = 150
+    gpu.fences.signalAfter = 100
     const r = idle(DEFAULT_OPTS)
     drawnOver(r, 1000)
-    expect(drawnOver(r, 3200)).toBeLessThanOrEqual(3200 / SOFTWARE_LOOP_MAX_MS + 1)
+    expect(drawnOver(r, 3200)).toBeLessThanOrEqual(3200 / softwareLoopGap(100) + 1)
     toNextFrame(r)
     const kept = [...gpu.fences.live]
     expect(kept.length).toBe(1)

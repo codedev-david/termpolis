@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopGap, SOFTWARE_LOOP_MS, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -356,6 +356,8 @@ export interface MotionState {
   exploded: string | null; explodeGap: number
   flight: FlightState
   lineLabels: number
+  /** Drawn in software, frames too dear for the share hold the looping motions where they stand (softwareLoopPace). */
+  loopsHeld: boolean
 }
 /**
  * dim: the focus dimming (1 or 0.2); lit: its part is hovered or selected, so the label shows at any
@@ -505,7 +507,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let bufferCap = readCap()
   /**
    * Whether the context is drawn in software (softwareRenderer): its looping motions alone are then drawn once the
-   * last frame is finished and softwareLoopGap after it, not every frame. Read again when the context comes back (it may come back on another GPU).
+   * last frame is finished and its pace's gap after it (softwareLoopPace), not every frame. Read again when the context comes back (it may come back on another GPU).
    */
   const readSoftware = (): boolean => {
     const gl = renderer.getContext()
@@ -516,17 +518,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let software = readSoftware()
   /**
    * Drawn in software: the fence put in after the last frame drawn (signalled once the GPU has finished drawing it),
-   * and the time the looping motions alone wait from one frame to the next (softwareLoopGap of the last frame's cost).
-   * A context with no fences (WebGL 1) keeps SOFTWARE_LOOP_MS.
+   * whether the loop slept since that frame (the fence's wait is then the sleep's, not the frame's), and the looping
+   * motions' pace (softwareLoopPace of the frames' costs: the time they wait from one frame to the next, and whether
+   * they are held). A context with no fences (WebGL 1) keeps LOOP_PACE.
    */
   let fence: WebGLSync | null = null
-  let loopGap = SOFTWARE_LOOP_MS
+  let fenceSlept = false
+  let pace = LOOP_PACE
   /** The context, with its WebGL 2 fences where it has them. */
   const fences = (): WebGL2RenderingContext => renderer.getContext() as WebGL2RenderingContext
   /** Forgets the fence (deleted while the context is there to delete it). */
   const dropFence = (deleted: boolean): void => {
     if (fence && deleted) fences().deleteSync(fence)
     fence = null
+    fenceSlept = false
   }
   /** A fence after the frame just drawn, in place of the last one. */
   const putFence = (): void => {
@@ -585,7 +590,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     lost = false
     bufferCap = readCap()
     software = readSoftware()
-    loopGap = SOFTWARE_LOOP_MS
+    setPace(LOOP_PACE)
     shrinkScale = 1
     budgetPixels = null
     fitBuffer()
@@ -704,6 +709,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   const endTurn = (): void => {
     turnEnded = true
     controls.autoRotate = false
+  }
+  /**
+   * The looping motions' pace drawn in software (softwareLoopPace). Held, they stand where they are, the opening turn
+   * with them, and only changes are drawn; let go, they move on from there.
+   */
+  function setPace(p: LoopPace): void {
+    pace = p
+    controls.autoRotate = !reduced && !turnEnded && !pace.held
   }
   // A press only stops the turning; the hand takes the camera over once it really moves it (a plain
   // click leaves the camera, its flight and the picture as they are).
@@ -3087,7 +3100,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   // when motion is not reduced, labels still finding their places) and SETTLE_FRAMES more, then asks for no frame
   // until the next change. An idle city with reduced motion draws nothing. Drawn in software, no frame is drawn while
   // the GPU is still drawing the last (lastDrawn), and a frame with nothing but the looping motions moving is followed
-  // by the next one loopGap later, not on the next frame.
+  // by the next one the pace's gap later, not on the next frame; frames too dear for the share hold the looping
+  // motions (softwareLoopPace), and an idle city then draws nothing, as with reduced motion.
   const fwd = new THREE.Vector3()
   const right = new THREE.Vector3()
   const up = new THREE.Vector3(0, 1, 0)
@@ -3103,18 +3117,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The last frame drawn had only the looping motions moving, and when it was drawn (performance.now). */
   let loopOnly = false
   let drawnAt = 0
+  /** The looping motions' clock (seconds): it runs with the frames' steps, and stops while they are held or reduced. */
+  let loopTime = 0
   /**
    * Drawn in software: whether the GPU has finished the last frame (its fence is signalled, or SOFTWARE_FENCE_MAX_MS
    * have gone by without it), so no frame is drawn while it is still drawing one. Once it has, what the frame took
-   * sets the looping motions' pace (loopGap; at most a frame of the screen's late, since the fence is read once a
-   * frame), and the fence is deleted.
+   * sets the looping motions' pace (softwareLoopPace; at most a frame of the screen's late, since the fence is read
+   * once a frame), and the fence is deleted. A fence read after the loop slept timed the sleep, not the frame: it
+   * sets nothing.
    */
   function lastDrawn(now: number): boolean {
     if (!fence) return true
     const since = now - drawnAt
     const gl = fences()
     if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
-    loopGap = softwareLoopGap(since)
+    if (!fenceSlept) setPace(softwareLoopPace(pace, since))
     dropFence(true)
     return true
   }
@@ -3126,8 +3143,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     idleLeft = SETTLE_FRAMES
     if (!drawing) changed = true
     if (raf !== 0 || !started || disposed || paused || lost) return
-    // The loop slept: the next gap is the sleep, not a frame. (A wake from inside a frame only asks for the next one.)
-    if (!drawing) breakChain()
+    // The loop slept: the next gap is the sleep, not a frame, and so is the last frame's fence's wait. (A wake from
+    // inside a frame only asks for the next one.)
+    if (!drawing) {
+      breakChain()
+      fenceSlept = fence !== null
+    }
     // The time spent idle is not a frame: nothing jumps on the first frame back. (The very first frame starts the clock.)
     if (clock.running) clock.getDelta()
     raf = requestAnimationFrame(animate)
@@ -3151,13 +3172,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // throw): the event stops the loop, and the restore wakes it.
     if (renderer.getContext().isContextLost()) return
     // Drawn in software: this frame is skipped while the GPU is still drawing the last (lastDrawn), and, with only
-    // the looping motions moving and no change since, until loopGap after the last (the clock keeps the wall time,
-    // so the motions keep their speed).
+    // the looping motions moving and no change since, until the pace's gap after the last (the clock keeps the wall
+    // time, so the motions keep their speed). Held, the looping motions alone draw nothing: the loop sleeps until a
+    // change wakes it.
     const now = performance.now()
     if (software) {
       const busy = !lastDrawn(now)
-      if (busy || (loopOnly && !changed && now - drawnAt < loopGap)) {
-        // A wait for the GPU is part of the next frame's time; a frame held back to loopGap's pace is not a slow one.
+      if (!busy && loopOnly && !changed && pace.held) return
+      if (busy || (loopOnly && !changed && now - drawnAt < pace.gap)) {
+        // A wait for the GPU is part of the next frame's time; a frame held back to the pace's gap is not a slow one.
         if (!busy) chained = false
         raf = requestAnimationFrame(animate)
         return
@@ -3193,15 +3216,18 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function drawFrame(): FrameMotion {
     frameNo++
     // Only a tab-switch spike is cut, so a slow frame rate never runs the eases in slow motion (nor, in software, the
-    // looping motions drawn up to SOFTWARE_LOOP_MAX_MS apart).
+    // looping motions or a held view's changes, each drawn as far apart as the GPU takes).
     const dt = frameStep(clock.getDelta(), software ? SOFTWARE_FRAME_DT : MAX_FRAME_DT)
     tickChanges()
     let moving = changes.active() > 0
     /** An open building's flow dots run (they loop for as long as it stays open). */
     let flowing = false
-    // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still.
-    const t = reduced ? 0 : clock.elapsedTime
-    const mdt = reduced ? 0 : dt
+    // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still at
+    // rest. Held (softwareLoopPace), the looping motions' own clock stops where it is, and they stand there.
+    const still = reduced || pace.held
+    const mdt = still ? 0 : dt
+    loopTime += mdt
+    const t = reduced ? 0 : loopTime
     const sp = (keys.shift ? 60 : 28) * dt
     camera.getWorldDirection(fwd)
     fwd.y = 0
@@ -3235,7 +3261,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (n.flow) {
         const on = n.exploded
         n.flow.line.visible = on
-        if (on && !reduced) flowing = true // its flow dots run up the open building (they stand still under reduced motion)
+        if (on && !still) flowing = true // its flow dots run up the open building (they stand still under reduced motion, and held)
         for (const d of n.flow.dots) {
           d.visible = on
           if (on) {
@@ -3245,12 +3271,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         }
       }
     }
-    // The looping motions (unless reduced): the seals' rings, the packets, the fog, the wireframe and fading pulses,
-    // the selection ring and the dust never stop, so a city with any of them never sleeps (drawn in software, it
-    // draws them at the pace loopGap sets: see animate).
-    const looping = flowing || (!reduced && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || dustDrawn > 0 || selRing?.visible === true))
+    // The looping motions (unless reduced, or held): the seals' rings, the packets, the fog, the wireframe and fading
+    // pulses, the selection ring and the dust never stop, so a city with any of them never sleeps (drawn in software,
+    // it draws them at the pace softwareLoopPace sets: see animate).
+    const looping = flowing || (!still && (seals.length > 0 || edges.size > 0 || fogSprites.length > 0 || ghostMats.length > 0 || fadeMats.length > 0 || dustDrawn > 0 || selRing?.visible === true))
     for (const s of seals) s.rotation.z += mdt * 0.8
-    if (!reduced) {
+    if (!still) {
       for (const e of edges.values()) {
         for (const p of e.packets) {
           p.t = (p.t + p.sp * dt) % 1
@@ -3298,7 +3324,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fog.density += (fogTarget - fog.density) * easeShare(FOG_RATE, dt)
       moving = true
     }
-    if (dustDrawn > 0 && !reduced) {
+    if (dustDrawn > 0 && !still) {
       const dp = dustGeo.attributes.position.array as Float32Array
       for (let i = 1; i < dustDrawn * 3; i += 3) { dp[i] += dt * 1.1; if (dp[i] > 58) dp[i] = -2 }
       dustGeo.attributes.position.needsUpdate = true
@@ -3510,6 +3536,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         explodeGap: top ? top.position.y - (top.userData.baseY as number) : 0,
         flight: rig.flight(),
         lineLabels,
+        loopsHeld: pace.held,
       }
     },
     keepGhosts(ids) {
@@ -3542,7 +3569,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     setReducedMotion(r) {
       if (disposed || r === reduced) return
       reduced = r
-      controls.autoRotate = !reduced && !turnEnded
+      controls.autoRotate = !reduced && !turnEnded && !pace.held
       if (reduced) {
         // Followed at once: what is under way ends where it was going, as the next ones will.
         rig.land()

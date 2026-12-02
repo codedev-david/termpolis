@@ -1151,6 +1151,10 @@ Every one of these mechanisms has a switch that puts back the 1.54.4 behaviour, 
 
 Window switches are `localStorage` keys set to `0` (for example from the developer tools console), then reload the window: `termpolis.outputChunks` (the old output buffer, which also turns off the write scheduler), `termpolis.writeScheduler` (a separate output throttle per pane), `termpolis.resizeOrder` (fit and resize at once), `termpolis.fitFloor` (a pane's fit declines nothing, not even a collapsed pane's 2 x 1 grid), `termpolis.resizeTellFirst` (a resize behind a backlog tells the pty the new size when xterm's resize comes up, not at once, and the write scheduler no longer ends a slice at the resize's wait), `termpolis.hiddenPanes` (hidden panes keep rendering), `termpolis.dataRouting` (one output listener per pane) and `termpolis.paneEffects` (the per-chunk work runs for every chunk).
 
+### Lumopolis
+
+**The city's rings, dust and pulses stopped moving.** On a computer with no graphics card Lumopolis can use, it draws the city in software. When two frames in a row each take the computer more than an eighth of a second, the looping motions (the opening turn, the rings, the packets on the lines, the fog, the dust and the pulses) pause where they are, as they do under reduced motion, so the city doesn't keep the computer busy. Hovering, clicking, cards and flights still work and are drawn as you use them. The motions carry on from where they paused once a frame takes a tenth of a second or less.
+
 ### Session corruption & reset
 
 **App opens to a blank screen.** Sign of a broken `session.json`. Close Termpolis, rename `session.json` in the data directory, relaunch — the app creates a fresh session. Your workspaces will be empty but the app is usable again; the old file is preserved if you want to diff it later.

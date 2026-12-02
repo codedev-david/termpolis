@@ -63,7 +63,8 @@ async function clockStep(page: Page, ms: number, how: 'runFor' | 'fastForward' =
  * Steps the stopped clock one 16 ms frame at a time until the city draws a frame, so the last frame drawn is drawn at
  * the clock's time now (a longer step can run several frames, and drawn in software only the first of them draws).
  * A frame with only the looping motions moving comes at most SOFTWARE_LOOP_MAX_MS (500 ms) of page time after the
- * last, so one is drawn within 40 steps; a city with nothing moving draws none, and wakes with a fresh clock on the
+ * last, so one is drawn within 40 steps; a city with nothing moving draws none, nor one whose frames cost the GPU more
+ * than SOFTWARE_LOOP_HOLD_MS twice in a row (its looping motions are held), and it wakes with a fresh clock on the
  * next change.
  */
 async function drawOne(page: Page): Promise<void> {
