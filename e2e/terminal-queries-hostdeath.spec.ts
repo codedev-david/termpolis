@@ -2,7 +2,7 @@
  * TERMQUERY gate 4, the model's host dies mid-session (a pin, head only: base has no model to lose).
  *
  * posix: the answer host (utility "termpolis-answers") holds every terminal's model. Killed, it is restarted
- * (answerHostClient.ts, at most MAX_RESTARTS = 3 times a minute, so the kills here are 22 s apart) and each model is
+ * (answerHostClient.ts: failures 1 to 5 in a row wait 0, 1, 2, 4 and 8 s, the phases' 22 s apart) and each model is
  * seeded, muted, from what main kept of that terminal (answerHostClient.ts). The test kills it once per phase, each time
  * after the program has asked its queries live (what a never-killed model answers), and asks them again after the
  * restart; the answers must be the same, and the program's next steps answered as the never-killed model would:
@@ -166,7 +166,7 @@ test.describe.serial('the answer model\'s host dies mid-session', () => {
     let lastKill = 0
     for (const n of RUN) {
       await expect.poll(() => stepOf(out), { timeout: 60_000 }).toBe(`${n}-live`)
-      // At most MAX_RESTARTS (3) restarts a minute: 22 s apart keeps every one of these well inside the budget.
+      // 22 s apart: each restart's backoff (at most 8 s by the fifth kill) is over well before the next phase.
       const wait = lastKill + 22_000 - Date.now()
       if (wait > 0) await page.waitForTimeout(wait)
       const was = await kill('termpolis-answers')
