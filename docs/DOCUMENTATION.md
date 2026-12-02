@@ -1306,8 +1306,8 @@ every agent a phone started was launched this way.
   otherwise revoke it there too.
 - Unticking *Allow phones to connect* ends every session but keeps the
   pairings. A phone not seen for **30 days** is forgotten.
-- Deleting the app: iOS keeps Keychain items after an app is deleted. From
-  the phone app's next release, the first launch after a reinstall erases what
+- Deleting the app: iOS keeps Keychain items after an app is deleted. Since
+  phone app 1.3.0, the first launch after a reinstall erases what
   the old install left (pairings, keys and the cached subscription status)
   before reading anything. A paid subscription is then found again through the
   App Store. The desktop still lists the device until you revoke it.
