@@ -1,0 +1,134 @@
+[
+ {
+  "id": "n-asbox-empty-shown",
+  "file": "src/main/accountSwitch.ts",
+  "find": "  if (!rows || shown === '') return false\n",
+  "replace": "  if (!rows) return false\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "n-asbox-rows-unchecked",
+  "file": "src/main/accountSwitch.ts",
+  "find": "  return first === shown && rows.slice(1).every((r) => r.replace(/[│\\s]/g, '') === '')\n",
+  "replace": "  return first === shown\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "n-asbox-first-unchecked",
+  "file": "src/main/accountSwitch.ts",
+  "find": "  return first === shown && rows.slice(1).every((r) => r.replace(/[│\\s]/g, '') === '')\n",
+  "replace": "  return rows.slice(1).every((r) => r.replace(/[│\\s]/g, '') === '')\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "n-as622-takeback-unchecked",
+  "file": "src/main/accountSwitch.ts",
+  "find": "  if (!boxHoldsExactly(look(io, id), gate.left)) return false\n  return gate.write('agent', CLEAR_BOX_KEYS)\n",
+  "replace": "  return gate.write('agent', CLEAR_BOX_KEYS)\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "n-as623-takeback-never",
+  "file": "src/main/accountSwitch.ts",
+  "find": "  if (!boxHoldsExactly(look(io, id), gate.left)) return false\n  return gate.write('agent', CLEAR_BOX_KEYS)\n",
+  "replace": "  if (!boxHoldsExactly(look(io, id), gate.left)) return false\n  return false\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts"
+  ]
+ },
+ {
+  "id": "n-ls-retry-asks-nothing",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "        show(id, { agent, waiting: true })\n        attempt()\n",
+  "replace": "        show(id, { agent, waiting: true })\n",
+  "tests": [
+   "tests/renderer/launchStall.test.ts"
+  ]
+ },
+ {
+  "id": "n-ls-dismiss-nothing",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "      dismiss: () => finish(false),\n",
+  "replace": "      dismiss: () => {},\n",
+  "tests": [
+   "tests/renderer/launchStall.test.ts"
+  ]
+ },
+ {
+  "id": "n-ad-reqerror-kept",
+  "file": "src/mcp-adapter/stdio-adapter.cjs",
+  "find": "    req.on('error', () => { announced = false; resolve(false) })\n",
+  "replace": "    req.on('error', () => { resolve(false) })\n",
+  "tests": [
+   "tests/electron/stdioAdapterInProcess.test.ts"
+  ]
+ },
+ {
+  "id": "n-guard-launchclaim-negated",
+  "file": "src/main/agentProof.ts",
+  "find": "  if (!s || !h || h.shell || !h.rows || token.epoch !== s.epoch",
+  "replace": "  if (s || !h || h.shell || !h.rows || token.epoch !== s?.epoch",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "n-guard-inputholder-never-null",
+  "file": "src/main/terminalManager.ts",
+  "find": "  if (!proc?.pty.pid) return Promise.resolve(null)\n  const shellPid = proc.pty.pid\n",
+  "replace": "  if (false) return Promise.resolve(null)\n  const shellPid = proc?.pty.pid as number\n",
+  "tests": [
+   "tests/electron/terminalManager.test.ts"
+  ]
+ },
+ {
+  "id": "n-guard-launchclaim-dropped2",
+  "file": "src/main/agentProof.ts",
+  "find": "  if (!s || !h || h.shell || !h.rows || token.epoch !== s.epoch",
+  "replace": "  if (!h || h.shell || !h.rows || token.epoch !== s.epoch",
+  "tests": [
+   "tests/electron/terminalManager.test.ts",
+   "tests/electron/agentProof.test.ts"
+  ]
+ },
+ {
+  "id": "n-ls-guard-held-kept",
+  "file": "src/renderer/src/lib/launchStall.ts",
+  "find": "        held.delete(id)\n        show(id, null)\n",
+  "replace": "        show(id, null)\n",
+  "tests": [
+   "tests/renderer/launchStall.test.ts"
+  ]
+ },
+ {
+  "id": "n-asbox-guard-rows-null",
+  "file": "src/shared/agentStatusDetector.ts",
+  "find": "  if (top < 0) return null\n  const close = closingRule(rows, top)\n",
+  "replace": "  if (top < -1) return null\n  const close = closingRule(rows, top)\n",
+  "tests": [
+   "tests/renderer/agentStatusScreen.test.ts",
+   "tests/electron/switchGate.test.ts",
+   "tests/electron/accountSwitch.test.ts"
+  ]
+ },
+ {
+  "id": "n-sg282-gone-not-asked",
+  "file": "src/main/switchGate.ts",
+  "find": "  const m = out ? lastPromptMark(out.raw) : null\n  if (!out || !m) return io.promptState?.(id)?.continuation === true\n",
+  "replace": "  if (!out) return false\n  const m = lastPromptMark(out.raw)\n  if (!m) return io.promptState?.(id)?.continuation === true\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "-t",
+   "the buffer gone (a terminal closed): main"
+  ]
+ }
+]
