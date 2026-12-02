@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 // One model per spawn that answers the terminal's queries (TERMQUERY; the list and why: src/shared/terminalQueries.ts).
 //
 // A headless xterm, fed every byte the pty writes, answers exactly what the pane's browser xterm answered before, with
@@ -162,6 +163,12 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   const identOf = (index: number): string =>
     index === FG ? '10' : index === BG ? '11' : index === CURSOR ? '12' : `4;${index}`
   const core = (term as unknown as { _core: { _inputHandler: InputHandlerLike } })._core
+  {
+    // DIAG: every parse call of this model's xterm, as a busy interval.
+    const ih = core._inputHandler as unknown as { parse: (d: string | Uint8Array, p?: boolean) => unknown }
+    const orig = ih.parse.bind(ih)
+    ih.parse = (d, p) => { const t = tqAbs(); try { return orig(d, p) } finally { tqIv('parse', t) } }
+  }
   // Every write goes through here: to xterm's write in pieces, round robin with the other models (answerPace.ts).
   const tw = pacedWriter((data, cb) => { term.write(data, cb) })
   core._inputHandler.onColor((events) => {
@@ -198,7 +205,9 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
     steps.forEach((step, i) => {
       tw.write('', () => {
         if (disposed) return
+        const tqr = tqAbs()
         step()
+        tqIv('cut', tqr)
         if (i === steps.length - 1) muted = false
       })
     })
@@ -206,7 +215,8 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
 
   const take = (): AnswererSnapshot | null => {
     try {
-      return { offset, ops, term: snapshotOf(term), palette: theme, appMouse, overrides: [...overrides] }
+      const tqs = tqAbs()
+      try { return { offset, ops, term: snapshotOf(term), palette: theme, appMouse, overrides: [...overrides] } } finally { tqIv('snap', tqs) }
     } catch (e) {
       console.error('[answers] could not take a snapshot:', e)
       return null

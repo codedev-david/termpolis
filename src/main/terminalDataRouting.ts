@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 // Which terminals' output main pushes to the renderer as `terminal:data` events (1.54.5, plan package P9).
 //
 // Main used to push EVERY chunk of EVERY terminal, whether or not anything in the renderer listened: a hidden swarm
@@ -166,7 +167,10 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
         skipped++
         return false
       }
+      const tqt = tqAbs()
       webContents.send('terminal:data', id, data, end)
+      tqIv('wcs', tqt)
+      tqEv('send', id, data)
       sent++
       return true
     },

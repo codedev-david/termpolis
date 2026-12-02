@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 // How the models of one process take their output (TERMQUERY): through xterm's own write, in pieces of at most
 // PIECE_CHARS, one piece in xterm at a time per model, round robin with the other models that have work
 // (terminalAnswerer.ts writes through this, never to the Terminal directly).
@@ -110,6 +111,10 @@ function done(p: Pacer): void {
 }
 
 function round(): void {
+  const tqt = tqAbs()
+  try { roundTq() } finally { if (true) tqIv('pace', tqt) }
+}
+function roundTq(): void {
   scheduled = false
   const now = waitingRound
   waitingRound = []

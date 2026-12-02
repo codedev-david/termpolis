@@ -1,3 +1,4 @@
+import { tqAbs, tqEv, tqIv } from './tqProbe'
 // Main's side of the answer host (answerHost.ts): one sink per pty that lives in main, through which terminalManager
 // feeds the model its output and size, and through which the model's answers come back to that pty.
 //
@@ -262,6 +263,10 @@ function toLocal(l: Local, msg: AnswerHostRequest): void {
 
 /** Hands the fallback what waits for it, in order, a turn between two opens (making a model is the costly part). */
 function pumpLocal(l: Local): void {
+  const tqt = tqAbs()
+  try { pumpLocalTq(l) } finally { if (true) tqIv('pump', tqt) }
+}
+function pumpLocalTq(l: Local): void {
   if (l.busy || l.broken) return
   if (!l.handler) {
     // Nothing for it yet (or ever, once retired): it is made only when it has work.
@@ -284,7 +289,9 @@ function pumpLocal(l: Local): void {
   const h = l.handler
   while (l.pending.length > 0) {
     const msg = l.pending.shift()!
+    const tqh = tqAbs()
     try { h.handle(msg) } catch (e) { console.error('[answer host] main\'s fallback failed a message:', e) }
+    tqIv('hdl', tqh)
     // A turn after each open, whatever is queued yet: a cutover's opens come one send at a time.
     if (msg.kind === 'open') {
       l.busy = true
@@ -324,6 +331,10 @@ function deliver(m: { key: number; data: unknown }): void {
 }
 
 function onSnapshotReply(m: Extract<AnswerHostReply, { kind: 'snapshot' }>): void {
+  const tqt = tqAbs()
+  try { onSnapshotReplyTq(m) } finally { if (true) tqIv('snap', tqt) }
+}
+function onSnapshotReplyTq(m: Extract<AnswerHostReply, { kind: 'snapshot' }>): void {
   const s = sinks.get(m.key)
   if (!s) return
   s.asking = false
@@ -348,6 +359,10 @@ function dropBatch(): void {
 }
 
 function flush(): void {
+  const tqt = tqAbs()
+  try { flushTq() } finally { if (true) tqIv('flush', tqt) }
+}
+function flushTq(): void {
   if (cancelFlush) cancelFlush()
   cancelFlush = null
   if (batch.length === 0) return
@@ -501,6 +516,10 @@ function openMsg(s: Sink, rebuild: boolean): AnswerHostRequest {
 /** The new side's models: the app-mouse setting first (each open names its model's own, so it counts as no model's op),
  *  then every live terminal's, rebuilt up to its X, before anything newer. */
 function rebuildAll(): void {
+  const tqt = tqAbs()
+  try { rebuildAllTq() } finally { if (true) tqIv('cut', tqt) }
+}
+function rebuildAllTq(): void {
   for (const s of sinks.values()) s.asking = false
   if (appMouse) send({ kind: 'app-mouse', allow: true })
   for (const s of sinks.values()) send(openMsg(s, true))
@@ -509,6 +528,10 @@ function rebuildAll(): void {
 /** Start the host now, so it is ready before the first terminal asks anything; a no-op when it is started, a restart
  *  waits its backoff, or it is given up on. */
 export function startAnswerHost(): void {
+  const tqt = tqAbs()
+  try { startAnswerHostTq() } finally { if (true) tqIv('cut', tqt) }
+}
+function startAnswerHostTq(): void {
   if (transport || dead || gaveUp || retrying || !spawner) return
   let t: AnswerHostTransport
   try {
@@ -549,6 +572,10 @@ function failed(what: string): void {
 }
 
 function onReply(t: AnswerHostTransport, m: AnswerHostReply): void {
+  const tqt = tqAbs()
+  try { onReplyTq(t, m) } finally { if (m && m.kind === 'ready') tqIv('cut', tqt) }
+}
+function onReplyTq(t: AnswerHostTransport, m: AnswerHostReply): void {
   if (transport !== t || !m || typeof m !== 'object') return
   if (m.kind === 'ready') {
     if (ready) return
@@ -572,6 +599,10 @@ function onReply(t: AnswerHostTransport, m: AnswerHostReply): void {
 }
 
 function onHostExit(t: AnswerHostTransport, code: number): void {
+  const tqt = tqAbs()
+  try { onHostExitTq(t, code) } finally { if (true) tqIv('cut', tqt) }
+}
+function onHostExitTq(t: AnswerHostTransport, code: number): void {
   if (transport !== t) return
   const wasReady = ready
   transport = null
@@ -628,13 +659,17 @@ export function openAnswers(opts: AnswerSinkOptions): AnswerSink {
   return {
     feed(data) {
       if (closed || silent() || !data) return
+      let tqa = tqAbs()
       journal(s, { t: 'd', s: data })
+      tqIv('jrnl', tqa); tqa = tqAbs()
       const asks = asksSomething(s.carry, data)
+      tqIv('scan', tqa); tqa = tqAbs()
       s.carry = data.length >= QUERY_SPAN ? data.slice(-QUERY_SPAN) : (s.carry + data).slice(-QUERY_SPAN)
       const last = batch[batch.length - 1]
       if (last && last[0] === s.key) last[1] += data
       else batch.push([s.key, data])
       batchChars += data.length
+      tqIv('bat', tqa)
       if (asks || batchChars >= FLUSH_CHARS) flush()
       else if (!cancelFlush) cancelFlush = schedule(flush) || (() => {})
     },
