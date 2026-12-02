@@ -247,6 +247,11 @@ export interface WorldViewerOptions {
   onTourStop?: (stop: TourStop | null) => void
   /** Test only: passed to the renderer (RendererOptions.firstFrameSlowdown). */
   firstFrameSlowdown?: () => number
+  /**
+   * The page's probe worker said a WebGL context can be made (OPENHANG, OF-3), so the viewer does not ask again on the
+   * main thread first: with the GPU process stuck, that one ask froze the whole page.
+   */
+  webglAsked?: boolean
 }
 
 /**
@@ -362,8 +367,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
    * down on a restored context or a watchdog step in either mode. Made with the renderer, from the tier it started at.
    */
   let gov: Governor | null = null
-  if (hasWebGL()) {
+  if (opts.webglAsked === true || hasWebGL()) {
     const before = new Set(Array.from(container.children))
+    // The one context the page still makes on its main thread (OPENHANG, OF-3): a run reads its time from this line.
+    const made = performance.now()
     try {
       r3 = createThreeRenderer(container, {
         quality: quality === 'auto' && opts.startTier ? opts.startTier : quality,
@@ -394,6 +401,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       })
       r3.setTheme(themeName, THEMES[themeName])
       gov = createGovernor({ start: r3.perf().tier, mode: quality === 'auto' ? 'auto' : 'user' })
+      console.info(`[lumopolis] 3D renderer made in ${Math.round(performance.now() - made)} ms`)
     } catch {
       // createThreeRenderer frees what it made before rethrowing; this also covers a throw from
       // setTheme after it returned. Whatever it appended (canvas, label layer) goes before the 2D list.
