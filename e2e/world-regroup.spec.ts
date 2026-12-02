@@ -423,7 +423,7 @@ test.describe('Lumopolis regrouped worlds in the real app (ls11, ruling 5)', () 
     test.setTimeout(240_000)
     const errors: string[] = []
     const repos = Array.from({ length: TYPING_PROJECTS }, (_, k) => makeRepo(`regroup-type${k}`, regroupFiles()))
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-regroup-typing-'))
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-type-'))
     let w: (WorldApp & { temp: string[] }) | null = null
     try {
       w = await launchRegroupApp('regroup-type', errors)

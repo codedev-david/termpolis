@@ -2300,4 +2300,31 @@ describe('a regroup carries what the person saved (ls11, ruling 4)', () => {
     for (const id of Object.keys(stored)) expect(ids.has(id) || ids.has(carried[id])).toBe(true)
     expect(homeOf(after.doc, 'src/app/store00.ts').claims).toContainEqual({ ...note, text: 'The first store' })
   }, 60_000)
+
+  it('a building renamed by the regroup is paired with the new one holding most of its files, and keeps its place', async () => {
+    // One file of the hub's building moves to a single-file building: both now share the folder's name, so both take new
+    // ids. The hub's building (21 of its 22 files) and the receiver are paired with what they were, and stand where they stood.
+    const snap = snapOf(STAR, STAR_IMPORTS)
+    const first = await compileWorldStaged({ snap, projectKey: 'rg', head: HEAD, previous: null }, mkDeps(STAR, { glob: async () => [] }))
+    const input = first.cache.grouping!.cap!.input
+    const atomOf = (f: string): number => input.owner[input.files.indexOf(f)]
+    const homeOf = (d: WorldDoc, f: string) => d.buildings.find((b) => b.members.includes(f))!
+    const hub = homeOf(first.doc, 'src/app/hub.ts'), store = homeOf(first.doc, 'src/app/store03.ts')
+    expect(hub.members).toHaveLength(22)
+    const copyAnnotations = vi.fn(async (_renames: Record<string, string>) => undefined)
+    const moves: [number, number][] = [[atomOf('src/app/route11.ts'), input.root[atomOf('src/app/store03.ts')]]]
+    const after = await compileWorldStaged(
+      { snap, projectKey: 'rg', head: HEAD, previous: first.doc, cache: first.cache, changed: [], reread: [], capMoves: moves },
+      mkDeps(STAR, { glob: async () => [], copyAnnotations })
+    )
+    expectValid(after.doc)
+    const hub2 = homeOf(after.doc, 'src/app/hub.ts'), store2 = homeOf(after.doc, 'src/app/store03.ts')
+    expect(hub2.members).toHaveLength(21)
+    expect(store2.members).toEqual(['src/app/route11.ts', 'src/app/store03.ts'])
+    expect([hub2.id, store2.id]).not.toContain(hub.id)
+    expect([hub2.id, store2.id]).not.toContain(store.id)
+    expect(copyAnnotations.mock.calls[0][0]).toMatchObject({ [hub.id]: hub2.id, [store.id]: store2.id })
+    expect(after.doc.layout.positions[hub2.id]).toEqual(first.doc.layout.positions[hub.id])
+    expect(after.doc.layout.positions[store2.id]).toEqual(first.doc.layout.positions[store.id])
+  }, 60_000)
 })
