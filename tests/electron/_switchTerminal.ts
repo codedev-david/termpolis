@@ -5,6 +5,7 @@
 // or none, as David's Git Bash. It answers what the switch types the way each program would, and
 // keeps what reached whom: what the shell ran, what went to the agent as a prompt, and whether a
 // Ctrl+D closed the shell.
+import { existsSync } from 'fs'
 import { typeAtPrompt } from '../../src/main/accountSwitch'
 import type { SwitchIO, SwitchWiring, Typed } from '../../src/main/accountSwitch'
 import { armSwitchIO, nextDraft } from '../../src/main/switchGate'
@@ -16,6 +17,16 @@ import type { ShellFamily } from '../../src/shared/agentAccounts'
 import { MAX_TERMINAL_BUFFER_CHARS } from '../../src/main/terminalOutputBuffer'
 import { ACCEPT_MARK, HOOKED_MARK, PROMPT_MARK, PROMPT_MARK_HEAD, acceptedAfter, continuationAfter, lastPromptMark } from '../../src/main/shellIntegration'
 import { screenOf } from '../../src/shared/terminalScreen'
+
+// main's record of the last write to a terminal (src/main/shellLine.ts, the 1.63.4 port), loaded where the tree has it, as _realPty.ts
+// loads it: the same fake also loads before the port's source half, for the red runs, where no switch asks for the last write and
+// the fake records the user's keys as it did before the port (an Enter, a line feed or a Ctrl+C at the end). A tree that has the
+// file but where it did not load is a FIXTURE FAULT, never a fake without the record.
+const shellLine = Object.values(import.meta.glob<{ writeEnds: (data: string) => boolean | null }>('../../src/main/shellLine.ts', { eager: true }))[0]
+if (!shellLine && existsSync(new URL('../../src/main/shellLine.ts', import.meta.url))) {
+  throw new Error('FIXTURE FAULT: src/main/shellLine.ts is in the tree, but _switchTerminal.ts did not load it')
+}
+const writeEnds = (data: string): boolean | null => (shellLine ? shellLine.writeEnds(data) : /[\r\n\u0003]$/.test(data))
 
 const E = '\x1b'
 export const RULE = '─'.repeat(80)
@@ -510,9 +521,10 @@ export class FakeTerminal {
 
   /** Keys the user types (not the switch): they go where the switch's would, and main records them as the last write (shellLine.ts). */
   userTypes(data: string): void {
-    this.userWrite = { at: this.out.length, enter: /[\r\n\u0003]$/.test(data) }
+    const enter = writeEnds(data)
+    if (enter !== null) this.userWrite = { at: this.out.length, enter }
     const n = this.writes.length
-    this.type(data)
+    this.type(data.replace(/\x1b\[[IO]/g, ''))
     this.writes.length = n
     this.writeClocks.length = n
   }
@@ -676,7 +688,8 @@ export function openGate(io: SwitchWiring, id: string): SwitchGate {
   }
 }
 
-/** typeAtPrompt through an open gate, with its old defaults (no deadline, the sacrificial Enter). */
-export function typeAt(io: SwitchWiring, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true): Promise<Typed> {
-  return typeAtPrompt(io, id, family, line, mark, until, sacrifice, openGate(io, id), {})
+/** typeAtPrompt through an open gate, with its old defaults (no deadline, the sacrificial Enter). `agentHadUntil`: where the switch
+ *  typed the agent's exit, so the keys before it were the agent's (1.63.4's lineHeld; a tree without it takes no such argument). */
+export function typeAt(io: SwitchWiring, id: string, family: ShellFamily, line: string, mark: number, until = Infinity, sacrifice = true, agentHadUntil?: number): Promise<Typed> {
+  return typeAtPrompt(io, id, family, line, mark, until, sacrifice, openGate(io, id), {}, agentHadUntil)
 }
