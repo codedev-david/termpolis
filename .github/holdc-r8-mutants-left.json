@@ -1,0 +1,24 @@
+[
+ {
+  "id": "n-as868-left-always",
+  "file": "src/main/accountSwitch.ts",
+  "find": "{ outcome: 'unauthorized', ...(gate.left ? { left: gate.left } : {}) }",
+  "replace": "{ outcome: 'unauthorized', left: gate.left }",
+  "tests": [
+   "tests/electron/accountSwitch.test.ts",
+   "-t",
+   "no left on the card"
+  ]
+ },
+ {
+  "id": "n-sg560-left-kept-after-prompt",
+  "file": "src/main/switchGate.ts",
+  "find": "    get left() { return typedNow() || agentDraft },",
+  "replace": "    get left() { return draft || agentDraft },",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "-t",
+   "the gate has left nothing"
+  ]
+ }
+]

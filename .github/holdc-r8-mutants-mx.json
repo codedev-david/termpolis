@@ -1,0 +1,13 @@
+[
+ {
+  "id": "m12b-dsr-reply-dropped-matrix",
+  "file": "tests/electron/_realPty.ts",
+  "find": "if (!this.dead) this.proc.write(answer)",
+  "replace": "void answer",
+  "tests": [
+   "tests/electron/switchDraftMatrix.test.ts",
+   "-t",
+   "pwsh-7"
+  ]
+ }
+]
