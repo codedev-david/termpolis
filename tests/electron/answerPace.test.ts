@@ -215,6 +215,17 @@ describe('answerPace', () => {
     expect(log).toEqual(['A:1', 'cb1', 'cb2', 'B:1'])
   })
 
+  it('yield-always: disposed while it waits for a round, the round hands xterm nothing of it', async () => {
+    setPaceYieldAlways(true)
+    const sync = pacedWriter((d, cb) => { log.push(`S:${d.length}`); cb() })
+    sync.write('y'.repeat(2 * PIECE_CHARS), () => log.push('done'))
+    expect(log).toEqual([`S:${PIECE_CHARS}`]) // its next piece waits for a round
+    sync.dispose()
+    expect(log).toEqual([`S:${PIECE_CHARS}`, 'done'])
+    await idle()
+    expect(log).toEqual([`S:${PIECE_CHARS}`, 'done'])
+  })
+
   it('disposed between two writes of one piece: the second\'s callback runs once, at dispose', async () => {
     const a = writer('A')
     a.write('x')

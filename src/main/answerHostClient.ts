@@ -304,8 +304,8 @@ function localBroke(l: Local, e: unknown): void {
 
 /** A retired fallback, once it has parsed all it was given (its answers out): its models closed. */
 function closeLocal(l: Local): void {
-  const h = l.handler
-  if (!h || l.busy) return
+  // Only pumpLocal calls it, with the handler made and no turn waited for; busy from here on, it is pumped no more.
+  const h = l.handler!
   l.busy = true
   void h.flushed().then(() => {
     for (const key of l.keys) {
@@ -437,16 +437,16 @@ function onSnapshot(s: Sink, snap: AnswererSnapshot): void {
   s.degraded = false
 }
 
-/** The journal up to output offset `x`: every op (none lies after x, see the top of this file), the output cut at x. */
+/** The journal up to output offset `x` (a sink's sent): every op (none lies after x, see the top of this file) and the
+ *  output before x. An entry never spans x: each is one feed, and a flush sends every feed held, whole. */
 function journalTo(s: Sink, x: number): JournalEntry[] {
   const out: JournalEntry[] = []
   let c = s.jOffset
   for (const e of s.journal) {
     if (e.t !== 'd') { out.push(e); continue }
     if (c >= x) break
-    const n = Math.min(e.s.length, x - c)
-    out.push(n === e.s.length ? e : { t: 'd', s: e.s.slice(0, n) })
-    c += n
+    out.push(e)
+    c += e.s.length
   }
   return out
 }
