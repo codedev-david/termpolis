@@ -5,18 +5,24 @@
 //
 // The fake host runs the REAL dispatcher (handleMessage) across structuredClone, as memoryHost.test.ts does. Its kill
 // stands for the end of the process: an append it still held never reaches the disk.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe as describeOnce, expect, it, vi } from 'vitest'
+// wip soak: the describe runs 50 times, in order, under the same top-level hooks.
+const describe = (name: string, fn: () => void): void => { for (let k = 0; k < 50; k++) describeOnce(`${name} #${k}`, fn) }
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
 
 // The memory audit appends through fs/promises on the thread pool (memoryAudit.ts): one gate in front of those appends.
-const audit = vi.hoisted(() => ({ gate: null as Promise<void> | null, started: 0, killed: false }))
+const audit = vi.hoisted(() => ({ gate: null as Promise<void> | null, started: 0, killed: false, statMs: [] as number[] }))
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>()
   return {
     ...real,
+    stat: async (...a: Parameters<typeof real.stat>) => { // wip diag: timed, still the real stat
+      const t = performance.now()
+      try { return await real.stat(...a) } finally { audit.statMs.push(performance.now() - t) }
+    },
     appendFile: async (...a: Parameters<typeof real.appendFile>): Promise<void> => {
       audit.started++
       if (audit.gate) await audit.gate
@@ -95,7 +101,15 @@ const settled = async (p: Promise<unknown>): Promise<boolean> => {
   return done
 }
 const until = async (ok: () => boolean): Promise<void> => {
+  const t = performance.now()
   for (let i = 0; i < 200 && !ok(); i++) await new Promise<void>((r) => setImmediate(r))
+  if (!ok()) { // wip diag: what the 200 turns took, and the stats so far (a stat still running is not listed)
+    const t1 = performance.now()
+    const startedThen = audit.started
+    const statsThen = audit.statMs.length
+    await new Promise<void>((r) => setTimeout(r, 2000))
+    console.log(`[r13-diag] 200 turns = ${(t1 - t).toFixed(2)} ms; appends started then ${startedThen}, stats done then ${statsThen}; 2 s later appends ${audit.started}, stat ms [${audit.statMs.map((x) => x.toFixed(2)).join(', ')}]`)
+  }
   expect(ok()).toBe(true)
 }
 
@@ -124,6 +138,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memhost-drain-'))
   audit.gate = null
   audit.started = 0
+  audit.statMs.length = 0
   audit.killed = false
   _resetHostForTests()
   client._resetMemoryClientForTests()
