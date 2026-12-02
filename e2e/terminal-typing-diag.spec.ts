@@ -18,7 +18,8 @@ import { join } from 'path'
 import { test, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
-import { GPU_STUCK, type Win } from './helpers/gpuStuck'
+// No stuck-GPU helper: this variant runs only free-still, and the same file runs at base main (which has no gpuStuck.ts).
+type Win = { __gpuStuck?: { calls: unknown[]; probeWorkers: number } }
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -38,7 +39,8 @@ type Cond = Arm & { fix: boolean; label: string }
 const cond = (a: number): Cond => ({ ...ARMS[a], fix: false, label: `${ARMS[a].name}-off` })
 // The 4 runs of a test: each arm once, fast path off. Row r is the arm order shifted by r, so each arm runs in each
 // position once across the 4 tests.
-const ORDERS = [0, 1, 2, 3].map((r) => [0, 1, 2, 3].map((p) => cond((p + r) % 4)))
+// A/B variant (OPENHANG landing, clause (x)): every run is free-still, 4 per test, at base main and at the chain.
+const ORDERS = [0, 1, 2, 3].map(() => [0, 1, 2, 3].map(() => cond(3)))
 
 // [handed (term.write called), text, parsed (xterm's callback), returned, painted (next frame after parse), terminal id]
 type OhWrite = [number, string, number, number, number, string]
@@ -116,7 +118,7 @@ type Summary = { label: string; slowN: number; slowClean: number; slowEnv: numbe
 async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number; end: number }> {
   ensureE2eBuild()
   const project = makeRepo(`diag4${c.name.replace('-', '')}`, PROJECT_FILES)
-  const launched = await launchWorldApp(c.stuck ? { init: [GPU_STUCK] } : {})
+  const launched = await launchWorldApp({})
   const app: ElectronApplication = launched.app
   const page: Page = launched.page
   try {
@@ -216,7 +218,13 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
         arrive: w.typingHopsDiag ? w.typingHopsDiag.take() : [],
         writes, sched0: w.__ohSched0 ?? null, sched1: w.__termpolis_write_scheduler?.() ?? null,
         calls: g ? g.calls.slice() : [], probeWorkers: g ? g.probeWorkers : -1,
+        // Which renderer each terminal pane drew with: xterm's WebGL addon adds a canvas to .xterm-screen, the DOM renderer has .xterm-rows.
+        renderer: Array.from(document.querySelectorAll('.xterm')).map((x) => (x.querySelector('.xterm-screen canvas') ? 'webgl' : x.querySelector('.xterm-rows') ? 'dom' : 'other')).join(','),
       }
+    })
+    const gpu = await app.evaluate(async ({ app: a }) => {
+      const info = (await a.getGPUInfo('basic').catch(() => null)) as { gpuDevice?: Array<Record<string, unknown>>; machineModelName?: string; machineModelVersion?: string } | null
+      return { status: a.getGPUFeatureStatus() as unknown as Record<string, string>, devices: info?.gpuDevice ?? [], model: `${info?.machineModelName ?? '?'} ${info?.machineModelVersion ?? ''}` }
     })
     const m = await app.evaluate(() => {
       const h = (globalThis as unknown as { __typingHops: MainHops }).__typingHops
@@ -281,7 +289,8 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
     }).join(' ')
     const echoPath = num(r.sched1, 'echoPath') - num(r.sched0, 'echoPath')
     const fastPath = num(r.sched1, 'fastPath') - num(r.sched0, 'fastPath')
-    const p = `[DIAG4 ${process.platform} ${tag} ${c.label}]`
+    const p = `[DIAG4X ${process.platform} ${tag} ${c.label}]`
+    console.log(`${p} RENDERER panes ${r.renderer || 'none'}; GPU model ${gpu.model}; devices ${JSON.stringify(gpu.devices)}; status ${JSON.stringify(gpu.status)}`)
     console.log(`${p} fix ${c.fix ? 'ON' : 'OFF'}; created ${created} ms, ready ${ready} ms; split at ${r.split < 0 ? 'none' : rel(r.split)}; n=${r.down.length}; PARSED(callback) ${fmt(sParsed)}; poll ${fmt(sPoll)}; painted ${fmt(sPaint)}; scheduler echoPath +${f0(echoPath)} fastPath +${f0(fastPath)}; xterm writes ${ws.length} (ids ${ids.length}, all ${r.writes.length}); main writes ${m.recv.length} skipped ${mismatch}; arrived ${r.arrive.length}`)
     console.log(`${p} keys i@sent:total=${HOPS.join('/')} ${r.down.map((d, i) => `${i}@${rel(d)}:${f0(total[i])}=${hopsOf(i).map(f0).join('/')}`).join(' ')}`)
     console.log(`${p} slow keys (parsed >50 ms) ${slow.length}; their latency by hop: ${share}`)
@@ -354,9 +363,9 @@ async function runArm(c: Cond, tag: string): Promise<Summary & { origin: number;
 }
 
 ORDERS.forEach((order, row) => {
-  test(`typing diag 4, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
+  test(`typing diag 4x, order ${row + 1}: ${order.map((c) => c.label).join(', ')}`, async () => {
     test.setTimeout(1_500_000)
-    const dir = mkdtempSync(join(tmpdir(), 'diag4probe-'))
+    const dir = mkdtempSync(join(tmpdir(), 'diag4xprobe-'))
     const file = join(dir, 'drift.txt')
     const probe: ChildProcess = spawn(process.execPath, ['-e', PROBE, file], { stdio: 'ignore' })
     const runs: Array<Summary & { origin: number; end: number }> = []
@@ -370,10 +379,10 @@ ORDERS.forEach((order, row) => {
       : []
     for (const w of runs) {
       const hit = drift.filter(([t]) => t >= w.origin - 500 && t <= w.end)
-      console.log(`[DIAG4 ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
+      console.log(`[DIAG4X ${process.platform} o${row + 1} ${w.label}] runner probe drift over 15 ms t+ms ${hit.map(([t, d]) => `${(t - w.origin).toFixed(0)}+${d.toFixed(0)}`).join(' ') || 'none'}`)
     }
-    console.log(`[DIAG4 ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
-    console.log(`[DIAG4 ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath) slow CLEAN/ENV, fast-in-off-state: ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)}) slow ${s.slowN} C${s.slowClean}/E${s.slowEnv} fastOff ${s.fastEnv}`).join('; ')}`)
+    console.log(`[DIAG4X ${process.platform} o${row + 1}] runner probe: ${drift.length} drifts over 15 ms in the whole test, max ${drift.length ? Math.max(...drift.map(([, d]) => d)).toFixed(0) : 0} ms`)
+    console.log(`[DIAG4X ${process.platform} o${row + 1}] SUMMARY p95 parsed/poll/painted (echoPath, fastPath) slow CLEAN/ENV, fast-in-off-state: ${runs.map((s) => `${s.label} ${f0(s.parsed)}/${f0(s.poll)}/${f0(s.painted)} (${f0(s.echoPath)}, ${f0(s.fastPath)}) slow ${s.slowN} C${s.slowClean}/E${s.slowEnv} fastOff ${s.fastEnv}`).join('; ')}`)
     rmSync(dir, { recursive: true, force: true })
   })
 })
