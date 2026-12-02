@@ -2650,4 +2650,28 @@ describe('HOLD-C R8: the gate where the buffer holds no mark, or none at all', (
     expect(gate.typed).toBe('a')
     expect(gate.left).toBe('a')
   })
+
+  // HOLD-C R8 (switchGate.ts left :560, typedNow): what the gate's shell key left is no longer the gate's once the shell's verified
+  // prompt is drawn after it (the line taken or cleared): the gate has left nothing, at the prompt or in an agent's box, which
+  // accountSwitch.ts inTheBox :868 counts on (no clear, nothing named left on the card). Before that prompt, the key is what it left.
+  it('the shell\'s verified prompt after the gate\'s key: the gate has left nothing (left :560)', async () => {
+    let reprompt = false
+    const p = probe(prompted('$ '), {
+      alone: () => true,
+      onWrite: (key, raw) => raw + key,
+      onSleep: (raw) => {
+        if (!reprompt) return raw
+        reprompt = false
+        return raw + '\r\n' + prompted('$ ')
+      },
+    })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', 'a')).toBe(true)
+    expect(gate.typed).toBe('a')
+    expect(gate.left).toBe('a')
+    reprompt = true
+    await p.wiring.sleep(1)
+    expect(gate.typed).toBe('')
+    expect(gate.left).toBe('')
+  })
 })
