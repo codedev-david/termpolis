@@ -518,6 +518,31 @@ describe('WorldAsk', () => {
       expect(v.apply.mock.calls).toEqual([[{ type: 'openCard', id: 'b1' }], [{ type: 'highlight', ids: ['b2'] }]])
     })
 
+    // ls11, ruling 4: a regroup that landed after the answer took the parts it cites away; the pane's link says which
+    // part has each id now, so the chips still name and open them.
+    it('a chip whose part a regroup took away names, opens and highlights the part that took it over (link.currentId)', async () => {
+      const v = makeViewer()
+      const doc = minimal()
+      const now: Record<string, string> = { gone: 'b1', 'gone>b2': 'e1', also: 'b1' }
+      const currentId = vi.fn((id: string) => now[id] ?? id)
+      withCited('See [E1] and [E2].', {
+        E1: { kind: 'symbol', ref: 'gone', items: ['gone', 'gone>b2', 'also'] },
+        E2: { kind: 'file', ref: 'src/x.ts', items: ['gone>b2'] },
+      })
+      await submit(v, 'q', { doc, link: { ...makeLink().link, setDoc: vi.fn(), currentId } })
+      expect(screen.getByRole('button', { name: /^Evidence E1(?: ·|$)/ })).toHaveTextContent(`E1 · ${doc.buildings[0].name}`)
+      expect(screen.getByRole('button', { name: /^Evidence E2(?: ·|$)/ })).toHaveTextContent(`E2 · ${doc.edges[0].label}`)
+      v.apply.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: /^Evidence E1(?: ·|$)/ }))
+      await settle()
+      // A part chip opens its card, not the inline line, and two cited ids now one part are highlighted once.
+      expect(v.apply.mock.calls).toEqual([[{ type: 'openCard', id: 'b1' }], [{ type: 'highlight', ids: ['b1', 'e1'] }]])
+      v.apply.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: /^Evidence E2(?: ·|$)/ }))
+      await settle()
+      expect(v.apply.mock.calls).toEqual([[{ type: 'openCard', id: 'e1' }], [{ type: 'highlight', ids: ['e1'] }]])
+    })
+
     it('the answer text appears one sentence at a time', async () => {
       const v = makeViewer()
       ask.mockImplementationOnce(async (req: AskRequest) => okRes(req.askId, 'First one. Second one.', {

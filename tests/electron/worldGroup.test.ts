@@ -1262,9 +1262,10 @@ describe('groupProject', () => {
       expect([churn(g, g2), churn(g2, g)]).toEqual([1, 1])
     })
 
-    it('on an exact tie, the leaf goes where its own family still leads: the hub stays at 11 (ls11, the merge rule)', () => {
-      // Two links from the leaf's second file tie the wave with the code. In the hub the leaf would be 4 of 15 under the
-      // wave's 5; with the code and guard it leads 4 of 10 and names the building. GROUPCAP-3 sent it to the hub (15).
+    it('on a tie of links, the leaf goes to the denser building: the hub stays at 11 (ls11, the merge rule)', () => {
+      // Two links from the leaf tie the wave with the code by weight. GROUPCAP-3's exact-tie rule sent the leaf to the hub
+      // (15) so as not to bury the code family. ls11 drops that rule: code and guard (three files each) is no part, so the
+      // plan's density rule stands and the leaf joins it (2 links to 6 files against 2 to 11), where alpha leads 4 of 10.
       const s = codexProject(7, 11, 2, 25, 4)
       for (const g of [groupProject(s, [], o), groupProject(s, [], { ...o, capMoves: [] })]) {
         checkInvariants(g, s.files)

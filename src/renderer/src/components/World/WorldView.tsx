@@ -58,6 +58,8 @@ import { ASK_BOTTOM_PX, ASK_SLOT_MAX_HEIGHT, ASK_SLOT_WIDTH, askReserve, cardMax
 import type { WorldPaneOverlay } from './worldPane'
 import { rightInset } from '../../world/engine/viewMath'
 import { regroupFollow } from '../../world/engine/createWorldViewer'
+import { renameBookmarkSelections } from '../../world/engine/bookmarks'
+import { composeIdMaps, regroupIdMap } from '../../world/engine/regroupIds'
 import { tourStopText, type TourStop } from '../../world/engine/cards'
 import type { AskPlayer } from './useWorldAsk'
 import type { CardTour } from './WorldCard'
@@ -112,6 +114,12 @@ export interface WorldAskLink {
    * must not play, whether or not the box has seen the change yet (fix round 3, N4 and N5).
    */
   whenComplete?(): Promise<boolean>
+  /**
+   * ls11, ruling 4: the id a part has now. An answer cites the parts of the world it was asked about, and a regroup
+   * that landed since (held until the answer was over) may have taken one away: its chips then name and open the part
+   * that took it over. An id the world still has, or one no regroup moved, comes back as it is.
+   */
+  currentId?(id: string): string
 }
 
 /** The e2e probe on window.__termpolis_world. */
@@ -125,6 +133,10 @@ export interface WorldProbe {
   position(id: string): number[] | null
   /** Runs one world action (focus, tour step...) as the agent would. */
   apply(a: WorldAction): Promise<void>
+  /** The selected part's id (the open card's), or none: what the viewer's getSelection says. */
+  selection(): string[]
+  /** The building, external or district the pointer hovers now, as the viewer's last hover event named it, or null. */
+  hovered(): string | null
 }
 
 /** The e2e harness's frame-time window on window.__worldPerf (look spec §6.1): the counted frames between begin() and end(). */
@@ -413,6 +425,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
    * viewer draws them in place, held back while an answer, a tour or speech runs, and never moves the camera.
    */
   const regroupedDocsRef = useRef(new WeakSet<WorldDoc>())
+  /**
+   * Ruling 4 (ls11): every id the regroups shown since this project's world opened took away, with the part it is now
+   * (composed as each regroup lands, so an id moved twice goes to where it went last). The ask box reads it through
+   * askLink.currentId, so an answer's evidence chips still name and open their parts after a regroup.
+   */
+  const regroupIdsRef = useRef(new Map<string, string>())
   /** Tours waiting for the complete world to be shown (askLink.whenComplete): let go when the pane's doc is no first map. */
   const completeWaitersRef = useRef<Array<() => void>>([])
   /** Lets every waiting tour go (each then checks whether the pane is still on its world). */
@@ -442,6 +460,11 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       if (!mountedRef.current) return
       setError(null)
       setDoc(d)
+    },
+    currentId: (id) => {
+      const d = docRef.current
+      if (d === null || hasPart(d, id)) return id
+      return regroupIdsRef.current.get(id) ?? id
     },
     whenComplete: async () => {
       if (docRef.current?.provisional !== true) return true
@@ -846,11 +869,23 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // loads, the viewer still holds the last one, paused under the loading screen: a probe up then answered for a world
   // the pane had left (its wireframes) and for none (its positions, read from the pane's doc), and a test waiting on
   // the new world's parts saw the old world's at once. Put up after the load above, so it never describes another doc.
+  // The hover the probe reports is kept for the viewer's whole life, not the doc's: a regrouped world (ls11) keeps the
+  // hovered part, and the hover event fires only when it changes, so a listener made again for the new doc would miss it.
+  const probeHoverRef = useRef<string | null>(null)
+  useEffect(() => {
+    probeHoverRef.current = null
+    if (!viewer || !exposesWorldProbe()) return
+    return viewer.on('hover', (id) => { probeHoverRef.current = id })
+  }, [viewer])
   useEffect(() => {
     if (!viewer || !doc || !exposesWorldProbe()) return
     const w = window as unknown as { __termpolis_world?: WorldProbe }
     const positions = doc.layout.positions
-    const probe: WorldProbe = { screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(), cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a) }
+    const probe: WorldProbe = {
+      screenPoint: (id) => viewer.screenPoint(id), linePoints: (id) => viewer.linePoints(id), pickAt: (x, y) => viewer.pickAt(x, y), drawn: () => viewer.drawn(),
+      cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a),
+      selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current,
+    }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
   }, [viewer, doc])
@@ -977,6 +1012,32 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     }
   }
   const onRemoveBookmark = (name: string): void => setBookmarks(removeBookmark((docRef.current as WorldDoc).projectKey, name))
+  // Ruling 4 (ls11): a regrouped world that took parts away moves what still names them. The ids the ask box resolves
+  // (askLink.currentId) learn the move as the pane renders the new world, so the answer's chips, rendered with it, name
+  // and open the parts that took theirs over at once (an effect would run after that render, and a chip would show the
+  // old id until something else rendered the pane again). The project's saved views select the part that took each one
+  // over, rewritten where they are kept so a restore opens it; that writes storage and sets state, so it waits for the
+  // effect below. Another project, or no world, starts the moves afresh. The ref is set before anything else is read,
+  // so a second render of the same world (Strict Mode) changes nothing.
+  const regroupFromRef = useRef<WorldDoc | null>(null)
+  const regroupStepRef = useRef<{ projectKey: string; step: Map<string, string> } | null>(null)
+  if (regroupFromRef.current !== doc) {
+    const prev = regroupFromRef.current
+    regroupFromRef.current = doc
+    if (doc === null || prev === null || prev.projectKey !== doc.projectKey) regroupIdsRef.current = new Map()
+    else if (regroupedDocsRef.current.has(doc)) {
+      const step = regroupIdMap(prev, doc)
+      if (step.size > 0) {
+        regroupIdsRef.current = composeIdMaps(regroupIdsRef.current, step)
+        regroupStepRef.current = { projectKey: doc.projectKey, step }
+      }
+    }
+  }
+  useEffect(() => {
+    const moved = regroupStepRef.current
+    regroupStepRef.current = null
+    if (moved !== null) setBookmarks(renameBookmarkSelections(moved.projectKey, moved.step))
+  }, [doc])
   const onMap2d = (on: boolean): void => {
     try { localStorage.setItem(MAP2D_KEY, on ? '1' : '0') } catch { /* not remembered */ }
     armedRef.current = false
