@@ -521,6 +521,20 @@ describe('cancelling a tree exec', () => {
     expect(t.sent).toHaveLength(2)
   })
 
+  it('a call answered without a cancel leaves no listener on the signal: aborting it later posts nothing (PORT163)', async () => {
+    // The Processes scan hands one signal to every command it runs; a command already answered must not
+    // send the host a cancel when the user presses Cancel during a later one.
+    const { transports } = install()
+    const ac = new AbortController()
+    const call = execCaptureOffThread('ps', ['-A'], { tree: true }, ac.signal)
+    const [t] = transports
+    t.answer({ stdout: 'rows' })
+    expect(await call).toEqual({ stdout: 'rows', stderr: '' })
+    expect(t.sent).toHaveLength(1)
+    ac.abort()
+    expect(t.sent).toHaveLength(1)
+  })
+
   it('adds no listener when the request could not be posted', async () => {
     const { transports } = install()
     const ac = new AbortController()
