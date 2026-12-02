@@ -800,9 +800,17 @@ describe('threeRenderer drawn in software', () => {
     gpu.fences.signalAfter = 600
     // At most: the looping frame in flight, then one its cost over the share later; the second dear one holds, and one
     // more frame shows where the turn stopped (what was left of its glide spent at once, with no settle frames after).
-    expect(drawnOver(r, 8000)).toBeLessThanOrEqual(3)
+    const n = frames(r)
+    let shown = r.getCamera()
+    for (let k = 0; k < 500; k++) {
+      const was = frames(r)
+      h.frames.step()
+      if (frames(r) !== was) shown = r.getCamera() // where the camera stood as that frame was drawn
+    }
+    expect(frames(r) - n).toBeLessThanOrEqual(3)
     expect(r.motionState().loopsHeld).toBe(true)
     expect(h.frames.pending()).toBe(0)
+    expect(shown).toEqual(r.getCamera()) // the picture shows the camera where it stopped
     r.dispose()
   })
 
