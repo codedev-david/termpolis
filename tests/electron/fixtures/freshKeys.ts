@@ -5,9 +5,28 @@
 // OpenSSL DSA, OpenPGP, SSH2, PuTTY, OpenVPN). No key is ever a literal: GitHub push protection
 // blocks one, and a fixed key would be a real key in the repository.
 //
+// The bytes that stand in for what nothing here can make (an ssh.com key's encrypted blob, a DSA file's
+// integers, a PuTTY key's lines and MAC, 3DES ciphertext) are not a key: they are a SHA-512 stream of
+// STAND_IN_SEED and their name (standIn), the same on every run. Drawn fresh (FLAKES R14b), each one
+// held a run of six equal base64 characters, a placeholder's, about once in 10^6 draws, and the
+// screen then rightly passed a body no real key has: a test failed on a fake miss. The keys node
+// makes stay fresh, and so do an OpenVPN static key and an HS256 key, which are random bytes: their shape
+// is a real key's, and a miss on one is a real miss. (What a structure alone decides, the PGP photo,
+// the OpenSSH check bytes and the passphrase, stays fresh too.)
+//
 // Also the ways an answer writes a key file's lines (JOIN), and the strict leak measure: whether
 // any 12 characters of a key line are still in a text.
 import { createECDH, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from 'crypto'
+
+/** The seed of every stand-in: one that gives each stand-in body a random one's shape (looksRandom), checked by
+ *  keyMaterial.test.ts ('the stand-in bytes look random'). */
+export const STAND_IN_SEED = 'freshKeys R14b'
+/** `size` stand-in bytes named `label`: a SHA-512 stream of the seed and the name, so a name is the same bytes on every run. */
+export function standIn(label: string, size: number, seed = STAND_IN_SEED): Buffer<ArrayBuffer> {
+  const out = Buffer.alloc(size)
+  for (let at = 0, n = 0; at < size; at += 64, n++) createHash('sha512').update(`${seed}\0${label}\0${n}`).digest().copy(out, at)
+  return out
+}
 
 /** `s` cut into lines of `w` characters, as PEM and base64 wrap it. */
 export const wrap = (s: string, w = 64): string[] => s.match(new RegExp(`.{1,${w}}`, 'g')) ?? []
@@ -111,12 +130,12 @@ function mpintCom(buf: Buffer): Buffer {
   const b = buf.subarray(i)
   return Buffer.concat([u32((b.length - 1) * 8 + (32 - Math.clz32(b[0]))), b])
 }
-export function ssh2Key(cipher: 'none' | '3des-cbc', bits = 2048): string[] {
+export function ssh2Key(cipher: 'none' | '3des-cbc', bits = 2048, name = 'ssh2Key'): string[] {
   const j = generateKeyPairSync('rsa', { modulusLength: bits }).privateKey.export({ format: 'jwk' })
   const inner = Buffer.concat([j.e, j.d, j.n, j.qi, j.p, j.q].map((x) => mpintCom(b64u(x as string))))
   let blob = Buffer.concat([u32(inner.length), inner])
-  // (stands in for the 3DES ciphertext: random bytes of the padded length)
-  if (cipher !== 'none') blob = randomBytes(blob.length + 8 - (blob.length % 8))
+  // (stands in for the 3DES ciphertext: stand-in bytes of the padded length, whose size follows the fresh key's)
+  if (cipher !== 'none') blob = standIn(`${name} ${cipher} ${bits}`, blob.length + 8 - (blob.length % 8))
   const body = Buffer.concat([sshStr(Buffer.from('if-modn{sign{rsa-pkcs1-sha1},encrypt{rsa-pkcs1v2-oaep}}')), sshStr(Buffer.from(cipher)), sshStr(blob)])
   const all = Buffer.concat([u32(0x3f6ff9eb), u32(body.length + 8), body])
   return ['---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----', 'Comment: "rsa-key-20261022"', ...wrap(all.toString('base64'), 70), '---- END SSH2 ENCRYPTED PRIVATE KEY ----']
@@ -194,24 +213,25 @@ export function opensshEd25519(key: KeyObject, check: Buffer = randomBytes(4)): 
   return ['-----BEGIN OPENSSH PRIVATE KEY-----', ...wrap(blob.toString('base64'), 70), '-----END OPENSSH PRIVATE KEY-----']
 }
 
-export function makeKeys(): KeySet {
+/** The key set. `name` names its stand-in bytes: two sets of one name hold the same ones, so a test that needs a second key names it. */
+export function makeKeys(name = 'K'): KeySet {
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const ed = generateKeyPairSync('ed25519')
   const pass = randomBytes(9).toString('hex')
   const okp = ed.privateKey.export({ format: 'jwk' }) as JsonWebKey
 
-  // OpenSSL's traditional DSA file: SEQUENCE { 0, p, q, g, y, x } of random integers.
-  const big = (n: number): Buffer => {
-    const b = randomBytes(n)
+  // OpenSSL's traditional DSA file: SEQUENCE { 0, p, q, g, y, x } of stand-in integers.
+  const big = (part: string, n: number): Buffer => {
+    const b = standIn(`${name} dsa ${part}`, n)
     b[0] |= 0x80
     return b
   }
-  const dsa = der(0x30, Buffer.concat([der(0x02, Buffer.from([0])), derInt(big(256)), derInt(big(32)), derInt(big(256)), derInt(big(256)), derInt(big(32))]))
+  const dsa = der(0x30, Buffer.concat([der(0x02, Buffer.from([0])), derInt(big('p', 256)), derInt(big('q', 32)), derInt(big('g', 256)), derInt(big('y', 256)), derInt(big('x', 32))]))
 
   const pgpRsa = Buffer.concat([oldPacket(5, pgpRsaBody()), oldPacket(13, uid('Probe Key <probe@example.invalid>')), oldPacket(7, pgpRsaBody())])
   const pgpEd = Buffer.concat([newPacket(5, pgpEdBody()), newPacket(13, uid('Probe Ed <probe@example.invalid>')), newPacket(7, pgpEdBody())])
-  const ssh2 = Buffer.concat([Buffer.from([0x3f, 0x6f, 0xf9, 0xeb]), randomBytes(900)])
+  const ssh2 = Buffer.concat([Buffer.from([0x3f, 0x6f, 0xf9, 0xeb]), standIn(`${name} ssh2`, 900)])
 
   const F: Record<Format, string[]> = {
     pkcs8_rsa: pemLines(rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string),
@@ -228,13 +248,13 @@ export function makeKeys(): KeySet {
     pgp_ed_hdr: armor(pgpEd, ['Version: GnuPG v2', 'Comment: probe key']),
     pgp_ed_nohdr: armor(pgpEd, []),
     ssh2: ['---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----', 'Comment: "rsa-key-20261018"', ...wrap(ssh2.toString('base64'), 70), '---- END SSH2 ENCRYPTED PRIVATE KEY ----'],
-    ssh2_real: ssh2Key('none', 1024),
+    ssh2_real: ssh2Key('none', 1024, name),
     openvpn: ['#', '# 2048 bit OpenVPN static key', '#', '-----BEGIN OpenVPN Static key V1-----', ...wrap(randomBytes(256).toString('hex'), 32), '-----END OpenVPN Static key V1-----'],
   }
 
-  const pubL = wrap(randomBytes(279).toString('base64'))
-  const privL = wrap(randomBytes(880).toString('base64'))
-  const ppk = ['PuTTY-User-Key-File-3: ssh-rsa', 'Encryption: none', 'Comment: rsa-key-20261018', `Public-Lines: ${pubL.length}`, ...pubL, `Private-Lines: ${privL.length}`, ...privL, `Private-MAC: ${randomBytes(32).toString('hex')}`]
+  const pubL = wrap(standIn(`${name} ppk public`, 279).toString('base64'))
+  const privL = wrap(standIn(`${name} ppk private`, 880).toString('base64'))
+  const ppk = ['PuTTY-User-Key-File-3: ssh-rsa', 'Encryption: none', 'Comment: rsa-key-20261018', `Public-Lines: ${pubL.length}`, ...pubL, `Private-Lines: ${privL.length}`, ...privL, `Private-MAC: ${standIn(`${name} ppk mac`, 32).toString('hex')}`]
 
   const x = rsa.privateKey.export({ format: 'jwk' }) as JsonWebKey
   const J = {
