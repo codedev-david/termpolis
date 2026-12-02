@@ -3,7 +3,8 @@
 // only looks like a key is left byte for byte (T2), and the recall bugs the prototype's probes found
 // stay fixed (T5). Every key is made fresh in memory (fixtures/freshKeys.ts) and never printed; a
 // synthetic body ('Ab'.repeat, 'Q'.repeat) only ever shows what is NOT removed.
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+const describe = (name: string, fn: () => void): void => { for (let k = 0; k < 50; k++) describeOnce(`${name} #${k}`, fn) }
 import * as crypto from 'crypto'
 import { createHash, generateKeyPairSync } from 'crypto'
 import {
