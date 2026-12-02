@@ -7,7 +7,7 @@
 // The spec can't run here (Electron 43 and Playwright run in CI only); this is what stands in for
 // running it against the mocks.
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -47,11 +47,21 @@ const shells = pty ? shellsHere() : []
 const homes: ChooserHome[] = []
 const terminals: RealTerminal[] = []
 const scratch: string[] = []
+/** Each PowerShell row's own PSReadLine history file (openShell), checked before its home goes. `typed`: a row whose shell openShell
+ *  pointed there itself (no prelude of the row's own), each of which types a line at the prompt, so its file must be there. */
+const histories: { name: string; file: string; typed: boolean }[] = []
 
 afterEach(() => {
+  // A PowerShell row keeps its history in its own home; the runner's file is never written (switchDraftMatrix checks it unchanged).
+  const missing = histories.splice(0).filter((x) => {
+    const there = existsSync(x.file)
+    console.log(`PSHISTORY ${x.name} ${there ? `size ${statSync(x.file).size}` : 'absent'} ${x.file}`)
+    return x.typed && !there
+  })
   for (const t of terminals.splice(0)) t.kill()
   for (const h of homes.splice(0)) removeChooserHome(h)
   for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true })
+  expect(missing.map((x) => `${x.name} ${x.file}`), 'a PowerShell row wrote no history file in its own home').toEqual([])
 })
 
 const SESSION = '3f2a9c1e-5b7d-4e8f-a012-3456789abcde'
@@ -84,7 +94,22 @@ async function openShell(shell: ShellSpec, h: ChooserHome, bare = false, extra: 
     for (const key of Object.keys(env)) if (key.toLowerCase() === k.toLowerCase()) delete env[key]
     env[k] = v
   }
-  const t = new RealTerminal(pty as PtyModule, shell, { cwd: h.project, env, bare, psPrelude: extra.psPrelude })
+  // A PowerShell row keeps PSReadLine's history in its own home. PSReadLine's default file is the runner's own (it takes the known
+  // folder, not HOME, USERPROFILE or APPDATA): a row's lines there would seed the predictions of every later PowerShell on the runner,
+  // in this file and in any other, and switchDraftMatrix fails when that file changes. An integrated shell gets the option in its
+  // prelude (run before the first prompt, never added to history); a bare one, which has no prelude, gets it as a -Command, as the
+  // matrix does. A row's own prelude must set the same file itself (psrlPrelude does).
+  let spec = shell
+  let psPrelude = extra.psPrelude
+  if (shell.family === 'powershell') {
+    const history = join(h.home, 'ps_history.txt')
+    const option = `Set-PSReadLineOption -HistorySavePath '${history.split("'").join("''")}'`
+    if (bare) spec = { ...shell, args: [...shell.args, '-NoExit', '-Command', option] }
+    else if (psPrelude === undefined) psPrelude = option
+    else if (!psPrelude.includes(`-HistorySavePath '${history.split("'").join("''")}'`)) throw new Error('FIXTURE FAULT: a PowerShell prelude that keeps no history in the row\'s home')
+    histories.push({ name: `${shell.shellType} ${shell.file}`, file: history, typed: extra.psPrelude === undefined })
+  }
+  const t = new RealTerminal(pty as PtyModule, spec, { cwd: h.project, env, bare, psPrelude })
   terminals.push(t)
   // Ready: it has drawn something and has been quiet for a moment.
   await t.until(() => t.total > 0, 30_000, 'the shell to start')
