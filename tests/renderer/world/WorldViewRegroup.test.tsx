@@ -242,4 +242,113 @@ describe('a regrouped world orphans no saved view and no evidence chip (ls11, ru
     await settle()
     expect(card()).toHaveTextContent('Memory store')
   })
+
+  it('a regroup held for an answer waits on when the answer ends while a tour still plays, and loads at the tour's end', async () => {
+    const a = first()
+    const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    const text = 'It keeps notes.'
+    const br = bridge([a, b], (req) => ok({
+      askId: req.askId, ok: true,
+      answer: { text, sentences: [{ text, actions: [0], sep: '' }], actions: [{ type: 'reset' }], evidence: [], dropped: 0, unsupported: [], uncited: false },
+      summary: 's',
+      cited: {},
+    } as AskResult))
+    await mount()
+    const v = viewer()
+    const steps = deferred<undefined>()
+    v.play.mockImplementationOnce(() => steps.promise)
+    fireEvent.change(input(), { target: { value: 'Where are notes kept?' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await settle()
+    act(() => { v.opts.onTourStop?.({ n: 1, of: 2, caption: 'The app.' }) })
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(1)
+    // The answer is over, the tour is not: the regroup still waits.
+    await act(async () => { steps.resolve(undefined) })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(1)
+    act(() => { v.opts.onTourStop?.(null) })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(2)
+    expect(v.load).toHaveBeenLastCalledWith(b, { animateFrom: a, regrouped: true })
+  })
+
+  it('a regroup landing while an ordinary world is held is no regroup: the newest loads as an ordinary world', async () => {
+    const a = first()
+    const c = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    const d = regroup(a, 'b2', 'b6', 'Store host', 'Host calls')
+    const text = 'It keeps notes.'
+    const br = bridge([a, c, d], (req) => ok({
+      askId: req.askId, ok: true,
+      answer: { text, sentences: [{ text, actions: [0], sep: '' }], actions: [{ type: 'reset' }], evidence: [], dropped: 0, unsupported: [], uncited: false },
+      summary: 's',
+      cited: {},
+    } as AskResult))
+    await mount()
+    const v = viewer()
+    const steps = deferred<undefined>()
+    v.play.mockImplementationOnce(() => steps.promise)
+    fireEvent.change(input(), { target: { value: 'Where are notes kept?' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await settle()
+    await br.updated({ root: '/repo', projectKey: a.projectKey })
+    await settle()
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(1)
+    await act(async () => { steps.resolve(undefined) })
+    await settle()
+    expect(v.load).toHaveBeenCalledTimes(2)
+    expect(v.load).toHaveBeenLastCalledWith(d, { animateFrom: a })
+  })
+
+  it('on the 2D map a card on a line the regroup took away closes; a card on a part outside the project stays', async () => {
+    const a = first()
+    const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    const c = { ...JSON.parse(JSON.stringify(b)) as WorldDoc, generatedAt: b.generatedAt + 1 }
+    const br = bridge([a, b, c])
+    await mount()
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    const open = (kind: string, id: string): void => {
+      fireEvent.click(screen.getByTestId('world-fallback').querySelector(`button[data-kind="${kind}"][data-id="${id}"]`) as Element)
+    }
+    const card = () => screen.queryByTestId('world-card')
+    open('edge', 'b1>b2')
+    expect(card()).toHaveTextContent('Memory calls')
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    // A line has no part to follow: its card goes with it.
+    expect(card()).toBeNull()
+    open('building', 'x1')
+    expect(card()).toHaveTextContent('Claude Code')
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(card()).toHaveTextContent('Claude Code')
+  })
+
+  it('on the 2D map an answer that opened a district the regroup renamed leaves the card closed (the 2D map has no district card)', async () => {
+    const a = first()
+    const b = regroup(a, 'b2', 'b5', 'Memory store', 'Store calls')
+    b.districts = b.districts.map((x) => ({ ...x, id: 'd3', name: 'Core services' }))
+    b.buildings = b.buildings.map((x) => ({ ...x, districtId: 'd3' }))
+    const text = 'The core.'
+    const br = bridge([a, b], (req) => ok({
+      askId: req.askId, ok: true,
+      answer: { text, sentences: [{ text, actions: [0], sep: '' }], actions: [{ type: 'openCard', id: 'd1' }], evidence: [], dropped: 0, unsupported: [], uncited: false },
+      summary: 's',
+      cited: {},
+    } as AskResult))
+    await mount()
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    await settle()
+    fireEvent.change(input(), { target: { value: 'What is the core?' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await settle()
+    expect(screen.queryByTestId('world-card')).toBeNull()
+    await br.updated({ root: '/repo', projectKey: a.projectKey, regrouped: true })
+    await settle()
+    expect(screen.queryByTestId('world-card')).toBeNull()
+    expect(screen.getByTestId('world-fallback').querySelector('button[data-kind="district"][data-id="d3"]')).toHaveTextContent('Core services')
+  })
 })

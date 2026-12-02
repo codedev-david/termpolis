@@ -169,6 +169,18 @@ describe('load with regrouped', () => {
     for (const f of moving(r)) expect(f).not.toHaveBeenCalled()
   })
 
+  it('a drag the system cancels lets go too: the waiting world is drawn', () => {
+    const a = before()
+    const { viewer, r, at } = setup(a)
+    at('pointerdown')
+    for (const f of [r.draw, ...moving(r)]) f.mockClear()
+    viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    expect(r.draw).not.toHaveBeenCalled()
+    at('pointercancel')
+    expect(r.draw).toHaveBeenCalledTimes(1)
+    for (const f of moving(r)) expect(f).not.toHaveBeenCalled()
+  })
+
   it('a button let go off the map shows on the next move with no button down', () => {
     const a = before()
     const { viewer, r, at } = setup(a)
@@ -258,5 +270,52 @@ describe('load with regrouped', () => {
     r.overview.mockClear()
     viewer.load({ ...regrouped(a), projectKey: 'elsewhere' }, { regrouped: true })
     expect(r.overview).toHaveBeenCalled()
+  })
+})
+
+describe('load with regrouped, on the 2D list (no WebGL)', () => {
+  function flat(doc: WorldDoc) {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const cards: (string | null)[] = []
+    const sels: (WorldSelection | null)[] = []
+    const viewer = createWorldViewer(host, { reducedMotion: true, renderCard: (html) => { cards.push(html) } })
+    viewer.on('select', (s) => { sels.push(s) })
+    viewer.load(doc)
+    const click = (kind: string, id: string): void => {
+      const el = host.querySelector(`[data-kind="${kind}"][data-id="${id}"]`)
+      if (!el) throw new Error(`no ${kind} ${id} on the list`)
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    }
+    return { viewer, host, cards, sels, click }
+  }
+
+  it('a selected building the regroup took away follows the one that took most of its files', async () => {
+    const a = before()
+    const { viewer, cards, sels, click } = flat(a)
+    expect(createThreeRenderer).not.toHaveBeenCalled()
+    click('building', 'b2')
+    await vi.waitFor(() => expect(viewer.getSelection()).toEqual(['b2']))
+    sels.length = 0
+    viewer.load(regrouped(a), { animateFrom: a, regrouped: true })
+    expect(viewer.getSelection()).toEqual(['b5'])
+    expect(sels).toEqual([{ kind: 'building', id: 'b5' }])
+    expect(cards[cards.length - 1]).toContain('b5')
+  })
+
+  it('a selected line the regroup took away closes its card and clears the selection', async () => {
+    const a = before()
+    const { viewer, cards, sels, click } = flat(a)
+    click('edge', 'e2')
+    await vi.waitFor(() => expect(viewer.getSelection()).toEqual(['e2']))
+    expect(cards[cards.length - 1]).not.toBeNull()
+    sels.length = 0
+    const b = regrouped(a)
+    b.edges = b.edges.filter((e) => e.id !== 'e2')
+    viewer.load(b, { animateFrom: a, regrouped: true })
+    expect(viewer.getSelection()).toEqual([])
+    expect(sels).toEqual([null])
+    expect(cards[cards.length - 1]).toBeNull()
   })
 })
