@@ -46,6 +46,7 @@ import {
   BYE_TIMEOUT_MS,
   CALL_GRACE_MS,
   JOIN_ANSWER_TIMEOUT_MS,
+  LINKED_LOG_DRAIN_MS,
   LINKED_BAD_CODE,
   LINKED_BAD_GRANTS,
   LINKED_CAP,
@@ -80,11 +81,13 @@ import {
   stopLinkedHost,
   type LinkedAuditEntry,
   type LinkedBridgeAccess,
+  type LinkedClock,
   type LinkedEvent,
   type LinkedJobNotice,
   type LinkedJobRecord,
   type LinkedStatusView,
 } from '../../src/main/linkedHost'
+import { LINKED_JOB_LOG_FILE, LINKED_JOB_LOG_PREV, MAX_JOB_LOG_BYTES, type JobLogFs } from '../../src/main/linkedJobLog'
 
 const XOR = 0x5a
 function fakeSafeStorage() {
@@ -244,10 +247,13 @@ beforeEach(() => {
   setSafeStorage(fakeSafeStorage())
 })
 
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers()
+  // As the app quits: the stop is over once the job history has its lines. A line still on its
+  // way into the folder removed below would fail the remove.
+  await stopLinkedHost()
   _resetLinkedHostForTests()
   setSafeStorage(null)
-  vi.useRealTimers()
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -267,6 +273,9 @@ interface BootOptions {
   maskSecrets?: (text: string) => string
   /** aiSecurity.screenText by default. */
   screenSecrets?: (text: string, keep?: number, lookback?: number, cutStart?: boolean) => SecretScreen
+  /** The job history's file calls, and the clock a stop's wait for them is capped with. */
+  jobLogFs?: JobLogFs
+  clock?: LinkedClock
 }
 
 function boot(opts: BootOptions = {}) {
@@ -307,6 +316,8 @@ function boot(opts: BootOptions = {}) {
     ...(opts.keepAwake ? { keepAwake: opts.keepAwake } : {}),
     ...(opts.notifyJob ? { notifyJob: opts.notifyJob } : {}),
     ...(opts.holdMcp ? { holdMcp: opts.holdMcp } : {}),
+    ...(opts.jobLogFs ? { jobLogFs: opts.jobLogFs } : {}),
+    ...(opts.clock ? { clock: opts.clock } : {}),
   })
   const invoke = async (channel: string, input?: unknown): Promise<Envelope> =>
     (await handlers.get(channel)!(null, input)) as Envelope
@@ -2590,6 +2601,178 @@ describe('the job history, notifications and Stop', () => {
     await linkedToolCall({ action: 'run', machine: 'linux', agent: 'codex', prompt: 'x', waitSec: 0 })
     const out = (await h.status()).activity.find((a) => a.direction === 'out')!
     expect(await h.invoke('linked:stop-job', { id: out.id })).toEqual({ success: false, error: LINKED_UNKNOWN_JOB })
+  })
+})
+
+describe('quitting while the job history is still being written', () => {
+  // R15: the stop writes lines -- a running job's "cancelled", the refusals still being counted --
+  // and the disk has them only later. The quit waits for them (will-quit holds it on what the stop
+  // returns), but never past LINKED_LOG_DRAIN_MS: a disk that does not answer must not hold it.
+
+  /** A clock whose timers only fire when the test says: the ceiling never runs out on its own. */
+  function handClock() {
+    const timers = new Map<number, { fire: () => void; ms: number }>()
+    let seq = 0
+    const clock: LinkedClock = {
+      setTimeout: (fire, ms) => {
+        timers.set(++seq, { fire, ms })
+        return seq
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    const fireAll = (): void => {
+      for (const [id, t] of [...timers]) {
+        timers.delete(id)
+        t.fire()
+      }
+    }
+    return { timers, clock, fireAll }
+  }
+
+  /** Where `p` stands once everything already under way has had its turn: one still pending reads
+   *  'pending' rather than hanging the test. */
+  async function standing(p: Promise<void> | null): Promise<'settled' | 'pending'> {
+    let done = false
+    void p!.then(() => {
+      done = true
+    })
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+    return done ? 'settled' : 'pending'
+  }
+
+  /** The current history file's lines, as written. */
+  function onDisk(): Array<Record<string, unknown>> {
+    const file = path.join(dir, LINKED_JOB_LOG_FILE)
+    if (!fs.existsSync(file)) return []
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+  }
+
+  /** This computer running `n` jobs (two at most: the cap per computer) for a linked one, each
+   *  until it is stopped. */
+  async function running(n: number, opts: { jobLogFs?: JobLogFs; clock?: LinkedClock } = {}) {
+    const P = peer()
+    const h = boot({
+      enabled: true,
+      state: { links: [], meta: [meta(devRef(P), { name: 'build-box' })] },
+      runHeadless: (req) =>
+        new Promise((resolve) => {
+          req.signal?.addEventListener('abort', () =>
+            resolve({ ok: false, agent: 'codex', output: '', code: 1, durationMs: 1, primerChars: 0 }),
+          )
+        }),
+      ...opts,
+    })
+    h.bridge.peers = [P]
+    const jobIds: string[] = []
+    for (let i = 1; i <= n; i++) {
+      const callId = `quit-${i}`
+      h.bridge.emit({
+        kind: 'peerRequest',
+        callId,
+        from: { via: 'device', id: P.id },
+        request: { kind: 'peerRun', agent: 'codex', prompt: 'Build it', cwd: dir },
+      })
+      await vi.waitFor(() => expect(h.replyTo(callId)).toBeDefined())
+      const reply = h.replyTo(callId)!
+      if (!reply.ok) throw new Error(`refused: ${reply.message}`)
+      jobIds.push((reply.data as PeerJobView).jobId)
+    }
+    return { h, jobIds }
+  }
+
+  it('settles only once a running job\'s "cancelled" line is in linked-jobs.jsonl', async () => {
+    const { jobIds } = await running(1)
+    // The stop cancels the job and queues its line; the disk has it only later. The quit waits on this.
+    await stopLinkedHost()
+    expect(onDisk().filter((l) => l.event === 'finished')).toEqual([
+      expect.objectContaining({ jobId: jobIds[0], status: 'cancelled' }),
+    ])
+  })
+
+  it('stops once however often it is called: the same promise, one "cancelled" line per job, then nothing to wait for', async () => {
+    // before-quit and window-all-closed both call it on Windows and Linux.
+    const { jobIds } = await running(2)
+    const first = stopLinkedHost()
+    const second = stopLinkedHost()
+    expect(first).toBeInstanceOf(Promise)
+    expect(second).toBe(first)
+    await first
+    const ended = onDisk().filter((l) => l.event === 'finished')
+    expect(ended.map((l) => l.jobId).sort()).toEqual([...jobIds].sort())
+    expect(ended.map((l) => l.status)).toEqual(['cancelled', 'cancelled'])
+    // Done: a quit after this has nothing to wait for.
+    expect(stopLinkedHost()).toBeNull()
+  })
+
+  it(`lets the quit go on after ${LINKED_LOG_DRAIN_MS} ms when the disk never answers`, async () => {
+    const t = handClock()
+    const never = <T,>(): Promise<T> => new Promise<T>(() => undefined)
+    const stuck: JobLogFs = {
+      appendFile: () => never(),
+      stat: async () => {
+        throw new Error('ENOENT')
+      },
+      rename: () => never(),
+      open: async () => {
+        throw new Error('ENOENT')
+      },
+    }
+    await running(1, { jobLogFs: stuck, clock: t.clock })
+    const going = stopLinkedHost()
+    // Held for the disk...
+    expect(await standing(going)).toBe('pending')
+    expect([...t.timers.values()].map((x) => x.ms)).toEqual([LINKED_LOG_DRAIN_MS])
+    // ...until the ceiling: then the quit goes on without the line.
+    t.fireAll()
+    expect(await standing(going)).toBe('settled')
+    expect(stopLinkedHost()).toBeNull()
+  })
+
+  it('clears the ceiling when the history is down first, so a stop that finished leaves no timer', async () => {
+    const t = handClock()
+    await running(1, { clock: t.clock })
+    await stopLinkedHost()
+    expect(t.timers.size).toBe(0)
+    expect(onDisk().filter((l) => l.event === 'finished')).toHaveLength(1)
+  })
+
+  it('covers a rotation still on its way at the quit, and the line appended after it', async () => {
+    // The file is at the threshold, so the next line moves it aside first -- and that move is still
+    // going when the quit comes.
+    fs.writeFileSync(path.join(dir, LINKED_JOB_LOG_FILE), `${'x'.repeat(MAX_JOB_LOG_BYTES - 1)}\n`)
+    let release: () => void = () => undefined
+    const moved = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const real = fs.promises as unknown as JobLogFs
+    const gated: JobLogFs = {
+      appendFile: (file, data, options) => real.appendFile(file, data, options),
+      stat: (file) => real.stat(file),
+      rename: async (from, to) => {
+        await moved
+        await real.rename(from, to)
+      },
+      open: (file, flags) => real.open(file, flags),
+    }
+    const t = handClock()
+    const { jobIds } = await running(1, { jobLogFs: gated, clock: t.clock })
+    const going = stopLinkedHost()
+    expect(await standing(going)).toBe('pending')
+    release()
+    await going
+    // The drain settled it, not the ceiling.
+    expect(t.timers.size).toBe(0)
+    expect(fs.statSync(path.join(dir, LINKED_JOB_LOG_PREV)).size).toBe(MAX_JOB_LOG_BYTES)
+    expect(onDisk().map((l) => [l.event, l.jobId, l.status])).toEqual([
+      ['started', jobIds[0], undefined],
+      ['finished', jobIds[0], 'cancelled'],
+    ])
   })
 })
 
