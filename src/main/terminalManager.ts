@@ -9,6 +9,7 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
+import { hopRaw } from './typingHopsDiag'
 import { forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
 import {
@@ -387,7 +388,7 @@ export function spawnTerminal(
   // TERMPOLIS_CONSOLE_LIST_INPROC=1 leaves node-pty's own console listing in place (the 1.54.4 close).
   if (process.platform === 'win32' && !consoleListInProc()) endConsoleOffThread(proc)
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
+  proc.onData((chunk) => { hopRaw(chunk); coalescer.push(marks.push(chunk)) })
   const pid = proc.pid
   const shell: RunningShell = { pid }
   if (pid) running.add(shell)
@@ -431,7 +432,7 @@ function spawnHosted(
     : undefined
   const proc = spawnInPtyHost(executable, args, opts, spec ? { direct: spec } : {})
   const coalescer = createOutputCoalescer(onData)
-  proc.onData((chunk) => coalescer.push(marks.push(chunk)))
+  proc.onData((chunk) => { hopRaw(chunk); coalescer.push(marks.push(chunk)) })
   // Counted from now, not from the pid: a quit while the host is still starting the shell waits for it too.
   const shell: RunningShell = { pid: 0 }
   running.add(shell)
