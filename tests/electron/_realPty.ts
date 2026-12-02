@@ -12,7 +12,6 @@ import { delimiter, dirname, join } from 'path'
 import type { SwitchWiring } from '../../src/main/accountSwitch'
 import { drawn } from '../../src/main/mcpServer'
 import { TerminalScreen } from '../../src/shared/terminalScreen'
-import { writeEnds } from '../../src/main/shellLine'
 import { killProcessTree } from '../../src/main/processTree'
 import { BASH_LOGIN_ENV, PROMPT_NONCE_ENV, createPromptMarkFilter, detectShellKind, integrationEnv, integrationFile, integrationFileSet, integrationLaunch } from '../../src/main/shellIntegration'
 import type { PromptMarkFilter, ShellKind } from '../../src/main/shellIntegration'
@@ -20,6 +19,14 @@ import { inputHolder } from '../../src/main/shellAlone'
 import type { ShellFamily } from '../../src/shared/agentAccounts'
 
 const nodeRequire = createRequire(import.meta.url)
+
+// main's record of the last write to a terminal (src/main/shellLine.ts, the 1.63.4 port), loaded where the tree has it, so the same
+// fixture also loads before the port's source half, for the red runs: typeAtPrompt there never asks for the last write. A tree that
+// has the file but where it did not load is a FIXTURE FAULT, never a silent fixture without the record.
+const shellLine = Object.values(import.meta.glob<{ writeEnds: (data: string) => boolean | null }>('../../src/main/shellLine.ts', { eager: true }))[0]
+if (!shellLine && existsSync(new URL('../../src/main/shellLine.ts', import.meta.url))) {
+  throw new Error('FIXTURE FAULT: src/main/shellLine.ts is in the tree, but _realPty.ts did not load it')
+}
 
 interface PtyProcess {
   pid: number
@@ -168,6 +175,9 @@ export class RealTerminal {
   raw = ''
   total = 0
   exitCode: number | null = null
+  /** Settles with the exit code when the shell's process exits (node-pty's exit event). */
+  readonly exited: Promise<number>
+  private onExited: (code: number) => void = () => {}
   readonly cols: number
   readonly rows: number
   /** Every write and every chunk of output, with the time since the start: for a failed test. */
@@ -194,6 +204,7 @@ export class RealTerminal {
    *  test's PSReadLine history file: PSReadLine takes its default from the Windows known folder, not HOME, so a row's lines there
    *  would seed every later PowerShell's predictions on the runner). Never added to the history. */
   constructor(pty: PtyModule, readonly shell: ShellSpec, opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number; bare?: boolean; psPrelude?: string }) {
+    this.exited = new Promise<number>((resolve) => { this.onExited = resolve })
     this.cols = opts.cols ?? 110
     this.rows = opts.rows ?? 30
     // A bash terminal of Termpolis's own reports each prompt (shellIntegration.ts: OSC 7 from PROMPT_COMMAND), and the switch waits for
@@ -263,7 +274,7 @@ export class RealTerminal {
       this.countTail = seen.slice(-(CURSOR_QUERY.length - 1))
       this.answerCursorQueries(d)
     })
-    this.proc.onExit((e) => { this.exitCode = e.exitCode })
+    this.proc.onExit((e) => { this.exitCode = e.exitCode; this.onExited(e.exitCode) })
   }
 
   /** Answers each cursor query in `d` as xterm.js does, with where the cursor is once the output before the query is drawn: 1-based
@@ -308,7 +319,7 @@ export class RealTerminal {
 
   /** The user's keys: recorded as the last write to the shell's line. */
   write(data: string): void {
-    const enter = writeEnds(data)
+    const enter = shellLine ? shellLine.writeEnds(data) : null
     if (enter !== null) this.lastLine = { at: this.total, enter }
     this.send(data)
   }
