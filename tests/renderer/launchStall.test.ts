@@ -203,6 +203,37 @@ describe('untilBaseline', () => {
     expect(stallOf('s1')).toBeUndefined()
   })
 
+  // HOLD-C R8 backfill (launchStall.ts :61, the handle built after attempt): the card's own buttons act on its launch, from the first
+  // card on. Try again asks main again for this terminal and shows it waiting; Dismiss from the card shown again takes it down and ends
+  // the launch, and asks nothing more.
+  it("the card's Try again asks main again for its terminal, and its Dismiss clears the card and ends the launch false", async () => {
+    const answers: Array<(v: unknown) => void> = []
+    const ask = vi.fn((_id: string) => new Promise((r) => { answers.push(r) }))
+    const onStall = vi.fn()
+    let result: boolean | null = null
+    void untilBaseline('s4', 'Claude Code', ask, onStall).then((r) => { result = r })
+    await flush()
+    answers[0](TIMEOUT)
+    await flush()
+    expect(stallOf('s4')).toEqual({ agent: 'Claude Code', waiting: false })
+    retryLaunch('s4')
+    expect(stallOf('s4')).toEqual({ agent: 'Claude Code', waiting: true })
+    await flush()
+    expect(ask.mock.calls).toEqual([['s4'], ['s4']])
+    answers[1](TIMEOUT)
+    await flush()
+    expect(stallOf('s4')).toEqual({ agent: 'Claude Code', waiting: false })
+    expect(onStall).toHaveBeenCalledTimes(2)
+    dismissLaunch('s4')
+    expect(stallOf('s4')).toBeUndefined()
+    await flush()
+    expect(result).toBe(false)
+    retryLaunch('s4')
+    await flush()
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(stallOf('s4')).toBeUndefined()
+  })
+
   it('the buttons for a terminal with nothing held do nothing', () => {
     expect(() => { retryLaunch('none'); dismissLaunch('none') }).not.toThrow()
     expect(useLaunchStalls.getState().stalls).toEqual({})

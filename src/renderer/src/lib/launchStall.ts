@@ -42,7 +42,8 @@ export function baselineAnswer(response: unknown): BaselineAnswer {
 
 /** The name a card gives the agent a command starts, for a launch that has no profile name to hand. */
 export function agentLabel(command: string | undefined): string {
-  const word = (command ?? '').trim().split(/\s+/)[0] ?? ''
+  // split gives at least one part, '' for a blank command.
+  const word = (command ?? '').trim().split(/\s+/)[0]
   if (word === 'claude') return 'Claude Code'
   if (word === 'codex') return 'OpenAI Codex'
   if (word === 'agy' || word === 'gemini') return 'Gemini / Antigravity CLI'
@@ -58,9 +59,8 @@ export function untilBaseline(id: string, agent: string, ask: (id: string) => un
   return new Promise<boolean>((resolve) => {
     let settled = false
     let unwatch: (() => void) | null = null
-    const mine: Held = { retry: () => {}, dismiss: () => {} }
+    // Runs once: after it the handle is out of `held` (stall sets it only before), the watch is off, and an answer is ignored.
     const finish = (ok: boolean): void => {
-      if (settled) return
       settled = true
       unwatch?.()
       if (held.get(id) === mine) {
@@ -96,12 +96,15 @@ export function untilBaseline(id: string, agent: string, ask: (id: string) => un
           else stall()
         })
     }
-    mine.retry = () => {
-      if (settled || useLaunchStalls.getState().stalls[id]?.waiting) return
-      show(id, { agent, waiting: true })
-      attempt()
+    // The card's handle, built once attempt exists: Try again asks main again, Dismiss ends the launch.
+    const mine: Held = {
+      retry: () => {
+        if (settled || useLaunchStalls.getState().stalls[id]?.waiting) return
+        show(id, { agent, waiting: true })
+        attempt()
+      },
+      dismiss: () => finish(false),
     }
-    mine.dismiss = () => finish(false)
     attempt()
   })
 }

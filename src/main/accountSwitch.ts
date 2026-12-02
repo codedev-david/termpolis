@@ -42,7 +42,7 @@ import { ACCOUNT_AGENT_LABEL, accountEnv, accountLine, familyOf } from '../share
 import type { AccountAgent, AgentAccount, ShellFamily } from '../shared/agentAccounts'
 import { drawn, promptLatest, promptsIn, sinceStarted } from './mcpServer'
 import { afterMark, markFloor, markLatest, shellUnhooked, switchGate } from './switchGate'
-import type { GateLease, RawWrite, Refusal, SwitchGate } from './switchGate'
+import type { BoxGate, GateLease, RawWrite, Refusal, SwitchGate } from './switchGate'
 import type { InputHolder } from './shellAlone'
 import type { ProofView } from './agentProof'
 import type { PromptState, ShellKind } from './shellIntegration'
@@ -618,7 +618,7 @@ function boxHoldsExactly(l: Look, text: string): boolean {
 /** Takes what this gate's keys left typed back out of the agent's box (H8-6, as H7-1 (c) for the shell): the clear (Ctrl+U) goes out
  *  only where the box holds exactly that, through the gate; anything else there (the user's own text, a draft the gate did not type)
  *  gets no key, and the card says what was left (gate.left). True where the clear went out. */
-async function takeBackFromBox(io: SwitchIO, id: string, gate: SwitchGate): Promise<boolean> {
+async function takeBackFromBox(io: SwitchIO, id: string, gate: BoxGate): Promise<boolean> {
   if (!boxHoldsExactly(look(io, id), gate.left)) return false
   return gate.write('agent', CLEAR_BOX_KEYS)
 }
@@ -628,7 +628,7 @@ async function takeBackFromBox(io: SwitchIO, id: string, gate: SwitchGate): Prom
  *  goes out, and it is 'withheld' (HOLD-C R8 H8-6). Every key is the agent's, through `gate`, which asks for the OS's word that the
  *  agent runs right before each (HOLD-C R4, H4-1); the Enter also needs no prompt reported since `since` (the exit command's mark,
  *  H3-2). A key refused is 'withheld', and nothing more is typed. */
-export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, gate: SwitchGate, since?: number): Promise<'entered' | 'not-shown' | 'withheld'> {
+export async function typeIntoBox(io: SwitchIO, id: string, text: string, l: Look, gate: BoxGate, since?: number): Promise<'entered' | 'not-shown' | 'withheld'> {
   if (!emptyInputBox(l.lines)) return 'withheld'
   if (!(await gate.write('agent', text))) return 'withheld'
   const shown = await waitFor(io, ECHO_MS, () => {
