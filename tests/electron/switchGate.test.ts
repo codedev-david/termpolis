@@ -1188,6 +1188,8 @@ describe('the gate', () => {
     expect(markLatest(at(before + 'claude\r\n' + MARKED + '$ '), 'probe', null)).toBe(false)
     expect(markLatest({ ...at(''), output: () => null }, 'probe', 0)).toBe(false)
     expect(afterMark(at('no mark'), 'probe', 0)).toBeNull()
+    // No buffer (a terminal gone): no line after a mark.
+    expect(afterMark({ ...at(MARKED + '$ '), output: () => null }, 'probe', 0)).toBeNull()
     expect(afterMark(at(MARKED + '$ '), 'probe', 0)).toBe('$ ')
     // What was typed takes rows at the pane's width, or 80 columns where its size is not known.
     const unsized = { ...at(MARKED + '$ ' + 'x'.repeat(100)), size: () => null }
@@ -1366,6 +1368,33 @@ describe('a key the gate refuses stops what is typed, at every step (H4-1)', () 
     expect(await typeIntoBox(io, 't1', '/exit', drafted, gate)).toBe('withheld')
     expect(t.writes).toEqual([])
     expect(gate.asked).toBe(0)
+  })
+
+  // HOLD-C R8 backfill (accountSwitch.ts boxHoldsExactly :609-616, takeBackFromBox :621-624): text never shown in the box is taken back
+  // with the clear only where the box holds exactly what the gate's keys left there (gate.left), every other row blank; anything else in
+  // the box, or no box, or nothing the gate left, gets no key.
+  it('typeIntoBox: what was never shown is cleared only where the box holds exactly what the gate left (H8-6)', async () => {
+    const BOX = (rows: string[]): string => 'claude\r\n' + 'Claude Code\r\n' + RULE + '\r\n' + rows.join('\r\n') + '\r\n' + RULE + '\r\n' + FOOTER
+    const cases: Array<[string, string, string, boolean]> = [
+      ['exactly what the gate left', 'x/exit', BOX(['❯ x/exit']), true],
+      ['it, a blank row under it', 'x/exit', BOX(['❯ x/exit', '  ']), true],
+      ['it, the user\'s text on a row under it', 'x/exit', BOX(['❯ x/exit', '  mine']), false],
+      ['it and more on its row', 'x/exit', BOX(['❯ x/exit more']), false],
+      ['no box: the shell\'s prompt', 'x/exit', prompted('$ ') + 'x/exit', false],
+      ['nothing the gate left, the box empty', '', BOX(['❯ ']), false],
+    ]
+    for (const [name, left, after, cleared] of cases) {
+      let raw = BOX(['❯ '])
+      let now = 0
+      const io: SwitchIO = {
+        output: () => ({ raw, end: raw.length }), outputFrom: (_id, at) => raw.slice(Math.max(0, at)), end: () => raw.length,
+        size: () => ({ cols: 120, rows: 30 }), sleep: async (ms) => { now += ms }, now: () => now,
+      }
+      const keys: string[] = []
+      const gate = { left, write: async (_kind: string, d: string) => { keys.push(d); if (d === '/exit') raw = after; return true } }
+      expect(await typeIntoBox(io, 't1', '/exit', look(io, 't1'), gate), name).toBe('not-shown')
+      expect(keys, name).toEqual(cleared ? ['/exit', CLEAR_BOX_KEYS] : ['/exit'])
+    }
   })
 
   // The OS answers as the terminal's until the asks the gate makes for the first key (an agent key's pair; a shell key's one), then can't
@@ -2318,6 +2347,60 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     expect(real).toBe(bm(1, 1))
   })
 
+  // HOLD-C R8 backfill (switchGate.ts askLine :397, :404-407, :429; chordOffered :377; answeredSince :382).
+  it('the OS unable to tell at every try before the chord: \'no-os\', no chord, the OS asked FRESH_TRIES times (askLine :404-407, :429)', async () => {
+    let p!: Probe
+    let asks = 0
+    p = pwsh(told, {
+      holder: async () => {
+        if (p.keys.length === 0) return { shell: true }
+        asks++
+        return null
+      },
+    })
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('no-os')
+    expect(p.keys).toEqual(['c'])
+    expect(asks).toBe(FRESH_TRIES)
+  })
+
+  it('the lease let go once a key is out: the next key\'s chord never goes, and the OS is not asked for it (askLine :397)', async () => {
+    let p!: Probe
+    let asked = 0
+    p = pwsh(told, { onAsk: (raw) => { if (p.keys.length > 0) asked++; return raw } })
+    const gate = gateOf(p.io, { lease: { held: () => p.keys.length === 0, deadline: Infinity, wrote: 0 } })
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('lease')
+    expect(p.keys).toEqual(['c'])
+    expect(asked).toBe(0)
+  })
+
+  it('the buffer gone as the offer is read (a terminal closed): no offer, no chord, the OS not asked, the key refused (chordOffered :377)', async () => {
+    let p!: Probe
+    let asked = 0
+    p = pwsh(told, { onAsk: (raw) => { if (p.keys.length > 0) asked++; return raw } })
+    const read = p.io.output
+    // The next key reads the buffer for its draft and its rule, then for the offer: from that third read on, there is none.
+    let reads = 0
+    p.io.output = (id) => (p.keys.length > 0 && ++reads >= 3 ? null : read(id))
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('mark-stale')
+    expect(p.keys).toEqual(['c'])
+    expect(asked).toBe(0)
+  })
+
+  it('the buffer gone once the chord is out: no answer read, \'no-buffer-report\', nothing typed after the chord (answeredSince :382)', async () => {
+    const p = pwsh(told)
+    const read = p.io.output
+    p.io.output = (id) => (p.keys.includes(BUFFER_CHORD_KEYS) ? null : read(id))
+    const gate = gateOf(p.io)
+    expect(await typeAll(gate, 'cl')).toEqual([true, false])
+    expect(gate.lastRefusal).toBe('no-buffer-report')
+    expect(p.keys).toEqual(['c', BUFFER_CHORD_KEYS])
+  })
+
   it('no chord where the prompt doesn\'t offer it, at a shell that is not PowerShell, or after a line taken (a pwsh the person started)', async () => {
     // ";H": no handler of Termpolis's (PSReadLine before 2.2, CLM, a binding of the person's own): the refusal as before.
     const rows: Array<[ShellKind, string, string]> = [
@@ -2543,5 +2626,28 @@ describe('PowerShell\'s buffer chord (HOLD-C R8 key-handler slice)', () => {
     expect(r).toMatchObject({ outcome: 'unauthorized', refusal: 'no-buffer-report' })
     expect(p.keys).toEqual(['\r', first, BUFFER_CHORD_KEYS])
     expect(asked).toEqual(['\r', first, HISTORY.slice(ECHO_PROBE_CHARS)])
+  })
+})
+
+// HOLD-C R8 backfill (switchGate.ts atContinuation :283, typedNow :327): what the gate goes on where the buffer holds no prompt mark,
+// or is gone.
+describe('HOLD-C R8: the gate where the buffer holds no mark, or none at all', () => {
+  it('an agent key at a line not entered, no prompt mark in the buffer: main\'s word on the continuation prompt names the refusal (atContinuation :283)', async () => {
+    for (const continuation of [true, false]) {
+      const p = probe(LIVE, { holder: async () => agentInForeground('claude'), marks: { marks: 1, entered: false, hooked: true, continuation } })
+      const gate = gateOf(p.io)
+      expect(await gate.write('agent', ESC), String(continuation)).toBe(false)
+      expect(gate.lastRefusal, String(continuation)).toBe(continuation ? 'continuation' : 'not-entered')
+      expect(p.keys, String(continuation)).toEqual([])
+    }
+  })
+
+  it('the gate\'s draft with the buffer gone (a terminal closed): what its keys left, never an empty line (typedNow :327)', async () => {
+    const p = probe(prompted('$ '), { alone: () => true, onWrite: (key, raw) => raw + key })
+    const gate = gateOf(p.io)
+    expect(await gate.write('shell', 'a')).toBe(true)
+    p.io.output = () => null
+    expect(gate.typed).toBe('a')
+    expect(gate.left).toBe('a')
   })
 })
