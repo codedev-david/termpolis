@@ -5,7 +5,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
-import { _refineHelpersForTest, firstRepair, refineSteps, refineSync, type CapInput, type CapOptions, type CapResult } from '../../src/main/world/refine'
+import { _refineHelpersForTest, exactStep, firstRepair, refineSteps, refineSync, type CapInput, type CapOptions, type CapResult } from '../../src/main/world/refine'
 
 interface ArmCase { name: string; input: CapInput; opts: CapOptions; want: CapResult; first: CapResult }
 const cases = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'refineArms.json'), 'utf8')) as ArmCase[]
@@ -54,6 +54,21 @@ describe('ls11 refine helpers, called directly (ls11RefineArms)', () => {
   it('req passes a value through and refuses a missing one', () => {
     expect(req(0)).toBe(0)
     expect(() => req(undefined)).toThrow('refine: internal lookup missed')
+  })
+
+  it('exactStep: a spent budget stops, a better answer is taken, a worse one is lost at width 1 and kept out at width 2', () => {
+    expect(exactStep(1, 'budget', false, false)).toBe('budget')
+    expect(exactStep(2, 'budget', true, true)).toBe('budget')
+    expect(exactStep(1, 'ok', false, false)).toBe('take')
+    expect(exactStep(2, 'ok', false, true)).toBe('take')
+    expect(exactStep(1, 'ok', true, false)).toBe('lost')
+    expect(exactStep(2, 'ok', true, true)).toBe('keep')
+  })
+
+  it('exactStep: no answer goes on, except at width 2 after width 1 lost, where the incumbent stays', () => {
+    expect(exactStep(1, null, false, false)).toBe('next')
+    expect(exactStep(2, null, false, false)).toBe('next')
+    expect(exactStep(2, null, false, true)).toBe('keep')
   })
 
   it('compositions of nothing into one part is empty, and of S into q parts sums to S', () => {
