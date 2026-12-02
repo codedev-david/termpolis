@@ -1,0 +1,13 @@
+[
+ {
+  "id": "n-sg282-gone-not-asked",
+  "file": "src/main/switchGate.ts",
+  "find": "  const m = out ? lastPromptMark(out.raw) : null\n  if (!out || !m) return io.promptState?.(id)?.continuation === true\n",
+  "replace": "  if (!out) return false\n  const m = lastPromptMark(out.raw)\n  if (!m) return io.promptState?.(id)?.continuation === true\n",
+  "tests": [
+   "tests/electron/switchGate.test.ts",
+   "-t",
+   "at a line not entered, the buffer gone"
+  ]
+ }
+]
