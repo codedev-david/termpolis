@@ -9,17 +9,19 @@
  *
  * A round: the flooder writes 8 MiB of mixed output (MIXED_BLOCK) with backpressure, then a sentinel and one ESC[6n; while
  * it runs, keys go to the echo program in the other terminal, one 10 ms after the last came back, each timed until its
- * echo reaches the renderer. Round 1 starts ROUND1_AT_MS after launch on both sides (head's seven kills take about 32 s,
- * and an app 32 s older echoes slower on Windows whatever it runs, pdiag4: base idling 32 s went 1.43x slower), so base
- * idles until then where head kills. Rounds repeat until 200 keys were timed during floods (at most 8 rounds, each
+ * echo reaches the renderer. Round 1 starts ROUND1_AT_MS after launch on both sides of one OS (head's seven kills take
+ * about 32 s, and an app 32 s older echoes slower on Windows whatever it runs, pdiag4: base idling 32 s went 1.43x
+ * slower), so base idles until then where head kills. Rounds repeat until 200 keys were timed during floods (at most 8 rounds, each
  * started within 20 s of round 1, before head's restart 30 s after the last kill); no key is typed once a round's
  * sentinel reached the renderer. Then it waits for every round's query to be answered, and the CPU per process is
  * measured from the first round until then.
  *
  * It prints "[termquery outage] {os, head, kills, echoMs: {n, p50, p95, max}, lost, rounds, floodMs, byRound, unmatched,
- * replyMs, hostDown, startMs, idleMs, downMs, answeredMs, cpu}" and asserts every key came back, every round saw its sentinel, each
- * round's own query was answered exactly once (its reply names its round), and no reply was left unmatched. The gate is across copies: head's median p95 over base's median p95, per OS, at most
- * 1.05.
+ * replyMs, hostDown, startMs, idleMs, downMs, answeredMs, cpu}" and asserts only what cannot fail by chance (it runs in
+ * the CI e2e suite): every key came back, every round saw its sentinel, each round's own query was answered exactly once
+ * (its reply names its round), no reply was left unmatched, and at head 7 kills with the host down through every round.
+ * The gate is across copies, run by hand: per OS, head's median p95 over base's median p95 at most 1.05, counting only
+ * copies with n >= 50 and startMs < ROUND1_AT_MS + 1.5 s, and at least 10 of 12 such copies a side.
  */
 import { test, expect } from '@playwright/test'
 import path from 'path'
@@ -85,8 +87,9 @@ function pump() {
 process.stdout.write('FLOOD-' + 'READY\r\n')
 `
 
-/** When round 1 starts, from launch, on both sides: after head's kills (they end 40.1-41.5 s after launch on Windows CI). */
-const ROUND1_AT_MS = 42_000
+/** When round 1 starts, from launch, on both sides of one OS: after head's kills, which ended 40.1-41.5 s after launch on
+ *  Windows CI and 41.4-52.7 s on ubuntu CI (12 copies each). A copy whose kills end later starts late and the gate drops it. */
+const ROUND1_AT_MS = process.platform === 'win32' ? 42_000 : 58_000
 
 test.describe.serial('typing echo while another terminal floods, the answer host down', () => {
   test.setTimeout(600_000)
@@ -184,7 +187,6 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const idleMs = Math.max(0, launchAt + ROUND1_AT_MS - Date.now())
     if (idleMs > 0) await page.waitForTimeout(idleMs)
     const startMs = Date.now() - launchAt
-    expect(startMs, 'round 1 starts at the same age of the app on both sides').toBeLessThan(ROUND1_AT_MS + 1500)
     const downAt = Date.now()
 
     const meter = cpuMeter(app)
@@ -236,9 +238,9 @@ test.describe.serial('typing echo while another terminal floods, the answer host
       cpu,
     }
     console.log(`[termquery outage] ${JSON.stringify(line)}`)
+    if (head) expect(kills).toBe(7)
     if (head) expect(hostDown, 'the answer host stayed down through every round').toBe(true)
     expect(line.lost).toBe(0)
-    expect(line.echoMs.n).toBeGreaterThanOrEqual(50)
     expect(line.floodMs.every((ms) => ms > 0), 'every round saw its sentinel').toBe(true)
     expect(rec.rounds).toBe(rounds)
     expect(rec.byRound).toEqual(Array(rounds).fill(1)) // each round's own query answered, and none twice
