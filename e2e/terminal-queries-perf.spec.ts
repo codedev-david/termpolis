@@ -13,6 +13,7 @@
  * The programs record to files (never the terminal, which re-renders). Every clock is the same machine's wall clock.
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { diagWindow } from './helpers/termquery'
 import { _electron as electron } from 'playwright'
 import path from 'path'
 import fs from 'fs'
@@ -102,7 +103,7 @@ test.describe.serial('terminal queries under a flood', () => {
     for (const [f, src] of [['asker.cjs', ASKER], ['typist.cjs', TYPIST], ['flood.cjs', FLOOD]]) fs.writeFileSync(path.join(dir, f), src, 'utf8')
     app = await electron.launch({
       args: [path.resolve('out/main/index.js'), `--user-data-dir=${dir}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-      env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' },
+      env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMQUERY_DIAG: path.join(dir, 'tqdiag.jsonl') },
     })
     page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
@@ -154,6 +155,7 @@ test.describe.serial('terminal queries under a flood', () => {
     })
 
     const floodMs = 25_000
+    const floodAt = Date.now()
     await write(flood, `node ${q(path.join(dir, 'flood.cjs'))} ${floodMs}\r`)
     await page.waitForTimeout(1500)
     await write(asker, `node ${q(path.join(dir, 'asker.cjs'))} ${q(path.join(dir, 'asker.json'))} ${N}\r`)
@@ -179,6 +181,7 @@ test.describe.serial('terminal queries under a flood', () => {
     const arrived = JSON.parse(fs.readFileSync(path.join(dir, 'typist.json'), 'utf8')) as number[]
     const line = { os: process.platform, queryAnswerMs: stats(answers.filter((x) => x >= 0)), unanswered: answers.filter((x) => x < 0).length, keyArrivalMs: stats(arrived), keysSent: keys, mainLagMs: stats(lag) }
     console.log(`[termquery perf] ${JSON.stringify(line)}`)
+    console.log(`[termquery pdiag] ${JSON.stringify({ os: process.platform, procs: diagWindow(dir, floodAt + 1500, floodAt + floodMs) })}`)
     expect(line.unanswered).toBe(0)
     expect(arrived.length).toBe(keys)
   })

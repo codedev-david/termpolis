@@ -10,6 +10,7 @@
 // answers, never the host. Its answers go back to main, which writes them to the pty (answerHostClient.ts).
 import type { AnswerPalette } from '../shared/terminalQueries'
 import type { AnswererSnapshot, TerminalAnswerer, TerminalAnswererOptions } from './terminalAnswerer'
+import { tq, tqNow, tqStart } from './tqDiag'
 
 /** What a terminal's model was given after its last snapshot, in order: output, a resize, a palette, an app-mouse
  *  change. */
@@ -94,13 +95,18 @@ export function createAnswerHostHandler(factory: AnswererFactory, post: (reply: 
         }
         return
       }
-      case 'data':
+      case 'data': {
         if (!Array.isArray(msg.items)) return
+        const th = tqNow()
+        let nb = 0
         for (const item of msg.items) {
           if (!Array.isArray(item) || typeof item[1] !== 'string') continue
+          nb += item[1].length
           models.get(item[0])?.feed(item[1])
         }
+        tq('hdata', tqNow() - th, nb)
         return
+      }
       case 'resize':
         models.get(msg.key)?.resize(msg.cols, msg.rows)
         return
@@ -145,6 +151,7 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
 
 /* c8 ignore start */
 if (parentPort) {
+  tqStart('host')
   // On the typing path of every shell that asks for the cursor on each key (PowerShell's line editor on Linux and
   // macOS): above the shells it serves, as the pty host is (hostPriority.ts; TERMPOLIS_NO_HOST_PRIORITY turns it off).
   void import('./hostPriority').then((m) => m.raiseHostPriority({ host: 'answer' }), () => {})

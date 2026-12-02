@@ -41,7 +41,7 @@ export async function launchTq(prefix: string, programs: Record<string, string>)
   for (const [f, src] of Object.entries(programs)) fs.writeFileSync(path.join(dir, f), src, 'utf8')
   const app = await electron.launch({
     args: [path.resolve('out/main/index.js'), `--user-data-dir=${dir}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1' },
+    env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_TEST_AGENTS: '1', TERMQUERY_DIAG: path.join(dir, 'tqdiag.jsonl') },
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
@@ -108,3 +108,53 @@ export const stats = (xs: number[]): { n: number; p50: number; p95: number; max:
 }
 
 export const readJson = <T>(file: string): T => JSON.parse(fs.readFileSync(file, 'utf8')) as T
+
+// DIAGNOSTIC ONLY (never landed).
+/** Each Electron process's CPU seconds so far (ProcessMetric.cpu.cumulativeCPUUsage). */
+export const cpuOf = (app: ElectronApplication): Promise<Array<{ type: string; name?: string; pid: number; cpu: number }>> =>
+  app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, name: m.name, pid: m.pid, cpu: (m.cpu as unknown as { cumulativeCPUUsage?: number }).cumulativeCPUUsage ?? -1 })))
+
+/** CPU seconds each process spent between two cpuOf readings. */
+export const cpuDelta = (a: Array<{ type: string; name?: string; pid: number; cpu: number }>, b: Array<{ type: string; name?: string; pid: number; cpu: number }>): Record<string, number> => {
+  const out: Record<string, number> = {}
+  for (const m of b) {
+    const was = a.find((x) => x.pid === m.pid)
+    out[`${m.type}${m.name ? ':' + m.name : ''}:${m.pid}`] = Math.round((m.cpu - (was ? was.cpu : 0)) * 1000) / 1000
+  }
+  return out
+}
+
+type DiagLine = { p: string; pid: number; at: number; c: Record<string, { n: number; ms: number; b: number; max: number }>; hist: Record<string, number[]>; lat?: Record<string, Array<[number, number]>>; elu: { a: number; i: number }; cpu: { user: number; system: number } }
+/** Each process's tqDiag counters over [from, to] (wall clock): the last dump at or before `from` against the first at or after `to`. */
+export function diagWindow(dir: string, from: number, to: number): Record<string, unknown> {
+  const file = path.join(dir, 'tqdiag.jsonl')
+  if (!fs.existsSync(file)) return { none: true }
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) as DiagLine } catch { return null } }).filter((x): x is DiagLine => !!x)
+  const by = new Map<string, DiagLine[]>()
+  for (const l of lines) { const k = `${l.p}:${l.pid}`; if (!by.has(k)) by.set(k, []); by.get(k)!.push(l) }
+  const out: Record<string, unknown> = {}
+  for (const [k, ls] of by) {
+    const before = [...ls].reverse().find((l) => l.at <= from)
+    const after = ls.find((l) => l.at >= to) ?? ls[ls.length - 1]
+    const c: Record<string, { n: number; ms: number; b: number; max: number }> = {}
+    for (const [name, e] of Object.entries(after.c)) {
+      const w = before?.c[name] ?? { n: 0, ms: 0, b: 0, max: 0 }
+      if (e.n - w.n === 0) continue
+      c[name] = { n: e.n - w.n, ms: Math.round((e.ms - w.ms) * 10) / 10, b: e.b - w.b, max: Math.round(e.max * 10) / 10 }
+    }
+    const hist: Record<string, number[]> = {}
+    for (const [name, h] of Object.entries(after.hist)) hist[name] = h.map((v, i) => v - (before?.hist[name]?.[i] ?? 0))
+    const lat: Record<string, number[]> = {}
+    for (const [name, xs] of Object.entries(after.lat ?? {})) lat[name] = xs.filter(([at]) => at >= from && at <= to + 2000).map(([, ms]) => ms)
+    out[k] = {
+      spanMs: after.at - (before?.at ?? ls[0].at),
+      c,
+      hist,
+      lat,
+      eluActiveMs: Math.round(after.elu.a - (before?.elu.a ?? 0)),
+      eluIdleMs: Math.round(after.elu.i - (before?.elu.i ?? 0)),
+      cpuMs: Math.round((after.cpu.user + after.cpu.system - (before ? before.cpu.user + before.cpu.system : 0)) / 1000),
+    }
+  }
+  return out
+}

@@ -19,6 +19,7 @@
 // would have; the rebuilding and that replay answer nothing.
 
 import { Terminal } from '@xterm/headless'
+import { tq, tqNow, tqHist, tqMark, tqDone } from './tqDiag'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type AnswerPalette, type Rgb, colorReply, isAnswerPalette, resolvePalette, swallowsMouseDecset } from '../shared/terminalQueries'
 import { type TermSnapshot, applySnapshot, charsToIdle, isTermSnapshot, parserIdle, snapshotOf, snapshotPrelude } from './answerSnapshot'
@@ -143,6 +144,7 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
 
   const send = (answer: string): void => {
     if (disposed || muted) return
+    if (/\x1b\[\d+;\d+R/.test(answer)) tqDone('h', 'qmodel')
     try { opts.write(answer) } catch { /* the pty went away mid-answer: its exit disposes this model */ }
   }
   term.onData(send)
@@ -160,6 +162,20 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   const identOf = (index: number): string =>
     index === FG ? '10' : index === BG ? '11' : index === CURSOR ? '12' : `4;${index}`
   const core = (term as unknown as { _core: { _inputHandler: InputHandlerLike } })._core
+  {
+    // DIAG: time in xterm's parser, per call.
+    const ih = core._inputHandler as unknown as { parse: (d: string | Uint8Array, p?: boolean) => unknown }
+    const orig = ih.parse.bind(ih)
+    ih.parse = (d, p) => {
+      const t = tqNow()
+      const r = orig(d, p)
+      const ms = tqNow() - t
+      tq('parse', ms, d.length)
+      tqHist('parseUs', ms * 1000)
+      tqHist('parseLen', d.length)
+      return r
+    }
+  }
   core._inputHandler.onColor((events) => {
     for (const ev of events) {
       switch (ev.type) {
@@ -196,7 +212,10 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
 
   const take = (): AnswererSnapshot | null => {
     try {
-      return { offset, ops, term: snapshotOf(term), palette: theme, appMouse, overrides: [...overrides] }
+      const tt = tqNow()
+      const r = { offset, ops, term: snapshotOf(term), palette: theme, appMouse, overrides: [...overrides] }
+      tq('take', tqNow() - tt)
+      return r
     } catch (e) {
       console.error('[answers] could not take a snapshot:', e)
       return null
@@ -216,13 +235,17 @@ export function createTerminalAnswerer(opts: TerminalAnswererOptions): TerminalA
   }
   const feed = (data: string): void => {
     if (disposed || !data) return
-    if (gate) { gate.hold.push({ data }); kick(); return }
+    if (data.includes('\x1b[6n')) tqMark('h')
+    if (gate) { tq('held', 0, data.length); gate.hold.push({ data }); kick(); return }
     offset += data.length
+    const tw = tqNow()
     term.write(data)
+    tq('write', tqNow() - tw, data.length)
   }
   const snapshot = (cb: (s: AnswererSnapshot | null) => void): void => {
     if (disposed) { cb(null); return }
     if (gate) { gate.hold.push({ snap: cb }); kick(); return }
+    tq('snap', 0)
     const g: Gate = { hold: [], busy: true, cbs: [cb] }
     gate = g
     term.write('', () => { g.busy = false; pump() })

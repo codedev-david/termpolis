@@ -22,6 +22,7 @@
 import type { AnswerHostReply, AnswerHostRequest, JournalEntry } from './answerHost'
 import type { AnswererSnapshot } from './terminalAnswerer'
 import type { AnswerPalette } from '../shared/terminalQueries'
+import { tq, tqNow, tqDone } from './tqDiag'
 
 export interface AnswerHostTransport {
   postMessage(msg: AnswerHostRequest): void
@@ -134,7 +135,9 @@ function flush(): void {
   if (batch.length === 0) return
   const items = batch
   batch = []
+  const tp = tqNow()
   send({ kind: 'data', items })
+  tq('post', tqNow() - tp, items.length)
   const asked = new Set<number>()
   for (const [key] of items) {
     if (asked.has(key)) continue
@@ -143,6 +146,7 @@ function flush(): void {
     if (!s || s.asking || s.fed - s.lastMark < SNAPSHOT_EVERY_CHARS) continue
     s.asking = true
     s.lastMark = s.fed
+    tq('snapReq', 0)
     send({ kind: 'snapshot', key, mark: s.fed })
   }
 }
@@ -153,6 +157,7 @@ function journal(s: Sink, e: JournalEntry): void {
   s.fed += e.s.length
   s.jChars += e.s.length
   if (s.jChars <= JOURNAL_MAX_CHARS) return
+  tq('jover', 0, e.s.length)
   // Dropped whole from the front, ops included; the last piece is cut to leave exactly JOURNAL_MAX_CHARS.
   while (s.jChars > JOURNAL_MAX_CHARS) {
     const head = s.journal[0]
@@ -296,6 +301,7 @@ function onReply(t: AnswerHostTransport, m: AnswerHostReply): void {
   if (m.kind === 'answer' && typeof m.data === 'string') {
     const s = sinks.get(m.key)
     if (!s) return
+    if (/\x1b\[\d+;\d+R/.test(m.data)) tqDone('m', 'qmain')
     try { s.write(m.data) } catch { /* the pty closed */ }
     return
   }
@@ -304,7 +310,9 @@ function onReply(t: AnswerHostTransport, m: AnswerHostReply): void {
     if (!s) return
     s.asking = false
     if (m.snap && typeof m.snap === 'object' && Number.isInteger(m.snap.offset) && Number.isInteger(m.snap.ops)) {
+      const ts = tqNow()
       onSnapshot(s, m.snap)
+      tq('snapIn', tqNow() - ts, s.journal.length)
     }
   }
 }

@@ -38,6 +38,7 @@
 // terminal; the pane answers nothing. Loaded after node-pty (constraint 1): output that comes before it waits for it.
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { raiseHostPriority } from './hostPriority'
+import { tq, tqNow, tqHist, tqStart } from './tqDiag'
 import { directWriteNeedsMain, type DirectFromHost, type DirectToHost } from '../shared/ptyDirect'
 import type { AnswerPalette } from '../shared/terminalQueries'
 import type { TerminalAnswerer, TerminalAnswererOptions } from './terminalAnswerer'
@@ -335,12 +336,17 @@ export function createPtyHostHandler(spawn: PtySpawn, post: (reply: PtyHostReply
         setConsoleList(p, null)
         const direct = isDirectSpawn(msg.direct) ? openDirect(msg.key, msg.direct) : null
         p.onData((data) => {
+          const t0 = tqNow()
           post({ kind: 'data', key: msg.key, data })
+          const t1 = tqNow()
           const a = answers.get(msg.key)
           if (a && data) {
             if (a.model) a.model.feed(data)
             else a.waiting?.push(data)
           }
+          tq('ppost', t1 - t0, data.length)
+          tq('pfeed', tqNow() - t1)
+          tqHist('chunk', data.length)
           if (!direct || !data) return
           direct.end += data.length
           if (port && subs.has(direct.id) && directById.get(direct.id) === direct) {
@@ -466,6 +472,7 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
 
 /* c8 ignore start */
 if (parentPort) {
+  tqStart('ptyhost')
   // The typing path: above the shells and agents it serves (Windows does not pass ABOVE_NORMAL on to the processes
   // this one starts). Only ever this process; TERMPOLIS_NO_HOST_PRIORITY turns it off (hostPriority.ts).
   raiseHostPriority({ host: 'pty' })

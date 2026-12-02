@@ -32,6 +32,8 @@ import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppM
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
 import type { AnswerPalette } from '../shared/terminalQueries'
 import type { DirectSpawn } from './ptyHost'
+import { tq, tqNow, tqHist, tqStart, tqMark } from './tqDiag'
+tqStart('main')
 import { terminalTreeKiller, withoutEnded, type TerminalTreeKiller } from './terminalTreeKill'
 import {
   detectShellKind,
@@ -359,8 +361,15 @@ export function spawnTerminal(
     write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },
   })
   proc.onData((chunk) => {
+    if (chunk.includes('\x1b[6n')) tqMark('m')
+    const t0 = tqNow()
     answers.feed(chunk)
+    const t1 = tqNow()
     coalescer.push(chunk)
+    const t2 = tqNow()
+    tq('feed', t1 - t0, chunk.length)
+    tq('coal', t2 - t1)
+    tqHist('chunk', chunk.length)
   })
   const pid = proc.pid
   const shell: RunningShell = { pid }
