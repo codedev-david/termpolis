@@ -7,7 +7,7 @@ import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHo
 import { createAnswerHostHandler } from '../../src/main/answerHost'
 import { type AnswererSnapshot, createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import {
-  JOURNAL_MAX_CHARS, MAX_RESTARTS, RESTART_WINDOW_MS, SNAPSHOT_EVERY_CHARS, _resetAnswerHostClientForTests,
+  JOURNAL_MAX_CHARS, MAX_FAILURES, UP_RESET_MS, SNAPSHOT_EVERY_CHARS, backoffMs, _resetAnswerHostClientForTests,
   answerJournalOverflows, answerSinkCount, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
   bootAnswerHost, startAnswerHost, type AnswerHostTransport, FLUSH_MS, QUERY_SPAN, asksSomething,
 } from '../../src/main/answerHostClient'
@@ -41,6 +41,9 @@ function fakeTransport(): Fake {
 let made: Fake[] = []
 let pending: Array<() => void> = []
 let clock = 0
+/** The backoff of each restart put off (the delay is tested in answerHostRecovery.test.ts): here it runs at once. */
+let retries: number[] = []
+const retryNow = (ms: number, fn: () => void): void => { retries.push(ms); fn() }
 const runTurn = (): void => { const p = pending; pending = []; for (const fn of p) fn() }
 /** The flush timer, run by runTurn; calling it off takes it out. */
 const later = (fn: () => void): (() => void) => {
@@ -53,7 +56,8 @@ beforeEach(() => {
   made = []
   pending = []
   clock = 1_000_000
-  setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: later, now: () => clock })
+  retries = []
+  setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: later, now: () => clock, retry: retryNow })
 })
 afterEach(() => { _resetAnswerHostClientForTests() })
 
@@ -341,34 +345,46 @@ describe('answer host client', () => {
     }
   })
 
-  it(`gives up after ${MAX_RESTARTS} restarts in a minute: terminals then go unanswered, and the count resets after it`, () => {
+  it(`gives up after ${MAX_FAILURES} failures in a row: terminals then go unanswered; a host up UP_RESET_MS starts the count over`, () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { s } = sink()
-    for (let i = 0; i < MAX_RESTARTS; i++) {
-      made[i].exit(1)
-      clock += 1000
-    }
-    expect(made).toHaveLength(MAX_RESTARTS + 1)
-    made[MAX_RESTARTS].exit(1)
-    expect(made).toHaveLength(MAX_RESTARTS + 1) // not started again
-    expect(err.mock.calls.at(-1)?.[0]).toMatch(/unanswered/)
+    for (let i = 0; i < MAX_FAILURES - 1; i++) made[i].exit(1)
+    expect(made).toHaveLength(MAX_FAILURES)
+    // the first restart at once, the others after their backoff
+    expect(retries).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000])
+    expect(err.mock.calls.at(-1)?.[0]).toMatch(/exited \(code 1; 9 since start, 1 terminal in main\) \(failure 9 in a row\); restarting in 30000 ms/)
+    made[MAX_FAILURES - 1].exit(1)
+    expect(made).toHaveLength(MAX_FAILURES) // not started again
+    expect(err.mock.calls.at(-1)?.[0]).toMatch(/10 failures in a row, so it is not started again; terminals in main are unanswered from now on/)
     s.feed('x'); s.resize(2, 2); s.setPalette(resolvePalette(null)); s.close()
     runTurn()
-    const later = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
-    later.feed('x')
+    const afterGiveUp = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    afterGiveUp.feed('x')
+    setAnswersAppMouse(true)
     expect(answerSinkCount()).toBe(0)
-    expect(made).toHaveLength(MAX_RESTARTS + 1)
+    expect(made).toHaveLength(MAX_FAILURES)
+    expect(made.every((t) => t.posts.length === 0)).toBe(true)
 
-    // restarts spread out over more than the window are not counted together
+    // a host up UP_RESET_MS has recovered: its exit is a first failure again; one up a moment less, or never ready, is not
     _resetAnswerHostClientForTests()
     made = []
-    setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: (fn) => { pending.push(fn) }, now: () => clock })
+    retries = []
+    setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: later, now: () => clock, retry: retryNow })
     sink()
-    for (let i = 0; i < MAX_RESTARTS * 3; i++) {
-      made[i].exit(1)
-      clock += RESTART_WINDOW_MS / 2
-    }
-    expect(made).toHaveLength(MAX_RESTARTS * 3 + 1)
+    made[0].exit(1)
+    made[1].reply({ kind: 'ready' })
+    clock += UP_RESET_MS
+    made[1].exit(1)
+    expect(retries).toEqual([]) // both restarted at once
+    made[2].reply({ kind: 'ready' })
+    clock += UP_RESET_MS - 1
+    made[2].exit(1)
+    expect(retries).toEqual([1000])
+    clock += 10 * UP_RESET_MS
+    made[3].exit(1)
+    expect(retries).toEqual([1000, 2000])
+    expect(made).toHaveLength(5)
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(backoffMs)).toEqual([0, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000, 30_000])
   })
 
   it('an exit or a message from a host that was replaced is ignored', () => {
@@ -384,14 +400,17 @@ describe('answer host client', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it('a host that will not start leaves terminals unanswered; a post that throws is logged, not thrown', () => {
+  it(`a host that will not start is tried ${MAX_FAILURES} times, then terminals go unanswered; a post that throws is logged, not thrown`, () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     _resetAnswerHostClientForTests()
-    setAnswerHostSpawner(() => { throw new Error('no fork') })
+    let tries = 0
+    setAnswerHostSpawner(() => { tries++; throw new Error('no fork') }, { retry: retryNow })
     const s = openAnswers({ cols: 80, rows: 24, write: vi.fn() })
     s.feed('x')
+    expect(tries).toBe(MAX_FAILURES)
     expect(answerSinkCount()).toBe(0)
-    expect(err).toHaveBeenCalled()
+    expect(err.mock.calls.filter((c) => /could not start/.test(String(c[0])))).toHaveLength(MAX_FAILURES)
+    expect(err.mock.calls.at(-1)?.[0]).toMatch(/did not start: 10 failures in a row/)
 
     _resetAnswerHostClientForTests()
     const t = fakeTransport()

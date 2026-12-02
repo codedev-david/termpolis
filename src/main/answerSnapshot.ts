@@ -320,18 +320,55 @@ export function snapshotPrelude(s: TermSnapshot): string {
   return s.alt ? `${ESC}[?1047h` : ''
 }
 
-function applyBuffer(b: BufferLike, s: BufferSnapshot, rows: number): void {
-  // The snapshot's limit, never below the lines the buffer has (xterm's setter would keep them past it). An inactive
-  // alternate buffer holds no lines (xterm fills it as it opens) and takes none. Any other keeps the lines it has and
-  // grows to the snapshot's, and to a full screen from the snapshot's base, up to its limit (a buffer that full wraps
-  // lines.get around, as the one the snapshot came from does).
-  b.lines.maxLength = Math.max(s.max, b.lines.length)
-  if (b.lines.length) {
-    const n = Math.min(Math.max(s.rows.length, s.base + rows), b.lines.maxLength)
-    while (b.lines.length < n) b.lines.push(b.getBlankLine(b.getNullCell()))
+/** The most cells one step of snapshotSteps sets (a step then takes a few ms at most). */
+export const APPLY_STEP_CELLS = 16 * 1024
+
+/** A buffer put back in steps: its lines first, then its rows, at most APPLY_STEP_CELLS cells a step (a row with more
+ *  is a step of its own), then the rest of its state. */
+function bufferSteps(term: Terminal, which: 'normal' | 'alt', s: BufferSnapshot): Array<() => void> {
+  const buf = (): BufferLike => coreOf(term)._bufferService.buffers[which]
+  const steps: Array<() => void> = [() => {
+    const b = buf()
+    // The snapshot's limit, never below the lines the buffer has (xterm's setter would keep them past it). An inactive
+    // alternate buffer holds no lines (xterm fills it as it opens) and takes none. Any other keeps the lines it has and
+    // grows to the snapshot's, and to a full screen from the snapshot's base, up to its limit (a buffer that full wraps
+    // lines.get around, as the one the snapshot came from does).
+    b.lines.maxLength = Math.max(s.max, b.lines.length)
+    if (b.lines.length) {
+      const n = Math.min(Math.max(s.rows.length, s.base + term.rows), b.lines.maxLength)
+      while (b.lines.length < n) b.lines.push(b.getBlankLine(b.getNullCell()))
+    }
+  }]
+  const cellsOf = (y: number): number => s.rows[y].runs.reduce((n, r) => n + r[1].length, 0)
+  for (let y = 0; y < s.rows.length;) {
+    const y0 = y
+    let cells = cellsOf(y++)
+    while (y < s.rows.length && cells + cellsOf(y) <= APPLY_STEP_CELLS) cells += cellsOf(y++)
+    const y1 = y
+    steps.push(() => applyRows(buf(), s, y0, y1))
   }
+  steps.push(() => {
+    const b = buf()
+    b.ybase = s.base
+    b.ydisp = s.disp
+    b.x = s.x
+    b.y = s.y
+    b.scrollTop = s.top
+    b.scrollBottom = s.bottom
+    b.tabs = {}
+    for (const t of s.tabs) b.tabs[t] = true
+    b.savedX = s.savedX
+    b.savedY = s.savedY
+    b.savedCurAttrData.fg = s.savedFg
+    b.savedCurAttrData.bg = s.savedBg
+    b.savedCharset = charsetIn(s.savedCharset)
+  })
+  return steps
+}
+
+function applyRows(b: BufferLike, s: BufferSnapshot, from: number, to: number): void {
   const attr: AttrLike = { fg: 0, bg: 0 }
-  for (let y = 0; y < Math.min(s.rows.length, b.lines.length); y++) {
+  for (let y = from; y < Math.min(to, b.lines.length); y++) {
     const line = b.lines.get(y) as LineLike // y is inside the buffer
     line.isWrapped = s.rows[y].wrapped
     for (const [x0, cells, widths, p] of s.rows[y].runs) {
@@ -343,42 +380,40 @@ function applyBuffer(b: BufferLike, s: BufferSnapshot, rows: number): void {
       }
     }
   }
-  b.ybase = s.base
-  b.ydisp = s.disp
-  b.x = s.x
-  b.y = s.y
-  b.scrollTop = s.top
-  b.scrollBottom = s.bottom
-  b.tabs = {}
-  for (const t of s.tabs) b.tabs[t] = true
-  b.savedX = s.savedX
-  b.savedY = s.savedY
-  b.savedCurAttrData.fg = s.savedFg
-  b.savedCurAttrData.bg = s.savedBg
-  b.savedCharset = charsetIn(s.savedCharset)
 }
 
 /** The whole state, cells included, set straight into a FRESH model of its size that has parsed snapshotPrelude(s)
- *  and nothing else. */
+ *  and nothing else, in steps run in order with no output parsed between them: each sets at most APPLY_STEP_CELLS cells,
+ *  so a caller that runs them as separate write callbacks (terminalAnswerer.ts) lets xterm's own 12 ms slice, and the
+ *  process, come between. A snapshot holds at most 2 x rows x cols cells of the largest size the model has had (no
+ *  scrollback; an alternate screen keeps a taller size's lines). */
+export function snapshotSteps(term: Terminal, s: TermSnapshot): Array<() => void> {
+  return [
+    ...bufferSteps(term, 'normal', s.normal),
+    ...bufferSteps(term, 'alt', s.altBuffer),
+    () => {
+      const core = coreOf(term)
+      const modes = core.coreService.decPrivateModes
+      for (const k of Object.keys(modes)) if (typeof s.dec[k] === 'boolean') modes[k] = s.dec[k]
+      core.coreService.modes.insertMode = s.insert
+      core.coreService.isCursorHidden = s.cursorHidden
+      term.options.convertEol = s.convertEol
+      term.options.cursorStyle = s.cursorStyle
+      term.options.cursorBlink = s.cursorBlink
+      try { core.coreMouseService.activeProtocol = s.mouseProtocol } catch { /* a name this xterm does not know */ }
+      try { core.coreMouseService.activeEncoding = s.mouseEncoding } catch { /* likewise */ }
+      const ih = core._inputHandler
+      ih._curAttrData.fg = s.fg
+      ih._curAttrData.bg = s.bg
+      ih._parser.precedingJoinState = s.join
+      ih._charsetService.charset = charsetIn(s.charset)
+      ih._charsetService._charsets = s.charsets.map(charsetIn)
+      ih._charsetService.glevel = s.glevel
+    },
+  ]
+}
+
+/** snapshotSteps, all at once. */
 export function applySnapshot(term: Terminal, s: TermSnapshot): void {
-  const core = coreOf(term)
-  const buffers = core._bufferService.buffers
-  applyBuffer(buffers.normal, s.normal, term.rows)
-  applyBuffer(buffers.alt, s.altBuffer, term.rows)
-  const modes = core.coreService.decPrivateModes
-  for (const k of Object.keys(modes)) if (typeof s.dec[k] === 'boolean') modes[k] = s.dec[k]
-  core.coreService.modes.insertMode = s.insert
-  core.coreService.isCursorHidden = s.cursorHidden
-  term.options.convertEol = s.convertEol
-  term.options.cursorStyle = s.cursorStyle
-  term.options.cursorBlink = s.cursorBlink
-  try { core.coreMouseService.activeProtocol = s.mouseProtocol } catch { /* a name this xterm does not know */ }
-  try { core.coreMouseService.activeEncoding = s.mouseEncoding } catch { /* likewise */ }
-  const ih = core._inputHandler
-  ih._curAttrData.fg = s.fg
-  ih._curAttrData.bg = s.bg
-  ih._parser.precedingJoinState = s.join
-  ih._charsetService.charset = charsetIn(s.charset)
-  ih._charsetService._charsets = s.charsets.map(charsetIn)
-  ih._charsetService.glevel = s.glevel
+  for (const step of snapshotSteps(term, s)) step()
 }

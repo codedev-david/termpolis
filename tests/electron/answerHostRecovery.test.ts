@@ -12,7 +12,8 @@ import type { AnswerHostReply, AnswerHostRequest } from '../../src/main/answerHo
 import { createAnswerHostHandler } from '../../src/main/answerHost'
 import { createTerminalAnswerer } from '../../src/main/terminalAnswerer'
 import {
-  _resetAnswerHostClientForTests, openAnswers, setAnswerHostSpawner, startAnswerHost, FLUSH_MS, type AnswerHostTransport,
+  _resetAnswerHostClientForTests, bootAnswerHost, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
+  startAnswerHost, FLUSH_MS, SNAPSHOT_EVERY_CHARS, type AnswerFallback, type AnswerHostTransport,
 } from '../../src/main/answerHostClient'
 import { resolvePalette } from '../../src/shared/terminalQueries'
 
@@ -47,9 +48,11 @@ let failSpawn: (n: number) => boolean = () => false
 function makeHost(): AnswerHostTransport {
   let onMsg: (m: AnswerHostReply) => void = () => {}
   let onExit: (c: number) => void = () => {}
+  let dead = false
   const posts: AnswerHostRequest[] = []
-  const handler = createAnswerHostHandler(createTerminalAnswerer, (r) => onMsg(structuredClone(r)))
-  const host: Host = { handler, posts, ready: () => onMsg({ kind: 'ready' }), exit: (c) => onExit(c) }
+  // A dead host says nothing more: what its models had read but not yet answered is never answered.
+  const handler = createAnswerHostHandler(createTerminalAnswerer, (r) => { if (!dead) onMsg(structuredClone(r)) })
+  const host: Host = { handler, posts, ready: () => onMsg({ kind: 'ready' }), exit: (c) => { dead = true; onExit(c) } }
   hosts.push(host)
   return {
     postMessage(m) { posts.push(m); handler.handle(structuredClone(m)) },
@@ -120,8 +123,12 @@ describe('while no host is ready, main answers from in-process models', () => {
     const s = openAnswers({ cols: 80, rows: 24, write })
     s.feed('hello')
     await settle()
+    openAnswers({ cols: 80, rows: 24, write: vi.fn() })
     hosts[0].exit(9)
     expect(spawnAt).toHaveLength(2) // the first restart is at once, and throws
+    // each crash is logged with the count since start and the terminals it leaves in main
+    expect(vi.mocked(console.error).mock.calls.map((c) => String(c[0])))
+      .toContain('[answer host] exited (code 9; 1 since start, 2 terminals in main) (failure 1 in a row); restarting')
     const t0 = performance.now()
     s.feed(`${E}[c`)
     await vi.waitFor(() => { expect(write).toHaveBeenCalledWith(DA1) }, { timeout: 250, interval: 2 })
@@ -229,8 +236,26 @@ describe('the backoff between restarts', () => {
     hosts.at(-1)!.ready()
     vi.advanceTimersByTime(UP_RESET_MS)
     failAndExpectRestartAfter(0)
+    // the crash still counts in the log, so a host that keeps crashing, however far apart, shows in app.log
+    expect(String(vi.mocked(console.error).mock.calls.at(-1)?.[0]))
+      .toMatch(/exited \(code 1; 3 since start, 0 terminals in main\) \(failure 1 in a row\); restarting$/)
     failAndExpectRestartAfter(1000)
     failAndExpectRestartAfter(2000)
+  })
+
+  it('the wait is a real timer that never keeps the process up; a reset calls off the restart it put off', () => {
+    startAnswerHost()
+    failAndExpectRestartAfter(0)
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    hosts.at(-1)!.exit(1)
+    const i = spy.mock.calls.findIndex((c) => c[1] === 1000)
+    expect(i).toBeGreaterThanOrEqual(0)
+    expect((spy.mock.results[i].value as { hasRef(): boolean }).hasRef()).toBe(false)
+    const n = spawnAt.length
+    _resetAnswerHostClientForTests()
+    setAnswerHostSpawner(spawn, { now: () => Date.now() })
+    vi.advanceTimersByTime(60_000)
+    expect(spawnAt).toHaveLength(n)
   })
 
   it('a host up less than 60 s does not reset it', () => {
@@ -263,6 +288,27 @@ describe('the backoff between restarts', () => {
 })
 
 describe('the cutover is by offset: each query is answered by exactly one side', () => {
+  it('never twice: the host has read a DA1 and dies before answering it; the fallback does not answer it, the next DA1 is answered once', async () => {
+    wire()
+    failSpawn = (n) => n > 1
+    startAnswerHost()
+    hosts[0].ready()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    await settle()
+    s.feed(`x${E}[c`) // a query: sent to the host at once
+    expect(hosts[0].posts.at(-1)).toEqual({ kind: 'data', items: [[1, `x${E}[c`]] })
+    hosts[0].exit(9) // in the same turn, before its model has parsed it
+    await settle()
+    expect(locals).toHaveLength(1)
+    expect(write).not.toHaveBeenCalled() // the one loss, chosen: not answered by the fallback's muted replay
+    s.feed(`${E}[c`)
+    await settle()
+    expect(write.mock.calls).toEqual([[DA1]])
+    const all = write.mock.calls.map((c) => String(c[0])).join('')
+    expect(all.split(DA1)).toHaveLength(2) // exactly one ESC[?1;2c in total
+  })
+
   it('a DA1 cut across X as a host dies (its introducer sent to the host, its final byte after): answered once', async () => {
     wire()
     failSpawn = (n) => n > 1
@@ -292,6 +338,9 @@ describe('the cutover is by offset: each query is answered by exactly one side',
     s.feed('c')
     await settle()
     expect(write.mock.calls).toEqual([[DA1]])
+    s.feed(CPR) // what was held reached the fallback once: live, not also in its rebuild
+    await settle()
+    expect(write.mock.calls).toEqual([[DA1], [`${E}[1;2R`]])
   })
 
   it('a DA1 cut across X as a host says ready (its introducer to the fallback, its final byte after): answered once', async () => {
@@ -352,5 +401,138 @@ describe('the cutover is by offset: each query is answered by exactly one side',
     s.feed(CPR)
     await settle()
     expect(write.mock.calls).toEqual([[DA1], [`${E}[1;1R`]])
+  })
+})
+
+describe('main's fallback: made when needed, drained when retired', () => {
+  /** Wires the client with the given fallback, restarts waiting for the test. */
+  const wireWith = (fb: AnswerFallback): void => {
+    setAnswerHostSpawner(spawn, { fallback: fb, retry: (ms: number, fn: () => void) => { retries.push({ ms, fn }) } })
+  }
+
+  it('is made only once it has work, and may be made asynchronously (loaded on first use)', async () => {
+    let made = 0
+    wireWith(async (post) => { made++; await sleep(5); return fallback(post) })
+    startAnswerHost() // not ready yet: the fallback answers, but has nothing to do
+    await settle()
+    expect(made).toBe(0)
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed(`ab${CPR}`)
+    await vi.waitFor(() => { expect(write).toHaveBeenCalledWith(`${E}[1;3R`) }, { timeout: 1000, interval: 2 })
+    expect(made).toBe(1)
+  })
+
+  it('a cutover opens one model a turn, so main's thread is never held by every terminal's rebuild at once', async () => {
+    wire()
+    failSpawn = (n) => n > 1
+    startAnswerHost()
+    hosts[0].ready()
+    for (let i = 0; i < 3; i++) openAnswers({ cols: 80, rows: 24, write: vi.fn() })
+    await settle()
+    hosts[0].exit(9)
+    expect(locals[0].size).toBe(1)
+    await new Promise((r) => setImmediate(r))
+    expect(locals[0].size).toBe(2)
+    await new Promise((r) => setImmediate(r))
+    expect(locals[0].size).toBe(3)
+  })
+
+  it('one that cannot be made is logged; its terminals wait for the host, which answers them once ready', async () => {
+    for (const fb of [
+      (): never => { throw new Error('no xterm') },
+      async (): Promise<never> => { throw new Error('no xterm') },
+    ] as AnswerFallback[]) {
+      _resetAnswerHostClientForTests()
+      hosts = []
+      const err = vi.mocked(console.error)
+      err.mockClear()
+      wireWith(fb)
+      startAnswerHost()
+      const write = vi.fn()
+      const s = openAnswers({ cols: 80, rows: 24, write })
+      s.feed(`${E}[c`)
+      await settle()
+      s.feed('more')
+      await settle()
+      expect(write).not.toHaveBeenCalled()
+      expect(err.mock.calls.filter((c) => /fallback could not be made/.test(String(c[0])))).toHaveLength(1)
+      hosts[0].ready()
+      s.feed(CPR)
+      await settle()
+      expect(write.mock.calls).toEqual([[`${E}[1;5R`]]) // rebuilt from the journal, muted; the live query answered
+    }
+  })
+
+  it('a message the fallback throws on is logged; the next ones still go', async () => {
+    let first = true
+    wireWith((post) => {
+      const h = fallback(post)
+      return { handle: (m) => { if (first && m.kind === 'data') { first = false; throw new Error('bad') } h.handle(m) }, flushed: () => h.flushed() }
+    })
+    startAnswerHost()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    s.feed(`${E}[c`)
+    await settle()
+    s.feed(`${E}[c`)
+    await settle()
+    expect(write.mock.calls).toEqual([[DA1]])
+    expect(vi.mocked(console.error).mock.calls.some((c) => /fallback failed a message/.test(String(c[0])))).toBe(true)
+  })
+
+  it('retired when a host is ready: it answers what it was given first, then closes its models', async () => {
+    wire()
+    startAnswerHost()
+    const write = vi.fn()
+    const a = openAnswers({ cols: 80, rows: 24, write })
+    openAnswers({ cols: 80, rows: 24, write: vi.fn() }).close()
+    a.feed('z'.repeat(SNAPSHOT_EVERY_CHARS)) // the fallback is asked for a snapshot
+    a.feed(`${E}[c`) // to the fallback, live
+    hosts[0].ready() // before the fallback has parsed either
+    a.feed(CPR) // to the host
+    await settle()
+    expect(write.mock.calls.map((c) => String(c[0])).sort()).toEqual([DA1, `${E}[24;17R`].sort())
+    expect(locals).toHaveLength(1)
+    expect(locals[0].size).toBe(0) // its models closed once drained
+    expect(hosts[0].handler.size).toBe(1)
+  })
+
+  it('a snapshot the fallback takes is kept, so the next host is rebuilt from it; a retired one's is not asked for', async () => {
+    wire()
+    failSpawn = (n) => n === 2
+    startAnswerHost()
+    hosts[0].ready()
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    hosts[0].exit(9) // its restart throws: the fallback answers
+    s.feed(`${E}[2;5H` + 'z'.repeat(SNAPSHOT_EVERY_CHARS))
+    await settle()
+    s.feed(`${E}[3;7H`)
+    await settle()
+    retries.shift()!.fn()
+    hosts[1].ready()
+    const open = hosts[1].posts.find((p) => p.kind === 'open') as Extract<AnswerHostRequest, { kind: 'open' }>
+    expect(open.restore).toBeDefined()
+    expect(open.replay).toEqual([{ t: 'd', s: `${E}[3;7H` }])
+    s.feed(CPR)
+    await settle()
+    expect(write.mock.calls).toEqual([[`${E}[3;7R`]])
+  })
+
+  it('at app start the fallback is wired too, with the app-mouse setting; shut down, it answers nothing more', async () => {
+    setAnswersAppMouse(true)
+    bootAnswerHost(spawn, 'win32', fallback)
+    expect(hosts).toHaveLength(0)
+    const write = vi.fn()
+    const s = openAnswers({ cols: 80, rows: 24, write })
+    expect(hosts).toHaveLength(1) // started by the first terminal; not ready: the fallback answers
+    s.feed(`${E}[?1000h${E}[?1000$p`) // with the app's mouse allowed, the program's DECSET 1000 is set
+    await settle()
+    expect(write.mock.calls).toEqual([[`${E}[?1000;1$y`]])
+    s.feed(`${E}[c`)
+    shutdownAnswerHost()
+    await settle()
+    expect(write).toHaveBeenCalledTimes(1)
   })
 })
