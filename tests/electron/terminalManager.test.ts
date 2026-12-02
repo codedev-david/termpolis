@@ -74,6 +74,8 @@ const {
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
 const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+// The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
+const { lastForeignWrite } = await import('../../src/main/shellLine')
 const { observeHolder, announceClaim, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
 
 afterAll(async () => {
@@ -468,7 +470,6 @@ describe('terminalManager', () => {
   // 8b. 1.63.4: the chokepoint. Every write but a switch's own is recorded as the last write to the shell's line (shellLine.ts),
   // and a new shell under the id starts with none.
   it('writeToTerminal records every write but a switch\'s own, and a new shell starts with no record', async () => {
-    const { lastForeignWrite } = await import('../../src/main/shellLine')
     spawnTerminal('t8b', '/bin/bash', '/tmp', vi.fn())
     expect(lastForeignWrite('t8b')).toBeNull()
     writeToTerminal('t8b', 'git com')
