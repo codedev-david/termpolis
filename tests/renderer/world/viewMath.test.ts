@@ -812,6 +812,16 @@ describe('softwareRenderer', () => {
     expect(softwareLoopGap(150)).toBe(SOFTWARE_LOOP_MAX_MS)
     expect(softwareLoopGap(5000)).toBe(SOFTWARE_LOOP_MAX_MS)
   })
+
+  // WINFRAME (world-visual 3 on the Windows runners): at the Termpolis repository's line card each looping frame took
+  // the GPU process 555 to 690 ms. Capped at 500 ms apart, the next was drawn as soon as the last was finished: the GPU
+  // process ran at 95% for minutes, and every screenshot and click waited behind it.
+  it('holds the looping frames to SOFTWARE_LOOP_SHARE of the GPU whatever a frame costs', () => {
+    for (const cost of [555, 700]) expect(cost, `${cost} ms a frame`).toBeLessThanOrEqual(SOFTWARE_LOOP_SHARE * softwareLoopGap(cost))
+    const over: number[] = []
+    for (let cost = 1; cost <= 5000; cost += 0.25) if (!(cost <= SOFTWARE_LOOP_SHARE * softwareLoopGap(cost))) over.push(cost)
+    expect({ count: over.length, first: over.slice(0, 3) }).toEqual({ count: 0, first: [] })
+  })
 })
 
 describe('easeArea', () => {

@@ -4,7 +4,7 @@
 // change animator read.
 import { describe, expect, it, vi } from 'vitest'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
+import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
 import type { SceneModel } from '../../../src/renderer/src/world/engine/sceneModel'
 import { bldg, boxCanvas, DEFAULT_OPTS, district, gpu, makeHost, rendererOf, resizeHost, smallCity, smallText, withHarness, type Frames } from './threeHarness'
@@ -658,6 +658,26 @@ describe('threeRenderer drawn in software', () => {
       expect(gpu.fences.live.size).toBe(1)
       r.dispose()
       expect(gpu.fences.live.size).toBe(0) // dispose deletes it
+      h.host.remove()
+      h.host = makeHost(800, 600)
+    }
+  })
+
+  // WINFRAME (world-visual 3 on the Windows runners): at the Termpolis repository's line card each looping frame took
+  // the GPU process 555 to 690 ms, and with the gap capped at SOFTWARE_LOOP_MAX_MS the next was drawn as soon as the
+  // last was finished. The GPU process ran at 95% for minutes; screenshots and clicks waited up to 20 s behind it.
+  it('a looping frame dearer than the share allows at SOFTWARE_LOOP_MAX_MS still keeps the GPU to SOFTWARE_LOOP_SHARE', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    for (const cost of [555, 700]) {
+      gpu.fences.signalAfter = cost
+      const r = idle(DEFAULT_OPTS)
+      drawnOver(r, 3000) // looping frames' fences read: the pace is their cost's
+      const ms = 20_000
+      const drawn = drawnOver(r, ms)
+      // The GPU's time on looping frames, at most the share of the time (and the one frame that may straddle the end).
+      expect(drawn * cost, `${cost} ms a frame: ${drawn} looping frames in ${ms} ms`).toBeLessThanOrEqual(SOFTWARE_LOOP_SHARE * ms + cost)
+      r.dispose()
       h.host.remove()
       h.host = makeHost(800, 600)
     }
