@@ -3,7 +3,21 @@
 // only looks like a key is left byte for byte (T2), and the recall bugs the prototype's probes found
 // stay fixed (T5). Every key is made fresh in memory (fixtures/freshKeys.ts) and never printed; a
 // synthetic body ('Ab'.repeat, 'Q'.repeat) only ever shows what is NOT removed.
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe as describeOnce, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as crypto from 'crypto'
 import { createHash, generateKeyPairSync } from 'crypto'
 import {

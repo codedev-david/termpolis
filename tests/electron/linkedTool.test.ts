@@ -1,4 +1,18 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe as describeOnce, it, expect, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import { generateKeyPairSync, randomBytes } from 'crypto'
 import * as path from 'path'
 import type { LinkTarget, PeerRequest } from '../../src/main/remoteBridge/protocol'

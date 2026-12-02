@@ -1,4 +1,18 @@
-import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest'
+import { describe as describeOnce, it, expect, afterEach, beforeAll, vi } from 'vitest'
+// SOAK (FLAKES R13b, not for main): the chosen describe runs 50 times; a describe inside it runs once per copy.
+let inSoak = false
+const describe = (name: string, fn: () => void): void => {
+  if (inSoak || !(true)) {
+    describeOnce(name, fn)
+    return
+  }
+  for (let k = 0; k < 50; k++) {
+    describeOnce(`${name} #${k}`, () => {
+      inSoak = true
+      try { fn() } finally { inSoak = false }
+    })
+  }
+}
 import * as path from 'path'
 import { generateKeyPairSync } from 'crypto'
 import type { ExecRequest, ExecResult } from '../../src/main/headlessExec'
