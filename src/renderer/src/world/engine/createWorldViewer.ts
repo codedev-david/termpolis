@@ -427,6 +427,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         },
         // Twice the GPU could not hold even the smallest buffer: one tier down (onTierRequest).
         onBufferShrunk: () => { if (++shrinkFails >= 2) onTierRequest('down') },
+        // A regroup landed under a pointer held still: once the map is at rest, the hover is what is under it now.
+        onRest: () => { if (hoverStale) hoverPick() },
         ...(opts.rightReserve !== undefined ? { rightReserve: opts.rightReserve } : {}),
         ...(opts.bottomReserve !== undefined ? { bottomReserve: opts.bottomReserve } : {}),
         ...(opts.firstFrameSlowdown ? { firstFrameSlowdown: opts.firstFrameSlowdown } : {}),
@@ -674,6 +676,12 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   /** The pointer moved again in the frame its first move picked in: the frame picks again where it is now. */
   let hoverLate = false
   let hoverAt: { x: number; y: number } | null = null
+  /**
+   * A regroup landed since the pointer last moved over the map (loadRegrouped): the parts under a pointer held still
+   * may have changed, or the view may still be settling as a panel grows or shrinks, so each time the map comes to rest
+   * (the renderer's onRest) the hover is picked again, until the pointer moves or leaves.
+   */
+  let hoverStale = false
   const canvas = r3 ? r3.canvas : null
   // The canvas is a picture to a screen reader: its name, and where the keyboard can walk the parts.
   const nameCanvas = (): void => { canvas?.setAttribute('aria-label', `Map of ${title}`) }
@@ -756,6 +764,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     // A button let go off the map (no pointerup reached it) shows on the next move with no button down.
     if (pressed && e.buttons === 0) letGo()
     hoverAt = { x: e.clientX, y: e.clientY }
+    hoverStale = false
     if (hoverRaf) { hoverLate = true; return }
     hoverPick()
     hoverRaf = requestAnimationFrame(() => {
@@ -779,6 +788,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       return
     }
     hoverAt = null
+    hoverStale = false
     if (hovered !== null) {
       hovered = null
       hoverNode = null
@@ -1112,6 +1122,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     redraw()
     if (!r3) return
     if (!selection) r3.setSelected(null)
+    hoverStale = hoverAt !== null
     if (hovered !== null && kindOf(hovered) === null) {
       hovered = null
       hoverNode = null

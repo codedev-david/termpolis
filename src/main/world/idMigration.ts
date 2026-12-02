@@ -48,15 +48,15 @@ const cmpStr = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0)
  */
 function pairByOverlap(old: Map<string, readonly string[]>, now: Map<string, readonly string[]>, out: Map<string, string>): void {
   const taken = new Set(out.values())
-  const gone = [...old.keys()].filter((id) => !now.has(id) && !out.has(id)).sort(cmpStr)
-  const came = [...now.keys()].filter((id) => !old.has(id) && !taken.has(id)).sort(cmpStr)
+  const gone = [...old].filter(([id]) => !now.has(id) && !out.has(id)).sort((a, b) => cmpStr(a[0], b[0]))
+  const came = [...now].filter(([id]) => !old.has(id) && !taken.has(id))
   if (gone.length === 0 || came.length === 0) return
   const fileOf = new Map<string, string>()
-  for (const id of came) for (const f of now.get(id) ?? []) fileOf.set(f, id)
+  for (const [id, files] of came) for (const f of files) fileOf.set(f, id)
   const pairs: { from: string; to: string; shared: number }[] = []
-  for (const from of gone) {
+  for (const [from, files] of gone) {
     const counts = new Map<string, number>()
-    for (const f of old.get(from) ?? []) {
+    for (const f of files) {
       const to = fileOf.get(f)
       if (to !== undefined) counts.set(to, (counts.get(to) ?? 0) + 1)
     }
@@ -179,7 +179,8 @@ export function absorbedIds(previous: WorldDoc, g: Grouping, renames: ReadonlyMa
     if (nowEdges.has(e.id) || renames.has(e.id)) continue
     if (!out.has(e.from) && !out.has(e.to)) continue
     const to = edgeId({ from: m(e.from), to: m(e.to) })
-    if (to !== e.id && nowEdges.has(to)) out.set(e.id, to)
+    // An end is a vanished building, so the line's id changes: it is kept only where that line exists now.
+    if (nowEdges.has(to)) out.set(e.id, to)
   }
   return out
 }

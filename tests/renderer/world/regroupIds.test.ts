@@ -58,6 +58,15 @@ describe('regroupIds (ls11, ruling 4)', () => {
     expect(regroupTarget(b, flipped, 'b1>b2')).toBeNull()
   })
 
+  it('regroupTarget gives a line no follower when one of its ends went nowhere', () => {
+    // Every file of b2 is gone, so b2 has no follower and neither has either line drawn to it.
+    const gone = after()
+    gone.buildings = [building('b1', { districtId: 'd1', members: ['a.ts', 'b.ts', 'e.ts'] })]
+    gone.edges = [edge('b1>x1', 'b1', 'x1')]
+    expect(regroupTarget(before(), gone, 'b1>b2')).toBeNull()
+    expect(regroupTarget(before(), gone, 'b2>x1')).toBeNull()
+  })
+
   it('regroupIdMap holds every id the regroup took away that something took over, and nothing else', () => {
     expect(regroupIdMap(before(), after())).toEqual(new Map([['b2', 'b5'], ['b3', 'b1'], ['d2', 'd1'], ['b1>b2', 'b1>b5']]))
     expect(regroupIdMap(before(), before()).size).toBe(0)
@@ -71,5 +80,7 @@ describe('regroupIds (ls11, ruling 4)', () => {
     ]))
     expect(composeIdMaps(new Map(), step)).toEqual(step)
     expect(composeIdMaps(older, new Map())).toEqual(older)
+    // An id both maps name keeps where the older one sent it, carried on by the second.
+    expect(composeIdMaps(new Map([['b2', 'b5']]), new Map([['b2', 'b9'], ['b5', 'b6']]))).toEqual(new Map([['b2', 'b6'], ['b5', 'b6']]))
   })
 })

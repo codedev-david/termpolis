@@ -214,6 +214,20 @@ describe('absorbedIds (ls11 carry-over)', () => {
     expect(absorbedIds(prev, g, new Map([['b-a', 'b-r']])).size).toBe(0)
   })
 
+  it('counts only the files still there, sends none of a building whose files are all gone, and keeps no line that is gone', () => {
+    // b-a lost a1.ts and its other two files went to b-q; every file of b-g was deleted. The line b-a to b-z would become
+    // b-q to b-z, which the new grouping does not have.
+    const prev = doc({
+      buildings: [B('b-a', 'd', ['a1.ts', 'a2.ts', 'a3.ts']), B('b-g', 'd', ['g.ts']), B('b-q', 'd', ['q.ts']), B('b-z', 'd', ['z.ts'])],
+      edges: [E('b-a', 'b-z'), E('b-g', 'b-z')]
+    })
+    const g = grouping([
+      { id: 'b-q', districtId: 'd', members: ['q.ts', 'a2.ts', 'a3.ts'] },
+      { id: 'b-z', districtId: 'd', members: ['z.ts'] }
+    ])
+    expect(Object.fromEntries(absorbedIds(prev, g, new Map()))).toEqual({ 'b-a': 'b-q' })
+  })
+
   it('is empty when every old building is still there', () => {
     const prev = doc({ buildings: [B('b-a', 'd', ['a.ts'])] })
     expect(absorbedIds(prev, grouping([{ id: 'b-a', districtId: 'd', members: ['a.ts', 'b.ts'] }]), new Map()).size).toBe(0)

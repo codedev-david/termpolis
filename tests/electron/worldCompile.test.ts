@@ -1648,9 +1648,28 @@ describe('isStageCache', () => {
     buildings: [{ id: 'b', districtId: 'd', name: 'b', members: ['a.ts'], process: '', boundaries: [b] }],
     edges: [{ from: 'b', to: 'b', via: [b] }]
   }
+  // The building-cap repair a grouping carries (ls11): the solver's input and the moves applied to it.
+  const capInput = { fixed: [false], kin: [0], dist: [0], bMin: [0], adj: [[[0, 1]]], owner: [0], root: [0], files: ['a.ts'] }
+  const cap = { input: capInput, moves: [[0, 0]], refined: false }
+  const withCap = (c: unknown): unknown => ({ files: {}, version: STAGE_CACHE_VERSION, structureHash: 's', grouping: { ...grouping, cap: c } })
+  it.each([
+    ['a cap not an object', 1],
+    ['a cap whose refined is not a flag', { ...cap, refined: 'yes' }],
+    ['a cap without moves', { ...cap, moves: undefined }],
+    ['a move that is not an [atom, root] pair', { ...cap, moves: [[0]] }],
+    ['a move of a fraction', { ...cap, moves: [[0, 0.5]] }],
+    ['a cap without an input', { ...cap, input: undefined }],
+    ['a fixed flag that is not a flag', { ...cap, input: { ...capInput, fixed: [0] } }],
+    ['a kin that is not whole numbers', { ...cap, input: { ...capInput, kin: ['0'] } }],
+    ['an adjacency weight that is not finite', { ...cap, input: { ...capInput, adj: [[[0, Infinity]]] } }],
+    ['input files that are not strings', { ...cap, input: { ...capInput, files: [1] } }]
+  ])('rejects a grouping with %s (a torn cap is no cache: the next compile groups afresh)', (_name, c) => {
+    expect(isStageCache(withCap(c))).toBe(false)
+  })
   it('accepts the shape, with and without a grouping or names', () => {
     expect(isStageCache({ files: { 'a.ts': file }, version: STAGE_CACHE_VERSION, structureHash: 's' })).toBe(true)
     expect(isStageCache({ files: { 'a.ts': { ...file, names: ['svc'] } }, version: STAGE_CACHE_VERSION, structureHash: 's', grouping, tests: 't' })).toBe(true)
+    expect(isStageCache({ files: {}, version: STAGE_CACHE_VERSION, structureHash: 's', grouping: { ...grouping, cap } })).toBe(true)
   })
   it.each([
     ['null', null],

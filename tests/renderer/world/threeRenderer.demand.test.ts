@@ -63,6 +63,41 @@ describe('threeRenderer frames on demand', () => {
     r.dispose()
   })
 
+  it('tells onRest once each time the map stops moving, looping motions or not, and never while it moves or sleeps', () => {
+    const onRest = vi.fn()
+    const r = createThreeRenderer(h.host, { ...REDUCED, onRest })
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), smallText(), false)
+    h.frames.step()
+    expect(onRest).not.toHaveBeenCalled()
+    settle(h.frames)
+    expect(onRest).toHaveBeenCalledTimes(1)
+    h.frames.run(300)
+    expect(onRest).toHaveBeenCalledTimes(1)
+    // The ask bar shrinks: the view's area eases with the camera still, and comes to rest once more.
+    r.setBottomReserve(40)
+    h.frames.step()
+    expect(onRest).toHaveBeenCalledTimes(1)
+    settle(h.frames)
+    expect(onRest).toHaveBeenCalledTimes(2)
+    r.dispose()
+    // Without reduced motion the loop never sleeps (the dust, the lines), but the map still comes to rest.
+    h.host.remove()
+    h.host = makeHost(800, 600)
+    const loopRest = vi.fn()
+    const l = createThreeRenderer(h.host, { ...DEFAULT_OPTS, onRest: loopRest })
+    boxCanvas(l.canvas, 800, 600)
+    l.draw(smallCity(), smallText(), false)
+    void l.overview(true) // a flight ends the opening turn
+    h.frames.run(2000)
+    const rests = loopRest.mock.calls.length
+    expect(rests).toBeGreaterThan(0)
+    h.frames.run(300)
+    expect(h.frames.pending()).toBe(1)
+    expect(loopRest).toHaveBeenCalledTimes(rests)
+    l.dispose()
+  })
+
   it('without reduced motion the looping motions draw every frame; a city with nothing looping still sleeps', () => {
     const moving = idle(DEFAULT_OPTS) // the opening turn and the dust never stop
     expect(h.frames.pending()).toBe(1)
