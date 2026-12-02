@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   ECHO_MAX_MS, ECHO_MS, ECHO_PROBE_CHARS, ECHO_SLOW_CHAR_MS, EXIT_CONFIRM_MS, LOCK_MS, MODEL_HOLD_MS, OUTCOME_MS, POLL_MS, PROMPT_REPORT_WAIT_MS, _resetSwitchLocksForTest, holdForModel, holdsModelKey, relaunchLockReason,
-  LINE_HELD_WHY, exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch as runAccountSwitchRaw, watchOutcome,
+  LINE_HELD_WHY, exitConfirmed, exitShown, hintAtFoot, look, ownScreen, plain, releaseModelHold, runAccountSwitch as runAccountSwitchRaw, typeAtPrompt, watchOutcome,
 } from '../../src/main/accountSwitch'
 import type { Look, SwitchContext, SwitchIO } from '../../src/main/accountSwitch'
 import { BLIND_EXIT_WAIT_MS, EXIT_CEILING_MS, PROMPT_SETTLE_MS, RESUME_PROBE_MS } from '../../src/renderer/src/lib/modelRelaunch'
@@ -21,7 +21,8 @@ import { CLEAR_BOX_KEYS, HINT_FROM_FOOT_ROWS, LINE_CLEAR, exitHintOf } from '../
 import type { SwitchOutcome, SwitchRequest } from '../../src/shared/accountSwitch'
 import type { AgentAccount } from '../../src/shared/agentAccounts'
 import { AGY_CONVERSATION_ID, AGY_EXIT_AFTER_A_TURN } from '../fixtures/agentExitOutput'
-import { FakeTerminal, ID, ID2, keys, typeAt, arm } from './_switchTerminal'
+import { FakeTerminal, ID, ID2, keys, openGate, typeAt, arm } from './_switchTerminal'
+import type { SwitchGate } from '../../src/main/switchGate'
 import { HOOKED_MARK } from '../../src/main/shellIntegration'
 import type { TermScript } from './_switchTerminal'
 import { MARK_WAIT_MS } from '../../src/main/switchGate'
@@ -2190,8 +2191,9 @@ describe('typeAtPrompt: an agent\'s box that comes back after the sacrificial En
     expect(t.writes.filter((w) => w === '\r')).toHaveLength(1)
   })
 
-  // HOLD-C R8 backfill (accountSwitch.ts inTheBox :868): the probe in the box, the shell's verified prompt since (the gate's line is
-  // taken as empty): the gate left nothing of its own, so the box gets no clear and the card names nothing as left.
+  // HOLD-C R8 backfill (accountSwitch.ts inTheBox :868): the probe in the box, and a gate that says its keys left nothing typed (the
+  // real gate's left is empty once the shell's verified prompt comes after its keys, switchGate.ts typedNow): the box does not hold
+  // exactly what the gate left, so it gets no clear, and the card names nothing as left.
   it('the probe in the box with nothing the gate left: no clear, and no left on the card', async () => {
     const t = new FakeTerminal(claude({ start: 'gone-hint', family: 'powershell' }))
     const base = t.io()
@@ -2206,10 +2208,19 @@ describe('typeAtPrompt: an agent\'s box that comes back after the sacrificial En
           t.mode = 'agent'
           t.out += t.frame()
         }
-        if (d === line.slice(0, ECHO_PROBE_CHARS) && t.mode === 'agent') t.out += HOOKED_MARK
       },
     }
-    const typed = await typeAt(io, 't1', 'powershell', line, io.end('t1'))
+    const open = openGate(io, 't1')
+    const gate: SwitchGate = {
+      write: (kind, data, o) => open.write(kind, data, o),
+      proveLaunch: (until) => open.proveLaunch(until),
+      get wrote() { return open.wrote },
+      get lastAt() { return open.lastAt },
+      lastRefusal: null,
+      typed: '',
+      left: '',
+    }
+    const typed = await typeAtPrompt(io, 't1', 'powershell', line, io.end('t1'), Infinity, true, gate, {})
     expect(typed.outcome).toBe('unauthorized')
     expect(typed).not.toHaveProperty('left')
     expect(t.writes).toContain(line.slice(0, ECHO_PROBE_CHARS))
