@@ -301,6 +301,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
   let work = 0, lsSteps = 0, gsteps = 0, firstSteps = 0, ticks = 0, nextYield = slice
   let inKicks = false, firstStage = false, firstCut = false
   let SLK = new Map<number, number>()
+  /** The cluster graph (nbG) of the cluster being refined: set before its first search. */
   let CLG: Map<number, Set<number>> | null = null
   let firstMv: Move[] | null = null
   const pace = (): void => { nextYield = (Math.floor(ticks / slice) + 1) * slice }
@@ -723,15 +724,10 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     const cur = RA.map((a) => reg.indexOf(gOf(root[a])))
     const sz = RA.map((a) => msz[a])
     const nbr: Array<Set<number>> = RA.map(() => new Set())
-    // CLG: inside the cluster's region the search uses the one cluster graph; elsewhere (chain sub-searches) its own.
-    const clg = CLG
-    if (clg && RA.every((a) => clg.has(a))) RA.forEach((a, i) => { for (const y of req(clg.get(a))) { const yi = idx.get(y); if (yi !== undefined) nbr[i].add(yi) } })
-    else {
-      RA.forEach((a, i) => { for (const [o] of adj[a]) { const oi = idx.get(o); if (oi !== undefined) nbr[i].add(oi) } })
-      const byD = new Map<number, number[]>()
-      RA.forEach((a, i) => { let q = byD.get(dist[a]); if (!q) { q = []; byD.set(dist[a], q) } q.push(i) })
-      byD.forEach((seq) => { for (let j = 1; j < seq.length; j++) { nbr[seq[j - 1]].add(seq[j]); nbr[seq[j]].add(seq[j - 1]) } })
-    }
+    // Every search, the chain's sub-searches included, runs inside its cluster's width-2 region (its seeds are cluster
+    // seeds, and no move takes an atom out of the region's buildings), so it reads the one cluster graph, cut to its atoms.
+    const clg = CLG as Map<number, Set<number>>
+    RA.forEach((a, i) => { for (const y of req(clg.get(a))) { const yi = idx.get(y); if (yi !== undefined) nbr[i].add(yi) } })
     const rfix = reg.map((g) => gfixed[g]), rdist = reg.map((g) => gdist[g])
     // Only atoms of the seed buildings (over the cap, or failing the rule) may leave; the other region buildings only receive.
     const movable = RA.map((a, i) => !fixed[a] && seedSet.has(reg[cur[i]]))

@@ -1730,10 +1730,15 @@ describe('WP4a: a long first compile, the code graph after it, and the listing f
     // A status-only push (late CI, WP4b fix round 1, M6) says so; anything but true in its place is left out.
     spawned[0].emit({ kind: 'updated', projectKey: KEY, statusOnly: true })
     spawned[0].emit({ kind: 'updated', projectKey: KEY, statusOnly: 'yes' })
+    // The building-cap post-pass's regroup (ls11) says so too, so the viewer draws it in place; junk is left out.
+    spawned[0].emit({ kind: 'updated', projectKey: KEY, regrouped: true })
+    spawned[0].emit({ kind: 'updated', projectKey: KEY, regrouped: 1 })
     expect(updated.slice(2)).toEqual([
       { root: ROOT, projectKey: KEY, error: 'store said no' },
       { root: ROOT, projectKey: KEY },
       { root: ROOT, projectKey: KEY, statusOnly: true },
+      { root: ROOT, projectKey: KEY },
+      { root: ROOT, projectKey: KEY, regrouped: true },
       { root: ROOT, projectKey: KEY }
     ])
   })
