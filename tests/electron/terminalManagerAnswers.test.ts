@@ -125,10 +125,10 @@ afterEach(() => {
 
 const pty = (i = h.ptys.length - 1) => h.ptys[i] as MockPty
 const writes = (p: MockPty): string[] => p.write.mock.calls.map((c) => c[0] as string)
-/** The answer host's work done: the batch out, its models through what they were fed, their answers back. */
+/** The answer host's work done: the batch out (its timer run), its models through what they were fed, their answers back. */
 const settled = async (): Promise<void> => {
   for (let i = 0; i < 3; i++) {
-    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => setTimeout(r, client.FLUSH_MS + 1))
     await new Promise((r) => setImmediate(r))
     await host.flushed()
   }

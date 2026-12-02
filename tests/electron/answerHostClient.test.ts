@@ -9,7 +9,7 @@ import { type AnswererSnapshot, createTerminalAnswerer } from '../../src/main/te
 import {
   JOURNAL_MAX_CHARS, MAX_RESTARTS, RESTART_WINDOW_MS, SNAPSHOT_EVERY_CHARS, _resetAnswerHostClientForTests,
   answerJournalOverflows, answerSinkCount, openAnswers, setAnswerHostSpawner, setAnswersAppMouse, shutdownAnswerHost,
-  bootAnswerHost, startAnswerHost, type AnswerHostTransport,
+  bootAnswerHost, startAnswerHost, type AnswerHostTransport, FLUSH_MS, QUERY_SPAN, asksSomething,
 } from '../../src/main/answerHostClient'
 import { type AnswerPalette, resolvePalette } from '../../src/shared/terminalQueries'
 
@@ -42,13 +42,18 @@ let made: Fake[] = []
 let pending: Array<() => void> = []
 let clock = 0
 const runTurn = (): void => { const p = pending; pending = []; for (const fn of p) fn() }
+/** The flush timer, run by runTurn; calling it off takes it out. */
+const later = (fn: () => void): (() => void) => {
+  pending.push(fn)
+  return () => { pending = pending.filter((f) => f !== fn) }
+}
 
 beforeEach(() => {
   _resetAnswerHostClientForTests()
   made = []
   pending = []
   clock = 1_000_000
-  setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: (fn) => { pending.push(fn) }, now: () => clock })
+  setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t }, { schedule: later, now: () => clock })
 })
 afterEach(() => { _resetAnswerHostClientForTests() })
 
@@ -677,5 +682,245 @@ describe('a restarted host answers exactly as a never-killed model would', () =>
     expect(open.replay!.some((e) => e.t === 'd' && e.s.includes(queries))).toBe(true)
     expect(want).toHaveLength(6)
     expect(got).toEqual(want)
+  })
+})
+
+// Few messages under a flood (TERMQUERY throughput): output is held a moment and goes over in one message per FLUSH_CHARS
+// at most, but a chunk with a query (or one that completes a query cut across two chunks) goes at once, so a query's
+// answer never waits for the timer.
+describe('answer host client: output held a moment, a query sent at once', () => {
+  const ready = (): void => { startAnswerHost(); made[0].reply({ kind: 'ready' }) }
+  const dataPosts = (f: Fake) => f.posts.filter((p): p is Extract<AnswerHostRequest, { kind: 'data' }> => p.kind === 'data')
+  const sent = (f: Fake): string => dataPosts(f).map((p) => p.items.map(([, d]) => d).join('')).join('')
+
+  afterEach(() => { vi.useRealTimers() })
+
+  it('1 MiB fed in 4 KiB chunks, one a turn, goes in at most bytes/64K + 1 messages, in order', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate'] })
+    _resetAnswerHostClientForTests()
+    setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t })
+    ready()
+    const { s } = sink()
+    let all = ''
+    for (let i = 0; i < 256; i++) {
+      const c = `${String(i).padStart(4, '0')}${'.'.repeat(4092)}`
+      all += c
+      s.feed(c)
+      vi.advanceTimersByTime(0) // one turn of the event loop: a pty hands over its next chunk
+    }
+    vi.advanceTimersByTime(50)
+    expect(sent(made[0])).toBe(all)
+    expect(dataPosts(made[0]).length).toBeLessThanOrEqual(all.length / (64 * 1024) + 1)
+    // A terminal's chunks in a row are one item.
+    for (const p of dataPosts(made[0])) expect(p.items).toHaveLength(1)
+  })
+
+  it('output with no query waits for the timer; a chunk with a query goes at once, with what was held before it', () => {
+    ready()
+    const a = sink().s
+    const b = sink().s
+    a.feed('one'); b.feed('two'); a.feed('three')
+    expect(dataPosts(made[0])).toEqual([])
+    b.feed(`x${E}[6n`)
+    expect(dataPosts(made[0])).toEqual([{ kind: 'data', items: [[1, 'one'], [2, 'two'], [1, 'three'], [2, `x${E}[6n`]] }])
+    expect(pending).toEqual([]) // the timer is called off: nothing more to send
+    runTurn()
+    expect(dataPosts(made[0])).toHaveLength(1)
+  })
+
+  it('every query the model answers goes at once: DA1, DA2, DSR, DECXCPR, DECRQM, DECRQSS, OSC 4/10/11/12, C1 forms too', () => {
+    ready()
+    const { s } = sink()
+    const queries = [`${E}[c`, `${E}[0c`, `${E}[>c`, `${E}[5n`, `${E}[6n`, `${E}[?6n`, `${E}[4$p`, `${E}[?2004$p`,
+      `${E}P$qm${E}\\`, `${E}P$q"p\x9c`, `${E}]4;1;?\x07`, `${E}]10;?${E}\\`, `${E}]11;?\x07`, `${E}]12;?\x9c`, '\x9b6n',
+      '\x90$qr\x9c', '\x9d11;?\x07']
+    for (const q of queries) {
+      const before = dataPosts(made[0]).length
+      s.feed(`a${q}b`)
+      expect(dataPosts(made[0]), JSON.stringify(q)).toHaveLength(before + 1)
+    }
+  })
+
+  it('output that only looks like a query waits: SGR, an OSC title, a colour set, a DECRQSS or OSC query not yet ended', () => {
+    ready()
+    const { s } = sink()
+    for (const c of [`${E}[31mred`, `${E}]0;title\x07`, `${E}]11;rgb:00/00/00\x07`, `${E}P$qm`, `${E}]11;?`, 'cnp $q ?', `${E}[2J`]) {
+      s.feed(c)
+    }
+    expect(dataPosts(made[0])).toEqual([])
+  })
+
+  it('a query cut across two chunks goes with the chunk that completes it', () => {
+    ready()
+    const { s } = sink()
+    s.feed(`abc${E}`)
+    expect(dataPosts(made[0])).toEqual([])
+    s.feed('[6n')
+    expect(dataPosts(made[0])).toEqual([{ kind: 'data', items: [[1, `abc${E}[6n`]] }])
+    // Cut later in the sequence, and in a DCS and an OSC query, across a chunk longer than the span kept.
+    for (const [x, y] of [[`${E}[?`, '6n'], [`${E}P$q`, `m${E}\\`], [`${E}]11;?`, '\x07'], [`${'z'.repeat(5000)}${E}]4;1`, `;?${E}\\${'z'.repeat(5000)}`]]) {
+      const before = dataPosts(made[0]).length
+      s.feed(x)
+      expect(dataPosts(made[0])).toHaveLength(before)
+      s.feed(y)
+      expect(dataPosts(made[0]), JSON.stringify(y.slice(0, 8))).toHaveLength(before + 1)
+    }
+  })
+
+  it('a query completed earlier in the kept end is not sent again by the chunk after it; another terminal\'s chunk keeps its own', () => {
+    ready()
+    const a = sink().s
+    const b = sink().s
+    a.feed(`${E}[6n`)
+    expect(dataPosts(made[0])).toHaveLength(1)
+    a.feed('plain')
+    expect(dataPosts(made[0])).toHaveLength(1)
+    a.feed(E)
+    b.feed('[6n') // not a's: no query in b
+    expect(dataPosts(made[0])).toHaveLength(1)
+  })
+
+  it('FLUSH_CHARS held goes at once, without the timer', () => {
+    ready()
+    const { s } = sink()
+    s.feed('x'.repeat(64 * 1024 - 1))
+    expect(dataPosts(made[0])).toEqual([])
+    s.feed('y')
+    expect(dataPosts(made[0])).toHaveLength(1)
+    s.feed('z')
+    expect(dataPosts(made[0])).toHaveLength(1)
+    runTurn()
+    expect(sent(made[0])).toBe(`${'x'.repeat(64 * 1024 - 1)}yz`)
+  })
+
+  it('output held when the host dies is replayed by the next host, sent once, and a later query answers from it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wire = (t: Fake) => {
+      const h = createAnswerHostHandler(createTerminalAnswerer, (r) => t.reply(structuredClone(r)))
+      t.postMessage = (m) => { t.posts.push(m); h.handle(structuredClone(m)) }
+      return h
+    }
+    startAnswerHost()
+    wire(made[0])
+    made[0].reply({ kind: 'ready' })
+    const { s, write } = sink()
+    s.feed(`${E}[5;10H`) // moves the cursor, asks nothing: held
+    expect(dataPosts(made[0])).toEqual([])
+    made[0].exit(9)
+    expect(pending).toEqual([]) // the dead host's batch and its timer are gone
+    const host = wire(made[1])
+    made[1].reply({ kind: 'ready' })
+    const open = made[1].posts.find((m): m is Extract<AnswerHostRequest, { kind: 'open' }> => m.kind === 'open' && m.key === 1)!
+    expect(open.replay).toEqual([{ t: 'd', s: `${E}[5;10H` }])
+    s.feed(`${E}[6n`)
+    await host.flushed()
+    expect(write.mock.calls.map((c) => c[0])).toEqual([`${E}[5;10R`])
+    expect(dataPosts(made[1])).toEqual([{ kind: 'data', items: [[1, `${E}[6n`]] }])
+    s.close()
+  })
+
+  it('a close sends what is held, then the close, and calls the timer off; so do a resize, a palette and the mouse setting', () => {
+    ready()
+    const { s } = sink()
+    s.feed('a')
+    s.resize(100, 30)
+    expect(pending).toEqual([])
+    s.feed('b')
+    s.setPalette(resolvePalette(null))
+    expect(pending).toEqual([])
+    s.feed('c')
+    setAnswersAppMouse(true)
+    expect(pending).toEqual([])
+    s.feed('d')
+    s.close()
+    expect(pending).toEqual([])
+    expect(made[0].posts.map((p) => p.kind)).toEqual(['open', 'data', 'resize', 'data', 'palette', 'data', 'app-mouse', 'data', 'close'])
+  })
+
+  it('shutdown drops what is held and calls its timer off', () => {
+    ready()
+    const { s } = sink()
+    s.feed('a')
+    expect(pending).toHaveLength(1)
+    shutdownAnswerHost()
+    expect(pending).toEqual([])
+    expect(dataPosts(made[0])).toEqual([])
+  })
+
+  it('the real timer: FLUSH_MS, unref\'d (it never keeps the process up), called off by a close, never run after it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate'] })
+    _resetAnswerHostClientForTests()
+    setAnswerHostSpawner(() => { const t = fakeTransport(); made.push(t); return t })
+    ready()
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    const { s } = sink()
+    s.feed('a')
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy.mock.calls[0][1]).toBe(FLUSH_MS)
+    const t = spy.mock.results[0].value as { hasRef(): boolean }
+    expect(t.hasRef()).toBe(false)
+    s.feed('b') // already armed: no second timer
+    expect(spy).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(FLUSH_MS - 1)
+    expect(dataPosts(made[0])).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(dataPosts(made[0])).toEqual([{ kind: 'data', items: [[1, 'ab']] }])
+    s.feed('c')
+    expect(vi.getTimerCount()).toBe(1)
+    s.close()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(100)
+    expect(made[0].posts.map((p) => p.kind)).toEqual(['open', 'data', 'data', 'close'])
+    // Shut down with output held: the timer goes too.
+    const r = sink().s
+    r.feed('d')
+    expect(vi.getTimerCount()).toBe(1)
+    shutdownAnswerHost()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('the longest queries a program sends (DECRQSS, OSC 4 with an index), cut at every position after a full carry, go at once', () => {
+    ready()
+    const { s } = sink()
+    const filler = 'z'.repeat(3 * QUERY_SPAN) // the carry holds only filler when the query starts
+    for (const q of [`${E}P$q"p${E}\\`, `${E}]4;255;?${E}\\`, `${E}]4;255;?\x07`, '\x90$q"p\x9c', `${E}[?2004$p`]) {
+      expect(q.length).toBeLessThan(QUERY_SPAN)
+      for (let i = 1; i < q.length; i++) {
+        s.feed(filler)
+        const before = dataPosts(made[0]).length
+        s.feed(q.slice(0, i))
+        expect(dataPosts(made[0]), `${JSON.stringify(q)} cut at ${i}`).toHaveLength(before)
+        s.feed(q.slice(i))
+        expect(dataPosts(made[0]), `${JSON.stringify(q)} cut at ${i}`).toHaveLength(before + 1)
+      }
+    }
+    // And a query cut in three, its first two pieces one char each.
+    s.feed(filler)
+    const before = dataPosts(made[0]).length
+    s.feed(E); s.feed(']'); s.feed('4;255;?\x07')
+    expect(dataPosts(made[0])).toHaveLength(before + 1)
+  })
+
+  it('a query longer than QUERY_SPAN cut before its last QUERY_SPAN chars is not seen at once; the timer still sends it', () => {
+    ready()
+    const { s } = sink()
+    const q = `${E}]4;${Array.from({ length: 40 }, (_, i) => `${i};?`).join(';')}\x07`
+    expect(q.length).toBeGreaterThan(QUERY_SPAN + 2)
+    s.feed(q.slice(0, 2))
+    s.feed(q.slice(2))
+    expect(dataPosts(made[0])).toEqual([])
+    expect(pending).toHaveLength(1)
+    runTurn()
+    expect(sent(made[0])).toBe(q)
+  })
+
+  it('asksSomething: a query in the chunk, or one ending in it that began in the carry; not one wholly in the carry', () => {
+    expect(asksSomething('', `${E}[6n`)).toBe(true)
+    expect(asksSomething('', 'plain')).toBe(false)
+    expect(asksSomething(`x${E}[`, '6n')).toBe(true)
+    expect(asksSomething(`${E}[6n`, 'plain')).toBe(false)
+    expect(asksSomething(`${E}[6n${E}`, '[c')).toBe(true)
+    expect(asksSomething(`${E}[6n`, `${'.'.repeat(QUERY_SPAN)}${E}[`)).toBe(false)
+    expect(asksSomething('x'.repeat(QUERY_SPAN), 'y')).toBe(false)
   })
 })
