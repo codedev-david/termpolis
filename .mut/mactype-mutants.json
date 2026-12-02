@@ -1,0 +1,479 @@
+[
+ {
+  "id": "mactype-max-chars-ge",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "chunk.length > NUDGE_MAX_CHARS",
+  "replace": "chunk.length >= NUDGE_MAX_CHARS",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-max-chars-gone",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (chunk.length > NUDGE_MAX_CHARS || !enabled()) return",
+  "replace": "if (!enabled()) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-switch-gone",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (chunk.length > NUDGE_MAX_CHARS || !enabled()) return",
+  "replace": "if (chunk.length > NUDGE_MAX_CHARS) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-spend-before-checks",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (chunk.length > NUDGE_MAX_CHARS || !enabled()) return\n      credits--",
+  "replace": "credits--\n      if (chunk.length > NUDGE_MAX_CHARS || !enabled()) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-no-spend",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "      credits--\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-no-credit-guard",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (credits === 0) return",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-write-window-ge",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (now() - lastKeyAt > NUDGE_WINDOW_MS) return",
+  "replace": "if (now() - lastKeyAt >= NUDGE_WINDOW_MS) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-write-window-gone",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (now() - lastKeyAt > NUDGE_WINDOW_MS) return",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-data-window-ge",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "t - armedAt > NUDGE_WINDOW_MS",
+  "replace": "t - armedAt >= NUDGE_WINDOW_MS",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-data-window-gone",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (t - armedAt > NUDGE_WINDOW_MS || !isUserInput(data)) return",
+  "replace": "if (!isUserInput(data)) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-data-reply-counts",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (t - armedAt > NUDGE_WINDOW_MS || !isUserInput(data)) return",
+  "replace": "if (t - armedAt > NUDGE_WINDOW_MS) return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-data-rearm-kept",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "armedAt = Number.NEGATIVE_INFINITY // one keydown, one credit",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-credits-never-reset",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "credits = t - lastKeyAt > NUDGE_WINDOW_MS ? 1 : credits + 1",
+  "replace": "credits = credits + 1",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-credits-reset-ge",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "credits = t - lastKeyAt > NUDGE_WINDOW_MS ? 1 : credits + 1",
+  "replace": "credits = t - lastKeyAt >= NUDGE_WINDOW_MS ? 1 : credits + 1",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-credits-one-only",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "credits = t - lastKeyAt > NUDGE_WINDOW_MS ? 1 : credits + 1",
+  "replace": "credits = 1",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-lastkey-not-set",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "      lastKeyAt = t\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-keyup-counts",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "e.type !== 'keydown' || ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-modifiers-count",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "MODIFIER_KEYS.has(e.key) || ",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-untrusted-counts",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": " || !trusted(e)) return",
+  "replace": ") return",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-default-trust-all",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "((e: KeyboardEvent) => e.isTrusted)",
+  "replace": "(() => true)",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-default-switch-on",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "(() => switchEnabled(SWITCH_ECHO_NUDGE))",
+  "replace": "(() => true)",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-default-clock-zero",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "(() => performance.now())",
+  "replace": "(() => 0)",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-armed-at-zero",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "armedAt = now()",
+  "replace": "armedAt = 0",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-no-capslock",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "'Meta', 'CapsLock'",
+  "replace": "'Meta'",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-no-altgraph",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "'Alt', 'AltGraph'",
+  "replace": "'Alt'",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-calls-not-counted",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "      count('calls')\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-total-not-counted",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "    totals[k]++\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-counter-not-exposed",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "  if (exposesEchoNudgeProbe()) exposeCounters()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-counter-ungated",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "if (exposesEchoNudgeProbe()) exposeCounters()",
+  "replace": "exposeCounters()",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-flag-wrong-env",
+  "file": "src/renderer/src/lib/testAgents.ts",
+  "find": "echoNudgeProbe: 'TERMPOLIS_TEST_ECHO_NUDGE_PROBE'",
+  "replace": "echoNudgeProbe: 'TERMPOLIS_TEST_WORLD_PROBE'",
+  "tests": [
+   "tests/renderer/testAgents.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-flag-reads-other",
+  "file": "src/renderer/src/lib/testAgents.ts",
+  "find": "return testFlag('echoNudgeProbe')",
+  "replace": "return testFlag('worldProbe')",
+  "tests": [
+   "tests/renderer/testAgents.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-preload-flag-always",
+  "file": "src/preload/index.ts",
+  "find": "echoNudgeProbe: process.env.TERMPOLIS_TEST_ECHO_NUDGE_PROBE === '1'",
+  "replace": "echoNudgeProbe: true",
+  "tests": [
+   "tests/electron/preload.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-hook-any-value",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "typeof hook === 'function' ?",
+  "replace": "hook != null ?",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-hook-unbound",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "hook.call(buffer)",
+  "replace": "hook.call(undefined)",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-hook-read-no-catch",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "  } catch {\n    return null\n  }\n}",
+  "replace": "  } finally {\n  }\n}",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-hook-call-no-catch",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "      try {\n        hook()\n      } catch {\n        count('failed') // the write goes xterm's normal way\n        return\n      }\n",
+  "replace": "      hook()\n",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-no-hook-not-guarded",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "      if (!hook) {\n        count('missing')\n        return\n      }\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-missing-as-failed",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "        count('missing')\n",
+  "replace": "        count('failed')\n",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-failed-as-missing",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "        count('failed') // the",
+  "replace": "        count('missing') // the",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-failed-falls-through",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "        count('failed') // the write goes xterm's normal way\n        return\n",
+  "replace": "        count('failed') // the write goes xterm's normal way\n",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-mine-not-counted",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "    mine[k]++\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-missing-getter-wrong",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "return mine.missing",
+  "replace": "return mine.failed",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-outcomes-not-a-copy",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "() => ({ calls: totals.calls, missing: totals.missing, failed: totals.failed })",
+  "replace": "() => totals",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-probe-counter-wrong",
+  "file": "src/renderer/src/lib/echoNudge.ts",
+  "find": "w.__termpolis_echo_nudge = () => totals.calls",
+  "replace": "w.__termpolis_echo_nudge = () => totals.missing",
+  "tests": [
+   "tests/renderer/echoNudge.test.ts"
+  ]
+ },
+ {
+  "id": "mactype-wire-no-keydown",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      nudge.keyDown(e)\n      return true // let terminal handle all other keys",
+  "replace": "      return true // let terminal handle all other keys",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-keydown-first",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    term.attachCustomKeyEventHandler((e: KeyboardEvent) => {\n",
+  "replace": "    term.attachCustomKeyEventHandler((e: KeyboardEvent) => {\n      nudge.keyDown(e)\n",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-no-data",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      nudge.data(data)\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-data-after-pty",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      nudge.data(data)\n      // Pass data to PTY\n      echo.write(data)\n",
+  "replace": "      // Pass data to PTY\n      echo.write(data)\n      nudge.data(data)\n",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-no-beforewrite",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "          nudge.beforeWrite(args[0])\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-beforewrite-after",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "          nudge.beforeWrite(args[0])\n          term.write(...args)\n",
+  "replace": "          term.write(...args)\n          nudge.beforeWrite(args[0])\n",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-drops-callback",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "          term.write(...args)\n",
+  "replace": "          term.write(args[0])\n",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-other-term",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "const nudge = createEchoNudge(term)",
+  "replace": "const nudge = createEchoNudge({})",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ },
+ {
+  "id": "mactype-wire-replay-nudged",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (replayPending) term.write(data)",
+  "replace": "if (replayPending) { nudge.beforeWrite(data); term.write(data) }",
+  "tests": [
+   "tests/components/TerminalPaneEchoNudge.test.tsx"
+  ]
+ }
+]
