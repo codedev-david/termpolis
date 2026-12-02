@@ -3,9 +3,9 @@
 // only looks like a key is left byte for byte (T2), and the recall bugs the prototype's probes found
 // stay fixed (T5). Every key is made fresh in memory (fixtures/freshKeys.ts) and never printed; a
 // synthetic body ('Ab'.repeat, 'Q'.repeat) only ever shows what is NOT removed.
-import { describe, it, expect, beforeAll, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import * as crypto from 'crypto'
-import { createHash, generateKeyPairSync, randomBytes } from 'crypto'
+import { createHash, generateKeyPairSync } from 'crypto'
 import {
   atReading,
   decodeHead,
@@ -47,6 +47,24 @@ import { JOIN, T1_JOININGS, armor, der, ecKeyOf, leakedWindows, makeKeys, openss
 // test's own timeout is only a guard against a hang, and a synchronous loop cannot be interrupted by it anyway: the bounds are the
 // assertions.
 vi.setConfig({ testTimeout: 600_000 })
+
+// FLAKES R14: every random input of this file is seeded, so each run is the same run. A test's bytes are a SHA-512 stream of its
+// describes' names and its own, the same alone (-t) or after any other test; what a describe draws while it is collected is the same
+// stream in collection order. Unseeded, a test's random input was a new trial each run, and a property of random values that fails
+// once in 10^2 to 10^7 trials (a `kty` inside a certificate's base64, a placeholder word inside a key value) failed the suite at
+// that rate. What random values do at large is a measured property (flakes-r14-word-rate.mjs beside the FLAKES report), not this
+// file's. (The keys makeKeys and generateKeyPairSync make are still new each run: node draws them, and they are a key's real shape.)
+let stream = { name: '', n: 0 }
+beforeEach((ctx) => {
+  let name = ctx.task.name
+  for (let s = ctx.task.suite; s && !('filepath' in s); s = s.suite) name = `${s.name} > ${name}`
+  stream = { name, n: 0 }
+})
+function randomBytes(size: number): Buffer {
+  const out = Buffer.alloc(size)
+  for (let at = 0; at < size; at += 64) createHash('sha512').update(`${stream.name}\0${stream.n++}`).digest().copy(out, at)
+  return out
+}
 
 /** What a screen makes of `text` with the detectors alone (screenText adds the token rules): the
  *  removed spans merged and replaced by their markers, a JWK's or an RSAKeyValue's members counted
@@ -1737,7 +1755,7 @@ describe('T2: what only looks like a key is left byte for byte', () => {
     'DOCS-R0-1b YAML comment with pins':
       `# client_key: from -----BEGIN PRIVATE KEY----- on\npins:\n  - ${pins[0]}\n  - ${pins[1]}\n# ending with -----END PRIVATE KEY-----\n`,
     'DOCS-R0-1c JWKS with public x5c between KEY_HEADER and KEY_FOOTER':
-      `const KEY_HEADER = '-----BEGIN PRIVATE KEY-----'\nconst JWKS = { keys: [{ kty: 'RSA', kid: 'a', n: '${crypto.randomBytes(256).toString('base64url')}', e: 'AQAB', x5c: ['${pub}', '${pub2}'] }] }\n` +
+      `const KEY_HEADER = '-----BEGIN PRIVATE KEY-----'\nconst JWKS = { keys: [{ kty: 'RSA', kid: 'a', n: '${randomBytes(256).toString('base64url')}', e: 'AQAB', x5c: ['${pub}', '${pub2}'] }] }\n` +
       Array.from({ length: 40 }, (_, i) => `it('verifies token ${i}', () => expect(verify(tokens[${i}], JWKS)).toBe(true))`).join('\n') +
       "\nconst KEY_FOOTER = '-----END PRIVATE KEY-----'\n",
     'DOCS-R0-4 empty block (Go pem.EncodeToMemory)': '-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n',
@@ -1968,7 +1986,7 @@ describe('T2: what only looks like a key is left byte for byte', () => {
     rate('D2 old doer cut inside a 76-wide dump (cutStart)', () => wrap(rnd(30000), 76).slice(3).join('\n') + '\nDone.\n', { n: 2000, screen: { cutStart: true } })
     rate('D3 answer cut inside a dump (keep 4000)', () => 'x\n' + wrap(rnd(30000), 76).join('\n') + '\nDone.\n', { n: 2000, screen: { keep: 4000 } })
     rate('D4 known_hosts / authorized_keys lines', () => Array.from({ length: 5 }, (_, i) => `host${i}.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${rnd(32).slice(0, 43)}`).join('\n') + '\n', { n: 2000 })
-    rate('D5 JWKS of public keys (n, e, x5c)', () => JSON.stringify({ keys: [{ kty: 'RSA', kid: 'a', n: crypto.randomBytes(256).toString('base64url'), e: 'AQAB', x5c: [rnd(900)] }, { kty: 'EC', crv: 'P-256', x: crypto.randomBytes(32).toString('base64url'), y: crypto.randomBytes(32).toString('base64url') }] }, null, 2), { n: 2000 })
+    rate('D5 JWKS of public keys (n, e, x5c)', () => JSON.stringify({ keys: [{ kty: 'RSA', kid: 'a', n: randomBytes(256).toString('base64url'), e: 'AQAB', x5c: [rnd(900)] }, { kty: 'EC', crv: 'P-256', x: randomBytes(32).toString('base64url'), y: randomBytes(32).toString('base64url') }] }, null, 2), { n: 2000 })
     expect(GENERATORS).toHaveLength(22)
     // What is named in a note, the same in every trial: a BEGIN line over no key under its own
     // kind's id, an END line under random lines whose head is in view, a cut dump's leading run.
@@ -3465,8 +3483,31 @@ describe('looksRandom and placeholderWhy', () => {
     expect(placeholderWhy('PRIVATE_KEY_D_VALUE_FROM_ENV_VARS_HERE', 'b62')).toBe('env-name')
     // a truncated key
     expect(placeholderWhy('MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-truncated-here', 'b62')).toBe('word')
+    // a word of fewer than 7 letters is one only as a whole part of the value: at its start, at its end, between dashes or underscores,
+    // between base64's + and /, in each of its three case forms
+    expect(placeholderWhy('Sample_q8ZtR4vLm2Nx', 'b62')).toBe('word')
+    expect(placeholderWhy('Q9xLm2Rt-DUMMY', 'b62')).toBe('word')
+    expect(placeholderWhy('aB3dF9-dummy-Qx7Lm2Pz', 'b62')).toBe('word')
+    expect(placeholderWhy('k3Zp/insert+Rw9Qm2Lx', 'b62')).toBe('word')
+    expect(placeholderWhy('aB3dF9-dUmMy-Qx7Lm2Pz', 'b62')).toBeNull() // (none of the three forms)
+    expect(placeholderWhy('Xk9Lm2dummy4LpQ7vR2mZ8w', 'b62')).toBeNull() // (digits are part of the value, not its edges)
+    // FLAKES R14: inside other characters it is a random value's. These were found among 6.1 x 10^8 unseeded random base64url values
+    // of 32 and 48 bytes (1.06 x 10^-7 and 1.60 x 10^-7 of them held `dummy`, `Dummy`, `DUMMY` or `Sample`), and each was named a
+    // placeholder: a real key's d or k so named was only flagged, and crossed whole.
+    for (const value of [
+      '9jei_PKcfG2N2i23sVHCudSD6-DmRadummy-CWrAzac',
+      'wj4Odummy_zjKcICNUUS0iGHmiYuU-_hhZsxt0de-RI',
+      'bkS9OQWPRXCMCxj2UBjbbGvp5QgAlGRJc6D3dfDUMMY',
+      'DummyrPWGSFqJjZCt4rsB8P1YK8_EY3kqdIizFnI5LQ',
+      'wB_PpqyDummyDfItA5j3dv8G7LzkP2Q53QoVGZVBNUKBuTiuhRrDlfCcBh8WkdIj',
+      'KT6AHNlc7z4s5dummycoD9qhHSpfBgf85xW5bAV8tJB640YMM59uCr7YNnE1cESd',
+      'TMd15NRZcieBhTaDummy8FJDP4qGWl1Tu9xDSXafhLRA4Mk-YqfR8EToObEz9tDk',
+      'evdV4i-oT2OuLb722-WHoFso5FfkyjlZNNz7SoSamplev5HQK1q-o8ub5avvYGAP',
+    ]) {
+      expect(placeholderWhy(value, 'b62'), value).toBeNull()
+    }
     // one word of the list is not enough (a random value holds three letters of one about 1 in 700), and
-    // neither is a random one: 20,000 values of the sizes a JWK holds, none a placeholder
+    // neither is a random one: 20,000 values of the sizes a JWK holds, none a placeholder (seeded: a regression check, not a rate)
     expect(placeholderWhy('X9fQ2mPrivateLk7vNd3RzT8wYb5HcJ4aE', 'b62')).toBeNull()
     for (let i = 0; i < 20_000; i++) {
       expect(placeholderWhy(randomBytes(i % 2 ? 32 : 48).toString('base64url'), 'b62'), String(i)).toBeNull()
@@ -3881,8 +3922,11 @@ describe('detectorStart: each detector looks back for its own opener', () => {
     const ca = randomBytes(1500).toString('base64').replace(/kty/g, 'kTy')
     const ovpn = `${prose(10)}\n<ca>\n${wrap(ca).join('\n')}\n</ca>\n#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n${wrap(randomBytes(256).toString('hex'), 32).join('\n')}\n-----END OpenVPN Static key V1-----\n`
     expect(detectorStart(ovpn, ovpn.indexOf('-----BEGIN OpenVPN') + 200, 16)).toBe(ovpn.indexOf('OpenVPN Static key') - 16)
-    // with the cut past its END line, the END line's name is what is found: the key is over
-    const after = `${ovpn}<tls-auth>\n<cert>\n${wrap(randomBytes(1500).toString('base64')).join('\n')}\n</cert>\n`
+    // with the cut past its END line, the END line's name is what is found: the key is over (its certificate scrubbed of `kty` as the
+    // CA's is: unscrubbed, its random base64 held one about one run in 135 (1,940 places at 64^-3), a bare `kty` reaches back by design, and the start moved
+    // to 4 KB before it, as FLAKES R14 found on CI)
+    const cert = randomBytes(1500).toString('base64').replace(/kty/g, 'kTy')
+    const after = `${ovpn}<tls-auth>\n<cert>\n${wrap(cert).join('\n')}\n</cert>\n`
     expect(detectorStart(after, after.length - 100, 16)).toBe(after.lastIndexOf('OpenVPN Static key') - 16)
     // a static key alone, 32 hex characters a line, is followed back as a base64-ish run instead
     const alone = `${prose(10)}\n-----BEGIN OpenVPN Static key V1-----\n${wrap(randomBytes(256).toString('hex'), 32).join('\n')}\n`
