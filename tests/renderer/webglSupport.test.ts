@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { askHardwareWebgl, forgetHardwareWebgl, HARDWARE_WEBGL_DEADLINE_MS, hardwareWebglNow, hasHardwareWebgl, probeRenderer, resetHardwareWebglForTests, warmHardwareWebgl, watchHardwareWebgl } from '../../src/renderer/src/lib/webglSupport'
+import { anyWebglNow, askAnyWebglAgain, askHardwareWebgl, asksInWorker, forgetHardwareWebgl, HARDWARE_WEBGL_DEADLINE_MS, hardwareWebglNow, hasHardwareWebgl, probeRenderer, probeWebgl, resetHardwareWebglForTests, warmHardwareWebgl, watchAnyWebgl, watchHardwareWebgl, WEBGL_GIVE_UP_MS } from '../../src/renderer/src/lib/webglSupport'
 
 /**
  * Builds a fake WebGL2 context. `loseContext` is the assertion target for the leak fix:
@@ -244,21 +244,48 @@ describe('the probe worker', () => {
     expect(hardwareWebglNow()).toBe(false)
   })
 
-  // Codex probe: 'terminates a silent worker and settles its shared promise'.
-  it('a worker silent for the deadline is terminated and the answer is none; a reply after it changes nothing', async () => {
+  // Codex probe: 'terminates a silent worker and settles its shared promise'. OPENHANG (OF-3): the deadline settles
+  // the terminals' answer as none, but the worker goes on asking for the World: its late reply answers only that.
+  it("a worker silent for the deadline: the terminals' answer is none; a reply after it answers only the World's question", async () => {
     vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
     warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
     const asked = askHardwareWebgl()
     await vi.advanceTimersByTimeAsync(HARDWARE_WEBGL_DEADLINE_MS - 1)
-    expect(FakeWorker.made[0].terminate).not.toHaveBeenCalled()
     expect(hardwareWebglNow()).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
-    expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
     expect(await asked).toBe(false)
     expect(HARDWARE_WEBGL_DEADLINE_MS).toBe(3000)
-    FakeWorker.made[0].answer('NVIDIA')
-    expect(hardwareWebglNow()).toBe(false)
+    expect(info.mock.calls.map((c) => c[0])).toEqual(['[webgl] terminals render on the DOM (no answer in 3000 ms)'])
+    expect(FakeWorker.made[0].terminate).not.toHaveBeenCalled()
+    expect(anyWebglNow()).toBeNull()
     expect(FakeWorker.made).toHaveLength(1)
+    FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+    expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
+    expect(hardwareWebglNow()).toBe(false)
+    expect(anyWebglNow()).toBe(true)
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(FakeWorker.made).toHaveLength(1)
+  })
+
+  it('a worker silent until it is given up on is terminated, and there is no WebGL for the generation', async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    const seen: boolean[] = []
+    watchAnyWebgl((any) => seen.push(any))
+    await vi.advanceTimersByTimeAsync(WEBGL_GIVE_UP_MS - 1)
+    expect(FakeWorker.made[0].terminate).not.toHaveBeenCalled()
+    expect(seen).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(FakeWorker.made[0].terminate).toHaveBeenCalled()
+    expect(seen).toEqual([false])
+    expect(anyWebglNow()).toBe(false)
+    expect(hardwareWebglNow()).toBe(false)
+    expect(info.mock.calls.map((c) => c[0])).toContain(`[webgl] no answer from the GPU in ${WEBGL_GIVE_UP_MS} ms: no WebGL`)
+    FakeWorker.made[0].answer({ renderer: 'NVIDIA', any: true })
+    expect(anyWebglNow()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('an answer in time clears the deadline', () => {
@@ -347,6 +374,96 @@ describe('the probe worker', () => {
   })
 })
 
+// OPENHANG (OF-3): the World's question, whether the page can make any WebGL context at all, is the worker's too.
+describe("the World's question", () => {
+  afterEach(() => { FakeWorker.made = [] })
+
+  it('with no worker given, there is no answer and nothing is asked: the page asks on its own thread', () => {
+    expect(asksInWorker()).toBe(false)
+    expect(anyWebglNow()).toBeNull()
+    askAnyWebglAgain()
+    expect(FakeWorker.made).toHaveLength(0)
+  })
+
+  it('is answered by the same reply as the terminals, and kept', () => {
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    expect(asksInWorker()).toBe(true)
+    expect(anyWebglNow()).toBeNull()
+    expect(FakeWorker.made).toHaveLength(1)
+    FakeWorker.made[0].answer({ renderer: 'Google SwiftShader', any: true })
+    expect(anyWebglNow()).toBe(true) // software GL draws the World, not the terminals
+    expect(hardwareWebglNow()).toBe(false)
+    expect(FakeWorker.made).toHaveLength(1)
+  })
+
+  it('reads each kind of reply: an older bare name, WebGL1 only, none, and anything else', () => {
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    FakeWorker.made[0].answer('NVIDIA')
+    expect([hardwareWebglNow(), anyWebglNow()]).toEqual([true, true])
+    forgetHardwareWebgl()
+    anyWebglNow()
+    FakeWorker.made[1].answer({ renderer: null, any: true })
+    expect([hardwareWebglNow(), anyWebglNow()]).toEqual([false, true])
+    forgetHardwareWebgl()
+    anyWebglNow()
+    FakeWorker.made[2].answer({ renderer: 7, any: 'yes' })
+    expect([hardwareWebglNow(), anyWebglNow()]).toEqual([false, false])
+    forgetHardwareWebgl()
+    anyWebglNow()
+    FakeWorker.made[3].answer(42)
+    expect([hardwareWebglNow(), anyWebglNow()]).toEqual([false, false])
+  })
+
+  it('every watcher is offered the answer, a broken one does not stop the rest, and a lost context asks again', () => {
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    FakeWorker.made[0].answer({ renderer: null, any: false })
+    const seen: boolean[] = []
+    const stop = watchAnyWebgl((any) => seen.push(any))
+    watchAnyWebgl(() => { throw new Error('one watcher broke') })
+    expect(FakeWorker.made).toHaveLength(1) // both answers kept: nothing asked
+    forgetHardwareWebgl()
+    expect(FakeWorker.made).toHaveLength(2) // someone watches: asked again at once
+    FakeWorker.made[1].answer({ renderer: 'ANGLE (Apple M2)', any: true })
+    expect(seen).toEqual([true])
+    stop()
+    forgetHardwareWebgl()
+    FakeWorker.made[2].answer({ renderer: null, any: false })
+    expect(seen).toEqual([true])
+  })
+
+  it('askAnyWebglAgain asks afresh even with both answers kept, and leaves the kept terminals answer as it was', () => {
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    FakeWorker.made[0].answer({ renderer: null, any: false })
+    const seen: boolean[] = []
+    watchAnyWebgl((any) => seen.push(any))
+    askAnyWebglAgain()
+    expect(FakeWorker.made).toHaveLength(2)
+    askAnyWebglAgain() // one asking already: no second
+    expect(FakeWorker.made).toHaveLength(2)
+    FakeWorker.made[1].answer({ renderer: 'NVIDIA', any: true })
+    expect(seen).toEqual([true])
+    expect(anyWebglNow()).toBe(true)
+    expect(hardwareWebglNow()).toBe(false)
+  })
+})
+
+describe('probeWebgl', () => {
+  it('asks WebGL2 first, and with none, whether WebGL1 can be made; every context is handed back', () => {
+    const two = fakeGl({ renderer: 'Apple M2' })
+    const kinds: string[] = []
+    expect(probeWebgl((kind) => { kinds.push(kind); return two.gl as never })).toEqual({ renderer: 'Apple M2', any: true })
+    expect(kinds).toEqual(['webgl2'])
+    expect(two.loseContext).toHaveBeenCalledTimes(1)
+    const one = fakeGl({ renderer: 'Mesa' })
+    kinds.length = 0
+    expect(probeWebgl((kind) => { kinds.push(kind); return kind === 'webgl' ? one.gl as never : null })).toEqual({ renderer: null, any: true })
+    expect(kinds).toEqual(['webgl2', 'webgl'])
+    expect(one.loseContext).toHaveBeenCalledTimes(1)
+    expect(probeWebgl(() => null)).toEqual({ renderer: null, any: false })
+    expect(probeWebgl(() => { throw new Error('no') })).toEqual({ renderer: null, any: false })
+  })
+})
+
 describe('outside a page', () => {
   afterEach(() => { vi.unstubAllGlobals() })
   it('is false with no document, and keeps nothing', () => {
@@ -377,7 +494,7 @@ describe('probeRenderer', () => {
 describe('webglProbe.worker', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
-  it('posts the renderer an OffscreenCanvas context names', async () => {
+  it('posts the renderer an OffscreenCanvas context names, and that a context could be made', async () => {
     const { gl } = fakeGl({ renderer: 'Google SwiftShader' })
     const getContext = vi.fn(() => gl)
     vi.stubGlobal('OffscreenCanvas', class { getContext = getContext })
@@ -385,14 +502,25 @@ describe('webglProbe.worker', () => {
     vi.stubGlobal('postMessage', post)
     await import('../../src/renderer/src/lib/webglProbe.worker')
     expect(getContext).toHaveBeenCalledWith('webgl2')
-    expect(post).toHaveBeenCalledWith('Google SwiftShader')
+    expect(post).toHaveBeenCalledWith({ renderer: 'Google SwiftShader', any: true })
   })
 
-  it('posts null with no OffscreenCanvas in the worker: none', async () => {
+  it('with WebGL1 only, posts no renderer but that a context could be made', async () => {
+    const { gl } = fakeGl({ renderer: 'Mesa' })
+    const getContext = vi.fn((kind: string) => (kind === 'webgl' ? gl : null))
+    vi.stubGlobal('OffscreenCanvas', class { getContext = getContext })
+    const post = vi.fn()
+    vi.stubGlobal('postMessage', post)
+    await import('../../src/renderer/src/lib/webglProbe.worker')
+    expect(getContext.mock.calls.map((c) => c[0])).toEqual(['webgl2', 'webgl'])
+    expect(post).toHaveBeenCalledWith({ renderer: null, any: true })
+  })
+
+  it('posts none with no OffscreenCanvas in the worker', async () => {
     vi.stubGlobal('OffscreenCanvas', undefined)
     const post = vi.fn()
     vi.stubGlobal('postMessage', post)
     await import('../../src/renderer/src/lib/webglProbe.worker')
-    expect(post).toHaveBeenCalledWith(null)
+    expect(post).toHaveBeenCalledWith({ renderer: null, any: false })
   })
 })
