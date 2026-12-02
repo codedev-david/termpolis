@@ -3111,6 +3111,52 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     a.push(r)
     if (a.length > 4000) a.splice(0, a.length - 4000)
   }
+  // WINFRAME D2 (diag only): what one frame of the current view costs the GPU, part by part. Each variant is drawn 3
+  // times between two gl.finish() calls (a synchronous round trip that returns once the GPU process has executed
+  // everything), and the median kept.
+  ;(window as unknown as { __wfMeasure?: () => Record<string, number> }).__wfMeasure = () => {
+    const gl = renderer.getContext()
+    const time = (f: () => void): number => {
+      const r: number[] = []
+      for (let i = 0; i < 3; i++) { gl.finish(); const s = performance.now(); f(); gl.finish(); r.push(performance.now() - s) }
+      r.sort((x, y) => x - y)
+      return Math.round(r[1])
+    }
+    const full = (): void => { if (composer) composer.render(); else renderer.render(scene, camera) }
+    const out: Record<string, number> = { composer: composer ? 1 : 0, ratio: shown.ratio, w: renderer.domElement.width, h: renderer.domElement.height }
+    out.full = time(full)
+    renderer.info.reset(); full(); out.calls = renderer.info.render.calls; out.tris = renderer.info.render.triangles
+    out.sceneOnly = time(() => renderer.render(scene, camera))
+    const meshes: THREE.Object3D[] = []
+    const sprites: THREE.Object3D[] = []
+    const points: THREE.Object3D[] = []
+    scene.traverse((o) => {
+      if (!o.visible) return
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+      const tr = !!m && (Array.isArray(m) ? m.some((x) => x.transparent) : m.transparent)
+      if ((o as THREE.Sprite).isSprite) sprites.push(o)
+      else if ((o as THREE.Points).isPoints) points.push(o)
+      else if (tr && (o as THREE.Mesh).isMesh) meshes.push(o)
+    })
+    out.translucentMeshes = meshes.length; out.sprites = sprites.length; out.points = points.length
+    const without = (objs: THREE.Object3D[]): number => { objs.forEach((o) => { o.visible = false }); const v = time(full); objs.forEach((o) => { o.visible = true }); return v }
+    out.noTranslucentMeshes = without(meshes)
+    // The same meshes drawn opaque (no blending, front to back, depth-tested): what the overdraw of see-through walls costs.
+    const mats = new Set<THREE.Material>()
+    meshes.forEach((o) => { const m = (o as THREE.Mesh).material; (Array.isArray(m) ? m : [m]).forEach((x) => { if (x.transparent) mats.add(x) }) })
+    const dw = new Map<THREE.Material, boolean>()
+    mats.forEach((x) => { dw.set(x, x.depthWrite); x.transparent = false; x.depthWrite = true; x.needsUpdate = true })
+    renderer.render(scene, camera)
+    out.opaqueTranslucents = time(full)
+    mats.forEach((x) => { x.transparent = true; x.depthWrite = dw.get(x)!; x.needsUpdate = true })
+    renderer.render(scene, camera)
+    out.noSprites = without(sprites)
+    out.noPoints = without(points)
+    const r0 = shown.ratio
+    setRatio(r0 / 2); out.halfRatio = time(full); setRatio(r0)
+    out.fullAgain = time(full)
+    return out
+  }
   /**
    * Drawn in software: whether the GPU has finished the last frame (its fence is signalled, or SOFTWARE_FENCE_MAX_MS
    * have gone by without it), so no frame is drawn while it is still drawing one. Once it has, what the frame took

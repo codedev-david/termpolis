@@ -51,6 +51,10 @@ const wfLog = (src: string, msg: string): void => {
 }
 let wfTimer: NodeJS.Timeout | null = null
 let wfPending = 0
+const wfMeasure = async (pg: Page, what: string): Promise<void> => {
+  const t0 = Date.now()
+  try { wfLog('measure', `${what} ${JSON.stringify(await pg.evaluate(() => (window as unknown as { __wfMeasure: () => Record<string, number> }).__wfMeasure()))} (${Date.now() - t0}ms)`) } catch (e) { wfLog('measure', `${what} failed ${String(e).slice(0, 200)}`) }
+}
 test.beforeEach(async ({}, info) => { wfLog('mark', `begin ${info.title}`) })
 test.afterEach(async ({}, info) => { wfLog('mark', `end ${info.title} ${info.status} ${info.duration}ms`) })
 
@@ -718,6 +722,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
 
     const m = await measure(`${tag}-${theme}-canvas.png`)
     wfLog('mark', `${tag} overview measured`)
+    await wfMeasure(page, `${tag} overview`)
     console.log(`[world-visual] ${tag} ${theme}: mean ${m.mean.toFixed(1)} (background ${m.bgY.toFixed(1)}), lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%`)
     expect(m.mean - m.bgY, `${tag}/${theme}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
     expect(m.lit, `${tag}/${theme}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
@@ -797,6 +802,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     // The shot first, so a failing end below can be seen.
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-line-card.png`) })
     wfLog('mark', `${tag} line card shot`)
+    await wfMeasure(page, `${tag} line card`)
     for (const end of [line!.from, line!.to]) {
       if (!names[end]) continue // an external: an orb, not a building
       expect(await probePoint(end), `${tag}/${theme}: ${names[end]}, an end of "${tagPt!.text}", is not in view`).not.toBeNull()
