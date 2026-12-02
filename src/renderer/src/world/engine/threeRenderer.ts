@@ -971,8 +971,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * firstFrameMs is timed at the same point, so it is the time to a frame drawn, not shown.
    */
   let presented = 0
-  /** The camera the last presented frame showed (drawnCounts().drawnCamera); null before the first. */
-  let drawnCamera: { pos: [number, number, number]; target: [number, number, number] } | null = null
+  /**
+   * The camera the last presented frame showed (drawnCounts().drawnCamera, null before the first). Copied into these
+   * two vectors as each frame is presented, so the frame path allocates nothing; an array copy is made only when read.
+   */
+  const drawnPos = new THREE.Vector3()
+  const drawnTarget = new THREE.Vector3()
+  let cameraDrawn = false
   // The frame-time sampler (look spec §6.1): each drawn frame's gap from the one before, counted only when the two were
   // drawn back to back. A wake from sleep (an idle city, a pause, a hidden pane, a lost context) breaks the chain, as a
   // resize or a new pixel ratio does (fitBuffer), and the five frames after each are not counted.
@@ -3410,7 +3415,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (composer) composer.render()
     else renderer.render(scene, camera)
     presented++
-    drawnCamera = { pos: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }
+    drawnPos.copy(camera.position)
+    drawnTarget.copy(controls.target)
+    cameraDrawn = true
     const done = performance.now()
     if (firstFrameMs === null && drawAskedAt !== null) firstFrameMs = slowFirstFrame(done - drawAskedAt, drawAskedAt)
     drawCalls = renderer.info.render.calls
@@ -3540,7 +3547,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // comes (a starved frame rate, a 5K view drawn in software, must not hold a finished change open).
       tickChanges()
       return {
-        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(), drawnCamera,
+        processShells: shellCount, conduits: edges.size, changing: changes.active(), tier, drawCalls, triangles, frames: frameNo, software, presented, contextLost: renderer.getContext().isContextLost(),
+        drawnCamera: cameraDrawn ? { pos: [drawnPos.x, drawnPos.y, drawnPos.z], target: [drawnTarget.x, drawnTarget.y, drawnTarget.z] } : null,
         perf: perfNow(),
       buildings: [...nodes.values()].filter((n) => !n.orb).length,
       districts: lastModel ? lastModel.districts.length : 0,
