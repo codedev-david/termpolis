@@ -2561,3 +2561,41 @@ describe('the quality governor in the viewer (look spec §5.1, plan Task 3)', ()
     expect(flat.viewer.perf().auto).toBe(true)
   })
 })
+
+// OPENHANG (OF-3): with the page's probe worker given, the pane opens the viewer only once the worker said a context can
+// be made, and the viewer does not ask again on the main thread (with the GPU process stuck, that one ask froze the page).
+describe('OPENHANG: webglAsked', () => {
+  it('makes the renderer with no probe context on the page, and logs how long the renderer took to make', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    let fake: ReturnType<typeof fakeRenderer> | null = null
+    createThreeRenderer.mockImplementation((h: HTMLElement) => { fake = fakeRenderer(h); return fake.r })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const viewer = createWorldViewer(host, { webglAsked: true, reducedMotion: true })
+    expect(getContext).not.toHaveBeenCalled()
+    expect(createThreeRenderer).toHaveBeenCalledTimes(1)
+    expect(fake).not.toBeNull()
+    expect(info.mock.calls.map((c) => String(c[0])).filter((l) => /^\[lumopolis\] 3D renderer made in \d+ ms$/.test(l))).toHaveLength(1)
+    viewer.dispose()
+  })
+
+  it('without it, and with no context on the page, makes no renderer and logs nothing', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host).dispose()
+    expect(getContext).toHaveBeenCalled()
+    expect(createThreeRenderer).not.toHaveBeenCalled()
+    expect(info.mock.calls.filter((c) => String(c[0]).startsWith('[lumopolis] 3D renderer'))).toHaveLength(0)
+  })
+
+  it('a renderer that cannot be made logs no time', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    createThreeRenderer.mockImplementation(() => { throw new Error('no context after all') })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    createWorldViewer(host, { webglAsked: true }).dispose()
+    expect(createThreeRenderer).toHaveBeenCalledTimes(1)
+    expect(info.mock.calls.filter((c) => String(c[0]).startsWith('[lumopolis] 3D renderer'))).toHaveLength(0)
+  })
+})
