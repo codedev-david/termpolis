@@ -285,9 +285,17 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     // A round starts only within 20 s of the last kill, so (floods of a few seconds) all of it runs in the 30 s outage.
     while (timed.length < 200 && rounds < 8 && Date.now() - downAt < 20_000) {
       rounds++
-      await app.evaluate((_e, l) => { (globalThis as any).__tqProbe.mark(l) }, 's' + rounds)
+      await app.evaluate(({ app: a }, l) => {
+        const p = (globalThis as any).__tqProbe
+        p.mark(l)
+        ;(p.cpu || (p.cpu = [])).push([l, Date.now(), a.getAppMetrics().map((m: any) => [m.type, m.serviceName || m.name || '', m.pid, m.cpu.cumulativeCPUUsage ?? -1])])
+      }, 's' + rounds)
       const r = await type(200 - timed.length, rounds)
-      await app.evaluate((_e, l) => { (globalThis as any).__tqProbe.mark(l) }, 'e' + rounds)
+      await app.evaluate(({ app: a }, l) => {
+        const p = (globalThis as any).__tqProbe
+        p.mark(l)
+        ;(p.cpu || (p.cpu = [])).push([l, Date.now(), a.getAppMetrics().map((m: any) => [m.type, m.serviceName || m.name || '', m.pid, m.cpu.cumulativeCPUUsage ?? -1])])
+      }, 'e' + rounds)
       timed.push(...r.ms)
       keys.push(...r.st)
       floods.push(Math.round(r.floodMs))
@@ -302,6 +310,8 @@ test.describe.serial('typing echo while another terminal floods, the answer host
     const cpu = await meter.stop()
     const probe = await app.evaluate(() => { const p = (globalThis as any).__tqProbe; p.on = false; return { ev: p.ev, iv: p.iv, elu: p.elu, promiseInits: p.promiseInits } }) as any
     console.log(`[termquery pdiag2] ${JSON.stringify(pdiag2(probe, warm.st, keys))}`)
+    const extra = await app.evaluate(() => { const p = (globalThis as any).__tqProbe; return { inertEnv: process.env.TERMPOLIS_TQ_INERT || '', inert: (globalThis as any).__tqInert || null, cpu: p.cpu || [], elu: p.elu } }) as any
+    console.log(`[termquery pdiag3] ${JSON.stringify(extra)}`)
     const answeredMs = Date.now() - downAt
     await page.waitForTimeout(1000) // a second answer to any of them would come in this second
 
