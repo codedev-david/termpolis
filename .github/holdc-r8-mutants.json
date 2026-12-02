@@ -1,0 +1,519 @@
+[
+  {
+    "id": "k1-offered-always",
+    "file": "src/main/switchGate.ts",
+    "find": "    return out ? lastPromptMark(out.raw)?.buffer === true : false\n",
+    "replace": "    return true\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k2-offered-never",
+    "file": "src/main/switchGate.ts",
+    "find": "    return out ? lastPromptMark(out.raw)?.buffer === true : false\n",
+    "replace": "    return false\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k3-answer-not-fresh",
+    "file": "src/main/switchGate.ts",
+    "find": " && b.at > m.at && out.end - (out.raw.length - b.at) >= at\n",
+    "replace": " && b.at > m.at\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k4-answer-before-prompt",
+    "file": "src/main/switchGate.ts",
+    "find": " && b.at > m.at && out.end - (out.raw.length - b.at) >= at\n",
+    "replace": " && out.end - (out.raw.length - b.at) >= at\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k5-no-answer-check",
+    "file": "src/main/switchGate.ts",
+    "find": "        if (answeredSince(at)) return null\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k6-timeout-types",
+    "file": "src/main/switchGate.ts",
+    "find": "      return 'no-buffer-report'\n    }\n    return last\n",
+    "replace": "      return null\n    }\n    return last\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k7-deadline-word",
+    "file": "src/main/switchGate.ts",
+    "find": "        if (w !== null) return w === 'deadline' ? 'no-buffer-report' : w\n",
+    "replace": "        if (w !== null) return w\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k8-wait-unchecked",
+    "file": "src/main/switchGate.ts",
+    "find": "        const w = mayWait()\n        if (w !== null) return w === 'deadline' ? 'no-buffer-report' : w\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k9-lease-unchecked",
+    "file": "src/main/switchGate.ts",
+    "find": "      const held = mayWrite()\n      if (held !== null) return held\n      const at = io.end(id)\n",
+    "replace": "      const at = io.end(id)\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k10-offer-not-reread",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (!chordOffered()) return now\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k11-rule-not-reread",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (now !== 'after-cursor-pwsh') return now\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k12-os-program-ignored",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (h && !h.shell) {\n        ran()\n        return 'os-program'\n      }\n      if (h === null) {\n        last = 'no-os'\n        continue\n      }\n      if (io.end(id) !== before) {\n        last = 'output-during-ask'\n        continue\n      }\n      // Synchronous from here to the chord (H5-3).\n",
+    "replace": "      if (h === null) {\n        last = 'no-os'\n        continue\n      }\n      if (io.end(id) !== before) {\n        last = 'output-during-ask'\n        continue\n      }\n      // Synchronous from here to the chord (H5-3).\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k13-output-during-ask-ignored",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (io.end(id) !== before) {\n        last = 'output-during-ask'\n        continue\n      }\n      // Synchronous from here to the chord (H5-3).\n",
+    "replace": "      // Synchronous from here to the chord (H5-3).\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k14-no-ask",
+    "file": "src/main/switchGate.ts",
+    "find": "    if (why === 'after-cursor-pwsh' && chordOffered()) {\n      const asked = await askLine()\n",
+    "replace": "    if (false) {\n      const asked = await askLine()\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k15-answer-not-read",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (asked !== null) return refuse('shell', asked)\n      why = rule()\n",
+    "replace": "      if (asked !== null) return refuse('shell', asked)\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k16-waited-out-first",
+    "file": "src/main/switchGate.ts",
+    "find": "why !== 'continuation' && !(why === 'after-cursor-pwsh' && chordOffered()) && t < MARK_WAIT_MS",
+    "replace": "why !== 'continuation' && t < MARK_WAIT_MS",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k17-chord-not-sent",
+    "file": "src/main/switchGate.ts",
+    "find": "      writer!(id, BUFFER_CHORD_KEYS)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k18-takeback-tried",
+    "file": "src/main/accountSwitch.ts",
+    "find": "'after-cursor-pwsh', 'no-buffer-report', 'mark-stale'",
+    "replace": "'after-cursor-pwsh', 'mark-stale'",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k19-copy-gone",
+    "file": "src/shared/accountSwitch.ts",
+    "find": "  'no-buffer-report': \"Termpolis can't switch",
+    "replace": "  'no-buffer-report-x': \"Termpolis can't switch",
+    "tests": [
+      "tests/lib/accountSwitchCopy.test.ts"
+    ]
+  },
+  {
+    "id": "k20-owner-unchecked",
+    "file": "src/main/shellIntegration.ts",
+    "find": "      if ($null -eq (__termpolis_chord_owner)) {\n",
+    "replace": "      if ($true) {\n",
+    "tests": [
+      "tests/electron/shellIntegration.test.ts"
+    ]
+  },
+  {
+    "id": "k21-advert-unchecked",
+    "file": "src/main/shellIntegration.ts",
+    "find": "        try { if ((__termpolis_chord_owner) -eq 'TermpolisBuffer') { $h = ';HB' } } catch { }\n",
+    "replace": "        $h = ';HB'\n",
+    "tests": [
+      "tests/electron/shellIntegration.test.ts"
+    ]
+  },
+  {
+    "id": "k22-error-kept",
+    "file": "src/main/shellIntegration.ts",
+    "find": "  while ($global:Error.Count -gt $__termpolis_en) { $global:Error.RemoveAt(0) }\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/shellIntegration.test.ts"
+    ]
+  },
+  {
+    "id": "k23-clm-allowed",
+    "file": "src/main/shellIntegration.ts",
+    "find": "    if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path",
+    "replace": "    if ((Test-Path",
+    "tests": [
+      "tests/electron/shellIntegration.test.ts"
+    ]
+  },
+  {
+    "id": "k24-chord-before-lease",
+    "file": "src/main/switchGate.ts",
+    "find": "      const held = mayWrite()\n      if (held !== null) return held\n      const at = io.end(id)\n      writer!(id, BUFFER_CHORD_KEYS)\n",
+    "replace": "      const at = io.end(id)\n      writer!(id, BUFFER_CHORD_KEYS)\n      const held = mayWrite()\n      if (held !== null) return held\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k25-await-after-lease",
+    "file": "src/main/switchGate.ts",
+    "find": "      const held = mayWrite()\n      if (held !== null) return held\n      const at = io.end(id)\n      writer!(id, BUFFER_CHORD_KEYS)\n",
+    "replace": "      const held = mayWrite()\n      if (held !== null) return held\n      await nap()\n      const at = io.end(id)\n      writer!(id, BUFFER_CHORD_KEYS)\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "k26-await-before-lease",
+    "file": "src/main/switchGate.ts",
+    "find": "      if (!chordOffered()) return now\n      const held = mayWrite()\n",
+    "replace": "      if (!chordOffered()) return now\n      await nap()\n      const held = mayWrite()\n",
+    "tests": [
+      "tests/electron/switchGate.test.ts",
+      "-t",
+      "buffer chord"
+    ]
+  },
+  {
+    "id": "m1-lineheld-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (io.shell?.(id) !== 'cmd' && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "replace": "  if (false && io.shell?.(id) !== 'cmd' && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/agySwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m2a-chokepoint-unrecorded",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (!own) noteForeignWrite(id, data)\n",
+    "replace": "  void own\n",
+    "tests": [
+      "tests/electron/terminalManager.test.ts",
+      "-t",
+      "records every write but a switch"
+    ]
+  },
+  {
+    "id": "m2b-directtyping-unrecorded",
+    "file": "src/main/index.ts",
+    "find": "  if (written) noteForeignWrite(id, data)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "watches what the host wrote"
+    ]
+  },
+  {
+    "id": "m2c-own-recorded",
+    "file": "src/main/index.ts",
+    "find": "write: (terminalId, data) => writeToTerminal(terminalId, data, true),",
+    "replace": "write: (terminalId, data) => writeToTerminal(terminalId, data),",
+    "tests": [
+      "tests/electron/mainAgentIntegrationIpc.test.ts"
+    ]
+  },
+  {
+    "id": "m3a-enter-always",
+    "file": "src/main/shellLine.ts",
+    "find": "  return /[\\r\\n\\u0003]$/.test(data)\n",
+    "replace": "  return true\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m3b-noenter-not-held",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (!w.enter) return true\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m4-clear-readded",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  const before = io.end(id)\n  if (!(await key('shell', '\\r'))) return refused()\n",
+    "replace": "  if (!(await key('shell', family === 'posix' ? '\\u0005\\u0015' : '\\u001b'))) return refused()\n  const before = io.end(id)\n  if (!(await key('shell', '\\r'))) return refused()\n",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m5a-probe-takeback-skipped",
+    "file": "src/main/accountSwitch.ts",
+    "find": "      if (!(await key('shell', takeBack(probe)))) return refused()\n      return typeLine(",
+    "replace": "      return typeLine(",
+    "tests": [
+      "tests/electron/agySwitch.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m5b-stall-takeback-skipped",
+    "file": "src/main/accountSwitch.ts",
+    "find": "      return (await key('shell', takeBack(typedText))) ? { outcome: 'didnt-start' } : refused()\n",
+    "replace": "      return { outcome: 'didnt-start' }\n",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m6-no-record-clear",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (!io.lastWrite) return true\n",
+    "replace": "  if (!io.lastWrite) return false\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m7-continuation-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  return rows.length === 0 || CONTINUATION_ROW.test(rows[rows.length - 1])\n",
+    "replace": "  return rows.length === 0\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m8-report-ignored",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (reporting ? after.search(PROMPT_REPORT) < 0 : plain(after).trim() === '') return true\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m9-agent-keys-held",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m9b-agenthaduntil-unpassed",
+    "file": "src/main/accountSwitch.ts",
+    "find": "!boxStillDrawn, gate, launch, agentHadUntil)),",
+    "replace": "!boxStillDrawn, gate, launch)),",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10-focus-recorded",
+    "file": "src/main/shellLine.ts",
+    "find": " || FOCUS_ONLY.test(data)) return null",
+    "replace": ") return null",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "m11-respawn-remembers",
+    "file": "src/main/terminalManager.ts",
+    "find": "    // A new shell: nothing has written to its line yet (shellLine.ts).\n    forgetForeignWrites(id)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts",
+      "-t",
+      "records every write but a switch"
+    ]
+  },
+  {
+    "id": "m10b-focus-prefix",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10c-focus-suffix",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /(?:\\x1b\\[[IO])+$/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m10d-focus-partial",
+    "file": "src/main/shellLine.ts",
+    "find": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO])+$/",
+    "replace": "const FOCUS_ONLY = /^(?:\\x1b\\[[IO]?)+$/",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m9c-after-exit-clear",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (agentHadUntil !== undefined && w.at <= agentHadUntil) return false\n",
+    "replace": "  if (agentHadUntil !== undefined) return false\n",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts",
+      "tests/electron/accountSwitch.test.ts"
+    ]
+  },
+  {
+    "id": "m12a-dsr-reply-dropped",
+    "file": "tests/electron/_realPty.ts",
+    "find": "if (!this.dead) this.proc.write(answer)",
+    "replace": "void answer",
+    "tests": [
+      "tests/electron/realPtyCursorAnswer.test.ts"
+    ]
+  },
+  {
+    "id": "m12c-dsr-count-per-chunk",
+    "file": "tests/electron/_realPty.ts",
+    "find": "this.cursorQueries += queriesIn(seen)",
+    "replace": "this.cursorQueries += queriesIn(d)",
+    "tests": [
+      "tests/electron/realPtyCursorAnswer.test.ts"
+    ]
+  },
+  {
+    "id": "m12d-dsr-answer-uncounted",
+    "file": "tests/electron/_realPty.ts",
+    "find": "if (CURSOR_ANSWER.test(data)) this.cursorAnswers++",
+    "replace": "void CURSOR_ANSWER",
+    "tests": [
+      "tests/electron/realPtyCursorAnswer.test.ts"
+    ]
+  },
+  {
+    "id": "m12e-dsr-split-hold-dropped",
+    "file": "tests/electron/_realPty.ts",
+    "find": "this.queryHead = s.slice(-k)",
+    "replace": "void k",
+    "tests": [
+      "tests/electron/realPtyCursorAnswer.test.ts"
+    ]
+  },
+  {
+    "id": "m1b-cmd-not-exempt",
+    "file": "src/main/accountSwitch.ts",
+    "find": "  if (io.shell?.(id) !== 'cmd' && lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "replace": "  if (lineHeld(io, id, reporting, agentHadUntil)) return { outcome: 'held' }",
+    "tests": [
+      "tests/electron/accountSwitch.test.ts",
+      "tests/electron/switchGate.test.ts",
+      "tests/electron/accountsChooserE2eMock.test.ts"
+    ]
+  }
+]
