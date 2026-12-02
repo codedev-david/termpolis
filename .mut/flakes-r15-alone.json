@@ -106,5 +106,17 @@
       "holds the quit for the memory host when the windows closed before before-quit"
     ],
     "expect": "survive"
+  },
+  {
+    "id": "r15-alone-10",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "before-quit tears down shortcuts \\+ terminals"
+    ],
+    "expect": "survive"
   }
 ]
