@@ -238,7 +238,9 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const onAny = (any: boolean): void => {
       if (webglFoundRef.current === true) return
       if (!any) setWebglFound(false)
-      else if (webglFoundRef.current === null && !waitedRef.current) setWebglFound(true)
+      // A yes within the deadline while an answer is under way (a design change, asked while the pane opens) waits for
+      // it as a late yes does: the 3D map never comes in mid-answer (ruling A).
+      else if (webglFoundRef.current === null && !waitedRef.current && !askBusyRef.current) setWebglFound(true)
       else setLateYes(true)
     }
     const stop = watchAnyWebgl(onAny)
@@ -809,9 +811,10 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   useEffect(() => {
     if (!lateYes || (doc && (askBusy || tour2d))) return
     setLateYes(false)
-    if (doc && !map2d) setUpgrading(true)
+    // Held back while the pane was still opening, it opens the 3D map as a yes in time does: there is no 2D map to keep.
+    if (doc && !map2d && waited) setUpgrading(true)
     setWebglFound(true)
-  }, [lateYes, doc, askBusy, tour2d, map2d])
+  }, [lateYes, doc, askBusy, tour2d, map2d, waited])
   useEffect(() => { if (!webgl) setUpgrading(false) }, [webgl])
   useEffect(() => {
     if (!upgrading || !viewer) return
