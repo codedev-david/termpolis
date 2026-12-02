@@ -78,17 +78,17 @@ function send(p: Pacer): void {
     const part = parts[i]
     const end = i === writes.length - 1
     p.send(w.s, () => {
-      if (p.disposed || part.ran) return
+      // Disposed: dispose ran this callback already.
+      if (p.disposed) return
       part.ran = true
       call(part.cb)
-      if (end) done(p, parts)
+      if (end) done(p)
     })
   })
 }
 
 /** A model's piece is parsed: its next one now if no other model has work, else at the next round. */
-function done(p: Pacer, parts: Part[]): void {
-  if (p.inFlight !== parts) return
+function done(p: Pacer): void {
   p.inFlight = null
   if (p.disposed) return
   if (p.q.length === 0) { busy.delete(p); return }
@@ -110,7 +110,8 @@ function round(): void {
   waitingRound = []
   for (const p of now) {
     p.waiting = false
-    if (!p.disposed && !p.inFlight && p.q.length > 0) send(p)
+    // Nothing in xterm while it waits (write() holds back); disposed, its queue is empty.
+    if (p.q.length > 0) send(p)
   }
 }
 
