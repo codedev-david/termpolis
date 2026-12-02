@@ -3103,6 +3103,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** The last frame drawn had only the looping motions moving, and when it was drawn (performance.now). */
   let loopOnly = false
   let drawnAt = 0
+  // WINFRAME DIAG (never landed): every software fence and frame, read by the e2e poller from window.__winframe.
+  let wfBusy = 0
+  const wfPush = (r: Record<string, unknown>): void => {
+    const w = window as unknown as { __winframe?: Array<Record<string, unknown>> }
+    const a = (w.__winframe ??= [])
+    a.push(r)
+    if (a.length > 4000) a.splice(0, a.length - 4000)
+  }
   /**
    * Drawn in software: whether the GPU has finished the last frame (its fence is signalled, or SOFTWARE_FENCE_MAX_MS
    * have gone by without it), so no frame is drawn while it is still drawing one. Once it has, what the frame took
@@ -3113,7 +3121,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     if (!fence) return true
     const since = now - drawnAt
     const gl = fences()
-    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && since < SOFTWARE_FENCE_MAX_MS) return false
+    const wfSignalled = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED
+    if (!wfSignalled && since < SOFTWARE_FENCE_MAX_MS) { wfBusy++; return false }
+    wfPush({ k: 'fence', t: Math.round(now), since: Math.round(since), sig: wfSignalled, busy: wfBusy })
+    wfBusy = 0
     loopGap = softwareLoopGap(since)
     dropFence(true)
     return true
@@ -3181,6 +3192,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       drawing = false
       loopOnly = motion === 'looping'
       drawnAt = performance.now()
+      wfPush({ k: 'frame', f: frameNo, t: Math.round(now), gap: Math.round(gap), cpu: Math.round(drawnAt - now), motion, progs: renderer.info.programs?.length ?? -1, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, w: renderer.domElement.width, h: renderer.domElement.height })
       if (software) putFence()
       idleLeft = motion !== 'still' ? SETTLE_FRAMES : idleLeft - 1
       if (raf === 0 && !disposed && !paused && !lost && idleLeft > 0) raf = requestAnimationFrame(animate)

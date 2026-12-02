@@ -43,6 +43,17 @@ import { edgeSummary } from '../src/shared/world/edgeText'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
 import { bigFiles } from './helpers/world'
 
+// WINFRAME DIAG (never landed): a timeline per app in test-results/winframe-diag/ (main, page, renderer frames, marks).
+const WF_DIR = path.resolve('test-results', 'winframe-diag')
+let wfFile = path.join(WF_DIR, `diag-${process.pid}-${Date.now()}.log`)
+const wfLog = (src: string, msg: string): void => {
+  try { fs.mkdirSync(WF_DIR, { recursive: true }); fs.appendFileSync(wfFile, `${new Date().toISOString()} ${src} ${msg}\n`) } catch { /* diag */ }
+}
+let wfTimer: NodeJS.Timeout | null = null
+let wfPending = 0
+test.beforeEach(async ({}, info) => { wfLog('mark', `begin ${info.title}`) })
+test.afterEach(async ({}, info) => { wfLog('mark', `end ${info.title} ${info.status} ${info.duration}ms`) })
+
 // The thresholds (LIT_MARGIN and the rest), their measurements and the pixel math live in worldPixels.ts.
 /** District labels that must be readable at overview (fewer if the world has fewer districts). */
 const MIN_DISTRICT_LABELS = 4
@@ -116,6 +127,9 @@ test.beforeAll(async () => {
   // is checked at the full look, which Auto, drawn in software as here, would start at Flat (no bloom, no dust).
   fs.writeFileSync(path.join(userDataDir, 'world-settings.json'), JSON.stringify({ worldLabelling: false, quality: 'high' }))
 
+  const wfStamp = `${process.pid}-${Date.now()}`
+  wfFile = path.join(WF_DIR, `diag-${wfStamp}.log`)
+  wfLog('mark', 'launch')
   app = await electron.launch({
     args: [
       path.resolve('out/main/index.js'),
@@ -124,11 +138,73 @@ test.beforeAll(async () => {
       '--use-angle=swiftshader',
       '--enable-unsafe-swiftshader',
       '--ignore-gpu-blocklist',
+      '--enable-logging=file',
+      `--log-file=${path.join(WF_DIR, `chromium-${wfStamp}.log`)}`,
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
     env: { ...process.env, NODE_ENV: 'test', TERMPOLIS_SMOKE_SKIP_PICKERS: '1', TERMPOLIS_TEST_WORLD_PROBE: '1' },
   })
+  {
+    const proc = app.process()
+    const keep = (src: string) => (chunk: Buffer | string): void => {
+      for (const line of chunk.toString().split(/\r?\n/)) if (line.trim()) wfLog(src, line.slice(0, 600))
+    }
+    proc.stderr?.on('data', keep('stderr'))
+    proc.stdout?.on('data', keep('stdout'))
+  }
   page = await app.firstWindow()
+  wfLog('mark', 'first window')
+  await app.evaluate(({ app: a, BrowserWindow }, file) => {
+    const gbm = (process as unknown as { getBuiltinModule: (m: string) => unknown }).getBuiltinModule
+    const wfs = gbm('fs') as typeof import('fs')
+    const { monitorEventLoopDelay } = gbm('perf_hooks') as typeof import('perf_hooks')
+    const out = (s: string): void => { try { wfs.appendFileSync(file, `${new Date().toISOString()} main ${s}\n`) } catch { /* diag */ } }
+    const h = monitorEventLoopDelay({ resolution: 10 })
+    h.enable()
+    a.on('child-process-gone', (_e, d) => out(`child-process-gone ${JSON.stringify(d)}`))
+    a.on('render-process-gone', (_e, _wc, d) => out(`render-process-gone ${JSON.stringify(d)}`))
+    a.on('gpu-info-update', () => out('gpu-info-update'))
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.on('unresponsive', () => out('unresponsive'))
+      win.on('responsive', () => out('responsive'))
+    }
+    out(`gpu-feature-status ${JSON.stringify(a.getGPUFeatureStatus())}`)
+    const ms = (n: number): string => (n / 1e6).toFixed(0)
+    setInterval(() => {
+      let m = ''
+      try { m = a.getAppMetrics().map((p) => `${p.type}:${p.pid}:${p.cpu.percentCPUUsage.toFixed(0)}`).join(' ') } catch { /* diag */ }
+      out(`eld max ${ms(h.max)} p99 ${ms(h.percentile(99))} mean ${ms(h.mean)} | ${m}`)
+      h.reset()
+    }, 1000).unref()
+  }, wfFile)
+  await page.evaluate(() => {
+    const w = window as unknown as { __wfd?: { raf: number; ev: unknown[] } }
+    const d = (w.__wfd = { raf: 0, ev: [] as unknown[] })
+    const tick = (): void => { d.raf++; requestAnimationFrame(tick) }
+    requestAnimationFrame(tick)
+    for (const k of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror']) {
+      window.addEventListener(k, (e) => { d.ev.push({ k, t: Math.round(performance.now()), msg: (e as unknown as { statusMessage?: string }).statusMessage ?? '' }) }, true)
+    }
+    document.addEventListener('visibilitychange', () => { d.ev.push({ k: 'vis', t: Math.round(performance.now()), s: document.visibilityState }) })
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) d.ev.push({ k: 'longtask', t: Math.round(e.startTime), dur: Math.round(e.duration) }) }).observe({ type: 'longtask', buffered: false })
+    } catch { /* diag */ }
+  })
+  wfTimer = setInterval(() => {
+    if (wfPending) { wfLog('page', `evaluate pending ${Date.now() - wfPending}ms`); return }
+    const at = (wfPending = Date.now())
+    page.evaluate(() => {
+      const w = window as unknown as { __wfd?: { raf: number; ev: unknown[] }; __winframe?: unknown[] }
+      const d = w.__wfd
+      if (!d) return null
+      const r = { now: Math.round(performance.now()), raf: d.raf, ev: d.ev.splice(0), fr: (w.__winframe ?? []).splice(0) }
+      d.raf = 0
+      return r
+    }).then(
+      (r) => { wfLog('page', `${Date.now() - at}ms ${JSON.stringify(r)}`) },
+      (e) => { wfLog('page', `error ${String(e).slice(0, 200)}`) },
+    ).finally(() => { wfPending = 0 })
+  }, 1000)
   await page.waitForLoadState('domcontentloaded')
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.waitForTimeout(1500)
@@ -148,7 +224,12 @@ test.beforeAll(async () => {
 })
 
 test.afterAll(async () => {
+  if (wfTimer) clearInterval(wfTimer)
+  wfTimer = null
+  const quitAt = Date.now()
+  wfLog('mark', 'quit begins')
   await quitApp(app)
+  wfLog('mark', `quit done ${Date.now() - quitAt}ms`)
   for (const d of [userDataDir, ...fixtures.map((f) => f.dir)]) {
     try {
       if (d) fs.rmSync(d, { recursive: true, force: true })
@@ -626,6 +707,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
   }
   const w = await world(dir)
   const { ids, connected, names, districts } = w
+    wfLog('mark', `${tag} settled`)
   expect(ids.length).toBeGreaterThan(1)
   const wantLabels = Math.min(MIN_DISTRICT_LABELS, districts)
 
@@ -635,6 +717,7 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     await toOverview()
 
     const m = await measure(`${tag}-${theme}-canvas.png`)
+    wfLog('mark', `${tag} overview measured`)
     console.log(`[world-visual] ${tag} ${theme}: mean ${m.mean.toFixed(1)} (background ${m.bgY.toFixed(1)}), lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%`)
     expect(m.mean - m.bgY, `${tag}/${theme}: the canvas is too dark (mean ${m.mean.toFixed(1)})`).toBeGreaterThan(MIN_MEAN_OVER_BACKGROUND)
     expect(m.lit, `${tag}/${theme}: too few pixels stand out from the background`).toBeGreaterThan(MIN_LIT_FRACTION)
@@ -677,12 +760,14 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     // The click lands where the hover labels gather: it must open the building's own card.
     await page.mouse.click(over.x, over.y)
     await expect(card()).toBeVisible()
+    wfLog('mark', `${tag} building card open`)
     await expect(card().locator('h3').first(), `${tag}/${theme}: the click opened another card`).toHaveText(names[over.id])
     await page.waitForTimeout(1500)
     expect(await panelsOverLabels(), `${tag}/${theme}: a label is drawn over a panel`).toEqual([])
     expect(await overlappingLabels(), `${tag}/${theme}: labels overlap after the click`).toEqual([])
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-click.png`) })
     const close = await measure(`${tag}-${theme}-click-canvas.png`)
+    wfLog('mark', `${tag} close-up measured`)
     console.log(`[world-visual] ${tag} ${theme} close-up: white ${(close.white * 100).toFixed(3)}%`)
     expect(close.white, `${tag}/${theme}: ${(close.white * 100).toFixed(2)}% of the close-up is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
 
@@ -701,14 +786,17 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     })
     expect(tagPt, `${tag}/${theme}: no line label of the selection can be clicked`).not.toBeNull()
     await page.mouse.click(tagPt!.x, tagPt!.y)
+    wfLog('mark', `${tag} line label clicked`)
     await expect(card()).toBeVisible()
     await expect(card().locator('h3').first(), `${tag}/${theme}: the line label opened another card`).toHaveText(tagPt!.text)
     await page.mouse.move(2, 400)
     await page.waitForTimeout(1800)
+    wfLog('mark', `${tag} line card waited`)
     const line = cardLine(w, over.id, tagPt!.text, (await card().locator('p.muted').first().textContent()) ?? '')
     expect(line, `${tag}/${theme}: the line card names no line of the world`).toBeTruthy()
     // The shot first, so a failing end below can be seen.
     await page.screenshot({ path: path.join(SHOTS, `${tag}-${theme}-line-card.png`) })
+    wfLog('mark', `${tag} line card shot`)
     for (const end of [line!.from, line!.to]) {
       if (!names[end]) continue // an external: an orb, not a building
       expect(await probePoint(end), `${tag}/${theme}: ${names[end]}, an end of "${tagPt!.text}", is not in view`).not.toBeNull()
@@ -719,10 +807,12 @@ async function checkWorld(tag: string, dir: string, themes: readonly string[]): 
     expect(await overlappingLabels(), `${tag}/${theme}: labels overlap on the line card`).toEqual([])
     expect(await panelsOverLabels(), `${tag}/${theme}: a label is drawn over the line card`).toEqual([])
     const lineClose = await measure(`${tag}-${theme}-line-card-canvas.png`)
+    wfLog('mark', `${tag} line close-up measured`)
     console.log(`[world-visual] ${tag} ${theme} line close-up: white ${(lineClose.white * 100).toFixed(3)}%`)
     expect(lineClose.white, `${tag}/${theme}: ${(lineClose.white * 100).toFixed(2)}% of the line close-up is saturated white`).toBeLessThan(MAX_WHITE_FRACTION)
 
     if (t === 0) {
+      wfLog('mark', `${tag} jitter begins`)
       // A real click a few pixels off the aim point opens the same building's card, at a building
       // whose aim point and every point round it the renderer's pick gives to that building (a line
       // drawn across a building's face rightly takes the click where it runs). From the same
