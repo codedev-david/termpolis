@@ -1,0 +1,125 @@
+[
+  {
+    "id": "main-client-preaborted-sends",
+    "file": "src/main/procClient.ts",
+    "find": "  if (signal?.aborted) return { stdout: '', stderr: '', error: serializeProcError(cancelledError()) }\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-no-cancel-post",
+    "file": "src/main/procClient.ts",
+    "find": "t.postMessage({ kind: 'cancel', id })",
+    "replace": "void id",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-no-listener",
+    "file": "src/main/procClient.ts",
+    "find": "signal?.addEventListener('abort', onAbort, { once: true })",
+    "replace": "void onAbort",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-listener-kept",
+    "file": "src/main/procClient.ts",
+    "find": ".finally(() => signal?.removeEventListener('abort', onAbort))",
+    "replace": ".finally(() => undefined)",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-signal-always",
+    "file": "src/main/procClient.ts",
+    "find": "opts.tree ? signal : undefined",
+    "replace": "signal",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-signal-never",
+    "file": "src/main/procClient.ts",
+    "find": "opts.tree ? signal : undefined",
+    "replace": "undefined",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-client-fallback-signal-dropped",
+    "file": "src/main/procClient.ts",
+    "find": "await runExec(req.bin, req.args, req.opts, signal)",
+    "replace": "await runExec(req.bin, req.args, req.opts)",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-cancel-ignored",
+    "file": "src/main/procHost.ts",
+    "find": "inFlight.get(msg.id)?.abort()",
+    "replace": "void inFlight",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-preaborted-runs",
+    "file": "src/main/procHost.ts",
+    "find": "    if (tree && signal?.aborted) return resolve({ stdout: '', stderr: '', error: cancelledError() })\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-no-abort-listener",
+    "file": "src/main/procHost.ts",
+    "find": "signal?.addEventListener('abort', onAbort, { once: true })",
+    "replace": "void onAbort",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-runexec-signal-dropped",
+    "file": "src/main/procHost.ts",
+    "find": "runExec(msg.bin, msg.args, msg.opts, ctl.signal,",
+    "replace": "runExec(msg.bin, msg.args, msg.opts, undefined,",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-inflight-kept",
+    "file": "src/main/procHost.ts",
+    "find": ".finally(() => { inFlight.delete(id) })",
+    "replace": ".finally(() => {})",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  },
+  {
+    "id": "main-host-cancel-keeps-output",
+    "file": "src/main/procHost.ts",
+    "find": "? { stdout: '', stderr, error: cancelledError() }",
+    "replace": "? { stdout, stderr, error: cancelledError() }",
+    "tests": [
+      "tests/electron/procHost.test.ts",
+      "tests/electron/procHost.tree.test.ts"
+    ]
+  }
+]

@@ -1,0 +1,256 @@
+[
+  {
+    "id": "re-kill-basic-not-refused",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (cls.basic || cls.incomplete) {",
+    "replace": "if (cls.incomplete) {",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-kill-incomplete-not-refused",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (cls.basic || cls.incomplete) {",
+    "replace": "if (cls.basic) {",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-kill-basic-reason",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const reason = cls.basic ? BASIC_KILL_REFUSED : INCOMPLETE_KILL_REFUSED",
+    "replace": "const reason = INCOMPLETE_KILL_REFUSED",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-wmidate-no-iso",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "  return isoDate(v)\n}",
+    "replace": "  return 0\n}",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-nomatch-nan",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "  if (!m) return 0\n  const [y, mo",
+    "replace": "  if (!m) return NaN\n  const [y, mo",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-range-unchecked",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return 0\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-month-13",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "mo < 1 || mo > 12 ||",
+    "replace": "mo < 1 || mo > 13 ||",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-rollover-kept",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "  if (new Date(Date.UTC(y, mo - 1, d)).getUTCDate() !== d) return 0\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-local-as-utc",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (!zone) return new Date(y, mo - 1, d, h, mi, s, ms).getTime()",
+    "replace": "if (!zone) return Date.UTC(y, mo - 1, d, h, mi, s, ms)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-offset-sign",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "(zone[0] === '-' ? -1 : 1)",
+    "replace": "(zone[0] === '-' ? 1 : -1)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-offset-unbounded",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (oh > 14 || om > 59) return 0",
+    "replace": "if (om > 59) return 0",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-ms-dropped",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0",
+    "replace": "const ms = 0",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-parse-cmd-not-cut-windows",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const cmd = cutCommandLine(raw)",
+    "replace": "const cmd = raw",
+    "occurrence": 1,
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-parse-cmd-not-cut-posix",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const cmd = cutCommandLine(raw)",
+    "replace": "const cmd = raw",
+    "occurrence": 2,
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-list-blank-counted",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (!text || text.startsWith(END_MARKER)) continue",
+    "replace": "if (text.startsWith(END_MARKER)) continue",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-clm-line-not-ascii",
+    "file": "src/main/stuckProcesses.ts",
+    "find": " -creplace '[^\\\\x20-\\\\x7E]','?' }; ",
+    "replace": " }; ",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-clm-ascii-class-del",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "-creplace '[^\\\\x20-\\\\x7E]','?'",
+    "replace": "-creplace '[^\\\\x20-\\\\x7F]','?'",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-clm-ascii-class-tab",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "-creplace '[^\\\\x20-\\\\x7E]','?'",
+    "replace": "-creplace '[^\\\\x09\\\\x20-\\\\x7E]','?'",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-hand-run-refuses",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "return handRun ? 'skip' : 'refuse'",
+    "replace": "return 'refuse'",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-every-workflow-skips",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "return handRun ? 'skip' : 'refuse'",
+    "replace": "return 'skip'",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-hand-run-by-name",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "HAND_RUN_REF.test(env.GITHUB_WORKFLOW_REF ?? '')",
+    "replace": "env.GITHUB_WORKFLOW === 'Unit run'",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-hand-run-file",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "\\/unit-run\\.yml@/",
+    "replace": "\\/unit-runs\\.yml@/",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-hand-run-ref-unanchored",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "/^[\\w.-]+\\/[\\w.-]+\\/\\.github",
+    "replace": "/[\\w.-]+\\/[\\w.-]+\\/\\.github",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-event-ignored",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": " && env.GITHUB_EVENT_NAME === 'workflow_dispatch'",
+    "replace": "",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-gate-optin-set-skips",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": " && env[LOCKDOWN_OPT_IN] === undefined",
+    "replace": "",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-note-hosted-check-dropped",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "if (hostedWindows(env, platform)) return",
+    "replace": "if (true) return",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-hosted-check-platform",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": "platform === 'win32' && env.GITHUB_ACTIONS",
+    "replace": "env.GITHUB_ACTIONS",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  },
+  {
+    "id": "re-hosted-check-runner-env",
+    "file": "tests/electron/lockdownProofGate.ts",
+    "find": " && env.RUNNER_ENVIRONMENT === 'github-hosted'",
+    "replace": "",
+    "tests": [
+      "tests/electron/lockdownProofGate.test.ts"
+    ]
+  }
+]

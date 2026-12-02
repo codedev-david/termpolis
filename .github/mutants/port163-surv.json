@@ -1,0 +1,38 @@
+[
+  {
+    "id": "end-count-rows-only",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "count.end === procs.length + dropped && ",
+    "replace": "count.end === procs.length && ",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "end-negative-ok",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "(v.end as number) < 0 || (v.e as number) < 0",
+    "replace": "false",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "end-fraction-ok",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "!Number.isInteger(v.end) || !Number.isInteger(v.e)",
+    "replace": "typeof v.end !== 'number' || typeof v.e !== 'number'",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  },
+  {
+    "id": "re-iso-local-as-utc",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "if (!zone) return new Date(y, mo - 1, d, h, mi, s, ms).getTime()",
+    "replace": "if (!zone) return Date.UTC(y, mo - 1, d, h, mi, s, ms)",
+    "tests": [
+      "tests/electron/stuckProcesses.test.ts"
+    ]
+  }
+]

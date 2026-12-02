@@ -1,0 +1,24 @@
+[
+  {
+    "id": "port-default-runner-main-real-windows",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "const runner = deps.runner ?? scanRunner",
+    "replace": "const runner = deps.runner ?? execCaptureOffThread",
+    "tests": [
+      "tests/electron/stuckProcessesWindowsProof.test.ts",
+      "-t",
+      "Cancel ends the real scan"
+    ]
+  },
+  {
+    "id": "port-runner-no-tree-real-windows",
+    "file": "src/main/stuckProcesses.ts",
+    "find": "execCaptureOffThread(bin, args, { ...opts, tree: true }, signal)",
+    "replace": "execCaptureOffThread(bin, args, { ...opts }, signal)",
+    "tests": [
+      "tests/electron/stuckProcessesWindowsProof.test.ts",
+      "-t",
+      "Cancel ends the real scan"
+    ]
+  }
+]
