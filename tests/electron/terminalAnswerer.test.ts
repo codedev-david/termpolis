@@ -427,17 +427,35 @@ describe('terminalAnswerer: parsed in pieces, round robin with the other models'
     expect(await ask(a, writes, `${E}[2J${E}[H${'x'.repeat(PIECE - 8)}\u{1F600}${E}[6n`)).toEqual([`${E}[24;59R`])
   })
 
-  it('disposed mid-flood: parses nothing more, and a flushed() asked before it resolves', async () => {
+  it('a query asked mid-flood, after the flooded model's first xterm slice, waits for at most one more piece of it', async () => {
+    const { a } = answerer()
+    const flooded = parses()
+    const total = 8 * 1024 * 1024 // more than xterm parses in one 12 ms slice on any runner
+    let atAnswer = -1
+    const got: string[] = []
+    const b = createTerminalAnswerer({ cols: 80, rows: 24, write: (d) => { got.push(d); atAnswer = sum(flooded) } })
+    made.push(b)
+    a.feed('y'.repeat(total))
+    for (let i = 0; i < 10000 && sum(flooded) === 0; i++) await new Promise((r) => setImmediate(r))
+    const asked = sum(flooded) // A's slice is over: xterm yielded, holding A's next piece
+    expect(asked).toBeGreaterThan(0)
+    b.feed(`${E}[6n`)
+    await b.flushed()
+    expect(got).toEqual([`${E}[1;1R`])
+    expect(atAnswer - asked).toBeLessThanOrEqual(PIECE)
+    expect(atAnswer).toBeLessThan(total)
+    await a.flushed()
+    expect(sum(flooded)).toBe(total)
+  })
+
+  it('disposed mid-flood: at most the piece xterm held is parsed, and a flushed() asked before it resolves', async () => {
     const { a } = answerer()
     const sizes = parses()
     a.feed('z'.repeat(1024 * 1024))
     const done = a.flushed()
-    await new Promise((r) => setImmediate(r))
     a.dispose()
     await done
-    const n = sizes.length
-    await new Promise((r) => setTimeout(r, 20))
-    expect(sizes.length).toBe(n)
-    expect(sum(sizes)).toBeLessThan(1024 * 1024)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sum(sizes)).toBeLessThanOrEqual(PIECE)
   })
 })

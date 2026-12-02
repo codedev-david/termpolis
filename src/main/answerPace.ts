@@ -1,108 +1,139 @@
-// How the models of one process parse (TERMQUERY): in pieces of at most PIECE_CHARS, one piece per model with work, round
-// robin, a turn of the event loop apart (terminalAnswerer.ts writes through this, never through xterm's own write).
+// How the models of one process take their output (TERMQUERY): through xterm's own write, in pieces of at most
+// PIECE_CHARS, one piece in xterm at a time per model, round robin with the other models that have work
+// (terminalAnswerer.ts writes through this, never to the Terminal directly).
 //
-// Why: xterm's write parses what it holds for up to 12 ms before it yields, and a model flooded by its terminal held
-// that much at every turn. A query from another terminal then waited behind a whole 12 ms slice, and so did the host's
-// messages (the pty host's reads, on Windows). Here no parse call takes more than PIECE_CHARS, every model with work
-// gets a piece before any gets a second, and between rounds the process reads its messages. A query in a quiet terminal
-// is answered after at most one piece of each busy one.
+// Why: xterm's write parses all it holds for up to 12 ms before it yields, so a model handed a whole flood kept the
+// process busy for slice after slice, and a query from another terminal, and every message the process reads, waited
+// behind them. Here a model holds at most one piece in xterm. When its piece is parsed (xterm's write callback) and
+// another model has work, its next piece waits for a round (a setImmediate), so the others' pieces, and the process's
+// messages, come first: a query in a quiet terminal is answered after at most one piece of each busy model. A model
+// with the process to itself hands its next piece from the callback, inside xterm's slice, and costs no timer.
 //
-// Yielding through xterm's write would cost each piece a timer (Node gives setTimeout at least 1 ms), and a flood would
-// outrun its model; a round here is a setImmediate. Each piece goes to the parser as xterm's write gives it
-// (`_inputHandler.parse`), so the state a model reaches, and what it answers, is the same: the parser keeps a sequence or
-// a surrogate pair cut between pieces, as it does one cut between two writes.
+// Only xterm's public write: xterm keeps a sequence or a surrogate pair cut between pieces, as it does one cut between
+// two writes, and waits on a parser handler that returns a promise.
 //
-// Ordering is a write's: a model's writes are parsed in the order made, and each callback runs once everything written
-// before it, and the write itself, has been parsed. Callbacks never run inside write().
+// Ordering is a write's: a model's writes are parsed in the order made, and each callback runs after its write is parsed
+// and before the next one is. Callbacks never run inside write().
 
-/** The most a model parses in one call, and in one round. */
+/** The most output one model hands xterm at a time. */
 export const PIECE_CHARS = 16 * 1024
+
+/** xterm's write: `cb` runs once `data` is parsed. */
+export type TermWrite = (data: string, cb: () => void) => void
 
 export interface PacedWriter {
   /** Parse `data` after everything written before it; then call `cb`. An empty write only waits its turn. */
   write(data: string, cb?: () => void): void
-  /** Nothing more is parsed. Callbacks still waiting run now, in order, so nothing waiting on one hangs. */
+  /** Nothing more goes to xterm. Callbacks still waiting run now, in order, so nothing waiting on one hangs. */
   dispose(): void
 }
 
 interface Entry { s: string; cb?: () => void }
+/** A write handed to xterm: its callback, and whether it has run. */
+interface Part { cb?: () => void; ran: boolean }
 
 interface Pacer {
   q: Entry[]
-  queued: boolean
+  /** The piece in xterm, or null. */
+  inFlight: Part[] | null
+  /** Waiting for a round. */
+  waiting: boolean
   disposed: boolean
-  parse: (data: string) => void
-  failed: boolean
+  send: TermWrite
 }
 
-/** Models with work, in the order they get their next piece. */
-let runnable: Pacer[] = []
+/** Models with output queued or a piece in xterm. */
+const busy = new Set<Pacer>()
+/** Models waiting for the next round, in order. */
+let waitingRound: Pacer[] = []
 let scheduled = false
 
-function enqueue(p: Pacer): void {
-  if (p.queued || p.disposed || p.q.length === 0) return
-  p.queued = true
-  runnable.push(p)
-  if (!scheduled) {
-    scheduled = true
-    setImmediate(round)
-  }
-}
-
-/** Runs a model's callback: one that throws costs that model, never the round. */
+/** Runs a model's callback: one that throws costs that callback, never the round or xterm's loop. */
 function call(cb: (() => void) | undefined): void {
   if (!cb) return
   try { cb() } catch (e) { console.error('[answers] a parse callback threw:', e) }
 }
 
-/** One model's piece: its writes in order, up to PIECE_CHARS of output. An empty write counts as one char, so a round
- *  always ends. */
-function piece(p: Pacer): void {
+/** One piece to xterm: the model's next writes, up to PIECE_CHARS (an empty write counts one, so a piece always ends).
+ *  Writes with no callback go as one; a write with a callback ends its xterm write, so the callback runs between. */
+function send(p: Pacer): void {
+  const writes: Array<{ s: string; cb?: () => void }> = []
   let budget = PIECE_CHARS
-  while (budget > 0 && !p.disposed && p.q.length > 0) {
+  while (budget > 0 && p.q.length > 0) {
     const head = p.q[0]
     const n = Math.min(head.s.length, budget)
-    if (n > 0) {
-      try {
-        p.parse(n === head.s.length ? head.s : head.s.slice(0, n))
-      } catch (e) {
-        // As a sequence xterm cannot parse: dropped, and the model goes on. Logged once per model.
-        if (!p.failed) console.error('[answers] a model could not parse its output:', e)
-        p.failed = true
-      }
-    }
+    const whole = n === head.s.length
+    const s = whole ? head.s : head.s.slice(0, n)
+    const last = writes[writes.length - 1]
+    if (last && !last.cb) last.s += s
+    else writes.push({ s })
     budget -= Math.max(1, n)
-    if (n < head.s.length) { head.s = head.s.slice(n); return }
+    if (!whole) { head.s = head.s.slice(n); break }
     p.q.shift()
-    call(head.cb)
+    if (head.cb) writes[writes.length - 1].cb = head.cb
   }
+  const parts: Part[] = writes.map((w) => ({ cb: w.cb, ran: false }))
+  p.inFlight = parts
+  writes.forEach((w, i) => {
+    const part = parts[i]
+    const end = i === writes.length - 1
+    p.send(w.s, () => {
+      if (p.disposed || part.ran) return
+      part.ran = true
+      call(part.cb)
+      if (end) done(p, parts)
+    })
+  })
+}
+
+/** A model's piece is parsed: its next one now if no other model has work, else at the next round. */
+function done(p: Pacer, parts: Part[]): void {
+  if (p.inFlight !== parts) return
+  p.inFlight = null
+  if (p.disposed) return
+  if (p.q.length === 0) { busy.delete(p); return }
+  if (busy.size > 1) {
+    p.waiting = true
+    waitingRound.push(p)
+    if (!scheduled) {
+      scheduled = true
+      setImmediate(round)
+    }
+    return
+  }
+  send(p)
 }
 
 function round(): void {
   scheduled = false
-  const now = runnable
-  runnable = []
+  const now = waitingRound
+  waitingRound = []
   for (const p of now) {
-    p.queued = false
-    piece(p)
-    enqueue(p)
+    p.waiting = false
+    if (!p.disposed && !p.inFlight && p.q.length > 0) send(p)
   }
 }
 
-/** A model's way to its parser. */
-export function pacedWriter(parse: (data: string) => void): PacedWriter {
-  const p: Pacer = { q: [], queued: false, disposed: false, parse, failed: false }
+/** A model's way to its xterm. */
+export function pacedWriter(write: TermWrite): PacedWriter {
+  const p: Pacer = { q: [], inFlight: null, waiting: false, disposed: false, send: write }
   return {
     write(data, cb) {
       if (p.disposed) { if (cb) setImmediate(() => call(cb)); return }
       p.q.push(cb ? { s: data, cb } : { s: data })
-      enqueue(p)
+      busy.add(p)
+      // Idle: straight to xterm, which parses it on its own timer, never inside this call.
+      if (!p.inFlight && !p.waiting) send(p)
     },
     dispose() {
       if (p.disposed) return
       p.disposed = true
+      busy.delete(p)
+      const parts = p.inFlight ?? []
+      p.inFlight = null
       const q = p.q
       p.q = []
+      for (const part of parts) if (!part.ran) { part.ran = true; call(part.cb) }
       for (const e of q) call(e.cb)
     },
   }

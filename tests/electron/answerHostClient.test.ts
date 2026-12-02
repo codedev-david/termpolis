@@ -879,6 +879,41 @@ describe('answer host client: output held a moment, a query sent at once', () =>
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('the longest queries a program sends (DECRQSS, OSC 4 with an index), cut at every position after a full carry, go at once', () => {
+    ready()
+    const { s } = sink()
+    const filler = 'z'.repeat(3 * QUERY_SPAN) // the carry holds only filler when the query starts
+    for (const q of [`${E}P$q"p${E}\\`, `${E}]4;255;?${E}\\`, `${E}]4;255;?\x07`, '\x90$q"p\x9c', `${E}[?2004$p`]) {
+      expect(q.length).toBeLessThan(QUERY_SPAN)
+      for (let i = 1; i < q.length; i++) {
+        s.feed(filler)
+        const before = dataPosts(made[0]).length
+        s.feed(q.slice(0, i))
+        expect(dataPosts(made[0]), `${JSON.stringify(q)} cut at ${i}`).toHaveLength(before)
+        s.feed(q.slice(i))
+        expect(dataPosts(made[0]), `${JSON.stringify(q)} cut at ${i}`).toHaveLength(before + 1)
+      }
+    }
+    // And a query cut in three, its first two pieces one char each.
+    s.feed(filler)
+    const before = dataPosts(made[0]).length
+    s.feed(E); s.feed(']'); s.feed('4;255;?\x07')
+    expect(dataPosts(made[0])).toHaveLength(before + 1)
+  })
+
+  it('a query longer than QUERY_SPAN cut before its last QUERY_SPAN chars is not seen at once; the timer still sends it', () => {
+    ready()
+    const { s } = sink()
+    const q = `${E}]4;${Array.from({ length: 40 }, (_, i) => `${i};?`).join(';')}\x07`
+    expect(q.length).toBeGreaterThan(QUERY_SPAN + 2)
+    s.feed(q.slice(0, 2))
+    s.feed(q.slice(2))
+    expect(dataPosts(made[0])).toEqual([])
+    expect(pending).toHaveLength(1)
+    runTurn()
+    expect(sent(made[0])).toBe(q)
+  })
+
   it('asksSomething: a query in the chunk, or one ending in it that began in the carry; not one wholly in the carry', () => {
     expect(asksSomething('', `${E}[6n`)).toBe(true)
     expect(asksSomething('', 'plain')).toBe(false)
