@@ -16,6 +16,7 @@ import { createPaneEffects, trackPaneEffects, paneEffectsSnapshot, type PaneEffe
 import { subscribeTerminalOutput } from '../../lib/paneRouting'
 import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
+import { createEchoNudge } from '../../lib/echoNudge'
 import { registerWebglPane, setWebglPaneVisible } from '../../lib/webglBudget'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
 import { computeMenuPosition, type MenuPosition } from '../../lib/contextMenuPosition'
@@ -1417,6 +1418,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       }
     }
 
+    // Each real key's echo gets xterm's one synchronous parse back (MACTYPE, echoNudge.ts): the key handler's last line
+    // earns the credit, onData confirms the key went in, and the live-output write spends it.
+    const nudge = createEchoNudge(term)
     term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
       // A relaunch (an account switch, a model change) is typing into this terminal: keys typed
       // meanwhile would sit on the shell's line, and its Enter would run them (R7).
@@ -1655,6 +1659,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         }).catch(() => {})
         return false
       }
+      // The one point a keydown is handed to xterm as typing: only here does a key earn the echo nudge's credit.
+      nudge.keyDown(e)
       return true // let terminal handle all other keys
     })
 
@@ -1663,6 +1669,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
+      nudge.data(data)
       // Pass data to PTY
       echo.write(data)
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
@@ -1722,7 +1729,14 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // this pane its own output throttle again (paneOutput.ts).
     const throttledWrite = createPaneOutput({
       id: terminalId,
-      term,
+      // Live output only: the echo nudge looks at each chunk just before xterm gets it.
+      term: {
+        // Rest args: xterm gets exactly the arguments it got before (the throttle path passes no callback).
+        write: (...args: [data: string, cb?: () => void]) => {
+          nudge.beforeWrite(args[0])
+          term.write(...args)
+        },
+      },
       tap: echo.tap,
       chunked: chunkedOutput,
       isVisible: () => isVisibleRef.current,
