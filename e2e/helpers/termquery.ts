@@ -89,9 +89,15 @@ export interface ProcMetric { type: string; serviceName?: string; name?: string;
 export const appMetrics = (app: ElectronApplication): Promise<ProcMetric[]> => app.evaluate(({ app }) =>
   app.getAppMetrics().map((m) => ({ type: m.type, serviceName: m.serviceName, name: m.name, pid: m.pid, ws: m.memory.workingSetSize })))
 
-/** The pid of the utility process with this service name, or 0. */
+/**
+ * Whether a metric is the utility process forked with this serviceName. Electron reports utilityProcess.fork's
+ * serviceName option in ProcessMetric.name; ProcessMetric.serviceName is Chromium's service (node.mojom.NodeService).
+ */
+export const isUtility = (m: ProcMetric, serviceName: string): boolean => m.type === 'Utility' && m.name === serviceName
+
+/** The pid of the utility process forked with this serviceName, or 0. */
 export async function utilityPid(app: ElectronApplication, serviceName: string): Promise<number> {
-  const m = (await appMetrics(app)).find((p) => p.type === 'Utility' && p.serviceName === serviceName)
+  const m = (await appMetrics(app)).find((p) => isUtility(p, serviceName))
   return m ? m.pid : 0
 }
 
