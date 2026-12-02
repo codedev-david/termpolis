@@ -147,6 +147,15 @@ export interface WorldLoadOptions {
    * building stay. Any other world is loaded as without it.
    */
   statusOnly?: true
+  /**
+   * The newer world is the building-cap post-pass's regroup of the one held (ls11): the same structure, a few files
+   * moved between buildings. It is drawn in place: the camera does not move, nothing under way stops, nothing rises or
+   * pulses and no toast shows. The selection with its card and the open building stay; one the regroup took away
+   * follows the part that took most of its files (regroupFollow). The hover stays on its part, and one taken away gives
+   * way to what is under the pointer. While a button is down on the 3D map (an orbit or a pan under way) the world
+   * waits, and is drawn when it is let go. A world of another project, or a Re-layout, is loaded as without it.
+   */
+  regrouped?: true
 }
 
 /** The motions and the drawn result as the renderer reports them (MotionState); all empty on the 2D fallback. */
@@ -277,6 +286,36 @@ export function forgetWebGL(): void {
 }
 
 const DRAG_PX = 5
+
+/**
+ * The part of `after` that took over `id` of `before` when a regroup (ls11) took it away: for a building, the building
+ * of `after` holding most of its files; for a district, the district whose buildings hold most of its buildings'
+ * files. Ties go to the smaller id (code-unit order). Null for an edge or a technology, or when none of its files is
+ * left.
+ */
+export function regroupFollow(before: WorldDoc, after: WorldDoc, id: string, kind: SelectionKind): string | null {
+  if (kind !== 'building' && kind !== 'district') return null
+  const own = kind === 'building' ? before.buildings.filter((b) => b.id === id) : before.buildings.filter((b) => b.districtId === id)
+  const want = new Set(own.flatMap((b) => b.members))
+  if (want.size === 0) return null
+  const score = new Map<string, number>()
+  for (const b of after.buildings) {
+    let n = 0
+    for (const f of b.members) if (want.has(f)) n++
+    if (n === 0) continue
+    const to = kind === 'building' ? b.id : b.districtId
+    score.set(to, (score.get(to) ?? 0) + n)
+  }
+  let best: string | null = null
+  let most = 0
+  for (const [to, n] of score) {
+    if (n > most || (n === most && best !== null && to < best)) {
+      best = to
+      most = n
+    }
+  }
+  return best
+}
 const TOUR_STEP_MS = ACTION_GAP_MS * 2
 
 /** The system's reduced-motion setting, or null where it cannot be asked. */
@@ -619,6 +658,10 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   // ---------------- input ----------------
   let down: { x: number; y: number } | null = null
+  /** A button is down on the 3D map: an orbit or a pan may be under way, so a regrouped world waits (ls11). */
+  let pressed = false
+  /** A regrouped world waiting for the button to be let go (load's `regrouped`). */
+  let regroupWaiting: WorldDoc | null = null
   // Chromium reports a click's (and a double-click's) clientX/clientY as whole pixels, cut down,
   // while the pointer events around it carry the true fractional point. A click near a building's
   // edge was picked up to a pixel left of and above where the press landed and missed it (the e2e
@@ -650,11 +693,21 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
 
   const onPointerDown = (e: PointerEvent): void => {
     down = { x: e.clientX, y: e.clientY }
+    pressed = true
     container.focus({ preventScroll: true })
+  }
+  /** The button was let go: a regrouped world that waited for it is drawn now. */
+  const letGo = (): void => {
+    pressed = false
+    const w = regroupWaiting
+    regroupWaiting = null
+    if (w !== null && !disposed && doc !== null && doc.projectKey === w.projectKey) loadRegrouped(w)
   }
   const onPointerUp = (e: PointerEvent): void => {
     up = { x: e.clientX, y: e.clientY }
+    letGo()
   }
+  const onPointerCancel = (): void => { letGo() }
   const onClick = (e: MouseEvent): void => {
     if (!r3) return
     const start = down
@@ -700,6 +753,8 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   // own instead (asked for after the renderer's), the hover was drawn a frame late, and drawn in software a frame
   // there costs up to seconds. A move again in the same frame is picked by that frame, where the pointer is by then.
   const onPointerMove = (e: PointerEvent): void => {
+    // A button let go off the map (no pointerup reached it) shows on the next move with no button down.
+    if (pressed && e.buttons === 0) letGo()
     hoverAt = { x: e.clientX, y: e.clientY }
     if (hoverRaf) { hoverLate = true; return }
     hoverPick()
@@ -765,6 +820,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   if (canvas) {
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointerup', onPointerUp)
+    canvas.addEventListener('pointercancel', onPointerCancel)
     canvas.addEventListener('click', onClick)
     canvas.addEventListener('dblclick', onDblClick)
     canvas.addEventListener('pointermove', onPointerMove)
@@ -779,6 +835,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     if (!canvas) return
     canvas.removeEventListener('pointerdown', onPointerDown)
     canvas.removeEventListener('pointerup', onPointerUp)
+    canvas.removeEventListener('pointercancel', onPointerCancel)
     canvas.removeEventListener('click', onClick)
     canvas.removeEventListener('dblclick', onDblClick)
     canvas.removeEventListener('pointermove', onPointerMove)
@@ -1035,10 +1092,48 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     return () => { hoverCbs.delete(f) }
   }
 
+  /**
+   * Draws a regrouped world in place (load's `regrouped`, ls11): see WorldLoadOptions. The camera is never touched: no
+   * overview, no frameOn, no flight stopped.
+   */
+  function loadRegrouped(d: WorldDoc): void {
+    const before = doc as WorldDoc
+    doc = d
+    if (selection !== null && !kindMatches(selection.id, selection.kind)) {
+      const to = regroupFollow(before, d, selection.id, selection.kind)
+      selection = to !== null && kindMatches(to, selection.kind) ? { kind: selection.kind, id: to } : null
+      emitSelect()
+    }
+    if (exploded !== null && !d.buildings.some((b) => b.id === exploded)) exploded = regroupFollow(before, d, exploded, 'building')
+    // The open card is drawn again from the regrouped world (its files changed); a selection with none left closes it.
+    renderCard(selection ? cardFor(selection) : null)
+    if (!selection) baseFocus = null
+    // redraw() lights the kept selection again, keeps the hovered building while it exists, and sets the open building.
+    redraw()
+    if (!r3) return
+    if (!selection) r3.setSelected(null)
+    if (hovered !== null && kindOf(hovered) === null) {
+      hovered = null
+      hoverNode = null
+      hoverDistrict = null
+      r3.setHovered(null)
+      showFocus()
+      for (const cb of hoverCbs) cb(null)
+      hoverPick()
+    }
+  }
+
   return {
     load(d, loadOpts = {}) {
       if (disposed) return
       if (r3 && !watchArmed) { watchArmed = true; watch = setTimeout(watchTick, WATCH_TICK_MS) }
+      // Any newer world replaces a regrouped one still waiting for a drag to end.
+      regroupWaiting = null
+      if (loadOpts.regrouped === true && doc !== null && doc.projectKey === d.projectKey && !relaidSince(doc, d)) {
+        if (r3 && pressed) regroupWaiting = d
+        else loadRegrouped(d)
+        return
+      }
       if (loadOpts.statusOnly === true && doc !== null && sameParts(doc, d)) {
         doc = d
         // redraw() lights the selection again, or the tour's or an answer's highlight (baseFocus) while none is open.
