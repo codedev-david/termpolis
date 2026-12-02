@@ -109,8 +109,9 @@ beforeEach(() => {
 })
 afterEach(() => {
   _resetAnswerHostClientForTests()
-  vi.useRealTimers()
+  // Spies first: a spy made on a faked setTimeout restores the fake, so the real timers go back only after it.
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('while no host is ready, main answers from in-process models', () => {
