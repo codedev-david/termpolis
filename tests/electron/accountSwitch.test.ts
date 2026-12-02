@@ -430,8 +430,10 @@ describe('step 8 (R3, R7, R1): the line, typed, looked at, then entered', () => 
   // H3-3: the agent's last frame stays drawn after it exits (Windows draws nothing over it until the shell's prompt), so the OS's
   // "only the shell is left" outweighs a box at the foot, and the user's word goes on: once the agent was seen running (H4-5, F4), and
   // with the shell's verified mark the latest thing there (HOLD-C R5 H5-1W/U; ConPTY passes the mark on before it paints the prompt).
+  // The prompt's report comes with it, as the shell prints both (shellIntegration.ts): it is the shell's word, after the launch's
+  // Enter, that its line is empty (lineHeld, 1.63.4).
   it('goes on at the user\'s word where the OS says only the shell is left, though the agent\'s last frame is still at the foot', async () => {
-    const back = (t: FakeTerminal): void => { t.mode = 'shell'; t.goneAt = 0; t.out += HOOKED_MARK }
+    const back = (t: FakeTerminal): void => { t.mode = 'shell'; t.goneAt = 0; t.out += '\x1b]7;file://host/c/repo\x07' + HOOKED_MARK }
     const r = await run(claude(), {}, { assumeExited: true }, back)
     expect(r.t.osAsked).toBeGreaterThan(0)
     expect(r.outcome.kind).not.toBe('exit-unconfirmed')
@@ -1511,6 +1513,9 @@ describe('what on the screen is not this switch\'s own evidence', () => {
         output: () => ({ raw, end: raw.length }),
         outputFrom: (_id, from) => raw.slice(Math.max(0, from)),
         end: () => raw.length,
+        // Nothing typed in this terminal since its prompt (main's record, shellLine.ts): the line is proven empty (lineHeld, 1.63.4),
+        // and what is under test is the echo.
+        lastWrite: () => null,
         size: () => ({ cols, rows: 24 }),
         // `resizeTo`: the pane is resized once the rest is echoed, before the line is looked at.
         write: (_id, data) => {
