@@ -2199,3 +2199,30 @@ describe('TerminalPane — error paths, fallbacks and disposal races', () => {
     })
   })
 })
+
+// OPENHANG (OF-3): a stuck GPU process froze the page, because the page made WebGL contexts on its own thread, each a
+// synchronous round trip to the GPU process. A terminal pane that mounts while the probe worker has not answered must
+// not make one: it starts on the DOM renderer and waits for the worker. (The fix is 0f8c6302 and b1ff9aff.)
+describe('OPENHANG: a pane mounted before the probe worker answers', () => {
+  class NeverAnswers {
+    onmessage: ((e: MessageEvent) => void) | null = null
+    onerror: ((e: Event) => void) | null = null
+    terminate = vi.fn()
+  }
+  type Probe = { warmHardwareWebgl?: (w: new () => Worker) => void; resetHardwareWebglForTests?: () => void }
+
+  it('makes no WebGL context on the page, and starts on the DOM renderer', async () => {
+    const probe = (await import('../../src/renderer/src/lib/webglSupport')) as unknown as Probe
+    probe.resetHardwareWebglForTests?.()
+    probe.warmHardwareWebgl?.(NeverAnswers as unknown as new () => Worker)
+    const spy = stubWebgl({ renderer: 'ANGLE (Apple M2)' })
+    try {
+      render(<TerminalPane {...defaultProps} />)
+      expect(spy).not.toHaveBeenCalled()
+      expect(H.webglAddons).toHaveLength(0)
+    } finally {
+      spy.mockRestore()
+      probe.resetHardwareWebglForTests?.()
+    }
+  })
+})
