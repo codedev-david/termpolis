@@ -450,4 +450,12 @@ describe('TerminalPane: echo nudge wiring', () => {
     await waitFor(() => expect(mocks.mockTerminal.write.mock.calls.some((c: unknown[]) => String(c[0]).includes('old output'))).toBe(true))
     expect(mocks.mockNudge.beforeWrite.mock.calls.some((c: unknown[]) => String(c[0]).includes('old output'))).toBe(false)
   })
+
+  it('NEGATIVE CONTROL: live output that comes before the replay reply goes straight to xterm, without the nudge', async () => {
+    mockReadTerminalBuffer.mockImplementation(() => new Promise(() => {})) // the replay reply never comes
+    await renderPane()
+    await act(async () => { mockOnTerminalDataCb!('term-1', 'early') })
+    expect(mocks.mockTerminal.write).toHaveBeenCalledWith('early')
+    expect(mocks.mockNudge.beforeWrite).not.toHaveBeenCalled()
+  })
 })
