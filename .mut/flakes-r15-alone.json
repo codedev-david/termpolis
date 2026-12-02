@@ -1,0 +1,110 @@
+[
+  {
+    "id": "r15-alone-1",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "elsewhere it stops them, quits AND force-exits"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-2",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "before-quit on its own never force-exits"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-3",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "will-quit arms the force-exit"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-4",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit until every shell has exited"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-5",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit until the memory host has finished its writes"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-6",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "under e2e, writes each teardown step to stderr"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-7",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "outside e2e, tracks the steps silently"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-8",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "force-exits on macOS too"
+    ],
+    "expect": "survive"
+  },
+  {
+    "id": "r15-alone-9",
+    "file": "src/main/linkedHost.ts",
+    "find": "/** The stop still writing the job history; null once it is done, or when there was none. */",
+    "replace": "/** The stop still writing the job history (null once it is done, or when there was none). */",
+    "tests": [
+      "tests/electron/mainIpcRemaining.test.ts",
+      "-t",
+      "holds the quit for the memory host when the windows closed before before-quit"
+    ],
+    "expect": "survive"
+  }
+]
