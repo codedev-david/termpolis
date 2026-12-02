@@ -682,7 +682,13 @@ describe('pins for the two branches removed as unreachable', () => {
         const h = hosts[hosts.length - 1]
         cutovers++
         if (up) { clock += UP_RESET_MS + 1; up = false; h.exit(9) } else { clock += 1; up = true; h.ready() }
-      } else await new Promise((res) => setImmediate(res))
+      } else if (r < 95) await new Promise((res) => setImmediate(res))
+      else {
+        // The models parse all they hold (xterm parses on timers, never in a setImmediate turn), so the snapshots
+        // asked for come back to the side still answering, and the next cutover rebuilds from one.
+        await new Promise((res) => setImmediate(res))
+        await Promise.all([...hosts.map((h) => h.handler), ...locals].map((h) => h.flushed()))
+      }
     }
     const t = timer as (() => void) | null
     if (t) t()
