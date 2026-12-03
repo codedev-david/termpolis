@@ -77,6 +77,12 @@ const M = vi.hoisted(() => ({
   terminalRunnerDeps: null as Record<string, unknown> | null,
   // when set, Linked machines fails to start at boot (the real service runs otherwise)
   failLinkedStart: false,
+  // git watch host (GITUNWATCH): when set, rev-parse --show-toplevel answers this root; when true, main's client
+  // refuses the add; every pause SHED hands the host; the targets index.ts registered with SHED
+  gitRoot: '',
+  watchAddThrows: false,
+  hostGates: [] as unknown[][],
+  shedTargets: null as Record<string, (...a: any[]) => void> | null,
 }))
 
 // The REAL Linked machines service, but one whose start can be made to fail: that is the only
@@ -89,6 +95,43 @@ vi.mock('../../src/main/linkedHost', async (importOriginal) => {
       if (M.failLinkedStart) throw new Error('linked boom')
       actual.startLinkedHost(binding)
     },
+  }
+})
+
+// The git watch host's client and SHED's registration, REAL, with a recorder in front (GITUNWATCH): main's side of
+// the host is reachable only through them. The client is never asked to fork here (no add reaches it).
+vi.mock('../../src/main/watchClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/watchClient')>()
+  return {
+    ...actual,
+    createWatchClient: (deps: Parameters<typeof actual.createWatchClient>[0]) => {
+      const c = actual.createWatchClient(deps)
+      return {
+        ...c,
+        add: (root: string) => { if (M.watchAddThrows) throw new Error('client add refused'); c.add(root) },
+        setGatesPaused: (paused: boolean, opts?: { staggerMs?: number }) => { M.hostGates.push([paused, opts]); c.setGatesPaused(paused, opts) },
+      }
+    },
+  }
+})
+vi.mock('../../src/main/shedRegistrations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/shedRegistrations')>()
+  return {
+    ...actual,
+    registerShedTargets: (t: Parameters<typeof actual.registerShedTargets>[0], ...rest: unknown[]) => {
+      M.shedTargets = t as unknown as Record<string, (...a: any[]) => void>
+      return (actual.registerShedTargets as (...a: unknown[]) => () => void)(t, ...rest)
+    },
+  }
+})
+vi.mock('../../src/main/gitCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/gitCache')>()
+  return {
+    ...actual,
+    cachedGit: (args: string[], ...rest: unknown[]) =>
+      M.gitRoot && args[0] === 'rev-parse' && args[1] === '--show-toplevel'
+        ? Promise.resolve(`${M.gitRoot}\n`)
+        : (actual.cachedGit as (...a: unknown[]) => Promise<string>)(args, ...rest),
   }
 })
 
@@ -921,3 +964,59 @@ describe('Linked machines at boot', () => {
   })
 })
 
+// ===========================================================================
+// The git watch host's wiring in main (GITUNWATCH).
+// ===========================================================================
+describe('the git watch host in main', () => {
+  const g = globalThis as unknown as { __termpolisWatchHost?: Record<string, unknown> }
+
+  it('exposes its e2e seam (counters, probe, kill) only when the e2e launcher set TERMPOLIS_E2E=1', async () => {
+    const saved = process.env.TERMPOLIS_E2E
+    try {
+      process.env.TERMPOLIS_E2E = '1'
+      delete g.__termpolisWatchHost
+      await boot()
+      expect(Object.keys(g.__termpolisWatchHost ?? {}).sort()).toEqual(['kill', 'probe', 'stats'])
+      for (const fn of Object.values(g.__termpolisWatchHost!)) expect(typeof fn).toBe('function')
+      expect((g.__termpolisWatchHost!.stats as () => Record<string, unknown>)()).toMatchObject({ spawns: 0, up: false })
+      delete process.env.TERMPOLIS_E2E
+      delete g.__termpolisWatchHost
+      await boot()
+      expect(g.__termpolisWatchHost).toBeUndefined()
+    } finally {
+      if (saved === undefined) delete process.env.TERMPOLIS_E2E
+      else process.env.TERMPOLIS_E2E = saved
+      delete g.__termpolisWatchHost
+    }
+  })
+
+  it("SHED's watch-gate pause reaches the host's gates as well as main's", async () => {
+    M.hostGates = []
+    M.shedTargets = null
+    await boot()
+    const guard = await import('../../src/main/watchGuard')
+    try {
+      M.shedTargets!.setWatchGatesPaused(true, undefined)
+      expect(guard.watchGatesPaused()).toBe(true)
+      M.shedTargets!.setWatchGatesPaused(false, { staggerMs: 5 })
+      expect(guard.watchGatesPaused()).toBe(false)
+      expect(M.hostGates).toEqual([[true, undefined], [false, { staggerMs: 5 }]])
+    } finally {
+      guard.setWatchGatesPaused(false)
+    }
+  })
+
+  it("an add the client refuses is heard on main's console, and the cwd is not held", async () => {
+    M.gitRoot = '/tp-refused-repo'
+    M.watchAddThrows = true
+    try {
+      await boot()
+      expect(await invoke('git:watch', { cwd: '/tp-refused-repo/sub' })).toMatchObject({ success: true, data: null })
+      expect(warns).toContain('git watch: add /tp-refused-repo failed (client add refused)')
+      expect(await invoke('git:unwatch', { cwd: '/tp-refused-repo/sub' })).toMatchObject({ success: true, data: null })
+    } finally {
+      M.gitRoot = ''
+      M.watchAddThrows = false
+    }
+  })
+})
