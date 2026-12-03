@@ -25,6 +25,17 @@
  * remounts, so the repository's last hold is let go and taken again within the same millisecond (the OPENHANG
  * diagnosis 3 path; GITUNWATCH diag 47104108940). Every cycle must reach git:unwatch and close watches, so no
  * cycle's timing is vacuous.
+ *
+ * The git watch host (since GITUNWATCH v2). Stepping the closes one per turn was not enough: libuv rebuilds the
+ * process's whole FSEvents stream inside each close, on the thread that closes, so one close could still take a turn
+ * past 10 ms. The git registry now runs in its own utilityProcess (src/main/watchHost.ts), and this spec checks both
+ * sides:
+ *   - main (structural): no handle main opens is the git registry's (none tagged), so no git watch is closed on main;
+ *   - main (measured): no turn of main's loop spends 10 ms or more closing a watch of the repository (what is left on
+ *     main, the code-graph watch, is timed and logged; WATCHHOST-2 moves it);
+ *   - the host: every cycle closes the repository's watches there, the host is never restarted, and every handle the
+ *     registry opened is closed once the terminal is closed (the host's own recorder, read with
+ *     __termpolisWatchHost.probe(); main passes the recorder flag only in an unpackaged NODE_ENV=test build).
  */
 import fs from 'fs'
 import os from 'os'
@@ -56,7 +67,22 @@ type Rec = {
   /** [ms since record(), 'w' | 'u', cwd] per git:watch / git:unwatch request. */
   ipc: Array<[number, string, string]>
 }
-type Glob = { __gitUnwatchRec?: Rec; __gitUnwatchHandles?: object[] }
+type Glob = { __gitUnwatchRec?: Rec; __gitUnwatchHandles?: object[]; __termpolisWatchHost?: WatchHostSeam }
+
+/** What the git watch host's recorder answers (src/main/watchHost.ts installRecorder). Times are ms since its t0. */
+type HostRec = {
+  attributed: boolean
+  t0: number
+  pid: number
+  rss: number
+  watchers: Array<{ path: string; rec: boolean; at: number; closes: number; git: boolean }>
+  closes: Array<[number, number, string]>
+  turns: Array<[number, number, number]>
+}
+type WatchHostSeam = {
+  stats(): { spawns: number; exits: number; stopped: boolean; up: boolean; bootMs: number | null; rss: number | null }
+  probe(): Promise<HostRec | null>
+}
 
 async function record(app: ElectronApplication, tag: string): Promise<void> {
   await app.evaluate(({ ipcMain }, repoTag) => {
@@ -144,6 +170,18 @@ const take = (app: ElectronApplication): Promise<Rec> =>
     return JSON.parse(JSON.stringify(g.__gitUnwatchRec)) as Rec
   })
 
+/** The git watch host's record, and its client's counters. Null record: no host up, or no recorder in it. */
+const takeHost = (app: ElectronApplication): Promise<{ rec: HostRec | null; stats: ReturnType<WatchHostSeam['stats']> | null }> =>
+  app.evaluate(async () => {
+    const seam = (globalThis as unknown as Glob).__termpolisWatchHost
+    if (!seam) return { rec: null, stats: null }
+    const rec = await seam.probe()
+    return JSON.parse(JSON.stringify({ rec, stats: seam.stats() }))
+  })
+
+/** The host's closes of the repository's watches. */
+const hostCloses = (h: HostRec | null, tag: string): Array<[number, number, string]> => (h?.closes ?? []).filter(([, , p]) => p.includes(tag))
+
 /** Untagged (not the git registry's) handles on the repository still open. */
 const otherOpen = (r: Rec): number => r.watchers.filter((w) => !w.git && w.closes === 0).length
 
@@ -200,8 +238,11 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     }
 
     await createTerminal(page, 'Unwatch', src)
-    // The terminal's repository is watched by the git registry (its sidebar dot asks for it).
-    await expect.poll(async () => { const r = await take(app!); return !r.attributed || r.watchers.some((w) => w.git) }, { timeout: 30_000 }).toBe(true)
+    // The terminal's repository is watched by the git registry, in the host (its sidebar dot asks for it).
+    await expect.poll(async () => {
+      const h = (await takeHost(app!)).rec
+      return h !== null && (!h.attributed || h.watchers.some((w) => w.git && w.path.includes(tag)))
+    }, { timeout: 30_000 }).toBe(true)
     // Other watches of the repository (the code-graph watch, opened when it is indexed) settle before the cycles,
     // so a watch still starting is not read as growth. Best effort: with none at all the check compares 0 with 0.
     let settled = -1
@@ -217,7 +258,7 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     const cycles: Array<{ unwatch: number; closes: number; retaken: number; ipc: string[] }> = []
     for (let i = 0; i < CYCLES; i++) {
       const before = await take(app)
-      const closesBefore = before.closes.length
+      const closesBefore = hostCloses((await takeHost(app)).rec, tag).length
 
       // The rail: opened by its shortcut (with the focus outside the terminal, which would take the keys itself),
       // watched by the repository root, then closed by its button.
@@ -249,10 +290,11 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
       await page.waitForTimeout(TOGGLE_MS)
 
       const after = await take(app)
+      const hostAfter = (await takeHost(app)).rec
       const retaken = retakes(after.ipc, tag).filter((at) => at >= before.ipc.length).length
       cycles.push({
         unwatch: after.unwatch - before.unwatch,
-        closes: after.closes.length - closesBefore,
+        closes: hostCloses(hostAfter, tag).length - closesBefore,
         retaken,
         ipc: after.ipc.slice(before.ipc.length).map(([, op, c]) => `${op}${keyOf(tag, c)}`),
       })
@@ -265,26 +307,41 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     await page.locator('aside button[aria-label="Close Unwatch"]').first().click()
     await page.waitForTimeout(AFTER_CLOSE_MS)
     const r = await take(app)
+    const { rec: h, stats } = await takeHost(app)
 
+    // Main: what is left of the repository's watches on this thread (not the registry's), timed.
     const held = r.turns.filter(([, ms]) => ms >= HELD_MS)
-    const afterClose = r.closes.filter(([t]) => t >= closedAt).length
-    const mine = r.watchers.filter((w) => w.git)
-    const open = mine.filter((w) => w.closes === 0)
-    const twice = mine.filter((w) => w.closes > 1)
+    const mainGit = r.watchers.filter((w) => w.git)
     const maxTurn = r.turns.reduce((m, [, ms]) => Math.max(m, ms), 0)
     const maxClose = r.closes.reduce((m, [, ms]) => Math.max(m, ms), 0)
+    // The host: the registry's watches of the repository.
+    const hc = hostCloses(h, tag)
+    const afterClose = h ? hc.filter(([t]) => h.t0 + t >= closedAt).length : 0
+    const mine = (h?.watchers ?? []).filter((w) => w.git && w.path.includes(tag))
+    const open = mine.filter((w) => w.closes === 0)
+    const twice = mine.filter((w) => w.closes > 1)
+    const hostTurns = h?.turns ?? []
+    const hostMaxTurn = hostTurns.reduce((m, [, ms]) => Math.max(m, ms), 0)
+    const hostMaxClose = hc.reduce((m, [, ms]) => Math.max(m, ms), 0)
     console.log(
-      `GITUNWATCH ${process.platform}: attributed=${r.attributed}; git:unwatch calls ${cycled.unwatch} during ${CYCLES} cycles, ` +
-        `${r.unwatch} in all; per cycle unwatch/closes/retaken ${cycles.map((c) => `${c.unwatch}/${c.closes}/${c.retaken}`).join(' ')}; ` +
-        `watches opened ${r.watchers.length}; closes ${r.closes.length} (${afterClose} after the terminal closed) ` +
-        `over ${r.turns.length} turns; max turn ${maxTurn.toFixed(1)} ms, max close ${maxClose.toFixed(1)} ms; ` +
-        `turns >= ${HELD_MS} ms: ${held.map(([, ms, n]) => `${ms.toFixed(1)}ms/${n}`).join(' ') || 'none'}; ` +
-        `never closed ${open.length}; closed more than once ${twice.length}; registry handles ${mine.length}, others ${r.watchers.length - mine.length} ` +
-        `(settled before cycles: ${settled}, open after cycle 1: ${firstOther}, after cycle ${CYCLES}: ${lastOther}); ` +
+      `GITUNWATCH ${process.platform}: main attributed=${r.attributed}; git:unwatch calls ${cycled.unwatch} during ${CYCLES} cycles, ` +
+        `${r.unwatch} in all; per cycle unwatch/hostCloses/retaken ${cycles.map((c) => `${c.unwatch}/${c.closes}/${c.retaken}`).join(' ')}; ` +
+        `MAIN: watches of the repository opened ${r.watchers.length} (git registry's ${mainGit.length}), closes ${r.closes.length} over ${r.turns.length} turns, ` +
+        `max turn ${maxTurn.toFixed(1)} ms, max close ${maxClose.toFixed(1)} ms, turns >= ${HELD_MS} ms: ${held.map(([, ms, n]) => `${ms.toFixed(1)}ms/${n}`).join(' ') || 'none'}, ` +
+        `close ms ${r.closes.map(([, ms]) => ms.toFixed(1)).join(' ') || 'none'}; ` +
+        `HOST: attributed=${h?.attributed}, spawns ${stats?.spawns}, exits ${stats?.exits}, bootMs ${stats?.bootMs}, rss ${stats?.rss}; ` +
+        `registry handles ${mine.length}, closes ${hc.length} (${afterClose} after the terminal closed), max close ${hostMaxClose.toFixed(1)} ms, ` +
+        `max turn ${hostMaxTurn.toFixed(1)} ms; never closed ${open.length}; closed more than once ${twice.length}; ` +
+        `main others (settled before cycles: ${settled}, open after cycle 1: ${firstOther}, after cycle ${CYCLES}: ${lastOther}); ` +
         `ipc ${r.ipc.map(([t, op, c]) => `${op}${keyOf(tag, c)}@${t}`).join(' ')}`,
     )
 
     expect(r.attributed, 'each watch is told by its path and call site (fs.FSWatcher has its start method)').toBe(true)
+    expect(h, 'the git watch host is up and has its recorder (unpackaged NODE_ENV=test build)').not.toBeNull()
+    expect(h!.attributed, "the host's watches are told by their path").toBe(true)
+    expect(stats!.spawns, 'one host for the whole run: it never exited and was never started again').toBe(1)
+    expect(stats!.exits).toBe(0)
+    expect(mainGit.map((w) => w.path), 'main opened none of the git registry\'s watches (they are the host\'s)').toEqual([])
     expect(cycles.map((c) => c.unwatch >= 1), 'every cycle reached git:unwatch (no cycle is vacuous)').toEqual(Array(CYCLES).fill(true))
     expect(cycled.unwatch, `the cycles reached git:unwatch at least ${CYCLES} times`).toBeGreaterThanOrEqual(CYCLES)
     expect(cycles.map((c) => c.closes >= 1), "every cycle closed the repository's watches (its timing is not vacuous)").toEqual(Array(CYCLES).fill(true))
@@ -297,10 +354,10 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
       expect(cycles.map((c) => c.retaken >= 1), 'every cycle let the last hold go and took it again within the grace (PATH guard)').toEqual(Array(CYCLES).fill(true))
     }
     expect(afterClose, 'closing the terminal let its watches go').toBeGreaterThan(0)
-    expect(mine.length, "the git registry's handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
+    expect(mine.length, "the git registry's handles in the host are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
     expect(lastOther, 'other watches of the repository do not grow from one cycle to the next').toBe(firstOther)
-    expect(open.map((w) => w.path), 'every handle the git registry opened on the repository was closed').toEqual([])
-    expect(held.map(([, ms, n]) => `${ms.toFixed(1)} ms over ${n} closes`), `no event-loop turn spent ${HELD_MS} ms or more closing watches`).toEqual([])
+    expect(open.map((w) => w.path), 'every handle the git registry opened on the repository was closed (in the host)').toEqual([])
+    expect(held.map(([, ms, n]) => `${ms.toFixed(1)} ms over ${n} closes`), `no turn of MAIN's loop spent ${HELD_MS} ms or more closing watches`).toEqual([])
   } finally {
     await quitApp(app)
     removeDirs([project, away, userDataDir])

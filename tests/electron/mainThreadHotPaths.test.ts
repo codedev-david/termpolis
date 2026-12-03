@@ -134,6 +134,14 @@ vi.mock('../../src/main/procHostTransport', () => ({
   },
 }))
 
+// The git watch host (GITUNWATCH): another process in the app, run here in this one over the real fs
+// (tests/helpers/fakeWatchHost.ts), so test (d) still sees a real fs.watch event reach git:tree-changed. Its work is
+// counted like main's (it is src/main code on this thread here), which only makes (d) stricter than the app.
+vi.mock('../../src/main/watchHostTransport', async () => {
+  const { createInProcessWatchHostTransport } = await import('../helpers/fakeWatchHost')
+  return { createWatchHostTransport: () => createInProcessWatchHostTransport() }
+})
+
 vi.mock('../../src/main/sentry', () => ({ initMainSentry: vi.fn() }))
 vi.mock('../../src/main/autoUpdater', () => ({ initAutoUpdater: vi.fn() }))
 vi.mock('../../src/main/mcpServer', () => ({
