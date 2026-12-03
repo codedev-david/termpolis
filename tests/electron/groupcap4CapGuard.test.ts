@@ -4,6 +4,8 @@
 // its over-cap count to 0, and the repair would only trade one over-cap building for another. In such a class each
 // building's limit is the larger of the cap and its starting size: over-cap leaves the key, no building at or under the
 // cap may pass it, and no over-cap building may grow. Every other class keeps the plain cap.
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { describe, expect, it } from 'vitest'
 import { firstRepair, refineSteps, refineSync, type CapInput, type CapOptions, type CapResult } from '../../src/main/world/refine'
 
@@ -50,9 +52,9 @@ function sizes(input: CapInput, moves: readonly (readonly [number, number])[]): 
 }
 
 /** Non-fixed buildings over the plain cap once the moves are applied: what the map shows. */
-function overCap(input: CapInput, moves: readonly (readonly [number, number])[]): number {
+function overCap(input: CapInput, moves: readonly (readonly [number, number])[], cap = CAP): number {
   const fixedRoot = new Set(input.root.filter((_, a) => input.fixed[a]))
-  return [...sizes(input, moves)].filter(([r, n]) => !fixedRoot.has(r) && n > CAP).length
+  return [...sizes(input, moves)].filter(([r, n]) => !fixedRoot.has(r) && n > cap).length
 }
 
 /** The slice-3 run of refineSteps, to its end. */
@@ -100,6 +102,12 @@ const classes = build([
 // A fixed building of 100 files beside 40 + 20 non-fixed ones of its class. Fixed files never move, so they do not count:
 // 60 <= 64, the class is repairable.
 const withFixed = build([{ fixed: true, atoms: ones(100, 0) }, { atoms: ones(40, 200) }, { atoms: ones(20, 300) }])
+
+// gen1 4248 of the ls11 arms fixtures: 11 files in 3 buildings of one class (5, 1 and 5 files) at cap 3, 11 > 3 x 3, so
+// guarded. Before the guard the repair moved 2 files from the first building to the second, with 0 violations.
+const arms = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'refineArms.json'), 'utf8')) as { name: string; input: CapInput; opts: CapOptions }[]
+const arm4248 = req(arms.find((c) => c.name === 'gen1 4248'))
+const VIOL_4248_BEFORE = 0
 
 describe('GROUPCAP-4 capacity guard, per class (groupcap4CapGuard)', () => {
   it.each([95, 96])('%i files in 3 buildings (at most 32 x 3): the repair brings every building to the cap', (n) => {
@@ -162,6 +170,22 @@ describe('GROUPCAP-4 capacity guard, per class (groupcap4CapGuard)', () => {
       const n = sizes(input, r.moves)
       expect([name, n.get(1000), n.get(1001), n.get(1002)]).toEqual([name, 100, 32, 28])
       expect(r.finalKey[0]).toBe(0)
+    }
+  })
+
+  it('gen1 4248, a guarded arms input: the guard fires on its class, over-cap never rises, violations no worse', () => {
+    const { input, opts } = arm4248
+    const cap = req(opts.cap)
+    expect(overCap(input, [], cap)).toBe(2)
+    for (const [name, r] of [
+      ['firstRepair', firstRepair(structuredClone(input), opts)],
+      ['refineSync', refineSync(structuredClone(input), opts)]
+    ] as const) {
+      // Two buildings over the plain cap, yet none counts in the key: each is within its limit, its starting size.
+      expect([name, r.over, r.firstKey[0], r.finalKey[0]]).toEqual([name, [5, 5], 0, 0])
+      expect(overCap(input, r.moves, cap)).toBeLessThanOrEqual(2)
+      expect(r.viol).toBeLessThanOrEqual(VIOL_4248_BEFORE)
+      for (const [root, n] of sizes(input, r.moves)) expect(n).toBeLessThanOrEqual(Math.max(cap, req(sizes(input, []).get(root))))
     }
   })
 
