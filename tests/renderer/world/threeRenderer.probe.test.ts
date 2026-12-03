@@ -284,12 +284,50 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
     return Array.isArray(look) ? m.geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true) : look.visible
   }
 
+  /** The drawn meshes and lines with vertices on both sides of the near plane (what makes a backdrop all), for a message. */
+  const through = (cam: THREE.Camera & { near: number }): string[] => {
+    const out: string[] = []
+    for (const layer of sceneOf().children.filter((c) => (c as THREE.Group).isGroup)) {
+      layer.traverse((o) => {
+        if (!drawn(o, cam) || (o as THREE.Points).isPoints || (o as THREE.Sprite).isSprite) return
+        const pos = (o as THREE.Mesh).geometry.getAttribute('position')
+        const im = o as THREE.InstancedMesh
+        const at = new THREE.Matrix4()
+        let n = 0
+        for (let k = 0; k < (im.isInstancedMesh ? im.count : 1); k++) {
+          if (im.isInstancedMesh) { im.getMatrixAt(k, at); at.premultiply(o.matrixWorld) } else at.copy(o.matrixWorld)
+          let behind = 0
+          for (let i = 0; i < pos.count; i++) if (-new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(at).applyMatrix4(cam.matrixWorldInverse).z <= cam.near) behind++
+          if (behind > 0 && behind < pos.count) n++
+        }
+        if (n) out.push(`${o.type} ${o.name || '-'} in ${o.parent?.name || o.parent?.type || '-'} x${n}`)
+      })
+    }
+    return out
+  }
+
+  /**
+   * Straight down onto the fitted overview's target at `ratio` of its distance, through the product's own flyTo (its
+   * OrbitControls clamp a pose to their pitch, 0 to PI * 0.495, and distance limits). The camera stands a hair off the
+   * vertical (1e-3 of its height), as the controls keep it. Returns what was asked.
+   */
+  const topDown = (r: ReturnType<typeof createThreeRenderer>, frames: typeof h.frames, ratio: number): { target: [number, number, number]; dist: number; up: number } => {
+    void r.overview(true)
+    const { pos, target } = r.getCamera()
+    const up = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]) * ratio
+    void r.flyTo({ pos: [target[0] + up * 1e-3, target[1] + up, target[2]], target }, true)
+    frames.step()
+    return { target, dist: Math.hypot(up * 1e-3, up), up }
+  }
+
   /**
    * At the overview the city is drawn as district slabs, with no box batches; nearer, its blocks and floors are box-batch
    * instances. So the check runs at poses from the overview to the floors tier (a fresh renderer each), and must have
    * checked box-batch instances and packets somewhere. A pose whose backdrop covers all (a mesh through the near plane)
    * holds every point by definition: it is recorded and skipped, never counted. Every tier must have at least one counted
-   * pose, the overview among them, so a run that skips every pose (or every pose of a tier) fails.
+   * pose, the opening view and the fitted overview among them, so a run that skips every pose (or every pose of a tier)
+   * fails. On the overview's slanted line of sight the floors poses reach through the near plane (OPENDIFF diag dG), so the
+   * floors tier is counted straight down (topDown), a pose the product's own controls reach and keep.
    */
   it('every vertex of every drawn mesh, line, instance and sprite corner in front of the camera falls in a box, at each tier', () => {
     let checked = 0
@@ -299,21 +337,34 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
     const missed: string[] = []
     const tiers: string[] = []
     const counted = new Set<string>()
-    for (const ratio of [1, 0.5, 0.3, 0.2]) { // 0.5 is the buildings tier, 0.2 the floors tier (dispose.test.ts)
+    const cams: Record<string, string> = {}
+    // the opening camera; the fitted overview (overview(true), the view users land on); the overview's line of sight at
+    // 0.5 (buildings), 0.3 and 0.2 (floors); straight down at 0.2 (floors)
+    const poses: Array<[string, number, 'open' | 'fit' | 'slant' | 'top']> = [['opening', 1, 'open'], ['overview', 1, 'fit'], ['0.5', 0.5, 'slant'], ['0.3', 0.3, 'slant'], ['0.2', 0.2, 'slant'], ['top 0.2', 0.2, 'top']]
+    for (const [name, ratio, how] of poses) {
       const city = smallCity()
       city.orbs = [orb('x', [30, 0, 40], true)] // an unknown external in its fog: sprites
       const r = opened(city)
-      if (ratio < 1) atRatio(r, h.frames, ratio)
+      if (how === 'top') {
+        const asked = topDown(r, h.frames, ratio)
+        // the product's controls kept the pose (a clamp of their pitch or distance limits would move it)
+        const c = r.getCamera()
+        c.target.forEach((x, i) => expect(x).toBeCloseTo(asked.target[i], 6))
+        expect(Math.hypot(c.pos[0] - c.target[0], c.pos[1] - c.target[1], c.pos[2] - c.target[2])).toBeCloseTo(asked.dist, 6)
+        expect(c.pos[1] - c.target[1]).toBeCloseTo(asked.up, 6)
+      } else if (how !== 'open') atRatio(r, h.frames, ratio)
       r.holdLoops(true)
       h.frames.run(2, 20)
       const b = r.backdrop()
       const cam = cameraOf()
       const [w, ht] = b.css
       const tier = r.drawnCounts().tier
-      tiers.push(`${ratio}: ${tier}${b.all ? ' (all: skipped)' : ''}`)
-      if (ratio === 1) expect(b.all).toBe(false) // nothing at the overview reaches past the near plane: not vacuous
+      cams[how] = JSON.stringify(r.getCamera())
+      tiers.push(`${name}: ${tier}${b.all ? ` (all: skipped; through the near plane: ${through(cam).join(', ')})` : ''}`)
+      // nothing at the opening view or the fitted overview reaches past the near plane: not vacuous
+      if (how === 'open' || how === 'fit') expect(b.all, tiers.join(' | ')).toBe(false)
       if (b.all) { r.dispose(); continue }
-      counted.add(ratio === 1 ? `overview ${tier}` : tier)
+      counted.add(how === 'open' || how === 'fit' ? `${name} ${tier}` : tier)
       const css = (v: THREE.Vector3): [number, number] => { const q = v.clone().project(cam); return [(q.x + 1) / 2 * w, (1 - q.y) / 2 * ht] }
       const front = (v: THREE.Vector3): boolean => -v.clone().applyMatrix4(cam.matrixWorldInverse).z > cam.near
       const held = (p: [number, number]): boolean => b.boxes.some((x) => p[0] >= x[0] - 1e-6 && p[0] <= x[2] + 1e-6 && p[1] >= x[1] - 1e-6 && p[1] <= x[3] + 1e-6)
@@ -321,7 +372,7 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
         if (!front(v)) return false
         checked++
         const p = css(v)
-        if (!held(p)) missed.push(`${ratio}: ${o.type} ${o.name} at ${p.map((x) => x.toFixed(2))}`)
+        if (!held(p)) missed.push(`${name}: ${o.type} ${o.name} at ${p.map((x) => x.toFixed(2))}`)
         return true
       }
       const layers = sceneOf().children.filter((c) => (c as THREE.Group).isGroup)
@@ -344,7 +395,7 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
               const q = new THREE.Vector3(mv.x + Math.cos(rot) * ax - Math.sin(rot) * ay, mv.y + Math.sin(rot) * ax + Math.cos(rot) * ay, mv.z).applyMatrix4(cam.projectionMatrix)
               checked++
               const p: [number, number] = [(q.x + 1) / 2 * w, (1 - q.y) / 2 * ht]
-              if (!held(p)) missed.push(`${ratio}: Sprite corner at ${p.map((x) => x.toFixed(2))}`)
+              if (!held(p)) missed.push(`${name}: Sprite corner at ${p.map((x) => x.toFixed(2))}`)
             }
             return
           }
@@ -365,13 +416,15 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
       }
       r.dispose()
     }
-    // at least one counted (not skipped) pose per tier, the overview counted: the poses seen are in the message if not
-    expect({ tiers, counted: [...counted].sort() }).toEqual({ tiers, counted: ['buildings', 'floors', 'overview districts'] })
+    // at least one counted (not skipped) pose per tier, the opening view and the fitted overview counted; the poses seen,
+    // whole, are the message
+    expect([...counted].sort(), tiers.join(' | ')).toEqual(['buildings', 'floors', 'opening districts', 'overview districts'])
+    expect(cams.fit, 'the fitted overview is not the opening camera').not.toBe(cams.open)
     expect(missed).toEqual([])
     expect(checked).toBeGreaterThan(0)
     expect(sprites).toBeGreaterThan(0) // the city's fog
     // box batches (the nearer tiers) and packets were both checked; the tiers seen are in the message if not
-    expect({ tiers, boxes: boxVertices > 0, packets: packetVertices > 0 }).toEqual({ tiers, boxes: true, packets: true })
+    expect({ boxes: boxVertices > 0, packets: packetVertices > 0 }, tiers.join(' | ')).toEqual({ boxes: true, packets: true })
   })
 })
 
