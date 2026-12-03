@@ -62,6 +62,8 @@ interface Helper {
   gone: boolean
   lines: Map<number, (line: { error?: string; self?: number; list?: unknown }) => void>
   onGone: Set<() => void>
+  /** OF6G' measure only: waits for the helper's tagged {of6g: true} line. */
+  of6g?: (line: Record<string, unknown>) => void
 }
 
 interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void }
@@ -77,6 +79,8 @@ export interface ConsoleListServer {
   mode(): ConsoleListMode
   /** The helper's pid, or null (tests and diagnostics). */
   helperPid(): number | null
+  /** OF6G' measure only: the kept helper's own processor time and priority class, as it reports them itself. */
+  of6gHelper?(): Promise<unknown>
   dispose(): void
 }
 
@@ -154,6 +158,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
           h.ready = true
           clearTimeout(readyTimer)
           readyRes(true)
+        } else if ((line as { of6g?: unknown }).of6g === true) {
+          h.of6g?.(line as Record<string, unknown>)
         } else if (typeof line.seq === 'number') {
           const cb = h.lines.get(line.seq)
           h.lines.delete(line.seq)
@@ -277,6 +283,16 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     },
     mode: () => mode,
     helperPid: () => helper?.child.pid ?? null,
+    of6gHelper() {
+      const h = helper
+      if (!h) return Promise.resolve<unknown>({ state: 'none', mode })
+      if (h.gone || !h.ready) return Promise.resolve<unknown>({ state: h.gone ? 'gone' : 'starting', pid: h.child.pid ?? null, mode })
+      return new Promise<unknown>((res) => {
+        const tm = setTimeout(() => { h.of6g = undefined; res({ state: 'timeout', pid: h.child.pid ?? null, mode }) }, 1500)
+        h.of6g = (line) => { clearTimeout(tm); h.of6g = undefined; res({ state: 'ok', pid: h.child.pid ?? null, answered: h.answered, mode, ...line }) }
+        try { h.child.stdin!.write('of6g\n') } catch { clearTimeout(tm); h.of6g = undefined; res({ state: 'write-failed', mode }) }
+      })
+    },
     dispose() {
       disposed = true
       if (helper) release(helper)

@@ -556,7 +556,8 @@ if (parentPort) {
   parentPort.on('message', (e) => {
     const msg = e?.data
     // OF6G (measure only, never for main): this host's OWN cpuUsage on request; nothing else is read.
-    if ((msg as unknown as { kind?: string })?.kind === 'of6gcpu') { try { const u = process.cpuUsage(); (parentPort as unknown as { postMessage(m: unknown): void }).postMessage({ kind: 'of6gcpu', role: process.argv.includes('--termpolis-proc-role=ask') ? 'ask' : 'background', user: u.user, system: u.system, rss: process.memoryUsage().rss }) } catch { /* measure only */ } return }
+    // OF6G' (measure only): the host's own cpuUsage before and after asking its kept console-list helper for the helper's own.
+    if ((msg as unknown as { kind?: string })?.kind === 'of6gcpu') { try { const u = process.cpuUsage(); const head = { kind: 'of6gcpu', role: process.argv.includes('--termpolis-proc-role=ask') ? 'ask' : 'background', user: u.user, system: u.system, rss: process.memoryUsage().rss }; const send = (helper: unknown): void => { try { const v = process.cpuUsage(); (parentPort as unknown as { postMessage(m: unknown): void }).postMessage({ ...head, userPost: v.user, systemPost: v.system, helper }) } catch { /* measure only */ } }; const cl = consoleLists as unknown as { of6gHelper?: () => Promise<unknown> } | null; if (cl?.of6gHelper) void cl.of6gHelper().then(send, (err: unknown) => send({ state: 'error ' + String(err) })); else send({ state: 'no-server' }) } catch { /* measure only */ } return }
     const id = (msg as ProcRequest)?.id
     void handleProcMessage(msg, post)
       .then((res) => { if (res) parentPort.postMessage(res) })
