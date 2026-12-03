@@ -26,7 +26,8 @@
 import { execFile, exec, spawn, type ChildProcess } from 'child_process'
 import { getSystemErrorName } from 'util'
 import { withoutEnv } from './gitSafety'
-import { lowerHostPriority } from './hostPriority'
+import { lowerHostPriority, setLanePriority } from './hostPriority'
+import { createProcLane } from './procLane'
 import { createConsoleListServer, type ConsoleListServer } from './consoleListServer'
 import { endProcessTree, signalProcessGroup, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, type KillTreeDeps, type LeaderKill } from './processTree'
 
@@ -416,6 +417,13 @@ function consoleListServer(): ConsoleListServer {
   return consoleLists
 }
 
+/** The console asks' interactive lane (procLane.ts): while an ask is in the host, a host that lowered itself puts itself
+ *  back to normal (Windows only). Only a host that lowered itself does: main and the unit suite import this module, and
+ *  must never have their own priority changed by it. */
+let hostLowered = false
+const setLane = (on: boolean): void => { if (hostLowered) setLanePriority(on, { host: 'proc' }) }
+let lane = createProcLane({ setLane })
+
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
 export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
   if (msg?.kind === 'cancel') {
@@ -428,7 +436,10 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
     void consoleListServer().prime(msg.bin, msg.args, msg.opts)
     run = Promise.resolve({ stdout: '', stderr: '' })
   } else if (msg.kind === 'exec' && msg.opts?.consoleList === 'ask') {
-    run = consoleListServer().ask(msg.bin, msg.args, msg.opts)
+    // Held from its arrival until it is answered, whatever the answer (a list, an error, the timeout, a helper that went),
+    // and no longer than its own deadline, which the server counts from here too.
+    const release = lane.hold(msg.opts.timeout ?? 5_000)
+    run = consoleListServer().ask(msg.bin, msg.args, msg.opts).finally(release)
   } else if (msg.kind === 'exec') {
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
@@ -499,6 +510,7 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   const leave = (): void => {
     if (leaving) return
     leaving = true
+    lane.dropAll()
     if (groupsInFlight.size === 0) return proc.exit(0)
     for (const [pid, leader] of groupsInFlight) {
       if (signalProcessGroup(pid, 'SIGTERM', deps, leader) !== 'gone') termed.set(pid, leader)
@@ -508,6 +520,7 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   proc.on('SIGTERM', leave)
   proc.on('SIGINT', leave)
   proc.on('exit', () => {
+    lane.dropAll()
     for (const [pid, leader] of new Map([...termed, ...groupsInFlight])) signalProcessGroup(pid, 'SIGKILL', deps, leader)
     termed.clear()
     groupsInFlight.clear()
@@ -520,6 +533,21 @@ export function _resetProcHostForTests(): void {
   inFlight.clear()
   consoleLists?.dispose()
   consoleLists = null
+  lane.dropAll()
+  hostLowered = false
+}
+
+/** Tests only: act as a host that lowered itself (or not), so the console asks' lane calls setLanePriority (procLane.ts),
+ *  on the platform named (the lane acts on Windows only). */
+export function __setProcHostLoweredForTests(on: boolean, platform?: NodeJS.Platform): void {
+  lane.dropAll()
+  hostLowered = on
+  lane = createProcLane({ setLane, ...(platform ? { platform } : {}) })
+}
+
+/** Tests only: the console asks held in the lane now. */
+export function __procLaneHeldForTests(): number {
+  return lane.held()
 }
 
 interface ParentPortLike {
@@ -537,6 +565,9 @@ if (parentPort) {
   // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
   // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
   lowerHostPriority({ host: 'proc' })
+  // From here the console asks' lane may put it back to normal while one is in the host (see `lane`). Under the kill
+  // switch setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
+  hostLowered = true
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on
