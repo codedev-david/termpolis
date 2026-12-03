@@ -1,0 +1,47 @@
+[
+  {
+    "id": "boot-lowers-ask-too-hp",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') lower()",
+    "replace": "lower()",
+    "tests": [
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "restart-window-never-drops",
+    "file": "src/main/procClient.ts",
+    "find": "RESTART_WINDOW_MS) ch.restartTimes.shift()",
+    "replace": "RESTART_WINDOW_MS) break",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "restart-window-doubled",
+    "file": "src/main/procClient.ts",
+    "find": "now - ch.restartTimes[0] > RESTART_WINDOW_MS)",
+    "replace": "now - ch.restartTimes[0] > RESTART_WINDOW_MS * 2)",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "restart-window-halved",
+    "file": "src/main/procClient.ts",
+    "find": "now - ch.restartTimes[0] > RESTART_WINDOW_MS)",
+    "replace": "now - ch.restartTimes[0] > RESTART_WINDOW_MS / 2)",
+    "tests": [
+      "tests/electron/procClient.test.ts"
+    ]
+  },
+  {
+    "id": "prepare-catch-dropped",
+    "file": "src/main/index.ts",
+    "find": "void prepareShellAlone().catch(() => { /* the first ask finds out */ })",
+    "replace": "void prepareShellAlone()",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  }
+]
