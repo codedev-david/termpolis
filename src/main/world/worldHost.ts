@@ -18,6 +18,7 @@ import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GraphSnapshot } from '../codeGraph'
 import { lowerHostPriority } from '../hostPriority'
+import { SRCLAT_ON, srclatList } from '../srclatDiag'
 import { cardText } from './cardText'
 import { COMPILE_STOPPED_MESSAGE, type Claim, type Evidence, type Proposal, type WorldDoc, type WorldQuery, type WorldReadResult } from '../../shared/world/types'
 import { createAnnotationStore, hasPart, mergeAnnotations, NO_PART, withAnnotations, type AnnotationStore } from './annotations'
@@ -158,7 +159,10 @@ export interface WorldLlmCancelMsg { kind: 'llm-cancel'; id: number }
 export interface WorldContextMsg { kind: 'context'; id: number; projectKey: string; members: string[] }
 /** The host asks main for test runs: the agent transcripts' (`transcript`) or the newest CI conclusion's (`ci`). */
 export interface WorldRunsMsg { kind: 'runs'; id: number; projectKey: string; source: 'transcript' | 'ci' }
+/** SRCLAT-DIAG (never for main): a host stage stamp, sent only with TERMPOLIS_SRCLAT_DIAG=1. */
+export interface WorldSrclatMsg { kind: 'srclat'; at: number; stage: string; data: unknown }
 export type WorldHostResponse =
+  | WorldSrclatMsg
   | WorldReadyMsg
   | WorldInitErrorMsg
   | WorldOkMsg
@@ -771,9 +775,40 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
   const queued = new Map<string, number>()
   const cancels = new Map<string, number>()
 
+  // SRCLAT-DIAG (never for main): host stamps go to main as 'srclat' messages, only when gated.
+  const hs = (stage: string, data: unknown): void => {
+    if (!SRCLAT_ON) return
+    try { post({ kind: 'srclat', at: Date.now(), stage, data }) } catch { /* diag only */ }
+  }
+  let serialLabel = '?'
+  /** The serial job's label for the diag (returns the key unchanged). */
+  const lbl = (label: string, key: string): string => {
+    if (SRCLAT_ON) serialLabel = label
+    return key
+  }
+  const holding: Map<string, string> | null = SRCLAT_ON ? new Map() : null
+  const payIds = (doc: WorldDoc | null | undefined): string[] =>
+    doc ? doc.buildings.filter((b) => b.id.includes('payments')).map((b) => b.id) : []
+
   /** Runs `fn` after every earlier job for the same project, so saves never interleave. */
   const serial = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
-    const next = (chains.get(key) ?? Promise.resolve()).then(fn)
+    let job = fn
+    if (SRCLAT_ON && holding) {
+      const label = serialLabel
+      serialLabel = '?'
+      const q = Date.now()
+      hs('H3q', { key, label, holder: holding.get(key) ?? null })
+      job = async () => {
+        hs('H3', { key, label, wait: Date.now() - q })
+        holding.set(key, label)
+        try {
+          return await fn()
+        } finally {
+          if (holding.get(key) === label) holding.delete(key)
+        }
+      }
+    }
+    const next = (chains.get(key) ?? Promise.resolve()).then(job)
     chains.set(
       key,
       next.catch(() => undefined)
@@ -950,6 +985,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       ...(mark === 'statusOnly' ? { statusOnly: true as const } : {}),
       ...(mark === 'regrouped' ? { regrouped: true as const } : {})
     })
+    if (SRCLAT_ON) hs('Hsave', { key, mark: mark ?? null, pay: payIds(out.doc), via: holding?.get(key) ?? null })
     refineFor(st, key, out.cache, false)
   }
 
@@ -1045,7 +1081,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
 
   /** Applies a finished pass's moves (see above), in the project's queue. */
   const applyRefine = (st: HostState, run: RefineRun, moves: CapMove[]): Promise<void> =>
-    serial(run.key, async () => {
+    serial(lbl('refine', run.key), async () => {
       const key = run.key
       if (removed.has(key)) return
       const cache = await stagesOf(st, key)
@@ -1105,7 +1141,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
       { snap: r.from.snap, projectKey: key, head: r.from.head, previous: r.base, ...only, ...stagedArg(r.cache, []), ...planArg(r.from.plan) },
       depsFor(st, key, r.from.snap, r.from.head, askMain(key), stopped)
     )
-    await serial(key, async () => {
+    await serial(lbl('label-save', key), async () => {
       if (!st.labelling || removed.has(key)) return
       // A pass that was stopped, then taken back before here (a person opened the world), is not saved as it is: the
       // stored world is compiled again from the label cache, which holds every reply that landed, so no label is lost.
@@ -1147,7 +1183,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         const files = run.changed ?? undefined
         run.again = false
         run.changed = null
-        next = await serial(key, async () => {
+        next = await serial(lbl('label-run', key), async () => {
           const stored = await st.store.load(key)
           if (!stored) return null
           return { base: stored, from: compiledFrom.get(key) as Latest, cache: await stagesOf(st, key), changed: files, generation: generations.get(key) }
@@ -1171,7 +1207,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
    */
   const ciLanded = (key: string, commit: string): void => {
     const st = state as HostState
-    void serial(key, async () => {
+    void serial(lbl('ci', key), async () => {
       const from = compiledFrom.get(key)
       if (!from || from.head.head.toLowerCase() !== commit) return
       const previous = await st.store.load(key)
@@ -1277,10 +1313,13 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     if (!s) {
       s = createRecompileScheduler(
         (notified) =>
-          serial(key, async () => {
+          serial(lbl('watch', key), async () => {
             // A watcher never makes the first world: no stored world, nothing to refresh.
             const previous = await st.store.load(key)
-            if (!previous) return
+            if (!previous) {
+              if (SRCLAT_ON) hs('H4', { key, why: 'no-previous' })
+              return
+            }
             const cur = latest.get(key) as Latest
             const changed = [...new Set([...(st.carried.get(key) ?? []), ...notified])].sort()
             st.carried.set(key, changed)
@@ -1298,14 +1337,18 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
               missed = true
               return null
             }
+            const tc = SRCLAT_ON ? Date.now() : 0
             const out = await compile(input, withPrescan(depsFor(st, key, cur.snap, cur.head, labelled ? cacheOnly : null), takePrescan(cur.snap.root, false)))
+            if (SRCLAT_ON) hs('H5', { key, ms: Date.now() - tc, changed: srclatList(changed), pay: payIds(out.doc), prevPay: payIds(previous) })
             const from = { snap: cur.snap, head: cur.head, ...planArg(cur.plan) }
             await saveCompiled(st, key, out, from)
+            if (SRCLAT_ON) hs('H6', { key })
             st.checked.add(key)
             st.carried.delete(key)
             if (missed) labelLater(st, key, out.doc, from, out.cache, changed)
           }),
-        deps.debounceMs ?? WATCH_RECOMPILE_MS
+        deps.debounceMs ?? WATCH_RECOMPILE_MS,
+        SRCLAT_ON ? (stage: string, data: unknown) => hs(stage, { key, ...(data as object) }) : undefined
       )
       schedulers.set(key, s)
     }
@@ -1328,7 +1371,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
         return null
       }
       const stop = stopFor(key)
-      return serial(key, async () => {
+      return serial(lbl('compile', key), async () => {
         // Stopped while it waited in the queue: it starts nothing.
         if (stop.stopped()) throw stoppedError()
         // The scans the snapshot just made for this folder, if it made them: then its progress is this run's too, and
@@ -1425,7 +1468,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     // the same store).
     annotate: (projectKey: unknown, itemId: unknown, claim: unknown) => {
       const key = needKey(projectKey)
-      return serial(key, async () => {
+      return serial(lbl('annotate', key), async () => {
         const doc = await st.store.load(key)
         if (!doc || !isStr(itemId) || !hasPart(doc, itemId)) throw new Error(NO_PART)
         // A newer version's world is shown, not changed: an add would rewrite its notes file in this version's shape.
@@ -1441,6 +1484,7 @@ export function createWorldHost(post: (msg: WorldHostResponse) => void, deps: Wo
     notifyChanged: async (projectKey: unknown, snap: GraphSnapshot, head: WorldHead, files: unknown, plan?: unknown) => {
       const key = needKey(projectKey)
       latest.set(key, { snap, head, ...planArg(plan) })
+      if (SRCLAT_ON) hs('H1', { key, files: srclatList(Array.isArray(files) ? files : []), n: snap?.files?.length ?? null, test: !!snap?.files?.some((f) => f.endsWith('index.test.ts')) })
       schedulerFor(st, key).notify(Array.isArray(files) ? files.filter(isStr) : [])
       return true
     },

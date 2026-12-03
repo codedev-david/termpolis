@@ -24,6 +24,7 @@ import { worldFileName } from './worldStore'
 import { createLlmGate, GATE_SETTLE_GRACE_MS, type LlmGate } from './llmGate'
 import { LABEL_ANSWER_LIMIT_MS, LABEL_CALL_TIMEOUT_MS } from './label'
 import { linkedPlanStamp, planStamp } from '../../shared/world/reconcile'
+import { SRCLAT_ON, srclat, srclatList } from '../srclatDiag'
 
 /** PENDING SIGN-OFF (M6): what a call says when the world host exited, did not start or did not answer in time. Which of
  *  them, and the exit code or the call, goes to the log only. */
@@ -395,6 +396,9 @@ export function createWorldClient(
       case 'runs':
         void answerRuns(tr, m.id, m.projectKey, m.source)
         return
+      case 'srclat':
+        if (SRCLAT_ON) srclat('H' + m.stage, m.data, m.at)
+        return
     }
   }
 
@@ -667,20 +671,45 @@ export function createWorldClient(
      * a world since launch, or the host exited) it does nothing, and the next compile catches up.
      */
     notifyChanged(root: string, files: string[]): void {
+      const t0 = SRCLAT_ON ? Date.now() : 0
+      if (SRCLAT_ON) srclat('M4', { root, files: srclatList(files), disposed, host: !!current })
       void (async () => {
-        if (disposed || !current) return
+        if (disposed || !current) {
+          if (SRCLAT_ON) srclat('M4r', { root, why: disposed ? 'disposed' : 'no-host' })
+          return
+        }
         const key = typeof root === 'string' ? graphKeyForRoot(root) : ''
-        if (!key) return
+        if (!key) {
+          if (SRCLAT_ON) srclat('M4r', { root, why: 'no-key' })
+          return
+        }
         if (!known.has(key)) {
-          if (!(await hasStoredWorld(key))) return
+          if (!(await hasStoredWorld(key))) {
+            if (SRCLAT_ON) srclat('M4r', { root, why: 'no-stored-world' })
+            return
+          }
           known.add(key)
         }
         roots.set(key, root)
         // One wait, not three: git is the slow one, and the snapshot and the plan need nothing from it.
         const [snap, head, plan] = await Promise.all([snapshotOf(root), headOf(root), planOf(key)])
         const rel = normaliseFiles(files)
+        if (SRCLAT_ON) srclat('M5', { root, ms: Date.now() - t0, n: snap.files.length, test: snap.files.some((f) => f.endsWith('index.test.ts')), rel: srclatList(rel), head: head?.head ?? null, dirty: head?.dirty ?? null, plan: !!plan })
+        if (SRCLAT_ON) srclat('M6', { root, key })
+        if (SRCLAT_ON) {
+          try {
+            await call('notifyChanged', [key, snap, head, rel.length > 0 ? rel : snap.files, ...(plan ? [plan] : [])])
+            srclat('M7', { root, ok: true, ms: Date.now() - t0 })
+          } catch (e) {
+            srclat('M7', { root, ok: false, ms: Date.now() - t0, msg: e instanceof Error ? e.message : String(e) })
+            throw e
+          }
+          return
+        }
         await call('notifyChanged', [key, snap, head, rel.length > 0 ? rel : snap.files, ...(plan ? [plan] : [])])
-      })().catch(() => undefined)
+      })().catch((e: unknown) => {
+        if (SRCLAT_ON) srclat('M4x', { root, msg: e instanceof Error ? e.message : String(e) })
+      })
     },
     onProgress(cb: (e: WorldProgressEvent) => void): () => void {
       progressSubs.add(cb)
