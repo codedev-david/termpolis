@@ -40,6 +40,23 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
   }
   // done() does not return, so from here node-pty is loaded.
   const say = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+  // OF6D-DIAG (never for main): each answer is followed by a line with its flush time (hw, stamped in the write
+  // callback), the stream's buffered length before/after the write, libuv's write queue after it, the stdout type and
+  // how many asks this helper took between the write and its callback.
+  let taken = 0
+  const pt = { pipe: 1, fs: 2, tty: 3 }[process.stdout._type] || 0
+  const answer = (o) => {
+    const tk0 = taken
+    const wl0 = process.stdout.writableLength
+    let wl1 = -1
+    let wq = -1
+    process.stdout.write(JSON.stringify(o) + '\n', () => {
+      const hw = Date.now()
+      say({ seq: o.seq, w: 1, hw, wl0, wl1, wq, pt, tk: taken - tk0 })
+    })
+    wl1 = process.stdout.writableLength
+    wq = (process.stdout._handle && process.stdout._handle.writeQueueSize) || 0
+  }
   say({ ready: true, self: process.pid })
   let buf = ''
   process.stdin.setEncoding('utf8')
@@ -50,13 +67,14 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
       const [seq, pid] = buf.slice(0, i).trim().split(' ').map((s) => parseInt(s, 10))
       buf = buf.slice(i + 1)
       if (!Number.isInteger(seq)) continue
+      taken++
       // OF6C-DIAG (never for main): the helper's own times, read in and answered.
       const hr = Date.now()
       try {
         const list = native.getConsoleProcessList(pid)
-        say({ seq, self: process.pid, list, hr, hd: Date.now() })
+        answer({ seq, self: process.pid, list, hr, hd: Date.now() })
       } catch (e) {
-        say({ seq, error: String((e && e.message) || e), hr, hd: Date.now() })
+        answer({ seq, error: String((e && e.message) || e), hr, hd: Date.now() })
       }
     }
   })

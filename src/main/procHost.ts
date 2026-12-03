@@ -426,6 +426,37 @@ function consoleListServer(): ConsoleListServer {
 
 /** OF6-DIAG (never for main): when this host was primed, and how many console asks it has had. */
 let of6PrimeAt = 0
+// OF6D-DIAG (never for main): event-loop lag sampler, a chained 10 ms timer; pairs (due, fired) in a ring.
+const of6Lag: number[] = []
+let of6LagDue = 0
+function of6LagTick(): void {
+  of6LagDue = Date.now() + 10
+  setTimeout(() => {
+    of6Lag.push(of6LagDue, Date.now())
+    if (of6Lag.length > 12000) of6Lag.splice(0, 4000)
+    of6LagTick()
+  }, 10).unref?.()
+}
+/** Max lag, lag past one 16 ms Windows timer tick, and raw lag of the samples over [lo, hi]; a pending timer counts as (due, now). */
+function of6LagOver(lo: number, hi: number): Record<string, number> {
+  const pairs = of6Lag.slice()
+  const now = Date.now()
+  if (of6LagDue > 0 && of6LagDue < now) pairs.push(of6LagDue, now)
+  let lagmax = 0
+  let lagcov = 0
+  let lagraw = 0
+  let lagn = 0
+  for (let i = 0; i < pairs.length; i += 2) {
+    const due = pairs[i]
+    const f = pairs[i + 1]
+    if (f < lo || due > hi) continue
+    lagn++
+    lagmax = Math.max(lagmax, f - due)
+    lagcov += Math.max(0, Math.min(f, hi) - Math.max(due + 16, lo))
+    lagraw += Math.max(0, Math.min(f, hi) - Math.max(due, lo))
+  }
+  return { lagmax, lagcov, lagraw, lagn }
+}
 let of6Asks = 0
 
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
@@ -464,6 +495,7 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
   // OF6C-DIAG (never for main): the console-list server's own split of this ask, prefixed s_.
   const st = (out as unknown as { t?: Record<string, number> }).t
   if (st) for (const [k, v] of Object.entries(st)) t['s_' + k] = v
+  if (st && st.hd !== undefined && st.answer !== undefined) Object.assign(t, of6LagOver(st.hd, st.answer))
   return error
     ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error), t }
     : { kind: 'result', id: msg.id, ok: true, stdout, stderr, t }
@@ -562,6 +594,7 @@ if (parentPort) {
   // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
   // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
   lowerHostPriority({ host: 'proc' })
+  of6LagTick() // OF6D-DIAG (never for main)
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on

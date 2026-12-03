@@ -60,7 +60,7 @@ interface Helper {
   /** Let go by this server (stdin ended or killed): its exit is no failure. */
   released: boolean
   gone: boolean
-  lines: Map<number, (line: { error?: string; self?: number; list?: unknown }) => void>
+  lines: Map<number, (line: { error?: string; self?: number; list?: unknown }, arr?: number, pre?: number) => void>
   onGone: Set<() => void>
 }
 
@@ -94,6 +94,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   let mode: ConsoleListMode = deps.mode ?? CONSOLE_LIST_DEFAULT_MODE
   let helper: Helper | null = null
   let seq = 0
+  // OF6D-DIAG (never for main): the helper's follow-up flush line for each answer, by seq.
+  const of6W = new Map<number, (w: Record<string, number>) => void>()
   const failures: number[] = []
   let inARow = 0
   let nextStartAt = 0
@@ -143,13 +145,22 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     let buf = ''
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
+      const arr = Date.now()
       buf += chunk
       let i: number
       while ((i = buf.indexOf('\n')) >= 0) {
         const raw = buf.slice(0, i)
         buf = buf.slice(i + 1)
         let line: { ready?: boolean; seq?: number; error?: string; self?: number; list?: unknown }
+        const pre = Date.now()
         try { line = JSON.parse(raw) } catch { continue }
+        const wl = line as unknown as Record<string, number>
+        if (wl.w === 1 && typeof wl.seq === 'number') {
+          const f = of6W.get(wl.seq)
+          of6W.delete(wl.seq)
+          f?.({ hw: wl.hw, wl0: wl.wl0, wl1: wl.wl1, wq: wl.wq, pt: wl.pt, tk: wl.tk, warr: arr })
+          continue
+        }
         if (line.ready === true && !h.ready) {
           h.ready = true
           clearTimeout(readyTimer)
@@ -157,7 +168,7 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
         } else if (typeof line.seq === 'number') {
           const cb = h.lines.get(line.seq)
           h.lines.delete(line.seq)
-          cb?.(line)
+          cb?.(line, arr, pre)
         }
       }
     })
@@ -205,11 +216,14 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       let onGone!: () => void
       dt.ready = Date.now()
       const answer = new Promise<{ error?: string; self?: number; list?: unknown } | 'gone'>((r) => {
-        h.lines.set(id, (line) => {
+        h.lines.set(id, (line, arr, pre) => {
           dt.answer = Date.now()
+          if (arr !== undefined) { dt.arr = arr; dt.pre = pre as number }
           const l = line as unknown as { hr?: number; hd?: number }
           if (l.hr !== undefined) { dt.hr = l.hr; dt.hd = l.hd as number }
-          r(line)
+          // OF6D-DIAG: hold the answer for its flush line, at most 50 ms (s_answer is already stamped).
+          const wt = setTimeout(() => { of6W.delete(id); dt.hwmiss = 1; r(line) }, 50)
+          of6W.set(id, (w) => { clearTimeout(wt); Object.assign(dt, w); r(line) })
         })
         onGone = () => r('gone')
         h.onGone.add(onGone)
