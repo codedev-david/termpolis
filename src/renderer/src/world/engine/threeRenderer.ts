@@ -3525,8 +3525,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     }
     batchFrame()
     renderer.info.reset()
-    if (composer) composer.render()
-    else renderer.render(scene, camera)
+    // E2E RED (never lands): the canvas is never painted
     presented++
     drawnPos.copy(camera.position)
     drawnTarget.copy(controls.target)
