@@ -481,9 +481,18 @@ describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves no
     let n = 0
     const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((...a: Parameters<typeof realWrite>) =>
       ++n === 2 ? new Promise<void>((r) => { release = () => { release = undefined; r(realWrite(...a)) } }) : realWrite(...a)) as typeof realWrite)
+    // A save looks up its folder's device before it joins its file's queue (persistCodeGraph), so two saves asked for
+    // in one order can join in the other (OF-19). That is forced here: the first save's lookup is held, the second
+    // joins and writes meanwhile, and only then is the first's lookup let go.
+    const held = gate()
+    hang.holdStat = { at: path.join(base, 'proj'), hit: held.hit, release: held.release }
     try {
       const first = persistCodeGraph(key)
+      await held.reached // the first save's device lookup is under way, held
+      hang.holdStat = null
       const second = persistCodeGraph(key) // its write is held
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+      held.open()
       await first
       await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
       const third = persistCodeGraph(key)
