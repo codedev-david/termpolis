@@ -99,6 +99,26 @@ describe('consumePending', () => {
     expect(files()).toEqual([`term-1.${NB}.json`])
   })
 
+  it('PowerShell with the clear skipped (Ctrl+C at the prompt): a claude started by hand gets nothing and the store is unchanged', async () => {
+    // The relay line set $env:TERMPOLIS_RELAY_NONCE; the session claimed its note; Ctrl+C stopped the line before its
+    // Remove-Item, so the variable is still set when the user types `claude` by hand and the hook forwards it again.
+    const snapshot = (): Array<[string, string]> => files().map((f) => [f, readFileSync(join(dir, f), 'utf8')])
+    expect(await consumePending(dir, 'term-1', NA, T0 + 1_000)).not.toBeNull()
+    // 1. nothing pending in the store
+    expect(snapshot()).toEqual([])
+    expect(await consumePending(dir, 'term-1', NA, T0 + 30_000)).toBeNull()
+    expect(snapshot()).toEqual([])
+    // 2. a newer relay is pending for the same terminal: the stale nonce neither takes nor touches it
+    await createPending(dir, { terminalId: 'term-1', note: 'newer', oldSessionId: null }, T0 + 40_000, NB)
+    await createPending(dir, { terminalId: 'term-2', note: 'other pane', oldSessionId: null }, T0 + 40_000, NA)
+    const before = snapshot()
+    expect(before.map(([f]) => f)).toEqual([`term-1.${NB}.json`, `term-2.${NA}.json`].sort())
+    expect(await consumePending(dir, 'term-1', NA, T0 + 41_000)).toBeNull()
+    expect(snapshot()).toEqual(before)
+    // and the newer relay's own session still gets its note
+    expect((await consumePending(dir, 'term-1', NB, T0 + 42_000))?.note).toBe('newer')
+  })
+
   it('gives a stale nonce nothing once a newer relay replaced its unclaimed note', async () => {
     await createPending(dir, { terminalId: 'term-1', note: 'newer', oldSessionId: null }, T0, NB)
     expect(await consumePending(dir, 'term-1', NA, T0)).toBeNull()

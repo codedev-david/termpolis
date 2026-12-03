@@ -968,6 +968,7 @@ describe('client ⇄ host name drift', () => {
       ['memoryActivity', () => c.memoryActivity({ sinceMs: 0 })],
       ['embeddingsReady', () => c.embeddingsReady()],
       ['memorySourceById', () => c.memorySourceById(seed.id)],
+      ['memoryNoteById', () => c.memoryNoteById(seed.id)],
       ['memoryLessons', () => c.memoryLessons(10)],
       ['searchArchive', () => c.searchArchive('probe', 5)],
       ['symbolHistory', () => c.symbolHistory('probe')],

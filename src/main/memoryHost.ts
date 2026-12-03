@@ -32,7 +32,7 @@ import {
   type KeyFileProblem,
   memoryWrite, memorySearch, memoryRelated, memoryLink, memoryGraphQuery, memoryFeedback,
   memoryList, memoryCount, memoryClear, memoryHasHash, memoryStats, memoryDashboardStats,
-  memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryDelete,
+  memoryGraphSample, memoryRecentActivity, embeddingsReady, memorySourceById, memoryNoteById, memoryDelete,
   consolidationCandidates, consolidationSimOf,
   memoryPatchProjects, memoryLessons, memoryPruneCodePath, warmProbeEmbeddings, compactSelfShard,
   weaveCandidates, weaveNeighbours, backfillCodeRefs, symbolHistory, memoryArchive, searchArchive,
@@ -264,7 +264,7 @@ export const HOST_HANDLERS: Record<string, HostHandler> = {
   // reads
   memorySearch, memoryRelated, memoryGraphQuery, memoryList, memoryCount, memoryHasHash,
   memoryStats, memoryDashboardStats, memoryGraphSample, memoryRecentActivity, embeddingsReady,
-  memorySourceById, memoryLessons, searchArchive, symbolHistory, weaveCandidates, weaveNeighbours,
+  memorySourceById, memoryNoteById, memoryLessons, searchArchive, symbolHistory, weaveCandidates, weaveNeighbours,
   consolidationCandidates, vectorRamStats, memoryScrubStats, getSyncStatus, exportMemorySnapshot,
   // the graph — counted in place, so only the tallies cross the wire, never the edge set
   graphStats, graphRelationStats, graphCreatorStats, edgeKeysIncident, exportGraphEdges,

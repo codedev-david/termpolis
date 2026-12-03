@@ -490,6 +490,34 @@ export interface ElisionHealthView {
   agedEarly: { requests: number; stubs: number }
 }
 
+/** AUTORELAY (1.63.6), as main's relayMain.ts answers. */
+export type RelayReady = { ok: true } | { ok: false; reason: 'not-connected' | 'no-hook' }
+export interface RelayCall { at: number | null; context: number; input: number; cacheRead: number; cacheWrite: number; output: number }
+export interface RelayProbe {
+  /** False while the transcript isn't known or wasn't read whole: then it counts as busy. */
+  known: boolean
+  sessionId: string | null
+  /** The context the conversation has reached (tokens). */
+  context: number
+  turnEnded: boolean
+  /** Messages typed ahead and waiting. */
+  queued: number
+  /** Background work still running. */
+  live: Array<{ id: string; kind: string }>
+  busy: boolean
+  firstCalls: RelayCall[]
+  lastCalls: RelayCall[]
+}
+export type RelayPrepareResult =
+  | { ok: true; nonce: string; marker: string }
+  | { ok: false; reason: 'no-note' | 'old-note' | 'memory-unavailable' | 'empty' | 'too-long' | 'bad-terminal' | 'unwritable' }
+export type RelayReceipt =
+  | { state: 'unknown' }
+  | { state: 'waiting' }
+  | { state: 'claimed'; sessionId: string | null }
+  | { state: 'delivered'; sessionId: string }
+  | { state: 'begun'; sessionId: string }
+
 export interface TermpolisAPI {
   /** `accountId`: the account a launch runs on (Settings ▸ Accounts), for the proxy's step-aside. */
   /** `limitWatch`: the terminal is created to launch an agent Termpolis watches for usage limits (the
@@ -699,6 +727,12 @@ export interface TermpolisAPI {
   /** Claude launch primer: writes the recall instruction to a temp file (only
    *  when relevant memory exists) and returns its path for --append-system-prompt-file. */
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => Promise<IpcResponse<{ file: string | null; count: number }>>
+  /** AUTORELAY (1.63.6): the automatic fresh session. Optional: a test's stub may leave them out, and then no relay runs. */
+  relayReady?: (accountId?: string) => Promise<RelayReady>
+  relayBusy?: (terminalId: string) => Promise<RelayProbe>
+  relayPrepare?: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => Promise<RelayPrepareResult>
+  relayReceipt?: (terminalId: string, nonce: string) => Promise<RelayReceipt>
+  relayCancel?: (terminalId: string, reason: string) => Promise<void>
   /** Codex parity: the memory instruction Codex gets at launch via `-c developer_instructions=…`
    *  (never written into the repo), plus pre-approval of any memory tools not yet decided. */
   memoryPrepareCodexContext: (cwd: string, accountId?: string) => Promise<IpcResponse<CodexLaunchContext>>

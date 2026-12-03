@@ -26,6 +26,7 @@ import {
   memoryRelated,
   _resetForTests,
   _setEmbeddingsAvailable,
+  memoryNoteById,
 } from '../../src/main/swarmMemory'
 import { emptyOverlay, applyCorrection, applyOverlayToRecall } from '../../src/main/memoryCorrection'
 import { withoutCandidates } from '../../src/main/lessonSubstance'
@@ -336,5 +337,24 @@ describe("the relay's real case: the old session's handoff is found by the new s
     await relay(spelled, spelled)
     await relay(spelled, undefined)
     await relay(undefined, spelled)
+  })
+})
+
+// 1.63.6 (AUTORELAY): the automatic fresh session reads the handoff note by its id, with no search at all.
+describe('memoryNoteById', () => {
+  it('gives the note of exactly that id, with its time and writer', async () => {
+    const { note, echo } = await handoffAndEcho()
+    const got = memoryNoteById(note)
+    expect(got).toEqual({ content: HANDOFF, ts: expect.any(Number), agentId: 'term-1' })
+    expect(memoryNoteById(echo)?.content).toBe(`assistant: ${note}`)
+  })
+
+  it('gives null for an unknown, empty or deleted id', async () => {
+    const { note } = await handoffAndEcho()
+    expect(memoryNoteById('mem-1-1-abcdef')).toBeNull()
+    expect(memoryNoteById('')).toBeNull()
+    expect(memoryNoteById(7 as unknown as string)).toBeNull()
+    await memoryDelete(note)
+    expect(memoryNoteById(note)).toBeNull()
   })
 })

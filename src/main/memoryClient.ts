@@ -900,6 +900,7 @@ export const routerClassify = (dir: string, text: string): Promise<import('./rou
 export const routerLearn = (dir: string, text: string, label: string): Promise<boolean> => call('routerLearn', [dir, text, label])
 export const routerWarm = (dir: string): Promise<boolean> => call('routerWarm', [dir])
 export const memorySourceById = (id: string): Promise<string | undefined> => call('memorySourceById', [id])
+export const memoryNoteById = (id: string): Promise<{ content: string; ts: number; agentId: string } | null> => call('memoryNoteById', [id])
 export const memoryDelete = (id: string, opts?: { keepContentHash?: boolean }): Promise<void> =>
   call('memoryDelete', opts ? [id, opts] : [id])
 export const memoryArchive = (id: string): Promise<void> => call('memoryArchive', [id])

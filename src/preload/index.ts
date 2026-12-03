@@ -288,6 +288,12 @@ const api: TermpolisAPI = {
   brainImport: () => ipcRenderer.invoke('brain:import'),
   memoryBuildPrimer: (query: string, limit?: number, cwd?: string) => ipcRenderer.invoke('memory:build-primer', { query, limit, cwd }),
   memoryPreparePrimerFile: (query: string, cwd?: string, accountId?: string) => ipcRenderer.invoke('memory:prepare-primer-file', { query, cwd, accountId }),
+  // AUTORELAY (1.63.6): the automatic fresh session (main/relayMain.ts).
+  relayReady: (accountId?: string) => ipcRenderer.invoke('relay:ready', accountId),
+  relayBusy: (terminalId: string) => ipcRenderer.invoke('relay:busy', terminalId),
+  relayPrepare: (terminalId: string, memoryId: string, oldSessionId: string | null, askedAt: number) => ipcRenderer.invoke('relay:prepare', terminalId, memoryId, oldSessionId, askedAt),
+  relayReceipt: (terminalId: string, nonce: string) => ipcRenderer.invoke('relay:receipt', terminalId, nonce),
+  relayCancel: (terminalId: string, reason: string) => ipcRenderer.invoke('relay:cancel', terminalId, reason),
   memoryPrepareCodexContext: (cwd: string, accountId?: string) =>
     ipcRenderer.invoke('memory:prepare-codex-context', { cwd, ...(accountId ? { accountId } : {}) }),
   // Agent integration: consent-gated writes into Claude Code / Codex / Gemini configs.
