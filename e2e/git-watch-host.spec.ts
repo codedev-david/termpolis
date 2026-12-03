@@ -53,6 +53,10 @@ type Rec = {
   sends: Array<[number, string]>
   /** [performance.now(), cwd] per git:change-counts request: only the sidebar git dot asks for it (the rail reads git:changes). */
   counts: Array<[number, string]>
+  /** [performance.now(), cwd] per git:unwatch request. */
+  unwatch: Array<[number, string]>
+  /** [performance.now(), channel] per message or request from the renderer (git:change-counts aside), to name what led to a read. */
+  ipc: Array<[number, string]>
 }
 type HostRec = {
   attributed: boolean
@@ -82,7 +86,7 @@ type Glob = { __gwRec?: Rec; __gwCold?: ReturnType<typeof setInterval>; __gwHold
 async function record(app: ElectronApplication, coldFile?: string): Promise<void> {
   await app.evaluate(({ ipcMain, BrowserWindow }, [cold, everyMs]) => {
     const g = globalThis as unknown as Glob
-    const rec: Rec = { watch: [], sends: [], counts: [] }
+    const rec: Rec = { watch: [], sends: [], counts: [], unwatch: [], ipc: [] }
     g.__gwRec = rec
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents
@@ -94,6 +98,24 @@ async function record(app: ElectronApplication, coldFile?: string): Promise<void
     }
     type Handler = (...a: unknown[]) => unknown
     const handlers = (ipcMain as unknown as { _invokeHandlers?: Map<string, Handler> })._invokeHandlers
+    const ipcLog = (ch: string): void => {
+      if (ch !== 'git:change-counts') rec.ipc.push([performance.now(), ch])
+    }
+    if (handlers) {
+      for (const [ch, h] of [...handlers]) handlers.set(ch, (...a: unknown[]) => { ipcLog(ch); return h(...a) })
+    }
+    const emit = ipcMain.emit.bind(ipcMain)
+    ipcMain.emit = ((ch: string | symbol, ...a: unknown[]) => {
+      if (typeof ch === 'string') ipcLog(ch)
+      return emit(ch, ...a)
+    }) as typeof ipcMain.emit
+    const unwatch = handlers?.get('git:unwatch')
+    if (handlers && unwatch) {
+      handlers.set('git:unwatch', (...a: unknown[]) => {
+        rec.unwatch.push([performance.now(), String((a[1] as { cwd?: unknown } | undefined)?.cwd)])
+        return unwatch(...a)
+      })
+    }
     const watch = handlers?.get('git:watch')
     if (handlers && watch) {
       handlers.set('git:watch', (...a: unknown[]) => {
@@ -179,6 +201,26 @@ const releaseHeld = (app: ElectronApplication): Promise<{ n: number; at: number 
 /** A git:change-counts read the git dot made because of a git:tree-changed lands this soon after it (renderer
  *  listener to IPC, no timer in between); its own poll is 15 s, so one inside this window is not a coincidence. */
 const DOT_READ_MS = 1000
+/** The dot's timer poll (gitCountsCache COUNTS_POLL_MS); its first tick comes within ~1 s of the dot subscribing. */
+const DOT_POLL_MS = 15000
+
+/** Names what led to the dot's read at `t` of `cwd`, from main's record: a resubscribe (git:watch of that cwd just
+ *  before; the dot reads at once on subscribing), a git:tree-changed let through just before, its timer poll (15 s
+ *  after its last read, or the first tick after subscribing), or other. Each with the gaps and the renderer's
+ *  channels in the second before, so an "other" can be traced. */
+function readTrigger(rec: Rec, t: number, cwd: string, tag: string): string {
+  const gap = (xs: Array<[number, string]>, keep: (c: string) => boolean): number =>
+    xs.reduce((m, [x, c]) => (x < t && keep(c) ? Math.min(m, t - x) : m), Number.POSITIVE_INFINITY)
+  const w = gap(rec.watch, (c) => c === cwd)
+  const u = gap(rec.unwatch, (c) => c === cwd)
+  const s = gap(rec.sends, (r) => r.includes(tag))
+  const p = gap(rec.counts, (c) => c === cwd)
+  const label =
+    w < 250 ? 'resubscribe' : s < DOT_READ_MS ? 'tree-changed' : Math.abs(p - DOT_POLL_MS) < 1200 || (w >= 250 && w < 1300) ? 'poll' : 'other'
+  const f = (x: number): string => (Number.isFinite(x) ? x.toFixed(0) : '-')
+  const chans = [...new Set(rec.ipc.filter(([x]) => x < t && t - x < 1000).map(([, ch]) => ch))].slice(0, 12)
+  return `${label} (last read ${f(p)}, watch ${f(w)}, unwatch ${f(u)}, tree-changed ${f(s)} ms before; ipc ${chans.join(',') || 'none'})`
+}
 
 const pct = (xs: number[], p: number): number => {
   const s = [...xs].sort((a, b) => a - b)
@@ -395,14 +437,28 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     await expect.poll(async () => (await heldSends(app!)).filter(([t]) => t >= crash.at).length, { timeout: CRASH_RAIL_MS }).toBeGreaterThan(0)
     const held = (await heldSends(app)).filter(([t]) => t >= crash.at)
     const dotAtRelease = await dot.getAttribute('title')
-    // The dot may already show the write from a read of its own (logged, so it is visible why): the dot's assertion is
-    // therefore on the read the released git:tree-changed makes it do, not only on what it shows.
-    const dotReadsHeld = (await take(app)).counts.filter(([t, c]) => t >= crash.at && c.includes(tag)).map(([t]) => (t - crash.at).toFixed(0))
+    // The dot may already show the write from a read of its own (logged with what led to each, so it is visible why):
+    // the dot's assertion is therefore on the read the released git:tree-changed makes it do, not only on what it shows.
     const release = await releaseHeld(app)
     const dotReadAfter = async (): Promise<[number, string] | undefined> =>
       (await take(app!)).counts.find(([t, c]) => t >= release.at && c.includes(tag))
-    await expect.poll(dotReadAfter, { timeout: CRASH_RAIL_MS }).toBeDefined()
-    const dotRead = (await dotReadAfter())!
+    // Waited for here, but judged only at the DOT_READ_MS bar below, after the log.
+    const readBy = Date.now() + CRASH_RAIL_MS
+    let dotRead = await dotReadAfter()
+    while (!dotRead && Date.now() < readBy) {
+      await page.waitForTimeout(50)
+      dotRead = await dotReadAfter()
+    }
+    const dotReadMs = dotRead ? dotRead[0] - release.at : Number.POSITIVE_INFINITY
+    const all = await take(app)
+    const dotReadsHeld = all.counts
+      .filter(([t, c]) => t >= crash.at && t < release.at && c.includes(tag))
+      .map(([t, c]) => `+${(t - crash.at).toFixed(0)} ${readTrigger(all, t, c, tag)}`)
+    const dotWatches = [...all.watch.map(([t, c]) => ['watch', t, c] as const), ...all.unwatch.map(([t, c]) => ['unwatch', t, c] as const)]
+      .filter(([, t, c]) => t >= crash.at && c.includes(tag))
+      .sort((a, b) => a[1] - b[1])
+      .map(([k, t, c]) => `${k} +${(t - crash.at).toFixed(0)} ${c.slice(c.indexOf(tag))}`)
+    const dotReadWhy = dotRead ? readTrigger(all, dotRead[0], dotRead[1], tag) : 'none'
     await expect(dot).toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
     const dotMs = Date.now() - killedAt
     await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)
@@ -420,7 +476,8 @@ test('git watch host: when the rail reads a write before the new host is ready, 
       `GITWATCH-POLLFIRST ${process.platform}: rail showed the write ${railMs} ms after the kill (host up then: ${upAtRail}, ` +
         `git:tree-changed delivered before it ${deliveredAtRail}); main sent git:tree-changed ${(held[0][0] - crash.at).toFixed(1)} ms ` +
         `after the kill (${held.length} held, ${release.n} released); dot before release "${dotAtRelease}" (its reads while held, ms after the kill: ` +
-        `${dotReadsHeld.join(' ') || 'none'}), read again ${(dotRead[0] - release.at).toFixed(1)} ms after the release, showed the write ${dotMs} ms ` +
+        `${dotReadsHeld.join(' | ') || 'none'}; git:watch/unwatch of the repository since the kill: ${dotWatches.join(' | ') || 'none'}), ` +
+        `read again ${dotReadMs.toFixed(1)} ms after the release [${dotReadWhy}], showed the write ${dotMs} ms ` +
         `after the kill; host pid ${before.rec?.pid} -> ${after.rec?.pid}; spawns ${after.stats?.spawns}, exits ${after.stats?.exits}; ` +
         `new host registry handles ${mine.length}, never closed ${open.length}`,
     )
@@ -428,7 +485,7 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     expect(deliveredAtRail, 'the rail showed the write from its own read: nothing from main had reached the renderer').toBe(0)
     expect(railMs, `the write reached the rail within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(held[0][0] - crash.at, `main sent git:tree-changed within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
-    expect(dotRead[0] - release.at, `the released git:tree-changed made the dot read again within ${DOT_READ_MS} ms`).toBeLessThan(DOT_READ_MS)
+    expect(dotReadMs, `the released git:tree-changed made the dot read again within ${DOT_READ_MS} ms`).toBeLessThan(DOT_READ_MS)
     expect(dotMs, `the write reached the git dot within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(after.stats!.spawns, 'one new host').toBe(2)
     expect(after.stats!.exits).toBe(1)
