@@ -39,6 +39,12 @@ const REMOUNT_AFTER = 4
 const KEY_GAP_MS = 30
 /** The fewest keys that must reach the terminal for the p95 to count. */
 const MIN_SAMPLES = 20
+/**
+ * SABOTAGE (WINECHO fix X, diag branch only, never lands): each plain letter typed into a terminal is held back for
+ * this long and then sent to the shell, so its echo comes about this much late. Test-only: the page's own keydown is
+ * stopped and the key written with the app's ordinary terminal write; nothing in src/ changes. 0 turns it off.
+ */
+const SABOTAGE_ECHO_DELAY_MS = Number(process.env.TERMPOLIS_E2E_SABOTAGE_ECHO_DELAY_MS ?? 100)
 
 let app: ElectronApplication
 let page: Page
@@ -149,6 +155,24 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     }
     poll()
   })
+
+  // SABOTAGE: registered after the stamping listener above (same target and phase, so it runs second), it stops
+  // each letter before xterm sees it and writes it to the terminal's shell SABOTAGE_ECHO_DELAY_MS later, in order.
+  if (SABOTAGE_ECHO_DELAY_MS > 0) {
+    await page.evaluate((delay) => {
+      type Api = { termpolis: { writeToTerminal: (id: string, data: string) => void } }
+      window.addEventListener('keydown', (e) => {
+        if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
+        const id = e.target instanceof Element ? e.target.closest('[data-terminal-id]')?.getAttribute('data-terminal-id') : null
+        if (!id) return
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        const key = e.key
+        setTimeout(() => { (window as unknown as Api).termpolis.writeToTerminal(id, key) }, delay)
+      }, true)
+    }, SABOTAGE_ECHO_DELAY_MS)
+    console.log(`[typing while the probe is pending] SABOTAGE echo delayed ${SABOTAGE_ECHO_DELAY_MS} ms per key`)
+  }
 
   // The keys are sent on a timer without waiting for the page to take each one, as a person types: a page frozen
   // meanwhile takes them late, and their timeStamps say when they were sent.
