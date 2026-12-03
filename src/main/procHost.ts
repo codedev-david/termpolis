@@ -593,6 +593,7 @@ if (parentPort) {
   // another process's, never main's). Inside this block, so main and the unit suite never run it.
   hostRole = procHostRoleFromArgv(process.argv)
   bootProcHostPriority(hostRole)
+  if (hostRole === 'ask') { try { parentPort.postMessage({ kind: 'of6t' } as unknown as ProcResult) } catch { /* measure only, never for main */ } }
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on

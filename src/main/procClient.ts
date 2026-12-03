@@ -242,13 +242,27 @@ function onHostExit(ch: Channel, host: ProcTransport, code: number): void {
   ch.restartTimes.push(now)
 }
 
+/** OF6T (measure only, never for main): the ask host's start events on main's performance clock, first time each. */
+function of6tMark(ev: string): void {
+  try {
+    const g = globalThis as unknown as { __of6tAsk?: Record<string, number> }
+    const m = g.__of6tAsk ?? (g.__of6tAsk = {})
+    if (!(ev in m)) m[ev] = Math.round(globalThis.performance.now() * 1000) / 1000
+  } catch { /* measure only */ }
+}
+
 function ensureTransport(ch: Channel): ProcTransport | null {
   if (ch.disabled) return null
   if (ch.transport) return ch.transport
   if (!spawner) return null
   try {
+    if (ch.role === 'ask') of6tMark('fork') // OF6T (measure only, never for main)
     const t = spawner(ch.role)
     t.onMessage((msg) => {
+      if (ch.role === 'ask') { // OF6T (measure only, never for main)
+        if ((msg as unknown as { kind?: string } | undefined)?.kind === 'of6t') { of6tMark('hostUp'); return }
+        if (msg?.kind === 'result') of6tMark('firstResult')
+      }
       if (msg?.kind === 'tree') {
         if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
           const g: TrackedGroup = { pid: msg.pid, host: t }
@@ -287,6 +301,7 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
   if (signal?.aborted) return { stdout: '', stderr: '', error: serializeProcError(cancelledError()) }
   const ch = channels[procRouteOf(req)]
   const t = ensureTransport(ch)
+  if (req.kind === 'exec' && req.opts?.consoleList) of6tMark(req.opts.consoleList + 'Sent') // OF6T (measure only, never for main)
   if (!t) {
     // No host: do it here. This is the fallback, taken only while the host is down or after it has used up
     // its restart budget: it exists so the app degrades to "as slow as v1.47" rather than to "git does not
