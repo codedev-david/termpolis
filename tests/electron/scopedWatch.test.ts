@@ -1118,3 +1118,81 @@ describe('scopedTriggerWatch', () => {
     h.close()
   })
 })
+
+// GITUNWATCH: on macOS every directory watch is an FSEvents path, and closing one waits on the main thread
+// while the process-wide stream is rebuilt over every path still watched. Closing a scoped watch's handles
+// in one call stacked those waits into one 10-36 ms block per pane remount. detach() hands the handles back
+// as one closer each, so a caller can close them on separate event-loop turns.
+describe('detach (GITUNWATCH)', () => {
+  type Detachable = { detach?: () => Array<() => void> }
+  const detachOf = (h: unknown): (() => Array<() => void>) => {
+    const d = (h as Detachable).detach
+    expect(typeof d, 'a scoped watch can be detached').toBe('function')
+    return d!.bind(h)
+  }
+
+  it('closes nothing itself and returns one closer per OS handle, each closing exactly its own handle once', async () => {
+    const w = world({ [ROOT]: ['src', 'docs'], [sub('src')]: [], [sub('docs')]: [] })
+    await settle()
+    expect(w.opened).toHaveLength(3)
+    const closers = detachOf(w.handle)()
+    expect(w.opened.map((o) => o.closed), 'nothing closed by detach itself').toEqual([0, 0, 0])
+    expect(closers).toHaveLength(3)
+    closers[0]()
+    expect(w.opened.map((o) => o.closed).reduce((a, b) => a + b), 'one closer closes one handle').toBe(1)
+    for (const c of closers.slice(1)) c()
+    expect(w.opened.map((o) => o.closed)).toEqual([1, 1, 1])
+    w.handle.close()
+    expect(w.opened.map((o) => o.closed), 'close() after detach closes nothing twice').toEqual([1, 1, 1])
+    expect(w.handle.subscriptions).toBe(0)
+  })
+
+  it('is closed from the moment it is detached: no event reaches the listener and no new directory is subscribed', async () => {
+    const dirs: Record<string, string[]> = { [ROOT]: ['src'], [sub('src')]: [] }
+    const w = world(dirs)
+    await settle()
+    detachOf(w.handle)()
+    dirs[ROOT] = ['src', 'lib']
+    dirs[sub('lib')] = []
+    w.at('.')[0].listener('rename', 'lib')
+    w.at('src')[0].listener('change', 'a.ts')
+    await settle()
+    expect(w.events).toEqual([])
+    expect(w.paths(), 'no handle opened after detach').toEqual(['.', 'src'])
+  })
+
+  it('a second detach, or a detach after close, returns nothing to close', async () => {
+    const w = world({ [ROOT]: ['src'], [sub('src')]: [] })
+    await settle()
+    const d = detachOf(w.handle)
+    expect(d()).toHaveLength(2)
+    expect(d()).toEqual([])
+    const v = world({ [ROOT]: [] })
+    await settle()
+    v.handle.close()
+    expect(detachOf(v.handle)()).toEqual([])
+  })
+
+  it('a watch that fell back to one recursive handle detaches to that one handle', async () => {
+    const w = world({ [ROOT]: ['a', 'b', 'c'], [sub('a')]: [], [sub('b')]: [], [sub('c')]: [] }, { maxSubscriptions: 1 })
+    await settle()
+    expect(w.handle.fellBack).toBe(true)
+    const live = w.open()
+    const closers = detachOf(w.handle)()
+    expect(closers).toHaveLength(live.length)
+    for (const c of closers) c()
+    expect(w.open()).toEqual([])
+    expect(live.every((o) => o.closed === 1)).toBe(true)
+  })
+
+  it('a closer whose handle throws on close (its directory is gone) does not throw', async () => {
+    let closes = 0
+    const fsWatch: ScopedFsWatchFn = () => ({ close() { closes++; throw new Error('EPERM') } })
+    const h = scopedRecursiveWatch(fsWatch, ROOT, () => {}, { listDirs: async () => [], statDir: async () => null, yieldToLoop: async () => {} })
+    await settle()
+    const closers = detachOf(h)()
+    expect(closers).toHaveLength(1)
+    expect(() => closers[0]()).not.toThrow()
+    expect(closes).toBe(1)
+  })
+})
