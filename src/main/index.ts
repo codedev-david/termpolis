@@ -746,7 +746,7 @@ const MAX_MCP_TERMINALS = 8 // Cap concurrent swarm agent terminals to limit mem
 import { isAgentBinary, sanitizeAgentCommand } from './agentCommandSanitizer'
 import { getAgentExtraPaths, getAgentExtraPathsAsync, getExtendedPath, primeInteractiveShellPath } from './agentPaths'
 import { safeGitAsync, isValidGitRef, parseSafeCommand, runSafeCommandAsync } from './gitCommand'
-import { setProcSpawner, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
+import { setProcSpawner, startProcAskHost, execShellOffThread, execCaptureOffThread, shutdownProcHost, endProcHostGroupsNow } from './procClient'
 import { createTerminalTreeKiller, setTerminalTreeKiller } from './terminalTreeKill'
 import { createProcHostTransport } from './procHostTransport'
 import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, onPtyHostReady, onPtyHostDown, onPtyHostInput, ptyHostRouted, ptyHostSync } from './ptyHostClient'
@@ -4597,8 +4597,9 @@ if (!gotTheLock) {
     // status bar and the Changes rail, `where`/`which` for agent detection, the login-shell PATH
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
     // the thread that calls it, and this thread is the one pumping every PTY; that is where the ten
-    // seconds of typing lag came from. See procHost.ts for the measurements.
-    setProcSpawner(() => createProcHostTransport())
+    // seconds of typing lag came from. See procHost.ts for the measurements. Two hosts from one file: the background
+    // host, lowered, for all of that, and (Windows) the ask host, at normal, for the console-list helper alone.
+    setProcSpawner((role) => createProcHostTransport(role))
     // Closing a terminal ends the process tree under its shell too (terminalTreeKill.ts): on Windows a taskkill /T
     // the proc host runs, on macOS and Linux the shell's process group. Quit keeps its own path (killAll).
     setTerminalTreeKiller(createTerminalTreeKiller())
@@ -4622,9 +4623,6 @@ if (!gotTheLock) {
     // asking it there means three CreateProcess calls on the main thread while the user waits for
     // the terminal to open. Answered here instead, long before the first terminal.
     void primeBundledToolsCheck()
-    // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
-    // and the first close of a terminal make no file call on this thread.
-    void primeShellAlone().catch(() => { /* the first ask finds out */ })
     // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
     // reads them from memory instead of probing the disk on the main thread.
     void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
@@ -4641,6 +4639,17 @@ if (!gotTheLock) {
     // Before the window, so the first terminal it opens already has SUDO_ASKPASS (sudoAskpass.ts).
     installSudoAskpass(app.getPath('userData'))
     createWindow()
+    // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
+    // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
+    // then node-pty's folder and the console-list helper script, found and written, and that host's kept helper started,
+    // so the first submit and the first close of a terminal make no file call on this thread. If the window never loads,
+    // the first ask starts both.
+    if (process.platform === 'win32') {
+      mainWindow?.webContents?.once?.('did-finish-load', () => {
+        startProcAskHost()
+        void primeShellAlone().catch(() => { /* the first ask finds out */ })
+      })
+    }
     // A Termpolis started with no_new_privs can't run sudo in any of its terminals (noNewPrivs.ts).
     // Never under test: its Restart button relaunches whatever process is running.
     if (process.env.NODE_ENV !== 'test') {

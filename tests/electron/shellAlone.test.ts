@@ -81,7 +81,9 @@ describe('shellAlone on Windows', () => {
       expect(await shellAlone(SHELL, POWERSHELL, 'win32')).toBe(true)
       const [, args, opts] = h.exec.mock.calls[0]
       expect(args).toHaveLength(3)
-      expect(opts).not.toHaveProperty('consoleList')
+      // Marked 'once', not unmarked: it still goes to the host that serves console asks (procHost.procRouteOf), never to
+      // the lowered background host, and that host runs the helper once instead of from its kept helper.
+      expect(opts.consoleList).toBe('once')
     } finally {
       delete process.env[CONSOLE_LIST_KEPT_ENV]
     }
