@@ -196,8 +196,15 @@ vi.mock('../../src/main/binPath', async (importOriginal) => {
   }
 })
 
-// The REAL git watcher registry, except that it refuses one root, so the cwd table's failure report in index.ts
-// (console.warn) can be seen: a registry failure must be heard, never swallowed (GITUNWATCH).
+// The git watch host (GITUNWATCH), run in this process over the mocked fs (tests/helpers/fakeWatchHost.ts): main
+// opens no watch itself, the host does, through the real registry.
+vi.mock('../../src/main/watchHostTransport', async () => {
+  const { createInProcessWatchHostTransport } = await import('../helpers/fakeWatchHost')
+  return { createWatchHostTransport: () => createInProcessWatchHostTransport() }
+})
+
+// The REAL git watcher registry (in the host), except that it refuses one root, so the host's failure report can be
+// seen on main's console: a registry failure must be heard, never swallowed (GITUNWATCH).
 vi.mock('../../src/main/gitWatcher', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/main/gitWatcher')>()
   return {
@@ -2068,16 +2075,18 @@ describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
     expect(opened.map((w) => w.close.mock.calls.length), 'closed later, each exactly once').toEqual([1, 1])
   })
 
-  it('a registry that refuses a root is reported on the console, and git:watch answers null with nothing held', async () => {
+  it('a host registry that refuses a root is reported on the main console; main still holds the ref it was given', async () => {
+    // Main counts the roots and the host opens them (watchClient.ts): a root the host could not open is still held by
+    // main (a restarted host is given it again), and the renderer's poll covers it meanwhile.
     gitAsync((argv) => (argv[0] === 'rev-parse' ? '/add-refused\n' : ''))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const w = await invoke('git:watch', { cwd: '/add-refused' })
       expect(w.success).toBe(true)
-      expect(w.data).toBeNull()
+      expect(w.data).toBe('/add-refused')
       expect(warn.mock.calls.map((c) => c[0])).toContain('git watch: add /add-refused failed (add refused)')
       const u = await invoke('git:unwatch', { cwd: '/add-refused' })
-      expect(u.data, 'the refused watch holds nothing').toBeNull()
+      expect(u.data, 'the ref main held is given back').toBe('/add-refused')
     } finally {
       warn.mockRestore()
     }

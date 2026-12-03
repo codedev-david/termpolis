@@ -95,6 +95,10 @@ export default defineConfig({
           // Lumopolis world compiler, forked lazily by world/worldClient.ts so a
           // big compile never blocks main. It must not import electron.
           worldHost: resolve(__dirname, 'src/main/world/worldHost.ts'),
+          // GITUNWATCH: the git watch host, forked by watchClient.ts on the first git:watch. On macOS closing a watch
+          // rebuilds the process's FSEvents stream on the closing thread, so the git registry's watches live here, off
+          // main. It must not import electron.
+          watchHost: resolve(__dirname, 'src/main/watchHost.ts'),
         },
       },
     },

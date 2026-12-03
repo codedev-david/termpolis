@@ -1,0 +1,260 @@
+/**
+ * GITUNWATCH v2: the git watch host (src/main/watchHost.ts) delivers a repository's changes as fast as main did, and
+ * survives its own crash.
+ *
+ * The git registry's OS watches run in a utilityProcess, so every change now takes one hop more (host to main) and the
+ * first watch waits for the host to start. Two tests, timed in MAIN (performance.now, patched here, never in the
+ * product): from the request or the write to main's webContents.send of git:tree-changed, the moment the renderer is
+ * told.
+ *   1. Cold start and latency (runs on any build; on the base build, with the registry still in main, it is the
+ *      in-process baseline the pre-registered bound is scored against):
+ *      - cold start: from the first git:watch of the repository to the first git:tree-changed for it, with a file of
+ *        the repository written every 100 ms (the host is forked at the first watch);
+ *      - latency: LAT_SAMPLES writes, each once the repository has been quiet LAT_QUIET_MS (past the 2 s repaint
+ *        throttle, so each is a leading-edge change), each to its git:tree-changed.
+ *      Logged as GITWATCH-LAT with the host's boot time and resident set.
+ *   2. Crash (skipped on a build without the host's test seam): the host is killed (its own child handle, as a crash
+ *      would end it) and a file is written at once. Main forks a new host, gives it back every repository it holds
+ *      and tells the renderer each may have changed, so the file reaches the open Changes rail within CRASH_RAIL_MS
+ *      (its timer poll is 15 s: only the watch path is that fast). The new host lets every watch go when the rail and
+ *      the terminal are closed (the leak check, on the new host's own recorder).
+ */
+import path from 'path'
+import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { quitApp, ensureE2eBuild } from './helpers/launch'
+import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
+
+const LAT_SAMPLES = 12
+/** Past the 2 s repaint throttle (WATCH_MIN_INTERVAL_MS) since the repository's last git:tree-changed. */
+const LAT_QUIET_MS = 2600
+/** Cold start writes: one every this many ms until the first git:tree-changed. */
+const COLD_WRITE_MS = 100
+const CRASH_RAIL_MS = 5000
+/** Past the release grace (2 s) and the turns it takes to close a released repository. */
+const AFTER_CLOSE_MS = 4000
+
+type Rec = {
+  /** [performance.now(), cwd] per git:watch request. */
+  watch: Array<[number, string]>
+  /** [performance.now(), root] per git:tree-changed main sent (once per change, not per window). */
+  sends: Array<[number, string]>
+}
+type HostRec = {
+  attributed: boolean
+  pid: number
+  watchers: Array<{ path: string; closes: number; git: boolean }>
+}
+type Stats = {
+  spawns: number
+  exits: number
+  stopped: boolean
+  up: boolean
+  lastSpawnAt: number | null
+  lastReadyAt: number | null
+  bootMs: number | null
+  rss: number | null
+}
+type Seam = { stats(): Stats; probe(): Promise<HostRec | null>; kill(): boolean }
+type Glob = { __gwRec?: Rec; __gwCold?: ReturnType<typeof setInterval>; __termpolisWatchHost?: Seam }
+
+/** Records git:watch requests and git:tree-changed sends in main; with `coldFile`, writes it every COLD_WRITE_MS. */
+async function record(app: ElectronApplication, coldFile?: string): Promise<void> {
+  await app.evaluate(({ ipcMain, BrowserWindow }, [cold, everyMs]) => {
+    const g = globalThis as unknown as Glob
+    const rec: Rec = { watch: [], sends: [] }
+    g.__gwRec = rec
+    for (const win of BrowserWindow.getAllWindows()) {
+      const wc = win.webContents
+      const send = wc.send.bind(wc)
+      wc.send = (channel: string, ...args: unknown[]) => {
+        if (channel === 'git:tree-changed') rec.sends.push([performance.now(), String((args[0] as { root?: unknown } | undefined)?.root)])
+        return send(channel, ...args)
+      }
+    }
+    type Handler = (...a: unknown[]) => unknown
+    const handlers = (ipcMain as unknown as { _invokeHandlers?: Map<string, Handler> })._invokeHandlers
+    const watch = handlers?.get('git:watch')
+    if (handlers && watch) {
+      handlers.set('git:watch', (...a: unknown[]) => {
+        rec.watch.push([performance.now(), String((a[1] as { cwd?: unknown } | undefined)?.cwd)])
+        return watch(...a)
+      })
+    }
+    if (cold) {
+      const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+      let n = 0
+      g.__gwCold = setInterval(() => { try { fsm.writeFileSync(cold, `cold ${n++}\n`) } catch { /* the test ends it */ } }, everyMs as number)
+    }
+  }, [coldFile ?? '', COLD_WRITE_MS] as const)
+}
+
+const take = (app: ElectronApplication): Promise<Rec> =>
+  app.evaluate(() => JSON.parse(JSON.stringify((globalThis as unknown as Glob).__gwRec)) as Rec)
+
+/** The host's client counters and its recorder's record; nulls on a build without the host's test seam. */
+const takeHost = (app: ElectronApplication): Promise<{ stats: Stats | null; rec: HostRec | null }> =>
+  app.evaluate(async () => {
+    const seam = (globalThis as unknown as Glob).__termpolisWatchHost
+    if (!seam) return { stats: null, rec: null }
+    return JSON.parse(JSON.stringify({ stats: seam.stats(), rec: await seam.probe() }))
+  })
+
+/** Writes `file` in main and answers main's performance.now() just before. */
+const writeInMain = (app: ElectronApplication, file: string, text: string): Promise<number> =>
+  app.evaluate((_e, [f, t]) => {
+    const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+    const at = performance.now()
+    fsm.writeFileSync(f, t)
+    return at
+  }, [file, text] as const)
+
+const nowInMain = (app: ElectronApplication): Promise<number> => app.evaluate(() => performance.now())
+
+const pct = (xs: number[], p: number): number => {
+  const s = [...xs].sort((a, b) => a - b)
+  return s.length ? s[Math.max(0, Math.ceil(p * s.length) - 1)] : NaN
+}
+
+/** Waits until the repository has had no git:tree-changed for LAT_QUIET_MS (none at all counts as quiet). */
+async function quiet(app: ElectronApplication, tag: string): Promise<void> {
+  await expect.poll(async () => {
+    const r = await take(app)
+    const last = r.sends.filter(([, root]) => root.includes(tag)).pop()
+    return last ? (await nowInMain(app)) - last[0] : Infinity
+  }, { timeout: 30_000, intervals: [200] }).toBeGreaterThanOrEqual(LAT_QUIET_MS)
+}
+
+test('git watch host: the first change and each later change reach main as fast as with the registry in main', async () => {
+  test.setTimeout(180_000)
+  ensureE2eBuild()
+  const project = makeRepo('gwhost', PROJECT_FILES)
+  const tag = path.basename(project)
+  const src = path.join(project, 'src')
+  let app: ElectronApplication | null = null
+  let userDataDir: string | undefined
+  try {
+    const launched = await launchWorldApp()
+    app = launched.app
+    userDataDir = launched.userDataDir
+    const page: Page = launched.page
+    await record(app, path.join(src, 'gw-cold.txt'))
+
+    // Cold start: the terminal's sidebar dot is the repository's first watch.
+    await createTerminal(page, 'GwHost', src)
+    await expect.poll(async () => (await take(app!)).sends.some(([, root]) => root.includes(tag)), { timeout: 30_000 }).toBe(true)
+    await app.evaluate(() => clearInterval((globalThis as unknown as Glob).__gwCold))
+    const r0 = await take(app)
+    const firstWatch = r0.watch.find(([, c]) => c.includes(tag))
+    const firstSend = r0.sends.find(([, root]) => root.includes(tag))
+    expect(firstWatch, 'the terminal asked main to watch its repository').toBeDefined()
+    const cold = firstSend![0] - firstWatch![0]
+
+    // Latency: one write per quiet window.
+    const lat: number[] = []
+    for (let i = 0; i < LAT_SAMPLES; i++) {
+      await quiet(app, tag)
+      const at = await writeInMain(app, path.join(src, 'gw-lat.txt'), `sample ${i}\n`)
+      await expect.poll(async () => (await take(app!)).sends.some(([t, root]) => t >= at && root.includes(tag)), { timeout: 10_000, intervals: [50] }).toBe(true)
+      const sent = (await take(app)).sends.find(([t, root]) => t >= at && root.includes(tag))!
+      lat.push(sent[0] - at)
+    }
+
+    const { stats } = await takeHost(app)
+    const boot = stats && stats.lastReadyAt !== null && stats.lastSpawnAt !== null ? stats.lastReadyAt - stats.lastSpawnAt : null
+    console.log(
+      `GITWATCH-LAT ${process.platform}: host=${stats ? 'yes' : 'no (registry in main)'}; cold ${cold.toFixed(1)} ms ` +
+        `(first git:watch to first git:tree-changed, writes every ${COLD_WRITE_MS} ms); latency ms ${lat.map((x) => x.toFixed(1)).join(' ')}; ` +
+        `p50 ${pct(lat, 0.5).toFixed(1)}, p95 ${pct(lat, 0.95).toFixed(1)}, max ${Math.max(...lat).toFixed(1)}; ` +
+        `host spawns ${stats?.spawns}, exits ${stats?.exits}, fork-to-ready ${boot} ms, bootMs ${stats?.bootMs}, rss ${stats?.rss}`,
+    )
+
+    expect(lat, 'every write reached main as a git:tree-changed').toHaveLength(LAT_SAMPLES)
+    expect(Math.max(...lat), 'no change took longer than 250 ms to reach main (pre-registered bound)').toBeLessThanOrEqual(250)
+    if (stats) {
+      expect(stats.spawns, 'one host, never restarted').toBe(1)
+      expect(stats.exits).toBe(0)
+    }
+  } finally {
+    await quitApp(app)
+    removeDirs([project, userDataDir])
+  }
+})
+
+test('git watch host: a crashed host is replaced, a write made meanwhile reaches the Changes rail, and the new host lets every watch go', async () => {
+  test.setTimeout(180_000)
+  ensureE2eBuild()
+  const project = makeRepo('gwcrash', PROJECT_FILES)
+  const tag = path.basename(project)
+  const src = path.join(project, 'src')
+  let app: ElectronApplication | null = null
+  let userDataDir: string | undefined
+  try {
+    const launched = await launchWorldApp()
+    app = launched.app
+    userDataDir = launched.userDataDir
+    const page: Page = launched.page
+    const hasSeam = await app.evaluate(() => (globalThis as unknown as Glob).__termpolisWatchHost !== undefined)
+    test.skip(!hasSeam, 'this build has no git watch host (the registry runs in main)')
+    await record(app)
+
+    await createTerminal(page, 'GwCrash', src)
+    await expect.poll(async () => {
+      const h = (await takeHost(app!)).rec
+      return h !== null && h.watchers.some((w) => w.git && w.path.includes(tag))
+    }, { timeout: 30_000 }).toBe(true)
+    const before = await takeHost(app)
+
+    // The rail, open on the repository.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    await page.keyboard.press('ControlOrMeta+Shift+J')
+    const rail = page.getByTestId('changes-panel')
+    await expect(rail).toBeVisible()
+    await quiet(app, tag)
+
+    // The crash, and a write while no host watches the repository.
+    const file = path.join(src, 'gw-after-crash.txt')
+    const crash = await app.evaluate((_e, f) => {
+      const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+      const at = performance.now()
+      const killed = (globalThis as unknown as Glob).__termpolisWatchHost!.kill()
+      fsm.writeFileSync(f, 'written while the host was down\n')
+      return { at, killed }
+    }, file)
+    const killedAt = Date.now()
+    expect(crash.killed, 'the seam killed the host it holds').toBe(true)
+    await expect(rail).toContainText('gw-after-crash.txt', { timeout: CRASH_RAIL_MS })
+    const railMs = Date.now() - killedAt
+    const sent = (await take(app)).sends.find(([t, root]) => t >= crash.at && root.includes(tag))
+    const after = await takeHost(app)
+
+    // Let go: the rail, then the terminal. The new host must close every watch it opened.
+    await page.getByRole('button', { name: 'Close changes panel' }).click()
+    await expect(rail).toHaveCount(0)
+    await page.locator('aside button[aria-label="Close GwCrash"]').first().click()
+    await page.waitForTimeout(AFTER_CLOSE_MS)
+    const end = await takeHost(app)
+    const mine = (end.rec?.watchers ?? []).filter((w) => w.git && w.path.includes(tag))
+    const open = mine.filter((w) => w.closes === 0)
+    const twice = mine.filter((w) => w.closes > 1)
+    console.log(
+      `GITWATCH-CRASH ${process.platform}: rail showed the write ${railMs} ms after the kill; git:tree-changed ` +
+        `${sent ? `${(sent[0] - crash.at).toFixed(1)} ms` : 'none'} after it; host pid ${before.rec?.pid} -> ${after.rec?.pid}; ` +
+        `spawns ${after.stats?.spawns}, exits ${after.stats?.exits}, stopped ${after.stats?.stopped}, bootMs ${after.stats?.bootMs}, rss ${after.stats?.rss}; ` +
+        `new host registry handles ${mine.length}, never closed ${open.length}, closed more than once ${twice.length}`,
+    )
+
+    expect(railMs, `the write reached the rail within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
+    expect(sent, 'main told the renderer the repository changed').toBeDefined()
+    expect(after.stats!.spawns, 'one new host').toBe(2)
+    expect(after.stats!.exits).toBe(1)
+    expect(after.stats!.stopped).toBe(false)
+    expect(after.rec?.pid, 'a new process').not.toBe(before.rec?.pid)
+    expect(end.rec?.attributed).toBe(true)
+    expect(mine.length, "the new host's registry handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
+    expect(open.map((w) => w.path), 'the new host closed every handle it opened on the repository').toEqual([])
+  } finally {
+    await quitApp(app)
+    removeDirs([project, userDataDir])
+  }
+})
+
