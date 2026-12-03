@@ -323,6 +323,24 @@ describe('dynamic: the real host modules, imported as forked children, call the 
     }, 60_000)
   }
 
+  // P5: the proc host forked to serve console asks (Windows) is on the path a submit waits on, so it stays at normal.
+  // Forked as procHostTransport forks it, with the ask role in its argv, the real module makes no priority call at all;
+  // the loop above forks the same file with no role and sees the background host's one call.
+  it('proc host forked as the ask host (the ask role in its argv): zero priority calls', async () => {
+    const { PROC_HOST_ASK_ARG } = await import('../../src/main/procHost') // imported in main: inert, no priority call
+    const { os, calls } = fakeOs()
+    const argv = process.argv
+    process.argv = [...argv, PROC_HOST_ASK_ARG]
+    let port: FakePort
+    try {
+      port = await importAsChild(() => import('../../src/main/procHost'), { os, env: {} })
+    } finally {
+      process.argv = argv
+    }
+    expect(port.on).toHaveBeenCalled() // control: the fork-only block really ran
+    expect(calls).toEqual([])
+  }, 60_000)
+
   for (const host of INTERACTIVE) {
     it(`EDR-2: ${host.name}, imported as a forked child, makes zero priority calls`, async () => {
       const { os, calls } = fakeOs()
