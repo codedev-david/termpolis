@@ -100,12 +100,6 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   const queue: Ask[] = []
   let busy = false
   let disposed = false
-  const logged = new Set<string>()
-  const logOnce = (key: string, msg: string): void => {
-    if (logged.has(key)) return
-    logged.add(key)
-    log(msg)
-  }
 
   // One kept helper per program, script and node-pty folder; an ask for another starts another.
   const keyOf = (bin: string, args: string[]): string => JSON.stringify([bin, args[0], args[2]])
@@ -118,7 +112,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     nextStartAt = t + CONSOLE_LIST_BACKOFF_MS[Math.min(inARow, CONSOLE_LIST_BACKOFF_MS.length) - 1]
     if (failures.length >= CONSOLE_LIST_CRASH_LIMIT && mode !== 'oneshot') {
       mode = 'oneshot'
-      logOnce('oneshot', `[console list] the kept helper failed ${failures.length} times in ${CONSOLE_LIST_CRASH_WINDOW_MS / 1000} s; each ask now runs the helper once`)
+      // Logged once: mode never leaves 'oneshot'.
+      log(`[console list] the kept helper failed ${failures.length} times in ${CONSOLE_LIST_CRASH_WINDOW_MS / 1000} s; each ask now runs the helper once`)
     }
   }
 
@@ -137,12 +132,13 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       fail()
       return null
     }
-    let readyRes: (v: boolean) => void = () => undefined
+    let readyRes!: (v: boolean) => void
     const h: Helper = {
       child, key: keyOf(bin, args), startedAt: now(), ready: false, answered: 0, released: false, gone: false,
       readyP: new Promise<boolean>((r) => { readyRes = r }), lines: new Map(), onGone: new Set(),
     }
-    const readyTimer = setTimeout(() => { if (!h.ready && !h.gone) { fail(); release(h, true) } }, CONSOLE_LIST_READY_MAX_MS)
+    // Cleared when it is ready and when it goes, so it fires only for a helper still starting.
+    const readyTimer = setTimeout(() => { fail(); release(h, true) }, CONSOLE_LIST_READY_MAX_MS)
     readyTimer.unref?.()
     let buf = ''
     child.stdout?.setEncoding('utf8')
@@ -204,7 +200,7 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       if (ready === 'timeout') return failed(`console list timed out after ${timeout} ms`, { killed: true, signal: 'SIGTERM' })
       if (!ready) return failed('console-list helper exited before it was ready')
       const id = ++seq
-      let onGone: () => void = () => undefined
+      let onGone!: () => void
       const answer = new Promise<{ error?: string; self?: number; list?: unknown } | 'gone'>((r) => {
         h.lines.set(id, r)
         onGone = () => r('gone')
@@ -234,7 +230,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
         if (/FreeConsole failed/.test(got.error) && h.answered > 0 && mode === 'persistent') {
           // This Windows will not let a helper read a second console: one ask per helper from now on.
           mode = 'spare'
-          logOnce('spare', '[console list] a kept helper cannot read a second console here (FreeConsole failed); one helper per ask from now on')
+          // Logged once: mode never goes back to 'persistent'.
+          log('[console list] a kept helper cannot read a second console here (FreeConsole failed); one helper per ask from now on')
           release(h)
           prestart(a)
           return deps.oneShot(a.bin, a.args, a.opts)
