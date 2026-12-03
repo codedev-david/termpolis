@@ -285,7 +285,7 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
   }
 
   it('DIAG NEVER LANDS: per pose, the tier, backdrop all, and what reaches through the near plane', () => {
-    const poses: Array<[string, number, boolean]> = [['1', 1, false], ['0.5', 0.5, false], ['0.3', 0.3, false], ['0.2', 0.2, false], ['top 0.3', 0.3, true], ['top 0.2', 0.2, true], ['top 0.1', 0.1, true]]
+    const poses: Array<[string, number, boolean]> = [['1', 1, false], ['fit 1', 1, false], ['0.5', 0.5, false], ['0.3', 0.3, false], ['0.2', 0.2, false], ['top 0.3', 0.3, true], ['top 0.2', 0.2, true], ['top 0.1', 0.1, true]]
     const out: string[] = []
     for (const [name, ratio, top] of poses) {
       const city = smallCity()
@@ -297,7 +297,7 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
         const d = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]) * ratio
         void r.flyTo({ pos: [target[0] + d * 1e-3, target[1] + d, target[2]], target }, true)
         h.frames.step()
-      } else if (ratio < 1) atRatio(r, h.frames, ratio)
+      } else if (ratio < 1 || name === 'fit 1') atRatio(r, h.frames, ratio)
       r.holdLoops(true)
       h.frames.run(2, 20)
       const b = r.backdrop()
