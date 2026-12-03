@@ -1,0 +1,204 @@
+[
+  {
+    "id": "focusOnly-never",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-never-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-any-type",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "(String(data).length === 0 || FOCUS_ONLY.test(String(data)))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-unanchored",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (data.length === 0 || /\u001b\\[[IO]/.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-gone",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-inverted",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "  if (!focusOnly(data)) return\n",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "write-site-no-data",
+    "file": "src/main/terminalManager.ts",
+    "find": "  noteTerminalWritten(id, data)\n  if (!own)",
+    "replace": "  noteTerminalWritten(id, undefined)\n  if (!own)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "host-site-no-data",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "  else noteTerminalWritten(id, undefined)\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  },
+  {
+    "id": "host-site-gone",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  },
+  {
+    "id": "of6b-no-reask",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)",
+    "replace": "if (false) askBaseline(id)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-no-gap",
+    "file": "src/main/terminalManager.ts",
+    "find": "now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)",
+    "replace": "true) askBaseline(id)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-gap-zero",
+    "file": "src/main/terminalManager.ts",
+    "find": "export const BASELINE_REASK_GAP_MS = 1_000",
+    "replace": "export const BASELINE_REASK_GAP_MS = 0",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-not-at-prompt",
+    "file": "src/main/terminalManager.ts",
+    "find": "marking.missed !== null && marking.promptTyped === marking.typed && now",
+    "replace": "marking.missed !== null && now",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-no-clear-at-ask",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (marking) marking.missed = null\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-any-answer-missed",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (h === null && marking) marking.missed = Date.now()",
+    "replace": "if (marking) marking.missed = Date.now()",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-miss-not-kept",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (h === null && marking) marking.missed = Date.now()",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-respawn-inherits",
+    "file": "src/main/terminalManager.ts",
+    "find": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: null as number | null }",
+    "replace": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: (promptFilters.get(id)?.missed ?? null) as number | null }",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-cap-floor",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (now >= until) return 'timeout'",
+    "replace": "if (now >= until + BASELINE_REASK_GAP_MS) return 'timeout'",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  }
+]
