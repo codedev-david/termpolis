@@ -26,6 +26,7 @@ vi.mock('../../../src/renderer/src/world/engine', async (importOriginal) => {
         emitSelect: (s: WorldSelection | null) => { for (const cb of selectCbs) cb(s) },
         selectListeners: () => selectCbs.size,
         getSelection: vi.fn(() => []), cameraRegion: vi.fn(() => []), resetView: vi.fn(), setPaused: vi.fn(), requestFrame: vi.fn(), setTitle: vi.fn(), dispose: vi.fn(),
+        holdLoops: vi.fn(), setBloom: vi.fn(), loopState: vi.fn(() => ({ loopTime: 3, dustY: 1, turnAngle: 0.5, held: false })), backdrop: vi.fn(() => null),
         screenPoint: vi.fn((id: string) => (id === 'b1' ? { x: 1, y: 2 } : null)),
         linePoints: vi.fn((id: string) => (id === 'e1' ? [{ x: 3, y: 4 }] : [])),
         pickAt: vi.fn((x: number) => (x === 1 ? { kind: 'node', id: 'b1' } : null)),
@@ -1297,6 +1298,13 @@ describe('WorldView', () => {
       await probe().apply({ type: 'focus', ids: ['a'] })
       expect(viewer().apply).toHaveBeenCalledWith({ type: 'focus', ids: ['a'] })
       expect(probe().drawn()).toEqual({ layers: expect.objectContaining({ processes: false }), processShells: 0, conduits: 4, software: false })
+      // The painted check's switches and readings (OPENDIFF P) go straight to the viewer.
+      probe().holdLoops(true)
+      probe().setBloom(false)
+      expect(viewer().holdLoops).toHaveBeenCalledWith(true)
+      expect(viewer().setBloom).toHaveBeenCalledWith(false)
+      expect(probe().loopState()).toEqual({ loopTime: 3, dustY: 1, turnAngle: 0.5, held: false })
+      expect(probe().backdrop()).toBeNull()
       unmount()
       expect(probe()).toBeUndefined()
     })
