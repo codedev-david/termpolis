@@ -132,8 +132,10 @@ const processes = new Map<string, PtyProcess>()
 /** Each terminal's prompt mark filter (shellIntegration.ts), and whether its shell was given a nonce: what the account switch's gate
  *  reads the latest verified prompt's state from (HOLD-C R5 H5-1W/U (b)), which the output window may no longer hold. `typed` counts
  *  the writes main made to it and `promptTyped` is that count at its latest verified prompt: a prompt printed before the last write
- *  may not be where that write lands (terminalBaselineReady). */
-const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number }>()
+ *  may not be where that write lands (terminalBaselineReady). `missed` (OF-6b): when this spawn's last baseline reading came back
+ *  "cannot tell" (null), else null. It is cleared as each ask starts and each spawn has its own, so it never stands beside an ask in
+ *  flight and never outlives its prompt (every verified prompt starts an ask, askBaseline). */
+const promptFilters = new Map<string, { filter: PromptMarkFilter; marked: boolean; typed: number; promptTyped: number; missed: number | null }>()
 
 /** Geometry a terminal is born with, before the renderer's fit reports the real
  *  one. Only ever visible for the first instant of a terminal's life. */
@@ -382,16 +384,15 @@ export function spawnTerminal(
       if (process.platform === 'win32') askBaseline(id)
     } else if (kind === 'accepted') acceptedSeen(id)
   })
-  const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0 }
+  const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: null as number | null }
   // This spawn's proof and marks take the id only with its entry (HOLD-C R8, the blind review of mutant proof-13): a spawn that fails to
   // start, under an id a live terminal still holds (a workflow agent step run again), must not leave that terminal's prompts counting
   // for no one and its agent's announce refused.
   const own = (): void => {
     registerSpawn(id, spawnValue)
     promptFilters.set(id, marking)
-    // A new shell: nothing has written to its line yet (shellLine.ts), and no reading of its console is owed another.
+    // A new shell: nothing has written to its line yet (shellLine.ts).
     forgetForeignWrites(id)
-    baselineMissed.delete(id)
   }
   const args = launch.args
 
@@ -767,10 +768,6 @@ export function terminalInputHolder(id: string): Promise<InputHolder | null> {
 /** Terminals whose baseline ask is in flight, and those owed another once it ends (a prompt came meanwhile). */
 const baselineAsks = new Set<string>()
 const baselineAgain = new Set<string>()
-/** OF-6b: terminals whose last baseline ask came back "cannot tell" (null) at the prompt that is still current, the prompt's epoch
- *  (agentProof.ts) and when it came back. A launch's wait asks again (terminalBaselineReady); a null a newer prompt superseded is
- *  owed nothing, as that prompt has its own ask. */
-const baselineMissed = new Map<string, { at: number; epoch: number }>()
 
 /** Windows (HOLD-C R8 H8-7 (a)): at each verified prompt the console is read once, so an answer with the shell alone there becomes that
  *  prompt's baseline when its line is accepted. One ask per terminal at a time; prompts that come during it are owed one more. */
@@ -780,11 +777,13 @@ function askBaseline(id: string): void {
     return
   }
   baselineAsks.add(id)
-  baselineMissed.delete(id)
-  const epoch = proofToken(id).epoch
+  const marking = promptFilters.get(id)
+  if (marking) marking.missed = null
   void terminalInputHolder(id).catch(() => null).then((h) => {
     baselineAsks.delete(id)
-    if (h === null && proofToken(id).epoch === epoch) baselineMissed.set(id, { at: Date.now(), epoch })
+    // OF-6b: "cannot tell" is kept for a launch's wait to ask again (terminalBaselineReady). A null a newer prompt superseded is
+    // cleared at once below, as that prompt's own ask starts.
+    if (h === null && marking) marking.missed = Date.now()
     // A terminal gone meanwhile is asked nothing: terminalInputHolder answers null for it without asking the OS.
     if (baselineAgain.delete(id)) askBaseline(id)
   })
@@ -816,12 +815,10 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
     if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'
     const now = Date.now()
     if (now >= until) return 'timeout'
-    // OF-6b: the prompt's reading came back "cannot tell". Asked again, never beside an ask still running (askBaseline holds one per
-    // terminal) and not sooner than BASELINE_REASK_GAP_MS after the null, however little of the wait is left: the cap still ends it
-    // with 'timeout' at the same moment, and an answer after that is weighed by no wait and starts no ask (only a wait asks again).
-    const missed = baselineMissed.get(id)
-    if (missed && marking.promptTyped === marking.typed && !baselineAsks.has(id) && missed.epoch === proofToken(id).epoch
-      && now - missed.at >= BASELINE_REASK_GAP_MS) askBaseline(id)
+    // OF-6b: the prompt's reading came back "cannot tell". Asked again while the shell is still at that prompt, not sooner than
+    // BASELINE_REASK_GAP_MS after the null, however little of the wait is left: the cap still ends it with 'timeout' at the same
+    // moment, and an answer after that is weighed by no wait and starts no ask (only a wait asks again).
+    if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }
