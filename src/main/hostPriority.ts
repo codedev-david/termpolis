@@ -8,9 +8,10 @@
 // compete with a typing echo.
 //
 // NOT the Headroom proxy or the remote bridge (EDR-2, fixer round 1): the proxy carries every model reply an agent
-// streams and the bridge carries what is typed on the phone, so both are what someone is waiting on. And the one
-// interactive program the proc host runs, shellAlone's console-list helper, puts itself back to normal
-// (src/mcp-adapter/termpolis-console-list.cjs), so a submit to an agent does not wait on a below-normal start.
+// streams and the bridge carries what is typed on the phone, so both are what someone is waiting on. Nor the proc
+// host that serves console asks (procHost.ts, the split): shellAlone's console-list helper, the one interactive program
+// the proc hosts run, runs there, at normal, and puts itself at normal too (src/mcp-adapter/termpolis-console-list.cjs),
+// so a submit to an agent never waits on a below-normal process.
 //
 // Always the calling process (pid 0), never a number that came from somewhere else. Best effort: a refusal is
 // swallowed. Kill switch: TERMPOLIS_NO_HOST_PRIORITY=1 (or true) restores today's behaviour for every host; a
