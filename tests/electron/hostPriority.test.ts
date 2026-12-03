@@ -196,8 +196,8 @@ describe('nothing else can touch a process priority', () => {
 
 // The hosts that do background work only, lowered. Each names itself, so TERMPOLIS_NO_HOST_PRIORITY can list it alone.
 // `first`: the statements the fork-only block must open with, before anything else runs. The proc host is forked in two
-// roles (P5): it reads its role from its argv, then bootProcHostPriority lowers the background host and leaves the ask host
-// alone, so its block opens with those two, and its one lowerHostPriority call is bootProcHostPriority's (procHostSplit.test.ts
+// roles (P5): it reads its role from its argv, then bootProcHostPriority lowers the background host and raises the ask host
+// (Windows), so its block opens with those two, and its one lowerHostPriority call is bootProcHostPriority's (procHostSplit.test.ts
 // pins what each role does; the dynamic test below, which forks it with no role, sees the background host's one call).
 const HOSTS: Array<{ name: string; file: string; host: string; first: string[]; load: () => Promise<unknown> }> = [
   { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
@@ -323,12 +323,13 @@ describe('dynamic: the real host modules, imported as forked children, call the 
     }, 60_000)
   }
 
-  // P5: the proc host forked to serve console asks (Windows) is on the path a submit waits on, so it stays at normal.
-  // Forked as procHostTransport forks it, with the ask role in its argv, the real module makes no priority call at all;
-  // the loop above forks the same file with no role and sees the background host's one call.
-  it('proc host forked as the ask host (the ask role in its argv): zero priority calls', async () => {
+  // P5 (a): the proc host forked to serve console asks (Windows) is on the path a submit waits on, so it raises ITSELF to
+  // above normal, once. Forked as procHostTransport forks it, with the ask role in its argv, the real module makes that one
+  // call on Windows and none anywhere else (the ask host is only forked on Windows); never below normal. The loop above
+  // forks the same file with no role and sees the background host's one call, below normal.
+  it('proc host forked as the ask host (the ask role in its argv): one call, pid 0, above normal, on Windows only', async () => {
     const { PROC_HOST_ASK_ARG } = await import('../../src/main/procHost') // imported in main: inert, no priority call
-    const { os, calls } = fakeOs()
+    const { os, calls } = fakeOs({ constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW_NORMAL, PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: 6 } } })
     const argv = process.argv
     process.argv = [...argv, PROC_HOST_ASK_ARG]
     let port: FakePort
@@ -338,7 +339,7 @@ describe('dynamic: the real host modules, imported as forked children, call the 
       process.argv = argv
     }
     expect(port.on).toHaveBeenCalled() // control: the fork-only block really ran
-    expect(calls).toEqual([])
+    expect(calls).toEqual(process.platform === 'win32' ? [[0, 6]] : [])
   }, 60_000)
 
   for (const host of INTERACTIVE) {
