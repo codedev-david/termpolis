@@ -3278,8 +3278,73 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     changes.tick(performance.now())
   }
   // dispose(), setPaused(true) and a lost context cancel the queued frame, so a frame never runs after any of them.
+  // ODDRAW (test-only diag for the OPENDIFF draw-cost A/B; never lands): N draws at a pinned pose, each timed from its
+  // submit to its fence signalled, the main loop held meanwhile.
+  {
+    const odw = window as unknown as { __odHold?: boolean; __oddraw?: unknown }
+    const odYield = (): Promise<void> => new Promise((done) => {
+      const ch = new MessageChannel()
+      ch.port1.onmessage = (): void => { ch.port1.close(); done() }
+      ch.port2.postMessage(0)
+    })
+    const odFence = async (gl: WebGL2RenderingContext, t0: number): Promise<{ ms: number; polls: number }> => {
+      const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      gl.flush()
+      let polls = 0
+      while (f && gl.getSyncParameter(f, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() - t0 < 60_000) { await odYield(); polls++ }
+      const ms = performance.now() - t0
+      if (f) gl.deleteSync(f)
+      return { ms, polls }
+    }
+    odw.__oddraw = async (n: number, variant: string, pick: string, offset: [number, number, number]): Promise<unknown> => {
+      odw.__odHold = true
+      if (raf) { cancelAnimationFrame(raf); raf = 0 }
+      const gl = renderer.getContext() as WebGL2RenderingContext
+      await odFence(gl, performance.now())
+      const ids = [...nodes.keys()].sort()
+      const id = ids.find((i) => i.includes(pick)) ?? ids[0]
+      const rec = nodes.get(id)
+      const target = new THREE.Vector3()
+      if (rec) rec.group.getWorldPosition(target)
+      const pos = target.clone().add(new THREE.Vector3(offset[0], offset[1], offset[2]))
+      const savedPos = camera.position.clone()
+      const savedQuat = camera.quaternion.clone()
+      camera.position.copy(pos)
+      camera.lookAt(target)
+      camera.updateMatrixWorld()
+      const gridVis = grid ? grid.visible : null
+      if (variant === 'nogrid' && grid) grid.visible = false
+      const draws: Array<Record<string, number>> = []
+      for (let i = 0; i <= n; i++) {
+        renderer.info.reset()
+        const t0 = performance.now()
+        if (composer && variant !== 'nocomposer') composer.render()
+        else renderer.render(scene, camera)
+        const t1 = performance.now()
+        const fz = await odFence(gl, t0)
+        const t2 = performance.now()
+        labelRenderer.render(scene, camera)
+        const t3 = performance.now()
+        if (i > 0) draws.push({ submitMs: t1 - t0, drawMs: fz.ms, polls: fz.polls, labelsMs: t3 - t2, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, lines: renderer.info.render.lines })
+      }
+      if (grid && gridVis !== null) grid.visible = gridVis
+      const buf = renderer.getDrawingBufferSize(new THREE.Vector2())
+      const meta = {
+        id, ids: ids.length, pr: renderer.getPixelRatio(), buf: [buf.x, buf.y], css: [width, height], composer: composer !== null, software,
+        gridVerts: grid ? (grid.geometry.getAttribute('position')?.count ?? 0) : 0, gridSize: grid ? (grid.userData.size ?? null) : null,
+        children: scene.children.length, target: target.toArray(), pos: pos.toArray(), variant,
+      }
+      camera.position.copy(savedPos)
+      camera.quaternion.copy(savedQuat)
+      camera.updateMatrixWorld()
+      odw.__odHold = false
+      wake()
+      return { meta, draws }
+    }
+  }
   function animate(): void {
     raf = 0
+    if ((window as unknown as { __odHold?: boolean }).__odHold) return // ODDRAW diag
     // A pane hidden (no size) draws nothing: the resize observer wakes it when it shows again.
     if (host.clientWidth === 0 || host.clientHeight === 0) return
     // The context is lost from the moment the GPU takes it, but webglcontextlost comes as a task of its own, and a
