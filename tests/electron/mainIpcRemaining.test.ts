@@ -1523,6 +1523,12 @@ describe('second-instance: relaunching Termpolis surfaces the existing window', 
 // handle, so the later before-quit exercises the already-stopped path. All of them run against
 // THIS file's module instance, so they cannot disturb the other suites. Linked machines and Remote
 // are the real services here, so "running" is what their own status channels answer.
+/** The clocks a quit's waits and its re-issue run on, all of them fake: setImmediate included, which the quit re-issued
+ *  from will-quit goes through. */
+const QUIT_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = {
+  toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval'],
+}
+
 describe('shutdown', () => {
   /** The linked host stopped and its job history written, so the before-quit that follows has no stop of its own to
    *  hand will-quit (stopLinkedHost is null once its stop is done). Each test that runs will-quit without an event, or
@@ -1657,15 +1663,18 @@ describe('shutdown', () => {
     M.runningShellCount.mockReturnValue(1)
     M.whenTerminalsExit.mockImplementation(() => new Promise<void>((resolve) => { shellsGone = resolve }))
     app.quit.mockClear()
+    // Fake timers only: the shells are still running when will-quit fires, and the quit waits on them, not on a clock.
+    vi.useFakeTimers(QUIT_TIMERS)
     try {
       await withPlatform('linux', async () => {
         const willQuit = await appCallback('will-quit')
         const first = { preventDefault: vi.fn() }
         willQuit(first)
         expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).not.toHaveBeenCalled()
         shellsGone()
-        await new Promise((r) => setTimeout(r, 0))
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).toHaveBeenCalledTimes(1)
         // The second time round it is a normal quit, shells or not.
         const second = { preventDefault: vi.fn() }
@@ -1673,6 +1682,7 @@ describe('shutdown', () => {
         expect(second.preventDefault).not.toHaveBeenCalled()
       })
     } finally {
+      vi.useRealTimers()
       M.runningShellCount.mockReturnValue(0)
       M.whenTerminalsExit.mockImplementation(() => Promise.resolve())
       errSpy.mockRestore()
@@ -1690,6 +1700,8 @@ describe('shutdown', () => {
     await linkedStopped()
     MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
     app.quit.mockClear()
+    // Fake timers only: the host is still writing when will-quit fires, and the quit waits on it, not on a clock.
+    vi.useFakeTimers(QUIT_TIMERS)
     try {
       await withPlatform('win32', async () => {
         ;(await appCallback('before-quit'))()
@@ -1697,9 +1709,10 @@ describe('shutdown', () => {
         const first = { preventDefault: vi.fn() }
         willQuit(first)
         expect(first.preventDefault).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).not.toHaveBeenCalled()
         hostGone()
-        await new Promise((r) => setTimeout(r, 0))
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).toHaveBeenCalledTimes(1)
         // The quit it re-issues emits before-quit again; the host is gone by then, and this time the quit goes through.
         ;(await appCallback('before-quit'))()
@@ -1709,6 +1722,7 @@ describe('shutdown', () => {
         expect(app.quit).toHaveBeenCalledTimes(1)
       })
     } finally {
+      vi.useRealTimers()
       errSpy.mockRestore()
     }
   })
@@ -2146,6 +2160,8 @@ describe('an update restart on macOS', () => {
     MEMC.stopMemoryHost.mockReset()
     MEMC.stopMemoryHost.mockReturnValueOnce(new Promise<void>((resolve) => { hostGone = resolve }) as never)
     app.quit.mockClear()
+    // Fake timers from here (the 50 ms above is the instance starting up): the quit waits on the host, not on a clock.
+    vi.useFakeTimers(QUIT_TIMERS)
     try {
       await withPlatform('darwin', async () => {
         // The updater closes the window, and every window is gone, before anything quits.
@@ -2165,10 +2181,10 @@ describe('an update restart on macOS', () => {
         // This instance's linked host was running, so the quit also waits for its job history (FLAKES R15) -- beside
         // the memory host, not instead of it: that is what still holds the quit below.
         expect(errSpy).toHaveBeenCalledWith('[shutdown] linked job history')
-        await new Promise((r) => setTimeout(r, 0))
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).not.toHaveBeenCalled()
         hostGone()
-        await new Promise((r) => setTimeout(r, 0))
+        await vi.advanceTimersByTimeAsync(1)
         expect(app.quit).toHaveBeenCalledTimes(1)
         // The quit it re-issues runs before-quit again, with the host already gone, and goes through.
         ;(await appCallback('before-quit'))()
@@ -2178,7 +2194,145 @@ describe('an update restart on macOS', () => {
         expect(app.quit).toHaveBeenCalledTimes(1)
       })
     } finally {
+      vi.useRealTimers()
       MEMC.stopMemoryHost.mockReset()
+      errSpy.mockRestore()
+    }
+  })
+})
+
+describe('a quit re-issued from will-quit', () => {
+  // QUITOVERRUN. When every wait (the memory host, the job history, the shells) has already finished by the time will-quit
+  // fires -- a world spec's window takes long enough to close that they all have -- the quit re-issued from their
+  // .finally() used to run inside the will-quit emit itself: Electron runs the microtask queue as each emit returns
+  // (event_emitter_caller.cc), while Browser::Quit's is_quitting_ is still set, and Browser::Quit ignores a quit while it
+  // is. NotifyAndShutdown clears the flag only after the emit has returned. So that quit was dropped, and the main process
+  // idled with no window and no watchdog until the e2e 20 s allowance ran out. `isQuitting` below is that flag.
+
+  /** A fresh instance, so the will-quit latches start clear (app.on cleared so appCallback finds its handlers), as in the
+   *  update-restart test above: its start-up is the 50 ms, and everything the quit does after it runs on fake timers. Its
+   *  linked host is stopped and the memory host's stop has already finished, so the one wait will-quit holds for is
+   *  settled before it fires: the world specs' quit. */
+  async function freshInstance(): Promise<any> {
+    const { app } = (await import('electron')) as any
+    M.singleInstanceLock.mockReturnValue(true)
+    app.on.mockClear()
+    mockMainWindow.on.mockClear()
+    vi.resetModules()
+    await import('../../src/main/index')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await (await import('../../src/main/linkedHost')).stopLinkedHost()
+    MEMC.stopMemoryHost.mockReset()
+    MEMC.stopMemoryHost.mockReturnValue(Promise.resolve() as never)
+    app.quit.mockReset()
+    exitSpy.mockClear()
+    return app
+  }
+
+  /** The microtasks that run as the will-quit emit returns: enough turns for allSettled and its .finally. */
+  async function emitCheckpoint(): Promise<void> {
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    MEMC.stopMemoryHost.mockReset()
+  })
+
+  it('re-issues the quit from a task of its own, so a quit whose waits had already finished is not lost', async () => {
+    const app = await freshInstance()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let isQuitting = true
+    let quits = 0
+    app.quit.mockImplementation(() => { if (!isQuitting) quits++ })
+    vi.useFakeTimers(QUIT_TIMERS)
+    try {
+      ;(await appCallback('before-quit'))()
+      const willQuit = await appCallback('will-quit')
+      const first = { preventDefault: vi.fn() }
+      willQuit(first)
+      expect(first.preventDefault).toHaveBeenCalledTimes(1)
+      expect(errSpy).toHaveBeenCalledWith('[shutdown] memory host finishing its writes')
+      // The emit's own microtask checkpoint, with the flag still set...
+      await emitCheckpoint()
+      // ...then NotifyAndShutdown, prevented, clears it, and the next task runs.
+      isQuitting = false
+      await vi.advanceTimersByTimeAsync(1)
+      expect(quits).toBe(1)
+      expect(errSpy).toHaveBeenCalledWith('[shutdown] re-quit issued')
+    } finally {
+      app.quit.mockReset()
+      errSpy.mockRestore()
+    }
+  })
+
+  it('ends a quit that is lost anyway 7 s after the first will-quit, and names the step it stopped at', async () => {
+    // The bound: every wait is capped (memory host 2 s, shells 2 s, job history 1 s), and the quit that follows has the
+    // 5 s every quit gets. A quit that never comes back (app.quit here does nothing) must not hold the process past that.
+    await freshInstance()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers(QUIT_TIMERS)
+    try {
+      ;(await appCallback('before-quit'))()
+      ;(await appCallback('will-quit'))({ preventDefault: vi.fn() })
+      await vi.advanceTimersByTimeAsync(6999)
+      expect(exitSpy).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(exitSpy).toHaveBeenCalledTimes(1)
+      expect(exitSpy).toHaveBeenCalledWith(0)
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('stalled after "re-quit issued"'))
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  it('arms that bound unref\'d, so it never holds open a quit that is going fine', async () => {
+    await freshInstance()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers(QUIT_TIMERS)
+    const fakeSetTimeout = globalThis.setTimeout
+    const armed: Array<{ ms: number | undefined; unref: ReturnType<typeof vi.fn> }> = []
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fire: () => void, ms?: number) => {
+      const t = fakeSetTimeout(fire, ms) as unknown as { unref: () => unknown }
+      const unref = vi.fn(t.unref.bind(t))
+      t.unref = unref
+      armed.push({ ms, unref })
+      return t
+    }) as never)
+    try {
+      ;(await appCallback('before-quit'))()
+      ;(await appCallback('will-quit'))({ preventDefault: vi.fn() })
+      const bound = armed.filter((a) => a.ms === 7000)
+      expect(bound).toHaveLength(1)
+      expect(bound[0].unref).toHaveBeenCalledTimes(1)
+    } finally {
+      spy.mockRestore()
+      errSpy.mockRestore()
+    }
+  })
+
+  it('clears that bound when the re-issued quit comes back, so the quit itself keeps the 5 s it always had', async () => {
+    // The second will-quit is the quit really going: its own 5 s watchdog takes over, and the bound above must not fire
+    // under it. That is also what keeps an update safe: install-on-quit runs at 'quit', after this second will-quit, and
+    // quitAndInstall starts the installer (NSIS), the .deb runner or ShipIt before any of this; each waits for the
+    // process to exit, whoever ends it.
+    const app = await freshInstance()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers(QUIT_TIMERS)
+    try {
+      const willQuit = await appCallback('will-quit')
+      ;(await appCallback('before-quit'))()
+      willQuit({ preventDefault: vi.fn() })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(app.quit).toHaveBeenCalledTimes(1)
+      ;(await appCallback('before-quit'))()
+      const second = { preventDefault: vi.fn() }
+      willQuit(second)
+      expect(second.preventDefault).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(exitSpy).toHaveBeenCalledTimes(1)
+      expect(errSpy.mock.calls.filter((c) => String(c[0]).includes('forcing exit'))).toHaveLength(1)
+    } finally {
       errSpy.mockRestore()
     }
   })

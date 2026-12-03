@@ -6324,7 +6324,10 @@ async function semanticPoolOptions(
     }
     if (waits.length > 0) {
       event.preventDefault()
-      void Promise.allSettled(waits).finally(() => app.quit())
+      void Promise.allSettled(waits).finally(() => {
+        shutdownStep('re-quit issued')
+        app.quit()
+      })
       return
     }
     shutdownStep('windows closed')
