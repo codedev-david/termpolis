@@ -186,7 +186,10 @@ export interface ThreeRenderer {
    * changes nothing drawn.
    */
   holdLoops(held: boolean): void
-  /** TEST ONLY: the looping motions' clock (seconds), the first dust point's height, the camera's turn (azimuth, radians) and the hold. */
+  /**
+   * TEST ONLY: the looping motions' clock (seconds), the first dust point's height, the camera's turn (azimuth, radians),
+   * the hold, and whether softwareLoopPace's own hold held them on the last frame drawn (`paced`, as that frame read it).
+   */
   loopState(): LoopState
   /** TEST ONLY: the next frames are drawn with the tier's bloom (true) or without it (false); the composer's other passes run. */
   setBloom(on: boolean): void
@@ -374,7 +377,7 @@ const FOCUS_EDGE_LABELS = 10
 
 type LabelKind = 'district' | 'bldg' | 'floor' | 'proc'
 /** What loopState reports (TEST ONLY, the painted check's loop hold). */
-export interface LoopState { loopTime: number; dustY: number; turnAngle: number; held: boolean }
+export interface LoopState { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
 export type { BackdropGeometry }
 /** What motionState reports: read from the objects the renderer already drew, never drawn for it. */
 export interface MotionState {
@@ -519,6 +522,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let loopsHeld = false
   /** TEST ONLY (setBloom, behind the world-probe flag): the frames are drawn without the composer's bloom. */
   let bloomOff = false
+  /** TEST ONLY (loopState's `paced`): softwareLoopPace's hold as the last frame drawn read it. */
+  let framePaced = false
   const size = (): [number, number] => [Math.max(1, host.clientWidth), Math.max(1, host.clientHeight)]
   let [width, height] = size()
 
@@ -3376,6 +3381,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let flowing = false
     // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still at
     // rest. Held (softwareLoopPace), the looping motions' own clock stops where it is, and they stand there.
+    framePaced = pace.held
     const still = reduced || pace.held || loopsHeld
     const mdt = still ? 0 : dt
     loopTime += mdt
@@ -3750,7 +3756,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (turning && !controls.autoRotate) spendGlideQuietly()
       wake()
     },
-    loopState: () => ({ loopTime, dustY: dustPos[1], turnAngle: controls.getAzimuthalAngle(), held: loopsHeld }),
+    loopState: () => ({ loopTime, dustY: dustPos[1], turnAngle: controls.getAzimuthalAngle(), held: loopsHeld, paced: framePaced }),
     setBloom(on) {
       if (disposed) return
       bloomOff = !on

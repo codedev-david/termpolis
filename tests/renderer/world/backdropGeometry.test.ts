@@ -100,12 +100,15 @@ describe('backdropOf', () => {
     const pa = projected(c, new THREE.Vector3(-5, -2, -10))
     const pb = projected(c, new THREE.Vector3(5, -2, -10))
     expect([a[0], a[1], a[2], a[3]].map((v) => Math.round(v * 1e6) / 1e6)).toEqual([pa[0], pa[1], pb[0], pb[1]].map((v) => Math.round(v * 1e6) / 1e6))
-    // Clipped at the near plane (0.5): the near end is on it, all finite, and the far end where it projects.
+    // Clipped at the near plane (0.5), a hair inside it (near * (1 + 1e-6), so it projects finite): the near end is
+    // there, all finite, and the far end where it projects. Near the near plane a millionth of depth moves the point
+    // 0.003 px here, so the expected end is projected at that same depth, not at the plane itself.
     for (const v of b) expect(Number.isFinite(v)).toBe(true)
     const pf = projected(c, new THREE.Vector3(0, -2, -20))
     expect(b[2]).toBeCloseTo(pf[0], 6)
     expect(b[3]).toBeCloseTo(pf[1], 6)
-    const atNear = projected(c, new THREE.Vector3(0, -2, -0.5))
+    const atNear = projected(c, new THREE.Vector3(0, -2, -0.5 * (1 + 1e-6)))
+    expect(b[0]).toBeCloseTo(atNear[0], 6)
     expect(b[1]).toBeCloseTo(atNear[1], 3)
   })
 
