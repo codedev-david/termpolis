@@ -13,7 +13,7 @@
 // the file does not matter.
 //
 // The final describes re-import index.ts under a forced platform / env, so they must stay LAST.
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
 import { EventEmitter } from 'events'
 import { homedir } from 'os'
 import { globalHotkeys } from '../../src/main/appMenu'
