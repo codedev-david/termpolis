@@ -2,7 +2,7 @@
 // three draws it. Real three.js math throughout (no GPU here).
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { backdropOf, layerBox, pointAcross } from '../../../src/renderer/src/world/engine/backdropGeometry'
+import { backdropOf, drawsItself, eachDrawn, pointAcross } from '../../../src/renderer/src/world/engine/backdropGeometry'
 
 const W = 800
 const H = 600
@@ -139,38 +139,214 @@ describe('backdropOf', () => {
   })
 })
 
-describe('layerBox', () => {
-  it('bounds meshes at their world matrices, each instance at its own matrix, and sprites by their scale', () => {
+/** The screen bounds [x0, y0, x1, y1] of world points, as Vector3.project puts them. */
+const boundsOf = (c: THREE.PerspectiveCamera, pts: THREE.Vector3[]): number[] => {
+  const xy = pts.map((p) => projected(c, p))
+  return [Math.min(...xy.map((q) => q[0])), Math.min(...xy.map((q) => q[1])), Math.max(...xy.map((q) => q[0])), Math.max(...xy.map((q) => q[1]))]
+}
+const fixed = (v: number[]): string[] => v.map((x) => x.toFixed(6))
+/** Every vertex of a geometry in world space at matrix `m`. */
+const verticesAt = (g: THREE.BufferGeometry, m: THREE.Matrix4): THREE.Vector3[] => {
+  const pos = g.getAttribute('position')
+  return Array.from({ length: pos.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m))
+}
+/** The layer boxes `root` gives, seen from `c`. */
+const layerOf = (c: THREE.PerspectiveCamera, root: THREE.Object3D): ReturnType<typeof backdropOf>['geometry'] => {
+  const out = backdropOf(c, [W, H], [W, H], 1)
+  out.layer(root)
+  return out.geometry
+}
+/**
+ * Where r160's sprite.glsl puts a sprite's corners in CSS pixels: mvPosition (its centre in view space) plus each
+ * corner's ((position.xy - (center - 0.5)) * scale) turned by the material's rotation, scale being the world matrix's
+ * first two columns' lengths. Written out here from the shader, apart from the code under test.
+ */
+const spriteCorners = (c: THREE.PerspectiveCamera, s: THREE.Sprite): Array<[number, number]> => {
+  s.updateWorldMatrix(true, false)
+  const mv = new THREE.Vector3().setFromMatrixPosition(s.matrixWorld).applyMatrix4(c.matrixWorldInverse)
+  const e = s.matrixWorld.elements
+  const sx = Math.hypot(e[0], e[1], e[2]), sy = Math.hypot(e[4], e[5], e[6])
+  const rot = s.material.rotation
+  const pos = s.geometry.getAttribute('position')
+  return Array.from({ length: pos.count }, (_, i) => {
+    const ax = (pos.getX(i) - (s.center.x - 0.5)) * sx, ay = (pos.getY(i) - (s.center.y - 0.5)) * sy
+    const v = new THREE.Vector3(mv.x + Math.cos(rot) * ax - Math.sin(rot) * ay, mv.y + Math.sin(rot) * ax + Math.cos(rot) * ay, mv.z).applyMatrix4(c.projectionMatrix)
+    return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H]
+  })
+}
+const inBox = (p: [number, number], b: number[], eps = 1e-6): boolean => p[0] >= b[0] - eps && p[0] <= b[2] + eps && p[1] >= b[1] - eps && p[1] <= b[3] + eps
+
+describe('layer: a box for each object of a layer three r160 draws', () => {
+  it('a mesh and a line by their vertices at their world matrices, one box each', () => {
+    const c = cameraAt([0, 20, 60], [0, 0, 0])
     const root = new THREE.Group()
-    root.position.set(100, 0, 0)
+    root.position.set(5, 0, 0)
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2))
     mesh.position.set(0, 5, 0)
-    root.add(mesh)
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 2)
-    im.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-10, 0, 0))
-    im.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0, 0, 30))
-    root.add(im)
-    const sprite = new THREE.Sprite()
-    sprite.position.set(0, -20, 0)
-    sprite.scale.set(4, 2, 1)
-    root.add(sprite)
-    const b = layerBox(root)
-    const r = 4 * Math.SQRT1_2
-    expect(b.min.x).toBeCloseTo(100 - 10.5, 9)
-    expect(b.max.x).toBeCloseTo(100 + r, 9)
-    expect(b.min.y).toBeCloseTo(-20 - r, 9)
-    expect(b.max.y).toBeCloseTo(6, 9)
-    expect(b.max.z).toBeCloseTo(30.5, 9)
-    expect(b.min.z).toBeCloseTo(-r, 9)
+    mesh.rotation.set(0.3, 0.7, 0)
+    const line = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', attr([[-8, 0, 0], [0, 3, -4], [6, -1, 2]])))
+    root.add(mesh, line)
+    const g = layerOf(c, root)
+    root.updateWorldMatrix(true, true)
+    expect(g.boxes.map(fixed)).toEqual([boundsOf(c, verticesAt(mesh.geometry, mesh.matrixWorld)), boundsOf(c, verticesAt(line.geometry, line.matrixWorld))].map(fixed))
+    expect(g.all).toBe(false)
   })
 
-  it('counts only the instances drawn (count), and an empty group is an empty box', () => {
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 3)
-    im.setMatrixAt(0, new THREE.Matrix4())
-    im.setMatrixAt(1, new THREE.Matrix4())
-    im.setMatrixAt(2, new THREE.Matrix4().makeTranslation(500, 0, 0))
+  it('each drawn instance (below count) at its own matrix, by its local bounds; none past count', () => {
+    const c = cameraAt([0, 20, 60], [0, 0, 0])
+    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshBasicMaterial(), 3)
+    const at = [new THREE.Matrix4().makeTranslation(-10, 0, 0), new THREE.Matrix4().makeRotationY(0.6).setPosition(4, 1, -6), new THREE.Matrix4().makeTranslation(500, 0, 0)]
+    at.forEach((m, i) => im.setMatrixAt(i, m))
     im.count = 2
-    expect(layerBox(im).max.x).toBeCloseTo(0.5, 9)
-    expect(layerBox(new THREE.Group()).isEmpty()).toBe(true)
+    im.position.set(0, 3, 0)
+    const g = layerOf(c, im)
+    im.updateWorldMatrix(true, false)
+    const corners = (m: THREE.Matrix4): THREE.Vector3[] => Array.from({ length: 8 }, (_, k) => new THREE.Vector3(k & 1 ? 0.5 : -0.5, k & 2 ? 1 : -1, k & 4 ? 0.5 : -0.5).applyMatrix4(m.clone().premultiply(im.matrixWorld)))
+    expect(g.boxes.map(fixed)).toEqual([boundsOf(c, corners(at[0])), boundsOf(c, corners(at[1]))].map(fixed))
+  })
+
+  it("a sprite by the square round its centre that holds its corners at any rotation and centre; tight when a corner is on an axis", () => {
+    const c = cameraAt([0, 20, 60], [0, 0, 0])
+    const s = new THREE.Sprite(new THREE.SpriteMaterial())
+    s.position.set(3, -10, 4)
+    s.scale.set(4, 2, 1)
+    for (const center of [[0.5, 0.5], [0, 0], [1, 0.25]]) {
+      s.center.set(center[0], center[1])
+      for (let k = 0; k < 12; k++) {
+        s.material.rotation = (k / 12) * Math.PI * 2
+        const [box] = layerOf(c, s).boxes
+        for (const p of spriteCorners(c, s)) expect(inBox(p, box)).toBe(true)
+      }
+    }
+    // Centre (0, 0): the corner (0.5, 0.5) is ((1, 1) * scale) = (4, 2) from the centre; turned onto +x, it is the box's right edge.
+    s.center.set(0, 0)
+    s.material.rotation = -Math.atan2(2, 4)
+    const [box] = layerOf(c, s).boxes
+    expect(Math.max(...spriteCorners(c, s).map((p) => p[0]))).toBeCloseTo(box[2], 6)
+  })
+
+  it('a sprite whose size is fixed on the screen (not attenuated) may be anywhere that size: it covers all; behind the near plane, nothing', () => {
+    const c = cameraAt([0, 0, 0], [0, 0, -1])
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ sizeAttenuation: false }))
+    s.position.set(0, 0, -10)
+    expect(layerOf(c, s).all).toBe(true)
+    const behind = new THREE.Sprite(new THREE.SpriteMaterial())
+    behind.position.set(0, 0, 3)
+    const g = layerOf(c, behind)
+    expect(g.boxes).toHaveLength(0)
+    expect(g.all).toBe(false)
+  })
+
+  it("points by the point cloud's discs (a PointsMaterial), or all for any other material (sized in its own shader)", () => {
+    const c = cameraAt([0, 0, 0], [0, 0, -1])
+    const geo = new THREE.BufferGeometry().setAttribute('position', attr([[0, 0, -10], [1, 1, -20]]))
+    const g = layerOf(c, new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.6 })))
+    expect(g.discs).toHaveLength(2)
+    expect(g.discs[1][2]).toBeCloseTo((pointAcross(ATT, H, 1, 20) / 2) * Math.SQRT2, 9)
+    expect(g.boxes).toHaveLength(0)
+    expect(layerOf(c, new THREE.Points(geo, new THREE.ShaderMaterial())).all).toBe(true)
+    expect(layerOf(c, new THREE.Points(geo, [new THREE.PointsMaterial()])).all).toBe(false) // no group: three draws nothing
+  })
+
+  it('through the near plane a mesh may cover anything; wholly behind it, or with no vertex, nothing; skinned or morphed, all', () => {
+    const c = cameraAt([0, 0, 0], [0, 0, -1])
+    const at = (z: number): THREE.Mesh => { const m = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2)); m.position.set(0, 0, z); return m }
+    expect(layerOf(c, at(0)).all).toBe(true)
+    const behind = layerOf(c, at(5))
+    expect([behind.boxes.length, behind.all]).toEqual([0, false])
+    const empty = layerOf(c, new THREE.Mesh(new THREE.BufferGeometry()))
+    expect([empty.boxes.length, empty.all]).toEqual([0, false])
+    const morphed = at(-10)
+    morphed.geometry.morphAttributes.position = [morphed.geometry.getAttribute('position').clone()]
+    expect(layerOf(c, morphed).all).toBe(true)
+    const skinned = new THREE.SkinnedMesh(new THREE.BoxGeometry(2, 2, 2))
+    skinned.position.set(0, 0, -10)
+    expect(layerOf(c, skinned).all).toBe(true)
+    expect(layerOf(c, at(-10)).all).toBe(false) // the control: a plain mesh in front is a box
+  })
+})
+
+describe("what three r160 draws (projectObject): the layer's boxes skip the rest", () => {
+  const c = cameraAt([0, 0, 30], [0, 0, 0])
+  const mesh = (x = 0): THREE.Mesh => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.position.x = x; return m }
+  const count = (root: THREE.Object3D): number => layerOf(c, root).boxes.length
+
+  it('the control: a visible mesh on the camera\'s layer, with a visible material, is drawn', () => {
+    expect(drawsItself(mesh(), c.layers)).toBe(true)
+    expect(count(mesh())).toBe(1)
+  })
+
+  it('a hidden object is not drawn, and nor is anything under it: a hidden parent hides its visible child (:1288)', () => {
+    const hidden = mesh()
+    hidden.visible = false
+    expect(count(hidden)).toBe(0)
+    const parent = new THREE.Group()
+    parent.visible = false
+    parent.add(mesh(4))
+    expect(count(parent)).toBe(0)
+    const root = new THREE.Group()
+    root.add(parent, mesh(-4))
+    expect(layerOf(c, root).boxes.map(fixed)).toEqual(layerOf(c, mesh(-4)).boxes.map(fixed)) // the visible sibling alone
+  })
+
+  it("a hidden ancestor of the root hides the root (the render starts at the scene)", () => {
+    const scene = new THREE.Group()
+    const root = new THREE.Group()
+    root.add(mesh())
+    scene.add(root)
+    expect(count(root)).toBe(1)
+    scene.visible = false
+    expect(count(root)).toBe(0)
+    const seen: THREE.Object3D[] = []
+    eachDrawn(root, c.layers, (o) => seen.push(o))
+    expect(seen).toHaveLength(0)
+  })
+
+  it("the layers test is the object's own: a masked mesh is not drawn, its unmasked child is (:1290)", () => {
+    const parent = mesh(-4)
+    parent.layers.set(2)
+    const child = mesh(8)
+    parent.add(child)
+    expect(drawsItself(parent, c.layers)).toBe(false)
+    expect(drawsItself(child, c.layers)).toBe(true)
+    const g = layerOf(c, parent)
+    parent.updateWorldMatrix(true, true)
+    expect(g.boxes.map(fixed)).toEqual([boundsOf(c, verticesAt(child.geometry, child.matrixWorld))].map(fixed))
+    const both = new THREE.Layers()
+    both.enableAll()
+    expect(drawsItself(parent, both)).toBe(true)
+  })
+
+  it('a material that is not visible draws nothing; a sprite too', () => {
+    const m = mesh()
+    ;(m.material as THREE.Material).visible = false
+    expect(count(m)).toBe(0)
+    const s = new THREE.Sprite(new THREE.SpriteMaterial())
+    expect(count(s)).toBe(1)
+    s.material.visible = false
+    expect(count(s)).toBe(0)
+  })
+
+  it('a material array draws per geometry group whose material is there and visible; with no group, nothing (:1361)', () => {
+    const shown = new THREE.MeshBasicMaterial()
+    const unseen = new THREE.MeshBasicMaterial({ visible: false })
+    const arrayed = (groups: number[]): THREE.Mesh => {
+      const g = new THREE.BoxGeometry(1, 1, 1)
+      g.clearGroups()
+      for (const i of groups) g.addGroup(0, 6, i)
+      return new THREE.Mesh(g, [unseen, shown])
+    }
+    expect(count(arrayed([]))).toBe(0)
+    expect(count(arrayed([0]))).toBe(0) // its one material is not visible
+    expect(count(arrayed([5]))).toBe(0) // no material at that index
+    expect(count(arrayed([0, 5, 1]))).toBe(1)
+  })
+
+  it('a group, a light and a bare Object3D draw nothing themselves; their children do', () => {
+    for (const o of [new THREE.Group(), new THREE.PointLight(), new THREE.Object3D()]) {
+      expect(drawsItself(o, c.layers)).toBe(false)
+      o.add(mesh())
+      expect(count(o)).toBe(1)
+    }
   })
 })

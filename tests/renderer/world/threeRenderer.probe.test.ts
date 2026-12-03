@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { boxCanvas, DEFAULT_OPTS, emptyText, gpu, rendererOf, sceneOf, smallCity, withHarness } from './threeHarness'
+import { atRatio, boxBatches, boxCanvas, cameraOf, DEFAULT_OPTS, emptyText, gpu, orb, packetBatches, rendererOf, sceneOf, smallCity, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -28,9 +28,9 @@ vi.mock('../../../src/renderer/src/world/engine/timedDamping', async (orig) => {
 const h = withHarness()
 
 /** A city drawn and turning: the clock's first frame, then frames with time passing (the opening turn and the loops run). */
-const opened = (): ReturnType<typeof createThreeRenderer> => {
+const opened = (city = smallCity()): ReturnType<typeof createThreeRenderer> => {
   const r = createThreeRenderer(h.host, DEFAULT_OPTS)
-  r.draw(smallCity(), emptyText(), false)
+  r.draw(city, emptyText(), false)
   h.frames.step()
   h.frames.run(10, 20)
   return r
@@ -265,6 +265,143 @@ describe('backdrop (what the painted check must not take for background)', () =>
     r.setTier('flat')
     h.frames.run(2, 20)
     expect(r.backdrop().discs.length).toBeLessThan(withDust)
+    r.dispose()
+  })
+})
+
+describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build, condition 1)", () => {
+  /**
+   * What three r160 draws, written apart from the code under test: an object none of whose ancestors (itself included)
+   * is hidden, on the camera's layers, that is a mesh, a line, points or a sprite, with a visible material (or, for an
+   * array, a geometry group whose material is there and visible).
+   */
+  const drawn = (o: THREE.Object3D, cam: THREE.Camera): boolean => {
+    for (let p: THREE.Object3D | null = o; p; p = p.parent) if (!p.visible) return false
+    if (!o.layers.test(cam.layers)) return false
+    const m = o as THREE.Mesh
+    if (!(m.isMesh || (o as THREE.Line).isLine || (o as THREE.Points).isPoints || (o as THREE.Sprite).isSprite)) return false
+    const look = m.material as THREE.Material | THREE.Material[]
+    return Array.isArray(look) ? m.geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true) : look.visible
+  }
+
+  /**
+   * At the overview the city is drawn as district slabs, with no box batches; nearer, its blocks and floors are box-batch
+   * instances. So the check runs at poses from the overview to the floors tier (a fresh renderer each), and must have
+   * checked box-batch instances and packets somewhere. A pose whose backdrop covers all (a mesh through the near plane)
+   * holds every point by definition: it is recorded and skipped, never counted. Every tier must have at least one counted
+   * pose, the overview among them, so a run that skips every pose (or every pose of a tier) fails.
+   */
+  it('every vertex of every drawn mesh, line, instance and sprite corner in front of the camera falls in a box, at each tier', () => {
+    let checked = 0
+    let sprites = 0
+    let boxVertices = 0
+    let packetVertices = 0
+    const missed: string[] = []
+    const tiers: string[] = []
+    const counted = new Set<string>()
+    for (const ratio of [1, 0.5, 0.3, 0.2]) { // 0.5 is the buildings tier, 0.2 the floors tier (dispose.test.ts)
+      const city = smallCity()
+      city.orbs = [orb('x', [30, 0, 40], true)] // an unknown external in its fog: sprites
+      const r = opened(city)
+      if (ratio < 1) atRatio(r, h.frames, ratio)
+      r.holdLoops(true)
+      h.frames.run(2, 20)
+      const b = r.backdrop()
+      const cam = cameraOf()
+      const [w, ht] = b.css
+      const tier = r.drawnCounts().tier
+      tiers.push(`${ratio}: ${tier}${b.all ? ' (all: skipped)' : ''}`)
+      if (ratio === 1) expect(b.all).toBe(false) // nothing at the overview reaches past the near plane: not vacuous
+      if (b.all) { r.dispose(); continue }
+      counted.add(ratio === 1 ? `overview ${tier}` : tier)
+      const css = (v: THREE.Vector3): [number, number] => { const q = v.clone().project(cam); return [(q.x + 1) / 2 * w, (1 - q.y) / 2 * ht] }
+      const front = (v: THREE.Vector3): boolean => -v.clone().applyMatrix4(cam.matrixWorldInverse).z > cam.near
+      const held = (p: [number, number]): boolean => b.boxes.some((x) => p[0] >= x[0] - 1e-6 && p[0] <= x[2] + 1e-6 && p[1] >= x[1] - 1e-6 && p[1] <= x[3] + 1e-6)
+      const check = (o: THREE.Object3D, v: THREE.Vector3): boolean => {
+        if (!front(v)) return false
+        checked++
+        const p = css(v)
+        if (!held(p)) missed.push(`${ratio}: ${o.type} ${o.name} at ${p.map((x) => x.toFixed(2))}`)
+        return true
+      }
+      const layers = sceneOf().children.filter((c) => (c as THREE.Group).isGroup)
+      expect(layers).toHaveLength(3) // world, changeLayer, batchLayer
+      for (const layer of layers) {
+        layer.traverse((o) => {
+          if (!drawn(o, cam) || (o as THREE.Points).isPoints) return // points are discs (their own test)
+          const pos = (o as THREE.Mesh).geometry.getAttribute('position')
+          if ((o as THREE.Sprite).isSprite) {
+            // sprite.glsl r160 :15-35, written out: the centre in view space plus each corner turned by the rotation.
+            const sp = o as THREE.Sprite
+            sprites++
+            const mv = new THREE.Vector3().setFromMatrixPosition(sp.matrixWorld).applyMatrix4(cam.matrixWorldInverse)
+            if (-mv.z <= cam.near) return
+            const e = sp.matrixWorld.elements
+            const sx = Math.hypot(e[0], e[1], e[2]), sy = Math.hypot(e[4], e[5], e[6])
+            const rot = sp.material.rotation
+            for (let i = 0; i < pos.count; i++) {
+              const ax = (pos.getX(i) - (sp.center.x - 0.5)) * sx, ay = (pos.getY(i) - (sp.center.y - 0.5)) * sy
+              const q = new THREE.Vector3(mv.x + Math.cos(rot) * ax - Math.sin(rot) * ay, mv.y + Math.sin(rot) * ax + Math.cos(rot) * ay, mv.z).applyMatrix4(cam.projectionMatrix)
+              checked++
+              const p: [number, number] = [(q.x + 1) / 2 * w, (1 - q.y) / 2 * ht]
+              if (!held(p)) missed.push(`${ratio}: Sprite corner at ${p.map((x) => x.toFixed(2))}`)
+            }
+            return
+          }
+          const im = o as THREE.InstancedMesh
+          const isBox = im.isInstancedMesh === true && im.geometry.attributes.lineColor !== undefined // as boxBatches tells them
+          const at = new THREE.Matrix4()
+          const runs = im.isInstancedMesh ? im.count : 1
+          for (let k = 0; k < runs; k++) {
+            if (im.isInstancedMesh) { im.getMatrixAt(k, at); at.premultiply(o.matrixWorld) } // r160 getMatrixAt returns nothing
+            else at.copy(o.matrixWorld)
+            for (let i = 0; i < pos.count; i++) {
+              const counted = check(o, new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(at))
+              if (counted && isBox) boxVertices++
+              if (counted && im.isInstancedMesh && !isBox) packetVertices++
+            }
+          }
+        })
+      }
+      r.dispose()
+    }
+    // at least one counted (not skipped) pose per tier, the overview counted: the poses seen are in the message if not
+    expect({ tiers, counted: [...counted].sort() }).toEqual({ tiers, counted: ['buildings', 'floors', 'overview districts'] })
+    expect(missed).toEqual([])
+    expect(checked).toBeGreaterThan(0)
+    expect(sprites).toBeGreaterThan(0) // the city's fog
+    // box batches (the nearer tiers) and packets were both checked; the tiers seen are in the message if not
+    expect({ tiers, boxes: boxVertices > 0, packets: packetVertices > 0 }).toEqual({ tiers, boxes: true, packets: true })
+  })
+})
+
+describe('held, the batches stand still: the boxes the painted check reads stay where its shots are taken (condition 2)', () => {
+  const matrices = (): number[][] => [...packetBatches(sceneOf()), ...boxBatches(sceneOf())].map((im) => Array.from(im.instanceMatrix.array))
+
+  it('held, frames with time passing leave every packet and box instance matrix as it was, to the bit', () => {
+    const r = opened()
+    atRatio(r, h.frames, 0.5) // the buildings tier: blocks are box-batch instances (at the overview there are none)
+    r.holdLoops(true)
+    h.frames.run(2, 20)
+    expect(packetBatches(sceneOf()).reduce((n, im) => n + im.count, 0)).toBeGreaterThan(0)
+    expect(boxBatches(sceneOf()).reduce((n, im) => n + im.count, 0)).toBeGreaterThan(0)
+    const m0 = matrices()
+    h.frames.run(10, 20)
+    r.requestFrame()
+    h.frames.run(5, 50)
+    expect(matrices()).toEqual(m0)
+    r.dispose()
+  })
+
+  it('unheld (the control), the same frames move the packets', () => {
+    const r = opened()
+    atRatio(r, h.frames, 0.5)
+    h.frames.run(2, 20)
+    const p0 = packetBatches(sceneOf()).map((im) => Array.from(im.instanceMatrix.array))
+    h.frames.run(10, 20)
+    r.requestFrame()
+    h.frames.run(5, 50)
+    expect(packetBatches(sceneOf()).map((im) => Array.from(im.instanceMatrix.array))).not.toEqual(p0)
     r.dispose()
   })
 })
