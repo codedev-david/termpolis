@@ -30,7 +30,6 @@ const instOf = new WeakMap<object, number>()
 
 if (ON) (window as unknown as { __echopath?: unknown }).__echopath = { rec, timeOrigin: performance.timeOrigin }
 
-// eslint-disable-next-line no-control-regex
 const NOT_PRINTED = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|[\x00-\x1f\x7f]/g
 
 function printable(data: string): string {

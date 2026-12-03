@@ -1254,6 +1254,12 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     // 3. Open terminal (attach to DOM) — must come before WebGL
     term.open(containerRef.current)
+    // ECHOPATH E3 (diag, never lands): 5a, the container attached and open() called, and what the pane sees then.
+    if (epOn()) {
+      const epC = containerRef.current
+      ep('5a', terminalId, epInst(term), null, -1,
+        `conn=${term.element?.isConnected ? 1 : 0} w=${epC?.clientWidth ?? -1} h=${epC?.clientHeight ?? -1} vis=${isVisibleRef.current ? 1 : 0} cols=${term.cols} rows=${term.rows} fonts=${document.fonts?.status ?? '-'}`)
+    }
     // A hidden pane's renderer is paused, but xterm still repaints its whole viewport on every scroll through the
     // selection path; hold that while the pane is hidden (the kill switch off = 1.54.4's behaviour).
     const hiddenSelectionHold = skipHiddenRender ? holdHiddenSelectionRepaints(term) : null
@@ -1351,6 +1357,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // (With the resize order on, the fit that follows the replay does this, in stream order, and only
     // for a visible pane: a hidden one would otherwise be left with a grid its pty was never told about.)
     requestAnimationFrame(() => {
+      if (epOn()) ep('w-raf', terminalId, epInst(term), null, -1, `disposed=${disposed ? 1 : 0} held=${sizeHold.active ? 1 : 0} ordered=${ordered ? 1 : 0}`)
       if (!disposed && !sizeHold.active && !ordered) fitAddon.fit()
     })
 
@@ -1362,6 +1369,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     liveTerminals.set(terminalId, { term, container: containerRef.current })
     // ECHOPATH-1 (diag, never lands): this instance's number, and its parse (4b) and render (5) stamps, gated.
     const epI = epInst(term)
+    let epIo: IntersectionObserver | null = null
     if (epOn()) {
       const epRow = (): string => {
         const b = term.buffer.active
@@ -1371,7 +1379,31 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         `live=${liveTerminals.get(terminalId)?.term === term ? 1 : 0} conn=${term.element?.isConnected ? 1 : 0} disposed=${disposed ? 1 : 0}`
       ep('mount', terminalId, epI, null, -1, epWhere())
       term.onWriteParsed(() => ep('4b', terminalId, epI, epRow(), -1, epWhere()))
-      term.onRender((e) => ep('5', terminalId, epI, epRow(), -1, `${epWhere()} rows=${e.start}-${e.end}`))
+      // 5c: the first render of this instance whose rows cover the cursor row (once).
+      let ep5c = false
+      term.onRender((e) => {
+        const cy = term.buffer.active.cursorY
+        ep('5', terminalId, epI, epRow(), -1, `${epWhere()} rows=${e.start}-${e.end} cur=${cy}`)
+        if (!ep5c && e.start <= cy && cy <= e.end) {
+          ep5c = true
+          ep('5c', terminalId, epI, epRow(), -1, `${epWhere()} rows=${e.start}-${e.end} cur=${cy}`)
+        }
+      })
+      // 5b: every resize this instance applies (the analyzer takes the first after 5a).
+      term.onResize((e) => ep('5b', terminalId, epI, null, -1, `${epWhere()} cols=${e.cols} rows=${e.rows}`))
+      // Waits before a first draw: the fonts, and whether the pane is on screen (xterm pauses its renderer while its
+      // element does not intersect the viewport). These only read.
+      ep('w-font', terminalId, epI, null, -1, `status=${document.fonts?.status ?? '-'}`)
+      document.fonts?.ready.then(() => ep('w-fontready', terminalId, epI, null, -1, epWhere())).catch(() => {})
+      if (term.element && typeof IntersectionObserver !== 'undefined') {
+        epIo = new IntersectionObserver((list) => {
+          for (const x of list) {
+            ep('w-io', terminalId, epI, null, -1,
+              `${epWhere()} in=${x.isIntersecting ? 1 : 0} ratio=${x.intersectionRatio.toFixed(2)} w=${Math.round(x.boundingClientRect.width)} h=${Math.round(x.boundingClientRect.height)}`)
+          }
+        })
+        epIo.observe(term.element)
+      }
     }
 
     onTerminalReady?.(term)
@@ -2033,7 +2065,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           isHeld: () => sizeHold.active,
           isVisible: () => isVisibleRef.current,
           isSelectionActive,
-          onFit: () => echo.resize(),
+          onFit: () => { if (epOn()) ep('w-fitgo', terminalId, epI, null, -1, ''); echo.resize() },
           flushHold: flushPendingWrite,
           throttle: throttledWrite,
           term,
@@ -2046,6 +2078,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     fitterRef.current = fitter
     let resizeTimer: ReturnType<typeof setTimeout> | null = null
     const doFit = (): void => {
+      if (epOn()) ep('w-fit', terminalId, epI, null, -1, `fitter=${fitter ? 1 : 0} held=${sizeHold.active ? 1 : 0} vis=${isVisibleRef.current ? 1 : 0} disposed=${disposed ? 1 : 0}`)
       if (fitter) { fitter.request(); return }
       if (disposed) return
       // A replay still being parsed at the pty's size refits when it is done (landReplay).
@@ -2062,6 +2095,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       window.termpolis.resizeTerminal(terminalId, term.cols, term.rows)
     }
     const ro = new ResizeObserver(() => {
+      if (epOn()) ep('w-ro', terminalId, epI, null, -1, `w=${containerRef.current?.clientWidth ?? -1} h=${containerRef.current?.clientHeight ?? -1}`)
       if (resizeTimer) clearTimeout(resizeTimer)
       resizeTimer = setTimeout(doFit, 100)
     })
@@ -2089,6 +2123,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     let sizeHoldTimer: ReturnType<typeof setTimeout> | undefined
     const releaseSizeHold = (): void => {
       if (!sizeHold.active) return
+      if (epOn()) ep('w-holdrel', terminalId, epI, null, -1, '')
       sizeHold.active = false
       clearTimeout(sizeHoldTimer)
       doFit()
@@ -2150,6 +2185,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     return () => {
       ep('cleanup', terminalId, epI, null, -1, '')
+      epIo?.disconnect()
       disposed = true
       unsub()
       paneEffects?.cancel() // a pass still waiting for its window has nothing left to act on
@@ -2183,6 +2219,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         // A remount inside the delay hands the instance to a live pane, and two cleanups can
         // race for one instance; only the mount that still owns it may destroy it.
         if (epOn()) ep('dispose', terminalId, epI, null, -1, `live=${liveTerminals.get(terminalId)?.term === term ? 1 : 0}`)
+        if (epOn()) ep('5d', terminalId, epI, null, -1, `live=${liveTerminals.get(terminalId)?.term === term ? 1 : 0}`)
         if (liveTerminals.get(terminalId)?.term === term) liveTerminals.delete(terminalId)
         if (terminalOwners.get(term) !== mountToken) return
         terminalOwners.delete(term)
@@ -2204,6 +2241,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     if (!termRef.current) return
     termRef.current.options.fontSize = fontSize
     termRef.current.options.fontFamily = fontFamily
+    if (epOn()) ep('w-fonteff', terminalId, epInst(termRef.current), null, -1, '')
     termRef.current.options.theme = getTheme(theme)
     // A replay still being parsed at the pty's size refits once it has (landReplay).
     if (replaySizeHoldRef.current?.active) return
@@ -2213,6 +2251,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }, [fontSize, theme, fontFamily])
 
   useEffect(() => {
+    if (epOn() && termRef.current) ep('w-vis', terminalId, epInst(termRef.current), null, -1, `vis=${isVisible ? 1 : 0}`)
     if (isVisible && fitRef.current && termRef.current) {
       setTimeout(() => {
         if (!fitRef.current || !termRef.current) return
