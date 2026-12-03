@@ -2292,6 +2292,31 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     expect(flat.viewer.loopState()).toBeNull()
     expect(flat.viewer.backdrop()).toBeNull()
   })
+
+  it("tierSources (TEST ONLY, the painted check's diagnostic) counts every shrunk buffer, even those a step forgave, every loss and every restore", () => {
+    const { viewer, made, r } = mount3d({ reducedMotion: true })
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 0, losses: 0, restores: 0 })
+    made.onBufferShrunk()
+    made.onBufferShrunk()
+    expect(r.setTier).toHaveBeenCalledTimes(1) // the second steps a tier down, and the step forgives both
+    made.onBufferShrunk()
+    expect(r.setTier).toHaveBeenCalledTimes(1)
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 0, restores: 0 })
+    made.onContextLost()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 0 })
+    made.onContextRestored()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 1 })
+    // A reading only: asking for it changes nothing and asks for no frame.
+    const asked = r.requestFrame.mock.calls.length
+    const tiers = r.setTier.mock.calls.length
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 1, restores: 1 })
+    expect(r.requestFrame).toHaveBeenCalledTimes(asked)
+    expect(r.setTier).toHaveBeenCalledTimes(tiers)
+    // A restore that comes after the second loss put up the 2D map still counts.
+    made.onContextLost()
+    made.onContextRestored()
+    expect(viewer.tierSources()).toEqual({ shrinkFails: 3, losses: 2, restores: 2 })
+  })
 })
 
 describe('WP2: cancel stops the camera flight under way (U5)', () => {
