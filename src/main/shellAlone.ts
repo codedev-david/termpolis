@@ -97,14 +97,15 @@ export async function primeShellAlone(): Promise<void> {
   try { await runHelper(helper, 0, 'prime') } catch { /* the first ask starts it */ }
 }
 
-/** The one place the helper is run (endpointActivityGuard pins it): an ask for the console of `pid`, served by the proc
- *  host's kept helper, or once ('prime' starts that helper and reads nothing). Outside the proc host (procClient's
- *  in-process fallback) an ask runs the helper once, and 'prime' runs nothing. */
-function runHelper(helper: string, pid: number, consoleList: 'ask' | 'prime' | undefined): ReturnType<typeof execCaptureOffThread> {
+/** The one place the helper is run (endpointActivityGuard pins it), always in the proc host that serves console asks
+ *  (procHost.procRouteOf): an ask for the console of `pid`, served by that host's kept helper, 'once' (the kept helper's
+ *  kill switch: the helper run once), or 'prime' (starts the kept helper and reads nothing). Outside the proc hosts
+ *  (procClient's in-process fallback) an ask runs the helper once, and 'prime' runs nothing. */
+function runHelper(helper: string, pid: number, consoleList: 'ask' | 'prime' | 'once'): ReturnType<typeof execCaptureOffThread> {
   return execCaptureOffThread(process.execPath, [helper, String(pid), nodePtyLibDir()], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     timeout: CONSOLE_LIST_TIMEOUT_MS,
-    ...(consoleList ? { consoleList } : {}),
+    consoleList,
   })
 }
 
@@ -168,7 +169,7 @@ async function readConsole(pid: number): Promise<number[] | null> {
   counters.runs++
   let r: Awaited<ReturnType<typeof execCaptureOffThread>>
   try {
-    r = await runHelper(helper, pid, keptHelper() ? 'ask' : undefined)
+    r = await runHelper(helper, pid, keptHelper() ? 'ask' : 'once')
   } catch (err) {
     counters.failures++
     if (/timed out/.test(String(err))) counters.timeouts++

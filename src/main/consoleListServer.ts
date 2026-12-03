@@ -7,7 +7,8 @@
 // shell wasn't ready". Here the helper is started before it is needed and asked over its stdin, so an ask costs the
 // native call alone.
 //
-// Runs ONLY in the proc host (procHost.handleProcMessage, for an exec request marked `consoleList`). Main imports this
+// Runs ONLY in the proc host that serves console asks (procHost.handleProcMessage, for an exec request marked
+// `consoleList`; procRouteOf sends those, and only those, to it). Main imports this
 // module through procHost but never calls it: with the host down, procClient runs the request itself, as the one-shot.
 //
 // Two ways to keep it (the P0 probe picks the default):
