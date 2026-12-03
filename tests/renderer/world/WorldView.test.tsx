@@ -2273,13 +2273,15 @@ describe('WorldView 2D map switch and bookmarks', () => {
     fireEvent.change(screen.getByTestId('world-tours'), { target: { value: 't1' } })
     expect(said()).toBe('Stop 1 of 2: Start here.')
     h.webgl = true
+    // The first mount's viewer is still counted: this pane must make none of its own until the 3D map is picked.
+    const made = h.viewers.length
     act(() => { window.dispatchEvent(new Event('focus')) })
     await settle()
     // Found later, it is held (OF-8): the tour plays on over the 2D map, and the 3D map is offered once it ends.
     expect(screen.getByTestId('world-fallback')).toBeInTheDocument()
     expect(said()).toBe('Stop 1 of 2: Start here.')
     expect(screen.getByTestId('world-3d-ready')).toBeDisabled()
-    expect(h.viewers).toHaveLength(0)
+    expect(h.viewers).toHaveLength(made)
     // The 2D switch turned off picks the 3D map, and ends the tour as it does with the 3D map there.
     fireEvent.click(screen.getByTestId('world-map2d'))
     expect(card()).toBeNull()
