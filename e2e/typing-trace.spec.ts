@@ -196,6 +196,10 @@ test.describe.serial('Typing trace on the path through main', () => {
     const of6gS = await of6wNow()
     const marker = 'TRACE-' + 'x'.repeat(30) // 36 printable characters after "echo ": the 10th, 20th, 30th... are stamped
     await page.keyboard.type('echo ' + marker, { delay: 25 })
+    // OF6G5 (measure only): each proc host's (and its helper's) own CPU at the end of typing, then ENTER on main's clock, just
+    // before Enter is sent; the judged window is [s, ENTER].
+    const of6gPE = await of6gProbe()
+    const of6gEnter = await of6wNow()
     await page.keyboard.press('Enter')
     await expect.poll(() => terminalText(page), { timeout: 20_000 }).toContain(marker)
     const after = await typing(page)
@@ -205,7 +209,7 @@ test.describe.serial('Typing trace on the path through main', () => {
       console.log('OF6W-TYPING ' + JSON.stringify({ s: of6wS, e: of6wE, keys: of6w.keys, asks: of6w.asks, t2b: before.t2, t2a: after.t2 }))
       const of6gP2 = await of6gProbe()
       const of6gLog = await app.evaluate((_electron: unknown, s0: number) => { const g = globalThis as unknown as { __of6g?: { log: unknown[][] } }; return (g.__of6g?.log ?? []).filter((r) => (r[0] as number) >= s0) }, of6wS)
-      console.log('OF6G ' + JSON.stringify({ s0: of6wS, s: of6gS, e: of6wE, p0: of6gP0, p1: of6gP1, p2: of6gP2, log: of6gLog }))
+      console.log('OF6G ' + JSON.stringify({ s0: of6wS, s: of6gS, enter: of6gEnter, e: of6wE, p0: of6gP0, p1: of6gP1, pE: of6gPE, p2: of6gP2, log: of6gLog }))
     } catch (e) { console.log('OF6W-TYPING error ' + String(e)) }
     const writes = after.ipc['terminal:write'].count - (before.ipc['terminal:write']?.count ?? 0)
     expect(writes).toBeGreaterThanOrEqual(41) // one write per key: 41 printable keys and the Enter
