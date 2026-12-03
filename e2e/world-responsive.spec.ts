@@ -45,6 +45,16 @@ import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLo
 attachRendererLogOnFailure()
 
 const SHOTS = path.resolve(process.env.RESPONSIVE_SHOTS ?? 'test-results/responsive-shots')
+/** The painted check's settle (OPENDIFF tightening (a), pre-registered): the scene's whole signature unchanged over this
+ *  many drawn frames in a row before the loops are held, */
+const PAINTED_SETTLE_FRAMES = 60
+/** or the check FAILS at this cap, naming what changed last: it never shoots an unsettled scene. */
+const PAINTED_SETTLE_CAP_MS = 180_000
+/** The painted check's pane, pre-registered (OPENDIFF, lead's ruling 2026-12-03): the default width at each size it
+ *  shoots, WORLD_PANE_DEFAULT_FRACTION of the row (the window less the app's 240 px left of the row), as the standalone
+ *  run eB measured its canvas (1440x1981 and 1952x2679). The check lays its own pane out at each size, never keeping
+ *  the width the test before it left (the 480 px pane of the last layout, which left no corner to judge). */
+const PAINTED_PANE_PX: Record<string, number> = { '3840x2160': 1440, '5120x2880': 1952 }
 const PANE = '[data-testid="world-view"]'
 const PANELS = [
   '[aria-label="Lumopolis controls"]',
@@ -1155,9 +1165,58 @@ test.describe.serial('Lumopolis at every screen size', () => {
     }
     await settled(180_000)
     type Loops = { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
-    type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; backdrop(): (Backdrop & { css: [number, number]; buffer: [number, number] }) | null }
+    type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; backdrop(): (Backdrop & { css: [number, number]; buffer: [number, number] }) | null; hovered(): string | null
+      requestFrame(): void; tierSources(): { shrinkFails: number; losses: number; restores: number } }
+    /** What the scene is drawn from (WorldDrawn, read as it is): a shot's signature, and the diagnostic's fields. */
+    type Scene = {
+      frames: number; changing: number; tier: string; buildings: number; districts: number; slabs: number; conduits: number; processShells: number
+      layers: unknown; highlighted: string[]; outlined: string[]; fading: string[]; hot: string[]; fogged: string[]; wireframes: string[]; shownWireframes: string[]
+      drawCalls: number; triangles: number; software: boolean; perf: { tier: string; drops: number; auto: boolean }
+    }
     const probe = <T,>(fn: (p: Painted) => T): Promise<T> => page.evaluate(`(${fn.toString()})(window.__termpolis_world)`) as Promise<T>
     const framesNow = (): Promise<number> => probe((p) => p.drawn().frames)
+    /** The scene's signature (OPENDIFF painted check, tightening (b)): the drawn tier and everything the frame is drawn
+     *  from. Every shot must be drawn from shot 1's; perf.drops is not in it (a frame-timing counter, logged by (d)). */
+    type Sources = { shrinkFails: number; losses: number; restores: number }
+    const sceneNow = (): Promise<{ sig: Record<string, unknown>; scene: Scene; hovered: string | null; paced: boolean | null; sources: Sources }> => probe((p) => {
+      const d = p.drawn() as unknown as Scene
+      const ids = (a: string[]): string => [...a].sort().join(',')
+      const hovered = p.hovered()
+      return {
+        sig: {
+          'perf.tier': d.perf.tier, 'zoom tier': d.tier, buildings: d.buildings, districts: d.districts, slabs: d.slabs, conduits: d.conduits,
+          processShells: d.processShells, layers: JSON.stringify(d.layers), highlighted: ids(d.highlighted), outlined: ids(d.outlined), fading: ids(d.fading),
+          hot: ids(d.hot), fogged: ids(d.fogged), wireframes: ids(d.wireframes), shownWireframes: ids(d.shownWireframes), hovered,
+        },
+        scene: d, hovered, paced: p.loopState()?.paced ?? null, sources: p.tierSources(),
+      }
+    })
+    /** A frame asked for with no state changed (the wake the settle drives frames with): the viewer's requestFrame, a pure
+     *  wake that touches nothing a shot is judged on (not the bloom, not the loops). */
+    const wakeOnce = (): Promise<void> => probe((p) => p.requestFrame())
+    /** The signature fields that differ from `from`, each with both values. */
+    const sigDiff = (from: Record<string, unknown>, to: Record<string, unknown>): string[] =>
+      Object.keys(from).filter((k) => JSON.stringify(from[k]) !== JSON.stringify(to[k])).map((k) => `${k}: ${JSON.stringify(from[k])} -> ${JSON.stringify(to[k])}`)
+    /** Tightening (a): drawn frames, made by no-op wakes (the software pace may hold the loops, and then the loops draw
+     *  none), until the whole (b) signature has stood over PAINTED_SETTLE_FRAMES of them in a row. Past
+     *  PAINTED_SETTLE_CAP_MS it FAILS with the fields that changed last, never shoots. perf.drops is logged, not judged. */
+    const sceneSettled = async (what: string): Promise<void> => {
+      const start = Date.now()
+      let base = await sceneNow()
+      let last = base
+      let changed: string[] = []
+      while (last.scene.frames - base.scene.frames < PAINTED_SETTLE_FRAMES) {
+        if (Date.now() - start > PAINTED_SETTLE_CAP_MS) {
+          throw new Error(`${what}: the scene did not stand over ${PAINTED_SETTLE_FRAMES} drawn frames within ${PAINTED_SETTLE_CAP_MS / 1000} s; ${last.scene.frames - base.scene.frames} frames since the last change (${changed.join('; ') || 'none seen'}); last tier ${last.scene.perf.tier}, drops ${last.scene.perf.drops}, tier sources ${JSON.stringify(last.sources)}`)
+        }
+        await wakeOnce()
+        await page.waitForTimeout(250)
+        last = await sceneNow()
+        const d = sigDiff(base.sig, last.sig)
+        if (d.length > 0) { changed = d; base = last }
+      }
+      console.log(`[world-responsive] painted settle ${what}: the scene stood over ${last.scene.frames - base.scene.frames} drawn frames in ${((Date.now() - start) / 1000).toFixed(1)} s (last change: ${changed.join('; ') || 'none'}), tier ${last.scene.perf.tier}, drops ${base.scene.perf.drops} -> ${last.scene.perf.drops}, tier sources ${JSON.stringify(last.sources)}`)
+    }
     /** A frame drawn after `since`, then the loop asleep (no frame for 1.5 s: a software 5K frame can take a second), the
      *  camera at rest. */
     const drawnThenQuiet = async (since: number, what: string): Promise<void> => {
@@ -1170,21 +1229,34 @@ test.describe.serial('Lumopolis at every screen size', () => {
     /** Sizes whose release frame ran the loops' clock (softwareLoopPace not holding it): the per-run summary. */
     let freeReleases = 0
     for (const v of sizes) {
-      await setViewport(v)
+      // The pane at its default width, laid out here (pre-registered PAINTED_PANE_PX), whatever the test before it left.
+      const at = await layoutAt(v, null)
+      expect(at, `the pane lies beside the terminals at ${v.name}`).not.toBeNull()
+      expect(at!.w, `the pane at ${v.name} is its default width, ${PAINTED_PANE_PX[v.name]} px (pre-registered)`).toBe(PAINTED_PANE_PX[v.name])
       await settled()
       const host = page.locator('[data-testid="world-canvas-host"]')
       await expect(host, `the 3D map is still up at ${v.name} (the watchdog did not drop it to 2D)`).toBeVisible()
+      const canvasBox = await host.locator('canvas').first().boundingBox()
+      console.log(`[world-responsive] painted layout ${v.name}: ${at!.tag}, canvas ${canvasBox ? `${canvasBox.width}x${canvasBox.height}` : 'none'} css px`)
+      expect(canvasBox?.width, `the canvas at ${v.name} is the default pane's width, ${PAINTED_PANE_PX[v.name]} px (pre-registered)`).toBe(PAINTED_PANE_PX[v.name])
       const bg = await host.evaluate((el) => getComputedStyle(el).getPropertyValue('--world-bg').trim())
       expect(bg, `the canvas host carries the theme background at ${v.name}`).toMatch(/^#[0-9a-f]{6}$/i)
       const style = await page.addStyleTag({
         content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
       })
-      const shoot = async (n: number): Promise<Buffer> => {
+      type Now = Awaited<ReturnType<typeof sceneNow>>
+      /** Shot n of the state `now` (atHeld's): no frame drawn while it is taken (tightening (c)), and the (d) diagnostic. */
+      const shoot = async (n: number, now: Now): Promise<Buffer> => {
         await page.waitForTimeout(300)
         // A clip of the page at CSS scale, as litShare takes it: an element shot of a 5K software frame can run out its time.
         const box = await host.locator('canvas').first().boundingBox()
         expect(box, `the map has a canvas at ${v.name}`).not.toBeNull()
         const buf = await page.screenshot({ clip: box!, scale: 'css', timeout: 120_000, path: path.join(SHOTS, `app-painted-${v.name}-${n}.png`) })
+        const framesAfter = await framesNow()
+        const sc = now.scene
+        // (d), a diagnostic only: what the frame was drawn from, and what besides the frame times can step the tier.
+        console.log(`[world-responsive] painted shot ${n} ${v.name}: lit ${(pngMetrics(buf).lit * 100).toFixed(2)}%, tier ${sc.perf.tier} (auto ${sc.perf.auto}), drops ${sc.perf.drops}, zoom ${sc.tier}, conduits ${sc.conduits}, processShells ${sc.processShells}, layers ${JSON.stringify(sc.layers)}, highlighted ${sc.highlighted.length}, hovered ${now.hovered}, changing ${sc.changing}, drawCalls ${sc.drawCalls}, triangles ${sc.triangles}, software ${sc.software}, paced ${now.paced}, frames ${sc.frames} -> ${framesAfter}, tier sources ${JSON.stringify(now.sources)}`)
+        expect(framesAfter, `shot ${n} at ${v.name}: no frame was drawn while it was taken`).toBe(sc.frames)
         await reEmulate()
         return buf
       }
@@ -1193,29 +1265,34 @@ test.describe.serial('Lumopolis at every screen size', () => {
       let backdrop: Awaited<ReturnType<Painted['backdrop']>> = null
       let release: { frames: number; moved: boolean; paced: boolean; held: boolean } | null = null
       try {
+        // Tightening (a): the whole scene stands before the loops are held; past its cap the check fails, never shoots.
+        await sceneSettled(`at ${v.name}`)
         let since = await framesNow()
         await probe((p) => p.holdLoops(true))
         await drawnThenQuiet(since, `the loops held at ${v.name}`)
         held = await probe((p) => p.loopState())
         expect(held, `the loops are held at ${v.name}`).toMatchObject({ held: true })
-        /** Before each shot: the loops exactly where shot 1 had them, the camera at rest. */
-        const atHeld = async (n: number): Promise<void> => {
+        let sig1: Record<string, unknown> | null = null
+        /** Before each shot: the loops exactly where shot 1 had them, the camera at rest, and (tightening (b)) the scene
+         *  drawn from shot 1's: a field that changed FAILS, named with both values (never retried, no pixel tolerance). */
+        const atHeld = async (n: number): Promise<Now> => {
           expect(await probe((p) => p.loopState()), `shot ${n} at ${v.name}: the loops' clock, dust and turn exactly as held`).toEqual(held)
           expect(rigRest(await page.evaluate(rigLook)), `shot ${n} at ${v.name}: the camera at rest`).toBeNull()
+          const now = await sceneNow()
+          if (sig1 === null) sig1 = now.sig
+          else expect(sigDiff(sig1, now.sig), `shot ${n} at ${v.name} is drawn from shot 1's scene: the signature fields that changed`).toEqual([])
+          return now
         }
-        await atHeld(1)
-        shots.push(await shoot(1))
+        shots.push(await shoot(1, await atHeld(1)))
         backdrop = await probe((p) => p.backdrop())
         since = await framesNow()
         await probe((p) => p.setBloom(false))
         await drawnThenQuiet(since, `bloom off at ${v.name}`)
-        await atHeld(2)
-        shots.push(await shoot(2))
+        shots.push(await shoot(2, await atHeld(2)))
         since = await framesNow()
         await probe((p) => p.setBloom(true))
         await drawnThenQuiet(since, `bloom back on at ${v.name}`)
-        await atHeld(3)
-        shots.push(await shoot(3))
+        shots.push(await shoot(3, await atHeld(3)))
       } finally {
         // One finally: the bloom back first, then the loops let go, then the panels shown.
         await probe((p) => p.setBloom(true))
@@ -1260,7 +1337,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
       // Shot 2 (no bloom): the background nearest each corner that the geometry leaves empty.
       const h1 = pixelsHash(one), h2 = pixelsHash(two), h3 = pixelsHash(three)
       softly(h2, `shot 2 at ${v.name} is drawn without bloom: its pixels differ from shot 1's`).not.toBe(h1)
-      softly(h3, `shot 3 at ${v.name} (bloom back on, the same held frame) is shot 1 byte for byte`).toBe(h1)
+      softly(h3, `shot 3 at ${v.name} (bloom back on, the same held frame, drawn from shot 1's scene signature) is shot 1 byte for byte: with the signature equal, a difference is a purity breach (a product finding)`).toBe(h1)
       expect(backdrop, `the probe says where the backdrop falls at ${v.name}`).not.toBeNull()
       const b = backdrop!
       const margin = 1.5 * (b.css[0] / b.buffer[0]) + 1
