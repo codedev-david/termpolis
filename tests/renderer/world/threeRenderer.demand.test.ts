@@ -880,6 +880,39 @@ describe('threeRenderer drawn in software', () => {
     r.dispose()
   })
 
+  // WINFRAME x GROUPCAP-3: onRest (the viewer picks its hover again there) is told from the frames drawn, so the
+  // hold must neither swallow it nor tell it twice: a screen frame the hold skips draws nothing and tells nothing.
+  it('held, a change that moves tells onRest once, on the first still frame after it, and the screen frames the hold skips never tell it', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const onRest = vi.fn()
+    const r = idle({ ...DEFAULT_OPTS, onRest })
+    expect(r.motionState().loopsHeld).toBe(true)
+    expect(h.frames.pending()).toBe(0)
+    const before = onRest.mock.calls.length
+    let toldAt = -1
+    onRest.mockImplementation(() => { toldAt = frames(r) })
+    const n = frames(r)
+    // The ask bar shrinks: the view's area eases (frames that move), drawn held, each waiting on the last one's fence.
+    r.setBottomReserve(40)
+    let steps = 0
+    while (h.frames.pending() > 0 && steps < 4000) { h.frames.step(); steps++ }
+    expect(h.frames.pending()).toBe(0)
+    expect(r.motionState().loopsHeld).toBe(true)
+    const drawn = frames(r) - n
+    expect(drawn).toBeGreaterThan(SETTLE_FRAMES)
+    expect(steps).toBeGreaterThan(drawn) // screen frames the hold skipped (a fence still pending): none of them told it
+    expect(onRest.mock.calls.length - before).toBe(1)
+    // Told on the first still frame: the settle frames after it are still to come, and are drawn without telling it.
+    expect(frames(r) - toldAt).toBe(SETTLE_FRAMES - 1)
+    // Asleep and held, 20 s of screen frames draw nothing and tell nothing.
+    h.frames.run(1250)
+    expect(frames(r)).toBe(n + drawn)
+    expect(onRest.mock.calls.length - before).toBe(1)
+    r.dispose()
+  })
+
   it('a fence read after the loop slept timed the sleep, not a frame: it never counts toward a hold', () => {
     gpu.gpuName = SWIFTSHADER
     gpu.fences.on = true
