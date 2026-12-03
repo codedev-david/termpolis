@@ -4469,8 +4469,9 @@ if (process.env.NODE_ENV === 'test') {
   // Never in a packaged build, even one started with NODE_ENV=test.
   if (!app.isPackaged) Object.assign(globalThis, { __termpolisGestureCamera: setGestureCamera })
   // The git watch host, for e2e (GITUNWATCH): its counters, its recorder's record, and a crash (this client kills its
-  // own child; nothing else is looked up or signalled).
-  if (!app.isPackaged) {
+  // own child; nothing else is looked up or signalled). Only when the e2e launcher also sets TERMPOLIS_E2E=1: a dev
+  // build started with NODE_ENV=test exposes no way to kill its watch host.
+  if (!app.isPackaged && process.env.TERMPOLIS_E2E === '1') {
     Object.assign(globalThis, {
       // The client's methods close over its state (no `this`), so they are handed over as they are.
       __termpolisWatchHost: { stats: gitWatchHost.stats, probe: gitWatchHost.probe, kill: gitWatchHost.killForTest },

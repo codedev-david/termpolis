@@ -96,6 +96,15 @@ describe('main opens no git registry watch', () => {
     expect(transport).toMatch(/'\.\/watchHost\.js'/)
   })
 
+  it('the e2e seam (kill included) is exposed only to an unpackaged build the e2e launcher started (TERMPOLIS_E2E=1)', () => {
+    const at = index.indexOf('__termpolisWatchHost:')
+    expect(at).toBeGreaterThan(0)
+    const gate = index.lastIndexOf('if (', at)
+    expect(index.slice(gate, index.indexOf('{', gate))).toMatch(/!app\.isPackaged\s*&&\s*process\.env\.TERMPOLIS_E2E\s*===\s*'1'/)
+    // ...inside the NODE_ENV=test block, like the other e2e seams.
+    expect(index.lastIndexOf("if (process.env.NODE_ENV === 'test') {", gate)).toBeGreaterThan(0)
+  })
+
   it("main's transport takes only types from the host module (a value import would load the host into main's bundle)", () => {
     const transport = stripComments(fs.readFileSync(path.join(SRC, 'main', 'watchHostTransport.ts'), 'utf8'))
     for (const m of transport.matchAll(/^[ 	]*import\s+([\s\S]*?)\s*from\s*['"]\.\/watchHost['"]/gm)) expect(m[1]).toMatch(/^type\s/)
