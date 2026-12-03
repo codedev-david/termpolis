@@ -6,7 +6,7 @@
 // removes (the repository's handles stay open for the life of the app) or one window takes the other's events.
 
 import { describe, it, expect, vi } from 'vitest'
-import { createCwdWatchTable } from '../../src/main/gitWatcher'
+import { createCwdWatchTable, createOnceLog } from '../../src/main/gitWatcher'
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
   let resolve!: (v: T) => void
@@ -150,6 +150,24 @@ describe('createCwdWatchTable', () => {
     expect(registry.add).toHaveBeenCalledTimes(2)
   })
 
+  it('a registry that throws something other than an Error is reported in its own words', async () => {
+    const { t, registry, log } = table(async () => '/repo')
+    registry.add.mockImplementationOnce(() => { throw 'busy' })
+    expect(await t.watch('/c')).toBeNull()
+    expect(log.mock.calls).toEqual([['git watch: add /repo failed (busy)']])
+  })
+
+  it('a request that rejects does not stop the next request for the same cwd', async () => {
+    // A thrown value that cannot even be put into words (String() throws on it) makes the report itself throw,
+    // so that unwatch rejects. Whatever it answers, the cwd's queue must go on: the next watch still runs.
+    const { t, registry } = table(async () => '/repo')
+    await t.watch('/c')
+    registry.remove.mockImplementationOnce(() => { throw Object.create(null) })
+    await t.unwatch('/c').catch(() => 'rejected')
+    expect(await t.watch('/c'), 'the next request ran').toBe('/repo')
+    expect(registry.add).toHaveBeenCalledTimes(2)
+  })
+
   it('an empty cwd is not watched at all', async () => {
     const { t, registry, resolve } = table(async () => '/repo')
     expect(await t.watch('')).toBeNull()
@@ -161,5 +179,27 @@ describe('createCwdWatchTable', () => {
     const { t, registry } = table(async () => '/repo')
     expect(await t.unwatch('/never')).toBeNull()
     expect(registry.remove).not.toHaveBeenCalled()
+  })
+})
+
+describe('createOnceLog', () => {
+  it('says each distinct thing once, and after 64 distinct things starts over, so a cause is heard again', () => {
+    const log = vi.fn()
+    const once = createOnceLog(log)
+    once('a', 'A')
+    once('a', 'A')
+    expect(log, 'a repeat is not a second line').toHaveBeenCalledTimes(1)
+    for (let i = 1; i < 64; i++) once(`k${i}`, `K${i}`) // 64 distinct keys so far, 'a' among them
+    once('a', 'A')
+    expect(log, 'still remembered at 64').toHaveBeenCalledTimes(64)
+    once('k64', 'K64') // the 65th distinct key: it starts over
+    expect(log).toHaveBeenCalledTimes(65)
+    once('a', 'A')
+    expect(log, 'forgotten, so heard again').toHaveBeenCalledTimes(66)
+    expect(log.mock.calls[65]).toEqual(['A'])
+  })
+
+  it('a missing log says nothing and throws nothing', () => {
+    expect(() => createOnceLog(undefined)('a', 'A')).not.toThrow()
   })
 })
