@@ -143,6 +143,7 @@ import {
   type OutputBuffers,
 } from './terminalOutputBuffer'
 import { registerTerminalDataRouting, sendTerminalData } from './terminalDataRouting'
+import { ep, epOn } from './echoPathDiag'
 import { proofView } from './agentProof'
 import { spawnTerminal, killTerminal, writeToTerminal, noteTerminalWritten, resizeTerminal, killAll, whenTerminalsExit, runningShellCount, getTerminalCwdAsync, getTerminalPid, hasTerminal, terminalLumopolis, getTerminalSize, terminalShellAlone, terminalBaselineReady, shellAloneSince, terminalInputHolder, announceAgent, noteLaunch, terminalPromptState, terminalShellKind, computeWindowsPty, primeBundledToolsCheck, isShellInForeground, gateTerminal, setTerminalPalette, setAppMouseControl } from './terminalManager'
 import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries'
@@ -1310,6 +1311,7 @@ ipcMain.handle('ai-security:sensitive-reads', async (_, { terminalId }: { termin
 // paste actually reached a terminal. Only populated under NODE_ENV=test.
 const __testTerminalWrites: Array<{ id: string; data: string }> = []
 ipcMain.on('terminal:write', traceTerminalWrite((_, { id, data, key }: { id: string; data: string; key?: string; t?: number }) => {
+  ep('0b', id, data, -1, '')
   handleTerminalWrite(id, data, typeof key === 'string' ? key : undefined)
 }))
 
@@ -4251,9 +4253,11 @@ ipcMain.handle('models:refresh-catalog', async () => {
 // they drift the moment the 32 KB window starts evicting. `missed` reports output that was
 // evicted before the caller read it, so falling behind is visible instead of silent.
 ipcMain.handle('terminal:read-buffer', async (_, { terminalId, fromOffset }) => {
+  if (epOn()) ep('rb-in', String(terminalId), null, typeof fromOffset === 'number' ? fromOffset : -1, '')
   const slice = readOutputFrom(terminalOutputBuffers, terminalId, fromOffset || 0)
   // The screen kept for an agent's terminal comes with the replay: the swarm's loop reads a worker's stop off it.
   const screen = liveScreen(terminalOutputBuffers, terminalId)
+  if (epOn()) ep('rb-out', String(terminalId), slice.output, typeof slice.nextOffset === 'number' ? slice.nextOffset : -1, '')
   return ok({ ...slice, length: slice.output.length, ...replayContext(terminalId, fromOffset || 0), ...(screen ? { screen } : {}) })
 })
 

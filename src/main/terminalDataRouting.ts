@@ -29,6 +29,7 @@
 //   * TERMPOLIS_TERMINAL_DATA_ROUTING=0 in the environment turns it off at start.
 
 import { registerTypingTraceSource } from './typingTrace'
+import { ep, epOn } from './echoPathDiag'
 
 export interface TerminalDataTarget {
   webContents: { id?: number; send: (channel: string, ...args: unknown[]) => void }
@@ -128,8 +129,12 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
     return true
   }
 
-  return {
-    note(sender, msg, on) {
+  /** ECHOPATH-1 only (called under epOn()): the router's state for terminal `id`, as one short string. */
+  const epState = (id: string): string =>
+    `armed=${enabled && !poisoned && listening !== null ? 1 : 0} sub=${listening?.ids.has(id) ? 1 : 0} all=${listening?.all ? 1 : 0}` +
+    ` grace=${graced.get(id) ?? 0} epoch=${listening?.epoch ?? -1} ids=${listening?.ids.size ?? 0}`
+
+  const noteInner = (sender: number | undefined, msg: unknown, on: boolean): void => {
       if (!enabled || poisoned) return
       const a = parse(msg)
       if (a === null) {
@@ -158,16 +163,29 @@ export function createTerminalDataRouting(opts: { enabled?: boolean } = {}): Ter
           listening = null
         }
       }
+  }
+
+  return {
+    note(sender, msg, on) {
+      noteInner(sender, msg, on)
+      if (epOn()) {
+        const m = (typeof msg === 'object' && msg !== null ? msg : {}) as { id?: unknown; all?: unknown; epoch?: unknown }
+        const id = typeof m.id === 'string' ? m.id : m.all === true ? '*' : '?'
+        ep(on ? 'sub' : 'unsub', id, null, -1, `sender=${String(sender)} msgEpoch=${String(m.epoch)} ` + epState(id))
+      }
     },
     send(target, id, data, end) {
       if (!target) return false
       const { webContents } = target
-      if (!wants(webContents.id, id) && !spendGrace(id)) {
+      const want = wants(webContents.id, id)
+      if (!want && !spendGrace(id)) {
         skipped++
+        if (epOn()) ep('2', id, data, end ?? -1, 'skipped ' + epState(id))
         return false
       }
       webContents.send('terminal:data', id, data, end)
       sent++
+      if (epOn()) ep('2', id, data, end ?? -1, (want ? 'sent ' : 'sent-grace ') + epState(id))
       return true
     },
     stats: () => ({
