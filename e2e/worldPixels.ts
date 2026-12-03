@@ -261,6 +261,23 @@ export interface CornerBackground {
   worst: { x: number; y: number; rgb: [number, number, number]; levels: number } | null
 }
 
+/**
+ * The painted check's verdict on one corner (OPENDIFF condition 5): judged and passing when at least BACKGROUND_MIN
+ * background pixels lie free near it and the worst is within CORNER_MAX_LEVELS of the drawn background (`theme`).
+ * Fewer free pixels and the corner CANNOT BE JUDGED: an explicit failure that says so, never a pass, never a skip, and
+ * never a read of pixels the geometry covers (the 480 px pane at 5120x2880 is such a frame: the grid and the dust alone
+ * cover all four quadrants). `where` names the corner and the size in the message.
+ */
+export interface CornerVerdict { judged: boolean; pass: boolean; why: string }
+export function cornerVerdict(c: CornerBackground, theme: readonly number[], where: string): CornerVerdict {
+  if (c.count < BACKGROUND_MIN) {
+    return { judged: false, pass: false, why: `${where} cannot be judged: ${c.count} background pixels free near it (${c.available} in its quadrant), fewer than ${BACKGROUND_MIN}; the geometry covers it, and covered pixels are never read` }
+  }
+  const w = c.worst!
+  const pass = w.levels <= CORNER_MAX_LEVELS
+  return { judged: true, pass, why: `${where}: ${c.count} background pixels, worst ${w.levels} levels from the drawn background ${theme.join(',')} (rgb ${w.rgb.join(',')} at ${w.x},${w.y}; at most ${CORNER_MAX_LEVELS})` }
+}
+
 /** The share of a mask's pixels the geometry takes. */
 export const excludedShare = (mask: Uint8Array): number => (mask.length ? mask.reduce((n, v) => n + v, 0) / mask.length : 0)
 
