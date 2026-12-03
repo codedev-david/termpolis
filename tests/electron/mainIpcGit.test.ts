@@ -2016,6 +2016,18 @@ describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
     for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r))
   }
 
+  it('a cwd whose rev-parse answers nothing is not watched: git:watch and git:unwatch both answer null', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '\n' : ''))
+    H.fs.watch.mockClear()
+    const w = await invoke('git:watch', { cwd: '/no-root' })
+    expect(w.success).toBe(true)
+    expect(w.data).toBeNull()
+    expect(H.fs.watch).not.toHaveBeenCalled()
+    const u = await invoke('git:unwatch', { cwd: '/no-root' })
+    expect(u.success).toBe(true)
+    expect(u.data).toBeNull()
+  })
+
   it('a watch still resolving, its unwatch, then the next watch leave ONE ref: the last unwatch closes every handle exactly once', async () => {
     gitAsync((argv) => (argv[0] === 'rev-parse' ? '/race-repo\n' : ''))
     H.fs.watch.mockClear()

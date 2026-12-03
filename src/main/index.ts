@@ -2359,16 +2359,16 @@ const gitWatchers = createGitWatcherRegistry({
 /** cwd -> resolved repo root and how many watches hold it, so unwatch undoes exactly what watch did even if the
  *  panel has since forgotten which repo it was in. One cwd's requests run in arrival order (gitWatcher.ts). */
 const gitCwdWatches = createCwdWatchTable({
-  resolveRoot: async (cwd) => (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim() || null,
+  resolveRoot: async (cwd) => (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim(), // '' (no repository) holds nothing
   registry: gitWatchers,
 })
 
 ipcMain.handle('git:watch', async (_, { cwd }: { cwd: string }) => {
-  try { return ok(await gitCwdWatches.watch(cwd)) } catch { return ok(null) }
+  return ok(await gitCwdWatches.watch(cwd)) // never rejects: the table answers null for any failure
 })
 
 ipcMain.handle('git:unwatch', async (_, { cwd }: { cwd: string }) => {
-  try { return ok(await gitCwdWatches.unwatch(cwd)) } catch { return ok(null) }
+  return ok(await gitCwdWatches.unwatch(cwd))
 })
 
 // ── Changes rail + the per-terminal git dot ───────────────────────────────────
