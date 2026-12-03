@@ -319,6 +319,53 @@ function readCursorLine(terminalId?: string): string {
   return text
 }
 
+/** WINECHO W1 (diag, branch wip/winecho-diag, NEVER LANDS; reads state only): the cursor's logical line split at the
+ *  cursor. `before` = the text left of the cursor; `after` = the cells from the cursor to the end of the logical line, as
+ *  runs of equal attributes [text, fgMode, fg, dim, italic, fgDefault]; `typed` = the attributes of the cell just left
+ *  of the cursor, for contrast. What e2e/winecho-diag.spec.ts reads to see text drawn after the cursor. */
+type WinechoRun = [string, number, number, number, number, boolean]
+function readWinechoCursor(terminalId?: string): {
+  cursorX: number; cursorY: number; cols: number; before: string; after: WinechoRun[]; typed: WinechoRun | null
+} | null {
+  const term = (terminalId ? liveTerminals.get(terminalId) : activeTerminal())?.term
+  if (!term) return null
+  const buf = term.buffer.active
+  const cy = buf.baseY + buf.cursorY
+  const cx = buf.cursorX
+  let top = cy
+  while (top > 0 && buf.getLine(top)?.isWrapped) top--
+  let before = ''
+  for (let y = top; y < cy; y++) before += buf.getLine(y)?.translateToString(false) ?? ''
+  before += buf.getLine(cy)?.translateToString(false, 0, cx) ?? ''
+  const attr = (c: { getChars(): string; getFgColorMode(): number; getFgColor(): number; isDim(): number; isItalic(): number; isFgDefault(): boolean }): WinechoRun =>
+    [c.getChars() || ' ', c.getFgColorMode(), c.getFgColor(), c.isDim(), c.isItalic(), c.isFgDefault()]
+  const after: WinechoRun[] = []
+  let y = cy
+  let x = cx
+  for (;;) {
+    const line = buf.getLine(y)
+    if (!line) break
+    const end = line.translateToString(true).length
+    for (; x < Math.max(end, 0); x++) {
+      const c = line.getCell(x)
+      if (!c) continue
+      const a = attr(c)
+      const last = after[after.length - 1]
+      if (last && last[1] === a[1] && last[2] === a[2] && last[3] === a[3] && last[4] === a[4] && last[5] === a[5]) last[0] += a[0]
+      else after.push(a)
+    }
+    if (!buf.getLine(y + 1)?.isWrapped) break
+    y++
+    x = 0
+  }
+  let typed: WinechoRun | null = null
+  if (cx > 0) {
+    const c = buf.getLine(cy)?.getCell(cx - 1)
+    if (c) typed = attr(c)
+  }
+  return { cursorX: cx, cursorY: cy, cols: term.cols, before, after, typed }
+}
+
 /** A terminal's logical lines from xterm's buffer: each row a long line wrapped onto is joined to the
  *  row it continues (that row kept untrimmed, so a space at the wrap survives), trailing blank lines
  *  dropped. What an e2e spec reads when a long prompt plus command may span rows. */
@@ -341,6 +388,7 @@ if (typeof window !== 'undefined') {
   ;(window as unknown as { __termpolis_terminal_lines?: typeof readTerminalLines }).__termpolis_terminal_lines = readTerminalLines
   ;(window as unknown as { __termpolis_terminal_size?: typeof readTerminalSize }).__termpolis_terminal_size = readTerminalSize
   ;(window as unknown as { __termpolis_cursor_line?: typeof readCursorLine }).__termpolis_cursor_line = readCursorLine
+  ;(window as unknown as { __winecho_cursor?: typeof readWinechoCursor }).__winecho_cursor = readWinechoCursor
   // Read-only test inspection hook — used by e2e terminal tests.
   ;(window as unknown as { __termpolis_terminal_text?: typeof readTerminalText }).__termpolis_terminal_text =
     readTerminalText
