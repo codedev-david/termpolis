@@ -209,6 +209,65 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
   }
 }
 
+/** What main keeps per cwd a panel asked to watch (git:watch / git:unwatch). */
+export interface CwdWatchTable {
+  /** Resolve `cwd` to its repository root and hold one ref on that root's watch. Null: not a repository. */
+  watch(cwd: string): Promise<string | null>
+  /** Give back one ref taken by watch(cwd). Null: nothing was held for it. */
+  unwatch(cwd: string): Promise<string | null>
+}
+
+/**
+ * The renderer sends one git:watch and one git:unwatch per cwd per mount, and a pane that remounts while its
+ * first watch is still resolving sends watch, unwatch, watch back to back. Each cwd's requests therefore run
+ * one after another, in the order they arrived (an unwatch waits for the watch before it to resolve), and each
+ * is counted: two windows on one cwd hold two refs. Without the order, the unwatch finds nothing yet, the
+ * second watch adds a second ref, and the repository's handles are never closed.
+ */
+export function createCwdWatchTable(deps: {
+  resolveRoot: (cwd: string) => Promise<string | null>
+  registry: Pick<GitWatcherRegistry, 'add' | 'remove'>
+}): CwdWatchTable {
+  const held = new Map<string, { refs: number; root: string }>()
+  const tails = new Map<string, Promise<void>>()
+
+  function inOrder<T>(cwd: string, op: () => Promise<T> | T): Promise<T> {
+    const run = (tails.get(cwd) ?? Promise.resolve()).then(op)
+    const tail = run.then(() => undefined, () => undefined)
+    tails.set(cwd, tail)
+    void tail.then(() => { if (tails.get(cwd) === tail) tails.delete(cwd) })
+    return run
+  }
+
+  return {
+    watch(cwd) {
+      if (!cwd) return Promise.resolve(null)
+      return inOrder(cwd, async () => {
+        const cur = held.get(cwd)
+        if (cur) { cur.refs++; return cur.root }
+        let root: string | null
+        try { root = await deps.resolveRoot(cwd) } catch { root = null }
+        if (!root) return null
+        deps.registry.add(root)
+        held.set(cwd, { refs: 1, root })
+        return root
+      })
+    },
+    unwatch(cwd) {
+      return inOrder(cwd, () => {
+        const cur = held.get(cwd)
+        if (!cur) return null
+        cur.refs--
+        if (cur.refs === 0) {
+          held.delete(cwd)
+          deps.registry.remove(cur.root)
+        }
+        return cur.root
+      })
+    },
+  }
+}
+
 /** Deliberately not `path.join`: the root is already absolute and in the platform's own spelling,
  *  so a child is only appended to it, in the separator it already uses. */
 function joinPath(root: string, child: string): string {
