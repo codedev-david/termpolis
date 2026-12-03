@@ -168,7 +168,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
   // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
-  await page.evaluate(() => {
+  await page.evaluate((win32) => {
     const w = window as unknown as EchoWin
     const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
     w.__typeEcho = s
@@ -194,8 +194,9 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       const now = performance.now()
       for (let i = 0; i < seen; i++) if (Number.isNaN(s.echo[i])) s.echo[i] = now
       // Key 0's prediction: what follows the cursor on its line, read from the first poll that shows key 0 until key 1
-      // shows (and then never again).
-      if (seen >= 1 && !s.pred0Closed) {
+      // shows (and then never again). Windows only, where it is asserted: elsewhere the poll that times each echo makes
+      // no reads beyond the text up to the cursor.
+      if (win32 && seen >= 1 && !s.pred0Closed) {
         const line = w.__termpolis_cursor_line?.() ?? ''
         if (line.startsWith(typed) && line.length > typed.length) {
           const cols = w.__termpolis_terminal_size?.()?.cols ?? -1
@@ -207,7 +208,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       setTimeout(poll, 1)
     }
     poll()
-  })
+  }, process.platform === 'win32')
 
   // The keys are sent on a timer without waiting for the page to take each one, as a person types: a page frozen
   // meanwhile takes them late, and their timeStamps say when they were sent.
