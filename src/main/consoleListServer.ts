@@ -1,39 +1,288 @@
-// RED STUB (SHELLFLAKE OF-6, not for landing): the kept console-list helper's API with today's behaviour, so the red
-// tests fail one by one rather than at import. Every ask runs the helper once; a prime does nothing.
+// The proc host's console-list helper, kept started (Windows; SHELLFLAKE OF-6 root fix).
+//
+// shellAlone reads a terminal's console with a shipped script run as Node (termpolis-console-list.cjs). Run once per ask,
+// every ask paid Termpolis's own cold start as Node and the load of node-pty's native module, in the below-normal proc
+// host and beside the git runs it does: 1.4 to 6.2 s from spawn to exit in a 24-launch soak (median 3.2 s), and a run
+// that passes CONSOLE_LIST_TIMEOUT_MS is killed and its answer is "cannot tell", which held agent launches at "the
+// shell wasn't ready". Here the helper is started before it is needed and asked over its stdin, so an ask costs the
+// native call alone.
+//
+// Runs ONLY in the proc host (procHost.handleProcMessage, for an exec request marked `consoleList`). Main imports this
+// module through procHost but never calls it: with the host down, procClient runs the request itself, as the one-shot.
+//
+// Two ways to keep it (the P0 probe picks the default):
+//  - 'persistent': one helper answers every ask. node-pty's call starts with FreeConsole and throws when that fails;
+//    a helper that has answered once has no console of its own left, and a Windows that refuses FreeConsole then fails
+//    every later ask. So the first such failure switches this host to 'spare' for good, and that ask is answered once.
+//  - 'spare': each helper answers one ask and is let go; the next is started at once, ready for the next ask.
+// After CRASH_LIMIT failures in CRASH_WINDOW_MS (a helper that dies, never gets ready, or runs out of time), each ask
+// runs the one-shot helper as before ('oneshot', logged once). Between failures, the next start waits a backoff, and an
+// ask in that wait runs the one-shot. One ask at a time goes to a helper; the others queue. Each ask still has the
+// request's timeout (CONSOLE_LIST_TIMEOUT_MS), counted from its arrival in the host, so a queued ask never outlasts
+// procClient's limit for it.
+
+import { spawn as nodeSpawn, type ChildProcess } from 'child_process'
 import type { ProcOptions } from './procHost'
 
 export type ConsoleListMode = 'persistent' | 'spare' | 'oneshot'
+
+/** The mode a host starts in: from the P0 probe on a Windows runner (see the ledger). */
 export const CONSOLE_LIST_DEFAULT_MODE: Exclude<ConsoleListMode, 'oneshot'> = 'persistent'
+/** Set in the helper's environment to run it kept started (the script's serve mode). */
 export const CONSOLE_LIST_SERVE_ENV = 'TERMPOLIS_CONSOLE_LIST_SERVE'
+/** The waits before starting a helper again after the 1st, 2nd and later failure in a row. */
 export const CONSOLE_LIST_BACKOFF_MS = [250, 1_000, 4_000] as const
 export const CONSOLE_LIST_CRASH_LIMIT = 3
 export const CONSOLE_LIST_CRASH_WINDOW_MS = 60_000
+/** A helper that has not said it is ready this long after its start is ended and counted as a failure. */
 export const CONSOLE_LIST_READY_MAX_MS = 20_000
 
+/** What an ask settles with: runExec's shape, so shellAlone reads it as it read the one-shot's. */
 export interface ConsoleListOutcome { stdout: string; stderr: string; error?: Error & { killed?: boolean; signal?: string } }
 
 export interface ConsoleListServerDeps {
-  spawn?: (...a: unknown[]) => unknown
+  spawn?: (bin: string, args: string[], opts: SpawnOpts) => ChildProcess
+  /** Today's helper, run once for one ask (runExec). */
   oneShot: (bin: string, args: string[], opts: ProcOptions) => Promise<ConsoleListOutcome>
   now?: () => number
   log?: (msg: string) => void
   mode?: Exclude<ConsoleListMode, 'oneshot'>
 }
 
+interface Helper {
+  child: ChildProcess
+  key: string
+  startedAt: number
+  ready: boolean
+  /** Settled when the helper says it is ready (true) or goes (false). */
+  readyP: Promise<boolean>
+  answered: number
+  /** Let go by this server (stdin ended or killed): its exit is no failure. */
+  released: boolean
+  gone: boolean
+  lines: Map<number, (line: { error?: string; self?: number; list?: unknown }) => void>
+  onGone: Set<() => void>
+}
+
+interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void }
+
+const failed = (message: string, extra: { killed?: boolean; signal?: string } = {}): ConsoleListOutcome =>
+  ({ stdout: '', stderr: '', error: Object.assign(new Error(message), extra) })
+
 export interface ConsoleListServer {
+  /** An exec request for the one-shot helper: args [script, pid, node-pty lib]. */
   ask(bin: string, args: string[], opts: ProcOptions): Promise<ConsoleListOutcome>
+  /** Starts a helper ahead of the first ask (primeShellAlone); settles when it is ready or cannot be. */
   prime(bin: string, args: string[], opts: ProcOptions): Promise<boolean>
   mode(): ConsoleListMode
+  /** The helper's pid, or null (tests and diagnostics). */
   helperPid(): number | null
   dispose(): void
 }
 
+type SpawnOpts = { env?: NodeJS.ProcessEnv; windowsHide: boolean; stdio: ['pipe', 'pipe', 'ignore'] }
+
+/** The helper, started kept running. Only in the proc host: main never makes a console-list server. */
+function spawnKeptHelper(bin: string, args: string[], opts: SpawnOpts): ChildProcess {
+  return nodeSpawn(bin, args, opts)
+}
+
 export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleListServer {
+  const spawnFn = deps.spawn ?? spawnKeptHelper
+  const now = deps.now ?? Date.now
+  const log = deps.log ?? ((m: string) => console.warn(m))
+  let mode: ConsoleListMode = deps.mode ?? CONSOLE_LIST_DEFAULT_MODE
+  let helper: Helper | null = null
+  let seq = 0
+  const failures: number[] = []
+  let inARow = 0
+  let nextStartAt = 0
+  const queue: Ask[] = []
+  let busy = false
+  let disposed = false
+  const logged = new Set<string>()
+  const logOnce = (key: string, msg: string): void => {
+    if (logged.has(key)) return
+    logged.add(key)
+    log(msg)
+  }
+
+  // One kept helper per program, script and node-pty folder; an ask for another starts another.
+  const keyOf = (bin: string, args: string[]): string => JSON.stringify([bin, args[0], args[2]])
+
+  function fail(): void {
+    const t = now()
+    failures.push(t)
+    while (failures.length > 0 && t - failures[0] > CONSOLE_LIST_CRASH_WINDOW_MS) failures.shift()
+    inARow++
+    nextStartAt = t + CONSOLE_LIST_BACKOFF_MS[Math.min(inARow, CONSOLE_LIST_BACKOFF_MS.length) - 1]
+    if (failures.length >= CONSOLE_LIST_CRASH_LIMIT && mode !== 'oneshot') {
+      mode = 'oneshot'
+      logOnce('oneshot', `[console list] the kept helper failed ${failures.length} times in ${CONSOLE_LIST_CRASH_WINDOW_MS / 1000} s; each ask now runs the helper once`)
+    }
+  }
+
+  function release(h: Helper, kill = false): void {
+    h.released = true
+    if (helper === h) helper = null
+    try { if (kill) h.child.kill(); else h.child.stdin?.end() } catch { /* already gone */ }
+  }
+
+  function start(bin: string, args: string[], opts: ProcOptions): Helper | null {
+    if (disposed || mode === 'oneshot' || now() < nextStartAt) return null
+    let child: ChildProcess
+    try {
+      child = spawnFn(bin, [args[0], args[2]], { env: { ...(opts.env ?? process.env), [CONSOLE_LIST_SERVE_ENV]: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    } catch {
+      fail()
+      return null
+    }
+    let readyRes: (v: boolean) => void = () => undefined
+    const h: Helper = {
+      child, key: keyOf(bin, args), startedAt: now(), ready: false, answered: 0, released: false, gone: false,
+      readyP: new Promise<boolean>((r) => { readyRes = r }), lines: new Map(), onGone: new Set(),
+    }
+    const readyTimer = setTimeout(() => { if (!h.ready && !h.gone) { fail(); release(h, true) } }, CONSOLE_LIST_READY_MAX_MS)
+    readyTimer.unref?.()
+    let buf = ''
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      buf += chunk
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const raw = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        let line: { ready?: boolean; seq?: number; error?: string; self?: number; list?: unknown }
+        try { line = JSON.parse(raw) } catch { continue }
+        if (line.ready === true && !h.ready) {
+          h.ready = true
+          clearTimeout(readyTimer)
+          readyRes(true)
+        } else if (typeof line.seq === 'number') {
+          const cb = h.lines.get(line.seq)
+          h.lines.delete(line.seq)
+          cb?.(line)
+        }
+      }
+    })
+    child.stdin?.on('error', () => undefined)
+    const gone = (): void => {
+      if (h.gone) return
+      h.gone = true
+      clearTimeout(readyTimer)
+      if (helper === h) helper = null
+      // An exit this server did not ask for is a failure: a crash, a close of the console it was reading, a kill.
+      if (!h.released) fail()
+      readyRes(false)
+      for (const cb of h.onGone) cb()
+    }
+    child.on('exit', gone)
+    child.on('error', gone)
+    helper = h
+    return h
+  }
+
+  /** The helper for this request: the running one, or one started now; null when none may start. */
+  function helperFor(bin: string, args: string[], opts: ProcOptions): Helper | null {
+    const key = keyOf(bin, args)
+    if (helper && helper.key !== key) release(helper)
+    return helper ?? start(bin, args, opts)
+  }
+
+  async function serve(a: Ask): Promise<ConsoleListOutcome> {
+    const pid = Number(a.args[1])
+    const timeout = a.opts.timeout ?? 5_000
+    const h = helperFor(a.bin, a.args, a.opts)
+    if (!h) return deps.oneShot(a.bin, a.args, a.opts)
+    const t0 = now()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outOfTime = new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), Math.max(0, a.deadline - t0)) })
+    try {
+      // A helper still starting is waited for within the ask's own time; it is not ended for being slow to start
+      // (CONSOLE_LIST_READY_MAX_MS ends it), so the next ask finds it ready.
+      const ready = await Promise.race([h.readyP, outOfTime])
+      if (ready === 'timeout') return failed(`console list timed out after ${timeout} ms`, { killed: true, signal: 'SIGTERM' })
+      if (!ready) return failed('console-list helper exited before it was ready')
+      const id = ++seq
+      let onGone: () => void = () => undefined
+      const answer = new Promise<{ error?: string; self?: number; list?: unknown } | 'gone'>((r) => {
+        h.lines.set(id, r)
+        onGone = () => r('gone')
+        h.onGone.add(onGone)
+      })
+      try {
+        h.child.stdin!.write(`${id} ${pid}\n`)
+      } catch {
+        h.lines.delete(id)
+        h.onGone.delete(onGone)
+        release(h, true)
+        fail()
+        return failed('console-list helper could not be asked')
+      }
+      const got = await Promise.race([answer, outOfTime])
+      h.lines.delete(id)
+      h.onGone.delete(onGone)
+      if (got === 'timeout') {
+        // Killed as the one-shot was at its timeout; the next ask starts another.
+        release(h, true)
+        fail()
+        return failed(`console list timed out after ${now() - t0} ms`, { killed: true, signal: 'SIGTERM' })
+      }
+      if (got === 'gone') return failed('console-list helper exited with the ask in flight')
+      inARow = 0
+      if (got.error !== undefined) {
+        if (/FreeConsole failed/.test(got.error) && h.answered > 0 && mode === 'persistent') {
+          // This Windows will not let a helper read a second console: one ask per helper from now on.
+          mode = 'spare'
+          logOnce('spare', '[console list] a kept helper cannot read a second console here (FreeConsole failed); one helper per ask from now on')
+          release(h)
+          prestart(a)
+          return deps.oneShot(a.bin, a.args, a.opts)
+        }
+        h.answered++
+        if (mode === 'spare') { release(h); prestart(a) }
+        return failed(got.error)
+      }
+      h.answered++
+      if (mode === 'spare') { release(h); prestart(a) }
+      return { stdout: JSON.stringify({ self: got.self, list: got.list }), stderr: '' }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** 'spare': the next helper starts as soon as this one is let go, so the next ask finds it ready. */
+  function prestart(a: Ask): void {
+    if (mode === 'spare' && !helper) start(a.bin, a.args, a.opts)
+  }
+
+  function pump(): void {
+    if (busy || queue.length === 0) return
+    busy = true
+    const a = queue.shift()!
+    void serve(a).then(a.resolve, (e) => a.resolve(failed(String((e as Error)?.message ?? e)))).finally(() => {
+      busy = false
+      pump()
+    })
+  }
+
   return {
-    ask: (bin, args, opts) => deps.oneShot(bin, args, opts),
-    prime: async () => false,
-    mode: () => 'oneshot',
-    helperPid: () => null,
-    dispose: () => undefined,
+    ask(bin, args, opts) {
+      if (disposed) return deps.oneShot(bin, args, opts)
+      return new Promise<ConsoleListOutcome>((resolve) => {
+        queue.push({ bin, args, opts, deadline: now() + (opts.timeout ?? 5_000), resolve })
+        pump()
+      })
+    },
+    async prime(bin, args, opts) {
+      const h = helperFor(bin, args, opts)
+      return h ? h.readyP : false
+    },
+    mode: () => mode,
+    helperPid: () => helper?.child.pid ?? null,
+    dispose() {
+      disposed = true
+      if (helper) release(helper)
+    },
   }
 }
