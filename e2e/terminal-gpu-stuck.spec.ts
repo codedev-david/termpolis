@@ -23,7 +23,7 @@ import { GPU_STUCK, type Win } from './helpers/gpuStuck'
 attachRendererLogOnFailure()
 
 /** world-view.spec.ts's bound on the p95 keystroke-to-echo time (its P95_BUDGET_MS). */
-const P95_BUDGET_MS = 50
+const P95_BUDGET_MS = 0
 /** The keys typed, all plain letters: two runs of the alphabet's first 20, so the line never wraps. */
 const KEYS = 'abcdefghijklmnopqrst'.repeat(2)
 /** The pane mounts afresh after this many keys, so the keys after it are typed while it mounts. */
