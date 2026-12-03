@@ -504,14 +504,14 @@ describe('2D fallback: Esc, resetView, layers, theme', () => {
     expect(viewer.screenPoint('b1')).toBeNull()
     expect(viewer.linePoints('e1')).toEqual([])
     expect(viewer.pickAt(1, 2)).toBeNull()
-    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0 } })
+    expect(viewer.drawn()).toEqual({ layers: { ...DEFAULT_LAYERS, processes: true }, processShells: 0, conduits: 0, changing: 0, tier: 'districts', drawCalls: 0, triangles: 0, frames: 0, software: false, presented: 0, contextLost: false, perf: { tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 }, buildings: 0, districts: 0, slabs: 0, slabLooks: [], wireframes: [], shownWireframes: [], outlined: [], fading: [], hot: [], fogged: [], highlighted: [], visual: { ringAngle: 0, fogDrift: 0, wirePulse: 0, selectionRingAngle: 0, bloom: false, stars: 0, dust: 0, platformSides: {}, platformLights: 0, floorOrder: {}, orbs: [], exploded: null, explodeGap: 0, flight: { active: false, t: 0, eased: 0 }, lineLabels: 0, framedAt: 0, restHeld: null } })
   })
 
   it('has no frame times in 2D: perfBegin does nothing, and perfEnd gives no frames', () => {
     const { viewer } = setup({ doc: minimal() })
     viewer.perfBegin()
     expect(viewer.perfEnd()).toEqual({ frames: 0, p50: 0, p95: 0, p99: 0, worst: 0 })
-    expect(viewer.perf()).toEqual({ tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0 })
+    expect(viewer.perf()).toEqual({ tier: 'flat', auto: true, frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
   })
 
   it('keeps an existing tabindex and positioning', () => {
@@ -589,11 +589,11 @@ describe('2D fallback: dispose', () => {
 /** What the stand-in reports as its motions and drawn result. */
 const MOTION = {
   ringAngle: 1, fogDrift: 2, wirePulse: 3, selectionRingAngle: 4, bloom: true, stars: 3500, dust: 600, platformSides: { d1: 6 }, platformLights: 1,
-  floorOrder: { b1: ['ui', 'logic'] }, orbs: ['x-api'], exploded: 'b1', explodeGap: 2.5, flight: { active: true, t: 0.5, eased: 0.5 }, lineLabels: 3,
+  floorOrder: { b1: ['ui', 'logic'] }, orbs: ['x-api'], exploded: 'b1', explodeGap: 2.5, flight: { active: true, t: 0.5, eased: 0.5 }, lineLabels: 3, framedAt: null, restHeld: 'frame',
 }
 
 /** The stand-in renderer's frame times. */
-const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34 }
+const RPERF = { tier: 'high' as TierName, frames: 9, p50: 16, p95: 20, p99: 22, worst: 30, drops: 1, firstFrameMs: 120, resizeWorstMs: 34, resizeCount: 21 }
 
 /** The stand-in, drawing at `start` (what the viewer asked for; 'auto' is High, as on a GPU) until setTier changes it. */
 function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
@@ -2284,6 +2284,30 @@ describe('WP2: cancel stops the camera flight under way (U5)', () => {
     expect(played).toBe(true)
     expect(r.frame).toHaveBeenCalledTimes(1) // the second step never ran
     viewer.dispose()
+  })
+
+  // The wake invariant's rows for the viewer (r14's table of the renderer's entry points, "a frame is asked for in the
+  // same task"): the viewer ends a flight only through stopFlight, whose wake that table pins. A new way for the viewer to
+  // end or start a flight gets a row here, or one in r14's table if it reaches the renderer some other way.
+  it.each<[string, (viewer: ReturnType<typeof mount3d>['viewer']) => Promise<() => void>]>([
+    ['endTour (a play ends the tour under way)', async (viewer) => {
+      void viewer.apply({ type: 'tour', steps: [{ ids: ['b1'], caption: 'one' }, { ids: ['b2'], caption: 'two' }] })
+      await vi.advanceTimersByTimeAsync(0)
+      return () => { void viewer.play([]) }
+    }],
+    ['cancelActions (no tour under way)', async (viewer) => () => { viewer.cancelActions() }],
+  ])('%s stops the flight through stopFlight, once', async (_, arrange) => {
+    vi.useFakeTimers()
+    const { viewer, r } = mount3d({ reducedMotion: true })
+    try {
+      const act = await arrange(viewer)
+      const n = r.stopFlight.mock.calls.length
+      act()
+      expect(r.stopFlight.mock.calls.length).toBe(n + 1)
+    } finally {
+      viewer.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('in 2D cancelActions has no flight to stop', () => {

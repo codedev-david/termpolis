@@ -3,6 +3,7 @@
 // (SETTLE_FRAMES), then sleeps. The frame stepper drives performance.now, which THREE.Clock, the camera rig and the
 // change animator read.
 import { describe, expect, it, vi } from 'vitest'
+import { BUFFER_FIT_MEASURE, LOOK_CHECK_MEASURE, RESIZE_MEASURE } from '../../../src/renderer/src/world/engine/bufferFit'
 import { BUFFER_SETTLE_MS, createThreeRenderer, DROPPED_FRAME_MS, sameLayout, sameRects, SETTLE_FRAMES, type ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import { SOFTWARE_FENCE_MAX_MS, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_MS, softwareLoopGap } from '../../../src/renderer/src/world/engine/viewMath'
 import { RISE_MS } from '../../../src/renderer/src/world/engine/changeAnimation'
@@ -1182,7 +1183,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     gpu.gpuName = GEFORCE
     const r = createThreeRenderer(h.host, DEFAULT_OPTS) // the looping motions never stop: a frame every 16 ms
     boxCanvas(r.canvas, 800, 600)
-    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0 })
+    expect(perf(r)).toEqual({ tier: 'high', frames: 0, p50: 0, p95: 0, p99: 0, worst: 0, drops: 0, firstFrameMs: null, resizeWorstMs: 0, resizeCount: 0 })
     h.frames.step() // a frame before any city: no first frame yet
     expect(perf(r).firstFrameMs).toBeNull()
     r.draw(smallCity(), smallText(), false)
@@ -1216,7 +1217,7 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     r.dispose()
   })
 
-  it("a resize breaks the chain, and its own cost is kept, the longest (not the wait for the next frame)", () => {
+  it("a resize breaks the chain, and its own cost is kept, the longest (not the wait for the next frame), each one counted", () => {
     gpu.gpuName = GEFORCE
     const resized = observeResizes()
     // Each read of the host's width during a resize takes `cost` ms of the clock: the resize's own work.
@@ -1228,12 +1229,13 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     expect(timedResize(50)).toBeGreaterThan(0) // the observer's first call, as the view opens: not a resize to time
     r.draw(smallCity(), smallText(), false)
     h.frames.run(20)
-    expect(perf(r).resizeWorstMs).toBe(0)
+    expect(perf(r)).toMatchObject({ resizeWorstMs: 0, resizeCount: 0 })
     const n = perf(r).frames
     resizeHost(h.host, 640, 480)
     const took = timedResize(7)
     expect(took).toBeGreaterThan(0)
     expect(perf(r).resizeWorstMs).toBe(took)
+    expect(perf(r).resizeCount).toBe(1)
     h.frames.step(90) // the frame at the new size: a slow one, but not counted, and not the resize's cost
     h.frames.run(4) // and the four after it: five not counted
     expect(perf(r).resizeWorstMs).toBe(took)
@@ -1242,14 +1244,20 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     h.frames.step()
     expect(perf(r).frames).toBe(n + 1)
     resizeHost(h.host, 700, 500)
-    expect(timedResize(1)).toBeLessThan(took)
+    const short = timedResize(1)
+    expect(short).toBeLessThan(took)
     h.frames.step(30)
     expect(perf(r).resizeWorstMs).toBe(took)
-    r.perfBegin() // a frame-time window keeps its own resizes: the longest since it began
-    expect(perf(r).resizeWorstMs).toBe(0)
+    expect(perf(r).resizeCount).toBe(2) // a shorter one is counted, and does not move the longest
+    resizeHost(h.host, 710, 500)
+    const longer = timedResize(9)
+    expect(longer).toBeGreaterThan(took)
+    expect(perf(r)).toMatchObject({ resizeWorstMs: longer, resizeCount: 3 }) // a longer one is the longest
+    r.perfBegin() // a frame-time window keeps its own resizes: the longest since it began, and how many
+    expect(perf(r)).toMatchObject({ resizeWorstMs: 0, resizeCount: 0 })
     resizeHost(h.host, 720, 500)
     const inWindow = timedResize(2)
-    expect(perf(r).resizeWorstMs).toBe(inWindow)
+    expect(perf(r)).toMatchObject({ resizeWorstMs: inWindow, resizeCount: 1 })
     r.dispose()
   })
 
@@ -1380,6 +1388,174 @@ describe('threeRenderer frame times (look spec 6.1)', () => {
     } finally {
       v.done()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('a tier changed while a buffer waits to be fitted fits it once, at once, and the wait is let go', () => {
+    const v = drawnView()
+    try {
+      const before = v.fits()
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      expect(v.fits()).toBe(before)
+      v.r.setTier('low')
+      expect(v.fits()).toBe(before + 1)
+      expect(lastSize(rendererOf().sizes)).toEqual([700, 600])
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS * 2)
+      expect(v.fits()).toBe(before + 1) // no second fit from the timer
+    } finally {
+      v.done()
+    }
+  })
+
+  it('a settled fit is named on the page\'s timeline (BUFFER_FIT_MEASURE), from the timer\'s call to its end, and the check of the look after it (LOOK_CHECK_MEASURE); without User Timing they go unnamed', () => {
+    const v = drawnView()
+    const measure = vi.spyOn(performance, 'measure')
+    try {
+      resizeHost(h.host, 700, 600)
+      v.resized()
+      expect(measure).not.toHaveBeenCalled() // only the settled fit is named, not the stretch
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(measure).toHaveBeenCalledTimes(1)
+      const [name, span] = measure.mock.calls[0] as [string, { start: number; end: number }]
+      expect(name).toBe(BUFFER_FIT_MEASURE)
+      expect(span.end).toBeGreaterThanOrEqual(span.start)
+      // The look's check, in the task after the fit's, is named apart (Round 10: its own and wall time logged apart).
+      vi.advanceTimersByTime(1)
+      expect(measure).toHaveBeenCalledTimes(2)
+      const [look, lookSpan] = measure.mock.calls[1] as [string, { start: number; end: number }]
+      expect(look).toBe(LOOK_CHECK_MEASURE)
+      expect(lookSpan.end).toBeGreaterThanOrEqual(lookSpan.start)
+      measure.mockImplementation(() => { throw new TypeError('no User Timing') })
+      const fits = v.fits()
+      resizeHost(h.host, 650, 600)
+      v.resized()
+      expect(() => vi.advanceTimersByTime(BUFFER_SETTLE_MS + 1)).not.toThrow()
+      expect(v.fits()).toBe(fits + 1) // fitted all the same
+    } finally {
+      measure.mockRestore()
+      v.done()
+    }
+  })
+
+  it("inside a frame-time window each resize is named on the page's timeline (RESIZE_MEASURE), over the span it was timed; outside one, before the view drew, or without User Timing, none is", () => {
+    gpu.gpuName = GEFORCE
+    const resized = observeResizes()
+    // Each read of the host's width during a resize takes `cost` ms of the clock, as in the resize-cost test above.
+    let cost = 0
+    Object.defineProperty(h.host, 'clientWidth', { configurable: true, get: () => { h.frames.advance(cost); return (h.host as unknown as { _w: number })._w } })
+    const timedResize = (ms: number): { t0: number; t1: number } => { cost = ms; const t0 = h.frames.now; resized(); cost = 0; return { t0, t1: h.frames.now } }
+    const measure = vi.spyOn(performance, 'measure')
+    const spans = (): Array<{ start: number; end: number }> => measure.mock.calls.filter((c) => c[0] === RESIZE_MEASURE).map((c) => c[1] as { start: number; end: number })
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    try {
+      boxCanvas(r.canvas, 800, 600)
+      r.perfBegin()
+      timedResize(5) // the observer's first call, as the view opens
+      resizeHost(h.host, 700, 600)
+      timedResize(5)
+      expect(spans()).toEqual([]) // the view has not drawn: no resize is timed, none is named
+      r.draw(smallCity(), smallText(), false)
+      h.frames.run(20)
+      r.perfEnd()
+      resizeHost(h.host, 690, 600)
+      timedResize(3)
+      expect(spans()).toEqual([]) // no window: a session's resizes leave nothing on the timeline
+      r.perfBegin()
+      resizeHost(h.host, 680, 600)
+      const a = timedResize(4)
+      expect(spans()).toHaveLength(1)
+      const [first] = spans()
+      expect(perf(r).resizeWorstMs).toBeGreaterThan(0)
+      expect(first.end - first.start).toBe(perf(r).resizeWorstMs) // the span the resize was timed over
+      expect(first.start).toBeGreaterThanOrEqual(a.t0)
+      expect(first.end).toBeLessThanOrEqual(a.t1)
+      resizeHost(h.host, 670, 600)
+      timedResize(2)
+      expect(spans()).toHaveLength(2) // each one
+      expect(perf(r).resizeCount).toBe(2) // and counted: the drag check holds the names to the count
+      measure.mockImplementation(() => { throw new TypeError('no User Timing') })
+      resizeHost(h.host, 660, 600)
+      expect(() => timedResize(9)).not.toThrow()
+      expect(perf(r).resizeWorstMs).toBeGreaterThan(first.end - first.start) // timed all the same
+      expect(perf(r).resizeCount).toBe(3) // and counted: a resize left unnamed shows as one named fewer than counted
+    } finally {
+      measure.mockRestore()
+      r.dispose()
+    }
+  })
+
+  // world-responsive's divider drag on the Linux runners: drawn in software, the first frame after a settled fit took
+  // 150 to 190 ms of the page's own time (a long task right after the fit's, 45905235103), the GPU process making the
+  // new buffer while the page waited inside the frame. The fit puts in a fence of its own, and the frame waits for it
+  // as any frame waits while the GPU is busy, timed from the fit (the last frame may be long gone).
+  it('drawn in software, the frame after a settled fit waits for the GPU to finish the fit', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 0
+    const resized = observeResizes()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const drawnOver = (r: ThreeRenderer, ms: number): number => {
+      const n = frames(r)
+      h.frames.run(Math.round(ms / 16))
+      return frames(r) - n
+    }
+    const fitAfter = (r: ThreeRenderer, w: number): number => {
+      resizeHost(h.host, w, 600)
+      resized()
+      const made = gpu.fences.made.length
+      const n = frames(r)
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(frames(r)).toBe(n) // the fit draws nothing itself
+      expect(gpu.fences.made.length).toBe(made + 1) // its fence
+      return performance.now()
+    }
+    try {
+      // A still city sleeps (and has slept past SOFTWARE_FENCE_MAX_MS): the fit's fence still holds the frame it wakes.
+      const calm = createThreeRenderer(h.host, REDUCED)
+      boxCanvas(calm.canvas, 800, 600)
+      resized()
+      calm.draw(still(), smallText(), false)
+      settle(h.frames)
+      expect(h.frames.pending()).toBe(0)
+      h.frames.advance(SOFTWARE_FENCE_MAX_MS * 2)
+      gpu.fences.signalAfter = 400 // the GPU process takes 400 ms over the new buffer
+      const at = fitAfter(calm, 700)
+      expect(drawnOver(calm, 400 - 32)).toBe(0)
+      const n = frames(calm)
+      for (let k = 0; k < 100 && frames(calm) === n; k++) h.frames.step()
+      expect(frames(calm)).toBe(n + 1)
+      expect(performance.now() - at).toBeGreaterThanOrEqual(400)
+      expect(performance.now() - at).toBeLessThan(400 + 16)
+      calm.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a click while the buffer is stretched over a new size picks what is drawn there, as after the fit', () => {
+    const v = drawnView()
+    try {
+      void v.r.flyTo({ pos: [1, 18, 26], target: [1, 3, 2] }, true) // close enough that p and q take a click
+      settle(h.frames)
+      resizeHost(h.host, 500, 600)
+      v.resized()
+      boxCanvas(v.r.canvas, 500, 600) // the canvas laid out at its stretched size
+      expect(v.r.canvas.style.width).toBe('500px')
+      const picks = (): Array<ReturnType<ThreeRenderer['pick']>> => (['p', 'q'] as const).map((id) => {
+        const pt = v.r.screenPoint(id) as { x: number; y: number }
+        return v.r.pick(pt.x, pt.y)
+      })
+      const fitted = (): { p: { x: number; y: number } | null; q: { x: number; y: number } | null } => ({ p: v.r.screenPoint('p'), q: v.r.screenPoint('q') })
+      const stretched = picks()
+      const points = fitted()
+      expect(stretched).toEqual([{ kind: 'node', id: 'p' }, { kind: 'node', id: 'q' }])
+      vi.advanceTimersByTime(BUFFER_SETTLE_MS)
+      expect(lastSize(rendererOf().sizes)).toEqual([500, 600]) // fitted now
+      expect(fitted()).toEqual(points) // the parts stand where they stood stretched
+      expect(picks()).toEqual(stretched)
+    } finally {
+      v.done()
     }
   })
 

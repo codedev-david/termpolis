@@ -6,7 +6,7 @@
 // Each test file wires the fakes in with the same five vi.mock calls (see threeRenderer.scene.test.ts);
 // vi.mock is hoisted per file, so it cannot live here. This module imports nothing from 'three' at run
 // time: it is loaded from inside the mock factory of 'three' itself.
-import { afterEach, beforeEach, vi } from 'vitest'
+import { afterEach, beforeEach, expect, vi } from 'vitest'
 import type * as THREE from 'three'
 import type { RendererOptions, SceneText, ThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
 import type { SceneBuilding, SceneConduit, SceneDistrict, SceneModel, SceneOrb, Vec3 } from '../../../src/renderer/src/world/engine/sceneModel'
@@ -262,6 +262,37 @@ export interface Frames {
   pending(): number
 }
 
+/**
+ * This test's reads of OrbitControls' glide share (dampingFactor): `reads` counts them all, `off` keeps the stack of each
+ * made with its damping off. OrbitControls reads the share only with damping on, so a read with it off is the frame loop's
+ * (threeRenderer's drawFrame) computing a glide with no damping. withHarness fails a test that made one: damping is on
+ * in every loop update (halt, the one writer that turns it off, turns it on again, in a finally, before it returns).
+ */
+export const dampingWatch: { reads: number; off: string[] } = { reads: 0, off: [] }
+const dampingShare = new WeakMap<object, number>()
+let dampingWatched = false
+/**
+ * Puts the watch on OrbitControls' prototype, once a file: every OrbitControls made after it keeps its share here (its
+ * constructor's own `dampingFactor = 0.05` goes through the setter), and each read is counted. Imported when the first
+ * test begins: this module is loaded from inside the mock factory of 'three', which OrbitControls imports.
+ */
+async function watchDamping(): Promise<void> {
+  dampingWatch.reads = 0
+  dampingWatch.off = []
+  if (dampingWatched) return
+  dampingWatched = true
+  const { OrbitControls } = await import('three/examples/jsm/controls/OrbitControls.js')
+  Object.defineProperty(OrbitControls.prototype, 'dampingFactor', {
+    configurable: true,
+    get(this: { enableDamping: boolean }): number | undefined {
+      dampingWatch.reads++
+      if (!this.enableDamping) dampingWatch.off.push(new Error('a glide share read with damping off').stack ?? '')
+      return dampingShare.get(this)
+    },
+    set(this: object, v: number) { dampingShare.set(this, v) },
+  })
+}
+
 export function installFrames(start = 1000): Frames {
   let now = start
   let id = 0
@@ -310,7 +341,21 @@ export function boxCanvas(canvas: HTMLCanvasElement, w: number, h: number, left 
   canvas.getBoundingClientRect = () => ({ left, top, width: w, height: h, right: left + w, bottom: top + h, x: left, y: top, toJSON: () => ({}) }) as DOMRect
 }
 
-export const DEFAULT_OPTS: RendererOptions = { quality: 'high', reducedMotion: false }
+/** Line searches begun since the last read (threeRenderer's lookSearch hook, set in DEFAULT_OPTS): read and reset. */
+let begun = 0
+export const searchesBegun = (): number => {
+  const n = begun
+  begun = 0
+  return n
+}
+/**
+ * Run as the renderer begins measuring the world for a new pose (threeRenderer's lookMeasure hook, in DEFAULT_OPTS):
+ * a test sets `run` (to charge the measure time, or log it) and puts it back to null when done.
+ */
+export const measureHook: { run: (() => void) | null } = { run: null }
+export const DEFAULT_OPTS: RendererOptions = {
+  quality: 'high', reducedMotion: false, lookSearch: () => { begun++ }, lookMeasure: () => { measureHook.run?.() },
+}
 
 export function emptyText(over: Partial<SceneText> = {}): SceneText {
   return { labels: {}, floors: {}, districts: {}, edges: {}, processes: {}, cargoShapes: {}, importance: {}, ...over }
@@ -461,8 +506,11 @@ export function trackListeners(target: EventTarget): { added: string[]; removed:
 /** The per-test setup every threeRenderer test file shares: fresh fakes, a frame stepper and an 800x600 host. */
 export function withHarness(): { frames: Frames; host: HTMLDivElement } {
   const ctx = {} as { frames: Frames; host: HTMLDivElement }
+  beforeEach(watchDamping)
   beforeEach(() => {
     gpu.reset()
+    measureHook.run = null
+    searchesBegun()
     // jsdom has no 2D canvas (and says so on every call): the textures are painted blank, as there.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     ctx.frames = installFrames()
@@ -472,6 +520,8 @@ export function withHarness(): { frames: Frames; host: HTMLDivElement } {
     ctx.host.remove()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    // Last, so a failure leaves nothing of the test behind.
+    expect(dampingWatch.off, 'the frame loop computed a glide with damping off').toEqual([])
   })
   return ctx
 }
