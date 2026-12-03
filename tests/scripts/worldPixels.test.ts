@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PNG } from 'pngjs'
-import { BACKGROUND_CAP, BACKGROUND_MIN, backgroundNearCorners, cornerBackground, cornerPatchPixels, excludedShare, exclusionMask, type Backdrop } from '../../e2e/worldPixels'
+import { BACKGROUND_CAP, BACKGROUND_MIN, backgroundNearCorners, CORNER_MAX_LEVELS, cornerBackground, cornerPatchPixels, cornerVerdict, excludedShare, exclusionMask, type Backdrop, type CornerBackground } from '../../e2e/worldPixels'
 
 // The painted check's background selection (look spec §5.3 item 4, OPENDIFF ruling P): the pixels the frame's geometry
 // leaves empty nearest each corner, up to 64, fewer than 16 a failure.
@@ -261,5 +261,39 @@ describe('cornerBackground and cornerPatchPixels read a PNG shot', () => {
     expect(patches[0][0]).toEqual([3, 5, 10])
     expect(patches[3][63]).toEqual([250, 250, 250])
     expect(patches[1].every((c) => c.join() === '0,0,1')).toBe(true)
+  })
+})
+
+describe('cornerVerdict: what the painted check does with a corner it cannot judge (OPENDIFF condition 5)', () => {
+  const theme = [0, 0, 1]
+  const corner = (count: number, levels: number | null, available = count): CornerBackground =>
+    ({ count, available, farthest: count ? 3 : 0, worst: levels === null ? null : { x: 4, y: 5, rgb: [levels, 0, 1], levels } })
+
+  it('fewer than BACKGROUND_MIN free pixels: cannot be judged, a failure that says so (never a pass, never a skip)', () => {
+    expect(BACKGROUND_MIN).toBe(16)
+    for (const count of [0, 1, BACKGROUND_MIN - 1]) {
+      const v = cornerVerdict(corner(count, count ? 0 : null, count * 3), theme, 'corner 2 at 5120x2880')
+      expect(v.judged).toBe(false)
+      expect(v.pass).toBe(false)
+      expect(v.why).toBe(`corner 2 at 5120x2880 cannot be judged: ${count} background pixels free near it (${count * 3} in its quadrant), fewer than 16; the geometry covers it, and covered pixels are never read`)
+    }
+  })
+
+  it('a quadrant the geometry covers whole (as cornerBackground gives it for a frame that covers all) cannot be judged', () => {
+    const shot = new PNG({ width: 20, height: 12 })
+    shot.data.fill(0)
+    for (let i = 3; i < shot.data.length; i += 4) shot.data[i] = 255
+    const { corners } = cornerBackground(PNG.sync.write(shot), { lines: [], discs: [], boxes: [], all: true }, 20, 1, theme)
+    expect(corners.map((c, i) => cornerVerdict(c, theme, `corner ${i}`)).map((v) => [v.judged, v.pass])).toEqual([[false, false], [false, false], [false, false], [false, false]])
+  })
+
+  it('BACKGROUND_MIN free pixels or more are judged: within CORNER_MAX_LEVELS passes, one level past fails', () => {
+    expect(CORNER_MAX_LEVELS).toBe(8)
+    const at16 = cornerVerdict(corner(BACKGROUND_MIN, CORNER_MAX_LEVELS), theme, 'corner 0 at 3840x2160')
+    expect(at16).toEqual({ judged: true, pass: true, why: 'corner 0 at 3840x2160: 16 background pixels, worst 8 levels from the drawn background 0,0,1 (rgb 8,0,1 at 4,5; at most 8)' })
+    const past = cornerVerdict(corner(BACKGROUND_CAP, CORNER_MAX_LEVELS + 1), theme, 'corner 1')
+    expect([past.judged, past.pass]).toEqual([true, false])
+    expect(past.why).toContain('worst 9 levels')
+    expect(cornerVerdict(corner(BACKGROUND_CAP, 0), theme, 'corner 3').pass).toBe(true)
   })
 })
