@@ -38,8 +38,12 @@ async function record(app: ElectronApplication, tag: string): Promise<void> {
   await app.evaluate(({ ipcMain }, repoTag) => {
     const rec: Rec = { attributed: false, watchers: [], closes: [], turns: [], unwatch: 0 }
     ;(globalThis as unknown as Glob).__gitUnwatchRec = rec
-    const fsm = process.getBuiltinModule('node:fs') as unknown as { FSWatcher: { prototype: Record<string | symbol, unknown> } }
-    const proto = fsm.FSWatcher.prototype
+    // node:fs does not export FSWatcher: take its prototype from a watch opened (and closed) for the purpose.
+    const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+    const osm = process.getBuiltinModule('node:os') as typeof import('node:os')
+    const probe = fsm.watch(osm.tmpdir())
+    const proto = Object.getPrototypeOf(probe) as Record<string | symbol, unknown>
+    probe.close()
     type Fn = (this: object, ...a: unknown[]) => unknown
     const startKey = Object.getOwnPropertySymbols(proto).find((s) => s.description === 'kFSWatchStart' && typeof proto[s] === 'function')
     const owned = new WeakMap<object, { path: string; closes: number }>()
