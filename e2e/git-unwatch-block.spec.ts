@@ -1,10 +1,11 @@
 /**
  * GITUNWATCH: closing a repository's file watches must not hold the main process's event loop.
  *
- * A terminal pane that remounts (Split View, Tab View) or closes stops watching its repository through
- * `git:unwatch`. That used to close every OS watch handle of the repository inside the handler, one after
- * another; on macOS each close of an FSEvents watch waits for the system's event stream to be rebuilt, and the
- * handler held the main loop for 10-36 ms per remount (OPENHANG diagnosis 3, run 46931386132).
+ * `git:unwatch` lets a repository go when the last thing watching it stops: the Changes rail closes, or the
+ * terminal whose sidebar dot watches it leaves for another folder (or is closed). That used to close every OS
+ * watch handle of the repository inside the handler, one after another; on macOS each close of an FSEvents watch
+ * waits for the system's event stream to be rebuilt, and the handler held the main loop for 10-36 ms each time
+ * (OPENHANG diagnosis 3, run 46931386132).
  *
  * The spec times, in the main process, every close of a watch handle on the test repository (patched onto
  * fs.FSWatcher's prototype here, never in the product) and adds the time up per event-loop turn. A turn that
@@ -12,12 +13,18 @@
  * once the terminal is closed every handle the git registry opened is closed, each at least once. The registry's
  * handles are told apart by call site, not by path: openScopedGitWatch tags each OS handle it opens (GIT_WATCH_TAG,
  * Symbol.for('termpolis.gitWatch')). Other watches of the same repository (the code-graph watch) are untagged; they
- * are not this registry's to close, but their number must not grow from one remount to the next.
+ * are not this registry's to close, but their number must not grow from one cycle to the next.
  *
- * The terminal sits in the repository's src/ directory, so the sidebar dot (keyed by the terminal's cwd) and the
- * Changes rail (keyed by the repository root) hold different watch keys on every OS: a remount that drops the rail
- * reaches git:unwatch even while the dot still watches (with cwd = root they would share one ref-count).
+ * Each cycle does what a person does. The terminal sits in the repository's src/ directory, so the sidebar dot
+ * (keyed by the terminal's cwd) and the Changes rail (keyed by the repository root) hold different watch keys on
+ * every OS (with cwd = root they would share one ref-count and the rail would never reach git:unwatch). The rail is
+ * opened (Ctrl/Cmd+Shift+J) and closed (its close button): one git:unwatch while the dot still holds the
+ * repository. Then the terminal cd's to a folder outside the repository: the dot lets the repository go, its last
+ * holder, so its watches are closed (after main's release grace), and the terminal cd's back. Every cycle must
+ * reach git:unwatch and close watches, so no cycle's timing is vacuous.
  */
+import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
@@ -25,6 +32,8 @@ import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } f
 
 const CYCLES = 6
 const TOGGLE_MS = 900
+/** Past main's release grace (DEFAULT_RELEASE_GRACE_MS, 2 s) and the turns it takes to close a released repository. */
+const RELEASED_MS = 3500
 /** Past the time main keeps a released repository's watches open, and the turns it takes to close them. */
 const AFTER_CLOSE_MS = 4000
 const HELD_MS = 10
@@ -132,11 +141,16 @@ const take = (app: ElectronApplication): Promise<Rec> =>
 /** Untagged (not the git registry's) handles on the repository still open. */
 const otherOpen = (r: Rec): number => r.watchers.filter((w) => !w.git && w.closes === 0).length
 
-test('git:unwatch: remounting and closing a terminal never holds the main loop closing watches', async () => {
-  test.setTimeout(180_000)
+/** The repository-relative key of a cwd, with either spelling of the temp folder (short or long, /var or /private/var). */
+const keyOf = (tag: string, c: string): string => c.split(tag).pop()!.replace(/\\/g, '/') || '/'
+
+test('git:unwatch: closing the Changes rail and leaving the repository never holds the main loop closing watches', async () => {
+  test.setTimeout(240_000)
   ensureE2eBuild()
   const project = makeRepo('gitunwatch', PROJECT_FILES)
+  const away = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-gu-away-'))
   const tag = path.basename(project)
+  const src = path.join(project, 'src')
   let app: ElectronApplication | null = null
   let userDataDir: string | undefined
   try {
@@ -145,11 +159,18 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
     userDataDir = launched.userDataDir
     const page: Page = launched.page
     await record(app, tag)
+    /** The git:watch / git:unwatch requests since the n-th, as op + repository key. */
+    const ipcSince = async (n: number): Promise<string[]> => (await take(app!)).ipc.slice(n).map(([, op, c]) => `${op}${keyOf(tag, c)}`)
+    const cd = async (dir: string): Promise<void> => {
+      await page.locator('.xterm:visible').first().click()
+      await page.keyboard.type(`cd "${dir}"`)
+      await page.keyboard.press('Enter')
+    }
 
-    await createTerminal(page, 'Unwatch', path.join(project, 'src'))
+    await createTerminal(page, 'Unwatch', src)
     // The terminal's repository is watched by the git registry (its sidebar dot asks for it).
     await expect.poll(async () => { const r = await take(app!); return !r.attributed || r.watchers.some((w) => w.git) }, { timeout: 30_000 }).toBe(true)
-    // Other watches of the repository (the code-graph watch, opened when it is indexed) settle before the remounts,
+    // Other watches of the repository (the code-graph watch, opened when it is indexed) settle before the cycles,
     // so a watch still starting is not read as growth. Best effort: with none at all the check compares 0 with 0.
     let settled = -1
     for (let i = 0, prev = -2; i < 20 && settled < 0; i++) {
@@ -160,15 +181,45 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
     }
 
     let firstOther = -1
+    /** Per cycle: git:unwatch requests, closes of the git registry's handles, and the requests in order. */
+    const cycles: Array<{ unwatch: number; closes: number; ipc: string[] }> = []
     for (let i = 0; i < CYCLES; i++) {
-      await page.locator('button[title="Split View"]').first().click()
+      const before = await take(app)
+      const closesBefore = before.closes.length
+
+      // The rail: opened by its shortcut (with the focus outside the terminal, which would take the keys itself),
+      // watched by the repository root, then closed by its button.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+      await page.keyboard.press('ControlOrMeta+Shift+J')
+      await expect(page.getByTestId('changes-panel')).toBeVisible()
+      await expect.poll(async () => (await ipcSince(before.ipc.length)).includes('w/'), { timeout: 15_000 }).toBe(true)
       await page.waitForTimeout(TOGGLE_MS)
-      await page.locator('button[title="Tab View"]').first().click()
+      await page.getByRole('button', { name: 'Close changes panel' }).click()
+      await expect(page.getByTestId('changes-panel')).toHaveCount(0)
+      await expect.poll(async () => (await ipcSince(before.ipc.length)).includes('u/'), { timeout: 15_000 }).toBe(true)
+
+      // Leaving the repository: the dot, its last holder, lets it go; main closes its watches after the grace.
+      const left = (await take(app)).ipc.length
+      await cd(away)
+      await expect.poll(async () => (await ipcSince(left)).includes('u/src'), { timeout: 30_000 }).toBe(true)
+      await page.waitForTimeout(RELEASED_MS)
+
+      // And back: the dot watches the repository again.
+      const back = (await take(app)).ipc.length
+      await cd(src)
+      await expect.poll(async () => (await ipcSince(back)).includes('w/src'), { timeout: 30_000 }).toBe(true)
       await page.waitForTimeout(TOGGLE_MS)
-      if (i === 0) firstOther = otherOpen(await take(app))
+
+      const after = await take(app)
+      cycles.push({
+        unwatch: after.unwatch - before.unwatch,
+        closes: after.closes.length - closesBefore,
+        ipc: after.ipc.slice(before.ipc.length).map(([, op, c]) => `${op}${keyOf(tag, c)}`),
+      })
+      if (i === 0) firstOther = otherOpen(after)
     }
-    const remounted = await take(app)
-    const lastOther = otherOpen(remounted)
+    const cycled = await take(app)
+    const lastOther = otherOpen(cycled)
 
     const closedAt = Date.now()
     await page.locator('aside button[aria-label="Close Unwatch"]').first().click()
@@ -180,28 +231,30 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
     const mine = r.watchers.filter((w) => w.git)
     const open = mine.filter((w) => w.closes === 0)
     const twice = mine.filter((w) => w.closes > 1)
-    const key = (c: string): string => c.split(tag).pop()!.replace(/\\/g, '/') || '/'
     const maxTurn = r.turns.reduce((m, [, ms]) => Math.max(m, ms), 0)
     const maxClose = r.closes.reduce((m, [, ms]) => Math.max(m, ms), 0)
     console.log(
-      `GITUNWATCH ${process.platform}: attributed=${r.attributed}; git:unwatch calls ${remounted.unwatch} during ${CYCLES} remount cycles, ` +
-        `${r.unwatch} in all; watches opened ${r.watchers.length}; closes ${r.closes.length} (${afterClose} after the terminal closed) ` +
+      `GITUNWATCH ${process.platform}: attributed=${r.attributed}; git:unwatch calls ${cycled.unwatch} during ${CYCLES} cycles, ` +
+        `${r.unwatch} in all; per cycle unwatch/closes ${cycles.map((c) => `${c.unwatch}/${c.closes}`).join(' ')}; ` +
+        `watches opened ${r.watchers.length}; closes ${r.closes.length} (${afterClose} after the terminal closed) ` +
         `over ${r.turns.length} turns; max turn ${maxTurn.toFixed(1)} ms, max close ${maxClose.toFixed(1)} ms; ` +
         `turns >= ${HELD_MS} ms: ${held.map(([, ms, n]) => `${ms.toFixed(1)}ms/${n}`).join(' ') || 'none'}; ` +
         `never closed ${open.length}; closed more than once ${twice.length}; registry handles ${mine.length}, others ${r.watchers.length - mine.length} ` +
-        `(settled before remounts: ${settled}, open after remount 1: ${firstOther}, after remount ${CYCLES}: ${lastOther}); ` +
-        `ipc ${r.ipc.map(([t, op, c]) => `${op}${key(c)}@${t}`).join(' ')}`,
+        `(settled before cycles: ${settled}, open after cycle 1: ${firstOther}, after cycle ${CYCLES}: ${lastOther}); ` +
+        `ipc ${r.ipc.map(([t, op, c]) => `${op}${keyOf(tag, c)}@${t}`).join(' ')}`,
     )
 
     expect(r.attributed, 'each watch is told by its path and call site (fs.FSWatcher has its start method)').toBe(true)
-    expect(remounted.unwatch, 'the remounts unwatched the repository (the measurement is not vacuous)').toBeGreaterThan(0)
+    expect(cycles.map((c) => c.unwatch >= 1), 'every cycle reached git:unwatch (no cycle is vacuous)').toEqual(Array(CYCLES).fill(true))
+    expect(cycled.unwatch, `the cycles reached git:unwatch at least ${CYCLES} times`).toBeGreaterThanOrEqual(CYCLES)
+    expect(cycles.map((c) => c.closes >= 1), "every cycle closed the repository's watches (its timing is not vacuous)").toEqual(Array(CYCLES).fill(true))
     expect(afterClose, 'closing the terminal let its watches go').toBeGreaterThan(0)
     expect(mine.length, "the git registry's handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
-    expect(lastOther, 'other watches of the repository do not grow from one remount to the next').toBe(firstOther)
+    expect(lastOther, 'other watches of the repository do not grow from one cycle to the next').toBe(firstOther)
     expect(open.map((w) => w.path), 'every handle the git registry opened on the repository was closed').toEqual([])
     expect(held.map(([, ms, n]) => `${ms.toFixed(1)} ms over ${n} closes`), `no event-loop turn spent ${HELD_MS} ms or more closing watches`).toEqual([])
   } finally {
     await quitApp(app)
-    removeDirs([project, userDataDir])
+    removeDirs([project, away, userDataDir])
   }
 })
