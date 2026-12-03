@@ -74,7 +74,7 @@ const {
   noteLaunch,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
-const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder, CONSOLE_LIST_TIMEOUT_MS } = await import('../../src/main/shellAlone')
 // The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
 const { lastForeignWrite } = await import('../../src/main/shellLine')
 const { observeHolder, announceClaim, proofView, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
@@ -1083,6 +1083,153 @@ describe('terminalManager', () => {
           killTerminal('bl-f')
           vi.mocked(inputHolder).mockReset()
         }
+      })
+
+      // OF-6b (SHELLFLAKE, diag soak 47042004569 copy (3,5)): the prompt's one reading came back "cannot tell" (null) and nothing asked
+      // again, so the launch timed out at its stall card with the shell sitting at its prompt. A launch's wait now asks again after a
+      // null: one ask in flight per terminal, the next only once the last has settled, and only while what is left of the wait covers
+      // a whole helper run (CONSOLE_LIST_TIMEOUT_MS); the cap stays BASELINE_WAIT_MS. Fake clocks: the wait is the real 10 s one.
+      describe('OF-6b: a reading that cannot tell is asked again within the wait', () => {
+        const fake = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) }
+        const step = (ms: number): Promise<void> => vi.advanceTimersByTimeAsync(ms)
+        /** inputHolder answers held by the test: `asks` is every ask made, in order, each with its own answer to give (once). */
+        function heldAnswers(): { asks: Array<{ at: number; answer: (h: unknown) => void }>; inFlight: () => number; maxInFlight: () => number } {
+          const asks: Array<{ at: number; answer: (h: unknown) => void }> = []
+          let open = 0
+          let most = 0
+          vi.mocked(inputHolder).mockImplementation(() => new Promise((resolve) => {
+            open++
+            most = Math.max(most, open)
+            let settled = false
+            asks.push({ at: Date.now(), answer: (h) => { if (settled) return; settled = true; open--; resolve(h as Awaited<ReturnType<typeof inputHolder>>) } })
+          }))
+          return { asks, inFlight: () => open, maxInFlight: () => most }
+        }
+
+        it('null, then the shell alone: ready, from a second ask made by the wait', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n1')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            expect(held.asks).toHaveLength(1)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n1').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBeNull()
+            held.asks[1].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.asks).toHaveLength(2)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n1')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('null every time: asked again only while a whole helper run fits, and the wait still ends at its 10 s cap with timeout', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n2')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            const start = Date.now()
+            void terminalBaselineReady('bl-n2').then((v) => { done = v })
+            // Each ask answers null at once, as a helper that fails fast would.
+            for (let ms = 0; ms < BASELINE_WAIT_MS - 50; ms += 50) {
+              for (const a of held.asks) a.answer(null)
+              await step(50)
+              expect(done).toBeNull()
+            }
+            await step(100)
+            expect(done).toBe('timeout')
+            const again = held.asks.slice(1)
+            expect(again.length).toBeGreaterThanOrEqual(1)
+            for (const a of again) expect(start + BASELINE_WAIT_MS - a.at).toBeGreaterThanOrEqual(CONSOLE_LIST_TIMEOUT_MS)
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n2')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('never two asks in flight: a slow ask is waited out, and a prompt meanwhile is owed one ask after it', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n3')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n3').then((v) => { done = v })
+            // The first ask hangs past the time a re-ask could start: nothing else is asked while it runs.
+            await step(2_000)
+            expect(held.asks).toHaveLength(1)
+            out(markOf(nonce, ';H'))
+            await step(500)
+            expect(held.asks).toHaveLength(1)
+            held.asks[0].answer(null)
+            await step(0)
+            // The prompt's owed ask, at once and alone.
+            expect(held.asks).toHaveLength(2)
+            expect(held.inFlight()).toBe(1)
+            held.asks[1].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(3)
+            held.asks[2].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n3')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a late answer from an ask a newer prompt superseded is ignored, the shell alone or null', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n4')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n4').then((v) => { done = v })
+            out(markOf(nonce, ';H'))
+            await step(0)
+            // The first prompt's reading, late: the shell alone, but at a prompt that is gone. Not the baseline.
+            held.asks[0].answer(ALONE)
+            await step(0)
+            expect(held.asks).toHaveLength(2)
+            await step(300)
+            expect(done).toBeNull()
+            // The current prompt's own ask answers null and is asked again; the null of a superseded ask asks nothing.
+            held.asks[1].answer(null)
+            await step(2_000)
+            expect(held.asks).toHaveLength(3)
+            out(markOf(nonce, ';H'))
+            await step(0)
+            held.asks[2].answer(null)
+            await step(0)
+            expect(held.asks).toHaveLength(4)
+            held.asks[3].answer(ALONE)
+            await step(100)
+            expect(done).toBe('ready')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n4')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
       })
 
       // HOLD-C's baseline (v1.63.4 draft protection), the base's way: an answer to a query written through main (as the pane's was before
