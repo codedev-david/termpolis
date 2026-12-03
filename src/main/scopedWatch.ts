@@ -77,6 +77,10 @@ export interface ScopedWatchOptions {
 
 export interface ScopedWatch {
   close(): void
+  /** Stop at once (no event delivered, no directory subscribed from now on) and hand back one closer per OS
+   *  handle still open, closing none of them. On macOS each OS close waits on the main thread for fseventsd,
+   *  so a caller can spread them over separate event-loop turns (gitWatcher.ts). Empty once closed. */
+  detach(): Array<() => void>
   /** Sub-watches currently open (the non-recursive root watch is not counted). */
   readonly subscriptions: number
   /** True once it gave up scoping and watches the root recursively instead. */
@@ -380,16 +384,22 @@ export function scopedRecursiveWatch(
     )
   }
 
+  function detach(): Array<() => void> {
+    if (closed) return []
+    closed = true
+    const handles = [rootHandle, fullHandle, ...[...nodes.values()].map((n) => n.handle)]
+    rootHandle = null
+    fullHandle = null
+    nodes.clear()
+    pending.clear()
+    return handles.filter((h): h is ScopedFsWatcher => h !== null).map((h) => () => closeQuietly(h))
+  }
+
   return {
     close() {
-      if (closed) return
-      closed = true
-      closeQuietly(rootHandle)
-      closeQuietly(fullHandle)
-      for (const n of nodes.values()) closeQuietly(n.handle)
-      nodes.clear()
-      pending.clear()
+      for (const close of detach()) close()
     },
+    detach,
     get subscriptions(): number { return nodes.size },
     get fellBack(): boolean { return fellBack },
   }
