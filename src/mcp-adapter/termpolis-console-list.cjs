@@ -50,10 +50,13 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
       const [seq, pid] = buf.slice(0, i).trim().split(' ').map((s) => parseInt(s, 10))
       buf = buf.slice(i + 1)
       if (!Number.isInteger(seq)) continue
+      // OF6C-DIAG (never for main): the helper's own times, read in and answered.
+      const hr = Date.now()
       try {
-        say({ seq, self: process.pid, list: native.getConsoleProcessList(pid) })
+        const list = native.getConsoleProcessList(pid)
+        say({ seq, self: process.pid, list, hr, hd: Date.now() })
       } catch (e) {
-        say({ seq, error: String((e && e.message) || e) })
+        say({ seq, error: String((e && e.message) || e), hr, hd: Date.now() })
       }
     }
   })

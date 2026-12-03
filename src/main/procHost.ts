@@ -458,8 +458,12 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
   } else {
     run = runShell(msg.cmd, msg.opts)
   }
-  const { stdout, stderr, error } = await run
+  const out = await run
+  const { stdout, stderr, error } = out
   t.done = Date.now()
+  // OF6C-DIAG (never for main): the console-list server's own split of this ask, prefixed s_.
+  const st = (out as unknown as { t?: Record<string, number> }).t
+  if (st) for (const [k, v] of Object.entries(st)) t['s_' + k] = v
   return error
     ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error), t }
     : { kind: 'result', id: msg.id, ok: true, stdout, stderr, t }

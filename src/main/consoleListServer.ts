@@ -64,7 +64,7 @@ interface Helper {
   onGone: Set<() => void>
 }
 
-interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void }
+interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void; t?: Record<string, number> }
 
 const failed = (message: string, extra: { killed?: boolean; signal?: string } = {}): ConsoleListOutcome =>
   ({ stdout: '', stderr: '', error: Object.assign(new Error(message), extra) })
@@ -188,6 +188,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   async function serve(a: Ask): Promise<ConsoleListOutcome> {
     const pid = Number(a.args[1])
     const timeout = a.opts.timeout ?? 5_000
+    // OF6C-DIAG (never for main): serve = taken off the queue, ready = helper ready, written = line written, answer = its line read back.
+    const dt: Record<string, number> = (a.t = { serve: Date.now() })
     const h = helperFor(a.bin, a.args, a.opts)
     if (!h) return deps.oneShot(a.bin, a.args, a.opts)
     const t0 = now()
@@ -201,13 +203,20 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       if (!ready) return failed('console-list helper exited before it was ready')
       const id = ++seq
       let onGone!: () => void
+      dt.ready = Date.now()
       const answer = new Promise<{ error?: string; self?: number; list?: unknown } | 'gone'>((r) => {
-        h.lines.set(id, r)
+        h.lines.set(id, (line) => {
+          dt.answer = Date.now()
+          const l = line as unknown as { hr?: number; hd?: number }
+          if (l.hr !== undefined) { dt.hr = l.hr; dt.hd = l.hd as number }
+          r(line)
+        })
         onGone = () => r('gone')
         h.onGone.add(onGone)
       })
       try {
         h.child.stdin!.write(`${id} ${pid}\n`)
+        dt.written = Date.now()
       } catch {
         h.lines.delete(id)
         h.onGone.delete(onGone)
@@ -257,7 +266,7 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     if (busy || queue.length === 0) return
     busy = true
     const a = queue.shift()!
-    void serve(a).then(a.resolve, (e) => a.resolve(failed(String((e as Error)?.message ?? e)))).finally(() => {
+    void serve(a).then((o) => a.resolve(a.t ? Object.assign(o, { t: a.t }) : o), (e) => a.resolve(failed(String((e as Error)?.message ?? e)))).finally(() => {
       busy = false
       pump()
     })
