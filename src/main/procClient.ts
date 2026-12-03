@@ -54,6 +54,9 @@ interface Pending {
   others?: Array<Record<string, unknown>>
 }
 
+/** OF6E-DIAG arm A (never for main): helper flush lines as main received them. */
+export const of6WLate: Array<Record<string, unknown>> = []
+
 /** OF6-DIAG: a request's program and first argument, file names only. */
 function of6Desc(req: { kind: string; bin?: string; args?: string[]; cmd?: string }): string {
   const base = (p: string | undefined): string => String(p ?? '').replace(/^.*[\\/]/, '').slice(0, 40)
@@ -228,6 +231,12 @@ function ensureTransport(): ProcTransport | null {
   try {
     const t = spawner()
     t.onMessage((msg) => {
+      // OF6E-DIAG arm A (never for main): the console-list helper's flush lines, kept for the e2e dump.
+      if ((msg as { kind?: string } | undefined)?.kind === 'of6w') {
+        of6WLate.push({ ...(msg as unknown as Record<string, unknown>), marr: Date.now() })
+        if (of6WLate.length > 400) of6WLate.shift()
+        return
+      }
       if (msg?.kind === 'tree') {
         if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
           const g: TrackedGroup = { pid: msg.pid, host: t }
