@@ -10,6 +10,13 @@
  * sent (its event's timeStamp, which a frozen page does not move) to its echo on the terminal's line, and the p95
  * must stay within world-view.spec.ts's typing bound.
  *
+ * The echo is read as the text up to the cursor (__termpolis_cursor_prefix), which is what the person sees as their
+ * own typing. The line's end is not: PowerShell's PSReadLine draws its inline prediction after the cursor, so the line
+ * ended in the keys only when the prediction happened to be empty, and a key echoed at once read as hundreds of ms late
+ * (WINECHO W1, 2026-12-03). If the cursor cannot be read the test fails; it never falls back to the line's end. At the
+ * end of the burst the text up to the cursor must be exactly the keys typed, so a shell with no prediction (Linux,
+ * macOS, PSReadLine with prediction off) is measured the same way.
+ *
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
@@ -56,8 +63,14 @@ type Echo = {
   down: number[]; taken: number[]; echo: number[]; keys: string; done: boolean
   /** performance.now() when the typing began and when Split View was clicked (NaN until then); the long tasks seen. */
   t0: number; remountAt: number; long: Array<[number, number]>; observer?: PerformanceObserver
+  /** Polls that found no terminal to read the cursor of (a pane between two mounts). */
+  unread: number
 }
-type EchoWin = Win & { __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[] }
+type EchoWin = Win & {
+  __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]
+  /** The cursor's logical line up to the cursor, or null with no terminal (TerminalPane.tsx's readCursorPrefix). */
+  __termpolis_cursor_prefix?: () => string | null
+}
 
 /**
  * The dump: per key (in the order of `keys`) when it was sent (`down`, its event's timeStamp), taken (`taken`, the
@@ -100,13 +113,16 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   }), { timeout: 60_000 }).toBeGreaterThan(0)
   await page.locator('.xterm-helper-textarea').first().focus()
   await page.keyboard.type('echo ')
+  // The echo is read at the cursor; with no way to read it the test fails here rather than read the line's end.
+  expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__termpolis_cursor_prefix?.()),
+    'the text up to the cursor can be read').toBe('string')
 
   // The page's side. A capture-phase keydown stamps each plain letter that reaches a terminal with its event's
-  // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the terminal's
-  // last line stamps each key once the letters typed up to it end the line (the prompt never ends in a letter).
+  // timeStamp: the time the key was sent, which a page frozen meanwhile does not move. A poll of the text up to the
+  // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
   await page.evaluate(() => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [] }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0 }
     w.__typeEcho = s
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
@@ -123,10 +139,10 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     }, true)
     const poll = (): void => {
       if (s.done) return
-      const lines = w.__termpolis_terminal_lines?.() ?? []
-      const line = (lines[lines.length - 1] ?? '').trimEnd()
+      const typed = w.__termpolis_cursor_prefix?.() ?? null
+      if (typed === null) { s.unread++; setTimeout(poll, 1); return }
       let seen = 0
-      for (let n = s.keys.length; n > 0; n--) if (line.endsWith(s.keys.slice(0, n))) { seen = n; break }
+      for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
       const now = performance.now()
       for (let i = 0; i < seen; i++) if (Number.isNaN(s.echo[i])) s.echo[i] = now
       setTimeout(poll, 1)
@@ -160,7 +176,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const r = await page.evaluate(() => {
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys }
+    const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
+    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd }
   })
   await keyDump('done')
   await page.keyboard.press('Enter')
@@ -169,9 +186,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
   const n = lat.length
   const p95 = lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)]
-  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms`
+  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
+  // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
+  expect(r.atEnd, 'the text up to the cursor can be read at the end of the burst').not.toBeNull()
+  const cmdAt = (r.atEnd ?? '').lastIndexOf('echo ')
+  expect(cmdAt, `the command typed is up to the cursor: ${JSON.stringify(r.atEnd)}`).toBeGreaterThanOrEqual(0)
+  expect((r.atEnd ?? '').slice(cmdAt + 'echo '.length), 'the text up to the cursor is the keys typed').toBe(r.keys)
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
   expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
 })
