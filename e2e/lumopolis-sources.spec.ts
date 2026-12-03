@@ -32,6 +32,7 @@ import path from 'path'
 import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
+import { waitWebglAnswer } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 
 let app: ElectronApplication
@@ -133,6 +134,8 @@ exit $LASTEXITCODE
     await page.locator('button:has-text("Skip tour")').first().click({ force: true }).catch(() => {})
     await onboardDialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   }
+  // OF-8: worlds open after the page's WebGL answer, so each opens on the 3D map at once (helpers/world.ts).
+  await waitWebglAnswer(page)
 })
 
 test.afterAll(async () => {

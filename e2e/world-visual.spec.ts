@@ -41,7 +41,7 @@ import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { edgeSummary } from '../src/shared/world/edgeText'
 import { MAX_WHITE_FRACTION, MIN_LIT_FRACTION, MIN_MEAN_OVER_BACKGROUND, pngMetrics } from './worldPixels'
-import { bigFiles } from './helpers/world'
+import { bigFiles, waitWebglAnswer } from './helpers/world'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 
 attachRendererLogOnFailure()
@@ -149,6 +149,8 @@ test.beforeAll(async () => {
     await page.locator('button:has-text("Skip tour")').first().click({ force: true }).catch(() => {})
     await onboardDialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   }
+  // OF-8: worlds open after the page's WebGL answer, so each opens on the 3D map at once (helpers/world.ts).
+  await waitWebglAnswer(page)
 })
 
 test.afterAll(async () => {
