@@ -246,7 +246,9 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  frames, not time. One wait takes at most a share of the test's time left (settleBudget), so a pane that never
  *  settles still leaves the test its other states. Only samples taken with the camera at rest count (rigRest: no flight,
  *  and a frame drawn at its final pose): in software the city can show one picture for over a second in mid-flight
- *  while its frames wait for the GPU, and the layout alone read that as settled (OPENDIFF (b) v2). */
+ *  while its frames wait for the GPU, and the layout alone read that as settled (OPENDIFF (b) v2).
+ *  A camera still easing after a move (the controls' damping) is not caught by rigRest, but each step of it moves the
+ *  camera and so the city on screen: the next sample differs, and the four identical samples start again. */
 async function still(state: string): Promise<void> {
   const log: string[] = []
   const rest = async (): Promise<string | null> => rigRest(await page.evaluate(rigLook))
