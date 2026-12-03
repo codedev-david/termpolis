@@ -4,7 +4,7 @@
 // that a change goes back as `changed`. The watch function, timers and turns are injected; nothing is forked.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createWatchHostHandler, WATCH_RECORD_ARG, type WatchHostReply } from '../../src/main/watchHost'
-import { setWatchGatesPaused, watchGatesPaused } from '../../src/main/watchGuard'
+import { setWatchGatesPaused, watchGatesPaused, WATCH_MIN_INTERVAL_MS } from '../../src/main/watchGuard'
 import type { WatchFn, WatchHandle } from '../../src/main/gitWatcher'
 
 type Listener = (event: string, filename: string | Buffer | null) => void
@@ -64,6 +64,11 @@ describe('watchHost: the handler', () => {
     expect(r.posted.filter((m) => m.kind === 'changed')).toEqual([{ kind: 'changed', root: '/repo' }])
     tree.listener('change', 'src/b.ts')
     expect(r.posted.filter((m) => m.kind === 'changed')).toHaveLength(1)
+    // The window is main's old minimum interval (at most one repaint per 2 s per repository), not a zero-length one,
+    // and its end sends the change that waited.
+    expect(r.timers.filter((t) => !t.cleared).map((t) => t.ms)).toEqual([WATCH_MIN_INTERVAL_MS])
+    r.fireTimers()
+    expect(r.posted.filter((m) => m.kind === 'changed')).toHaveLength(2)
   })
 
   it('remove keeps the handles through the grace, then closes each one once, one per turn; nothing at the remove', () => {

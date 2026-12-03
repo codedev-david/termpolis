@@ -144,6 +144,22 @@ describe('watchClient: start', () => {
     r.client.remove('/b')
     expect(r.last().sent).toEqual([{ kind: 'add', root: '/a' }])
   })
+
+  it('a root held twice is removed once per ref, and a third remove sends nothing', () => {
+    const r = rig()
+    r.client.add('/a')
+    r.client.add('/a')
+    r.last().ready()
+    r.client.remove('/a')
+    r.client.remove('/a')
+    r.client.remove('/a')
+    expect(r.last().sent).toEqual([
+      { kind: 'add', root: '/a' },
+      { kind: 'add', root: '/a' },
+      { kind: 'remove', root: '/a' },
+      { kind: 'remove', root: '/a' },
+    ])
+  })
 })
 
 describe('watchClient: what the host tells main', () => {
@@ -170,6 +186,15 @@ describe('watchClient: what the host tells main', () => {
       'git watch: add /a failed (EMFILE)',
       'git watch: change handler failed (boom)',
     ])
+  })
+
+  it('a change handler that throws something other than an Error is logged as text', () => {
+    const r = rig()
+    r.onChange.mockImplementation(() => { throw 'plain' })
+    r.client.add('/a')
+    r.last().ready()
+    r.last().reply({ kind: 'changed', root: '/a' })
+    expect(r.log).toHaveBeenCalledWith('git watch: change handler failed (plain)')
   })
 
   it('a log callback that throws changes nothing', () => {
@@ -302,6 +327,32 @@ describe('watchClient: a host that exits', () => {
     fail = false
     r.client.add('/b')
     expect(r.hosts).toHaveLength(0)
+  })
+
+  it('a fork that throws something other than an Error is logged as text', () => {
+    let fail = true
+    const r = rig({ spawnThrows: () => fail })
+    const spawn = r.spawn.getMockImplementation()!
+    r.spawn.mockImplementation(() => { if (fail) { fail = false; throw 'no fork' } return spawn() })
+    r.client.add('/a')
+    expect(r.log).toHaveBeenCalledWith('git watch host: start failed (no fork)')
+    expect(r.client.stats()).toMatchObject({ exits: 1, spawns: 1, stopped: false })
+  })
+
+  it('a quit that lands while the fork is being made is not followed by another fork', () => {
+    const log = vi.fn()
+    let calls = 0
+    const client = createWatchClient({
+      spawn: () => { calls++; client.shutdown(); throw new Error('fork failed') },
+      onChange: vi.fn(),
+      log,
+      now: () => 1_000,
+    })
+    client.add('/a')
+    expect(calls).toBe(1)
+    expect(client.stats()).toMatchObject({ stopped: true, exits: 1, spawns: 0 })
+    client.add('/b')
+    expect(calls).toBe(1)
   })
 
   it('a post that throws is left to the exit that follows it', () => {
