@@ -3772,6 +3772,96 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       if (stars.visible) out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
       if (dust.visible) out.points(dustGeo.getAttribute('position'), dust.matrixWorld, dustMat, Math.min(dustGeo.drawRange.count, dustDrawn))
       for (const layer of [world, changeLayer, batchLayer]) out.box(layerBox(layer))
+      // ---- OPENDIFF BOX DIAG (never lands) ----
+      type Rect = [number, number, number, number] | 'all' | null
+      const W = width, H = height
+      const buf: [number, number] = [gl.drawingBufferWidth, gl.drawingBufferHeight]
+      const pr = renderer.getPixelRatio()
+      const rectOf = (bx: THREE.Box3): Rect => {
+        const t = backdropOf(camera, [W, H], buf, pr)
+        t.box(bx)
+        return t.geometry.all ? 'all' : (t.geometry.boxes[0] ?? null)
+      }
+      const dv = new THREE.Vector3()
+      const vertRect = (pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, mw: THREE.Matrix4): Rect => {
+        let behind = 0
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (let i = 0; i < pos.count; i++) {
+          dv.fromBufferAttribute(pos, i).applyMatrix4(mw).applyMatrix4(camera.matrixWorldInverse)
+          if (-dv.z <= camera.near) { behind++; continue }
+          dv.applyMatrix4(camera.projectionMatrix)
+          const x = (dv.x + 1) / 2 * W, y = (1 - dv.y) / 2 * H
+          x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y)
+        }
+        if (behind === pos.count) return null
+        if (behind > 0) return 'all'
+        return [x0, y0, x1, y1]
+      }
+      const kindOf = new Map<THREE.Object3D, string>()
+      for (const e of edges.values()) {
+        kindOf.set(e.drawn, (e.drawn as THREE.Line).isLine ? 'dashed line' : 'tube')
+        kindOf.set(e.pick, 'pick tube')
+        for (const pk of e.packets) kindOf.set(pk.s, 'packet')
+      }
+      const layerRects: Array<{ name: string; rect: Rect }> = []
+      const objs: Array<{ layer: string; kind: string; chain: boolean; mat: boolean; layerOk: boolean; mask: number; rect: Rect }> = []
+      const dm = new THREE.Matrix4()
+      const dl = new THREE.Box3()
+      const dc = new THREE.Vector3()
+      const ds = new THREE.Vector3()
+      for (const [name, root] of [['world', world], ['change', changeLayer], ['batch', batchLayer]] as Array<[string, THREE.Object3D]>) {
+        layerRects.push({ name, rect: rectOf(layerBox(root)) })
+        root.updateWorldMatrix(true, true)
+        root.traverse((o) => {
+          let chain = true
+          for (let c: THREE.Object3D | null = o; c; c = c.parent) if (!c.visible) { chain = false; break }
+          const mats = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+          const mat = mats === undefined ? true : Array.isArray(mats) ? mats.some((x) => x.visible) : mats.visible
+          const layerOk = o.layers.test(camera.layers)
+          const base = { layer: name, chain, mat, layerOk, mask: o.layers.mask }
+          if ((o as THREE.Sprite).isSprite) {
+            o.getWorldPosition(dc)
+            o.getWorldScale(ds)
+            const r = Math.max(Math.abs(ds.x), Math.abs(ds.y)) * Math.SQRT1_2
+            objs.push({ ...base, kind: 'sprite', rect: rectOf(new THREE.Box3(dc.clone().subScalar(r), dc.clone().addScalar(r))) })
+            return
+          }
+          const pos = ((o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined)?.getAttribute?.('position')
+          if (!pos || pos.count === 0) return
+          if ((o as THREE.InstancedMesh).isInstancedMesh) {
+            const im = o as THREE.InstancedMesh
+            dl.setFromBufferAttribute(pos as THREE.BufferAttribute)
+            const kind = im.geometry === UNIT_BOX ? 'batch box' : 'batch packet'
+            for (let i = 0; i < im.count; i++) {
+              im.getMatrixAt(i, dm)
+              objs.push({ ...base, kind, rect: rectOf(dl.clone().applyMatrix4(dm.premultiply(im.matrixWorld))) })
+            }
+            return
+          }
+          const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry
+          const kind = kindOf.get(o) ?? ((o as THREE.LineSegments).isLineSegments ? 'line segments' : (o as THREE.Line).isLine ? 'line' : (o as THREE.Points).isPoints ? 'points' : o.userData.nodeId ? 'part floor' : g === UNIT_BOX ? 'part block' : `mesh ${g.type}`)
+          objs.push({ ...base, kind, rect: vertRect(pos, o.matrixWorld) })
+        })
+      }
+      const variant = (skip: boolean): { boxes: Array<[number, number, number, number]>; all: boolean; allBy: string[] } => {
+        const boxes: Array<[number, number, number, number]> = []
+        const allBy: string[] = []
+        for (const o of objs) {
+          if (skip && !(o.chain && o.mat && o.layerOk)) continue
+          if (o.rect === 'all') allBy.push(`${o.layer}/${o.kind}`)
+          else if (o.rect) boxes.push(o.rect)
+        }
+        return { boxes, all: allBy.length > 0, allBy }
+      }
+      const hits = (r: Rect): boolean => r === 'all' || (r !== null && r[0] <= W / 2 && r[1] <= H / 2 && r[2] >= 0 && r[3] >= 0)
+      ;(out.geometry as BackdropGeometry & { diag?: unknown }).diag = {
+        camera: { near: camera.near, mask: camera.layers.mask },
+        layers: layerRects,
+        objects: objs.length,
+        perObject: variant(false),
+        perObjectSkip: variant(true),
+        quad0: objs.filter((o) => hits(o.rect)),
+      }
       return out.geometry
     },
     setTier(t) {

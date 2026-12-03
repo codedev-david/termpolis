@@ -1344,6 +1344,25 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const theme = drawnBackground(bg)
       const { excluded, corners } = cornerBackground(two, b, b.css[0], margin, theme)
       console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${b.css.join('x')} buffer ${b.buffer.join('x')} margin ${margin.toFixed(2)} css px, ${b.lines.length} lines ${b.discs.length} discs ${b.boxes.length} boxes${b.all ? ' (a layer through the near plane)' : ''}, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; shot 2 ${h2 === h1 ? 'SAME AS' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
+      // ---- OPENDIFF BOX DIAG (never lands) ----
+      type DRect = [number, number, number, number] | 'all' | null
+      type DVar = { boxes: Array<[number, number, number, number]>; all: boolean; allBy: string[] }
+      const diag = (b as unknown as { diag?: { camera: { near: number; mask: number }; layers: Array<{ name: string; rect: DRect }>; objects: number; perObject: DVar; perObjectSkip: DVar; quad0: Array<{ layer: string; kind: string; chain: boolean; mat: boolean; layerOk: boolean; mask: number; rect: DRect }> } }).diag
+      if (diag) {
+        const fr = (r: DRect): string => (r === null ? 'none' : r === 'all' ? 'ALL(near plane)' : r.map((x) => x.toFixed(1)).join(','))
+        console.log(`[boxdiag] ${v.name} copy layers ${diag.layers.map((l) => `${l.name}=[${fr(l.rect)}]`).join(' ')}; camera near ${diag.camera.near} mask ${diag.camera.mask}; objects ${diag.objects}; quadrant 0 = [0,0,${(b.css[0] / 2).toFixed(1)},${(b.css[1] / 2).toFixed(1)}]`)
+        for (const [name, vr] of [['per-object', diag.perObject], ['per-object + draws-nothing skip', diag.perObjectSkip]] as Array<[string, DVar]>) {
+          const alt = cornerBackground(two, { lines: b.lines, discs: b.discs, boxes: vr.boxes, all: vr.all }, b.css[0], margin, theme)
+          console.log(`[boxdiag] ${v.name} ${name}: ${vr.boxes.length} boxes${vr.all ? ` ALL by ${vr.allBy.slice(0, 20).join(',')} (${vr.allBy.length})` : ''}, excluded ${(alt.excluded * 100).toFixed(2)}%; free ${alt.corners.map((c, i) => `${i}: ${c.count} of ${c.available}${c.worst ? ` worst ${c.worst.levels}` : ''}`).join('; ')}`)
+        }
+        const byKind = new Map<string, number>()
+        for (const o of diag.quad0) {
+          const k = `${o.layer}/${o.kind}/${o.chain && o.mat && o.layerOk ? 'draws' : 'draws-nothing'}`
+          byKind.set(k, (byKind.get(k) ?? 0) + 1)
+        }
+        console.log(`[boxdiag] ${v.name} quadrant 0 hits ${diag.quad0.length}: ${[...byKind].map(([k, n]) => `${k} ${n}`).join('; ')}`)
+        for (const o of diag.quad0) console.log(`[boxdiag-obj] ${v.name} ${o.layer} ${o.kind} chain=${o.chain} material.visible=${o.mat} layers=${o.layerOk} mask=${o.mask} rect=[${fr(o.rect)}]`)
+      }
       for (const [i, c] of corners.entries()) {
         softly(c.count, `corner ${i} at ${v.name}: at least ${BACKGROUND_MIN} background pixels the geometry leaves empty (${c.available} free in its quadrant)`).toBeGreaterThanOrEqual(BACKGROUND_MIN)
         softly(c.worst?.levels ?? Infinity, `corner ${i} at ${v.name}: each background pixel within ${CORNER_MAX_LEVELS} levels of the drawn background ${theme.join(',')} (${bg}); worst ${c.worst ? `rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none found'}`).toBeLessThanOrEqual(CORNER_MAX_LEVELS)
