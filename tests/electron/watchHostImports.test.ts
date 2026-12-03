@@ -106,9 +106,14 @@ describe('main opens no git registry watch', () => {
   })
 
   it("main's transport takes only types from the host module (a value import would load the host into main's bundle)", () => {
-    const transport = stripComments(fs.readFileSync(path.join(SRC, 'main', 'watchHostTransport.ts'), 'utf8'))
-    for (const m of transport.matchAll(/^[ 	]*import\s+([\s\S]*?)\s*from\s*['"]\.\/watchHost['"]/gm)) expect(m[1]).toMatch(/^type\s/)
-    const client = stripComments(fs.readFileSync(path.join(SRC, 'main', 'watchClient.ts'), 'utf8'))
-    for (const m of client.matchAll(/^[ 	]*import\s+([\s\S]*?)\s*from\s*['"]\.\/watchHost['"]/gm)) expect(m[1]).toMatch(/^type\s/)
+    // One import statement per match: the clause may not run into the next `import` (a lazy [\s\S]*? alone starts at
+    // the file's FIRST import and spans to the host's, so it read every import above as part of the clause).
+    const clauses = (file: string): string[] =>
+      [...stripComments(fs.readFileSync(path.join(SRC, 'main', file), 'utf8')).matchAll(/^[ 	]*import\s+((?:(?!\bimport\b)[\s\S])*?)\s*from\s*['"]\.\/watchHost['"]/gm)].map((m) => m[1])
+    for (const file of ['watchHostTransport.ts', 'watchClient.ts']) {
+      const found = clauses(file)
+      expect(found.length, `${file} imports the host's message types`).toBeGreaterThan(0)
+      for (const c of found) expect(c, file).toMatch(/^type\s/)
+    }
   })
 })
