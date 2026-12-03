@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
@@ -49,7 +49,10 @@ import { useVoiceInput } from '../../hooks/useVoiceInput'
 import { tapOrHoldKeydownAction, tapOrHoldKeyupAction, pushToTalkMainKey, computeDisplayLevel, RELIABLE_SPEECH_RMS } from '../../lib/voice/voicePipeline'
 import { modelSwitchCommand } from '../../lib/modelBroker'
 import { relaunchHeld, holdTerminal, modelHoldBridge, terminalRelaunchIo } from '../../lib/modelRelaunch'
-import { requestHandoff, launchFromHandoff, claudeLaunchIn } from '../../lib/relay'
+import { claudeLaunchIn } from '../../lib/relay'
+import { autoRelayOn, startAutoRelay, startGoBack, cancelAutoRelay, clearRelayView, noteRelayKey, isUserKey, relayRunning, relayViewOf, subscribeRelayViews, type RelayResume, type RelayView } from '../../lib/autoRelay'
+import { familyOf } from '../../../../shared/agentAccounts'
+import { RelayBadge } from './RelayBadge'
 import { relaunchNotice } from '../../lib/modelRelaunchNotice'
 import { beginModelSwitch, endModelSwitch, useModelSwitch } from '../../lib/modelSwitchState'
 
@@ -588,7 +591,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const [routeEvent, setRouteEvent] = useState<RouteEvent | null>(null)
   // v1.55.0 relay: after a compaction, offer a fresh session started from a handoff note. v1.59.0: also before one,
   // once main's depth curve says this conversation is long enough that a fresh session costs savingPct less per turn.
+  // AUTORELAY (1.63.6): the offer starts the automatic fresh session (lib/autoRelay.ts) unless Settings turned it off;
+  // the badge shows the run's state from the terminal's store, which outlives a remount of this pane.
   const [relayOffer, setRelayOffer] = useState<{ savingPct?: number } | null>(null)
+  const relayView = useSyncExternalStore(subscribeRelayViews, () => relayViewOf(terminalId))
+  // The latest render's offer handler: the IPC listeners below are bound once per agent, and the relay must start on
+  // the model, flags and account the pane has now.
+  const offerRelayRef = useRef<(savingPct: number | undefined) => void>(() => {})
   // The saving of a depth offer the user closed: one no bigger stays closed. Main sends one offer per band, but a nested
   // `claude -p` in this terminal resets its count, and that offer would otherwise come straight back.
   const relayDismissedPctRef = useRef(0)
@@ -1592,6 +1601,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
+      // AUTORELAY: a key cancels a fresh-session countdown, and the relay never quits Claude while the user types.
+      if (isUserKey(data)) noteRelayKey(terminalId)
       // Pass data to PTY
       echo.write(data)
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
@@ -2139,7 +2150,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // Right after a compaction the cache is cold, so a switch costs nothing extra: turn 0.
       setReroute(rerouteOffer(p.prompt, runningClaudeModel({ liveModel, routed, agentCommand }), p.afterCompact ? 0 : 1, routerTuning()))
       if (p.afterCompact) relayDismissedPctRef.current = 0
-      if (p.afterCompact && relayLaunch() !== undefined) setRelayOffer({})
+      if (p.afterCompact) offerRelayRef.current(undefined)
     })
   }, [terminalId, badgeProvider, liveModel, routed, agentCommand, authoritativeProvider])
 
@@ -2148,8 +2159,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   useEffect(() => {
     if (badgeProvider !== 'claude') return
     return window.termpolis.onAgentDepthOffer?.((p) => {
-      if (p.terminalId !== terminalId || relayLaunch() === undefined || p.savingPct <= relayDismissedPctRef.current) return
-      setRelayOffer({ savingPct: p.savingPct })
+      if (p.terminalId !== terminalId || p.savingPct <= relayDismissedPctRef.current) return
+      offerRelayRef.current(p.savingPct)
     })
   }, [terminalId, badgeProvider, agentCommand, authoritativeProvider])
 
@@ -2168,34 +2179,66 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     })
   }, [terminalId])
 
-  // The relay: the agent writes a handoff note, then a new session starts on it (lib/relay.ts), on the
-  // model the re-route offer names, else the one running. The quit and launch run under the
-  // terminal's relaunch lock, like a model pick; the wait for the note does not hold it.
-  const startRelay = (): void => {
-    setRelayOffer(null)
-    relayDismissedPctRef.current = 0
-    const launchCommand = relayLaunch() ?? null
-    const model = reroute?.model ?? runningClaudeModel({ liveModel, routed, agentCommand })
-    setReroute(null)
-    setMemoryNotice?.('Asking Claude for a handoff note for the fresh session…')
-    const io = terminalRelaunchIo(terminalId)
-    void (async () => {
-      const asked = await requestHandoff({ ...io, write: (d) => window.termpolis.writeToTerminal(terminalId, d) })
-      if (!asked.started) { setMemoryNotice?.(`⚠️ ${asked.reason}`); return }
-      const handoffId = asked.id
-      const res = await holdTerminal({
+  // The relay's view of this pane (lib/autoRelay.ts): its IO, the relaunch lock a model pick uses, and the model, flags
+  // and account Claude runs on here. A Claude started by hand runs on the default profile, so no account is named.
+  const relayDeps = () => {
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    return {
+      terminalId,
+      accountId: authoritativeProvider === 'claude' ? info?.agentAccountId : undefined,
+      family: familyOf(shellType),
+      api: window.termpolis,
+      io: { ...terminalRelaunchIo(terminalId), now: Date.now, write: (d: string) => window.termpolis.writeToTerminal(terminalId, d) },
+      hold: <T,>(fn: (write: (data: string) => void) => Promise<T>) => holdTerminal({
         terminalId,
         begin: () => useTerminalStore.getState().beginRelaunch(terminalId, 'model'),
         end: () => useTerminalStore.getState().endRelaunch(terminalId),
         main: modelHoldBridge(),
         write: (id: string, data: string, key?: string) => (key === undefined ? window.termpolis.writeToTerminal(id, data) : window.termpolis.writeToTerminal(id, data, undefined, key)),
-      }, (write) => launchFromHandoff({ ...io, write }, handoffId, model, modelCatalog, launchCommand))
-      if ('refused' in res) { setMemoryNotice?.(`⚠️ Termpolis didn't start the fresh session: ${res.refused}. The handoff is saved as ${handoffId}.`); return }
-      if (!res.started) { setMemoryNotice?.(`⚠️ ${res.reason}`); return }
-      if (model) setLiveModel(model)
-      if (routed) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
-      setMemoryNotice?.(`Fresh session started from handoff ${handoffId}.`)
-    })().catch(() => setMemoryNotice?.('⚠️ The fresh session failed partway, so nothing more was typed.'))
+      }, fn),
+      model: runningClaudeModel({ liveModel, routed, agentCommand }),
+      catalog: modelCatalog,
+      launchCommand: relayLaunch() ?? null,
+      draft: unsubmittedLine,
+    }
+  }
+
+  // One relay run: the countdown and clean-point wait when it was offered, straight on for Retry. A run that was
+  // cancelled (Not now, a key, or no clean point in time) keeps this offer's saving closed: main's next band is bigger.
+  const runRelay = (savingPct: number | undefined, countdown: boolean, resume: RelayResume | null): void => {
+    const d = relayDeps()
+    const wasRouted = !!routed
+    void startAutoRelay({ ...d, countdown, resume }).then((out) => {
+      if (out === 'cancelled') {
+        if (savingPct !== undefined) relayDismissedPctRef.current = Math.max(relayDismissedPctRef.current, savingPct)
+        setRelayOffer(null)
+      }
+      if (out !== 'done') return
+      // A new session: main counts its depth from zero, so its first band is offered again.
+      relayDismissedPctRef.current = 0
+      setReroute(null)
+      if (d.model) setLiveModel(d.model)
+      if (wasRouted) useTerminalStore.getState().updateTerminal?.(terminalId, { routed: undefined })
+    })
+  }
+
+  // Claude only, never in a swarm or conductor pane, and only where the line Claude was started with can be typed again.
+  offerRelayRef.current = (savingPct) => {
+    const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
+    if (relayLaunch() === undefined || info?.isConductor || info?.isSwarm || relayRunning(terminalId)) return
+    setRelayOffer({ savingPct })
+    if (autoRelayOn()) runRelay(savingPct, true, null)
+  }
+
+  const relayGoBack = (resume: RelayResume): void => {
+    const d = relayDeps()
+    void startGoBack({ terminalId, api: d.api, io: d.io, hold: d.hold, model: d.model, catalog: d.catalog, launchCommand: d.launchCommand, draft: d.draft }, resume)
+  }
+
+  const closeRelayBadge = (view: RelayView | null): void => {
+    if (!view) relayDismissedPctRef.current = Math.max(relayDismissedPctRef.current, relayOffer?.savingPct ?? 0)
+    clearRelayView(terminalId)
+    setRelayOffer(null)
   }
 
   return (
@@ -2351,6 +2394,16 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
           {/* Past AI Sessions / Model / Second Opinion only apply to AI terminals — an
               agent launched here, OR an AI CLI (claude/codex/…) the user started in a
               plain shell (picked up by output detection). `badgeAgent` captures both. */}
+          {/* AUTORELAY (1.63.6): the automatic fresh session's status. Outside the model badge, which goes when Claude quits. */}
+          <RelayBadge
+            view={relayView}
+            savingPct={relayOffer?.savingPct}
+            offeredOff={!relayView && !!relayOffer && !autoRelayOn()}
+            onNotNow={() => cancelAutoRelay(terminalId)}
+            onRetry={(resume) => runRelay(relayOffer?.savingPct, false, resume)}
+            onGoBack={relayGoBack}
+            onDismiss={() => closeRelayBadge(relayView)}
+          />
           {/* Which account this terminal's agent runs on, once it has more than one. */}
           <AccountChip terminalId={terminalId} />
           {/* Clear is offered on AI terminals because it is the only place it is hard to
@@ -2564,34 +2617,6 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
                     <option value="opus">{routeEvent.codex ? 'High effort' : 'Opus'}</option>
                     <option value="keep">{routeEvent.codex ? 'The effort it was on' : 'The model it was on'}</option>
                   </select>
-                </span>
-              )}
-              {provider === 'claude' && relayOffer && !relaunchInFlight && (
-                <span
-                  data-testid="model-relay-chip"
-                  className="flex items-center gap-1 text-[10px] font-medium text-[#e0e0e0] bg-[#2d2d2d]/90 border border-[#1177bb] rounded px-1.5 py-0.5 whitespace-nowrap"
-                  title={relayOffer.savingPct === undefined
-                    ? 'Claude just compacted this conversation, so its cache is cold. A fresh session started from a short handoff note reads less on every turn from here on.'
-                    : `This conversation is long, and Claude rereads all of it on every turn. Measured on your own sessions, a fresh session started from a short handoff note costs about ${relayOffer.savingPct}% less per turn. Termpolis saves the handoff in memory first.`}
-                >
-                  {relayOffer.savingPct === undefined ? 'Compacted.' : `Long session. A fresh one saves ${relayOffer.savingPct}% a turn.`}
-                  <button
-                    type="button"
-                    data-testid="model-relay-start"
-                    className="px-1 rounded bg-[#0e639c] hover:bg-[#1177bb] text-white"
-                    onClick={(e) => { e.stopPropagation(); startRelay() }}
-                  >
-                    Fresh session
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="model-relay-dismiss"
-                    aria-label="Keep this session"
-                    className="px-1 rounded hover:bg-[#3c3c3c] text-[#9ca3af]"
-                    onClick={(e) => { e.stopPropagation(); relayDismissedPctRef.current = relayOffer.savingPct ?? 0; setRelayOffer(null) }}
-                  >
-                    <i className="fa-solid fa-xmark text-[9px]"></i>
-                  </button>
                 </span>
               )}
               </>

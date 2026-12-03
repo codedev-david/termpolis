@@ -13,6 +13,10 @@
 import type { ShellFamily } from './agentAccounts'
 
 export const RELAY_NONCE_ENV = 'TERMPOLIS_RELAY_NONCE'
+/** The longest note the new session is given whole (about 3k tokens). */
+export const RELAY_NOTE_MAX_CHARS = 12_000
+/** The new session's first prompt: fixed, with no id and no quoting, so a turn starts on the note. */
+export const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
 const NONCE = /^[A-Za-z0-9]{16,64}$/
 const CONTROL = /[\x00-\x1f\x7f]/
 

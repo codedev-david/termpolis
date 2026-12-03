@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ProxyTotalsView, UnifiedTotalsView, HeadroomSettingsView, DepthAdviceView, ProxyStatusView } from '../../types'
 import { ElisionHealthCard } from './ElisionHealthCard'
+import { autoRelayOn, setAutoRelayOn } from '../../lib/autoRelay'
 
 /** Mirrors CCR_MAX_BYTES in src/main/headroom/ccrStore.ts — the pane names the real limit. */
 const CCR_CAP_MB = 200
@@ -165,6 +166,7 @@ export function TokenSavingsSettings() {
   const [proxy, setProxy] = useState<ProxyReceipt | null>(null)
   const [unified, setUnified] = useState<UnifiedReceipt | null>(null)
   const [status, setStatus] = useState<ProxyStatusView | null>(null)
+  const [autoRelay, setAutoRelay] = useState(autoRelayOn)
 
   const refresh = async (): Promise<void> => {
     const s = await window.termpolis.tokenSavingsGetSettings()
@@ -305,8 +307,8 @@ export function TokenSavingsSettings() {
             That figure already includes the cost of writing a new prefix. It assumes the work
             splits — the memory brain is what makes it split — and it is a correlation across your
             own sessions, not a controlled comparison.
-            When Claude compacts a Termpolis-launched session, its header offers <b>Fresh session</b>,
-            which carries the work over through a memory handoff note.
+            When a Claude session gets this long, or right after it compacts, Termpolis starts a fresh one
+            by itself (Automatic fresh session, below), carrying the work over through a memory handoff note.
           </div>
         )}
 
@@ -382,6 +384,27 @@ export function TokenSavingsSettings() {
             Inbound compression never touches those — the thinking-budget cap and steering below are the controls that do.
           </div>
         )}
+      </div>
+
+      <div className="hr-auto-relay" style={{ border: '1px solid #8884', borderRadius: 8, padding: 14, marginBottom: 18 }}>
+        <h4 style={{ margin: '0 0 6px' }}>Automatic fresh session</h4>
+        <label style={{ display: 'block', margin: '8px 0' }}>
+          <input
+            data-testid="hr-toggle-auto-relay"
+            type="checkbox"
+            aria-label="Automatic fresh session"
+            checked={autoRelay}
+            onChange={() => { setAutoRelayOn(!autoRelay); setAutoRelay(!autoRelay) }}
+          />
+          {' '}Start a fresh Claude session from a handoff note when one gets long or compacts
+        </label>
+        <p data-testid="hr-auto-relay-note" style={{ opacity: 0.8, marginTop: 0 }}>
+          Claude writes a handoff note into Termpolis memory, then Termpolis quits it and starts a new session that is
+          handed the note when it starts. It waits until Claude has finished its turn, nothing runs in the background,
+          and you aren&rsquo;t typing, then counts down 10 seconds: any key or <b>Not now</b> stops it. Afterwards
+          the badge names the note used and offers <b>Go back</b> to the old session. Claude sessions only, never in a
+          swarm. Off: the badge only says what a fresh session would save.
+        </p>
       </div>
 
       <ElisionHealthCard />

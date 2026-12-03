@@ -20,6 +20,7 @@ import { requestHandoff, launchFromHandoff, type RelayIO } from '../../src/rende
 import { terminalRelaunchIo } from '../../src/renderer/src/lib/modelRelaunch'
 
 const ID = 'mem-1790000000000-1-abcdef'
+const TICKET = { nonce: 'f'.repeat(32), family: 'posix' as const }
 const CTRL_C = '\x03'
 const ESC = '\x1b'
 
@@ -55,16 +56,16 @@ function fakeClaude(opts: { turnRunning: boolean; backgroundWork: boolean }) {
 describe('AUTORELAY red: the quit lands on the "Background work is running" dialog', () => {
   it('reproduces the field failure on 1.63.5: no exit, no launch line, only the id left', async () => {
     const { io, s, writes } = fakeClaude({ turnRunning: true, backgroundWork: true })
-    const res = await launchFromHandoff(io, ID, null, null, 'claude')
+    const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
     expect(res.started).toBe(false)
     expect(s.exited).toBe(false)
     expect(s.shellLines).toEqual([])
-    expect(writes.some((w) => w.includes('Continue from handoff'))).toBe(false)
+    expect(writes.some((w) => w.includes(TICKET.nonce) || w.includes('claude '))).toBe(false)
   })
 
   it('with background work open, the relay presses nothing at all (the old session is untouched)', async () => {
     const { io, writes } = fakeClaude({ turnRunning: false, backgroundWork: true })
-    const res = await launchFromHandoff(io, ID, null, null, 'claude')
+    const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
     expect(res.started).toBe(false)
     expect(writes).toEqual([])
     if (!res.started) expect(res.reason).toMatch(/background work/i)
@@ -74,7 +75,7 @@ describe('AUTORELAY red: the quit lands on the "Background work is running" dial
     // Background work that Termpolis could not see coming (it started after the check).
     const { io, s } = fakeClaude({ turnRunning: false, backgroundWork: true })
     io.backgroundWork = async () => false
-    const res = await launchFromHandoff(io, ID, null, null, 'claude')
+    const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
     expect(res.started).toBe(false)
     expect(s.dialog).toBe(false)
     expect(s.exited).toBe(false)
@@ -83,11 +84,11 @@ describe('AUTORELAY red: the quit lands on the "Background work is running" dial
 
   it('keeps the quit method that works: presses during the turn tail still exit, then the line is typed', async () => {
     const { io, s } = fakeClaude({ turnRunning: true, backgroundWork: false })
-    const res = await launchFromHandoff(io, ID, null, null, 'claude')
+    const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
     expect(res).toEqual({ started: true, id: ID })
     expect(s.exited).toBe(true)
     expect(s.typedIntoClaude).toBe('')
-    expect(s.shellLines.some((l) => l.includes(ID))).toBe(true)
+    expect(s.shellLines.some((l) => l.startsWith(`TERMPOLIS_RELAY_NONCE=${TICKET.nonce} claude "Carry on from the handoff note`))).toBe(true)
   })
 })
 
