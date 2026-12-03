@@ -554,3 +554,143 @@ describe('lifecycle', () => {
     expect(listOf(await a)).toEqual([42])
   })
 })
+
+describe('edges (green5: every changed line runs)', () => {
+  it('with no log given, the switch to the one-shot is written to console.warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      spawn.mockImplementation(() => { throw new Error('EMFILE') })
+      const s = createConsoleListServer({ spawn: spawn as any, oneShot: oneShot as any, mode: 'persistent' })
+      expect(await s.ask(BIN, askArgs(1), OPTS)).toBe(ONE_SHOT)
+      await vi.advanceTimersByTimeAsync(CONSOLE_LIST_BACKOFF_MS[0])
+      expect(await s.ask(BIN, askArgs(1), OPTS)).toBe(ONE_SHOT)
+      await vi.advanceTimersByTimeAsync(CONSOLE_LIST_BACKOFF_MS[1])
+      expect(warn).not.toHaveBeenCalled()
+      expect(await s.ask(BIN, askArgs(1), OPTS)).toBe(ONE_SHOT)
+      expect(spawn).toHaveBeenCalledTimes(CONSOLE_LIST_CRASH_LIMIT)
+      expect(s.mode()).toBe('oneshot')
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toMatch(/failed 3 times in 60 s/)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a request with no env gives the helper this process\'s env plus the serve switch', async () => {
+    vi.stubEnv('TERMPOLIS_CLS_TEST_MARK', 'from-process')
+    try {
+      const s = server('persistent')
+      void s.ask(BIN, askArgs(77), { timeout: TIMEOUT })
+      await flush()
+      const opts = spawn.mock.calls[0][2]
+      expect(opts.env.TERMPOLIS_CLS_TEST_MARK).toBe('from-process')
+      expect(opts.env[CONSOLE_LIST_SERVE_ENV]).toBe('1')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('an ask with no timeout gets 5 s: still waiting at 4999 ms, a timeout at 5000 ms that says so', async () => {
+    const s = server('persistent')
+    let out: ConsoleListOutcome | null = null
+    void s.ask(BIN, askArgs(77), { env: OPTS.env }).then((o) => { out = o })
+    await flush()
+    // never ready
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(out).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(out!.error?.message).toBe('console list timed out after 5000 ms')
+    expect(out!.error?.killed).toBe(true)
+    expect(out!.error?.signal).toBe('SIGTERM')
+  })
+
+  it('a helper that reports an error and then exits is ONE failure (the next start waits 250 ms, not 1 s), and an error on its stdin throws nothing', async () => {
+    const s = server('persistent')
+    const a1 = s.ask(BIN, askArgs(77), OPTS)
+    await flush()
+    helpers[0].ready()
+    await flush()
+    expect(() => helpers[0].stdin.emit('error', new Error('EPIPE'))).not.toThrow()
+    helpers[0].emit('error', new Error('read ECONNRESET'))
+    helpers[0].exit(1)
+    expect((await a1).error?.message).toMatch(/exited with the ask in flight/)
+    await vi.advanceTimersByTimeAsync(CONSOLE_LIST_BACKOFF_MS[0])
+    const a2 = s.ask(BIN, askArgs(88), OPTS)
+    await flush()
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(oneShot).not.toHaveBeenCalled()
+    helpers[1].ready()
+    await flush()
+    helpers[1].answer([88])
+    expect(listOf(await a2)).toEqual([88])
+  })
+
+  it('a one-shot that rejects still answers its ask with the reason (an Error\'s message, or the value itself), and the queue goes on', async () => {
+    spawn.mockImplementation(() => { throw new Error('EMFILE') })
+    oneShot.mockRejectedValueOnce(new Error('spawn EACCES')).mockRejectedValueOnce('plain reason')
+    const s = server('persistent')
+    const a1 = s.ask(BIN, askArgs(1), OPTS)
+    const a2 = s.ask(BIN, askArgs(2), OPTS)
+    const a3 = s.ask(BIN, askArgs(3), OPTS)
+    const o1 = await a1
+    const o2 = await a2
+    expect([o1.stdout, o1.error?.message]).toEqual(['', 'spawn EACCES'])
+    expect([o2.stdout, o2.error?.message]).toEqual(['', 'plain reason'])
+    expect(await a3).toBe(ONE_SHOT)
+    expect(oneShot).toHaveBeenCalledTimes(3)
+  })
+
+  it('spare: a request for another helper while an ask is in flight; the old helper\'s answer lets it go and starts no spare over the new one', async () => {
+    const s = server('spare')
+    const a1 = s.ask(BIN, askArgs(77), OPTS)
+    await flush()
+    helpers[0].ready()
+    await flush()
+    expect(helpers[0].written).toEqual(['1 77\n'])
+    void s.prime(BIN, [SCRIPT, '0', '/other/lib'], OPTS)
+    await flush()
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(s.helperPid()).toBe(helpers[1].pid)
+    helpers[0].answer([77])
+    expect(listOf(await a1)).toEqual([77])
+    await flush()
+    expect(s.helperPid()).toBe(helpers[1].pid)
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(helpers[1].ended).toBe(false)
+  })
+})
+
+describe('the ready limit (green5: its timer has no guard, so both clears are pinned)', () => {
+  it('never ends a helper that became ready, however long it then runs', async () => {
+    const s = server('persistent')
+    const a1 = s.ask(BIN, askArgs(77), OPTS)
+    await flush()
+    helpers[0].ready()
+    await flush()
+    helpers[0].answer([77])
+    expect(listOf(await a1)).toEqual([77])
+    await vi.advanceTimersByTimeAsync(CONSOLE_LIST_READY_MAX_MS + 1)
+    expect(helpers[0].killed).toBe(false)
+    expect(s.helperPid()).toBe(helpers[0].pid)
+  })
+
+  it('never counts a helper that went before it was ready a second time when the limit passes', async () => {
+    const s = server('persistent')
+    const a1 = s.ask(BIN, askArgs(77), OPTS)
+    await flush()
+    helpers[0].exit(1)
+    expect((await a1).error?.message).toBe('console-list helper exited before it was ready')
+    await vi.advanceTimersByTimeAsync(CONSOLE_LIST_READY_MAX_MS + 1)
+    expect(helpers[0].killed).toBe(false)
+    // One failure: the backoff is long over, so this ask starts a helper. A second failure at the limit would have
+    // set a 1 s backoff from then, and this ask would run the one-shot.
+    const a2 = s.ask(BIN, askArgs(88), OPTS)
+    await flush()
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(oneShot).not.toHaveBeenCalled()
+    helpers[1].ready()
+    await flush()
+    helpers[1].answer([88])
+    expect(listOf(await a2)).toEqual([88])
+  })
+})
