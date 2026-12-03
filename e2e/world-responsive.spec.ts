@@ -1164,6 +1164,13 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await openPane()
     }
     await settled(180_000)
+    // The shots judge the complete world, never the first map from the listing (OPENDIFF B6): on its own this test is
+    // the run's first world open, and the complete world otherwise lands mid-shots (fM windows 2/2). A first map that
+    // never gives way FAILS the poll here.
+    if (await provisional(path.resolve('.'))) {
+      await expect.poll(() => provisional(path.resolve('.')), { message: 'the complete world replaces the first map from the listing', timeout: 240_000 }).toBe(false)
+      await settled()
+    }
     type Loops = { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
     type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; backdrop(): (Backdrop & { css: [number, number]; buffer: [number, number] }) | null; hovered(): string | null
       requestFrame(): void; tierSources(): { shrinkFails: number; losses: number; restores: number } }
