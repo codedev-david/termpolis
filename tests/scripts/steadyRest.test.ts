@@ -5,6 +5,8 @@ import { layoutSignature, movers, rigLook, rigRest, sameRun, steady, type RigLoo
 
 // world-responsive's still() settles on steady() with rigRest as its `rest` (OPENDIFF (b) v2): a sample counts only
 // when the camera is at rest, that is no flight and the last frame presented at the camera's pose.
+// Damping (the camera easing after a move, no flight) is left to the identical-sample step: each eased frame moves the
+// camera, so the layout sampled differs and the run of identical samples starts again.
 
 const cam = (x: number): { pos: number[]; target: number[] } => ({ pos: [x, 40, x], target: [0, 0, 0] })
 const look = (o: Partial<RigLook>): RigLook => ({ flying: false, camera: cam(10), drawn: cam(10), ...o })
