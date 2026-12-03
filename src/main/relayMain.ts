@@ -161,7 +161,7 @@ export async function profileReady(
   launch: { connected: boolean; target?: { dir: string } },
   defaultDir: string,
   readText: (file: string) => Promise<string>,
-  hasHook: (settings: unknown) => boolean,
+  hasHook: (settings: Record<string, unknown>) => boolean,
 ): Promise<RelayReady> {
   if (!launch.connected) return { ok: false, reason: 'not-connected' }
   try {

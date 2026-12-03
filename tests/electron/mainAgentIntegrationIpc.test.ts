@@ -1262,7 +1262,7 @@ describe('Settings ▸ Accounts wiring', () => {
     expect(H.prepareCodexLaunch).toHaveBeenLastCalledWith(H.agentPaths, '/repo', expect.objectContaining({ accountConnected: false }), undefined)
   })
 
-  it('wires the relay: readiness from the launch account's profile, the note by its id, the hook's claim and transcript (AUTORELAY)', async () => {
+  it("wires the relay: readiness from the launch account's profile, the note by its id, the hook's claim and transcript (AUTORELAY)", async () => {
     const call = (channel: string, ...a: unknown[]): any => ipcHandlers.get(channel)!({}, ...a)
     H.resolveLaunchTarget.mockReturnValueOnce({ connected: false })
     expect(await call('relay:ready', 'acc_off')).toEqual({ ok: false, reason: 'not-connected' })

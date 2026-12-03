@@ -14,7 +14,6 @@ import type { ShellFamily } from './agentAccounts'
 
 export const RELAY_NONCE_ENV = 'TERMPOLIS_RELAY_NONCE'
 const NONCE = /^[A-Za-z0-9]{16,64}$/
-// eslint-disable-next-line no-control-regex
 const CONTROL = /[\x00-\x1f\x7f]/
 
 /** The line that starts `command` with the relay nonce in its environment, or null when it can't be typed safely. */
