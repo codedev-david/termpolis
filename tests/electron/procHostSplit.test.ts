@@ -37,6 +37,9 @@ import {
   procHostActive, shutdownProcHost, endProcHostGroupsNow, type ProcTransport,
 } from '../../src/main/procClient'
 
+/** A source file's text with LF line endings: a Windows checkout has CRLF, and the assertions below match whole lines. */
+const srcText = (file: string): string => readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+
 const NORMAL = 0
 const BELOW = 10
 const BIN = '/app/Termpolis'
@@ -200,7 +203,7 @@ describe('the route table: only the console-list helper goes to the ask host', (
   it('is decided in one place, which a change to has to change this test too', () => {
     // Anything routed to the ask host runs at normal priority ahead of every ask. A new value of `consoleList`, or a new
     // reason to route there, must not slip in unnoticed.
-    const src = readFileSync(join(__dirname, '../../src/main/procHost.ts'), 'utf8')
+    const src = srcText(join(__dirname, '../../src/main/procHost.ts'))
     expect(src).toContain("consoleList?: 'ask' | 'prime' | 'once'\n")
     const fn = src.slice(src.indexOf('export function procRouteOf('), src.indexOf('\n}\n', src.indexOf('export function procRouteOf(')) + 3)
     expect(fn).toBe([
@@ -212,7 +215,7 @@ describe('the route table: only the console-list helper goes to the ask host', (
       '',
     ].join('\n'))
     // procClient routes through it, and nothing else in src/main chooses a host.
-    const client = readFileSync(join(__dirname, '../../src/main/procClient.ts'), 'utf8')
+    const client = srcText(join(__dirname, '../../src/main/procClient.ts'))
     expect(client).toContain('const ch = channels[procRouteOf(req)]')
     expect(client.match(/channels\.ask\b/g)).toEqual(['channels.ask', 'channels.ask', 'channels.ask'])
   })
@@ -447,7 +450,7 @@ describe('boot: the background host lowers itself once, the ask host never chang
     expect(boot('background', { TERMPOLIS_NO_HOST_PRIORITY: 'memory' })).toEqual([[0, BELOW]])
   })
   it('the proc hosts have no way left to raise themselves: the lane is gone', () => {
-    const src = readFileSync(join(__dirname, '../../src/main/procHost.ts'), 'utf8')
+    const src = srcText(join(__dirname, '../../src/main/procHost.ts'))
     expect(src).not.toMatch(/setLanePriority|raiseHostPriority|PRIORITY_NORMAL|procLane/)
     expect(existsSync(join(__dirname, '../../src/main/procLane.ts'))).toBe(false)
     // The boot block sets the role from argv and the priority from the role, and nothing else touches priority.
