@@ -1,0 +1,653 @@
+[
+  {
+    "id": "focusOnly-never",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-never-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-any-type",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "(String(data).length === 0 || FOCUS_ONLY.test(String(data)))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-unanchored",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (data.length === 0 || /\u001b\\[[IO]/.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-gone",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-inverted",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "  if (!focusOnly(data)) return\n",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "write-site-no-data",
+    "file": "src/main/terminalManager.ts",
+    "find": "  noteTerminalWritten(id, data)\n  if (!own)",
+    "replace": "  noteTerminalWritten(id, undefined)\n  if (!own)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "host-site-no-data",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "  else noteTerminalWritten(id, undefined)\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  },
+  {
+    "id": "host-site-gone",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  },
+  {
+    "id": "of6b-no-reask",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)",
+    "replace": "if (false) askBaseline(id)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-no-gap",
+    "file": "src/main/terminalManager.ts",
+    "find": "now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)",
+    "replace": "true) askBaseline(id)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-gap-zero",
+    "file": "src/main/terminalManager.ts",
+    "find": "export const BASELINE_REASK_GAP_MS = 1_000",
+    "replace": "export const BASELINE_REASK_GAP_MS = 0",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-not-at-prompt",
+    "file": "src/main/terminalManager.ts",
+    "find": "marking.missed !== null && marking.promptTyped === marking.typed && now",
+    "replace": "marking.missed !== null && now",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-no-clear-at-ask",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (marking) marking.missed = null\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-any-answer-missed",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (h === null && marking) marking.missed = Date.now()",
+    "replace": "if (marking) marking.missed = Date.now()",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-miss-not-kept",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (h === null && marking) marking.missed = Date.now()",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-respawn-inherits",
+    "file": "src/main/terminalManager.ts",
+    "find": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: null as number | null }",
+    "replace": "const marking = { filter: marks, marked: promptNonce !== null, typed: 0, promptTyped: 0, missed: (promptFilters.get(id)?.missed ?? null) as number | null }",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "of6b-cap-floor",
+    "file": "src/main/terminalManager.ts",
+    "find": "if (now >= until) return 'timeout'",
+    "replace": "if (now >= until + BASELINE_REASK_GAP_MS) return 'timeout'",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "key-ignores-lib",
+    "file": "src/main/consoleListServer.ts",
+    "find": "JSON.stringify([bin, args[0], args[2]])",
+    "replace": "JSON.stringify([bin, args[0]])",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "another script or node-pty folder"
+    ]
+  },
+  {
+    "id": "window-never-trims",
+    "file": "src/main/consoleListServer.ts",
+    "find": "t - failures[0] > CONSOLE_LIST_CRASH_WINDOW_MS",
+    "replace": "false",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "failures spread wider"
+    ]
+  },
+  {
+    "id": "crash-limit-plus-one",
+    "file": "src/main/consoleListServer.ts",
+    "find": "failures.length >= CONSOLE_LIST_CRASH_LIMIT",
+    "replace": "failures.length > CONSOLE_LIST_CRASH_LIMIT",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "every ask runs the one-shot for good"
+    ]
+  },
+  {
+    "id": "backoff-always-first",
+    "file": "src/main/consoleListServer.ts",
+    "find": "CONSOLE_LIST_BACKOFF_MS[Math.min(inARow, CONSOLE_LIST_BACKOFF_MS.length) - 1]",
+    "replace": "CONSOLE_LIST_BACKOFF_MS[0]",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "waits 250 ms, 1 s, then 4 s"
+    ]
+  },
+  {
+    "id": "no-backoff",
+    "file": "src/main/consoleListServer.ts",
+    "find": "mode === 'oneshot' || now() < nextStartAt",
+    "replace": "mode === 'oneshot'",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "waits 250 ms, 1 s, then 4 s"
+    ]
+  },
+  {
+    "id": "ready-max-never",
+    "file": "src/main/consoleListServer.ts",
+    "find": "}, CONSOLE_LIST_READY_MAX_MS)",
+    "replace": "}, CONSOLE_LIST_READY_MAX_MS * 100)",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "never ready is ended"
+    ]
+  },
+  {
+    "id": "answer-never-delivered",
+    "file": "src/main/consoleListServer.ts",
+    "find": "cb?.(line)",
+    "replace": "void cb",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "persistent: the second ask goes to the same helper"
+    ]
+  },
+  {
+    "id": "released-exit-is-failure",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (!h.released) fail()",
+    "replace": "fail()",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "ends the helper, and the next ask starts another"
+    ]
+  },
+  {
+    "id": "gone-not-told",
+    "file": "src/main/consoleListServer.ts",
+    "find": "for (const cb of h.onGone) cb()",
+    "replace": "void h.onGone",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "answers that ask \"cannot tell\" at once"
+    ]
+  },
+  {
+    "id": "other-key-keeps-old",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (helper && helper.key !== key) release(helper)",
+    "replace": "void key",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "another script or node-pty folder"
+    ]
+  },
+  {
+    "id": "deadline-from-serve",
+    "file": "src/main/consoleListServer.ts",
+    "find": "Math.max(0, a.deadline - t0)",
+    "replace": "timeout",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "keeps the time it arrived with"
+    ]
+  },
+  {
+    "id": "timeout-keeps-helper",
+    "file": "src/main/consoleListServer.ts",
+    "find": "release(h, true)\n        fail()\n        return failed(`console list timed out",
+    "replace": "fail()\n        return failed(`console list timed out",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "ends the helper, and the next ask starts another"
+    ]
+  },
+  {
+    "id": "switch-on-first-ask",
+    "file": "src/main/consoleListServer.ts",
+    "find": "h.answered > 0 && mode === 'persistent'",
+    "replace": "mode === 'persistent'",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "FIRST ask is that"
+    ]
+  },
+  {
+    "id": "switch-never",
+    "file": "src/main/consoleListServer.ts",
+    "find": "/FreeConsole failed/.test(got.error) && h.answered > 0",
+    "replace": "false && h.answered > 0",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "the second ask throws FreeConsole"
+    ]
+  },
+  {
+    "id": "switch-no-oneshot",
+    "file": "src/main/consoleListServer.ts",
+    "find": "return deps.oneShot(a.bin, a.args, a.opts)\n        }",
+    "replace": "return failed(got.error)\n        }",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "the second ask throws FreeConsole"
+    ]
+  },
+  {
+    "id": "switch-not-logged",
+    "file": "src/main/consoleListServer.ts",
+    "find": "logOnce('spare', ",
+    "replace": "((..._a: unknown[]) => undefined)('spare', ",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "the second ask throws FreeConsole"
+    ]
+  },
+  {
+    "id": "spare-answer-kept",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (mode === 'spare') { release(h); prestart(a) }\n      return { stdout",
+    "replace": "return { stdout",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "spare: each helper answers one ask"
+    ]
+  },
+  {
+    "id": "spare-no-prestart",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (mode === 'spare' && !helper) start(",
+    "replace": "if (false && !helper) start(",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "spare: each helper answers one ask"
+    ]
+  },
+  {
+    "id": "spare-error-kept",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (mode === 'spare') { release(h); prestart(a) }\n        return failed(got.error)",
+    "replace": "return failed(got.error)",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "helper whose read failed is let go too"
+    ]
+  },
+  {
+    "id": "good-answer-no-reset",
+    "file": "src/main/consoleListServer.ts",
+    "find": "      inARow = 0\n      if (got.error",
+    "replace": "      if (got.error",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "a good answer resets the backoff"
+    ]
+  },
+  {
+    "id": "asks-not-serialised",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (busy || queue.length === 0) return",
+    "replace": "if (queue.length === 0) return",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "a second ask waits for the first"
+    ]
+  },
+  {
+    "id": "disposed-still-served",
+    "file": "src/main/consoleListServer.ts",
+    "find": "if (disposed) return deps.oneShot(bin, args, opts)",
+    "replace": "void disposed",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "an ask made after dispose runs the one-shot at once"
+    ]
+  },
+  {
+    "id": "prime-starts-nothing",
+    "file": "src/main/consoleListServer.ts",
+    "find": "return h ? h.readyP : false",
+    "replace": "return h ? false : false",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "prime starts the helper before the first ask"
+    ]
+  },
+  {
+    "id": "write-throw-keeps-helper",
+    "file": "src/main/consoleListServer.ts",
+    "find": "h.onGone.delete(onGone)\n        release(h, true)\n        fail()",
+    "replace": "h.onGone.delete(onGone)\n        fail()",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "cannot be written to is ended"
+    ]
+  },
+  {
+    "id": "serve-switch-off",
+    "file": "src/main/consoleListServer.ts",
+    "find": "[CONSOLE_LIST_SERVE_ENV]: '1' }",
+    "replace": "[CONSOLE_LIST_SERVE_ENV]: '0' }",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "starts the shipped script in serve mode"
+    ]
+  },
+  {
+    "id": "argv-keeps-pid",
+    "file": "src/main/consoleListServer.ts",
+    "find": "spawnFn(bin, [args[0], args[2]]",
+    "replace": "spawnFn(bin, [args[0], args[1], args[2]]",
+    "tests": [
+      "tests/electron/consoleListServer.test.ts",
+      "-t",
+      "starts the shipped script in serve mode"
+    ]
+  },
+  {
+    "id": "spawn-shape-guard",
+    "file": "src/main/consoleListServer.ts",
+    "find": "spawnFn(bin, [args[0], args[2]]",
+    "replace": "spawnFn(bin, [args[2], args[0]]",
+    "tests": [
+      "tests/electron/endpointActivityGuard.test.ts",
+      "-t",
+      "4b."
+    ]
+  },
+  {
+    "id": "host-prime-ignored",
+    "file": "src/main/procHost.ts",
+    "find": "if (msg.kind === 'exec' && msg.opts?.consoleList === 'prime') {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "a prime answers at once"
+    ]
+  },
+  {
+    "id": "host-ask-one-shot",
+    "file": "src/main/procHost.ts",
+    "find": "run = consoleListServer().ask(msg.bin, msg.args, msg.opts)",
+    "replace": "run = runExec(msg.bin, msg.args, msg.opts)",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "a later ask is answered by a helper already running"
+    ]
+  },
+  {
+    "id": "runexec-prime-runs",
+    "file": "src/main/procHost.ts",
+    "find": "if (opts.consoleList === 'prime') return Promise.resolve({ stdout: '', stderr: '' })",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "outside the host"
+    ]
+  },
+  {
+    "id": "reset-keeps-helper",
+    "file": "src/main/procHost.ts",
+    "find": "consoleLists?.dispose()\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "a reset lets the helper go"
+    ]
+  },
+  {
+    "id": "kill-switch-ignored",
+    "file": "src/main/shellAlone.ts",
+    "find": "process.env[CONSOLE_LIST_KEPT_ENV] !== '0'",
+    "replace": "true",
+    "tests": [
+      "tests/electron/shellAlone.test.ts",
+      "-t",
+      "OF-6 kill switch"
+    ]
+  },
+  {
+    "id": "no-prime",
+    "file": "src/main/shellAlone.ts",
+    "find": "try { await runHelper(helper, 0, 'prime') } catch",
+    "replace": "try { await Promise.resolve() } catch",
+    "tests": [
+      "tests/electron/shellAlone.test.ts",
+      "-t",
+      "proc host start its kept helper"
+    ]
+  },
+  {
+    "id": "prime-as-ask",
+    "file": "src/main/shellAlone.ts",
+    "find": "runHelper(helper, 0, 'prime')",
+    "replace": "runHelper(helper, 0, 'ask')",
+    "tests": [
+      "tests/electron/shellAlone.test.ts",
+      "-t",
+      "proc host start its kept helper"
+    ]
+  },
+  {
+    "id": "ask-not-kept",
+    "file": "src/main/shellAlone.ts",
+    "find": "keptHelper() ? 'ask' : undefined",
+    "replace": "undefined",
+    "tests": [
+      "tests/electron/shellAlone.test.ts"
+    ]
+  },
+  {
+    "id": "no-sigint-listener",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "process.on('SIGINT', () => undefined)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "R7: its Ctrl"
+    ]
+  },
+  {
+    "id": "no-sigbreak-listener",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "process.on('SIGBREAK', () => undefined)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "R7: its Ctrl"
+    ]
+  },
+  {
+    "id": "no-exit-on-eof",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "process.stdin.on('end', () => done(0))",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "R6: exits 0 when its stdin ends"
+    ]
+  },
+  {
+    "id": "throw-ends-serve",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "say({ seq, error: String((e && e.message) || e) })",
+    "replace": "done(1)",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "keeps going after a native throw"
+    ]
+  },
+  {
+    "id": "junk-answered",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "if (!Number.isInteger(seq)) continue",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "keeps going after a native throw"
+    ]
+  },
+  {
+    "id": "ready-not-said",
+    "file": "src/mcp-adapter/termpolis-console-list.cjs",
+    "find": "say({ ready: true, self: process.pid })",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/consoleListServer.process.test.ts",
+      "-t",
+      "says it is ready with its pid"
+    ]
+  }
+]
