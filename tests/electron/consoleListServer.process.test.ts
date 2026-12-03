@@ -141,13 +141,19 @@ describe('the proc host serves consoleList asks with its kept helper', () => {
   })
 
   it('a prime answers at once with no output and starts the helper the next ask uses', async () => {
-    const lib = fakeLib('(pid) => [pid, process.pid]')
+    // The fake read also says how long the process answering has been up.
+    const lib = fakeLib('(pid) => [pid, process.pid, Math.round(process.uptime() * 1000)]')
+    const GAP = 3_000
     const t0 = Date.now()
     const p = await handleProcMessage({ kind: 'exec', id: 3, bin: process.execPath, args: [SCRIPT, '0', lib], opts: { env, timeout: 20_000, consoleList: 'prime' } })
     expect(p).toEqual({ kind: 'result', id: 3, ok: true, stdout: '', stderr: '' })
     expect(Date.now() - t0).toBeLessThan(1_000)
+    await sleep(GAP)
     const r = await handleProcMessage({ kind: 'exec', id: 4, bin: process.execPath, args: [SCRIPT, '44', lib], opts: { env, timeout: 20_000, consoleList: 'ask' } })
-    expect(JSON.parse(r!.stdout).list[0]).toBe(44)
+    const o = JSON.parse(r!.stdout)
+    expect(o.list.slice(0, 2)).toEqual([44, o.self])
+    // Started by the prime, so up for about the gap at least; a helper started by the ask is only as old as its start.
+    expect(o.list[2], JSON.stringify(o)).toBeGreaterThanOrEqual(GAP - 500)
   })
 
   it('a failed read is a failed result, as the one-shot\'s was', async () => {
