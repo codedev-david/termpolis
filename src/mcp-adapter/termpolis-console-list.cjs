@@ -47,6 +47,20 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
     buf += chunk
     let i
     while ((i = buf.indexOf('\n')) >= 0) {
+      if (buf.slice(0, i).trim() === 'of6g') {
+        // OF6G' (measure only, never for main): this helper's OWN processor time (process.cpuUsage: libuv's
+        // GetProcessTimes(GetCurrentProcess())) and its own priority class (os.getPriority(0)); no other process is read.
+        buf = buf.slice(i + 1)
+        try {
+          const u = process.cpuUsage()
+          let prio = null
+          try { prio = require('os').getPriority(0) } catch (e) { prio = 'error' }
+          say({ of6g: true, self: process.pid, user: u.user, system: u.system, prio, rss: process.memoryUsage().rss })
+        } catch (e) {
+          say({ of6g: true, error: String((e && e.message) || e) })
+        }
+        continue
+      }
       const [seq, pid] = buf.slice(0, i).trim().split(' ').map((s) => parseInt(s, 10))
       buf = buf.slice(i + 1)
       if (!Number.isInteger(seq)) continue
