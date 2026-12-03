@@ -132,6 +132,12 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     await settle()
   }
   const setBusy = (busy: boolean): void => { act(() => { links[links.length - 1].setBusy(busy) }) }
+  /** The toolbar's offer of the 3D map, once a late yes is held (OF-8). */
+  const offer = (): HTMLElement | null => screen.queryByTestId('world-3d-ready')
+  const pick3d = async (): Promise<void> => {
+    fireEvent.click(offer() as HTMLElement)
+    await settle()
+  }
 
   it('says it is opening while the worker asks, and a yes then opens the 3D map with no 2D map first', async () => {
     await open()
@@ -229,21 +235,26 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(getContext).not.toHaveBeenCalled()
   })
 
-  it('a yes within the deadline held by an answer that outlasts it: the 2D map shows at the deadline, the 3D map after the answer', async () => {
+  it('a yes within the deadline held by an answer that outlasts it: the 2D map shows at the deadline and stays, the 3D map offered once the answer ends (OF-8)', async () => {
     await open()
     setBusy(true)
     last().answer(YES)
     await settle()
+    expect(offer()).toBeNull()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
     expect(fallback()).not.toBeNull()
     expect(h.viewers).toHaveLength(0)
+    expect(offer()).toBeDisabled()
     setBusy(false)
     await settle()
-    expect(h.viewers).toHaveLength(1)
+    // The 2D map is on show with the world: it stays, the 3D map offered, and no context is made for it.
+    expect(h.viewers).toHaveLength(0)
     expect(fallback()).not.toBeNull()
+    expect(offer()).not.toBeDisabled()
     h.presented = 1
-    await advance(100)
-    expect(fallback()).toBeNull()
+    await advance(30_000)
+    expect(fallback()).not.toBeNull()
+    expect(h.viewers).toHaveLength(0)
   })
 
   it('a worker that answered before the pane opened: the 3D map at once', async () => {
@@ -280,17 +291,34 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(h.viewers).toHaveLength(0)
   })
 
-  it("a late yes: the 3D map is made and drawn behind the 2D map, then takes its place at its first frame with the open part's card", async () => {
+  it("a late yes is held: the 2D map stays with its card and no context is made, the 3D map offered; picked, it is made behind the 2D map and takes its place at its first frame with the open part's card (OF-8)", async () => {
     await open()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    expect(offer()).toBeNull()
     fireEvent.click(fallback()!.querySelector('[data-id="b1"]') as Element)
     expect(screen.getByTestId('world-card')).toBeTruthy()
     last().answer(YES)
     await settle()
+    // Held: nothing changes under the user, however long it waits; the toolbar offers the 3D map.
+    expect(h.viewers).toHaveLength(0)
+    expect(fallback()).not.toBeNull()
+    expect(screen.getByTestId('world-card')).toBeTruthy()
+    expect(offer()).toHaveTextContent('Show 3D map')
+    expect(offer()).toHaveAttribute('title', 'The graphics are ready now: show the 3D city in place of the 2D map')
+    expect(offer()).not.toBeDisabled()
+    expect(screen.getByTestId('world-map2d')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('world-map2d')).not.toBeDisabled()
+    await advance(30_000)
+    expect(h.viewers).toHaveLength(0)
+    expect(fallback()).not.toBeNull()
+    expect(offer()).not.toBeNull()
+    expect(localStorage.getItem('termpolis.world.map2d')).toBeNull()
+    await pick3d()
+    expect(offer()).toBeNull()
     expect(h.viewers).toHaveLength(1)
     const v = h.viewers[0]
     expect(v.opts.webglAsked).toBe(true)
-    // Behind the 2D map, drawing: the 2D map, its card and the 2D switch stay as they were.
+    // Behind the 2D map, drawing: the 2D map and its card stay as they were, the 2D switch waits.
     expect(fallback()).not.toBeNull()
     expect(host()?.style.visibility).toBe('hidden')
     expect(v.setPaused).toHaveBeenLastCalledWith(false)
@@ -303,20 +331,27 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(fallback()).toBeNull()
     expect(host()?.style.visibility).toBe('visible')
     expect(screen.getByTestId('world-map2d')).not.toBeDisabled()
+    expect(screen.getByTestId('world-map2d')).toHaveAttribute('aria-checked', 'false')
     expect(v.apply).toHaveBeenCalledWith({ type: 'openCard', id: 'b1' })
     expect(players[players.length - 1]).toBe(v)
+    expect(offer()).toBeNull()
+    expect(localStorage.getItem('termpolis.world.map2d')).toBeNull()
     expect(getContext).not.toHaveBeenCalled()
   })
 
-  it('a late yes waits for the answer under way, and one begun while the 3D map is made holds it back too', async () => {
+  it('a held yes cannot be picked while an answer is under way; one begun after the pick holds the swap back (OF-8)', async () => {
     await open()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
     setBusy(true)
     last().answer(YES)
     await settle()
     expect(h.viewers).toHaveLength(0)
+    expect(offer()).toBeDisabled()
     setBusy(false)
     await settle()
+    expect(h.viewers).toHaveLength(0)
+    expect(offer()).not.toBeDisabled()
+    await pick3d()
     expect(h.viewers).toHaveLength(1)
     // While it is made, an answer starts on the 2D map: the 3D map waits for it.
     setBusy(true)
@@ -330,7 +365,7 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(h.viewers[0].apply).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'openCard' }))
   })
 
-  it('a late yes waits for a 2D tour to end', async () => {
+  it('a held yes cannot be picked while a 2D tour plays, and its end does not bring the 3D map either (OF-8)', async () => {
     await open()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
     fireEvent.change(screen.getByRole('combobox', { name: 'Tours' }), { target: { value: 't1' } })
@@ -338,31 +373,96 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     last().answer(YES)
     await settle()
     expect(h.viewers).toHaveLength(0)
+    expect(offer()).toBeDisabled()
+    expect(screen.getByTestId('world-card')).toHaveTextContent('Stop 1 of 1')
     fireEvent.click(screen.getByTestId('world-card-close'))
     await settle()
+    expect(h.viewers).toHaveLength(0)
+    expect(fallback()).not.toBeNull()
+    expect(offer()).not.toBeDisabled()
+    await pick3d()
     expect(h.viewers).toHaveLength(1)
   })
 
-  it("a 3D map that draws nothing takes the 2D map's place once the pane gives up waiting (its own watchdog acts then)", async () => {
+  it("a picked 3D map that draws nothing takes the 2D map's place once the pane gives up waiting (its own watchdog acts then)", async () => {
     await open()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
     last().answer(YES)
     await settle()
+    expect(h.viewers).toHaveLength(0)
+    await pick3d()
     await advance(19_000)
     expect(fallback()).not.toBeNull()
     await advance(1_100)
     expect(fallback()).toBeNull()
   })
 
-  it('with the 2D map chosen, a late yes makes the 3D map without taking the 2D map away', async () => {
+  it('with the 2D map chosen, a late yes is held with no context made and no offer: the 2D switch is the way to the 3D map (OF-8)', async () => {
     localStorage.setItem('termpolis.world.map2d', '1')
     await open()
     await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
     last().answer(YES)
     await settle()
+    expect(h.viewers).toHaveLength(0)
+    expect(fallback()).not.toBeNull()
+    expect(offer()).toBeNull()
+    expect(screen.getByTestId('world-map2d')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('world-map2d')).not.toBeDisabled()
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    await settle()
+    expect(localStorage.getItem('termpolis.world.map2d')).toBe('0')
     expect(h.viewers).toHaveLength(1)
     expect(fallback()).not.toBeNull()
-    expect(screen.getByTestId('world-map2d')).not.toBeDisabled()
+    h.presented = 1
+    await advance(100)
+    expect(fallback()).toBeNull()
+    expect(screen.getByTestId('world-map2d')).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('a held yes: the 2D switch turned off picks the 3D map too, the offer going with it (OF-8)', async () => {
+    await open()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    last().answer(YES)
+    await settle()
+    expect(h.viewers).toHaveLength(0)
+    fireEvent.click(screen.getByTestId('world-map2d'))
+    await settle()
+    expect(offer()).toBeNull()
+    expect(h.viewers).toHaveLength(1)
+    h.presented = 1
+    await advance(100)
+    expect(fallback()).toBeNull()
+  })
+
+  it('a held yes is for this open only: the pane opened again shows the 3D map at once, with no offer (OF-8)', async () => {
+    await open()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    last().answer(YES)
+    await settle()
+    expect(offer()).not.toBeNull()
+    expect(h.viewers).toHaveLength(0)
+    cleanup()
+    render(<WorldView root="/repo" onClose={vi.fn()} askSlot={askSlot as never} />)
+    await settle()
+    expect(screen.queryByTestId('world-webgl-pending')).toBeNull()
+    expect(h.viewers).toHaveLength(1)
+    expect(fallback()).toBeNull()
+    expect(offer()).toBeNull()
+  })
+
+  it('a no after a held yes withdraws the offer (OF-8)', async () => {
+    await open()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    last().answer(YES)
+    await settle()
+    expect(offer()).not.toBeNull()
+    // A context lost elsewhere in the page asks again, and this time the answer is no.
+    act(() => { webglSupport.forgetHardwareWebgl() })
+    last().answer(NO)
+    await settle()
+    expect(offer()).toBeNull()
+    expect(fallback()).not.toBeNull()
+    expect(h.viewers).toHaveLength(0)
   })
 
   it("with no WebGL, the window coming back to the front asks the worker again, and its yes takes the 2D map's place", async () => {
