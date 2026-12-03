@@ -190,6 +190,8 @@ test.describe.serial('Typing trace on the path through main', () => {
     await page.keyboard.press('Enter')
     await expect.poll(() => terminalText(page), { timeout: 20_000 }).toContain(marker)
     const after = await typing(page)
+    // OF6F-TYPING (measure only, never for main): this run's stamped keys, before and after, for the non-regression pair.
+    console.log('OF6F-TYPING ' + JSON.stringify({ t1b: before.t1, t1a: after.t1, t2b: before.t2, t2a: after.t2 }))
     const writes = after.ipc['terminal:write'].count - (before.ipc['terminal:write']?.count ?? 0)
     expect(writes).toBeGreaterThanOrEqual(41) // one write per key: 41 printable keys and the Enter
     const t1 = after.t1.n - before.t1.n
