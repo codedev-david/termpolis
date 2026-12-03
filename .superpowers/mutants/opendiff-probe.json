@@ -36,6 +36,24 @@
   ]
  },
  {
+  "id": "probe-paced-false",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "held: loopsHeld, paced: framePaced })",
+  "replace": "held: loopsHeld, paced: false })",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-paced-live",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "held: loopsHeld, paced: framePaced })",
+  "replace": "held: loopsHeld, paced: pace.held })",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
   "id": "probe-bloom-noop",
   "file": "src/renderer/src/world/engine/threeRenderer.ts",
   "find": "      if (bloom) bloom.enabled = on\n",
