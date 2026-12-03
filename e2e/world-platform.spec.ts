@@ -248,6 +248,24 @@ const fallback = () => page.locator('[data-testid="world-fallback"]')
 const card = () => page.locator('[data-testid="world-card"]')
 const projectName = () => page.getByTestId('world-project')
 const shot = (name: string): Promise<Buffer> => page.screenshot({ path: path.join(SHOTS, `${name}.png`) })
+
+interface WebglAnswer { any: boolean | null; atMs: number | null }
+/**
+ * OF-8: the page's WebGL answer (the probe worker's, asked at app launch) and when it came, in ms since the page
+ * started: window.__termpolis_webgl_answer, set by main.tsx under the World probe flag. Waited for up to 60 s.
+ */
+async function webglAnswer(): Promise<WebglAnswer> {
+  const read = (): Promise<WebglAnswer> => page.evaluate(() => {
+    const get = (window as unknown as { __termpolis_webgl_answer?: () => WebglAnswer }).__termpolis_webgl_answer
+    return get ? get() : { any: null, atMs: null }
+  })
+  await expect.poll(async () => (await read()).any, {
+    message: "the page's WebGL answer (the probe worker's) did not come in 60 s",
+    timeout: 60_000,
+    intervals: [100, 250, 500],
+  }).not.toBeNull()
+  return read()
+}
 const probe = <T,>(fn: string, ...args: unknown[]): Promise<T> =>
   page.evaluate(({ fn, args }) => {
     const p = (window as unknown as { __termpolis_world: Record<string, (...a: unknown[]) => unknown> }).__termpolis_world
@@ -399,6 +417,11 @@ test.describe.serial('Lumopolis on this platform', () => {
     await paletteType(page, 'Open Lumopolis')
     const result = page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ })
     await expect(result).toBeVisible()
+    // OF-8: the map shown follows from the page's WebGL answer, so the test waits for it and knows which to expect. A
+    // yes that came after the 2D map showed is held on the 2D map, by design: the answer comes first here.
+    const answered = await webglAnswer()
+    const asked = await page.evaluate(() => performance.now())
+    note(`WebGL answer: ${answered.any ? 'yes' : 'no'}, ${Math.round(answered.atMs ?? -1)} ms after the page started (${Math.round(asked)} ms now)`)
     const clickedAt = await page.evaluate(paneClockIn)
     const clicked = Date.now()
     await result.click()
@@ -418,10 +441,11 @@ test.describe.serial('Lumopolis on this platform', () => {
     }, clicked, clickedAt, true)
     await expect(projectName()).toHaveText(PROJECT_NAME, { timeout: 30_000 })
     const namedAt = Date.now() - clicked
-    await expect(canvas().or(fallback())).toBeVisible({ timeout: 120_000 })
+    mode = answered.any ? 'webgl' : '2d'
+    if (FORCED_2D) expect(mode, 'the 2D run said yes to WebGL: WebGL was not turned off').toBe('2d')
+    await expect(mode === 'webgl' ? canvas() : fallback(), `WebGL said ${answered.any ? 'yes' : 'no'}: the ${mode === 'webgl' ? '3D' : '2D'} map`).toBeVisible({ timeout: 120_000 })
     const drawnAt = Date.now() - clicked
-    mode = (await fallback().count()) > 0 ? '2d' : 'webgl'
-    if (FORCED_2D) expect(mode, 'the 2D run drew a WebGL canvas: WebGL was not turned off').toBe('2d')
+    if (mode === 'webgl') expect(await fallback().count(), 'WebGL said yes, and the 2D map shows').toBe(0)
     note(`first open: something on screen ${shown} ms after the click, the pane ${paneAt} ms, its project named ${namedAt} ms, the map drawn ${drawnAt} ms`)
 
     // The GL renderer Chromium gives a page here: SwiftShader names itself in its renderer string.
