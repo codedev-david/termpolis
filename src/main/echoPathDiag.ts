@@ -22,7 +22,6 @@ const rec: Stamp[] = []
 if (ON) (globalThis as unknown as { __echopathMain?: unknown }).__echopathMain = { rec, timeOrigin: performance.timeOrigin }
 
 // CSI, OSC (BEL or ST), two-byte escapes, then any other control character.
-// eslint-disable-next-line no-control-regex
 const NOT_PRINTED = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|[\x00-\x1f\x7f]/g
 
 function printable(data: string): string {
