@@ -2248,7 +2248,7 @@ describe('WorldView 2D map switch and bookmarks', () => {
     expect(said()).toBe('')
   })
 
-  it('a 2D tour ends when the 3D map comes back: switched to, the graphics restored, or WebGL found later (Y2)', async () => {
+  it('a 2D tour ends when the 3D map comes back: switched to, the graphics restored, or WebGL found later and picked (Y2, OF-8)', async () => {
     bridge({ worldGet: vi.fn(async () => ok(tourDoc())) })
     await mount()
     fireEvent.click(screen.getByTestId('world-map2d'))
@@ -2275,9 +2275,17 @@ describe('WorldView 2D map switch and bookmarks', () => {
     h.webgl = true
     act(() => { window.dispatchEvent(new Event('focus')) })
     await settle()
-    expect(screen.queryByTestId('world-fallback')).toBeNull()
+    // Found later, it is held (OF-8): the tour plays on over the 2D map, and the 3D map is offered once it ends.
+    expect(screen.getByTestId('world-fallback')).toBeInTheDocument()
+    expect(said()).toBe('Stop 1 of 2: Start here.')
+    expect(screen.getByTestId('world-3d-ready')).toBeDisabled()
+    expect(h.viewers).toHaveLength(0)
+    // The 2D switch turned off picks the 3D map, and ends the tour as it does with the 3D map there.
+    fireEvent.click(screen.getByTestId('world-map2d'))
     expect(card()).toBeNull()
     expect(said()).toBe('')
+    await waitFor(() => expect(screen.queryByTestId('world-fallback')).toBeNull())
+    expect(screen.queryByTestId('world-3d-ready')).toBeNull()
   })
 
   it('the 3D map tour stop is said once by the pane, the card body quiet meanwhile; the 2D map does not say it (T5)', async () => {
@@ -3487,7 +3495,7 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     expect(screen.getByTestId('world-map2d')).not.toBeDisabled()
   })
 
-  it('WebGL missing at the start is looked for again when the window comes back, and the 3D map then loads the world', async () => {
+  it('WebGL missing at the start is looked for again when the window comes back; found, the 3D map is offered, and picked it loads the world (OF-8)', async () => {
     h.webgl = false
     bridge()
     await mount()
@@ -3502,9 +3510,15 @@ describe('WorldView WP2: lost graphics, WebGL found later, the keyboard on the 2
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
     await settle()
     hidden.mockRestore()
+    // Held on the 2D map on show (OF-8): nothing is made until the 3D map is picked.
+    expect(h.viewers).toHaveLength(0)
+    expect(screen.getByTestId('world-fallback')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('world-3d-ready'))
+    await settle()
     expect(h.viewers).toHaveLength(1)
     expect(viewer().load).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTestId('world-fallback')).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('world-fallback')).toBeNull())
+    expect(screen.queryByTestId('world-3d-ready')).toBeNull()
   })
 
   it('Enter or Space on a 2D map item opens its card; elsewhere, or another key, keeps its default', async () => {
