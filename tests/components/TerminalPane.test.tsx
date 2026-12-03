@@ -1,6 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { Terminal as HeadlessTerminal } from '@xterm/headless'
 import { consumePendingSettingsTab } from '../../src/renderer/src/lib/settingsNav'
 import { __setPlatformForTests } from '../../src/renderer/src/lib/platform'
@@ -588,6 +589,25 @@ describe('TerminalPane', () => {
           }
         })
       }
+
+      it('is installed under exactly the gate __termpolis_cursor_line is, so it exists in a build only where that one does', () => {
+        // At run time the two are present together.
+        const w = window as unknown as { __termpolis_cursor_line?: unknown; __termpolis_cursor_prefix?: unknown }
+        expect(typeof w.__termpolis_cursor_prefix).toBe(typeof w.__termpolis_cursor_line)
+        expect(typeof w.__termpolis_cursor_prefix).toBe('function')
+        // In the source both are assigned in one guarded block, the only place either is assigned.
+        const src = readFileSync(`${__dirname}/../../src/renderer/src/components/TerminalPane/TerminalPane.tsx`, 'utf8')
+        const assigns = (name: string): number => src.split(`.${name} = `).length - 1
+        expect(assigns('__termpolis_cursor_line')).toBe(1)
+        expect(assigns('__termpolis_cursor_prefix')).toBe(1)
+        const blockOf = (name: string): string => {
+          const at = src.indexOf(`.${name} = `)
+          const open = src.lastIndexOf('\nif (', at)
+          return src.slice(open, src.indexOf('\n}', at))
+        }
+        expect(blockOf('__termpolis_cursor_prefix')).toBe(blockOf('__termpolis_cursor_line'))
+        expect(blockOf('__termpolis_cursor_line').startsWith("\nif (typeof window !== 'undefined') {")).toBe(true)
+      })
 
       it('reads the cursor row up to the cursor, leaving out what is drawn after it, counted from the scrolled base', () => {
         rows([['old', false], ['PS> echo ab cdefg', false], ['below', false]])
