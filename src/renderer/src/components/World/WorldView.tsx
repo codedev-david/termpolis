@@ -251,15 +251,24 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const timer = window.setTimeout(() => setWaited(true), HARDWARE_WEBGL_DEADLINE_MS)
     return () => window.clearTimeout(timer)
   }, [webglFound])
-  /** The worker said yes once the 2D map was on show: the 3D map takes its place when nothing plays on it. */
+  /** The worker said yes after the deadline, or one in time waits for the answer under way (ruling A). */
   const [lateYes, setLateYes] = useState(false)
+  /**
+   * OF-8: a yes that came once the 2D map was on show with a world. The World's view never changes under the user:
+   * the 2D map stays for this open, no context is made, and the toolbar offers the 3D map until it is picked.
+   */
+  const [held3d, setHeld3d] = useState(false)
   /** The 3D map is being made behind the 2D map, which stays on show until the 3D map's first frame (no blank flash). */
   const [upgrading, setUpgrading] = useState(false)
   useEffect(() => {
     if (!asksInWorker()) return
     const onAny = (any: boolean): void => {
       if (webglFoundRef.current === true) return
-      if (!any) setWebglFound(false)
+      if (!any) {
+        setWebglFound(false)
+        // A no after a held yes (a context lost elsewhere in the page asked again): there is no 3D map to offer.
+        setHeld3d(false)
+      }
       // A yes within the deadline while an answer is under way (a design change, asked while the pane opens) waits for
       // it as a late yes does: the 3D map never comes in mid-answer (ruling A).
       else if (webglFoundRef.current === null && !waitedRef.current && !askBusyRef.current) setWebglFound(true)
@@ -312,7 +321,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   const [glPaused, setGlPaused] = useState(false)
   /**
    * The 2D map shows in place of a live 3D map: the switch is on, its graphics are lost for now, or it is being made
-   * behind the 2D map (a late yes).
+   * behind the 2D map (a held yes, picked).
    */
   const shows2d = map2d || glPaused || upgrading
   /** The flat map shows: no WebGL, or the 2D map in place of the 3D one. */
@@ -472,7 +481,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // The ask box's side: its Esc handler, whether it is answering, and a world held back meanwhile.
   const askEscRef = useRef<(() => boolean) | null>(null)
   const askBusyRef = useRef(false)
-  /** askBusyRef as state: a late yes waits for the answer under way to end (OPENHANG). */
+  /** askBusyRef as state: a yes held back while the pane opens, and the offer of a held 3D map, wait for the answer under way (OPENHANG, OF-8). */
   const [askBusy, setAskBusy] = useState(false)
   const heldDocRef = useRef<WorldDoc | null>(null)
   /** The doc a status-only push brought (CI's late answer, WP4b fix round 1, M6): the viewer restyles it in place. */
@@ -864,15 +873,27 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     }
   }, [webgl])
 
-  // OPENHANG (OF-3): a yes from the worker after the 2D map showed. The 3D map is made behind the 2D map, never while an
-  // answer or a 2D tour plays on it, and takes the 2D map's place at its first frame, the open part's card with it.
+  // OPENHANG (OF-3, OF-8): a yes from the worker after the 2D map showed with a world is held there and offered
+  // (held3d): the World's view never changes under the user. A yes held back while the pane was still opening (an
+  // answer under way) opens the 3D map as a yes in time does once the answer ends: there is no 2D map to keep.
   useEffect(() => {
-    if (!lateYes || (doc && (askBusy || tour2d))) return
+    if (!lateYes) return
+    if (doc && (waited || webglFound === false)) {
+      setLateYes(false)
+      setHeld3d(true)
+      return
+    }
+    if (doc && (askBusy || tour2d)) return
     setLateYes(false)
-    // Held back while the pane was still opening, it opens the 3D map as a yes in time does: there is no 2D map to keep.
-    if (doc && !map2d && waited) setUpgrading(true)
     setWebglFound(true)
-  }, [lateYes, doc, askBusy, tour2d, map2d, waited])
+  }, [lateYes, doc, askBusy, tour2d, waited, webglFound])
+  // Picked, a held 3D map is made behind the 2D map, which stays until its first frame (no blank flash), and the open
+  // part's card is carried over to it. Never while an answer or a 2D tour plays on the 2D map: the offer waits.
+  const pick3d = (): void => {
+    setHeld3d(false)
+    setUpgrading(true)
+    setWebglFound(true)
+  }
   useEffect(() => { if (!webgl) setUpgrading(false) }, [webgl])
   useEffect(() => {
     if (!upgrading || !viewer) return
@@ -1135,6 +1156,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     viewer?.cancelActions()
     unlight()
     setMap2d(on)
+  }
+
+  // The switch shows the held 2D map as on: turned off, it picks the 3D map as the offer does (and ends a 2D tour).
+  const onMap2dSwitch = (on: boolean): void => {
+    onMap2d(on)
+    if (held3d && !on) pick3d()
   }
 
   const onLayers = (patch: Partial<LayerState>): void => {
@@ -1498,9 +1525,12 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
         onRemoveBookmark={onRemoveBookmark}
         bookmarkSaveDisabled={!viewer || !doc}
         // While the graphics are away the switch shows the 2D map that is on show, and waits for them.
-        map2d={shows2d}
+        map2d={shows2d || held3d}
         map2dDisabled={glPaused || upgrading}
-        onMap2d={onMap2d}
+        onMap2d={onMap2dSwitch}
+        // OF-8: a held yes offers the 3D map in the toolbar, unless the 2D map was chosen (the switch is the way then).
+        offer3d={held3d && doc && !map2d ? pick3d : undefined}
+        offer3dDisabled={askBusy || tour2d !== null}
         // The Quality menu, where the map is drawn in 3D.
         quality={quality}
         onQuality={webgl ? onQuality : undefined}
