@@ -216,7 +216,15 @@ function readTrigger(rec: Rec, t: number, cwd: string, tag: string): string {
   const s = gap(rec.sends, (r) => r.includes(tag))
   const p = gap(rec.counts, (c) => c === cwd)
   const label =
-    w < 250 ? 'resubscribe' : s < DOT_READ_MS ? 'tree-changed' : Math.abs(p - DOT_POLL_MS) < 1200 || (w >= 250 && w < 1300) ? 'poll' : 'other'
+    w < 250
+      ? 'resubscribe'
+      : s < DOT_READ_MS
+        ? 'tree-changed'
+        : w < 1300
+          ? 'poll (first tick after subscribing this cwd)'
+          : Math.abs(p - DOT_POLL_MS) < 1200
+            ? 'poll'
+            : 'other'
   const f = (x: number): string => (Number.isFinite(x) ? x.toFixed(0) : '-')
   const chans = [...new Set(rec.ipc.filter(([x]) => x < t && t - x < 1000).map(([, ch]) => ch))].slice(0, 12)
   return `${label} (last read ${f(p)}, watch ${f(w)}, unwatch ${f(u)}, tree-changed ${f(s)} ms before; ipc ${chans.join(',') || 'none'})`
@@ -454,13 +462,25 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     const dotReadsHeld = all.counts
       .filter(([t, c]) => t >= crash.at && t < release.at && c.includes(tag))
       .map(([t, c]) => `+${(t - crash.at).toFixed(0)} ${readTrigger(all, t, c, tag)}`)
-    const dotWatches = [...all.watch.map(([t, c]) => ['watch', t, c] as const), ...all.unwatch.map(([t, c]) => ['unwatch', t, c] as const)]
-      .filter(([, t, c]) => t >= crash.at && c.includes(tag))
+    const cwds: string[] = []
+    const cwdId = (c: string): string => {
+      if (!cwds.includes(c)) cwds.push(c)
+      return `c${cwds.indexOf(c)}`
+    }
+    const dotWatches = [
+      ...all.watch.map(([t, c]) => ['watch', t, c] as const),
+      ...all.unwatch.map(([t, c]) => ['unwatch', t, c] as const),
+      ...all.counts.map(([t, c]) => ['read', t, c] as const),
+    ]
+      .filter(([, t, c]) => t < release.at && c.includes(tag))
       .sort((a, b) => a[1] - b[1])
-      .map(([k, t, c]) => `${k} +${(t - crash.at).toFixed(0)} ${c.slice(c.indexOf(tag))}`)
+      .map(([k, t, c]) => `${k} ${(t - crash.at).toFixed(0)} ${cwdId(c)}`)
     const dotReadWhy = dotRead ? readTrigger(all, dotRead[0], dotRead[1], tag) : 'none'
-    await expect(dot).toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
-    const dotMs = Date.now() - killedAt
+    // Waited for, but judged only after the log and the DOT_READ_MS bar, so a dot that never reads fails there.
+    const dotShown = await expect(dot)
+      .toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
+      .then(() => true, () => false)
+    const dotMs = dotShown ? Date.now() - killedAt : Number.POSITIVE_INFINITY
     await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)
     const after = await takeHost(app)
 
@@ -476,7 +496,8 @@ test('git watch host: when the rail reads a write before the new host is ready, 
       `GITWATCH-POLLFIRST ${process.platform}: rail showed the write ${railMs} ms after the kill (host up then: ${upAtRail}, ` +
         `git:tree-changed delivered before it ${deliveredAtRail}); main sent git:tree-changed ${(held[0][0] - crash.at).toFixed(1)} ms ` +
         `after the kill (${held.length} held, ${release.n} released); dot before release "${dotAtRelease}" (its reads while held, ms after the kill: ` +
-        `${dotReadsHeld.join(' | ') || 'none'}; git:watch/unwatch of the repository since the kill: ${dotWatches.join(' | ') || 'none'}), ` +
+        `${dotReadsHeld.join(' | ') || 'none'}; git:watch/unwatch/dot read of the repository up to the release, ms from the kill: ` +
+        `${dotWatches.join(', ') || 'none'}; cwds ${cwds.map((c, i) => `c${i}=${JSON.stringify(c)}`).join(' ')}), ` +
         `read again ${dotReadMs.toFixed(1)} ms after the release [${dotReadWhy}], showed the write ${dotMs} ms ` +
         `after the kill; host pid ${before.rec?.pid} -> ${after.rec?.pid}; spawns ${after.stats?.spawns}, exits ${after.stats?.exits}; ` +
         `new host registry handles ${mine.length}, never closed ${open.length}`,
