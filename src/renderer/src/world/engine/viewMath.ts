@@ -790,3 +790,85 @@ export function toleratedPick<H>(hit: H | null, boxes: () => { boxes: readonly S
   const id = nearestBox(b.boxes, b.count, x, y, tol)
   return id === null ? null : { kind: 'node', id }
 }
+
+/** A ray at least this steeply down (its fall over its length) still meets the ground: a shallower one counts as the horizon. */
+export const GROUND_RAY_MIN_FALL = 1e-4
+
+/**
+ * How near the ground's origin (by the larger of |x| and |z|, so a square centred there and less than this wide on each
+ * side lies wholly outside it) the ground seen through a band of the picture comes. The camera stands at `eye`; the ray
+ * through the picture's point (nx, ny), each -1..1, runs along base + nx * across + ny * up (affine in nx and ny, as a
+ * perspective camera's are); the band is the picture's full width between ny0 and ny1. The ground is the plane y =
+ * groundY. Infinity when the band sees no ground (all of it at or above the horizon, or the camera not above the ground).
+ */
+export function groundReach(eye: V3, base: V3, across: V3, up: V3, ny0: number, ny1: number, groundY: number): number {
+  const fallOf = (nx: number, ny: number): number => base[1] + nx * across[1] + ny * up[1]
+  const height = eye[1] - groundY
+  if (!(height > 0)) return Infinity
+  // The band's corners, clipped to the rays that meet the ground (Sutherland-Hodgman against the horizon's line).
+  const band: Array<[number, number]> = [[-1, ny0], [1, ny0], [1, ny1], [-1, ny1]]
+  const lenAt = (nx: number, ny: number): number => Math.hypot(base[0] + nx * across[0] + ny * up[0], fallOf(nx, ny), base[2] + nx * across[2] + ny * up[2])
+  const below = (p: [number, number]): number => -fallOf(p[0], p[1]) - GROUND_RAY_MIN_FALL * lenAt(p[0], p[1])
+  const kept: Array<[number, number]> = []
+  for (let i = 0; i < band.length; i++) {
+    const a = band[i]
+    const b = band[(i + 1) % band.length]
+    const ia = below(a) >= 0
+    const ib = below(b) >= 0
+    if (ia) kept.push(a)
+    if (ia !== ib) {
+      const t = below(a) / (below(a) - below(b))
+      kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+    }
+  }
+  if (kept.length === 0) return Infinity
+  // Where each kept ray meets the ground: a line on the screen is a line on the ground, so the polygon stays convex.
+  const ground = kept.map(([nx, ny]): [number, number] => {
+    const s = height / -fallOf(nx, ny)
+    return [eye[0] + (base[0] + nx * across[0] + ny * up[0]) * s, eye[2] + (base[2] + nx * across[2] + ny * up[2]) * s]
+  })
+  const reach = (x: number, z: number): number => Math.max(Math.abs(x), Math.abs(z))
+  // The origin inside the polygon: the band sees it.
+  let pos = 0
+  let neg = 0
+  for (let i = 0; i < ground.length; i++) {
+    const [ax, az] = ground[i]
+    const [bx, bz] = ground[(i + 1) % ground.length]
+    const c = (bx - ax) * -az - (bz - az) * -ax
+    if (c > 0) pos++
+    else if (c < 0) neg++
+  }
+  if (ground.length >= 3 && (pos === 0 || neg === 0)) return 0
+  // Outside it, the nearest point is on an edge, where max(|x|, |z|) is least at an end or where x, z, x - z or x + z is 0.
+  let best = Infinity
+  for (let i = 0; i < ground.length; i++) {
+    const [ax, az] = ground[i]
+    const [bx, bz] = ground[(i + 1) % ground.length]
+    const dx = bx - ax
+    const dz = bz - az
+    const ts = [0, 1]
+    for (const [p, q] of [[ax, dx], [az, dz], [ax - az, dx - dz], [ax + az, dx + dz]]) if (q !== 0) ts.push(-p / q)
+    for (const t of ts) if (t >= 0 && t <= 1) best = Math.min(best, reach(ax + dx * t, az + dz * t))
+  }
+  return best
+}
+
+/** The ground grid's cell: its lines stand on the multiples of this. */
+export const GRID_CELL = 5
+/** The top rows of the picture (in pixels) the ground grid stays out of at the overview. */
+export const GRID_CLEAR_TOP_PX = 16
+/** The ground grid is never wider than gridSizeFor of this many reference overview distances (the world's own size). */
+export const GRID_BOUND_DISTS = 8
+
+/**
+ * The ground grid's width, in hundreds so its lines stay on the cell's multiples: the overview's own (`want`), no wider
+ * than leaves its edge a cell short of the nearest ground the picture's top rows see (`reach`, groundReach) or than the
+ * absolute bound (`bound`), and never so narrow its edge comes within a cell of the city (`cityHalf`, the city's half
+ * extent from the grid's centre). `floored` says the city's floor won over the top rows (their reach was too near).
+ */
+export function groundGridSize(want: number, reach: number, bound: number, cityHalf: number): { size: number; floored: boolean } {
+  const cap = Math.floor((2 * (reach - GRID_CELL)) / 100) * 100
+  const floor = Math.ceil((2 * (cityHalf + GRID_CELL)) / 100) * 100
+  const size = Math.min(want, cap, bound)
+  return size < floor ? { size: floor, floored: true } : { size, floored: false }
+}
