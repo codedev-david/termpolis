@@ -6,6 +6,7 @@ import { execSync } from 'child_process'
 import { randomBytes } from 'crypto'
 import { app } from 'electron'
 import { execShellCaptureOffThread, of6WLate } from './procClient'
+import { of6LoopWindows } from './typingTrace'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
@@ -646,10 +647,10 @@ function of6Kind(data: unknown): string {
   if (isTerminalAnswer(data)) return 'answer'
   return 'line'
 }
-export function of6Diag(): { timeouts: Array<Record<string, unknown>>; logs: Record<string, unknown>; wlate: Array<Record<string, unknown>> } {
+export function of6Diag(): { timeouts: Array<Record<string, unknown>>; logs: Record<string, unknown>; wlate: Array<Record<string, unknown>>; loopw: Array<Record<string, number>> } {
   const logs: Record<string, unknown> = {}
   for (const [k, v] of of6Log) logs[k] = v
-  return { timeouts: of6Timeouts, logs, wlate: of6WLate }
+  return { timeouts: of6Timeouts, logs, wlate: of6WLate, loopw: of6LoopWindows }
 }
 
 /** A relaunch holds terminal `id` until `until` (0: no longer): what the renderer types straight to the pty host must go

@@ -256,6 +256,11 @@ const nativeClearInterval = globalThis.clearInterval.bind(globalThis)
 
 const realNow = (): number => perfHooks.performance.now()
 
+/** OF6F-DIAG (never for main): every 5 s window main's EXISTING loop-delay histogram closes, stamped with the wall clock
+ *  at its read (Date.now, the proc host's clock too), so the e2e dump can set lane-up time against main's loop delay.
+ *  No new timer and no new histogram: the tick below already reads and resets the window; this only keeps a copy. */
+export const of6LoopWindows: Array<Record<string, number>> = []
+
 // ---------------------------------------------------------------------------------------------
 
 interface Acc { n: number; sum: number; max: number }
@@ -447,6 +452,8 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
         lastWindow = r
         ring.push(r)
         if (ring.length > RING_WINDOWS) ring.shift()
+        of6LoopWindows.push({ t: Date.now(), count: r.count, p50: r.p50, p99: r.p99, max: r.max })
+        if (of6LoopWindows.length > 400) of6LoopWindows.shift()
       } catch { /* the window is skipped; the histogram stays as it was */ }
     }
     try {
