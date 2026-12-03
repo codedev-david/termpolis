@@ -1,0 +1,211 @@
+[
+  {
+    "id": "wh-client-no-replay",
+    "file": "src/main/watchClient.ts",
+    "find": "for (const [root, n] of refs) for (let i = 0; i < n; i++) pending.push({ kind: 'add', root })",
+    "replace": "void refs",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "given every held root"
+    ]
+  },
+  {
+    "id": "wh-client-replay-once",
+    "file": "src/main/watchClient.ts",
+    "find": "for (let i = 0; i < n; i++) pending.push",
+    "replace": "for (let i = 0; i < 1; i++) pending.push",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "given every held root"
+    ]
+  },
+  {
+    "id": "wh-client-no-resync",
+    "file": "src/main/watchClient.ts",
+    "find": "for (const root of [...refs.keys()]) deliver(root)",
+    "replace": "void refs",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "may have changed once the new host is ready"
+    ]
+  },
+  {
+    "id": "wh-client-resync-at-exit",
+    "file": "src/main/watchClient.ts",
+    "find": "    resync = true\n    if (refs.size > 0) start()",
+    "replace": "    for (const root of [...refs.keys()]) deliver(root)\n    if (refs.size > 0) start()",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "may have changed once the new host is ready"
+    ]
+  },
+  {
+    "id": "wh-client-no-budget",
+    "file": "src/main/watchClient.ts",
+    "find": "if (exitTimes.length > RESTART_BUDGET) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "gives up after more than"
+    ]
+  },
+  {
+    "id": "wh-client-budget-off-by-one",
+    "file": "src/main/watchClient.ts",
+    "find": "if (exitTimes.length > RESTART_BUDGET) {",
+    "replace": "if (exitTimes.length >= RESTART_BUDGET) {",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "gives up after more than"
+    ]
+  },
+  {
+    "id": "wh-client-budget-no-window",
+    "file": "src/main/watchClient.ts",
+    "find": "while (exitTimes.length > 0 && t - exitTimes[0] > RESTART_WINDOW_MS) exitTimes.shift()",
+    "replace": "void t",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "spread wider than the window"
+    ]
+  },
+  {
+    "id": "wh-client-no-queue",
+    "file": "src/main/watchClient.ts",
+    "find": "    pending.push(msg)\n    start()",
+    "replace": "    start()",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "holds every message, in order"
+    ]
+  },
+  {
+    "id": "wh-client-gates-not-first",
+    "file": "src/main/watchClient.ts",
+    "find": "const out: WatchHostRequest[] = gatesPaused ? [{ kind: 'gates', paused: true }] : []",
+    "replace": "const out: WatchHostRequest[] = []",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "sends the governor pause FIRST"
+    ]
+  },
+  {
+    "id": "wh-client-stale-host",
+    "file": "src/main/watchClient.ts",
+    "find": "next.onMessage((m) => { if (host === next) receive(next, m) })",
+    "replace": "next.onMessage((m) => { receive(next, m) })",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "ignores what a replaced host still says"
+    ]
+  },
+  {
+    "id": "wh-client-shutdown-no-closeall",
+    "file": "src/main/watchClient.ts",
+    "find": "try { h.postMessage({ kind: 'closeAll' }) } catch { /* already gone */ }",
+    "replace": "void h",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "asks the host to close everything"
+    ]
+  },
+  {
+    "id": "wh-client-shutdown-no-kill",
+    "file": "src/main/watchClient.ts",
+    "find": "try { h.kill() } catch { /* already gone */ }",
+    "replace": "void h",
+    "tests": [
+      "tests/electron/watchClient.test.ts",
+      "-t",
+      "asks the host to close everything"
+    ]
+  },
+  {
+    "id": "wh-host-changed-dropped",
+    "file": "src/main/watchHost.ts",
+    "find": "onChange: (root) => { try { deps.post({ kind: 'changed', root }) } catch { /* main is gone */ } },",
+    "replace": "onChange: () => {},",
+    "tests": [
+      "tests/electron/watchHost.test.ts",
+      "-t",
+      "goes back to main as"
+    ]
+  },
+  {
+    "id": "wh-host-no-throttle",
+    "file": "src/main/watchHost.ts",
+    "find": "throttleMs: WATCH_MIN_INTERVAL_MS,",
+    "replace": "throttleMs: 0,",
+    "tests": [
+      "tests/electron/watchHost.test.ts",
+      "-t",
+      "goes back to main as"
+    ]
+  },
+  {
+    "id": "wh-host-closeall-noop",
+    "file": "src/main/watchHost.ts",
+    "find": "try { registry.closeAll() } catch (e) { failed('closeAll', '', e) }",
+    "replace": "void registry",
+    "tests": [
+      "tests/electron/watchHost.test.ts",
+      "-t",
+      "closeAll closes every handle once"
+    ]
+  },
+  {
+    "id": "wh-main-builds-registry",
+    "file": "src/main/index.ts",
+    "find": "registry: gitWatchHost,",
+    "replace": "registry: createGitWatcherRegistry({ watch: (() => null) as never, onChange: () => {} }),",
+    "tests": [
+      "tests/electron/watchHostImports.test.ts",
+      "-t",
+      "builds no registry"
+    ]
+  },
+  {
+    "id": "wh-seam-no-e2e-gate",
+    "file": "src/main/index.ts",
+    "find": "if (!app.isPackaged && process.env.TERMPOLIS_E2E === '1') {",
+    "replace": "if (!app.isPackaged) {",
+    "tests": [
+      "tests/electron/watchHostImports.test.ts",
+      "-t",
+      "e2e seam"
+    ]
+  },
+  {
+    "id": "wh-transport-value-import",
+    "file": "src/main/watchHostTransport.ts",
+    "find": "import type { WatchHostReply } from './watchHost'",
+    "replace": "import { WatchHostReply } from './watchHost'",
+    "tests": [
+      "tests/electron/watchHostImports.test.ts",
+      "-t",
+      "takes only types"
+    ]
+  },
+  {
+    "id": "wh-client-value-import",
+    "file": "src/main/watchClient.ts",
+    "find": "import type { WatchHostReply, WatchHostRequest } from './watchHost'",
+    "replace": "import { WatchHostReply, WatchHostRequest } from './watchHost'",
+    "tests": [
+      "tests/electron/watchHostImports.test.ts",
+      "-t",
+      "takes only types"
+    ]
+  }
+]
