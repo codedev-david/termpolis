@@ -28,13 +28,14 @@ import {
   setProcSpawner,
   type ProcTransport,
 } from '../../src/main/procClient'
-import { HOST_GRACE_ENV, type ProcExecMsg, type ProcResult, type ProcTreeMsg } from '../../src/main/procHost'
+import { HOST_GRACE_ENV, PROC_HOST_ASK_ARG, type ProcExecMsg, type ProcResult, type ProcTreeMsg } from '../../src/main/procHost'
 import { taskkillPath } from '../../src/main/processTree'
 
 const isWin = process.platform === 'win32'
 let dir = ''
 let labeller = ''
 let runner = ''
+let keptHelper = ''
 let seq = 0
 const unverified = new Set<number>()
 const hosts: ChildProcess[] = []
@@ -53,6 +54,8 @@ beforeAll(async () => {
   runner = join(dir, 'host.cjs')
   writeFileSync(runner, [
     `const host = require(${JSON.stringify(bundle)})`,
+    // As the boot block does: the role from argv (the ask host is forked with PROC_HOST_ASK_ARG), then the exit handlers.
+    'host.__setProcHostRoleForTests(host.procHostRoleFromArgv(process.argv))',
     'host.installHostExitHandlers(process)',
     'process.on("message", (m) => {',
     '  const send = (x) => process.send(x)',
@@ -60,6 +63,19 @@ beforeAll(async () => {
     "  if (m === 'grace?') return send({ grace: host.hostGraceMs() })",
     '  void host.handleProcMessage(m, send).then((r) => { if (r) send(r) })',
     '})',
+  ].join('\n'))
+  // A stand-in for the kept console-list helper in its serve mode (termpolis-console-list.cjs): it says it is ready, then
+  // answers stdin until stdin ends. It writes its pid first, to the file named where the node-pty folder goes.
+  keptHelper = join(dir, 'kept-helper.cjs')
+  writeFileSync(keptHelper, [
+    "const { renameSync, writeFileSync } = require('fs')",
+    "writeFileSync(process.argv[2] + '.tmp', JSON.stringify({ labeller: process.pid, grandchild: process.pid }))",
+    "renameSync(process.argv[2] + '.tmp', process.argv[2])",
+    "process.stdout.write(JSON.stringify({ ready: true, self: process.pid }) + '\\n')",
+    "process.stdin.on('end', () => process.exit(0))",
+    "process.stdin.on('error', () => process.exit(0))",
+    "process.stdin.resume()",
+    'setTimeout(() => {}, 120000)',
   ].join('\n'))
   labeller = join(dir, 'labeller.cjs')
   const stubborn = [
@@ -138,9 +154,9 @@ function hostEnv(graceMs: number): NodeJS.ProcessEnv {
 }
 
 /** Fork a host, with its exit grace set when given. Its pid joins the cleanup until it is seen to exit. */
-function forkHost(graceMs?: number): { host: ChildProcess; exited: Promise<void> } {
+function forkHost(graceMs?: number, args: string[] = []): { host: ChildProcess; exited: Promise<void> } {
   const env = graceMs === undefined ? process.env : hostEnv(graceMs)
-  const host = fork(runner, [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true, env })
+  const host = fork(runner, args, { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true, env })
   hosts.push(host)
   const exited = new Promise<void>((resolve) => host.once('exit', () => resolve()))
   return { host, exited }
@@ -255,5 +271,37 @@ describe('a host that is killed outright takes no run with it', () => {
     await expect(run).rejects.toThrow(/proc host exited/)
     expect(await waitDead(lab)).toBe(true)
     expect(await waitDead(grandchild)).toBe(true)
+  }, 60_000)
+})
+
+describe('the ask host leaves no console-list helper behind when it goes (no orphan after quit)', () => {
+  // SHELLFLAKE OF-6 P5: the ask host keeps a helper running (consoleListServer.ts). Quit kills the host (shutdownProcHost,
+  // then will-quit); a crash kills it too. Either way its helper must go with it: on Windows through the host's
+  // kill-on-close job, elsewhere because its stdin closes with the host.
+  it.each([
+    ['told to go (SIGTERM)', 'SIGTERM' as const],
+    ['killed outright (SIGKILL)', 'SIGKILL' as const],
+  ])('%s, its kept helper ends with it', async (_how, sig) => {
+    const { host, exited } = forkHost(undefined, [PROC_HOST_ASK_ARG])
+    const pidFile = join(dir, `pids-${++seq}.json`)
+    const reports: ProcResult[] = []
+    host.on('message', (m) => { reports.push(m as ProcResult) })
+    // A prime, as primeShellAlone sends it: args [script, pid, node-pty folder]; the helper is started with [script, folder].
+    host.send({ kind: 'exec', id: 1, bin: process.execPath, args: [keptHelper, '0', pidFile], opts: { consoleList: 'prime', timeout: 5_000 } } satisfies ProcExecMsg)
+    const { labeller: helper } = await readPids(pidFile)
+    await vi.waitFor(() => expect(reports).toContainEqual({ kind: 'result', id: 1, ok: true, stdout: '', stderr: '' }), { timeout: 5_000, interval: 20 })
+    expect(isAlive(helper)).toBe(true)
+    host.kill(sig)
+    await exited
+    expect(await waitDead(helper)).toBe(true)
+  }, 60_000)
+
+  it('the ask host refuses background work in a real process too', async () => {
+    const { host, exited } = forkHost(undefined, [PROC_HOST_ASK_ARG])
+    const answer = new Promise<ProcResult>((resolve) => host.once('message', (m) => resolve(m as ProcResult)))
+    host.send({ kind: 'exec', id: 7, bin: process.execPath, args: ['-e', ''], opts: { timeout: 5_000 } } satisfies ProcExecMsg)
+    expect(await answer).toMatchObject({ kind: 'result', id: 7, ok: false, error: { message: expect.stringMatching(/a request for the background host reached the ask host/) } })
+    host.kill('SIGKILL')
+    await exited
   }, 60_000)
 })
