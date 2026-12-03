@@ -8,6 +8,7 @@ import { app } from 'electron'
 import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
+import { ep } from './echoPathDiag'
 import { flushBeforeResize } from './ptyResizeFlush'
 import { forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
@@ -421,6 +422,7 @@ export function spawnTerminal(
     write: (answer) => { try { proc.write(answer) } catch { /* closed */ } },
   })
   proc.onData((chunk) => {
+    ep('1', id, chunk, -1, '')
     answers.feed(chunk)
     coalescer.push(marks.push(chunk))
   })
@@ -604,6 +606,7 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 export function writeToTerminal(id: string, data: string, own = false): void {
   noteTerminalWritten(id)
   if (!own) noteForeignWrite(id, data)
+  ep('0c', id, data, -1, own ? 'own' : '')
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 

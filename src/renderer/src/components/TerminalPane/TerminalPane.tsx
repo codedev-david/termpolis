@@ -16,6 +16,7 @@ import { createPaneEffects, trackPaneEffects, paneEffectsSnapshot, type PaneEffe
 import { subscribeTerminalOutput } from '../../lib/paneRouting'
 import { createPaneFitter, type PaneFitter } from '../../lib/paneFitter'
 import { echoTraceAttach } from '../../lib/echoTrace'
+import { ep, epInst, epOn } from '../../lib/echoPathDiag'
 import { createEchoNudge } from '../../lib/echoNudge'
 import { registerWebglPane, setWebglPaneVisible } from '../../lib/webglBudget'
 import { stripAnsi, generateFilename, formatAsCodeBlockFromTerm, formatAsCodeBlockHtmlFromTerm, formatAsPlainTextFromTerm, formatAsMessageHtmlFromTerm, formatAsMessagePlainTextFromTerm } from '../../lib/exportTerminal'
@@ -1342,6 +1343,19 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // a live pane has taken it over.
     terminalOwners.set(term, mountToken)
     liveTerminals.set(terminalId, { term, container: containerRef.current })
+    // ECHOPATH-1 (diag, never lands): this instance's number, and its parse (4b) and render (5) stamps, gated.
+    const epI = epInst(term)
+    if (epOn()) {
+      const epRow = (): string => {
+        const b = term.buffer.active
+        return b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? ''
+      }
+      const epWhere = (): string =>
+        `live=${liveTerminals.get(terminalId)?.term === term ? 1 : 0} conn=${term.element?.isConnected ? 1 : 0} disposed=${disposed ? 1 : 0}`
+      ep('mount', terminalId, epI, null, -1, epWhere())
+      term.onWriteParsed(() => ep('4b', terminalId, epI, epRow(), -1, epWhere()))
+      term.onRender((e) => ep('5', terminalId, epI, epRow(), -1, `${epWhere()} rows=${e.start}-${e.end}`))
+    }
 
     onTerminalReady?.(term)
 
@@ -1357,7 +1371,9 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     /* v8 ignore next -- the placeholder is replaced before the effect returns, and an IPC message cannot be delivered in between */
     let outputHandler: (id: string, data: string, end?: number) => void = () => undefined
     const unsub = subscribeTerminalOutput(window.termpolis, terminalId, (id, data, end) => outputHandler(id, data, end))
+    if (epOn()) ep('subscribe', terminalId, epI, null, -1, '')
     const replayRequest = window.termpolis.readTerminalBuffer(terminalId)
+    if (epOn()) ep('rb-req', terminalId, epI, null, -1, '')
     let replayPending = true
     const earlyLive: Array<{ data: string; end?: number }> = []
     let earlyLiveChars = 0
@@ -1673,6 +1689,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     const echo = echoTraceAttach(terminalId, term, { throttle: () => throttledWrite.pending(), held: () => pendingWriteRef.current.length })
     term.onData((data) => {
+      ep('0a', terminalId, epI, data, -1, '')
       // A focus-out report xterm sent because it is REPLAYING an old `?1004h` (see writeHistory):
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
@@ -1740,6 +1757,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       term: {
         // Rest args: xterm gets exactly the arguments it got before (the throttle path passes no callback).
         write: (...args: [data: string, cb?: () => void]) => {
+          ep('4a-sched', terminalId, epI, args[0], -1, '')
           nudge.beforeWrite(args[0])
           term.write(...args)
         },
@@ -1754,6 +1772,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // write queue rather than through the throttle: if the replay then has to be laid in behind
     // it (landReplay), nothing can still be sitting in the throttle to land after the replay.
     const toXterm = (data: string): void => {
+      if (epOn()) ep(replayPending ? '4a-direct' : 'to-sched', terminalId, epI, data, -1, '')
       if (replayPending) term.write(data)
       else throttledWrite(data)
     }
@@ -1896,6 +1915,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     outputHandler = (id, data, end) => {
       if (id !== terminalId) return
+      if (epOn()) ep('3', id, epI, data, end ?? -1, `pending=${replayPending ? 1 : 0} sel=${isSelectionActive() && !isUserScroll() ? 1 : 0}`)
       echo.received(data.length)
       // Output that beat this mount's replay reply: note where it ends in the stream, so
       // landReplay can tell whether the replay already holds it.
@@ -2057,6 +2077,10 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       doFit()
     }
     const landReplay = (reply: ReplayReply | undefined): void => {
+      if (epOn()) {
+        ep('rb-reply', terminalId, epI, reply?.output ?? null, typeof reply?.nextOffset === 'number' ? reply.nextOffset : -1,
+          `pending=${replayPending ? 1 : 0} early=${earlyLive.length} disposed=${disposed ? 1 : 0}`)
+      }
       // Every exit below releases the mount's hold on fits (releaseSizeHold is a no-op once released).
       if (!replayPending) { releaseSizeHold(); return }
       replayPending = false
@@ -2093,9 +2117,11 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         sizeHold.active = true
         clearTimeout(sizeHoldTimer) // the mount's own bound must not cut this parse short
         sizeHoldTimer = setTimeout(releaseSizeHold, REPLAY_PARSE_GRACE_MS)
+        ep('4a-hist', terminalId, epI, replay, -1, 'resized')
         writeHistory(term, historyParses, replay, releaseSizeHold)
         return
       }
+      ep('4a-hist', terminalId, epI, replay, -1, '')
       writeHistory(term, historyParses, replay)
       releaseSizeHold() // the fit waits for the replay's parse (resizeInStreamOrder), so it runs in stream order
     }
@@ -2106,6 +2132,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       .catch(() => landReplay(undefined)) // the terminal may have been killed before the replay
 
     return () => {
+      ep('cleanup', terminalId, epI, null, -1, '')
       disposed = true
       unsub()
       paneEffects?.cancel() // a pass still waiting for its window has nothing left to act on
@@ -2138,6 +2165,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       setTimeout(() => {
         // A remount inside the delay hands the instance to a live pane, and two cleanups can
         // race for one instance; only the mount that still owns it may destroy it.
+        if (epOn()) ep('dispose', terminalId, epI, null, -1, `live=${liveTerminals.get(terminalId)?.term === term ? 1 : 0}`)
         if (liveTerminals.get(terminalId)?.term === term) liveTerminals.delete(terminalId)
         if (terminalOwners.get(term) !== mountToken) return
         terminalOwners.delete(term)
