@@ -242,9 +242,9 @@ describe('ref counting', () => {
     expect(r.watchedRoots()).toEqual(['/repo'])
   })
 
-  it('closes only when the LAST one leaves', () => {
+  it('closes only when the LAST one leaves (after its grace period, on later turns: gitWatcherRelease.test.ts)', () => {
     const h = harness()
-    const r = registry(h)
+    const r = registry(h, { yieldTurn: (fn) => fn() })
     r.add('/repo')
     r.add('/repo')
     r.remove('/repo')
@@ -252,6 +252,9 @@ describe('ref counting', () => {
     expect(r.isWatching('/repo')).toBe(true)
 
     r.remove('/repo')
+    expect(r.watchedRoots()).toEqual([])
+    expect(r.isWatching('/repo'), 'a parked root is not watching').toBe(false)
+    h.timers.at(-1)!.fn() // the grace ends
     expect(h.opened.every((w) => w.closed === 1)).toBe(true)
     expect(r.watchedRoots()).toEqual([])
   })

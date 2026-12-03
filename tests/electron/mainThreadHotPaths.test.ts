@@ -408,6 +408,9 @@ describe('what a person does while typing, and what the app does behind it', () 
     } finally {
       H.hostReply = savedReply
       await invoke('git:unwatch', { cwd: repo }).catch(() => undefined)
+      // The handles close after a 2 s grace, one per turn (gitWatcher.ts): let that finish before afterAll deletes
+      // the folder, which Windows refuses while a watch is open in it.
+      await new Promise<void>((r) => setTimeout(r, 2600))
     }
   })
 
