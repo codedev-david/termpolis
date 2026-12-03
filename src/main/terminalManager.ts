@@ -28,7 +28,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { CONSOLE_LIST_TIMEOUT_MS, hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
+import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -817,11 +817,11 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
     const now = Date.now()
     if (now >= until) return 'timeout'
     // OF-6b: the prompt's reading came back "cannot tell". Asked again, never beside an ask still running (askBaseline holds one per
-    // terminal), not sooner than BASELINE_REASK_GAP_MS after the null, and only while what is left of the wait covers a whole helper
-    // run; past that the wait ends at its cap with 'timeout', as with no answer at all.
+    // terminal) and not sooner than BASELINE_REASK_GAP_MS after the null, however little of the wait is left: the cap still ends it
+    // with 'timeout' at the same moment, and an answer after that is weighed by no wait and starts no ask (only a wait asks again).
     const missed = baselineMissed.get(id)
     if (missed && marking.promptTyped === marking.typed && !baselineAsks.has(id) && missed.epoch === proofToken(id).epoch
-      && now - missed.at >= BASELINE_REASK_GAP_MS && until - now >= CONSOLE_LIST_TIMEOUT_MS) askBaseline(id)
+      && now - missed.at >= BASELINE_REASK_GAP_MS) askBaseline(id)
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }
