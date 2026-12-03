@@ -9,7 +9,7 @@ import { execShellCaptureOffThread } from './procClient'
 import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
-import { forgetForeignWrites, noteForeignWrite } from './shellLine'
+import { focusOnly, forgetForeignWrites, noteForeignWrite } from './shellLine'
 import { sudoAskpassEnv } from './sudoAskpass'
 import {
   byteLength, integrationFileBusy, integrationScriptState, isRenameRefused, keptVerdict, logRenameRefusal, notWhole, RENAME_RETRIES, RENAME_RETRY_MS,
@@ -602,15 +602,17 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 /** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
  *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
 export function writeToTerminal(id: string, data: string, own = false): void {
-  noteTerminalWritten(id)
+  noteTerminalWritten(id, data)
   if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
 
 /** A write to terminal `id` made by main or by the pty host itself (the direct typing line on Windows, directTyping.ts, which main hears
  *  of only after the host wrote it): counted, so a prompt printed before it is not taken for the prompt a launch's line lands at
- *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435). */
-export function noteTerminalWritten(id: string): void {
+ *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435).
+ *  `data` is what was written: focus reports alone are not counted (shellLine.ts focusOnly, OF-6), as they draw no prompt. */
+export function noteTerminalWritten(id: string, data: unknown): void {
+  if (focusOnly(data)) return
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
   if (marking) marking.typed++
 }
