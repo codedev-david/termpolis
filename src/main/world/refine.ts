@@ -3,7 +3,10 @@
 // distance, without burying a protected family's lead (rule R) and without splitting a building into new pieces.
 //
 // The objective is lexicographic: over-cap buildings, failing anchors, total rule-R shortfall, files moved, atoms moved
-// (then a rank, for a total order). Per cluster of nearby seed buildings the solve runs:
+// (then a rank, for a total order). A distance class whose non-fixed buildings hold more files than the cap allows them
+// all is guarded (GROUPCAP-4): there each building's limit is the larger of the cap and its starting size, so over-cap
+// counts only buildings over their limit, and the repair never trades one over-cap building for another. Per cluster of
+// nearby seed buildings the solve runs:
 //   1. greedy: a cap-feasible incumbent, one atom at a time;
 //   2. descent: single then pair moves while the key drops;
 //   3. kicks: seeded random perturbations, each followed by a descent, kept only when better;
@@ -80,7 +83,7 @@ export interface CapResult {
   short: number
   /** Largest non-fixed building on the final map. */
   maxSize: number
-  /** Sizes of the non-fixed over-cap buildings before the repair. */
+  /** Sizes of the non-fixed buildings over the cap before the repair, in guarded classes too. */
   over: number[]
   movedFiles: number
   movedAtoms: number
@@ -94,7 +97,8 @@ export interface CapResult {
   totalSteps: number
   /** The `total` cap stopped a search, descent or kick loop, or the counter ended past it. */
   totalHit: boolean
-  /** Key of the first stage's map (greedy then one descent) and of the final map. */
+  /** Key of the first stage's map (greedy then one descent) and of the final map. Their over-cap count is against each
+   *  building's limit, so a guarded class adds nothing to it. */
   firstKey: Key5
   finalKey: Key5
   /** 1 when the final map is worse than the first stage's (the whole-map guard fired). */
@@ -241,6 +245,18 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
   const gsize = atomsOf.map((as) => as.reduce((s, a) => s + msz[a], 0))
   const gfixed = atomsOf.map((as) => as.some((a) => fixed[a]))
   const gdist = atomsOf.map((as) => dist[as[0]])
+  // Capacity guard (GROUPCAP-4), per distance class: when a class's non-fixed buildings hold more files than cap times their
+  // count, no assignment brings its over-cap count to 0. Only atoms of non-fixed seed buildings move, each to a non-fixed
+  // building of its own distance, and no building is made, so a class's files and its buildings are fixed for the solve.
+  // In such a class each building's limit is max(cap, its starting size): over-cap leaves the key, no building at or under
+  // cap may pass it, and no over-cap building may grow. Everywhere else the limit is cap, as before.
+  const clsFiles = new Map<number, number>(), clsCount = new Map<number, number>()
+  for (let g = 0; g < roots.length; g++) {
+    if (gfixed[g]) continue
+    clsFiles.set(gdist[g], (clsFiles.get(gdist[g]) ?? 0) + gsize[g])
+    clsCount.set(gdist[g], (clsCount.get(gdist[g]) ?? 0) + 1)
+  }
+  const capOf = gsize.map((n, g) => (!gfixed[g] && req(clsFiles.get(gdist[g])) > cap * req(clsCount.get(gdist[g])) ? Math.max(cap, n) : cap))
 
   // Rule R (oracleR.py): an atom is protected when its lead family has at least rmin files, at least rfrac of the atom,
   // and is whole in it; a protected anchor must hold a third of its building and strictly more than any rival family.
@@ -268,7 +284,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     }
   }
   const over: number[] = []
-  for (let g = 0; g < roots.length; g++) if (gsize[g] > cap && !gfixed[g]) over.push(g)
+  for (let g = 0; g < roots.length; g++) if (gsize[g] > capOf[g] && !gfixed[g]) over.push(g)
 
   const scoreRoots = (nr: readonly number[], only?: ReadonlySet<number>): Score => {
     const gm = new Map<number, number[]>()
@@ -279,12 +295,12 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       g.push(a)
     }
     let viol = 0, short = 0, maxSize = 0, capFail = 0
-    for (const g of gm.values()) {
+    for (const [r, g] of gm) {
       if (g.some((b) => fixed[b])) continue
       let n = 0
       for (const b of g) n += msz[b]
       if (n > maxSize) maxSize = n
-      if (n > cap) capFail++
+      if (n > capOf[gOf(r)]) capFail++
     }
     for (const [a, F] of PROT) {
       const g = gm.get(nr[a])
@@ -298,7 +314,9 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     return { viol, short, maxSize, capFail }
   }
 
-  const overSizes = over.map((g) => gsize[g])
+  // The input's over-cap buildings against cap itself, guarded or not: what the map shows, not what the key counts.
+  const overSizes: number[] = []
+  for (let g = 0; g < roots.length; g++) if (gsize[g] > cap && !gfixed[g]) overSizes.push(gsize[g])
   if (!fixable.length && !over.length) {
     // Nothing to repair: the map stands as it is.
     const s = scoreRoots(root)
@@ -430,14 +448,14 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       const w = evalWeight(RAr.length)
       firstStage = true
       grow: for (let iter = 0; iter < 400 && !firstCut; iter++) {
-        const g = cs.filter((s) => !gfixed[s] && sizeAt(s) > cap)[0]
+        const g = cs.filter((s) => !gfixed[s] && sizeAt(s) > capOf[s])[0]
         if (g === undefined) break
-        const here = RAr.filter((a) => where.get(a) === g), ex = sizeAt(g) - cap
+        const here = RAr.filter((a) => where.get(a) === g), ex = sizeAt(g) - capOf[g]
         let best = null as { kk: Key6; i: number; h: number } | null
         for (const i of here) {
           if (fixed[i] || here.length === 1) continue
           const dests = new Set<number>()
-          for (const y of req(nb2.get(i))) { const h = req(where.get(y)); if (h !== g && !gfixed[h] && gdist[h] === dist[i] && sizeAt(h) + msz[i] <= cap) dests.add(h) }
+          for (const y of req(nb2.get(i))) { const h = req(where.get(y)); if (h !== g && !gfixed[h] && gdist[h] === dist[i] && sizeAt(h) + msz[i] <= capOf[h]) dests.add(h) }
           // The connectivity check costs a pass over the building, so it runs only for an atom with somewhere to go: the
           // step count then bounds this loop's work too (a building with no neighbour costs one pass, not one per atom).
           if (!dests.size || !conn(here.filter((x) => x !== i))) continue
@@ -480,7 +498,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         const sz = new Map(reg.map((g) => [g, 0])), ff = new Map(reg.map((g): [number, Map<number, number>] => [g, new Map()]))
         for (const a of RAr) { const g = at(a); sz.set(g, req(sz.get(g)) + msz[a]); const m = req(ff.get(g)); for (const [f, v] of req(fam.get(a))) m.set(f, (m.get(f) ?? 0) + v) }
         let capFail = 0, viol = 0, short = 0
-        for (const g of reg) if (!regFixed.get(g) && req(sz.get(g)) > cap) capFail++
+        for (const g of reg) if (!regFixed.get(g) && req(sz.get(g)) > capOf[g]) capFail++
         for (const a of ancs) {
           const g = at(a)
           if (regFixed.get(g)) continue
@@ -524,7 +542,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
           let best = null as { k: Key5; ms: Array<[number, number]> } | null
           for (const i of mova) for (const h of movesOf(i)) {
             const g = at(i)
-            if (sizeOf(h) + msz[i] > cap && !(cur[0] && sizeOf(g) > cap)) continue
+            if (sizeOf(h) + msz[i] > capOf[h] && !(cur[0] && sizeOf(g) > capOf[g])) continue
             where.set(i, h)
             const k = evalW()
             where.set(i, g)
@@ -540,7 +558,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
               for (const h2 of movesOf(j)) {
                 const g2 = at(j)
                 where.set(j, h2)
-                if ((sizeOf(h) <= cap && sizeOf(h2) <= cap) || cur[0]) {
+                if ((sizeOf(h) <= capOf[h] && sizeOf(h2) <= capOf[h2]) || cur[0]) {
                   const k = evalW()
                   if (firstStage && firstCut) { where.set(j, g2); where.set(i, g); return }
                   if (less(k, cur) && (!best || less(k, best.k))) best = { k, ms: [[i, h], [j, h2]] }
@@ -676,7 +694,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         if (res && res.status === 'ok') { for (const [a, r] of res.moves) nr[a] = r; return true }
         return false
       }
-      const overNow = cs.filter((s) => !gfixed[s] && gsize[s] > cap)
+      const overNow = cs.filter((s) => !gfixed[s] && gsize[s] > capOf[s])
       const cands: Array<[number, number, number, Key6]> = []
       for (const g of cs) {
         const an = atomsOf[g].filter((a) => PROT.has(a))
@@ -685,7 +703,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
           const hs = new Set<number>()
           for (const [o] of adj[a]) { const h = gOf(root[o]); if (h !== g && reg2.includes(h)) hs.add(h) }
           for (const h of [...hs].sort((x, y) => x - y)) {
-            if (gfixed[h] || gdist[h] !== dist[a] || gsize[h] + msz[a] > cap) continue
+            if (gfixed[h] || gdist[h] !== dist[a] || gsize[h] + msz[a] > capOf[h]) continue
             const nr = root0.slice()
             nr[a] = roots[h]
             const s = scoreRoots(nr, new Set([roots[h]]))
@@ -760,7 +778,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     // seeds, and no move takes an atom out of the region's buildings), so it reads the one cluster graph, cut to its atoms.
     const clg = CLG as Map<number, Set<number>>
     RA.forEach((a, i) => { for (const y of req(clg.get(a))) { const yi = idx.get(y); if (yi !== undefined) nbr[i].add(yi) } })
-    const rfix = reg.map((g) => gfixed[g]), rdist = reg.map((g) => gdist[g])
+    const rfix = reg.map((g) => gfixed[g]), rdist = reg.map((g) => gdist[g]), rcap = reg.map((g) => capOf[g])
     // Only atoms of the seed buildings (over the cap, or failing the rule) may leave; the other region buildings only receive.
     const movable = RA.map((a, i) => !fixed[a] && seedSet.has(reg[cur[i]]))
     // Per protected anchor (not in a fixed building): its family's size t, its allowance S, and every other family's count
@@ -831,7 +849,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
       for (let h = 0; h < R; h++) {
         if (h === cur[i] || rfix[h] || rdist[h] !== rdist[cur[i]]) continue
         if (isSeed[h]) return true
-        if (S0[h] + sz[i] <= cap && ruleOk([...atomsIn[h], i], S0[h] + sz[i])) return true
+        if (S0[h] + sz[i] <= rcap[h] && ruleOk([...atomsIn[h], i], S0[h] + sz[i])) return true
       }
       return false
     })
@@ -868,7 +886,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         if (nodeOver()) return false
         if (ticks >= nextYield) { pace(); yield }
         if (lf > B) return true
-        if (totS - lf - M.slice(k).reduce((acc, x) => acc + (canGo[x] ? sz[x] : 0), 0) > cap) return true
+        if (totS - lf - M.slice(k).reduce((acc, x) => acc + (canGo[x] ? sz[x] : 0), 0) > rcap[s]) return true
         if (k === m) {
           // Rule R on the kept atoms needs no check here: keptBad passed when the last of them was kept, on these same atoms.
           if (!keep.length && !multi) return true
@@ -952,7 +970,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         for (const g of emptySeed) dom.add(g)
         const hs = wild ? [...Array(R).keys()] : [...dom].sort((x, y) => x - y)
         for (const h of hs) {
-          if (h === cur[i] || rfix[h] || rdist[h] !== rdist[cur[i]] || Sf[h] + sz[i] > cap) continue
+          if (h === cur[i] || rfix[h] || rdist[h] !== rdist[cur[i]] || Sf[h] + sz[i] > rcap[h]) continue
           if (rank + i * R + h + rest[k + 1] >= bestRank) break
           Sf[h] += sz[i]
           if (ok(h, i)) {
@@ -1043,7 +1061,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
         if (k === L.length) return connOk()
         const i = L[k]
         for (const h of doms[k]) {
-          if (Sf[h] + sz[i] > cap) continue
+          if (Sf[h] + sz[i] > rcap[h]) continue
           Sf[h] += sz[i]
           if (okH(h, i)) {
             cons.forEach((c, ci) => { for (const [f, v] of c.fl[i]) cnt[ci][h][f] += v })
@@ -1103,7 +1121,7 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
     const shed = seedsR.map((s) => atomsIn[s].reduce((acc, x) => acc + (canGo[x] ? sz[x] : 0), 0))
     const minf: number[] = []
     for (let j = 0; j < seedsR.length; j++) {
-      let B = Math.max(0, S0[seedsR[j]] - cap), step = 1
+      let B = Math.max(0, S0[seedsR[j]] - rcap[seedsR[j]]), step = 1
       for (;;) {
         const l = yield* enumSeed(seedsR[j], B)
         if (!l) return BUDGET
