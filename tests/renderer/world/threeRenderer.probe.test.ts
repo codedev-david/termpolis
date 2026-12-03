@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { createThreeRenderer } from '../../../src/renderer/src/world/engine/threeRenderer'
-import { DEFAULT_OPTS, emptyText, gpu, rendererOf, sceneOf, smallCity, withHarness } from './threeHarness'
+import { boxCanvas, DEFAULT_OPTS, emptyText, gpu, rendererOf, sceneOf, smallCity, withHarness } from './threeHarness'
 
 vi.mock('three', async (orig) => ({ ...(await orig<typeof import('three')>()), WebGLRenderer: (await import('./threeHarness')).FakeWebGLRenderer }))
 vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./threeHarness')).FakeEffectComposer }))
@@ -103,6 +103,92 @@ describe('holdLoops (the painted check shoots at one loop phase)', () => {
     const s0 = r.loopState()
     h.frames.run(10, 20)
     expect(r.loopState()).toEqual(s0)
+    r.dispose()
+  })
+})
+
+describe("loopState's paced: the software pace's own hold, as the last frame drawn read it (the e2e release check)", () => {
+  const SWIFTSHADER = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)'
+  const frames = (r: ReturnType<typeof createThreeRenderer>): number => r.drawnCounts().frames
+  const settle = (): void => { for (let k = 0; k < 2000 && h.frames.pending() > 0; k++) h.frames.step() }
+
+  it('on a GPU no frame is paced: released, the next frame moves the clock', () => {
+    const r = opened()
+    r.holdLoops(true)
+    h.frames.run(2, 20)
+    const s0 = r.loopState()
+    expect(s0.paced).toBe(false)
+    r.holdLoops(false)
+    const n = frames(r)
+    for (let k = 0; k < 100 && frames(r) === n; k++) h.frames.step()
+    expect(frames(r)).toBe(n + 1)
+    expect(r.loopState()).toMatchObject({ held: false, paced: false })
+    expect(r.loopState().loopTime).toBeGreaterThan(s0.loopTime)
+    r.dispose()
+  })
+
+  /**
+   * Screen frames one at a time until `stop`: each frame drawn moves the clock exactly when it was not paced, and
+   * between frames loopState stays what the last frame left (paced too, whatever the pace does meanwhile). `wakeLoop`:
+   * a change wakes a sleeping loop.
+   */
+  const walk = (r: ReturnType<typeof createThreeRenderer>, stop: (drawn: boolean) => boolean, wakeLoop = true): void => {
+    let n = frames(r)
+    let last = r.loopState()
+    for (let k = 0; k < 1000; k++) {
+      if (wakeLoop && h.frames.pending() === 0) r.setHovered(k % 2 ? 'a' : null)
+      h.frames.step()
+      const s = r.loopState()
+      const drawn = frames(r) !== n
+      if (!drawn) expect(s).toEqual(last)
+      else {
+        expect(frames(r)).toBe(n + 1)
+        expect(s.loopTime !== last.loopTime).toBe(!s.paced)
+        n = frames(r)
+        last = s
+      }
+      if (stop(drawn)) return
+    }
+    throw new Error('walk: stop never came')
+  }
+
+  it('in software too dear, the release frame is paced and the clock stands; a cheap frame lets go and the clock moves; a dear one holds again, read at the next frame', () => {
+    gpu.gpuName = SWIFTSHADER
+    gpu.fences.on = true
+    gpu.fences.signalAfter = 600
+    const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+    boxCanvas(r.canvas, 800, 600)
+    r.draw(smallCity(), emptyText(), false)
+    // No opening turn: a pace hold that stops the turn draws a frame of its own (setPace), and this test wants the
+    // hold that comes with no frame drawn, where only the frame's own read of `paced` stays false.
+    void r.flyTo({ pos: [10, 50, 60], target: [0, 0, 0] }, true)
+    settle()
+    expect(r.motionState().loopsHeld).toBe(true) // softwareLoopPace holds them
+    r.holdLoops(true)
+    settle()
+    const t0 = r.loopState().loopTime
+    // The release check's frame: released, the pace still holds them.
+    r.holdLoops(false)
+    walk(r, (drawn) => drawn)
+    expect(r.loopState()).toMatchObject({ held: false, paced: true, loopTime: t0 })
+    // Cheap again: the pace lets go, and the first frame drawn free moves the clock.
+    gpu.fences.signalAfter = 40
+    walk(r, (drawn) => drawn && !r.loopState().paced)
+    expect(r.loopState().loopTime).toBeGreaterThan(t0)
+    // Looping alone for a while (the hover's eases and the wake's settle frames over), then dear again: the pace holds
+    // after its second dear frame and the loop sleeps without drawing (WINFRAME), while paced still says what the last
+    // frame read (free): read live, it would say held for a frame that moved the clock.
+    let free = 0
+    walk(r, (drawn) => drawn && ++free >= 30, false)
+    gpu.fences.signalAfter = 600
+    let flipDrew = true
+    walk(r, (drawn) => { flipDrew = drawn; return r.motionState().loopsHeld }, false)
+    expect(flipDrew).toBe(false)
+    expect(h.frames.pending()).toBe(0)
+    expect(r.loopState().paced).toBe(false)
+    const t1 = r.loopState().loopTime
+    walk(r, (drawn) => drawn) // a change's frame: paced, the clock standing
+    expect(r.loopState()).toMatchObject({ paced: true, loopTime: t1 })
     r.dispose()
   })
 })
