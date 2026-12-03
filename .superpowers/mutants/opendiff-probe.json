@@ -1,0 +1,236 @@
+[
+ {
+  "id": "probe-hold-noop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      loopsHeld = held\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-hold-loops",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "const still = reduced || pace.held || loopsHeld",
+  "replace": "const still = reduced || pace.held",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-update-skip",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!loopsHeld && controls.update(dt) && !turning) moving = true",
+  "replace": "if (false && controls.update(dt) && !turning) moving = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-update-held",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "if (!loopsHeld && controls.update(dt) && !turning) moving = true",
+  "replace": "if (controls.update(dt) && !turning) moving = true",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-bloom-noop",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "      if (bloom) bloom.enabled = on\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "probe-bloom-build",
+  "file": "src/renderer/src/world/engine/threeRenderer.ts",
+  "find": "    b.enabled = !bloomOff\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/threeRenderer.probe.test.ts"
+  ]
+ },
+ {
+  "id": "bd-noatt",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "(look.sizeAttenuation ? (cssHeight * 0.5) / z : 1)",
+  "replace": "1",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-inscribed",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "(pointAcross(look, h, pixelRatio, z) / 2) * Math.SQRT2]",
+  "replace": "(pointAcross(look, h, pixelRatio, z) / 2)]",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-near",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "if (z <= near || z >= far) continue",
+  "replace": "if (z >= far) continue",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-far",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "if (z <= near || z >= far) continue",
+  "replace": "if (z <= near) continue",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-count",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "i < Math.min(count, pos.count)",
+  "replace": "i < pos.count",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-matrix",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), m)\n        const z",
+  "replace": "toView(a.set(pos.getX(i), pos.getY(i), pos.getZ(i)), new THREE.Matrix4())\n        const z",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-segclip",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "        if (za < edge) a.lerp(b, (edge - za) / (zb - za))\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-box-all",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "      if (behind > 0) { geometry.all = true; return } // through the near plane: it may cover any pixel\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-instances",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "out.union(local.clone().applyMatrix4(m.premultiply(im.matrixWorld)))",
+  "replace": "out.union(local.clone().applyMatrix4(im.matrixWorld))",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "bd-sprite",
+  "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+  "find": "const r = Math.max(Math.abs(s.x), Math.abs(s.y)) * Math.SQRT1_2",
+  "replace": "const r = Math.max(Math.abs(s.x), Math.abs(s.y)) / 2",
+  "tests": [
+   "tests/renderer/world/backdropGeometry.test.ts"
+  ]
+ },
+ {
+  "id": "wp-disc-cover",
+  "file": "e2e/worldPixels.ts",
+  "find": "r = (r0 + margin) * scale + cover",
+  "replace": "r = (r0 + margin) * scale",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-line-margin",
+  "file": "e2e/worldPixels.ts",
+  "find": "    const r = margin * scale + cover\n",
+  "replace": "    const r = cover\n",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-box-margin",
+  "file": "e2e/worldPixels.ts",
+  "find": "const x0 = (Math.min(x0c, x1c) - margin) * scale",
+  "replace": "const x0 = Math.min(x0c, x1c) * scale",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-cap",
+  "file": "e2e/worldPixels.ts",
+  "find": "    const pick = found.slice(0, cap)\n",
+  "replace": "    const pick = found\n",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-ties",
+  "file": "e2e/worldPixels.ts",
+  "find": "found.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx)",
+  "replace": "found.sort((a, b) => a.d - b.d)",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-early",
+  "file": "e2e/worldPixels.ts",
+  "find": "if (found.length >= cap && kth() < k + 1) break",
+  "replace": "if (found.length >= cap) break",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-quadrant-cols",
+  "file": "e2e/worldPixels.ts",
+  "find": "if (k < qw) for (let dy = 0; dy <= Math.min(k - 1, qh - 1); dy++) look(k, dy)",
+  "replace": "for (let dy = 0; dy <= Math.min(k - 1, qh - 1); dy++) look(k, dy)",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-available",
+  "file": "e2e/worldPixels.ts",
+  "find": "if (mask[y * width + (right ? width - 1 - dx : dx)] === 0) available++",
+  "replace": "available++",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-excluded",
+  "file": "e2e/worldPixels.ts",
+  "find": "  return { excluded: excludedShare(mask), corners }",
+  "replace": "  return { excluded: 0, corners }",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ },
+ {
+  "id": "wp-quadrant-rows",
+  "file": "e2e/worldPixels.ts",
+  "find": "if (k < qh) for (let dx = 0; dx <= Math.min(k, qw - 1); dx++) look(dx, k)",
+  "replace": "for (let dx = 0; dx <= Math.min(k, qw - 1); dx++) look(dx, k)",
+  "tests": [
+   "tests/scripts/worldPixels.test.ts"
+  ]
+ }
+]

@@ -14,7 +14,7 @@ import { renderFallback } from './fallback2d'
 import { neighbours } from './interaction'
 import { buildSceneModel, DEFAULT_LAYERS, type LayerState } from './sceneModel'
 import type { SlabSignals } from './slabSignals'
-import { createThreeRenderer, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
+import { createThreeRenderer, type BackdropGeometry, type LoopState, type MotionState, type RenderFocus, type RenderPick, type RendererPerf, type SceneText, type ThreeRenderer } from './threeRenderer'
 import { frameStats, type FrameStats } from './frameSampler'
 import { createGovernor, type Governor } from './qualityGovernor'
 import type { TierName } from './tierBudget'
@@ -103,6 +103,15 @@ export interface WorldViewer {
    * capture of the canvas (an image of the city) asks for one first. Nothing in 2D.
    */
   requestFrame(): void
+  /**
+   * TEST ONLY (the e2e world probe, under its flag; no product path calls these): hold the looping motions and the
+   * opening turn (holdLoops), read their clock (loopState), draw without bloom (setBloom), and where the backdrop and
+   * the layers fall on the canvas (backdrop). See ThreeRenderer. Nothing in 2D (null).
+   */
+  holdLoops(held: boolean): void
+  loopState(): LoopState | null
+  setBloom(on: boolean): void
+  backdrop(): BackdropGeometry | null
   /** The frame times, as drawn().perf gives them, without the rest of drawn() (what the frame-rate readout reads). */
   perf(): WorldPerf
   /**
@@ -1265,6 +1274,14 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
     requestFrame() {
       if (!disposed) r3?.requestFrame()
     },
+    holdLoops(held) {
+      if (!disposed) r3?.holdLoops(held)
+    },
+    loopState: () => (disposed || !r3 ? null : r3.loopState()),
+    setBloom(on) {
+      if (!disposed) r3?.setBloom(on)
+    },
+    backdrop: () => (disposed || !r3 ? null : r3.backdrop()),
     perf: () => ({ ...(r3 ? r3.perf() : noPerf()), auto: quality === 'auto' }),
     setQuality(q) {
       if (disposed || q === quality) return
