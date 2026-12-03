@@ -611,6 +611,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.domElement.style.display = 'block'
   renderer.domElement.style.background = 'var(--world-bg)' // the theme's background until the first frame paints
+  renderer.domElement.style.opacity = '0' // E2E RED (never lands): the canvas at opacity 0
   renderer.info.autoReset = false // a frame's draw calls add up across the composer's passes; reset once a frame
   undo.push(() => { renderer.domElement.remove(); renderer.dispose(); renderer.forceContextLoss() }) // off the page first, whatever freeing it does
   host.appendChild(renderer.domElement)
