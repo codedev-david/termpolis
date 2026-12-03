@@ -156,7 +156,11 @@ export function createOnceLog(log: ((msg: string) => void) | undefined): (key: s
   }
 }
 
-const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+/** A failure's reason in words. Total: a value that cannot be put into words (String() throws on it, or reading its
+ *  message does) reads as a fixed text, so reporting a failure can never change the outcome of what failed. */
+const reasonOf = (e: unknown): string => {
+  try { return String(e instanceof Error ? e.message : e) } catch { return '[unprintable reason]' }
+}
 
 export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegistry {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
@@ -333,7 +337,7 @@ export function createCwdWatchTable(deps: {
 
   function inOrder<T>(cwd: string, op: () => Promise<T> | T): Promise<T> {
     const run = (tails.get(cwd) ?? Promise.resolve()).then(op)
-    const tail = run.then(() => undefined, () => undefined)
+    const tail = Promise.allSettled([run]).then(() => undefined) // settles either way: one failure never stops the cwd's queue
     tails.set(cwd, tail)
     void tail.then(() => { if (tails.get(cwd) === tail) tails.delete(cwd) })
     return run

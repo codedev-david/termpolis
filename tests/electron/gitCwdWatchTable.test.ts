@@ -157,15 +157,21 @@ describe('createCwdWatchTable', () => {
     expect(log.mock.calls).toEqual([['git watch: add /repo failed (busy)']])
   })
 
-  it('a request that rejects does not stop the next request for the same cwd', async () => {
-    // A thrown value that cannot even be put into words (String() throws on it) makes the report itself throw,
-    // so that unwatch rejects. Whatever it answers, the cwd's queue must go on: the next watch still runs.
-    const { t, registry } = table(async () => '/repo')
+  it('a reason that cannot be put into words is reported as a fixed text, and the request settles as it would unlogged', async () => {
+    // String() throws on an object with no prototype, and reading this Error's message throws: neither may turn a
+    // handled failure into a rejected request, and the cwd's next request still runs.
+    const { t, registry, log } = table(async () => '/repo')
     await t.watch('/c')
     registry.remove.mockImplementationOnce(() => { throw Object.create(null) })
-    await t.unwatch('/c').catch(() => 'rejected')
+    expect(await t.unwatch('/c'), 'answers the root, as with any remove failure').toBe('/repo')
+    expect(log.mock.calls).toEqual([['git watch: remove /repo failed ([unprintable reason])']])
+    const unreadable = new Error('x')
+    Object.defineProperty(unreadable, 'message', { get() { throw new Error('no message') } })
+    registry.add.mockImplementationOnce(() => { throw unreadable })
+    expect(await t.watch('/c'), 'answers null and holds nothing, as with any add failure').toBeNull()
+    expect(log.mock.calls[1]).toEqual(['git watch: add /repo failed ([unprintable reason])'])
     expect(await t.watch('/c'), 'the next request ran').toBe('/repo')
-    expect(registry.add).toHaveBeenCalledTimes(2)
+    expect(registry.add).toHaveBeenCalledTimes(3)
   })
 
   it('an empty cwd is not watched at all', async () => {
