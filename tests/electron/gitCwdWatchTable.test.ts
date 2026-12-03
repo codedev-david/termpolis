@@ -118,12 +118,23 @@ describe('createCwdWatchTable', () => {
     expect(registry.add.mock.calls).toEqual([['/repo']])
   })
 
-  it('a registry that throws fails that request only: the next one for the cwd still runs', async () => {
+  it('a registry that throws on add answers null and holds nothing: the next request for the cwd still runs', async () => {
     const { t, registry } = table(async () => '/repo')
     registry.add.mockImplementationOnce(() => { throw new Error('boom') })
-    await expect(t.watch('/c')).rejects.toThrow('boom')
+    expect(await t.watch('/c')).toBeNull()
     expect(await t.unwatch('/c'), 'the failed watch holds nothing').toBeNull()
+    expect(registry.remove).not.toHaveBeenCalled()
     expect(await t.watch('/c')).toBe('/repo')
+  })
+
+  it('a registry that throws on remove still lets the cwd go: unwatch answers, and the next watch holds it afresh', async () => {
+    const { t, registry } = table(async () => '/repo')
+    await t.watch('/c')
+    registry.remove.mockImplementationOnce(() => { throw new Error('boom') })
+    expect(await t.unwatch('/c')).toBe('/repo')
+    expect(await t.unwatch('/c'), 'nothing is held any more').toBeNull()
+    expect(await t.watch('/c')).toBe('/repo')
+    expect(registry.add).toHaveBeenCalledTimes(2)
   })
 
   it('an empty cwd is not watched at all', async () => {
