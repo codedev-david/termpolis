@@ -38,28 +38,27 @@ if (process.env.TERMPOLIS_CONSOLE_LIST_SERVE === '1') {
   } catch (e) {
     done(1)
   }
-  if (native) {
-    const say = (o) => process.stdout.write(JSON.stringify(o) + '\n')
-    say({ ready: true, self: process.pid })
-    let buf = ''
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (chunk) => {
-      buf += chunk
-      let i
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const [seq, pid] = buf.slice(0, i).trim().split(' ').map((s) => parseInt(s, 10))
-        buf = buf.slice(i + 1)
-        if (!Number.isInteger(seq)) continue
-        try {
-          say({ seq, self: process.pid, list: native.getConsoleProcessList(pid) })
-        } catch (e) {
-          say({ seq, error: String((e && e.message) || e) })
-        }
+  // done() does not return, so from here node-pty is loaded.
+  const say = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+  say({ ready: true, self: process.pid })
+  let buf = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    buf += chunk
+    let i
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const [seq, pid] = buf.slice(0, i).trim().split(' ').map((s) => parseInt(s, 10))
+      buf = buf.slice(i + 1)
+      if (!Number.isInteger(seq)) continue
+      try {
+        say({ seq, self: process.pid, list: native.getConsoleProcessList(pid) })
+      } catch (e) {
+        say({ seq, error: String((e && e.message) || e) })
       }
-    })
-    process.stdin.on('end', () => done(0))
-    process.stdin.on('error', () => done(0))
-  }
+    }
+  })
+  process.stdin.on('end', () => done(0))
+  process.stdin.on('error', () => done(0))
 } else {
   try {
     const pid = parseInt(process.argv[2], 10)
