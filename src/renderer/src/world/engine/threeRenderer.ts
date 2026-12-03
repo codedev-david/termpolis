@@ -3767,7 +3767,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const gl = renderer.getContext()
       const out = backdropOf(camera, [width, height], [gl.drawingBufferWidth, gl.drawingBufferHeight], renderer.getPixelRatio())
       for (const o of [grid, stars, dust]) o?.updateWorldMatrix(true, false)
-      if (grid?.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
+      if (grid?.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(GRID_CELL / 2, 0, GRID_CELL / 2))) /* E2E RED (never lands): the grid reported half a cell off */
       // The live materials and draw ranges: fitOverview rescales the stars, fitDust sets how many dust points are drawn.
       if (stars.visible) out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
       if (dust.visible) out.points(dustGeo.getAttribute('position'), dust.matrixWorld, dustMat, Math.min(dustGeo.drawRange.count, dustDrawn))
