@@ -359,6 +359,8 @@ import {
 } from '../fixtures/agentExitOutput'
 import { DEFAULT_KEYBINDINGS } from '../../src/renderer/src/lib/keybindings'
 import { MAX_RECORDING_MS, RECORDING_CAP_MESSAGE } from '../../src/renderer/src/hooks/useVoiceInput'
+import { resetAutoRelayForTests, setAutoRelayOn, AUTO_RELAY_KEY } from '../../src/renderer/src/lib/autoRelay'
+import { RELAY_FIRST_PROMPT } from '../../src/shared/relayLaunch'
 
 const defaultProps = {
   terminalId: 'term-1',
@@ -1582,42 +1584,6 @@ describe('TerminalPane', () => {
       delete (window as any).termpolis.onAgentFirstPrompt
     })
 
-    it('after a compaction it offers a fresh session; dismissing it types nothing', () => {
-      const feed = firstPromptFeed()
-      withClaudeTerminal(`${FLAGS} --model opus`)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('Fresh session')
-      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
-      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentFirstPrompt
-    })
-
-    it('Fresh session asks for a handoff note, quits Claude and starts the offered model on it', async () => {
-      vi.useFakeTimers()
-      const ID = 'mem-1762600000000-3-a1b2c3'
-      osSaysShellAlone(false, true)
-      exitPrints(`Saved the handoff as ${ID}`)
-      const feed = firstPromptFeed()
-      withClaudeTerminal(`${FLAGS} --model opus`)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      expect(screen.queryByTestId('model-reroute-chip')).toBeNull()
-      await vi.runAllTimersAsync()
-      const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
-      expect(sent[0]).toContain('handoff')
-      expect(sent[1]).toBe('\r')
-      expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} --model haiku "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
-      expect(mockSetMemoryNotice).toHaveBeenLastCalledWith(`Fresh session started from handoff ${ID}.`)
-      delete (window as any).termpolis.onAgentFirstPrompt
-      vi.useRealTimers()
-    })
-
     // v1.59.0: main offers a fresh session BEFORE compaction, once the depth curve says it pays.
     function depthFeed() {
       const feed: { send?: (p: { terminalId: string; messages: number; savingPct: number }) => void } = {}
@@ -1626,103 +1592,322 @@ describe('TerminalPane', () => {
     }
     const typeLine = (line: string) => { for (const ch of line) act(() => { mockOnDataCb?.(ch) }); act(() => { mockOnDataCb?.('\r') }) }
 
-    it('a long session gets a fresh-session offer naming the saving; dismissing it types nothing', () => {
+    // AUTORELAY (1.63.6): the fresh session starts by itself; the badge is status only. Main's relay calls are
+    // installed per test (relayApi), and the run belongs to the terminal (lib/autoRelay.ts), so it is reset after
+    // each one. A run that a test leaves waiting on a fake timer never resumes once the clock is put back.
+    const OLD = 'a1b2c3d4-0000-4000-8000-000000000001'
+    const NONCE = 'N0nce' + 'a'.repeat(27)
+    const CLEAN = { known: true, sessionId: OLD, context: 150_000, turnEnded: true, queued: 0, live: [], busy: false, firstCalls: [], lastCalls: [] }
+    const RELAY_CALLS = ['relayReady', 'relayBusy', 'relayPrepare', 'relayReceipt', 'relayCancel'] as const
+    function relayApi(over: Record<string, unknown> = {}) {
+      const api = {
+        relayReady: vi.fn(async (_accountId?: string) => ({ ok: true })),
+        relayBusy: vi.fn(async (_terminalId: string): Promise<unknown> => CLEAN),
+        relayPrepare: vi.fn(async (..._a: unknown[]) => ({ ok: true, nonce: NONCE, marker: 'END' })),
+        relayReceipt: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ state: 'begun', sessionId: 'new-session' })),
+        relayCancel: vi.fn(async (..._a: unknown[]) => {}),
+        ...over,
+      }
+      Object.assign((window as any).termpolis, api)
+      return api
+    }
+    afterEach(() => {
+      for (const k of RELAY_CALLS) delete (window as any).termpolis[k]
+      delete (window as any).termpolis.onAgentFirstPrompt
+      delete (window as any).termpolis.onAgentDepthOffer
+      resetAutoRelayForTests()
+      localStorage.removeItem(AUTO_RELAY_KEY)
+    })
+    // Lets the relay's awaited calls run, with the clock held or moved on by `ms`.
+    const tick = (ms = 0) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+    })
+    const runAll = () => act(async () => { await vi.runAllTimersAsync() })
+    const relayText = () => screen.getByTestId('model-relay-text').textContent
+    const relayPhase = () => screen.getByTestId('model-relay-chip').getAttribute('data-phase')
+    const sentData = () => mockWriteToTerminal.mock.calls.map((c) => c[1] as string)
+    const PASTE = '\x1b[200~'
+    const nonceLine = (head: string) => `TERMPOLIS_RELAY_NONCE=${NONCE} ${head} "${RELAY_FIRST_PROMPT}"\r`
+
+    it('after a compaction the fresh session counts down from 10 s, and Not now stops it with nothing typed', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const feed = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      await tick()
+      expect(relayPhase()).toBe('countdown')
+      expect(relayText()).toBe('Compacted. Fresh session in 10 s.')
+      expect(screen.getByTestId('model-reroute-chip').textContent).toContain('Continue on Haiku?')
+      expect(api.relayReady).toHaveBeenCalledWith(undefined)
+      expect(screen.queryByTestId('model-relay-dismiss')).toBeNull()
+      await tick(1_000)
+      expect(relayText()).toBe('Compacted. Fresh session in 9 s.')
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('a long session relays by itself: the note by id, Claude quit, the new session started with the nonce, then Go back', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-3-a1b2c3'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
       const feed = depthFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ terminalId: 'other', messages: 120, savingPct: 55 }))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
       act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      const chip = screen.getByTestId('model-relay-chip')
-      expect(chip.textContent).toContain('Long session. A fresh one saves 55% a turn.')
-      expect(chip.getAttribute('title')).toContain('about 55% less per turn')
+      await tick()
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session in 10 s.')
+      await runAll()
+      const sent = sentData()
+      expect(sent[0].startsWith(PASTE)).toBe(true)
+      expect(sent[0]).toContain('memory_write')
+      expect(sent[1]).toBe('\r')
+      const presses = sent.slice(2, -1)
+      expect(presses.length).toBeGreaterThanOrEqual(1)
+      expect(presses.length).toBeLessThanOrEqual(3)
+      expect(presses.every((s) => s === '\x03')).toBe(true)
+      expect(sent[sent.length - 1]).toBe(nonceLine(`${FLAGS} --model opus`))
+      expect(api.relayPrepare).toHaveBeenCalledWith('term-1', ID, OLD, expect.any(Number))
+      expect(api.relayReceipt).toHaveBeenCalledWith('term-1', NONCE)
+      expect(api.relayCancel).not.toHaveBeenCalled()
+      expect(relayPhase()).toBe('done')
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(screen.queryByTestId('model-relay-retry')).toBeNull()
+      // Go back quits the fresh session the same way and resumes the old one on the model the relay used.
+      mockWriteToTerminal.mockClear()
+      fireEvent.click(screen.getByTestId('model-relay-goback'))
+      await runAll()
+      const back = sentData()
+      expect(back.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(back[back.length - 1]).toBe(`${FLAGS} --model opus --resume ${OLD}\r`)
+      expect(relayText()).toBe('Back on the old session.')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      // the same saving again (a nested `claude -p` reset main's count) stays closed
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      // a deeper band brings it back with the bigger saving
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 210, savingPct: 68 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 68%')
-      expect(mockWriteToTerminal).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentDepthOffer
     })
 
-    it('the compaction offer keeps its own wording', () => {
-      const feed = firstPromptFeed()
-      withClaudeTerminal(`${FLAGS} --model opus`)
-      render(<TerminalPane {...defaultProps} />)
-      act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
-      const chip = screen.getByTestId('model-relay-chip')
-      expect(chip.textContent).toContain('Compacted.')
-      expect(chip.getAttribute('title')).toContain('just compacted')
-      delete (window as any).termpolis.onAgentFirstPrompt
-    })
-
-    it('a Claude typed by hand gets the offer, and the fresh session keeps the flags it was started with', async () => {
-      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+    it('with Automatic fresh session off the badge only says what a fresh session saves, and closing it keeps that band closed', async () => {
       vi.useFakeTimers()
-      const ID = 'mem-1762600000000-4-d4e5f6'
-      osSaysShellAlone(false, true)
-      exitPrints(`Saved the handoff as ${ID}`)
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
-      const feed = depthFeed()
-      withClaudeTerminal(undefined)
-      render(<TerminalPane {...defaultProps} />)
-      // nothing typed that starts Claude: no offer
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      typeLine(FLAGS)
-      typeLine('fix the flaky test')
-      typeLine('claude keeps timing out, why?')
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 130, savingPct: 55 }))
-      mockWriteToTerminal.mockClear()
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      await vi.runAllTimersAsync()
-      const sent = mockWriteToTerminal.mock.calls.map((c) => c[1])
-      expect(sent[0]).toContain('handoff')
-      expect(sent.slice(2, 5)).toEqual(['\x03', '\x03', '\x03'])
-      expect(sent[5]).toBe(`${FLAGS} "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
-      delete (window as any).termpolis.onAgentDepthOffer
-      vi.useRealTimers()
-    })
-
-    it('a Claude started with an inline account prefix gets no offer: a retyped claude would start on another account', async () => {
-      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
-      const feed = depthFeed()
-      withClaudeTerminal(undefined)
-      render(<TerminalPane {...defaultProps} />)
-      typeLine(FLAGS)
-      typeLine('CLAUDE_CONFIG_DIR=~/.claude-work claude')
-      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
-      delete (window as any).termpolis.onAgentDepthOffer
-    })
-
-    it('a compaction or a fresh session reopens a closed depth offer', async () => {
-      vi.useFakeTimers()
-      osSaysShellAlone(false, true)
-      exitPrints(null)
+      setAutoRelayOn(false)
+      const api = relayApi()
       const depth = depthFeed()
       const first = firstPromptFeed()
       withClaudeTerminal(`${FLAGS} --model opus`)
       render(<TerminalPane {...defaultProps} />)
       act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(relayPhase()).toBe('off')
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Automatic fresh session is off (Settings ▸ Token Savings).')
+      expect(screen.queryByTestId('model-relay-notnow')).toBeNull()
+      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // the same saving again (a nested `claude -p` reset main's count) stays closed
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // a deeper band brings it back with the bigger saving
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 210, savingPct: 68 }))
+      expect(relayText()).toContain('saves 68% a turn')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
       act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
+      await tick(60_000)
+      expect(api.relayReady).not.toHaveBeenCalled()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('without the relay calls in this version the badge says there is no automatic fresh session', () => {
+      const feed = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      expect(relayPhase()).toBe('not-ready')
+      expect(relayText()).toBe('No automatic fresh session. This version of Termpolis has no automatic fresh session.')
       fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+    })
+
+    it('a Claude typed by hand relays too, waiting while you type, and the fresh session keeps the flags it was started with', async () => {
+      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-4-d4e5f6'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
+      try {
+        const feed = depthFeed()
+        withClaudeTerminal(undefined)
+        render(<TerminalPane {...defaultProps} />)
+        // nothing typed that starts Claude: no offer
+        act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+        expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+        typeLine(FLAGS)
+        typeLine('fix the flaky test')
+        typeLine('claude keeps timing out, why?')
+        mockWriteToTerminal.mockClear()
+        act(() => feed.send?.({ terminalId: 'term-1', messages: 130, savingPct: 55 }))
+        await tick()
+        expect(relayPhase()).toBe('waiting')
+        expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session waiting while you type.')
+        expect(screen.getByTestId('model-relay-notnow')).toBeTruthy()
+        await runAll()
+        const sent = sentData()
+        expect(sent[0].startsWith(PASTE)).toBe(true)
+        expect(sent[sent.length - 1]).toBe(nonceLine(FLAGS))
+        // A Claude started by hand runs on the default profile: no account is named.
+        expect(api.relayReady).toHaveBeenCalledWith(undefined)
+        expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
+    })
+
+    it('a Claude started with an inline account prefix gets no fresh session: a retyped claude would start on another account', async () => {
+      const { useAgentDetection } = await import('../../src/renderer/src/hooks/useAgentDetection')
+      const api = relayApi()
+      ;(useAgentDetection as any).mockReturnValue({ detectedAgent: { name: 'Claude Code', icon: 'fa-solid fa-robot', color: '#D97706' } })
+      try {
+        const feed = depthFeed()
+        withClaudeTerminal(undefined)
+        render(<TerminalPane {...defaultProps} />)
+        typeLine(FLAGS)
+        typeLine('CLAUDE_CONFIG_DIR=~/.claude-work claude')
+        act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+        expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+        expect(api.relayReady).not.toHaveBeenCalled()
+      } finally {
+        ;(useAgentDetection as any).mockReturnValue({ detectedAgent: null })
+      }
+    })
+
+    it.each([['swarm', { isSwarm: true }], ['conductor', { isConductor: true }]])('a %s pane never relays', (_kind, flag) => {
+      const api = relayApi()
+      const depth = depthFeed()
+      const first = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: `${FLAGS} --model opus`, ...flag }] })
+      render(<TerminalPane {...defaultProps} />)
       act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 55%')
-      fireEvent.click(screen.getByTestId('model-relay-start'))
-      await vi.runAllTimersAsync()
+      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(api.relayReady).not.toHaveBeenCalled()
+    })
+
+    it('a key in the pane during the countdown cancels it, and Claude is never asked for a note', async () => {
+      vi.useFakeTimers()
+      const api = relayApi()
+      const feed = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session in 10 s.')
+      await tick(1_000)
+      await tick(1_000)
+      await tick(1_000)
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session in 7 s.')
+      // xterm's own replies (focus, a cursor report) are not keys
+      act(() => { mockOnDataCb?.('\x1b[I'); mockOnDataCb?.('\x1b[12;40R') })
+      await tick(1_000)
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session in 6 s.')
+      act(() => { mockOnDataCb?.('x') })
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      await tick(60_000)
+      expect(sentData().some((s) => s.startsWith(PASTE))).toBe(false)
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+      // the cancelled band stays closed
+      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+    })
+
+    it('background work holds the relay at "waiting for background work", with Not now, and nothing is typed', async () => {
+      vi.useFakeTimers()
+      const api = relayApi({ relayBusy: vi.fn(async () => ({ ...CLEAN, live: [{ kind: 'shell', id: 'b1' }], busy: true })) })
+      const feed = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(relayPhase()).toBe('waiting')
+      expect(relayText()).toBe('Long session: a fresh one saves 55% a turn. Fresh session waiting for background work to finish.')
+      for (let i = 0; i < 3; i++) await tick(3_000)
+      expect(relayPhase()).toBe('waiting')
+      expect(api.relayBusy.mock.calls.length).toBeGreaterThanOrEqual(4)
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(3_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      expect(mockWriteToTerminal).not.toHaveBeenCalled()
+      expect(api.relayPrepare).not.toHaveBeenCalled()
+    })
+
+    it('a new session that never takes the note fails with a plain reason, Retry and Go back; Retry launches again from the same note', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-5-0a0b0c'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi({ relayReceipt: vi.fn(async (): Promise<unknown> => ({ state: 'waiting' })) })
+      const feed = depthFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await runAll()
+      expect(relayPhase()).toBe('failed')
+      expect(relayText()).toBe(`The new session didn't ask for the handoff note (its memory hook didn't run). Go back resumes the old session; Retry starts a fresh one from the same note (${ID}).`)
+      expect(api.relayCancel).toHaveBeenCalledWith('term-1', 'receipt-waiting')
+      expect(screen.getByTestId('model-relay-goback')).toBeTruthy()
+      // Retry: no countdown, no new note; quit the session that didn't take it and launch again with a new nonce.
+      api.relayReceipt.mockImplementation(async () => ({ state: 'begun', sessionId: 'new-session' }))
+      mockWriteToTerminal.mockClear()
+      fireEvent.click(screen.getByTestId('model-relay-retry'))
+      await runAll()
+      const sent = sentData()
+      expect(sent.some((s) => s.startsWith(PASTE))).toBe(false)
+      expect(sent.slice(0, -1).every((s) => s === '\x03')).toBe(true)
+      expect(sent[sent.length - 1]).toBe(nonceLine(`${FLAGS} --model opus`))
+      expect(api.relayPrepare.mock.calls.map((c) => c.slice(0, 3))).toEqual([['term-1', ID, OLD], ['term-1', ID, OLD]])
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+    })
+
+    it('a compaction reopens a band Not now closed, and a fresh session counts its bands from zero', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-6-abcdef'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      const api = relayApi()
+      const depth = depthFeed()
+      const first = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
       act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
-      expect(screen.getByTestId('model-relay-chip').textContent).toContain('saves 55%')
-      delete (window as any).termpolis.onAgentDepthOffer
-      delete (window as any).termpolis.onAgentFirstPrompt
-      vi.useRealTimers()
+      await tick()
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // the compaction's own offer, then its Not now: the depth band is open again
+      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      await tick()
+      fireEvent.click(screen.getByTestId('model-relay-notnow'))
+      await tick(1_000)
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await runAll()
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      // the new session reaches the first band: offered again
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(relayPhase()).toBe('countdown')
+      expect(api.relayReady).toHaveBeenCalledTimes(4)
     })
 
     it('no depth offer reaches a pane that is not running Claude', () => {
@@ -1732,16 +1917,14 @@ describe('TerminalPane', () => {
       act(() => feed.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
       expect((window as any).termpolis.onAgentDepthOffer).not.toHaveBeenCalled()
-      delete (window as any).termpolis.onAgentDepthOffer
     })
 
-    it('a terminal where nothing started Claude gets no fresh-session offer', () => {
+    it('a terminal where nothing started Claude gets no fresh session', () => {
       const feed = firstPromptFeed()
       withClaudeTerminal(undefined)
       render(<TerminalPane {...defaultProps} />)
       act(() => feed.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
       expect(screen.queryByTestId('model-relay-chip')).toBeNull()
-      delete (window as any).termpolis.onAgentFirstPrompt
     })
 
     it('up click records a misroute and switches through the picker', async () => {

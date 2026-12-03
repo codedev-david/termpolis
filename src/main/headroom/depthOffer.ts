@@ -3,8 +3,8 @@
  *
  * The depth curve (sessionDepth.ts) measures what this user's own requests cost per turn at each
  * conversation length. Once a terminal's conversation is deep enough that a fresh session would
- * cost at least OFFER_MIN_SAVING_PCT less per turn, the pane offers the same Fresh session button
- * it shows after a compaction. Waiting for the compaction means paying the dearest turns first.
+ * cost at least OFFER_MIN_SAVING_PCT less per turn, the pane starts the same automatic fresh session
+ * (AUTORELAY, 1.63.6) it starts after a compaction. Waiting for the compaction means paying the dearest turns first.
  *
  * One offer per band: the pane hears about a terminal once when it reaches a band worth offering,
  * and again only when it reaches a deeper one, so dismissing the offer quiets it until the saving

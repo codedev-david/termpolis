@@ -17,13 +17,12 @@
 import { createHash, randomBytes } from 'crypto'
 import { promises as fsp } from 'fs'
 import { join } from 'path'
+import { RELAY_NOTE_MAX_CHARS } from '../shared/relayLaunch'
 
-/** The longest note the new session is given whole (about 3k tokens). */
-export const RELAY_NOTE_MAX_CHARS = 12_000
+export { RELAY_NOTE_MAX_CHARS, RELAY_FIRST_PROMPT } from '../shared/relayLaunch'
+
 /** How long a pending handoff waits for its session. */
 export const PENDING_TTL_MS = 5 * 60_000
-/** The new session's first prompt: fixed, with no id and no quoting, so a turn starts on the note. */
-export const RELAY_FIRST_PROMPT = 'Carry on from the handoff note Termpolis loaded at session start, beginning with its next step.'
 
 export interface PendingHandoff {
   terminalId: string

@@ -3,9 +3,13 @@
 //
 // The running agent writes a handoff note into Termpolis memory and replies with its id. Then the
 // agent is quit the same way the model picker quits it (Ctrl+C x3, then the OS says only the shell
-// is left), and a new session starts on the chosen model, told to read that note first. Nothing is
-// timed by a fixed sleep: the id is polled for until a deadline, and the quit waits on shellAlone.
-// If no id appears, nothing is quit: the agent keeps running and the caller says why.
+// is left), and a new session starts on the chosen model. Nothing is timed by a fixed sleep: the id
+// is polled for until a deadline, and the quit waits on shellAlone. If no id appears, nothing is
+// quit: the agent keeps running and the caller says why.
+//
+// AUTORELAY (1.63.6): the new session is never told an id to search for. Main keeps the note pending under a
+// nonce; the launch line puts that nonce in the new process's environment (shared/relayLaunch.ts), Termpolis's
+// memory hook claims the note at SessionStart, and the first prompt is a fixed sentence (RELAY_FIRST_PROMPT).
 
 import { waitForExit, PROMPT_SETTLE_MS } from '../../../shared/agentExit'
 import { agentCommandIn, agentOfLaunch, carriedLaunchArgs } from '../../../shared/launchCarry'
@@ -13,9 +17,14 @@ import type { ClaudeModelWord } from '../../../shared/taskRouter'
 import { relaunchCommandFor, type ModelCatalog } from './modelCatalog'
 import { QUIT_PRESSES, QUIT_PRESS_GAP_MS, type RelaunchIO } from './modelRelaunch'
 import { stripAnsi } from './exportTerminal'
+import { relayNonceLine, RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../../shared/relayLaunch'
+import type { ShellFamily } from '../../../shared/agentAccounts'
 
 export const HANDOFF_PROMPT =
   'Write a handoff for a fresh session with memory_write: goal, done, next step, files, open questions. Reply only with its id.'
+/** Asked once when the note was over the limit: main never cuts a note short. */
+export const SHORTEN_PROMPT =
+  `That handoff is longer than ${RELAY_NOTE_MAX_CHARS} characters. Write a shorter one with memory_write, keeping the next step and the files, and reply only with its id.`
 /** How long the agent gets to write the note and print its id. */
 export const HANDOFF_WAIT_MS = 120_000
 export const HANDOFF_POLL_MS = 1_000
@@ -38,14 +47,28 @@ export function handoffIdFrom(text: string | null): string | null {
   return all ? all[all.length - 1] : null
 }
 
-/** The new session's line: the agent's carried flags, the model when one is known, and the first prompt. */
-export function relayLaunchLine(model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand: string | null | undefined, id: string): string {
+/** Which relay a launch belongs to: main's nonce, and the shell family its line is typed for. */
+export interface RelayTicket { nonce: string; family: ShellFamily }
+
+/** The new session's line: the nonce in its environment, the agent's carried flags, the model when one is known, and
+ *  the fixed first prompt. '' when it can't be typed here. */
+export function relayLaunchLine(model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand: string | null | undefined, ticket: RelayTicket): string {
   const head = model
     ? relaunchCommandFor('claude', model, catalog, launchCommand, { kind: 'none' })
     : ['claude', ...carriedLaunchArgs('claude', launchCommand)].join(' ')
   if (!head) return ''
   // No quotes, $, ` or ! inside: the same text is safe in bash, PowerShell and cmd.
-  return `${head} "Continue from handoff ${id}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`
+  return relayNonceLine(ticket.family, ticket.nonce, `${head} "${RELAY_FIRST_PROMPT}"`) ?? ''
+}
+
+const SESSION_ID = /^[\w-]{1,128}$/
+
+/** Go back: the old session resumed with the flags Claude was started with, on the model the relay used when one is
+ *  known. '' for an id that can't be typed, or a model that isn't offered. */
+export function resumeLine(launchCommand: string | null | undefined, oldSessionId: string, model: ClaudeModelWord | null = null, catalog: ModelCatalog | null = null): string {
+  if (!SESSION_ID.test(oldSessionId)) return ''
+  if (model) return relaunchCommandFor('claude', model, catalog, launchCommand, { kind: 'id', id: oldSessionId })
+  return ['claude', ...carriedLaunchArgs('claude', launchCommand), '--resume', oldSessionId].join(' ')
 }
 
 /**
@@ -78,14 +101,14 @@ const BUSY_REASON = (id: string) =>
   `Claude has background work running, so it was not quit; the handoff is saved as ${id}.`
 
 /** Phase 1: ask for the handoff and wait for its id. Nothing is quit here. */
-export async function requestHandoff(io: RelayIO): Promise<RelayResult> {
+export async function requestHandoff(io: RelayIO, prompt: string = HANDOFF_PROMPT): Promise<RelayResult> {
   const now = io.now ?? Date.now
   let mark: number | null = null
   try { mark = io.outputMark ? await io.outputMark() : null } catch { mark = null }
   // Without a mark, every id still in the buffer would count, and an older memory id could be
   // taken for the handoff and this session quit on it.
   if (mark === null) return { started: false, reason: "Termpolis couldn't mark this terminal's output, so nothing was restarted; this session keeps running." }
-  io.write(`${BP_START}${HANDOFF_PROMPT}${BP_END}`)
+  io.write(`${BP_START}${prompt}${BP_END}`)
   await io.sleep(RELAY_SUBMIT_SETTLE_MS)
   io.write('\r')
   const deadline = now() + HANDOFF_WAIT_MS
@@ -105,20 +128,16 @@ async function read<T>(f: (() => Promise<T>) | undefined): Promise<T | null> {
 }
 
 /**
- * Phase 2: quit the agent and start the new session on the handoff.
- *
- * Quit method (AUTORELAY, measured on Claude Code 2.1.335 through a real ConPTY): nothing is pressed while
- * Claude has background work open, because the press that would exit then opens "Background work is
+ * Quit Claude in this pane (AUTORELAY, measured on Claude Code 2.1.335 through a real ConPTY): nothing is pressed
+ * while Claude has background work open, because the press that would exit then opens "Background work is
  * running · 1. Exit and stop tasks 2. Stay" and Claude never exits. Otherwise Ctrl+C is pressed until the OS
  * says only the shell is left, at most three times 400 ms apart (two exit an idle prompt; a turn still
  * finishing takes three). If Claude has not exited within the ceiling, or the dialog shows anyway (work that
  * started after the check), Esc answers it with Stay, nothing else is typed, and the session keeps running.
  * Enter is never pressed there: it would stop the user's tasks.
  */
-export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand?: string | null): Promise<RelayResult> {
-  const line = relayLaunchLine(model, catalog, launchCommand, id)
-  if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved as ${id}.` }
-  if ((await read(io.backgroundWork)) !== false) return { started: false, reason: BUSY_REASON(id) }
+export async function quitClaude(io: RelayIO): Promise<'exited' | 'busy' | 'stuck'> {
+  if ((await read(io.backgroundWork)) !== false) return 'busy'
   const mark = await read(io.outputMark)
   const dialogShown = async (): Promise<boolean> =>
     mark !== null && BACKGROUND_DIALOG.test((await read(io.outputSince ? () => io.outputSince!(mark) : undefined)) ?? '')
@@ -132,12 +151,32 @@ export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeMo
     io.write('\x03')
   }
   if (!exited && !(await dialogShown())) exited = await waitForExit(io, true)
-  if (!exited) {
-    // Stay: the one answer to Claude's exit dialog that keeps the user's work. Harmless at a plain prompt.
-    io.write(ESC)
-    return { started: false, reason: (await dialogShown()) ? BUSY_REASON(id) : `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
-  }
+  if (exited) return 'exited'
+  // Stay: the one answer to Claude's exit dialog that keeps the user's work. Harmless at a plain prompt.
+  io.write(ESC)
+  return (await dialogShown()) ? 'busy' : 'stuck'
+}
+
+/** Phase 2: quit the agent and start the new session on the handoff, with the relay's nonce in its environment. */
+export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand: string | null | undefined, ticket: RelayTicket): Promise<RelayResult> {
+  const line = relayLaunchLine(model, catalog, launchCommand, ticket)
+  if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved as ${id}.` }
+  const quit = await quitClaude(io)
+  if (quit === 'busy') return { started: false, reason: BUSY_REASON(id) }
+  if (quit === 'stuck') return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
   await io.sleep(PROMPT_SETTLE_MS)
   io.write(`${line}\r`)
   return { started: true, id }
+}
+
+/** Go back: quit the fresh session the same way and resume the old one. */
+export async function resumeOld(io: RelayIO, launchCommand: string | null | undefined, oldSessionId: string, model: ClaudeModelWord | null = null, catalog: ModelCatalog | null = null): Promise<{ started: true } | { started: false; reason: string }> {
+  const line = resumeLine(launchCommand, oldSessionId, model, catalog)
+  if (!line) return { started: false, reason: "That session id can't be typed here, so nothing was quit." }
+  const quit = await quitClaude(io)
+  if (quit === 'busy') return { started: false, reason: 'The fresh session has background work running, so it was not quit. Try Go back again when it is idle.' }
+  if (quit === 'stuck') return { started: false, reason: 'The fresh session did not quit, so nothing was typed.' }
+  await io.sleep(PROMPT_SETTLE_MS)
+  io.write(`${line}\r`)
+  return { started: true }
 }
