@@ -54,6 +54,8 @@ test.beforeAll(async () => {
   userData = process.platform === 'darwin' ? path.join(root, 'Library', 'Application Support', 'termpolis') : path.join(root, 'termpolis')
   fs.mkdirSync(userData, { recursive: true })
   agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-relay-home-'))
+  // Claude Code is installed in this home: Agent Integration connects only an agent whose config folder exists.
+  fs.mkdirSync(path.join(agentHome, '.claude'), { recursive: true })
   relayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-relay-runs-'))
   fs.writeFileSync(path.join(userData, 'session.json'), JSON.stringify({
     terminals: [], workspaces: [], viewMode: 'tabs',
