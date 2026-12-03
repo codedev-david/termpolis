@@ -124,6 +124,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const w = window as unknown as EchoWin
     const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0 }
     w.__typeEcho = s
+    ;(window as unknown as { __wxdiag?: unknown[][] }).__wxdiag = []
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
       s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
@@ -180,6 +181,25 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd }
   })
   await keyDump('done')
+  // DIAG ONLY (WINECHO rep 2): the per-key timeline, in parts of at most 3000 chars, one console line each.
+  {
+    const rep = test.info().repeatEachIndex
+    const d = await page.evaluate(() => {
+      const w = window as unknown as EchoWin & { __wxdiag?: unknown[][] }
+      const s = w.__typeEcho!
+      const ev = w.__wxdiag ?? []
+      w.__wxdiag = undefined
+      const r1 = (x: number): number => Math.round(x * 100) / 100
+      return JSON.stringify({
+        keys: s.keys, t0: r1(s.t0), remountAt: Number.isNaN(s.remountAt) ? null : r1(s.remountAt),
+        renderer: document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom',
+        down: s.down.map(r1), taken: s.taken.map(r1), echo: s.echo.map(r1),
+        ev: ev.map((e) => e.map((x, i) => (i === 1 && typeof x === 'number' ? r1(x) : x))),
+      })
+    })
+    const n = Math.ceil(d.length / 3000)
+    for (let i = 0; i < n; i++) console.log(`[WXDIAG] rep${rep} ${i + 1}/${n} ${d.slice(i * 3000, (i + 1) * 3000)}`)
+  }
   await page.keyboard.press('Enter')
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 

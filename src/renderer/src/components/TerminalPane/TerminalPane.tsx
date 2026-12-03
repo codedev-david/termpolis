@@ -267,6 +267,13 @@ interface LiveTerminal {
 }
 const liveTerminals = new Map<string, LiveTerminal>()
 
+// DIAG ONLY (WINECHO rep 2): appends [kind, performance.now(), ...] to window.__wxdiag when an e2e spec set it.
+function wxd(...ev: unknown[]): void {
+  const sink = typeof window !== 'undefined' ? (window as unknown as { __wxdiag?: unknown[][] }).__wxdiag : undefined
+  if (sink) sink.push([ev[0], performance.now(), ...ev.slice(1)])
+}
+let wxdMount = 0
+
 /** With no id, answer for the terminal the user is actually looking at. In tab mode the
  *  inactive panes stay mounted with `visibility: hidden` (and `content-visibility: hidden`,
  *  paneHiding.ts), so "the first one" and "the one on screen" are different terminals and only
@@ -1359,6 +1366,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // a live pane has taken it over.
     terminalOwners.set(term, mountToken)
     liveTerminals.set(terminalId, { term, container: containerRef.current })
+    const wxdM = ++wxdMount
+    wxd('M', terminalId, wxdM)
+    term.onWriteParsed(() => {
+      if (!(window as unknown as { __wxdiag?: unknown }).__wxdiag) return
+      wxd('D', terminalId, wxdM, readCursorPrefix(terminalId))
+    })
+    term.onRender((e) => { wxd('R', terminalId, wxdM, e.start, e.end) })
 
     onTerminalReady?.(term)
 
@@ -1694,6 +1708,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       // not the user's input, and not news to the app. Dropped before it is forwarded or recorded.
       if (historyParses.count > 0 && data === FOCUS_OUT) return
       nudge.data(data)
+      wxd('I', terminalId, data)
       // Pass data to PTY
       echo.write(data)
       throttledWrite.typed(data) // a key is going in: the write scheduler serves this terminal first
@@ -1758,6 +1773,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
         // Rest args: xterm gets exactly the arguments it got before (the throttle path passes no callback).
         write: (...args: [data: string, cb?: () => void]) => {
           nudge.beforeWrite(args[0])
+          wxd('W', terminalId, args[0].length)
           term.write(...args)
         },
       },
@@ -1771,7 +1787,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     // write queue rather than through the throttle: if the replay then has to be laid in behind
     // it (landReplay), nothing can still be sitting in the throttle to land after the replay.
     const toXterm = (data: string): void => {
-      if (replayPending) term.write(data)
+      if (replayPending) { wxd('W', terminalId, data.length, 'direct'); term.write(data) }
       else throttledWrite(data)
     }
 
@@ -1913,6 +1929,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
 
     outputHandler = (id, data, end) => {
       if (id !== terminalId) return
+      wxd('P', terminalId, data.length, data)
       echo.received(data.length)
       // Output that beat this mount's replay reply: note where it ends in the stream, so
       // landReplay can tell whether the replay already holds it.
