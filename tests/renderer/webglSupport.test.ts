@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { anyWebglNow, askAnyWebglAgain, askHardwareWebgl, asksInWorker, forgetHardwareWebgl, HARDWARE_WEBGL_DEADLINE_MS, hardwareWebglNow, hasHardwareWebgl, probeRenderer, probeWebgl, resetHardwareWebglForTests, warmHardwareWebgl, watchAnyWebgl, watchHardwareWebgl, WEBGL_GIVE_UP_MS } from '../../src/renderer/src/lib/webglSupport'
+import { anyWebglAnswer, anyWebglNow, askAnyWebglAgain, askHardwareWebgl, asksInWorker, forgetHardwareWebgl, HARDWARE_WEBGL_DEADLINE_MS, hardwareWebglNow, hasHardwareWebgl, probeRenderer, probeWebgl, resetHardwareWebglForTests, warmHardwareWebgl, watchAnyWebgl, watchHardwareWebgl, WEBGL_GIVE_UP_MS } from '../../src/renderer/src/lib/webglSupport'
 
 /**
  * Builds a fake WebGL2 context. `loseContext` is the assertion target for the leak fix:
@@ -490,6 +490,22 @@ describe("the World's question", () => {
     expect(seen).toEqual([true])
     expect(anyWebglNow()).toBe(true)
     expect(hardwareWebglNow()).toBe(false)
+  })
+
+  it('anyWebglAnswer gives the answer and when it came (e2e, OF-8); a lost context forgets both', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1234.5)
+    expect(anyWebglAnswer()).toEqual({ any: null, atMs: null })
+    warmHardwareWebgl(FakeWorker as unknown as new () => Worker)
+    expect(anyWebglAnswer()).toEqual({ any: null, atMs: null })
+    now.mockReturnValue(4321)
+    FakeWorker.made[0].answer({ renderer: null, any: true })
+    expect(anyWebglAnswer()).toEqual({ any: true, atMs: 4321 })
+    forgetHardwareWebgl()
+    expect(anyWebglAnswer()).toEqual({ any: null, atMs: null })
+    anyWebglNow()
+    now.mockReturnValue(9000)
+    FakeWorker.made[1].answer({ renderer: null, any: false })
+    expect(anyWebglAnswer()).toEqual({ any: false, atMs: 9000 })
   })
 })
 
