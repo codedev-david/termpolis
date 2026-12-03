@@ -1,0 +1,46 @@
+[
+  {
+    "id": "ask-not-ready-to-background",
+    "file": "src/main/procClient.ts",
+    "find": "const ch = channels[procRouteOf(req)]",
+    "replace": "const ch = procRouteOf(req) === 'ask' && channels.ask.pending.size > 0 ? channels.background : channels[procRouteOf(req)]",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts",
+      "-t",
+      "while the ask host is still starting"
+    ]
+  },
+  {
+    "id": "ask-not-ready-in-process",
+    "file": "src/main/procClient.ts",
+    "find": "  const t = ensureTransport(ch)\n  if (!t) {",
+    "replace": "  const t = ch.role === 'ask' && ch.pending.size > 0 ? null : ensureTransport(ch)\n  if (!t) {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts",
+      "-t",
+      "while the ask host is still starting"
+    ]
+  },
+  {
+    "id": "ask-not-ready-fails",
+    "file": "src/main/procClient.ts",
+    "find": "  const t = ensureTransport(ch)\n  if (!t) {",
+    "replace": "  if (ch.role === 'ask' && ch.pending.size > 0) throw new Error('ask host not ready')\n  const t = ensureTransport(ch)\n  if (!t) {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts",
+      "-t",
+      "while the ask host is still starting"
+    ]
+  },
+  {
+    "id": "ask-not-forked-to-background",
+    "file": "src/main/procClient.ts",
+    "find": "const ch = channels[procRouteOf(req)]",
+    "replace": "const ch = procRouteOf(req) === 'ask' && channels.ask.transport === null ? channels.background : channels[procRouteOf(req)]",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts",
+      "-t",
+      "before the window has loaded"
+    ]
+  }
+]
