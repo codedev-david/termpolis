@@ -26,7 +26,7 @@ import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, S
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
-import { backdropOf, layerBox, type BackdropGeometry } from './backdropGeometry'
+import { backdropOf, type BackdropGeometry } from './backdropGeometry'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -193,7 +193,7 @@ export interface ThreeRenderer {
   loopState(): LoopState
   /** TEST ONLY: the next frames are drawn with the tier's bloom (true) or without it (false); the composer's other passes run. */
   setBloom(on: boolean): void
-  /** TEST ONLY: where the frame's backdrop (ground grid, stars, dust) and its layers' boxes fall on the canvas, in CSS pixels. */
+  /** TEST ONLY: where the frame's backdrop (ground grid, stars, dust) and a box for each object of its layers that three draws fall on the canvas, in CSS pixels. */
   backdrop(): BackdropGeometry
   /** The four looping motions as they stand now (radians, or the pulse's level; all four hold still under reduced
    *  motion), and what the last draw put up: bloom, the star and dust points, the platforms and their lamps, each
@@ -3771,7 +3771,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       // The live materials and draw ranges: fitOverview rescales the stars, fitDust sets how many dust points are drawn.
       if (stars.visible) out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
       if (dust.visible) out.points(dustGeo.getAttribute('position'), dust.matrixWorld, dustMat, Math.min(dustGeo.drawRange.count, dustDrawn))
-      for (const layer of [world, changeLayer, batchLayer]) out.box(layerBox(layer))
+      for (const layer of [world, changeLayer, batchLayer]) out.layer(layer)
       return out.geometry
     },
     setTier(t) {
