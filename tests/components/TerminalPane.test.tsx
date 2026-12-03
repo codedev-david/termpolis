@@ -566,6 +566,66 @@ describe('TerminalPane', () => {
       })
     })
 
+    describe('__termpolis_cursor_prefix', () => {
+      const cursorPrefix = (id?: string): string | null | 'HOOK-MISSING' => {
+        const read = (window as unknown as { __termpolis_cursor_prefix?: (id?: string) => string | null }).__termpolis_cursor_prefix
+        return read ? read(id) : 'HOOK-MISSING'
+      }
+      const active = mocks.mockTerminal.buffer.active as unknown as { baseY: number; cursorY: number; cursorX: number }
+      afterEach(() => { active.baseY = 0; active.cursorY = 0; active.cursorX = 0 })
+      /** Rows as [text, isWrapped]; translateToString(trim, start, end) cuts the row as xterm does. */
+      const rows = (r: Array<[string, boolean] | null>): void => {
+        mocks.mockTerminal.buffer.active.length = r.length
+        mocks.mockTerminal.buffer.active.getLine.mockImplementation((i: number) => {
+          const row = r[i]
+          if (!row) return null
+          return {
+            isWrapped: row[1],
+            translateToString: (trim?: boolean, start?: number, end?: number) => {
+              const cut = row[0].slice(start ?? 0, end ?? row[0].length)
+              return trim ? cut.trimEnd() : cut
+            },
+          }
+        })
+      }
+
+      it('reads the cursor row up to the cursor, leaving out what is drawn after it, counted from the scrolled base', () => {
+        rows([['old', false], ['PS> echo ab cdefg', false], ['below', false]])
+        active.baseY = 1
+        active.cursorY = 0
+        active.cursorX = 'PS> echo ab'.length
+        mountPane()
+        expect(cursorPrefix('term-1')).toBe('PS> echo ab')
+        expect(cursorPrefix()).toBe('PS> echo ab')
+      })
+
+      it('keeps a space typed just before the cursor', () => {
+        rows([['PS> echo ', false]])
+        active.cursorX = 'PS> echo '.length
+        mountPane()
+        expect(cursorPrefix('term-1')).toBe('PS> echo ')
+      })
+
+      it('joins the rows a long line wrapped onto, untrimmed, and stops at the first row', () => {
+        rows([['PS> abc ', true], ['def ', true], ['ghXYZ', true]])
+        active.cursorY = 2
+        active.cursorX = 2
+        mountPane()
+        expect(cursorPrefix('term-1')).toBe('PS> abc def gh')
+      })
+
+      it('reads a missing row as empty, and null with no terminal', () => {
+        rows([null, ['xy', true]])
+        active.cursorY = 1
+        active.cursorX = 1
+        mountPane()
+        expect(cursorPrefix('term-1')).toBe('x')
+        active.cursorY = 0
+        expect(cursorPrefix('term-1')).toBe('')
+        expect(cursorPrefix('no-such-terminal')).toBeNull()
+      })
+    })
+
     describe('__termpolis_terminal_lines', () => {
       const terminalLines = (id?: string): string[] | string =>
         (window as unknown as { __termpolis_terminal_lines?: (id?: string) => string[] }).__termpolis_terminal_lines?.(id) ?? 'HOOK-MISSING'
