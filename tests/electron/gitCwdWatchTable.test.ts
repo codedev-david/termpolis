@@ -19,7 +19,8 @@ const microtasks = async (): Promise<void> => { for (let i = 0; i < 20; i++) awa
 function table(resolveRoot: (cwd: string) => Promise<string | null>) {
   const registry = { add: vi.fn(), remove: vi.fn() }
   const resolve = vi.fn(resolveRoot)
-  return { t: createCwdWatchTable({ resolveRoot: resolve, registry }), registry, resolve }
+  const log = vi.fn()
+  return { t: createCwdWatchTable({ resolveRoot: resolve, registry, log }), registry, resolve, log }
 }
 
 describe('createCwdWatchTable', () => {
@@ -119,19 +120,31 @@ describe('createCwdWatchTable', () => {
   })
 
   it('a registry that throws on add answers null and holds nothing: the next request for the cwd still runs', async () => {
-    const { t, registry } = table(async () => '/repo')
+    const { t, registry, log } = table(async () => '/repo')
     registry.add.mockImplementationOnce(() => { throw new Error('boom') })
     expect(await t.watch('/c')).toBeNull()
+    expect(log.mock.calls, 'the failure is reported').toEqual([['git watch: add /repo failed (boom)']])
     expect(await t.unwatch('/c'), 'the failed watch holds nothing').toBeNull()
     expect(registry.remove).not.toHaveBeenCalled()
     expect(await t.watch('/c')).toBe('/repo')
+    // the same cause again is not a second line
+    registry.add.mockImplementationOnce(() => { throw new Error('boom') })
+    expect(await t.watch('/d')).toBeNull()
+    expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  it('a log that throws itself does not turn a handled registry failure into a rejected request', async () => {
+    const registry = { add: vi.fn(() => { throw new Error('boom') }), remove: vi.fn() }
+    const t = createCwdWatchTable({ resolveRoot: async () => '/repo', registry, log: () => { throw new Error('no console') } })
+    expect(await t.watch('/c')).toBeNull()
   })
 
   it('a registry that throws on remove still lets the cwd go: unwatch answers, and the next watch holds it afresh', async () => {
-    const { t, registry } = table(async () => '/repo')
+    const { t, registry, log } = table(async () => '/repo')
     await t.watch('/c')
     registry.remove.mockImplementationOnce(() => { throw new Error('boom') })
     expect(await t.unwatch('/c')).toBe('/repo')
+    expect(log.mock.calls, 'the failure is reported').toEqual([['git watch: remove /repo failed (boom)']])
     expect(await t.unwatch('/c'), 'nothing is held any more').toBeNull()
     expect(await t.watch('/c')).toBe('/repo')
     expect(registry.add).toHaveBeenCalledTimes(2)

@@ -144,6 +144,20 @@ async function readGitmodulePaths(root: string): Promise<string[]> {
   }
 }
 
+/** A log that says each distinct thing once: a failure that repeats on every call is one line, not a flood.
+ *  Bounded: after 64 distinct lines it starts over, so a long session still hears about a cause again. */
+export function createOnceLog(log: ((msg: string) => void) | undefined): (key: string, msg: string) => void {
+  const seen = new Set<string>()
+  return (key, msg) => {
+    if (seen.has(key)) return
+    if (seen.size >= 64) seen.clear()
+    seen.add(key)
+    try { log?.(msg) } catch { /* a log that throws must not turn a handled failure into an unhandled one */ }
+  }
+}
+
+const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
 export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegistry {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t))
@@ -155,6 +169,7 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
   /** One closer per OS handle of every released root, run one per turn. */
   const closing: Array<() => void> = []
   let turnQueued = false
+  const warnOnce = createOnceLog(deps.log)
 
   function fire(root: string): void {
     try { deps.onChange(root) } catch { /* a listener must not take the watcher down */ }
@@ -243,11 +258,14 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
       const tree = open(w, root, true, (name, event) => filter.shouldIgnore(name, event), false)
       if (tree) w.watchers.push(tree)
       repos.set(root, w)
-      // Submodules stay watched. Asked once, async, and only matters once a nested repo is learned.
-      void readSubmodules(root).then(
-        (paths) => { if (repos.get(root)?.filter === filter) filter.setKeep(paths) },
-        () => { /* no list: every nested repository is ignored */ },
-      )
+      // Submodules stay watched. Asked once, async, and only matters once a nested repo is learned. The root is
+      // registered by now, so nothing below may throw out of add: a ref the caller never got would never go.
+      try {
+        void readSubmodules(root).then(
+          (paths) => { if (repos.get(root)?.filter === filter) filter.setKeep(paths) },
+          () => { /* no list: every nested repository is ignored */ },
+        )
+      } catch { /* no list: every nested repository is ignored */ }
     },
     remove(root) {
       const w = repos.get(root)
@@ -257,7 +275,13 @@ export function createGitWatcherRegistry(deps: GitWatcherDeps): GitWatcherRegist
       // Park: no event is delivered from now on (its pending throttle window goes with the gate), and no OS
       // handle is closed on this turn.
       w.gate.dispose()
-      w.grace = setTimer(() => release(root, w), graceMs)
+      try {
+        w.grace = setTimer(() => release(root, w), graceMs)
+      } catch (e) {
+        // No timer, no grace: let it go now (still one OS close per turn), never leave it parked for good.
+        warnOnce(`grace:${reasonOf(e)}`, `git watch: no grace timer for ${root} (${reasonOf(e)}); released at once`)
+        release(root, w)
+      }
     },
     closeAll() {
       // Quit: everything at once, each handle exactly once (closers already queued run here, not later).
@@ -298,8 +322,13 @@ export interface CwdWatchTable {
 export function createCwdWatchTable(deps: {
   resolveRoot: (cwd: string) => Promise<string | null>
   registry: Pick<GitWatcherRegistry, 'add' | 'remove'>
+  /** Where a registry failure is reported: once per cause (createOnceLog). */
+  log?: (msg: string) => void
 }): CwdWatchTable {
   const held = new Map<string, { refs: number; root: string }>()
+  const warnOnce = createOnceLog(deps.log)
+  const failed = (op: string, root: string, e: unknown): void =>
+    warnOnce(`${op}:${reasonOf(e)}`, `git watch: ${op} ${root} failed (${reasonOf(e)})`)
   const tails = new Map<string, Promise<void>>()
 
   function inOrder<T>(cwd: string, op: () => Promise<T> | T): Promise<T> {
@@ -319,7 +348,7 @@ export function createCwdWatchTable(deps: {
         let root: string | null
         try { root = await deps.resolveRoot(cwd) } catch { root = null }
         if (!root) return null
-        try { deps.registry.add(root) } catch { return null } // nothing was watched, so nothing is held
+        try { deps.registry.add(root) } catch (e) { failed('add', root, e); return null } // nothing held
         held.set(cwd, { refs: 1, root })
         return root
       })
@@ -331,7 +360,7 @@ export function createCwdWatchTable(deps: {
         cur.refs--
         if (cur.refs === 0) {
           held.delete(cwd)
-          try { deps.registry.remove(cur.root) } catch { /* the cwd is let go either way */ }
+          try { deps.registry.remove(cur.root) } catch (e) { failed('remove', cur.root, e) } // let go either way
         }
         return cur.root
       })
