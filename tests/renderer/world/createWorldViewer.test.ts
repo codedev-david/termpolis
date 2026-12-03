@@ -615,6 +615,9 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     perfBegin: vi.fn(), perfEnd: vi.fn(() => ({ frames: 2, p50: 16, p95: 17, p99: 17, worst: 17 })),
     motionState: vi.fn(() => ({ ...MOTION })),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
+    holdLoops: vi.fn(), setBloom: vi.fn(),
+    loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true })),
+    backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [800, 600] as [number, number], lines: [], discs: [], boxes: [], all: false })),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
   return { r, aim: (h: RenderPick | null): void => { hit = h } }
@@ -2265,6 +2268,29 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     const flat = setup({ reducedMotion: true })
     expect(() => flat.viewer.requestFrame()).not.toThrow()
     expect(flat.viewer.drawn().frames).toBe(0)
+  })
+
+  it("the painted check's test-only switches reach the renderer, never after dispose and never in 2D (null readings)", () => {
+    const { r, viewer } = mount3d({ reducedMotion: true })
+    viewer.holdLoops(true)
+    viewer.setBloom(false)
+    expect(r.holdLoops).toHaveBeenCalledWith(true)
+    expect(r.setBloom).toHaveBeenCalledWith(false)
+    expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true })
+    expect(viewer.backdrop()?.css).toEqual([800, 600])
+    viewer.dispose()
+    viewer.holdLoops(false)
+    viewer.setBloom(true)
+    expect(r.holdLoops).toHaveBeenCalledTimes(1)
+    expect(r.setBloom).toHaveBeenCalledTimes(1)
+    expect(viewer.loopState()).toBeNull()
+    expect(viewer.backdrop()).toBeNull()
+    forgetWebGL()
+    getContext.mockReturnValue(null)
+    const flat = setup({ reducedMotion: true })
+    expect(() => { flat.viewer.holdLoops(true); flat.viewer.setBloom(false) }).not.toThrow()
+    expect(flat.viewer.loopState()).toBeNull()
+    expect(flat.viewer.backdrop()).toBeNull()
   })
 })
 

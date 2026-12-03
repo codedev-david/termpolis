@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PNG } from 'pngjs'
-import { BACKGROUND_CAP, BACKGROUND_MIN, backgroundNearCorners, cornerBackground, cornerPatchPixels, exclusionMask, type Backdrop } from '../../e2e/worldPixels'
+import { BACKGROUND_CAP, BACKGROUND_MIN, backgroundNearCorners, cornerBackground, cornerPatchPixels, excludedShare, exclusionMask, type Backdrop } from '../../e2e/worldPixels'
 
 // The painted check's background selection (look spec §5.3 item 4, OPENDIFF ruling P): the pixels the frame's geometry
 // leaves empty nearest each corner, up to 64, fewer than 16 a failure.
@@ -106,6 +106,15 @@ describe('exclusionMask: the pixels the geometry may touch', () => {
 
 describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
   /** The reference: every free pixel of the quadrant, sorted by distance from the corner, then row, then column. */
+  /** The reference count: every free pixel of each quadrant. */
+  const free = (width: number, height: number, mask: Uint8Array): number[] => {
+    const qw = Math.floor(width / 2), qh = Math.floor(height / 2)
+    return [[0, 0], [width - qw, 0], [0, height - qh], [width - qw, height - qh]].map(([x0, y0]) => {
+      let n = 0
+      for (let y = y0; y < y0 + qh; y++) for (let x = x0; x < x0 + qw; x++) n += mask[y * width + x] === 0 ? 1 : 0
+      return n
+    })
+  }
   const brute = (width: number, height: number, mask: Uint8Array, cap: number): Array<Array<[number, number]>> => {
     const qw = Math.floor(width / 2), qh = Math.floor(height / 2)
     return [[false, false], [true, false], [false, true], [true, true]].map(([right, bottom]) => {
@@ -126,6 +135,7 @@ describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
     expect(picks.map((p) => p.pixels.length)).toEqual([BACKGROUND_CAP, BACKGROUND_CAP, BACKGROUND_CAP, BACKGROUND_CAP])
     expect(picks.map((p) => p.pixels[0])).toEqual([[0, 0], [39, 0], [0, 29], [39, 29]])
     expect(picks.map((p) => p.pixels)).toEqual(brute(40, 30, new Uint8Array(40 * 30), BACKGROUND_CAP))
+    expect(picks.map((p) => p.available)).toEqual([300, 300, 300, 300]) // the whole 20 x 15 quadrant, before the cap
     // The 64th nearest of an empty quadrant is (2, 8), √68 away (62 pixels are nearer; (8, 2) ties and comes after it).
     expect(picks[0].farthest).toBeCloseTo(Math.hypot(2, 8), 9)
     expect(picks[0].pixels[BACKGROUND_CAP - 1]).toEqual([2, 8])
@@ -144,6 +154,7 @@ describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
       const picks = backgroundNearCorners(90, 70, mask)
       const want = brute(90, 70, mask, BACKGROUND_CAP)
       expect(picks.map((p) => p.pixels)).toEqual(want)
+      expect(picks.map((p) => p.available)).toEqual(free(90, 70, mask))
       for (const [i, p] of picks.entries()) {
         const [cx, cy] = [[0, 0], [89, 0], [0, 69], [89, 69]][i]
         const last = want[i][want[i].length - 1]
@@ -169,7 +180,7 @@ describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
   it('a quadrant the geometry covers whole yields nothing there, and so fails the 16-pixel minimum; the other corners are unaffected', () => {
     const mask = exclusionMask(80, 60, { ...none, boxes: [[0, 0, 38.5, 28.5]] }, 1, 1)
     const picks = backgroundNearCorners(80, 60, mask)
-    expect(picks[0]).toEqual({ pixels: [], farthest: 0 })
+    expect(picks[0]).toEqual({ pixels: [], farthest: 0, available: 0 })
     expect(picks[0].pixels.length).toBeLessThan(BACKGROUND_MIN)
     expect(picks.slice(1).map((p) => p.pixels.length)).toEqual([BACKGROUND_CAP, BACKGROUND_CAP, BACKGROUND_CAP])
   })
@@ -180,6 +191,7 @@ describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
     for (let x = 0; x < 40; x++) mask[x] = x < 15 ? 0 : 1
     const [tl] = backgroundNearCorners(80, 60, mask)
     expect(tl.pixels).toEqual(Array.from({ length: 15 }, (_, x) => [x, 0]))
+    expect(tl.available).toBe(15)
     expect(tl.pixels.length).toBeLessThan(BACKGROUND_MIN)
   })
 
@@ -187,6 +199,17 @@ describe('backgroundNearCorners: nearest first, up to 64, per quadrant', () => {
     const mask = new Uint8Array(80 * 60)
     for (let y = 0; y < 30; y++) mask.fill(1, y * 80, y * 80 + 40)
     expect(backgroundNearCorners(80, 60, mask)[0].pixels).toEqual([])
+    expect(backgroundNearCorners(80, 60, mask)[0].available).toBe(0)
+  })
+
+  it('odd-sized, wide and tall shots: each quadrant is floor(W/2) x floor(H/2) at its own corner, counted before the cap', () => {
+    const r = rng(5)
+    for (const [w, h] of [[41, 31], [31, 41], [24, 70]]) {
+      const mask = new Uint8Array(w * h).map(() => (r() < 0.6 ? 1 : 0))
+      const picks = backgroundNearCorners(w, h, mask)
+      expect(picks.map((p) => p.available)).toEqual(free(w, h, mask))
+      expect(picks.map((p) => p.pixels)).toEqual(brute(w, h, mask, BACKGROUND_CAP))
+    }
   })
 })
 
@@ -202,7 +225,12 @@ describe('cornerBackground and cornerPatchPixels read a PNG shot', () => {
   it("holds each corner's nearest free pixels to the drawn background, and skips what the geometry covers", () => {
     // A star over the top left corner (excluded) and a bright pixel at the bottom right corner (not excluded).
     const buf = shot(60, 40, [0, 0, 1], [[1, 1, [255, 255, 255]], [59, 39, [40, 0, 1]]])
-    const res = cornerBackground(buf, { ...none, discs: [[1.5, 1.5, 1]] }, 60, 1, [0, 0, 1])
+    const { excluded, corners: res } = cornerBackground(buf, { ...none, discs: [[1.5, 1.5, 1]] }, 60, 1, [0, 0, 1])
+    // The disc's reach 1 + 1 + √½ round (1.5, 1.5): the pixels whose centres lie within it.
+    expect(excluded).toBeCloseTo(excludedShare(exclusionMask(60, 40, { ...none, discs: [[1.5, 1.5, 1]] }, 1, 1)), 12)
+    expect(excluded).toBeGreaterThan(0)
+    expect(res[0].available).toBe(30 * 20 - Math.round(excluded * 60 * 40)) // the disc lies in the top left quadrant
+    expect(res.slice(1).map((c) => c.available)).toEqual([600, 600, 600])
     expect(res.map((c) => c.count)).toEqual([BACKGROUND_CAP, BACKGROUND_CAP, BACKGROUND_CAP, BACKGROUND_CAP])
     expect(res[0].worst?.levels).toBe(0)
     expect(res[3].worst).toEqual({ x: 59, y: 39, rgb: [40, 0, 1], levels: 40 })
@@ -211,14 +239,19 @@ describe('cornerBackground and cornerPatchPixels read a PNG shot', () => {
   it('maps CSS geometry onto the shot by its width: a canvas 30 CSS pixels wide shot at 60 pixels', () => {
     // The line at CSS y = 2 lands on shot rows 2 to 6 (y = 4, reach 2 + √½): the bright row 4 is skipped.
     const paint: Array<[number, number, [number, number, number]]> = Array.from({ length: 60 }, (_, x) => [x, 4, [200, 200, 200]])
-    const res = cornerBackground(shot(60, 40, [0, 0, 1], paint), { ...none, lines: [[0, 2, 30, 2]] }, 30, 1, [0, 0, 1])
+    const { corners: res } = cornerBackground(shot(60, 40, [0, 0, 1], paint), { ...none, lines: [[0, 2, 30, 2]] }, 30, 1, [0, 0, 1])
     expect(res[0].worst?.levels).toBe(0)
     expect(res[0].count).toBe(BACKGROUND_CAP)
   })
 
   it('a corner the geometry covers whole has nothing to check', () => {
     const res = cornerBackground(shot(60, 40, [0, 0, 1]), { ...none, all: true }, 60, 1, [0, 0, 1])
-    expect(res).toEqual([0, 1, 2, 3].map(() => ({ count: 0, farthest: 0, worst: null })))
+    expect(res).toEqual({ excluded: 1, corners: [0, 1, 2, 3].map(() => ({ count: 0, available: 0, farthest: 0, worst: null })) })
+  })
+
+  it('excludedShare: the share of the pixels taken', () => {
+    expect(excludedShare(new Uint8Array([0, 1, 1, 0]))).toBe(0.5)
+    expect(excludedShare(new Uint8Array(0))).toBe(0)
   })
 
   it('cornerPatchPixels gives every pixel of each 8 x 8 corner patch', () => {
