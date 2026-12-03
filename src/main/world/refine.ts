@@ -4,8 +4,8 @@
 //
 // The objective is lexicographic: over-cap buildings, failing anchors, total rule-R shortfall, files moved, atoms moved
 // (then a rank, for a total order). A distance class whose non-fixed buildings hold more files than the cap allows them
-// all is guarded (GROUPCAP-4): there each building's limit is the larger of the cap and its starting size, so over-cap
-// counts only buildings over their limit, and the repair never trades one over-cap building for another. Per cluster of
+// all is guarded (GROUPCAP-4, G2): there a building that starts over the cap has no limit and every other building's limit
+// is the cap, so over-cap leaves that class's key and the repair never makes a new over-cap building. Per cluster of
 // nearby seed buildings the solve runs:
 //   1. greedy: a cap-feasible incumbent, one atom at a time;
 //   2. descent: single then pair moves while the key drops;
@@ -248,15 +248,15 @@ function* solveCore(input: CapInput, opts: CapOptions, firstOnly: boolean, slice
   // Capacity guard (GROUPCAP-4), per distance class: when a class's non-fixed buildings hold more files than cap times their
   // count, no assignment brings its over-cap count to 0. Only atoms of non-fixed seed buildings move, each to a non-fixed
   // building of its own distance, and no building is made, so a class's files and its buildings are fixed for the solve.
-  // In such a class each building's limit is max(cap, its starting size): over-cap leaves the key, no building at or under
-  // cap may pass it, and no over-cap building may grow. Everywhere else the limit is cap, as before.
+  // In such a class (G2) a building that starts over cap has no limit and may grow, and every other building's limit is
+  // cap: over-cap leaves the key, and no building at or under cap may pass it. Everywhere else the limit is cap, as before.
   const clsFiles = new Map<number, number>(), clsCount = new Map<number, number>()
   for (let g = 0; g < roots.length; g++) {
     if (gfixed[g]) continue
     clsFiles.set(gdist[g], (clsFiles.get(gdist[g]) ?? 0) + gsize[g])
     clsCount.set(gdist[g], (clsCount.get(gdist[g]) ?? 0) + 1)
   }
-  const capOf = gsize.map((n, g) => (!gfixed[g] && req(clsFiles.get(gdist[g])) > cap * req(clsCount.get(gdist[g])) ? Math.max(cap, n) : cap))
+  const capOf = gsize.map((n, g) => (n > cap && !gfixed[g] && req(clsFiles.get(gdist[g])) > cap * req(clsCount.get(gdist[g])) ? Infinity : cap))
 
   // Rule R (oracleR.py): an atom is protected when its lead family has at least rmin files, at least rfrac of the atom,
   // and is whole in it; a protected anchor must hold a third of its building and strictly more than any rival family.

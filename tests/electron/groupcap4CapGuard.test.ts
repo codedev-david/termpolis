@@ -1,9 +1,9 @@
 // GROUPCAP-4: the capacity guard of the cap repair (refine.ts), per distance class. Only the atoms of non-fixed buildings
 // move, each to a non-fixed building of its own distance, and no building is made, so a class's files and its buildings
 // are fixed for the solve. When a class's non-fixed buildings hold more files than cap times their count, no map brings
-// its over-cap count to 0, and the repair would only trade one over-cap building for another. In such a class each
-// building's limit is the larger of the cap and its starting size: over-cap leaves the key, no building at or under the
-// cap may pass it, and no over-cap building may grow. Every other class keeps the plain cap.
+// its over-cap count to 0, and the repair would only trade one over-cap building for another. In such a class (G2) a
+// building that starts over the cap may grow, and every other building's limit is the cap: over-cap leaves the key, and
+// the repair never makes a new over-cap building. Every other class keeps the plain cap.
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
@@ -75,13 +75,17 @@ const solves = (input: CapInput): [string, CapResult][] => [
 const three = (n: number): CapInput => build([{ atoms: ones(n - 47, 0) }, { atoms: ones(20, 100) }, { atoms: ones(27, 200) }])
 
 // A holds 40 files (10 atoms of 4, one file of family 7) and B 34: P (12 files of family 5), Q (14 of family 7) and two
-// fillers. 74 files > 2 x 32, so the class is guarded. Without the guard the repair moves Q into A (A to 54, B to 20),
-// which drops one over-cap building (B) by growing the other.
+// fillers. 74 files > 2 x 32, so the class is guarded. The repair moves Q into A (A to 54, B to 20): A is already over the
+// cap, so under G2 it may grow.
 const fillA = Array.from({ length: 10 }, (_, k) => (k === 0 ? [7, 100, 100, 101] : [100 + (k % 4), 100 + (k % 4), 100 + ((k + 1) % 4), 100 + ((k + 1) % 4)]))
 const P = Array<number>(12).fill(5)
 const Q = Array<number>(14).fill(7)
 const fb = [100, 100, 101, 101]
 const grow = build([{ atoms: fillA }, { atoms: [P, Q, fb, fb] }])
+
+// grow with A at the cap: 32 files (8 of fillA's atoms) beside B's 34, 66 > 2 x 32, guarded. Without the guard the repair
+// moves Q into A (A to 46, B to 20), trading B's over-cap for A's; A is at the cap, so under G2 it may not cross it.
+const atCap = build([{ atoms: fillA.slice(0, 8) }, { atoms: [P, Q, fb, fb] }])
 
 // grow's A (46 files here) and B, and C with 18 files: 98 > 3 x 32, guarded, but C may still take files up to the cap.
 const withRoom = build([
@@ -109,6 +113,8 @@ const arms = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'refineArms.jso
 const arm4248 = req(arms.find((c) => c.name === 'gen1 4248'))
 const VIOL_4248_BEFORE = 0
 
+const GROW_MOVES = [[11, 1000]]
+
 describe('GROUPCAP-4 capacity guard, per class (groupcap4CapGuard)', () => {
   it.each([95, 96])('%i files in 3 buildings (at most 32 x 3): the repair brings every building to the cap', (n) => {
     const input = three(n)
@@ -132,14 +138,26 @@ describe('GROUPCAP-4 capacity guard, per class (groupcap4CapGuard)', () => {
     }
   })
 
-  it('a guarded class: an over-cap building is never grown, and the over-cap count never rises', () => {
+  it('a guarded class: a building already over the cap may grow, and the over-cap count never rises', () => {
     const input = grow
     expect(overCap(input, [])).toBe(2)
     for (const [name, r] of solves(input)) {
-      // Q into A would bring B under the cap by growing A to 54: refused, so nothing moves and P's rule-R violation stays.
-      expect([name, r.moves.filter(([, to]) => to === 1000)]).toEqual([name, []])
-      expect(req(sizes(input, r.moves).get(1000))).toBeLessThanOrEqual(40)
+      // Q into A clears P's rule-R violation and grows A from 40 to 54; B drops to 20, under the cap.
+      expect([name, r.moves, r.viol]).toEqual([name, GROW_MOVES, 0])
+      expect([req(sizes(input, r.moves).get(1000)), req(sizes(input, r.moves).get(1001))]).toEqual([54, 20])
       expect(overCap(input, r.moves)).toBeLessThanOrEqual(2)
+      expect(r.finalKey[0]).toBe(0)
+    }
+  })
+
+  it('a guarded class: a building at the cap may not cross it, and the over-cap count never rises', () => {
+    const input = atCap
+    expect(overCap(input, [])).toBe(1)
+    for (const [name, r] of solves(input)) {
+      // Q into A would bring B under the cap by taking A from 32 to 46: refused, so P's rule-R violation stays.
+      expect([name, r.moves.filter(([, to]) => to === 1000)]).toEqual([name, []])
+      expect(req(sizes(input, r.moves).get(1000))).toBe(32)
+      expect(overCap(input, r.moves)).toBeLessThanOrEqual(1)
       expect([name, r.moves, r.viol]).toEqual([name, [], 1])
     }
   })
@@ -193,6 +211,7 @@ describe('GROUPCAP-4 capacity guard, per class (groupcap4CapGuard)', () => {
     ['95', three(95)],
     ['97', three(97)],
     ['grow', grow],
+    ['atCap', atCap],
     ['withRoom', withRoom],
     ['classes', classes],
     ['withFixed', withFixed]
