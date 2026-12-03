@@ -15,7 +15,7 @@ vi.mock('../../src/main/consoleListHelper', () => ({ ensureConsoleListHelper: h.
 // The 1.54.4 in-process read (TERMPOLIS_CONSOLE_LIST_INPROC=1): its fork faked, the switch read as it is.
 vi.mock('../../src/main/consoleListInProc', async (orig) => ({ ...(await orig<typeof import('../../src/main/consoleListInProc')>()), forkConsoleList: h.fork }))
 
-import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, CONSOLE_LIST_KEPT_ENV, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
+import { shellAlone, ownConsoleProcesses, hasJobControl, parseConsoleList, primeShellAlone, prepareShellAlone, readConsoleProcessList, consoleListCounters, CONSOLE_LIST_TIMEOUT_MS, CONSOLE_LIST_SHARE_MS, CONSOLE_LIST_KEPT_ENV, _resetShellAloneForTests, inputHolder, parsePsRows } from '../../src/main/shellAlone'
 
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
@@ -410,6 +410,17 @@ describe('primeShellAlone', () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     await primeShellAlone()
     expect(h.ensure).not.toHaveBeenCalled()
+    expect(h.exec).not.toHaveBeenCalled()
+  })
+
+  it('P5: prepareShellAlone, run at boot before the window loads, writes the helper and starts no process (the prime waits)', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    await expect(prepareShellAlone()).resolves.toBe(HELPER_PATH)
+    expect(h.ensure).toHaveBeenCalledTimes(1)
+    expect(h.exec).not.toHaveBeenCalled()
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    await expect(prepareShellAlone()).resolves.toBeNull()
+    expect(h.ensure).toHaveBeenCalledTimes(1)
     expect(h.exec).not.toHaveBeenCalled()
   })
 })

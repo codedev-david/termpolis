@@ -195,9 +195,13 @@ describe('nothing else can touch a process priority', () => {
 // ── static: each host calls it first, once ─────────────────────────────
 
 // The hosts that do background work only, lowered. Each names itself, so TERMPOLIS_NO_HOST_PRIORITY can list it alone.
-const HOSTS: Array<{ name: string; file: string; host: string; load: () => Promise<unknown> }> = [
-  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', load: () => import('../../src/main/memoryHost') },
-  { name: 'proc host', file: 'procHost.ts', host: 'proc', load: () => import('../../src/main/procHost') },
+// `first`: the statements the fork-only block must open with, before anything else runs. The proc host is forked in two
+// roles (P5): it reads its role from its argv, then bootProcHostPriority lowers the background host and leaves the ask host
+// alone, so its block opens with those two, and its one lowerHostPriority call is bootProcHostPriority's (procHostSplit.test.ts
+// pins what each role does; the dynamic test below, which forks it with no role, sees the background host's one call).
+const HOSTS: Array<{ name: string; file: string; host: string; first: string[]; load: () => Promise<unknown> }> = [
+  { name: 'memory host', file: 'memoryHost.ts', host: 'memory', first: ["lowerHostPriority({ host: 'memory' })"], load: () => import('../../src/main/memoryHost') },
+  { name: 'proc host', file: 'procHost.ts', host: 'proc', first: ['hostRole = procHostRoleFromArgv(process.argv)', 'bootProcHostPriority(hostRole)'], load: () => import('../../src/main/procHost') },
 ]
 
 // EDR-2: the hosts on an interactive path stay at normal priority. The Headroom proxy carries every model reply an
@@ -237,11 +241,11 @@ describe('each background host lowers its own priority first, once, only when it
   })
 
   for (const host of HOSTS) {
-    it(`${host.name}: lowerHostPriority({ host: '${host.host}' }) is the first statement of the fork-only block and appears once in the file`, () => {
+    it(`${host.name}: its priority is set by the first statements of the fork-only block (${host.first.join('; ')}), and lowerHostPriority appears once in the file`, () => {
       const text = readFileSync(join(SRC_MAIN, host.file), 'utf8')
       const stmts = childBlockStatements(text)
       expect(stmts.length).toBeGreaterThan(0)
-      expect(stmts[0].getText()).toBe(`lowerHostPriority({ host: '${host.host}' })`)
+      expect(stmts.slice(0, host.first.length).map((s) => s.getText())).toEqual(host.first)
       expect(lowerCalls(host.file, text)).toBe(1)
     })
   }
