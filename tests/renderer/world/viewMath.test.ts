@@ -1095,8 +1095,10 @@ describe('groundReach', () => {
     expect(groundReach(eye, base, across, up, -1, -0.5, 0)).toBeCloseTo(30, 9)
     // The ground at y = -2 is 12 below: ny -0.5 meets it 24 ahead, at z 26.
     expect(groundReach(eye, base, across, up, -1, -0.5, -2)).toBeCloseTo(26, 9)
-    // A band across the horizon: its rays that meet the ground are kept, the nearest is the same.
-    expect(groundReach(eye, base, across, up, -0.5, 0.5, 0)).toBeCloseTo(30, 9)
+    // A band across the horizon sees the ground out to the horizon, the origin 50 ahead among it: 0.
+    expect(groundReach(eye, base, across, up, -0.5, 0.5, 0)).toBe(0)
+    // Looking away from the origin (eye at z -30), its rays that meet the ground are kept and the nearest is ny -0.5's, z -50.
+    expect(groundReach([0, 10, -30], base, across, up, -0.5, 0.5, 0)).toBeCloseTo(50, 9)
   })
   it('is 0 when the band sees the ground under the centre', () => {
     expect(groundReach([0, 10, 10], base, across, up, -1, -0.5, 0)).toBe(0)
