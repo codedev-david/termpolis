@@ -34,9 +34,15 @@ const EP_ON = `(() => { try { localStorage.setItem('termpolis.echoPath', '1') } 
 type Echo = {
   down: number[]; taken: number[]; echo: number[]; keys: string; done: boolean
   t0: number; remountAt: number; long: Array<[number, number]>; observer?: PerformanceObserver
+  /** Polls that found no terminal to read the cursor of (a pane between two mounts). */
+  unread: number
 }
 type Rec = { rec: unknown[]; timeOrigin: number }
-type EchoWin = Win & { __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]; __echopath?: Rec }
+type EchoWin = Win & {
+  __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]; __echopath?: Rec
+  /** E3': the cursor's logical line up to the cursor, or null with no terminal (TerminalPane.tsx readCursorPrefix). */
+  __termpolis_cursor_prefix?: () => string | null
+}
 type Ping = { off: number; rtt: number }
 
 const nowEpoch = (): number => performance.timeOrigin + performance.now()
@@ -82,12 +88,15 @@ for (const [n, kind] of [[1, 'R'], [2, 'N'], [3, 'R'], [4, 'N']] as const) {
       }), { timeout: 60_000 }).toBeGreaterThan(0)
       await page.locator('.xterm-helper-textarea').first().focus()
       await page.keyboard.type('echo ')
+      // E3': the echo is read at the cursor; with no way to read it the row is not taken (no fallback to the line's end).
+      expect(await page.evaluate(() => typeof (window as unknown as EchoWin).__termpolis_cursor_prefix?.()),
+        'the text up to the cursor can be read').toBe('string')
 
       const pre = await clocks(app, page)
 
       await page.evaluate(() => {
         const w = window as unknown as EchoWin
-        const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [] }
+        const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0 }
         w.__typeEcho = s
         try {
           s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
@@ -103,10 +112,11 @@ for (const [n, kind] of [[1, 'R'], [2, 'N'], [3, 'R'], [4, 'N']] as const) {
         }, true)
         const poll = (): void => {
           if (s.done) return
-          const lines = w.__termpolis_terminal_lines?.() ?? []
-          const line = (lines[lines.length - 1] ?? '').trimEnd()
+          // E3': the text up to the cursor, not the line's end (WINECHO W1: what is drawn after the cursor hid the echo).
+          const typed = w.__termpolis_cursor_prefix?.() ?? null
+          if (typed === null) { s.unread++; setTimeout(poll, 1); return }
           let seen = 0
-          for (let k = s.keys.length; k > 0; k--) if (line.endsWith(s.keys.slice(0, k))) { seen = k; break }
+          for (let k = s.keys.length; k > 0; k--) if (typed.endsWith(s.keys.slice(0, k))) { seen = k; break }
           const now = performance.now()
           for (let i = 0; i < seen; i++) if (Number.isNaN(s.echo[i])) s.echo[i] = now
           setTimeout(poll, 1)
@@ -146,6 +156,7 @@ for (const [n, kind] of [[1, 'R'], [2, 'N'], [3, 'R'], [4, 'N']] as const) {
           renderer: (document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom') as 'webgl' | 'dom',
           down: s.down, taken: s.taken, echo: s.echo.map((t) => (Number.isNaN(t) ? null : t)),
           long: s.long.filter(([start, dur]) => start + dur >= s.t0),
+          cursorUnread: s.unread, atEnd: (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null,
         }
       })
 
@@ -177,6 +188,11 @@ for (const [n, kind] of [[1, 'R'], [2, 'N'], [3, 'R'], [4, 'N']] as const) {
       expect(rend, 'renderer stamps on (localStorage termpolis.echoPath=1 before the page loaded)').not.toBeNull()
       expect(echoed, 'every key echoed').toBe(true)
       if (kind === 'R') expect(splitFound, 'Split View found').toBe(true)
+      // E3': at the end of the burst the text up to the cursor is 'echo ' and then exactly the keys.
+      expect(keydump.atEnd, 'the text up to the cursor can be read at the end of the burst').not.toBeNull()
+      const cmdAt = (keydump.atEnd ?? '').lastIndexOf('echo ')
+      expect(cmdAt, `the command typed is up to the cursor: ${JSON.stringify(keydump.atEnd)}`).toBeGreaterThanOrEqual(0)
+      expect((keydump.atEnd ?? '').slice(cmdAt + 'echo '.length), 'the text up to the cursor is the keys typed').toBe(keydump.keys)
     } finally {
       await quitApp(app)
       removeDirs([launched.userDataDir, project])
