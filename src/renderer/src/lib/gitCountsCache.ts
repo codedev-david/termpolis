@@ -106,10 +106,8 @@ export function subscribeCounts(cwd: string, onCounts: Watcher): () => void {
     }, COUNTS_POLL_MS)
     // Same callback, pushed instead of polled. refresh() is already single-flighted, so a burst of
     // filesystem events collapses into one git process exactly as a burst of ticks would.
-    watch.unwatch = watchRepoChanges(cwd, () => {
-      const live = repos.get(cwd)
-      if (live) void refresh(cwd, live)
-    })
+    // SABOTAGE (GITUNWATCH, throwaway): the watch stays, but git:tree-changed no longer refreshes the dot.
+    watch.unwatch = watchRepoChanges(cwd, () => {})
     void refresh(cwd, watch)
   } else {
     watch.watchers.add(onCounts)
