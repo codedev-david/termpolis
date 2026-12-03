@@ -455,6 +455,10 @@ const X = vi.hoisted(() => ({
   proactiveSignals: vi.fn<(s: string) => string[]>(() => []),
   codeLocate: vi.fn<(issue: string, deps: any, opts: any) => unknown[]>(() => []),
   getProxyEnv: vi.fn<() => Record<string, string> | null>(() => null),
+  // SHELLFLAKE P5: the ask host and its helper, started from index.ts (boot, then did-finish-load on Windows)
+  prepareShellAlone: vi.fn<() => Promise<void>>(async () => {}),
+  primeShellAlone: vi.fn<() => Promise<void>>(async () => {}),
+  startProcAskHost: vi.fn<() => void>(),
 }))
 
 // gpuPolicy is the whole Linux blank-window policy in one pure function. Stubbing it is how the
@@ -508,6 +512,16 @@ vi.mock('../../src/main/codeLocate', async (importOriginal) => {
 vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/headroomProxy/proxySupervisor')>()
   return { ...actual, getProxyEnv: X.getProxyEnv }
+})
+// SHELLFLAKE P5: what index.ts starts for the console-list helper, stubbed so the boot and did-finish-load calls can be
+// counted, ordered and made to fail. The rest of each module stays real.
+vi.mock('../../src/main/shellAlone', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/shellAlone')>()
+  return { ...actual, prepareShellAlone: X.prepareShellAlone, primeShellAlone: X.primeShellAlone }
+})
+vi.mock('../../src/main/procClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/procClient')>()
+  return { ...actual, startProcAskHost: X.startProcAskHost }
 })
 
 // ---------------------------------------------------------------------------
@@ -1094,5 +1108,77 @@ describe('mneme distiller gate (fresh module with TERMPOLIS_MNEME_DISTILLER=1)',
     await vi.waitFor(() => expect(X.distillEpisode).toHaveBeenCalledTimes(2))
     expect(X.distillEpisode.mock.calls[0][1]).toHaveProperty('llm')  // high value -> LLM pass
     expect(X.distillEpisode.mock.calls[1][1]).toEqual({})            // ordinary -> deterministic only
+  })
+})
+
+describe('SHELLFLAKE P5: the ask host starts once the window has loaded (fresh module)', () => {
+  /** Re-import index.ts with a webContents that records its once() listeners, and hand back the did-finish-load ones. */
+  async function bootRecordingLoad(): Promise<Array<() => void>> {
+    const wc = mockWebContents as unknown as Record<string, unknown>
+    const once = vi.fn()
+    wc.once = once
+    try {
+      X.prepareShellAlone.mockClear()
+      X.primeShellAlone.mockClear()
+      X.startProcAskHost.mockClear()
+      X.gpuPolicy.mockReturnValue({ disableVaapi: false, disableHardwareAcceleration: false, disableGpuSwitch: false })
+      await reimportUnder(process.platform, {})
+    } finally {
+      delete wc.once
+    }
+    return once.mock.calls.filter((c: unknown[]) => c[0] === 'did-finish-load').map((c: unknown[]) => c[1] as () => void)
+  }
+
+  /** Every unhandled rejection raised while `fn` runs (a .catch missing from index.ts would land here). */
+  async function rejectionsDuring(fn: () => Promise<void>): Promise<unknown[]> {
+    const seen: unknown[] = []
+    const onRejection = (r: unknown) => { seen.push(r) }
+    process.on('unhandledRejection', onRejection)
+    try {
+      await fn()
+      await new Promise((r) => setTimeout(r, 20))
+    } finally {
+      process.off('unhandledRejection', onRejection)
+    }
+    return seen
+  }
+
+  it.runIf(process.platform === 'win32')('Windows: nothing starts before the load; at did-finish-load the ask host starts, then its helper is primed', async () => {
+    const loads = await bootRecordingLoad()
+    expect(X.prepareShellAlone).toHaveBeenCalledTimes(1) // at boot: files only, no process
+    expect(loads).toHaveLength(1)
+    expect(X.startProcAskHost).not.toHaveBeenCalled()
+    expect(X.primeShellAlone).not.toHaveBeenCalled()
+
+    loads[0]()
+    expect(X.startProcAskHost).toHaveBeenCalledTimes(1)
+    expect(X.primeShellAlone).toHaveBeenCalledTimes(1)
+    // The host first, so the prime's ask finds it already starting rather than forking it itself.
+    expect(X.startProcAskHost.mock.invocationCallOrder[0]).toBeLessThan(X.primeShellAlone.mock.invocationCallOrder[0])
+  })
+
+  it.runIf(process.platform === 'win32')('Windows: a prime that fails at did-finish-load is swallowed (the first ask finds out), never an unhandled rejection', async () => {
+    const loads = await bootRecordingLoad()
+    X.primeShellAlone.mockRejectedValueOnce(new Error('helper would not start'))
+    const seen = await rejectionsDuring(async () => { loads[0]() })
+    expect(X.primeShellAlone).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([])
+  })
+
+  it('a prepare that fails at boot is swallowed too: the boot goes on, no unhandled rejection', async () => {
+    X.prepareShellAlone.mockRejectedValueOnce(new Error('script folder not writable'))
+    let loads: Array<() => void> = []
+    const seen = await rejectionsDuring(async () => { loads = await bootRecordingLoad() })
+    expect(X.prepareShellAlone).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([])
+    // control: the boot carried on past it to the window
+    expect(loads).toHaveLength(process.platform === 'win32' ? 1 : 0)
+  })
+
+  it.runIf(process.platform !== 'win32')('macOS and Linux: no did-finish-load hook, and the ask host never starts', async () => {
+    const loads = await bootRecordingLoad()
+    expect(loads).toEqual([])
+    expect(X.startProcAskHost).not.toHaveBeenCalled()
+    expect(X.primeShellAlone).not.toHaveBeenCalled()
   })
 })
