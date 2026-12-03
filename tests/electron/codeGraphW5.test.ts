@@ -117,13 +117,22 @@ import { RENAME_TRIES } from '../../src/main/graphSave'
 let base = ''
 let gdir = ''
 const platform = process.platform
+/** What a test holds that its own `finally` would let go: a timed-out test never runs its `finally`, afterEach does. */
+const onTeardown: Array<() => void> = []
 beforeEach(() => {
   _resetCodeGraphForTests()
   base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-w5-')))
   gdir = path.join(base, 'graphs')
   fs.mkdirSync(gdir)
 })
-afterEach(() => {
+afterEach(async () => {
+  // A test that timed out while it held a save's write lets it go here, and its save settles before the next test, so
+  // no save of it is still under way there (_savesUnderWay) or writes into its folder; its spies are put back too, so
+  // the next test's spyOn makes a spy of its own instead of taking up this one, calls counted and all.
+  const held = onTeardown.splice(0)
+  for (const letGo of held) letGo()
+  if (held.length > 0) await vi.waitFor(() => expect(_savesUnderWay()).toBe(0), { timeout: 10_000 })
+  vi.restoreAllMocks()
   _resetCodeGraphForTests()
   hang.on = null
   hang.fail = null
@@ -480,19 +489,22 @@ describe('W7 saves: a key\'s saves run one at a time, and a failed one leaves no
     let release: (() => void) | undefined
     let n = 0
     const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((...a: Parameters<typeof realWrite>) =>
-      ++n === 2 ? new Promise<void>((r) => { release = () => { release = undefined; r(realWrite(...a)) } }) : realWrite(...a)) as typeof realWrite)
+      ++n === 2 ? new Promise<void>((r) => {
+        release = () => { release = undefined; r(realWrite(...a)) }
+        onTeardown.push(() => release?.())
+      }) : realWrite(...a)) as typeof realWrite)
     // A save looks up its folder's device before it joins its file's queue (persistCodeGraph), so two saves asked for
-    // in one order can join in the other (OF-19). That is forced here: the first save's lookup is held, the second
-    // joins and writes meanwhile, and only then is the first's lookup let go.
+    // in one order can join in the other (OF-19). The first save's lookup is held here, and the second save is asked
+    // for only once the first has started its write, so the held write is the second's on every run.
     const held = gate()
     hang.holdStat = { at: path.join(base, 'proj'), hit: held.hit, release: held.release }
     try {
       const first = persistCodeGraph(key)
       await held.reached // the first save's device lookup is under way, held
       hang.holdStat = null
-      const second = persistCodeGraph(key) // its write is held
-      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
       held.open()
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1)) // the first save is writing: it has its turn
+      const second = persistCodeGraph(key) // its write is held
       await first
       await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
       const third = persistCodeGraph(key)
