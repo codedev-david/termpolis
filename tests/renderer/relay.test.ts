@@ -221,6 +221,13 @@ describe('quitClaude', () => {
     expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
   })
 
+  it('AUTORELAY: an IO that cannot read output since a mark sees no dialog, and the OS decides', async () => {
+    const io = fakeIo({ alone: [false, true], output: () => 'Background work is running' })
+    delete (io as Partial<RelayIO>).outputSince
+    expect(await quitClaude(io)).toBe('exited')
+    expect(io.writes).toEqual(['\x03', '\x03'])
+  })
+
   it('AUTORELAY: an OS that cannot say whether Claude is gone never counts as an exit', async () => {
     const io = fakeIo({ alone: [null] })
     expect(await quitClaude(io)).toBe('stuck')

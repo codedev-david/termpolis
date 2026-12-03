@@ -1934,6 +1934,42 @@ describe('TerminalPane', () => {
       expect(api.relayReady).toHaveBeenCalledTimes(3)
     })
 
+    it('a fresh session on a routed pane drops the route the old session was on', async () => {
+      vi.useFakeTimers()
+      const ID = 'mem-1762600000000-8-abc123'
+      osSaysShellAlone(false, true)
+      exitPrints(`Saved the handoff as ${ID}`)
+      relayApi()
+      const updateTerminal = vi.fn()
+      const depth = depthFeed()
+      const cmd = `${FLAGS} --model opus`
+      withClaudeTerminal(cmd, { terminals: [{ id: 'term-1', isSwarm: false, agentCommand: cmd, routed: { model: 'haiku', effort: 'low', rule: 'lookup', confidence: 0.7 } }], updateTerminal })
+      render(<TerminalPane {...defaultProps} />)
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 55 }))
+      await tick()
+      expect(updateTerminal).not.toHaveBeenCalled()
+      await runAll()
+      expect(relayText()).toBe(`Fresh session started from handoff ${ID}.`)
+      expect(updateTerminal.mock.calls).toEqual([['term-1', { routed: undefined }]])
+    })
+
+    it('with Automatic fresh session off, closing the badge a compaction raised leaves every band open', async () => {
+      vi.useFakeTimers()
+      setAutoRelayOn(false)
+      relayApi()
+      const depth = depthFeed()
+      const first = firstPromptFeed()
+      withClaudeTerminal(`${FLAGS} --model opus`)
+      render(<TerminalPane {...defaultProps} />)
+      act(() => first.send?.({ terminalId: 'term-1', prompt: 'explain what the release workflow does', afterCompact: true } as never))
+      expect(relayText()).toBe('Compacted. Automatic fresh session is off (Settings ▸ Token Savings).')
+      fireEvent.click(screen.getByTestId('model-relay-dismiss'))
+      expect(screen.queryByTestId('model-relay-chip')).toBeNull()
+      // a compaction offer has no saving, so closing it closes no band: the smallest one still comes
+      act(() => depth.send?.({ terminalId: 'term-1', messages: 120, savingPct: 1 }))
+      expect(relayText()).toContain('saves 1% a turn')
+    })
+
     it('no depth offer reaches a pane that is not running Claude', () => {
       const feed = depthFeed()
       withClaudeTerminal(undefined)

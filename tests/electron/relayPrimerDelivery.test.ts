@@ -87,6 +87,9 @@ describe('memory_primer with a relay nonce', () => {
     expect(await executeTool('memory_primer', start, handlers)).toEqual({ project: null, primer: 'HANDOFF' })
     relayHandoff.mockResolvedValueOnce(null)
     expect(await executeTool('memory_primer', start, handlers)).toEqual({ project: 'p', primer: 'DIGEST' })
+    // a digest handler that answers with nothing at all still lets the claimed note through
+    memoryPrimer.mockResolvedValueOnce(null as never)
+    expect(await executeTool('memory_primer', start, handlers)).toEqual({ project: null, primer: 'HANDOFF' })
   })
 
   it('still delivers the note when memory is unavailable or the digest fails, since it was claimed already', async () => {
