@@ -94,6 +94,13 @@ export interface WorldToolbarProps {
   /** The 2D map shows until the 3D map's lost graphics come back: the switch cannot turn it off meanwhile. */
   map2dDisabled?: boolean
   onMap2d: (on: boolean) => void
+  /**
+   * OF-8: set once the graphics are ready after the 2D map showed, which stays until the user picks the 3D map. The
+   * "Show 3D map" offer sits right after the 2D switch, and stays in the row when the rest folds into More.
+   */
+  offer3d?: () => void
+  /** The offer waits while an answer or a 2D tour plays on the 2D map. */
+  offer3dDisabled?: boolean
   /** The Quality menu's choice (look spec §5): Auto, or a tier the 3D map is drawn at and kept at. */
   quality?: WorldQuality
   /** Set where the map can be drawn in 3D: the Quality menu, which saves the choice. */
@@ -348,6 +355,19 @@ export function WorldToolbar(props: WorldToolbarProps): JSX.Element {
       </span>
       {props.switcher}
       {!compact && secondary}
+      {props.offer3d && (
+        <button
+          type="button"
+          data-testid="world-3d-ready"
+          disabled={props.offer3dDisabled === true}
+          className={`${btn} text-[#4fc1ff] border-[#0078d4] inline-flex items-center gap-1.5`}
+          onClick={props.offer3d}
+          title="The graphics are ready now: show the 3D city in place of the 2D map"
+        >
+          <i className="fa-solid fa-cube" aria-hidden="true" />
+          Show 3D map
+        </button>
+      )}
       <div className="relative" data-world-popup="bookmarks" data-world-own-esc={menu ? '' : undefined}>
         <button
           type="button"
