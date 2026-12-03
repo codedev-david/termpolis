@@ -28,6 +28,8 @@ describe('rigRest: the camera is at rest', () => {
     expect(rigRest(look({ drawn: cam(11) }))).toBe("the last frame drawn is not at the camera's pose")
     expect(rigRest(look({ drawn: { pos: cam(10).pos, target: [0, 0, 1] } }))).toBe("the last frame drawn is not at the camera's pose")
     expect(rigRest(look({ drawn: { pos: [10, 40], target: [0, 0, 0] } }))).toBe("the last frame drawn is not at the camera's pose")
+    // Either side shorter: a camera read with fewer coordinates than the frame's is not the same pose.
+    expect(rigRest(look({ camera: { pos: [10, 40], target: [0, 0, 0] } }))).toBe("the last frame drawn is not at the camera's pose")
   })
 
   it('with no probe up or no 3D camera (2D): nothing to wait for', () => {
