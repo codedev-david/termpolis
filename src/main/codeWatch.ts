@@ -24,6 +24,7 @@ import { promises as fsp, type Dirent } from 'fs'
 import { join } from 'path'
 import { CASE_FOLDING_PLATFORMS, createIgnoreFilter, createRunGate, makeNameRule } from './watchGuard'
 import { scopedRecursiveWatch, CODE_SKIP_NAMES, type ScopedFsWatchFn } from './scopedWatch'
+import { SRCLAT_ON, srclat, srclatList, srclatWrapWatch } from './srclatDiag'
 
 export interface RepoWatcher {
   close: () => void
@@ -224,6 +225,7 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
     run: () => {
       refreshKept()
       const all = overflowed || resweep
+      if (SRCLAT_ON) srclat('M2', { root, all, overflowed, resweep, files: srclatList([...changed]), names: srclatList([...appeared]) })
       const asked = resweep ? [...awaiting] : []
       const before = deps.listed?.()
       awaiting.clear()
@@ -251,25 +253,35 @@ export function watchRepo(root: string, deps: WatchDeps): RepoWatcher {
       // A storm closed an OS watch (shedWatch.ts) and it is back: what changed meanwhile was not heard, so the
       // next run re-sweeps the whole repo instead of naming files.
       if (event === 'overflow') {
+        if (SRCLAT_ON) srclat('M1', { root, ev: event, name: filename, why: 'overflow', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
         overflowed = true
         gate.note()
         return
       }
-      if (!filename) return
+      if (!filename) {
+        if (SRCLAT_ON) srclat('M1', { root, ev: event, name: null, why: 'nofile', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
+        return
+      }
       const name = String(filename)
       // The filter first, on EVERY event: a `.git` event below the root is how it learns a nested repo.
-      if (filter.shouldIgnore(name, event)) return // ignore noise
+      if (filter.shouldIgnore(name, event)) {
+        if (SRCLAT_ON) srclat('M1', { root, ev: event, name, why: 'filter', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
+        return // ignore noise
+      }
       if (!SRC_EXT.test(name)) {
         // Non-source churn, except a name renamed in: maybe a new directory with files already in it.
         if (event === 'rename' && deps.listSources && appeared.size < MAX_APPEARED) {
           appeared.add(name)
           gate.note()
-        }
+          if (SRCLAT_ON) srclat('M1', { root, ev: event, name, why: 'appeared', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
+        } else if (SRCLAT_ON) srclat('M1', { root, ev: event, name, why: 'nonsrc', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
         return
       }
-      if (changed.size < MAX_PENDING_FILES) changed.add(name)
+      const kept = changed.size < MAX_PENDING_FILES
+      if (kept) changed.add(name)
       else overflowed = true
       gate.note()
+      if (SRCLAT_ON) srclat('M1', { root, ev: event, name, why: kept ? 'src' : 'src-overflow', g: [gate.paused, gate.flooding, gate.running, gate.runs] })
     })
   } catch {
     handle = null // fs.watch can throw (e.g. no recursive support) — degrade to the periodic re-sweep
@@ -348,6 +360,7 @@ export function fsBackedWatchDeps(
    *  the plain recursive shape stays what the function's own tests pin. */
   scoped = false,
 ): WatchDeps {
+  if (SRCLAT_ON) fsWatchFn = srclatWrapWatch(fsWatchFn)
   return {
     watch: (dir, listener) => {
       if (scoped) {

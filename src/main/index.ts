@@ -362,6 +362,7 @@ import { assertRunnableFile, commandOnPath, resolveGitBin } from './binPath'
 import { cheapModelFor, makeWorldLlm } from './world/label'
 import { createLabelContext, GIT_TIMEOUT_MS, memoryForLabels } from './world/labelContext'
 import { ensureRepoWatch, stopRepoWatch, stopRepoWatches, fsBackedWatchDeps } from './codeWatch'
+import { SRCLAT_ON, srclat, srclatList } from './srclatDiag'
 import { watch as fsWatch, promises as fsPromises } from 'fs'
 import { initAnomalyLog, getAnomalies, anomalyCount } from './memoryAnomalyLog'
 import { startIndexer, stopIndexer, nudgeIndexer } from './memoryIndexer'
@@ -3019,9 +3020,11 @@ const worldClient = createWorldClient(undefined, {
     // shape a snapshot reads, and a throw there would leave the folder no world at all.
     if (!graphSweeping(key) && !graphStale(key)) {
       const snap = graphSnapshot(key, root, { structureOnly: true })
+      if (SRCLAT_ON) srclat('M5s', { root, via: 'graph', n: snap.files.length, test: snap.files.some((f) => f.endsWith('index.test.ts')) })
       if (snap.files.length > 0) return snap
-    }
+    } else if (SRCLAT_ON) srclat('M5s', { root, via: 'skip-graph', sweeping: graphSweeping(key), stale: graphStale(key) })
     const built = await worldClient.snapshotFromFiles(root)
+    if (SRCLAT_ON) srclat('M5s', { root, via: 'files', n: built.files.length, test: built.files.some((f) => f.endsWith('index.test.ts')) })
     void worldClient.whenCompiled(root).then(() => indexInBackground(root))
     // A Build it folder starts empty: its world is the linked design's plan alone until files arrive.
     if (built.files.length === 0) {
@@ -3046,7 +3049,9 @@ function watchRepoForGraphAndWorld(repoRoot: string): boolean {
     ...fsBackedWatchDeps(
       fsWatch,
       (root, files) => {
+        const t0 = SRCLAT_ON ? Date.now() : 0
         const reindexed = reindexWatchedChange(root, files, confinedReader(root, (f) => fsPromises.readFile(f, 'utf8')))
+        if (SRCLAT_ON) void Promise.resolve(reindexed).then(() => srclat('M3', { root, ms: Date.now() - t0, files: srclatList(files) }), (e: unknown) => srclat('M3!', { root, ms: Date.now() - t0, msg: String(e) }))
         void Promise.resolve(reindexed).then(() => worldClient.notifyChanged(root, files))
         return reindexed
       },

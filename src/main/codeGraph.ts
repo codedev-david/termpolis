@@ -26,6 +26,7 @@ import { sweepPause } from './sweepPause'
 // as 'utf8' fatals uncatchably (see fileLines.ts). Guard the whole-file reads below with this cliff.
 import { MAX_SINGLE_STRING_BYTES } from './fileLines'
 import { saveGraphFile, removeOrphanGraphTemps, type SaveOutcome } from './graphSave'
+import { SRCLAT_ON, srclat } from './srclatDiag'
 export { _savesUnderWay } from './graphSave' // the number of graph files with a save under way (tests)
 
 export interface CodeGraphEdge {
@@ -1048,7 +1049,9 @@ export async function reindexWatchedChange(
     // The watched folder is the project's if it claimed the root first or is the one the pane opened (W4-3, W5-3); a
     // case-variant sibling's events are ignored.
     const claim = claimRoot(key, root)
-    if (claim !== true && !(await claim)) return
+    const claimed = claim === true ? true : await claim
+    if (SRCLAT_ON) srclat('M3c', { root, claimed: claimed === true, sync: claim === true, n: files.length })
+    if (!claimed) return
     await loading.get(key) // a saved graph is confined first (W4-1)
     // No graph and no build of one under way (W5-1): the edit starts the full build, never a graph of the edited files.
     let full = files.length === 0 || (!graphs.has(key) && !filling.has(key))
@@ -1058,8 +1061,10 @@ export async function reindexWatchedChange(
       // with nothing installed, too late for the build to replay it (W6-3). It is never left for the next edit.
       full = (await reindexPathsImpl(abs, readFile, key)).missed
     }
+    if (SRCLAT_ON) srclat('M3f', { root, full })
     if (full) await reindexRepoGraph(root)
-  } catch {
+  } catch (e) {
+    if (SRCLAT_ON) srclat('M3x', { root, msg: e instanceof Error ? e.message : String(e) })
     try {
       await reindexRepoGraph(root)
     } catch {

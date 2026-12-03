@@ -180,6 +180,21 @@ const labelCostLine = (tokens: number): string =>
   tokens > 0 ? `Describing parts: ${formatTokens(tokens)} on the last update` : 'Describing parts: cached, no tokens'
 
 /** True while the 2D map is chosen (kept between sessions). */
+// SRCLAT-DIAG (never for main): renderer stage stamps, gated by window.__srclatOn (set by the e2e spec only).
+const srclatROn = (): boolean => (window as unknown as { __srclatOn?: boolean }).__srclatOn === true
+const srclatR = (stage: string, data: unknown): void => {
+  try {
+    const w = window as unknown as { __srclat?: unknown[] }
+    const ring = w.__srclat ?? (w.__srclat = [])
+    if (ring.length >= 600) ring.shift()
+    ring.push([Date.now(), stage, data])
+  } catch {
+    /* diag only */
+  }
+}
+const srclatPay = (d: WorldDoc | null | undefined): string[] | null =>
+  d ? d.buildings.filter((b) => b.id.includes('payments')).map((b) => b.id) : null
+
 const MAP2D_KEY = 'termpolis.world.map2d'
 const readMap2d = (): boolean => {
   try { return localStorage.getItem(MAP2D_KEY) === '1' } catch { return false }
@@ -633,6 +648,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     const at = worldRoot
     api.worldGet(at)
       .then((res) => {
+        if (srclatROn()) srclatR('R4', { at, live, ok: res.success, pay: res.success ? srclatPay(res.data) : null })
         if (!live) return
         if (!res.success) { setError(res.error); return }
         if (res.data) { setDoc(res.data); return }
@@ -692,6 +708,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
     })
     const offUpdated = window.termpolis.onWorldUpdated((e) => {
       const at = rootRef.current
+      if (srclatROn()) srclatR('R1', { root: e.root, key: e.projectKey, mine: mine(e), at, error: e.error ?? null, statusOnly: e.statusOnly === true, regrouped: e.regrouped === true })
       if (!mine(e) || at === null) return
       // A saved world ends the run that made it; a run that goes on reports its progress again.
       setProgress(null)
@@ -700,6 +717,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       const gen = runGenRef.current
       window.termpolis.worldGet(at).then(
         (res) => {
+          if (srclatROn()) srclatR('R2', { at, ok: res.success, pay: res.success ? srclatPay(res.data) : null, stale: rootRef.current !== at ? 'root' : runGenRef.current !== gen ? 'gen' : null, askBusy: askBusyRef.current, touring: touringRef.current, held: heldDocRef.current !== null, shown: srclatPay(docRef.current) })
           if (rootRef.current !== at || runGenRef.current !== gen) return
           const got = res.success ? res.data : null
           if (failed !== null) {
@@ -734,15 +752,24 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
             regroupOf(shown, got) &&
             (held === null || heldIsRegroup)
           if (regrouped) regroupedDocsRef.current.add(got)
-          if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || held !== null)) { heldDocRef.current = got; return }
-          if (regrouped && touringRef.current) { heldDocRef.current = got; return }
+          if (askBusyRef.current && shown?.provisional !== true && (!statusOnly || held !== null)) {
+            if (srclatROn()) srclatR('R3', { held: 'ask', pay: srclatPay(got) })
+            heldDocRef.current = got
+            return
+          }
+          if (regrouped && touringRef.current) {
+            if (srclatROn()) srclatR('R3', { held: 'tour', pay: srclatPay(got) })
+            heldDocRef.current = got
+            return
+          }
           // A world loading now replaces one held for a tour.
           heldDocRef.current = null
           if (statusOnly) statusOnlyRef.current = got
+          if (srclatROn()) srclatR('R3', { held: null, set: true, statusOnly, regrouped, pay: srclatPay(got) })
           setError(null)
           setDoc(got)
         },
-        () => undefined,
+        (err: unknown) => { if (srclatROn()) srclatR('R2x', { at, msg: String(err) }) },
       )
     })
     return () => { offProgress(); offUpdated() }

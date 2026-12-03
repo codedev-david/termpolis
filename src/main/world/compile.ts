@@ -1299,7 +1299,9 @@ async function compileWithin(input: StagedInput, deps: CompileDeps, signal: Abor
  */
 export function createRecompileScheduler(
   run: (changed: string[]) => Promise<void>,
-  debounceMs = 1500
+  debounceMs = 1500,
+  /** SRCLAT-DIAG (never for main): stage stamps, passed only when the diag is gated on. */
+  onDiag?: (stage: string, data: unknown) => void
 ): { notify(files: string[]): void; dispose(): void } {
   let pending = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -1314,7 +1316,15 @@ export function createRecompileScheduler(
     running = true
     const files = [...pending].sort()
     pending = new Set()
-    new Promise<void>((resolve) => resolve(run(files)))
+    const t0 = onDiag ? Date.now() : 0
+    if (onDiag) onDiag('H2s', { files: files.slice(0, 8), n: files.length })
+    const ran = new Promise<void>((resolve) => resolve(run(files)))
+    ;(onDiag
+      ? ran.then(
+        () => onDiag?.('H2e', { ms: Date.now() - t0 }),
+        (e: unknown) => onDiag?.('H7', { ms: Date.now() - t0, msg: e instanceof Error ? e.message : String(e) }),
+      )
+      : ran)
       .catch(() => undefined)
       .then(() => {
         running = false
@@ -1323,11 +1333,13 @@ export function createRecompileScheduler(
   }
   const fire = (): void => {
     timer = null
+    if (onDiag) onDiag('H2', { running, pending: pending.size, disposed })
     if (running) queued = true
     else start()
   }
   return {
     notify(files) {
+      if (onDiag) onDiag('H2n', { disposed, n: files.length, timer: timer !== null, running, queued })
       if (disposed || files.length === 0) return
       for (const f of files) pending.add(f)
       if (timer !== null) clearTimeout(timer)

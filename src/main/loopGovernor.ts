@@ -41,6 +41,7 @@
 import { monitorEventLoopDelay } from 'perf_hooks'
 import { freemem as osFreemem } from 'os'
 import { logToApp } from './appLog'
+import { SRCLAT_ON, srclat } from './srclatDiag'
 
 // ── 1. the registry ────────────────────────────────────────────────
 
@@ -388,6 +389,8 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
   let suppressed = 0
   // The sampler's handle lives in an object: sample() (which can stop the governor) is created before it exists.
   const loop: { timer?: unknown } = {}
+  // SRCLAT-DIAG (never for main): the last samples, so a SHED entry is stamped with the samples that caused it.
+  const srclatRecent: Array<[number, number, number]> | null = SRCLAT_ON ? [] : null
 
   const logTransition = (t: number, text: string): void => {
     while (logTimes.length > 0 && t - logTimes[0] >= cfg.logWindowMs) logTimes.shift()
@@ -406,6 +409,7 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     enters++
     transitions++
     registry.setShed(true)
+    if (SRCLAT_ON) srclat('G', { on: true, delay: round(delay, 1), p99: round(rawMs, 1), enters, transitions, recent: srclatRecent ? [...srclatRecent] : [] })
     logTransition(t, `loop governor: SHED on (event-loop delay ${round(delay, 1)} ms, p99 ${round(rawMs, 1)} ms, ${cfg.enterSamples} samples in a row); background timers paused`)
   }
 
@@ -420,6 +424,7 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
       blockedUntil = t + cfg.forcedOpenMs
     }
     registry.setShed(false)
+    if (SRCLAT_ON) srclat('G', { on: false, why, lasted, transitions })
     logTransition(
       t,
       why === 'calm'
@@ -472,6 +477,11 @@ function createWatchdog(deps: GovernorDeps, registry: ShedRegistry): GovernorHan
     lastP99Ms = round(rawMs, 1)
     lastDelayMs = round(delay, 2)
     if (delay > maxDelayMs) maxDelayMs = round(delay, 2)
+    if (SRCLAT_ON && srclatRecent) {
+      srclatRecent.push([t, round(delay, 1), round(rawMs, 1)])
+      if (srclatRecent.length > 8) srclatRecent.shift()
+      if (delay > cfg.enterDelayMs) srclat('Gs', { delay: round(delay, 1), p99: round(rawMs, 1), late: round(lateness, 1), shed })
+    }
 
     if (lastFreeAt === null || t - lastFreeAt >= cfg.freememEveryMs) {
       lastFreeAt = t

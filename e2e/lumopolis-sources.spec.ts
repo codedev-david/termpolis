@@ -115,6 +115,8 @@ exit $LASTEXITCODE
       TERMPOLIS_TEST_AGENTS: '1',
       TERMPOLIS_TEST_TIMING: '1',
       MOCK_CLAUDE_WORLD_ANSWER: '1',
+      // SRCLAT-DIAG (never for main): main and the world host stamp the watcher -> world refresh stages.
+      TERMPOLIS_SRCLAT_DIAG: '1',
     },
   })
   page = await app.firstWindow()
@@ -328,12 +330,69 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     expect(groundGap(builtAt, wireAt)).toBeLessThan(FOOTPRINT)
     expect(groundGap(builtAt, await position('d-src-payments'))).toBeLessThan(SLAB_REACH)
 
+    // SRCRACE-DIAG (SHELLFLAKE OF-6 ruling 1, never for main): every change of the drawn outlined/fading ids, timed in the
+    // renderer every 50 ms from just before the test file is written. Records only: no wait or assertion changes.
+    await page.evaluate(() => {
+      const w = window as unknown as { __termpolis_world?: { drawn(): { outlined: string[]; fading: string[] } }; __srcrace?: Array<[number, string]> }
+      const rec: Array<[number, string]> = (w.__srcrace = [])
+      let last = ''
+      const tick = (): void => {
+        let d: { outlined: string[]; fading: string[] } | undefined
+        try { d = w.__termpolis_world?.drawn() } catch { return }
+        const k = JSON.stringify(d ? { o: [...d.outlined].sort(), f: [...d.fading].sort() } : null)
+        if (k !== last && rec.length < 60) { rec.push([Date.now(), k]); last = k }
+      }
+      tick()
+      setInterval(tick, 50)
+    })
+    const srcrace = async (tag: string, extra: Record<string, unknown>): Promise<void> => {
+      try { console.log('SRCRACE-DIAG-' + tag + ' ' + JSON.stringify({ ...extra, rec: await page.evaluate(() => (window as unknown as { __srcrace?: unknown }).__srcrace ?? null) })) } catch (e) { console.log('SRCRACE-DIAG-' + tag + ' error ' + String(e)) }
+      await srclatLog(tag, extra)
+    }
+    // SRCLAT-DIAG (never for main): the stage stamps of main (and the host, relayed to main) and of the renderer, from
+    // just before the write; the governor's counters at the write and at the read. Records only: no wait or assertion changes.
+    const governor = async (): Promise<unknown> => {
+      try {
+        const r = await page.evaluate(() => (window as unknown as { termpolis: { collectDiagnostics: () => Promise<{ success: boolean; data?: { governor?: unknown } }> } }).termpolis.collectDiagnostics())
+        return r.success ? r.data?.governor ?? null : 'failed'
+      } catch (e) {
+        return 'error ' + String(e)
+      }
+    }
+    let govWrite: unknown = null
+    let govRead: unknown = null
+    let srclatPre: unknown = null
+    const srclatLog = async (tag: string, extra: Record<string, unknown>): Promise<void> => {
+      try {
+        const main = await app.evaluate(() => (globalThis as unknown as { __srclat?: unknown[] }).__srclat ?? null)
+        const rend = await page.evaluate(() => (window as unknown as { __srclat?: unknown[] }).__srclat ?? null)
+        console.log('SRCLAT-DIAG ' + JSON.stringify({ tag, ...extra, govWrite, govRead, pre: srclatPre, main, rend }))
+      } catch (e) {
+        console.log('SRCLAT-DIAG ' + JSON.stringify({ tag, error: String(e) }))
+      }
+    }
+    govWrite = await governor()
+    srclatPre = await app.evaluate(() => {
+      const g = globalThis as unknown as { __srclat?: unknown[] }
+      const pre = (g.__srclat ?? []).slice(-40)
+      g.__srclat = []
+      return pre
+    })
+    await page.evaluate(() => {
+      const w = window as unknown as { __srclat?: unknown[]; __srclatOn?: boolean }
+      w.__srclat = []
+      w.__srclatOn = true
+    })
     // The agent adds a test beside it. The world recompiles, and the outline stays: the build still falls short of the plan.
+    const srcWrite = Date.now()
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.test.ts'), "import { charge } from './index'\nconsole.assert(charge(5))\n")
     // Give the watcher time to recompile with the new file.
     await page.waitForTimeout(8_000)
     // (The test joins the Payments building, which takes a new id; the one part is still outlined.)
+    const srcRead = Date.now()
     const outlined = (await drawnLists()).outlined
+    govRead = await governor()
+    await srcrace('READ', { write: srcWrite, read: srcRead, outlined })
     expect(outlined).toHaveLength(1)
     const part = outlined[0]
     // ...and the new id keeps the spot: a recompile does not move the part away from where it rose.
@@ -349,7 +408,13 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     await expect(page.locator('[data-testid="world-answer"]')).toContainText('Removed the Payments part.', { timeout: 60_000 })
     await page.getByRole('combobox', { name: 'Worlds' }).selectOption({ label: path.basename(buildDir) })
     await expect(projectName()).toHaveText(path.basename(buildDir), { timeout: 30_000 })
-    await expect.poll(async () => (await drawnLists()).fading, { timeout: 60_000 }).toEqual([part])
+    try {
+      await expect.poll(async () => (await drawnLists()).fading, { timeout: 60_000 }).toEqual([part])
+    } catch (e) {
+      await srcrace('FAIL', { write: srcWrite, read: srcRead, part })
+      throw e
+    }
+    await srcrace('END', { write: srcWrite, read: srcRead, part })
   })
 
   test('5. a folder with nothing to map says why, and the person goes on from there', async () => {
