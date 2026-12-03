@@ -295,3 +295,39 @@ describe('the ground grid in a view with no room', () => {
     }
   })
 })
+
+describe('ODDIAG the opening turn (never lands)', () => {
+  it('prints the top-corner lines with the camera turned about the overview target, every 15 degrees', () => {
+    const SIZES = AUDITED
+    const reached: string[] = []
+    for (const [name, model] of CITIES) {
+      for (const [W, H] of SIZES) {
+        resizeHost(h.host, W, H)
+        const r = createThreeRenderer(h.host, DEFAULT_OPTS)
+        r.draw(model(), smallText(), false)
+        void r.overview(true)
+        h.frames.run(240)
+        const c = r.getCamera()
+        const cam = cameraOf()
+        const t = new THREE.Vector3(...c.target)
+        const rel = new THREE.Vector3(...c.pos).sub(t)
+        const hits: string[] = []
+        let worst = 0
+        for (let deg = 0; deg < 360; deg += 15) {
+          const p = rel.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), (deg * Math.PI) / 180).add(t)
+          cam.position.copy(p)
+          cam.lookAt(t)
+          cam.updateMatrixWorld(true)
+          const n = cornerLines(W, H, 0) + cornerLines(W, H, Math.max(0, W - 8))
+          worst = Math.max(worst, n)
+          if (n > 0) hits.push(`${deg}:${n}`)
+        }
+        console.log(`[ODTURN] ${name} ${W}x${H} grid ${gridOf().userData.size} target ${c.target.map((v) => v.toFixed(1)).join(',')} dist ${camDist(r).toFixed(1)} worst ${worst} hits ${hits.join(' ') || 'none'}`)
+        if (worst > 0) reached.push(`${name} ${W}x${H}`)
+        r.dispose()
+      }
+    }
+    console.log(`[ODTURN] AUDITED-REACHED ${reached.length}: ${reached.join(', ') || 'none'}`)
+    expect(true).toBe(true)
+  }, 900_000)
+})
