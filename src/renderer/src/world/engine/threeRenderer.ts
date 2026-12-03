@@ -3759,8 +3759,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     loopState: () => ({ loopTime, dustY: dustPos[1], turnAngle: controls.getAzimuthalAngle(), held: loopsHeld, paced: framePaced }),
     setBloom(on) {
       if (disposed) return
-      bloomOff = !on
-      if (bloom) bloom.enabled = on
+      void on // E2E RED (never lands): setBloom is a no-op
       wake()
     },
     backdrop: () => {
