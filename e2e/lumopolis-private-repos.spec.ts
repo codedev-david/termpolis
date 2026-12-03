@@ -129,6 +129,20 @@ async function launch(userData: string, config: string, extra: Record<string, st
     await page.locator('button:has-text("Skip tour")').first().click({ force: true }).catch(() => {})
     await onboard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   }
+  // OF-8: a WebGL yes that comes once a world shows on the 2D map is held there and offered, never swapped in, and on
+  // a slow runner (macOS's SwiftShader) the yes comes many seconds after the page starts. This spec is about private
+  // repositories, not that timing: it waits for the page's answer (window.__termpolis_webgl_answer, under the World
+  // probe flag) before any world opens, so each world opens on the 3D map at once, as world-platform's test 1 does.
+  const answer = (): Promise<boolean | null> => page.evaluate(() => {
+    const get = (window as unknown as { __termpolis_webgl_answer?: () => { any: boolean | null } }).__termpolis_webgl_answer
+    return get ? get().any : null
+  })
+  await expect.poll(answer, {
+    message: "the page's WebGL answer (the probe worker's) did not come in 60 s",
+    timeout: 60_000,
+    intervals: [100, 250, 500],
+  }).not.toBeNull()
+  expect(await answer(), 'WebGL on SwiftShader: the World draws its 3D map').toBe(true)
   return { app, page, errors }
 }
 
