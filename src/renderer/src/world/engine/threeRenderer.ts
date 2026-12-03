@@ -26,6 +26,7 @@ import { HEAT_COLOR, heatMix, type SceneBuilding, SceneConduit, SceneDistrict, S
 import type { Theme, ThemeName } from './themes'
 import { screenRect } from './screenRect'
 import { seededRandom, seedOf } from './seededRandom'
+import { backdropOf, layerBox, type BackdropGeometry } from './backdropGeometry'
 
 /** Label strings and presentation lookups. The viewer derives these from the doc; the renderer only prints them. */
 export interface SceneText {
@@ -179,6 +180,18 @@ export interface ThreeRenderer {
   setReducedMotion(reduced: boolean): void
   /** Draws the next frame though nothing changed (a capture of the canvas reads what was drawn last: an idle view drew it long ago). */
   requestFrame(): void
+  /**
+   * TEST ONLY (the world probe; no product path calls it): holds the looping motions and the opening turn where they
+   * stand (true), as softwareLoopPace's hold does, or lets them go on from there (false). Holding stops their clock; it
+   * changes nothing drawn.
+   */
+  holdLoops(held: boolean): void
+  /** TEST ONLY: the looping motions' clock (seconds), the first dust point's height, the camera's turn (azimuth, radians) and the hold. */
+  loopState(): LoopState
+  /** TEST ONLY: the next frames are drawn with the tier's bloom (true) or without it (false); the composer's other passes run. */
+  setBloom(on: boolean): void
+  /** TEST ONLY: where the frame's backdrop (ground grid, stars, dust) and its layers' boxes fall on the canvas, in CSS pixels. */
+  backdrop(): BackdropGeometry
   /** The four looping motions as they stand now (radians, or the pulse's level; all four hold still under reduced
    *  motion), and what the last draw put up: bloom, the star and dust points, the platforms and their lamps, each
    *  building's floor captions bottom to top, the orbs, the opened building and its gap, the camera flight, and how
@@ -360,6 +373,9 @@ const HOVER_EDGE_LABELS = 6
 const FOCUS_EDGE_LABELS = 10
 
 type LabelKind = 'district' | 'bldg' | 'floor' | 'proc'
+/** What loopState reports (TEST ONLY, the painted check's loop hold). */
+export interface LoopState { loopTime: number; dustY: number; turnAngle: number; held: boolean }
+export type { BackdropGeometry }
 /** What motionState reports: read from the objects the renderer already drew, never drawn for it. */
 export interface MotionState {
   ringAngle: number; fogDrift: number; wirePulse: number; selectionRingAngle: number
@@ -496,6 +512,13 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let idleLeft = 0
   /** A hand, a key, a flight or a framing ended the slow turn the city opens with: it never starts again. */
   let turnEnded = false
+  /**
+   * TEST ONLY (holdLoops, behind the world-probe flag): the looping motions held where they stand, the opening turn
+   * with them, as softwareLoopPace's hold holds them, so a capture is taken at one loop phase. It draws nothing else.
+   */
+  let loopsHeld = false
+  /** TEST ONLY (setBloom, behind the world-probe flag): the frames are drawn without the composer's bloom. */
+  let bloomOff = false
   const size = (): [number, number] => [Math.max(1, host.clientWidth), Math.max(1, host.clientHeight)]
   let [width, height] = size()
 
@@ -718,6 +741,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   controls.maxDistance = 420
   controls.autoRotate = !reduced
   controls.autoRotateSpeed = 0.3
+  /** Whether the slow opening turn runs: not under reduced motion, once ended, or while the looping motions are held. */
+  const turns = (): boolean => !reduced && !turnEnded && !pace.held && !loopsHeld
   /** Ends the slow opening turn for good (a hand, a key or a flight took the camera). */
   const endTurn = (): void => {
     turnEnded = true
@@ -730,16 +755,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   function setPace(p: LoopPace): void {
     const turning = controls.autoRotate
     pace = p
-    controls.autoRotate = !reduced && !turnEnded && !pace.held
+    controls.autoRotate = turns()
     if (!turning || controls.autoRotate) return
     // The hold stopped the opening turn. OrbitControls keeps what is left of its glide (damping), and the next
     // change's frame, seconds later, would spend all of it, the camera jumping with the change: it is spent now, at
     // once (less than one dear frame's step of the turn), and quietly (drawing it out would take frames the hold is
     // there to save). With nothing else to draw, one frame shows where the turn stopped; a change's frames show it
     // anyway, and keep their settle frames.
-    controls.removeEventListener('change', onControlChange)
-    spendGlide()
-    controls.addEventListener('change', onControlChange)
+    spendGlideQuietly()
     if (loopOnly && !changed) {
       changed = true
       idleLeft = 1
@@ -750,6 +773,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     controls.enableDamping = false
     controls.update()
     controls.enableDamping = true
+  }
+  /** The glide spent at once without a hand's change event (the turn was stopped, not moved by a hand). */
+  function spendGlideQuietly(): void {
+    controls.removeEventListener('change', onControlChange)
+    spendGlide()
+    controls.addEventListener('change', onControlChange)
   }
   // A press only stops the turning; the hand takes the camera over once it really moves it (a plain
   // click leaves the camera, its flight and the picture as they are).
@@ -822,6 +851,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       const half = TIER_LOOK[look].bloom === 'half'
       fullSize(half ? Math.round(w / 2) : w, half ? Math.round(h / 2) : h)
     }
+    b.enabled = !bloomOff
     bloom = b
     composer.addPass(b)
     outputPass = new OutputPass()
@@ -3346,7 +3376,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     let flowing = false
     // Reduced motion reads a frozen clock and a zero step: the rings, the fog and the wireframe pulse stand still at
     // rest. Held (softwareLoopPace), the looping motions' own clock stops where it is, and they stand there.
-    const still = reduced || pace.held
+    const still = reduced || pace.held || loopsHeld
     const mdt = still ? 0 : dt
     loopTime += mdt
     const t = reduced ? 0 : loopTime
@@ -3458,7 +3488,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // glide last as many frames at any rate, so drawn in software (about 5 frames a second) each one ran in slow motion
     // for half a minute, every frame of it a whole draw of the city; and it was spent again on every input event.
     const turning = controls.autoRotate
-    if (controls.update(dt) && !turning) moving = true
+    // TEST ONLY: held loops (holdLoops) hold the camera too. With nothing left to turn or glide (the hold spent the
+    // glide), an update still sends the camera through spherical coordinates and back, which is not exact: the pose can
+    // creep by a last bit frame to frame, and the painted check's shots must be taken at one pose.
+    if (!loopsHeld && controls.update(dt) && !turning) moving = true
     // Semantic zoom: districts (blocks, district names), buildings (blocks, building names), floors (floors, seams, floor labels).
     retier()
     // Semantic zoom and no overlaps (layLabels); then how strongly each shown label reads. District
@@ -3695,7 +3728,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     setReducedMotion(r) {
       if (disposed || r === reduced) return
       reduced = r
-      controls.autoRotate = !reduced && !turnEnded && !pace.held
+      controls.autoRotate = turns()
       if (reduced) {
         // Followed at once: what is under way ends where it was going, as the next ones will.
         rig.land()
@@ -3708,6 +3741,33 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       wake()
     },
     requestFrame: () => { wake() },
+    holdLoops(held) {
+      if (disposed || held === loopsHeld) return
+      const turning = controls.autoRotate
+      loopsHeld = held
+      controls.autoRotate = turns()
+      // As setPace's hold: a turn the hold stops leaves no glide to spend on a later frame.
+      if (turning && !controls.autoRotate) spendGlideQuietly()
+      wake()
+    },
+    loopState: () => ({ loopTime, dustY: dustPos[1], turnAngle: controls.getAzimuthalAngle(), held: loopsHeld }),
+    setBloom(on) {
+      if (disposed) return
+      bloomOff = !on
+      if (bloom) bloom.enabled = on
+      wake()
+    },
+    backdrop: () => {
+      const gl = renderer.getContext()
+      const out = backdropOf(camera, [width, height], [gl.drawingBufferWidth, gl.drawingBufferHeight], renderer.getPixelRatio())
+      for (const o of [grid, stars, dust]) o?.updateWorldMatrix(true, false)
+      if (grid?.visible) out.segments(grid.geometry.getAttribute('position'), grid.matrixWorld)
+      // The live materials and draw ranges: fitOverview rescales the stars, fitDust sets how many dust points are drawn.
+      if (stars.visible) out.points(starGeo.getAttribute('position'), stars.matrixWorld, starMat, Math.min(starGeo.drawRange.count, starGeo.getAttribute('position').count))
+      if (dust.visible) out.points(dustGeo.getAttribute('position'), dust.matrixWorld, dustMat, Math.min(dustGeo.drawRange.count, dustDrawn))
+      for (const layer of [world, changeLayer, batchLayer]) out.box(layerBox(layer))
+      return out.geometry
+    },
     setTier(t) {
       if (disposed || t === look) return
       look = t

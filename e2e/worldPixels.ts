@@ -123,8 +123,9 @@ export const BACKGROUND_MIN = 16
 
 /**
  * What a frame's geometry covers on the canvas, in CSS pixels of the canvas (the world probe's backdrop()): line
- * segments [x1, y1, x2, y2] (the ground grid), discs [cx, cy, r] (the stars) and boxes [x0, y0, x1, y1] (the dust's
- * volume, the city's layers). `all`: something covers the canvas whole (a box that reaches behind the camera).
+ * segments [x1, y1, x2, y2] (the ground grid), discs [cx, cy, r] (each star's and each drawn dust point's square, at
+ * the held dust phase) and boxes [x0, y0, x1, y1] (the city's layers). `all`: something covers the canvas whole (a box
+ * that reaches behind the camera).
  */
 export interface Backdrop {
   lines: Array<[number, number, number, number]>
@@ -201,10 +202,14 @@ export function exclusionMask(width: number, height: number, b: Backdrop, scale:
   return mask
 }
 
-/** The background pixels found near one corner: [x, y] nearest first, and how far the farthest is from the corner. */
+/**
+ * The background pixels found near one corner: [x, y] nearest first, how far the farthest is from the corner, and how
+ * many pixels of the corner's quadrant the geometry leaves empty (`available`, before the cap).
+ */
 export interface CornerPick {
   pixels: Array<[number, number]>
   farthest: number
+  available: number
 }
 
 /**
@@ -232,29 +237,43 @@ export function backgroundNearCorners(width: number, height: number, mask: Uint8
     }
     found.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx)
     const pick = found.slice(0, cap)
+    let available = 0
+    for (let dy = 0; dy < qh; dy++) {
+      const y = bottom ? height - 1 - dy : dy
+      for (let dx = 0; dx < qw; dx++) if (mask[y * width + (right ? width - 1 - dx : dx)] === 0) available++
+    }
     return {
       pixels: pick.map(({ dx, dy }) => [right ? width - 1 - dx : dx, bottom ? height - 1 - dy : dy] as [number, number]),
       farthest: pick.length ? pick[pick.length - 1].d : 0,
+      available,
     }
   })
 }
 
-/** One corner's verdict: the pixels checked, the farthest one's distance, and the worst one, `levels` from the background. */
+/**
+ * One corner's verdict: the pixels checked, the free pixels of its quadrant before the cap, the farthest checked one's
+ * distance, and the worst one, `levels` from the background.
+ */
 export interface CornerBackground {
   count: number
+  available: number
   farthest: number
   worst: { x: number; y: number; rgb: [number, number, number]; levels: number } | null
 }
 
+/** The share of a mask's pixels the geometry takes. */
+export const excludedShare = (mask: Uint8Array): number => (mask.length ? mask.reduce((n, v) => n + v, 0) / mask.length : 0)
+
 /**
  * The background near each corner of a PNG shot, read where the frame's geometry (`backdrop`, CSS pixels of a canvas
  * `cssWidth` wide) leaves it empty: up to BACKGROUND_CAP pixels nearest each corner, each one's distance in levels from
- * `theme` (the drawn background). The caller holds each corner to count >= BACKGROUND_MIN and worst <= CORNER_MAX_LEVELS.
+ * `theme` (the drawn background), and the share of the shot the geometry excludes. The caller holds each corner to
+ * count >= BACKGROUND_MIN and worst <= CORNER_MAX_LEVELS.
  */
-export function cornerBackground(buf: Buffer, backdrop: Backdrop, cssWidth: number, margin: number, theme: readonly number[]): CornerBackground[] {
+export function cornerBackground(buf: Buffer, backdrop: Backdrop, cssWidth: number, margin: number, theme: readonly number[]): { excluded: number; corners: CornerBackground[] } {
   const png = PNG.sync.read(buf)
   const mask = exclusionMask(png.width, png.height, backdrop, png.width / cssWidth, margin)
-  return backgroundNearCorners(png.width, png.height, mask).map(({ pixels, farthest }) => {
+  const corners = backgroundNearCorners(png.width, png.height, mask).map(({ pixels, farthest, available }) => {
     let worst: CornerBackground['worst'] = null
     for (const [x, y] of pixels) {
       const i = (y * png.width + x) * 4
@@ -262,8 +281,9 @@ export function cornerBackground(buf: Buffer, backdrop: Backdrop, cssWidth: numb
       const levels = levelsApart(rgb, theme)
       if (worst === null || levels > worst.levels) worst = { x, y, rgb, levels }
     }
-    return { count: pixels.length, farthest, worst }
+    return { count: pixels.length, available, farthest, worst }
   })
+  return { excluded: excludedShare(mask), corners }
 }
 
 /**
