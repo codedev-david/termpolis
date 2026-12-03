@@ -16,7 +16,7 @@ import { slabLook, slabSignals, type SlabLook, type SlabSignals } from './slabSi
 import { createCameraRig, type FlightState, type Vec3 as RigVec } from './cameraRig'
 import { createChangeAnimator } from './changeAnimation'
 import { focusOpacity } from './interaction'
-import { zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
+import { GRID_BOUND_DISTS, GRID_CELL, GRID_CLEAR_TOP_PX, groundGridSize, groundReach, zoomTierAt, type ZoomTier, backOffs, CONTROLS_DAMPING_RATE, bufferRatio, busyness, clamp, clampIntoView, districtNameHalf, easeArea, easeShare, FLOOR_RISE_RATE, FLOOR_TURN_RATE, FOG_RATE, frameStep, MAX_FRAME_DT, edgeLabelSize, SOFTWARE_FRAME_DT, SOFTWARE_FENCE_MAX_MS, softwareLoopPace, LOOP_PACE, type LoopPace, softwareRenderer, fitDistance, fitView, fogDensity, freeArea, inFreeArea, nameBudget, overviewDir, LABEL_GAP, LABEL_KEEP_GAP, LABEL_MIN_OPACITY, placeLabels, readableOpacity, sameArea, toleratedPick, turnAcross, turnGround, viewFrame, type FreeArea, type LabelCandidate, type Nudge, type Rect, type ScreenBox, type V3 } from './viewMath'
 import { shrunk, TIER_LOOK, tierPixelRatio, type TierName } from './tierBudget'
 import { WINDOW_FRAMES, WINDOW_MS } from './qualityGovernor'
 import { timedUpdate } from './timedDamping'
@@ -251,6 +251,8 @@ const OUTLINE_SCALE = 1.08
 const FADE_MID = 0.3
 const FADE_AMP = 0.15
 const ORB_R = 2.2
+/** The ground grid's height: just under the platforms. */
+const GRID_Y = -1.3
 /** A framing on screen: what it frames, the neighbours kept in view, and the side it looks from. */
 interface Framing { ids: string[]; around: string[] | undefined; from: THREE.Vector3 }
 const v3 = (v: THREE.Vector3): RigVec => [v.x, v.y, v.z]
@@ -954,6 +956,8 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   /** Camera distance at the overview of the drawn world, and the world's scale against the prototype. */
   let overviewDist = PROTO_OVERVIEW
   let scale = 1
+  /** The drawn world's overview distance in the reference view (worldScale): its size, whatever the view (0: none yet). */
+  let refDist = 0
 
   let nodes = new Map<string, NodeRec>()
   /** The hovered building or external, and its labels. */
@@ -1532,10 +1536,14 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * room came, or a first map and then the complete world after it, drew its lines at two widths.
    */
   function worldScale(model: SceneModel): number {
-    if (model.buildings.length === 0 && model.orbs.length === 0) return 1
+    refDist = referenceDist(model)
+    return refDist > 0 ? Math.max(1, Math.sqrt(refDist / PROTO_OVERVIEW)) : 1
+  }
+  /** The overview distance of `model` in the reference view (0 for a world with nothing to fit). */
+  function referenceDist(model: SceneModel): number {
+    if (model.buildings.length === 0 && model.orbs.length === 0) return 0
     const f = viewFrame(SCALE_VIEW_W, SCALE_VIEW_H, BASE_FOV, freeArea(SCALE_VIEW_W, SCALE_VIEW_H, 0, 0, null))
-    const o = overviewOf(model, f.fitAspect, f.fitFov, SCALE_VIEW_H, false, () => DISTRICT_NAME_HALF_PX, () => 0)
-    return Math.max(1, Math.sqrt(o.fit.dist / PROTO_OVERVIEW))
+    return overviewOf(model, f.fitAspect, f.fitFov, SCALE_VIEW_H, false, () => DISTRICT_NAME_HALF_PX, () => 0).fit.dist
   }
 
   /** The ground grid's width for an overview this far out: four times the distance, in hundreds, and never under 700. */
@@ -1547,14 +1555,57 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * so no program is built again.
    */
   function fitGrid(): void {
-    if (!grid) return
-    const size = gridSizeFor(overviewDist)
+    if (!grid || hidden()) return
+    const { size, floored } = gridSizeNow()
+    grid.userData.floored = floored
     if (grid.userData.size === size) return
-    const fresh = new THREE.GridHelper(size, size / 5, extras.grid, extras.grid)
+    const fresh = new THREE.GridHelper(size, size / GRID_CELL, extras.grid, extras.grid)
     grid.geometry.dispose()
     grid.geometry = fresh.geometry
     ;([] as THREE.Material[]).concat(fresh.material).forEach((m) => m.dispose())
     grid.userData.size = size
+  }
+  /** A view with no room (a hidden pane, 1 pixel or less either way): its overview stands absurdly far out, so the grid keeps its size. */
+  const hidden = (): boolean => Math.min(width, height) <= 1
+  /**
+   * The grid's width for the overview as it is now (gridSizeFor its distance), capped so the picture's top rows at the
+   * overview see no line of it: taken from the overview's own place and the view's size and panels' room, never from
+   * where the camera is, so a flight, a framing or a refit leaves it as it is. Never wider than GRID_BOUND_DISTS
+   * reference distances, never inside a cell of the city (groundGridSize).
+   */
+  function gridSizeNow(): { size: number; floored: boolean } {
+    const bound = refDist > 0 ? gridSizeFor(GRID_BOUND_DISTS * refDist) : Infinity
+    return groundGridSize(gridSizeFor(overviewDist), hidden() ? Infinity : gridReach(), bound, lastModel ? cityHalf(lastModel) : 0)
+  }
+  const gridEye = new THREE.PerspectiveCamera()
+  /** How near the grid's centre (groundReach) the ground seen through the picture's top GRID_CLEAR_TOP_PX rows comes, at the overview. */
+  function gridReach(): number {
+    const f = viewFrame(width, height, BASE_FOV, areaFor(false))
+    gridEye.fov = f.fov
+    gridEye.aspect = f.aspect
+    gridEye.near = 1
+    gridEye.far = 2
+    if (f.fullW !== width || f.fullH !== height) gridEye.setViewOffset(f.fullW, f.fullH, f.offX, f.offY, width, height)
+    else gridEye.clearViewOffset()
+    gridEye.updateProjectionMatrix()
+    gridEye.position.copy(overviewPos)
+    gridEye.up.set(0, 1, 0)
+    gridEye.lookAt(overviewTarget)
+    gridEye.updateMatrixWorld(true)
+    const ray = (nx: number, ny: number): THREE.Vector3 => new THREE.Vector3(nx, ny, -1).unproject(gridEye).sub(overviewPos)
+    const base = ray(0, 0)
+    const across = ray(1, 0).sub(ray(-1, 0)).multiplyScalar(0.5)
+    const up = ray(0, 1).sub(ray(0, -1)).multiplyScalar(0.5)
+    return groundReach(v3(overviewPos), v3(base), v3(across), v3(up), 1 - (2 * GRID_CLEAR_TOP_PX) / height, 1, GRID_Y)
+  }
+  /** How far from the grid's centre (by the larger of |x| and |z|) the city reaches: its platforms, floors and orbs. */
+  function cityHalf(model: SceneModel): number {
+    let r = 0
+    const at = (x: number, z: number, pad: number): void => { r = Math.max(r, Math.abs(x) + pad, Math.abs(z) + pad) }
+    for (const b of model.buildings) at(b.pos[0], b.pos[2], FLOOR_W / 2)
+    for (const d of model.districts) at(d.pos[0], d.pos[2], d.radius)
+    for (const o of model.orbs) at(o.pos[0], o.pos[2], ORB_R)
+    return r
   }
 
   /** A district name's own half width (measured; the constant when it cannot be) and the height under its point. */
@@ -1590,10 +1641,11 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
-    const gridSize = gridSizeFor(overviewDist) // until the names are measured: the last fit below sets it (fitGrid)
-    grid = new THREE.GridHelper(gridSize, gridSize / 5, extras.grid, extras.grid)
+    const { size: gridSize, floored } = gridSizeNow() // until the names are measured: the last fit below sets it (fitGrid)
+    grid = new THREE.GridHelper(gridSize, gridSize / GRID_CELL, extras.grid, extras.grid)
     grid.userData.size = gridSize
-    grid.position.y = -1.3
+    grid.userData.floored = floored
+    grid.position.y = GRID_Y
     const gm = grid.material as THREE.Material
     gm.transparent = true
     gm.opacity = extras.gridOpacity
