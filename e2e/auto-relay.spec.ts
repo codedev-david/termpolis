@@ -32,6 +32,26 @@ let agentHome: string
 let relayDir: string
 let term = ''
 
+/** Why `dir` is not a fresh scratch folder of this run (null when it is one): it must sit strictly inside the OS temp
+ *  folder, and be neither the real home folder nor hold the real ~/.claude. The run writes the agent configs it tests
+ *  into `<dir>/.claude`, and removes `dir` at the end, so a real home must never get here. */
+function notScratch(dir: string): string | null {
+  const real = (p: string): string => {
+    const r = path.resolve(fs.existsSync(p) ? fs.realpathSync.native(p) : p)
+    return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r
+  }
+  if (!dir) return 'no folder'
+  const d = real(dir)
+  const tmp = real(os.tmpdir())
+  const home = real(os.homedir())
+  const rel = path.relative(tmp, d)
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return `${d} is not inside the temp folder ${tmp}`
+  if (d === home || path.join(d, '.claude') === real(path.join(os.homedir(), '.claude'))) return `${d} is the real home folder`
+  const up = path.relative(d, home)
+  if (!path.isAbsolute(up) && !up.startsWith('..')) return `${d} holds the real home folder`
+  return null
+}
+
 type LogLine = { ev: string; sid?: string; resume?: string | null; firstPrompt?: string | null; nonce?: string | null; terminal?: string | null; script?: string | null; dataDirOk?: boolean; port?: string; id?: string | null; event?: string; status?: number; message?: string }
 
 function logLines(): LogLine[] {
@@ -54,6 +74,8 @@ test.beforeAll(async () => {
   userData = process.platform === 'darwin' ? path.join(root, 'Library', 'Application Support', 'termpolis') : path.join(root, 'termpolis')
   fs.mkdirSync(userData, { recursive: true })
   agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-relay-home-'))
+  // Before anything is written there: the agent home is this run's scratch folder, never the real ~ or ~/.claude.
+  expect(notScratch(agentHome)).toBeNull()
   // Claude Code is installed in this home: Agent Integration connects only an agent whose config folder exists.
   fs.mkdirSync(path.join(agentHome, '.claude'), { recursive: true })
   relayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termpolis-relay-runs-'))
@@ -100,7 +122,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await quitApp(app)
   for (const dir of [root, agentHome, relayDir]) {
-    if (dir) try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    if (dir && notScratch(dir) === null) try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
   }
 })
 
