@@ -6292,6 +6292,12 @@ async function semanticPoolOptions(
   let terminalsReaped = false
   let memoryHostWaited = false
   let linkedHostWaited = false
+  // QUITOVERRUN: a quit will-quit held must still end if the quit it re-issues never comes back. Every wait is capped
+  // (memory host and shells 2 s, job history 1 s), and the quit after them gets the 5 s below: 7 s from the first
+  // will-quit. unref'd, and cleared when the re-issued quit arrives, so the quit's own 5 s takes over from there --
+  // and an update's install-on-quit, which runs at 'quit' after that, is never under this one.
+  const QUIT_HELD_BOUND_MS = 7000
+  let quitHeldBound: ReturnType<typeof setTimeout> | null = null
   app.on('will-quit', (event) => {
     // Everything this quit waits for, gathered in one pass: one preventDefault, and app.quit() re-issued once, after all of it.
     const waits: Array<Promise<unknown>> = []
@@ -6324,11 +6330,28 @@ async function semanticPoolOptions(
     }
     if (waits.length > 0) {
       event.preventDefault()
+      if (!quitHeldBound) {
+        quitHeldBound = setTimeout(() => {
+          console.error(`[shutdown] stalled after "${shutdownStage}" — forcing exit`)
+          try { markCleanExit() } catch { /* best effort */ }
+          process.exit(0)
+        }, QUIT_HELD_BOUND_MS)
+        quitHeldBound.unref?.()
+      }
+      // Re-issued from a task of its own, never from the microtask that settles the waits: Electron runs the microtask
+      // queue as the will-quit emit returns, while Browser::Quit still counts the app as quitting and so ignores a quit.
+      // Waits that had all finished before will-quit fired (a slow window close) settle right there, and that quit was lost.
       void Promise.allSettled(waits).finally(() => {
-        shutdownStep('re-quit issued')
-        app.quit()
+        setImmediate(() => {
+          shutdownStep('re-quit issued')
+          app.quit()
+        })
       })
       return
+    }
+    if (quitHeldBound) {
+      clearTimeout(quitHeldBound)
+      quitHeldBound = null
     }
     shutdownStep('windows closed')
     // A Second Opinion or `termpolis exec` run still going would outlive the app and keep
