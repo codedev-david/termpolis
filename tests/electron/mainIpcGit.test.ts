@@ -1990,3 +1990,61 @@ describe('git:watch', () => {
     await invoke('git:unwatch', { cwd: '/scoped-repo/sub' })
   })
 })
+
+// ---------------------------------------------------------------------------
+// git:watch / git:unwatch keep the renderer's order for one cwd (GITUNWATCH)
+// ---------------------------------------------------------------------------
+// The renderer sends one watch and one unwatch per cwd per mount. A pane that remounts while main is still
+// resolving its first watch sends watch, unwatch, watch back to back. Main must apply them in that order and
+// count them: an unwatch that finds nothing because its watch is still resolving, followed by a second watch
+// that ALSO adds a ref, leaves a ref nobody will ever remove, and the repository's handles open for the life of
+// the app. Two windows on one cwd hold two refs: one window leaving must not take the other's events away.
+describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
+  type Opened = { path: string; close: ReturnType<typeof vi.fn> }
+  const handlesOf = (root: string): Opened[] => {
+    const calls = H.fs.watch.mock.calls as unknown as Array<[string]>
+    const results = H.fs.watch.mock.results as Array<{ value: { close: ReturnType<typeof vi.fn> } }>
+    return calls
+      .map((c, i) => ({ path: H.norm(c[0]), close: results[i].value.close }))
+      .filter((w) => w.path === root || w.path === `${root}/.git`)
+  }
+  /** Let every timer main set run (a release that waits for a grace period, then closes on later turns). */
+  async function settle(fn: () => Promise<unknown>): Promise<void> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] })
+    try {
+      await fn()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await vi.runAllTimersAsync()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('a watch still resolving, its unwatch, then the next watch leave ONE ref: the last unwatch closes every handle exactly once', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/race-repo\n' : ''))
+    H.fs.watch.mockClear()
+    // Not awaited one by one: this is the remount racing the first watch's rev-parse.
+    const first = invoke('git:watch', { cwd: '/race-repo' })
+    const gone = invoke('git:unwatch', { cwd: '/race-repo' })
+    const again = invoke('git:watch', { cwd: '/race-repo' })
+    await Promise.all([first, gone, again])
+    expect(handlesOf('/race-repo').length, 'the repository was watched').toBeGreaterThanOrEqual(2)
+    await settle(() => invoke('git:unwatch', { cwd: '/race-repo' }))
+    const opened = handlesOf('/race-repo')
+    expect(opened.map((w) => w.close.mock.calls.length), 'every handle opened is closed exactly once').toEqual(opened.map(() => 1))
+  })
+
+  it('two watches of one cwd hold two refs: the first unwatch closes nothing, the second closes every handle once', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/two-panes\n' : ''))
+    H.fs.watch.mockClear()
+    await invoke('git:watch', { cwd: '/two-panes' })
+    await invoke('git:watch', { cwd: '/two-panes' })
+    const opened = handlesOf('/two-panes')
+    expect(opened.length, 'one set of handles for both').toBe(2)
+    await settle(() => invoke('git:unwatch', { cwd: '/two-panes' }))
+    expect(opened.map((w) => w.close.mock.calls.length), 'the other window still listens').toEqual([0, 0])
+    await settle(() => invoke('git:unwatch', { cwd: '/two-panes' }))
+    expect(opened.map((w) => w.close.mock.calls.length)).toEqual([1, 1])
+    expect(handlesOf('/two-panes').length, 'nothing reopened').toBe(2)
+  })
+})
