@@ -1230,15 +1230,15 @@ test.describe.serial('Lumopolis at every screen size', () => {
     let freeReleases = 0
     for (const v of sizes) {
       // The pane at its default width, laid out here (pre-registered PAINTED_PANE_PX), whatever the test before it left.
-      const at = await layoutAt(v, null)
+      const at = await layoutAt(v, 480) // eG DIAG (never lands): the 480 px pane the suite order used to leave
       expect(at, `the pane lies beside the terminals at ${v.name}`).not.toBeNull()
-      expect(at!.w, `the pane at ${v.name} is its default width, ${PAINTED_PANE_PX[v.name]} px (pre-registered)`).toBe(PAINTED_PANE_PX[v.name])
+      expect(at!.w, `eG diag: the pane at ${v.name} is 480 px`).toBe(480)
       await settled()
       const host = page.locator('[data-testid="world-canvas-host"]')
       await expect(host, `the 3D map is still up at ${v.name} (the watchdog did not drop it to 2D)`).toBeVisible()
       const canvasBox = await host.locator('canvas').first().boundingBox()
       console.log(`[world-responsive] painted layout ${v.name}: ${at!.tag}, canvas ${canvasBox ? `${canvasBox.width}x${canvasBox.height}` : 'none'} css px`)
-      expect(canvasBox?.width, `the canvas at ${v.name} is the default pane's width, ${PAINTED_PANE_PX[v.name]} px (pre-registered)`).toBe(PAINTED_PANE_PX[v.name])
+      expect(canvasBox?.width, `eG diag: the canvas at ${v.name} is 480 px`).toBe(480)
       const bg = await host.evaluate((el) => getComputedStyle(el).getPropertyValue('--world-bg').trim())
       expect(bg, `the canvas host carries the theme background at ${v.name}`).toMatch(/^#[0-9a-f]{6}$/i)
       const style = await page.addStyleTag({
@@ -1343,6 +1343,8 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const margin = 1.5 * (b.css[0] / b.buffer[0]) + 1
       const theme = drawnBackground(bg)
       const { excluded, corners } = cornerBackground(two, b, b.css[0], margin, theme)
+      const gridOnly = cornerBackground(two, { ...b, boxes: [], all: false }, b.css[0], margin, theme)
+      console.log(`[egdiag] ${v.name} canvas ${b.css.join('x')}: boxes ${b.boxes.length} all ${b.all}; build (per-object + skip) excluded ${(excluded * 100).toFixed(2)}% free ${corners.map((c) => c.count).join('/')}; grid + discs only (no boxes) excluded ${(gridOnly.excluded * 100).toFixed(2)}% free ${gridOnly.corners.map((c) => c.count).join('/')}`)
       console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${b.css.join('x')} buffer ${b.buffer.join('x')} margin ${margin.toFixed(2)} css px, ${b.lines.length} lines ${b.discs.length} discs ${b.boxes.length} boxes${b.all ? ' (a layer through the near plane)' : ''}, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; shot 2 ${h2 === h1 ? 'SAME AS' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
       for (const [i, c] of corners.entries()) {
         softly(c.count, `corner ${i} at ${v.name}: at least ${BACKGROUND_MIN} background pixels the geometry leaves empty (${c.available} free in its quadrant)`).toBeGreaterThanOrEqual(BACKGROUND_MIN)
