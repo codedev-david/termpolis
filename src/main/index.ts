@@ -2361,6 +2361,7 @@ const gitWatchers = createGitWatcherRegistry({
 const gitCwdWatches = createCwdWatchTable({
   resolveRoot: async (cwd) => (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim(), // '' (no repository) holds nothing
   registry: gitWatchers,
+  log: (msg) => console.warn(msg),
 })
 
 ipcMain.handle('git:watch', async (_, { cwd }: { cwd: string }) => {
