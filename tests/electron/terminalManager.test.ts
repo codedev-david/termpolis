@@ -1218,7 +1218,7 @@ describe('terminalManager', () => {
           }
         })
 
-        it('a shell spawned again under the id owes the last one's null nothing: not asked before its own first prompt', async () => {
+        it('a shell spawned again under the id owes the null of the shell before it nothing: not asked before its own first prompt', async () => {
           const held = heldAnswers()
           try {
             const first = pwsh('bl-n7')
