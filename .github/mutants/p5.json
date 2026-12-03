@@ -1,0 +1,272 @@
+[
+  {
+    "id": "route-prime-to-background",
+    "file": "src/main/procHost.ts",
+    "find": "return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'",
+    "replace": "return c === 'ask' || c === 'once' ? 'ask' : 'background'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "route-once-to-background",
+    "file": "src/main/procHost.ts",
+    "find": "return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'",
+    "replace": "return c === 'ask' || c === 'prime' ? 'ask' : 'background'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "route-ask-to-background",
+    "file": "src/main/procHost.ts",
+    "find": "return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'",
+    "replace": "return c === 'prime' || c === 'once' ? 'ask' : 'background'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "route-every-exec-to-ask",
+    "file": "src/main/procHost.ts",
+    "find": "return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'",
+    "replace": "return 'ask'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "route-shell-to-ask",
+    "file": "src/main/procHost.ts",
+    "find": "if (req.kind !== 'exec') return 'background'",
+    "replace": "if (req.kind !== 'exec') return 'ask'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "role-argv-ignored",
+    "file": "src/main/procHost.ts",
+    "find": "return argv.includes(PROC_HOST_ASK_ARG) ? 'ask' : 'background'",
+    "replace": "return 'background'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "role-argv-ignored-transport",
+    "file": "src/main/procHost.ts",
+    "find": "return argv.includes(PROC_HOST_ASK_ARG) ? 'ask' : 'background'",
+    "replace": "return 'background'",
+    "tests": [
+      "tests/electron/procHostTransport.test.ts"
+    ]
+  },
+  {
+    "id": "boot-lowers-ask-too",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') lower()",
+    "replace": "lower()",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "boot-lowers-ask-too-hp",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') lower()",
+    "replace": "lower()",
+    "tests": [
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "boot-never-lowers",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') lower()",
+    "replace": "if (role === 'ask') lower()",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "boot-never-lowers-hp",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') lower()",
+    "replace": "if (role === 'ask') lower()",
+    "tests": [
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "boot-role-fixed",
+    "file": "src/main/procHost.ts",
+    "find": "hostRole = procHostRoleFromArgv(process.argv)",
+    "replace": "hostRole = 'background'",
+    "tests": [
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "killswitch-host-name",
+    "file": "src/main/procHost.ts",
+    "find": "lowerHostPriority({ host: 'proc' })",
+    "replace": "lowerHostPriority({ host: 'procx' })",
+    "tests": [
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "killswitch-host-name-split",
+    "file": "src/main/procHost.ts",
+    "find": "lowerHostPriority({ host: 'proc' })",
+    "replace": "lowerHostPriority({ host: 'procx' })",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "refusal-off",
+    "file": "src/main/procHost.ts",
+    "find": "if (hostRole !== null && procRouteOf(msg) !== hostRole) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "refusal-off-process",
+    "file": "src/main/procHost.ts",
+    "find": "if (hostRole !== null && procRouteOf(msg) !== hostRole) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/procHost.exit.process.test.ts"
+    ]
+  },
+  {
+    "id": "role-seam-ignored",
+    "file": "src/main/procHost.ts",
+    "find": "  hostRole = role\n",
+    "replace": "  hostRole = null\n",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "client-one-channel",
+    "file": "src/main/procClient.ts",
+    "find": "const ch = channels[procRouteOf(req)]",
+    "replace": "const ch = channels.background",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "client-spawns-background-always",
+    "file": "src/main/procClient.ts",
+    "find": "const t = spawner(ch.role)",
+    "replace": "const t = spawner('background')",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "start-ask-host-noop",
+    "file": "src/main/procClient.ts",
+    "find": "  ensureTransport(channels.ask)\n",
+    "replace": "  void channels.ask\n",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "start-ask-host-forks-background",
+    "file": "src/main/procClient.ts",
+    "find": "  ensureTransport(channels.ask)\n",
+    "replace": "  ensureTransport(channels.background)\n",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "quit-background-only",
+    "file": "src/main/procClient.ts",
+    "find": "const allChannels = (): Channel[] => [channels.ask, channels.background]",
+    "replace": "const allChannels = (): Channel[] => [channels.background]",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "budget-shared",
+    "file": "src/main/procClient.ts",
+    "find": "ch.restartTimes.push(now)",
+    "replace": "channels.background.restartTimes.push(now)",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "crash-rejects-other-channel",
+    "file": "src/main/procClient.ts",
+    "find": "rejectAll(ch, `proc host exited",
+    "replace": "rejectAll(channels.background, `proc host exited",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "ask-active-reads-background",
+    "file": "src/main/procClient.ts",
+    "find": "return channels.ask.transport !== null",
+    "replace": "return channels.background.transport !== null",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "transport-no-ask-arg",
+    "file": "src/main/procHostTransport.ts",
+    "find": "ask ? [PROC_HOST_ASK_ARG] : []",
+    "replace": "[]",
+    "tests": [
+      "tests/electron/procHostTransport.test.ts"
+    ]
+  },
+  {
+    "id": "transport-one-name",
+    "file": "src/main/procHostTransport.ts",
+    "find": "serviceName: ask ? 'termpolis-proc-ask' : 'termpolis-proc'",
+    "replace": "serviceName: 'termpolis-proc'",
+    "tests": [
+      "tests/electron/procHostTransport.test.ts"
+    ]
+  },
+  {
+    "id": "transport-default-ask",
+    "file": "src/main/procHostTransport.ts",
+    "find": "role: ProcHostRole = 'background'",
+    "replace": "role: ProcHostRole = 'ask'",
+    "tests": [
+      "tests/electron/procHostTransport.test.ts"
+    ]
+  },
+  {
+    "id": "killswitch-once-is-ask",
+    "file": "src/main/shellAlone.ts",
+    "find": "keptHelper() ? 'ask' : 'once'",
+    "replace": "keptHelper() ? 'ask' : 'ask'",
+    "tests": [
+      "tests/electron/shellAlone.test.ts"
+    ]
+  },
+  {
+    "id": "prepare-starts-prime",
+    "file": "src/main/shellAlone.ts",
+    "find": "  return ensureConsoleListHelper()\n}",
+    "replace": "  const p = await ensureConsoleListHelper()\n  if (p) await runHelper(p, 0, 'prime')\n  return p\n}",
+    "tests": [
+      "tests/electron/shellAlone.test.ts"
+    ]
+  }
+]

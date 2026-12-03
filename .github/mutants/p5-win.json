@@ -1,0 +1,11 @@
+[
+  {
+    "id": "prepare-not-at-boot",
+    "file": "src/main/index.ts",
+    "find": "    void prepareShellAlone().catch(",
+    "replace": "    void Promise.resolve().catch(",
+    "tests": [
+      "tests/electron/mainThreadHotPaths.test.ts"
+    ]
+  }
+]
