@@ -19,6 +19,12 @@
  *      and tells the renderer each may have changed, so the file reaches the open Changes rail within CRASH_RAIL_MS
  *      (its timer poll is 15 s: only the watch path is that fast). The new host lets every watch go when the rail and
  *      the terminal are closed (the leak check, on the new host's own recorder).
+ *   3. Poll first (same seam): the other order on purpose. Main's git:tree-changed for the repository is held back
+ *      from the renderer from just before the kill, which is what the renderer sees when the new host is ready only
+ *      after the rail has read the repository itself. The rail is opened after the write, so its own first read shows
+ *      the file; main must still send git:tree-changed afterwards (the new host's resync, not suppressed because the
+ *      rail already knows), and once it is let through the terminal's git dot, which has no read of its own inside
+ *      the window (its timer poll is 15 s), shows the file too. Rail and dot each within CRASH_RAIL_MS of the kill.
  */
 import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
@@ -60,7 +66,13 @@ type Stats = {
   rss: number | null
 }
 type Seam = { stats(): Stats; probe(): Promise<HostRec | null>; kill(): boolean }
-type Glob = { __gwRec?: Rec; __gwCold?: ReturnType<typeof setInterval>; __termpolisWatchHost?: Seam }
+type Hold = {
+  on: boolean
+  /** [performance.now(), root] per git:tree-changed main sent for the repository while held. */
+  held: Array<[number, string]>
+  queued: Array<() => unknown>
+}
+type Glob = { __gwRec?: Rec; __gwCold?: ReturnType<typeof setInterval>; __gwHold?: Hold; __termpolisWatchHost?: Seam }
 
 /** Records git:watch requests and git:tree-changed sends in main; with `coldFile`, writes it every COLD_WRITE_MS. */
 async function record(app: ElectronApplication, coldFile?: string): Promise<void> {
@@ -114,6 +126,43 @@ const writeInMain = (app: ElectronApplication, file: string, text: string): Prom
   }, [file, text] as const)
 
 const nowInMain = (app: ElectronApplication): Promise<number> => app.evaluate(() => performance.now())
+
+/** From now on, main's git:tree-changed for `tag` is noted (when main sent it) and kept from the renderer until
+ *  releaseHeld. Installed after record(), so record() logs a held send only when it is let through. */
+async function holdTreeChanged(app: ElectronApplication, tag: string): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, t) => {
+    const g = globalThis as unknown as Glob
+    const hold: Hold = { on: true, held: [], queued: [] }
+    g.__gwHold = hold
+    for (const win of BrowserWindow.getAllWindows()) {
+      const wc = win.webContents
+      const send = wc.send.bind(wc)
+      wc.send = (channel: string, ...args: unknown[]) => {
+        const root = channel === 'git:tree-changed' ? String((args[0] as { root?: unknown } | undefined)?.root) : ''
+        if (hold.on && root.includes(t)) {
+          hold.held.push([performance.now(), root])
+          hold.queued.push(() => send(channel, ...args))
+          return
+        }
+        return send(channel, ...args)
+      }
+    }
+  }, tag)
+}
+
+const heldSends = (app: ElectronApplication): Promise<Array<[number, string]>> =>
+  app.evaluate(() => JSON.parse(JSON.stringify((globalThis as unknown as Glob).__gwHold?.held ?? [])) as Array<[number, string]>)
+
+/** Stops holding and sends what was held, in order; answers how many. */
+const releaseHeld = (app: ElectronApplication): Promise<number> =>
+  app.evaluate(() => {
+    const hold = (globalThis as unknown as Glob).__gwHold
+    if (!hold) return 0
+    hold.on = false
+    const q = hold.queued.splice(0)
+    for (const f of q) f()
+    return q.length
+  })
 
 const pct = (xs: number[], p: number): number => {
   const s = [...xs].sort((a, b) => a - b)
@@ -265,6 +314,101 @@ test('git watch host: a crashed host is replaced, a write made meanwhile reaches
     expect(after.rec?.pid, 'the new host answered with its pid').toEqual(expect.any(Number))
     expect(after.rec?.pid, 'a new process').not.toBe(before.rec?.pid)
     expect(end.rec?.attributed).toBe(true)
+    expect(mine.length, "the new host's registry handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
+    expect(open.map((w) => w.path), 'the new host closed every handle it opened on the repository').toEqual([])
+  } finally {
+    await quitApp(app)
+    removeDirs([project, userDataDir])
+  }
+})
+
+test('git watch host: when the rail reads a write before the new host is ready, main still sends git:tree-changed and the git dot shows the write too', async () => {
+  test.setTimeout(180_000)
+  ensureE2eBuild()
+  const project = makeRepo('gwpoll', PROJECT_FILES)
+  const tag = path.basename(project)
+  const src = path.join(project, 'src')
+  let app: ElectronApplication | null = null
+  let userDataDir: string | undefined
+  try {
+    const launched = await launchWorldApp({ env: { TERMPOLIS_E2E: '1' } })
+    app = launched.app
+    userDataDir = launched.userDataDir
+    const page: Page = launched.page
+    const hasSeam = await app.evaluate(() => (globalThis as unknown as Glob).__termpolisWatchHost !== undefined)
+    test.skip(!hasSeam, 'this build has no git watch host (the registry runs in main)')
+    await record(app)
+
+    await createTerminal(page, 'GwPoll', src)
+    await expect.poll(async () => {
+      const h = (await takeHost(app!)).rec
+      return h !== null && h.watchers.some((w) => w.git && w.path.includes(tag))
+    }, { timeout: 30_000 }).toBe(true)
+    // The terminal's dot: makeRepo stages every file and makes no commit, so it reads "N staged" and nothing untracked.
+    const dot = page.locator('[data-testid^="git-dot-"][data-repo="true"]').first()
+    await expect(dot).toHaveAttribute('title', /staged/, { timeout: 30_000 })
+    await expect(dot).not.toHaveAttribute('title', /untracked/)
+    await quiet(app, tag)
+    const before = await takeHost(app)
+
+    // Hold, crash, write: from here the renderer hears nothing of this repository from main until released.
+    await holdTreeChanged(app, tag)
+    const file = path.join(src, 'gw-poll-first.txt')
+    const crash = await app.evaluate((_e, f) => {
+      const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+      const at = performance.now()
+      const killed = (globalThis as unknown as Glob).__termpolisWatchHost!.kill()
+      fsm.writeFileSync(f, 'written while the host was down\n')
+      return { at, killed }
+    }, file)
+    const killedAt = Date.now()
+    expect(crash.killed, 'the seam killed the host it holds').toBe(true)
+
+    // The rail opens only now, past main's git cache window (GIT_CACHE_TTL_MS, 1.5 s: a git status the dot's poll may
+    // have run just before the write must not be what the rail is answered with), so its own first read shows the file.
+    await page.waitForTimeout(1600)
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    await page.keyboard.press('ControlOrMeta+Shift+J')
+    const rail = page.getByTestId('changes-panel')
+    await expect(rail).toContainText('gw-poll-first.txt', { timeout: CRASH_RAIL_MS })
+    const railMs = Date.now() - killedAt
+    const deliveredAtRail = (await take(app)).sends.filter(([t, root]) => t >= crash.at && root.includes(tag)).length
+    const upAtRail = (await takeHost(app)).stats?.up
+
+    // Main must still say the repository changed (the new host's resync), though the rail already shows it.
+    await expect.poll(async () => (await heldSends(app!)).filter(([t]) => t >= crash.at).length, { timeout: CRASH_RAIL_MS }).toBeGreaterThan(0)
+    const held = (await heldSends(app)).filter(([t]) => t >= crash.at)
+    const dotAtRelease = await dot.getAttribute('title')
+    const released = await releaseHeld(app)
+    await expect(dot).toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
+    const dotMs = Date.now() - killedAt
+    await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)
+    const after = await takeHost(app)
+
+    // Let go: the rail (whose watch was asked for while no host was up), then the terminal.
+    await page.getByRole('button', { name: 'Close changes panel' }).click()
+    await expect(rail).toHaveCount(0)
+    await page.locator('aside button[aria-label="Close GwPoll"]').first().click()
+    await page.waitForTimeout(AFTER_CLOSE_MS)
+    const end = await takeHost(app)
+    const mine = (end.rec?.watchers ?? []).filter((w) => w.git && w.path.includes(tag))
+    const open = mine.filter((w) => w.closes === 0)
+    console.log(
+      `GITWATCH-POLLFIRST ${process.platform}: rail showed the write ${railMs} ms after the kill (host up then: ${upAtRail}, ` +
+        `git:tree-changed delivered before it ${deliveredAtRail}); main sent git:tree-changed ${(held[0][0] - crash.at).toFixed(1)} ms ` +
+        `after the kill (${held.length} held, ${released} released); dot before release "${dotAtRelease}", showed the write ${dotMs} ms ` +
+        `after the kill; host pid ${before.rec?.pid} -> ${after.rec?.pid}; spawns ${after.stats?.spawns}, exits ${after.stats?.exits}; ` +
+        `new host registry handles ${mine.length}, never closed ${open.length}`,
+    )
+
+    expect(deliveredAtRail, 'the rail showed the write from its own read: nothing from main had reached the renderer').toBe(0)
+    expect(railMs, `the write reached the rail within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
+    expect(held[0][0] - crash.at, `main sent git:tree-changed within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
+    expect(dotMs, `the write reached the git dot within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
+    expect(after.stats!.spawns, 'one new host').toBe(2)
+    expect(after.stats!.exits).toBe(1)
+    expect(after.rec?.pid, 'the new host answered with its pid').toEqual(expect.any(Number))
+    expect(after.rec?.pid, 'a new process').not.toBe(before.rec?.pid)
     expect(mine.length, "the new host's registry handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
     expect(open.map((w) => w.path), 'the new host closed every handle it opened on the repository').toEqual([])
   } finally {
