@@ -16,6 +16,17 @@
 // So: main never calls child_process. This host does, in a utilityProcess, where a blocked thread
 // blocks nothing anyone is typing into.
 //
+// Two of them, forked from this one file (SHELLFLAKE OF-6, the lead's ruling P5, "the split"):
+//  - the BACKGROUND host runs everything but the console-list helper: git polls, `where`/`which` probes, the login
+//    shell's PATH dump, tree runs, a terminal's tree kill. It lowers its own priority once, at boot, and never raises
+//    it, so the git it starts inherits below normal and never competes with a typing echo.
+//  - the ASK host (Windows) runs the console-list helper alone: the requests marked `consoleList` (procRouteOf). It
+//    stays at normal and never changes its priority, because a person is waiting on each answer.
+// One lowered host used to do both. An ask then queued behind a synchronous CreateProcess run at below normal, and
+// the interactive lane that raised it for each ask starved the answer's own post when it lowered the host again (OF6F
+// diag x16: arrival p95 1031 ms, answer to lane-off p95 2699 ms, max 5995 ms). With one host per role, nothing on an
+// ask's path is below normal and no priority ever changes after boot.
+//
 // Constraints, same shape as memoryHost:
 //  1. NOTHING heavy at import. This child exists to be cheap; pulling in the memory store or the
 //     Electron app module would defeat the point and slow every fork.
@@ -26,8 +37,7 @@
 import { execFile, exec, spawn, type ChildProcess } from 'child_process'
 import { getSystemErrorName } from 'util'
 import { withoutEnv } from './gitSafety'
-import { lowerHostPriority, setLanePriority } from './hostPriority'
-import { createProcLane } from './procLane'
+import { lowerHostPriority } from './hostPriority'
 import { createConsoleListServer, type ConsoleListServer } from './consoleListServer'
 import { endProcessTree, signalProcessGroup, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, type KillTreeDeps, type LeaderKill } from './processTree'
 
@@ -68,11 +78,12 @@ export interface ProcOptions {
    *  ended; see runExec's stop); on Windows taskkill /T runs while the child is still alive and ours. A
    *  cancelled request answers with no output and a `cancelled` error (code ABORT_ERR). */
   tree?: boolean
-  /** argv form only, Windows: an ask of shellAlone's console-list helper (args [script, pid, node-pty lib]). In the proc
-   *  host 'ask' is served by its kept helper (consoleListServer.ts) and 'prime' starts that helper ahead of the first ask,
-   *  answering at once with no output. Elsewhere (procClient's in-process fallback) 'ask' runs the helper once, as
-   *  without it, and 'prime' runs nothing. */
-  consoleList?: 'ask' | 'prime'
+  /** argv form only, Windows: a request of shellAlone's console-list helper (args [script, pid, node-pty lib]), which
+   *  routes it to the ask host (procRouteOf). There 'ask' is served by the kept helper (consoleListServer.ts), 'prime'
+   *  starts that helper ahead of the first ask, answering at once with no output, and 'once' runs the helper once (the
+   *  kept helper's kill switch). Elsewhere (procClient's in-process fallback) 'ask' and 'once' run the helper once and
+   *  'prime' runs nothing. */
+  consoleList?: 'ask' | 'prime' | 'once'
 }
 
 export type ProcRequest = ProcExecMsg | ProcShellMsg
@@ -86,6 +97,33 @@ export interface ProcCancelMsg {
 
 /** Everything main posts to the host. */
 export type ProcHostMessage = ProcRequest | ProcCancelMsg
+
+/** Which of the two hosts a process is (see the top of this file). */
+export type ProcHostRole = 'ask' | 'background'
+
+/** The argument the ask host is forked with (procHostTransport); a host forked without it is the background host. */
+export const PROC_HOST_ASK_ARG = '--termpolis-proc-role=ask'
+
+/** The role a forked host reads from its own argv: 'ask' only with PROC_HOST_ASK_ARG. */
+export function procHostRoleFromArgv(argv: readonly string[]): ProcHostRole {
+  return argv.includes(PROC_HOST_ASK_ARG) ? 'ask' : 'background'
+}
+
+/** The route table, the one place it is decided: the console-list helper's requests (ask, prime, once) go to the ask
+ *  host, and every other request to the background host. Nothing else may go to the ask host
+ *  (tests/electron/procHostSplit.test.ts pins it), since whatever runs there runs at normal priority, ahead of no one. */
+export function procRouteOf(req: { kind: ProcRequest['kind']; opts?: ProcOptions }): ProcHostRole {
+  if (req.kind !== 'exec') return 'background'
+  const c = req.opts?.consoleList
+  return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'
+}
+
+/** A forked host's priority, set once at boot: the background host lowers ITSELF (pid 0; never another process, never
+ *  main) and the ask host leaves itself at normal. Neither changes it again. Kill switch TERMPOLIS_NO_HOST_PRIORITY=1
+ *  (or a list naming `proc`) keeps the background host at normal too. */
+export function bootProcHostPriority(role: ProcHostRole, lower: () => unknown = () => lowerHostPriority({ host: 'proc' })): void {
+  if (role === 'background') lower()
+}
 
 /** macOS and Linux: the host tells main the process group a `tree` exec leads, as soon as it is spawned.
  *  Main ends the group itself if the host goes away first, a host that crashed included: SIGTERM, then
@@ -417,12 +455,9 @@ function consoleListServer(): ConsoleListServer {
   return consoleLists
 }
 
-/** The console asks' interactive lane (procLane.ts): while an ask is in the host, a host that lowered itself puts itself
- *  back to normal (Windows only). Only a host that lowered itself does: main and the unit suite import this module, and
- *  must never have their own priority changed by it. */
-let hostLowered = false
-const setLane = (on: boolean): void => { if (hostLowered) setLanePriority(on, { host: 'proc' }) }
-let lane = createProcLane({ setLane })
+/** This process's role once it booted as a forked host; null where it is only imported (main, the unit suite), which
+ *  never serves a request from another process. */
+let hostRole: ProcHostRole | null = null
 
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
 export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
@@ -431,16 +466,19 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
     return null
   }
   if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell')) return null
+  // A request routed to the wrong host runs nothing there: background work must never run in the ask host, at normal
+  // priority ahead of the asks, and an ask must never wait in the lowered host. procClient routes by procRouteOf too.
+  if (hostRole !== null && procRouteOf(msg) !== hostRole) {
+    return { kind: 'result', id: msg.id, ok: false, stdout: '', stderr: '', error: { message: `proc host: a request for the ${procRouteOf(msg)} host reached the ${hostRole} host` } }
+  }
   let run: Promise<RunOutcome>
   if (msg.kind === 'exec' && msg.opts?.consoleList === 'prime') {
     void consoleListServer().prime(msg.bin, msg.args, msg.opts)
     run = Promise.resolve({ stdout: '', stderr: '' })
   } else if (msg.kind === 'exec' && msg.opts?.consoleList === 'ask') {
-    // Held from its arrival until it is answered, whatever the answer (a list, an error, the timeout, a helper that went),
-    // and no longer than its own deadline, which the server counts from here too.
-    const release = lane.hold(msg.opts.timeout ?? 5_000)
-    run = consoleListServer().ask(msg.bin, msg.args, msg.opts).finally(release)
+    run = consoleListServer().ask(msg.bin, msg.args, msg.opts)
   } else if (msg.kind === 'exec') {
+    // Every other exec, and 'once': the helper run once, as runExec runs anything.
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
     const id = msg.id
@@ -510,7 +548,6 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   const leave = (): void => {
     if (leaving) return
     leaving = true
-    lane.dropAll()
     if (groupsInFlight.size === 0) return proc.exit(0)
     for (const [pid, leader] of groupsInFlight) {
       if (signalProcessGroup(pid, 'SIGTERM', deps, leader) !== 'gone') termed.set(pid, leader)
@@ -520,7 +557,6 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   proc.on('SIGTERM', leave)
   proc.on('SIGINT', leave)
   proc.on('exit', () => {
-    lane.dropAll()
     for (const [pid, leader] of new Map([...termed, ...groupsInFlight])) signalProcessGroup(pid, 'SIGKILL', deps, leader)
     termed.clear()
     groupsInFlight.clear()
@@ -533,21 +569,12 @@ export function _resetProcHostForTests(): void {
   inFlight.clear()
   consoleLists?.dispose()
   consoleLists = null
-  lane.dropAll()
-  hostLowered = false
+  hostRole = null
 }
 
-/** Tests only: act as a host that lowered itself (or not), so the console asks' lane calls setLanePriority (procLane.ts),
- *  on the platform named (the lane acts on Windows only). */
-export function __setProcHostLoweredForTests(on: boolean, platform?: NodeJS.Platform): void {
-  lane.dropAll()
-  hostLowered = on
-  lane = createProcLane({ setLane, ...(platform ? { platform } : {}) })
-}
-
-/** Tests only: the console asks held in the lane now. */
-export function __procLaneHeldForTests(): number {
-  return lane.held()
+/** Tests only: act as the host booted in this role (or, with null, as a module that is only imported). */
+export function __setProcHostRoleForTests(role: ProcHostRole | null): void {
+  hostRole = role
 }
 
 interface ParentPortLike {
@@ -562,12 +589,10 @@ const parentPort = (process as NodeJS.Process & { parentPort?: ParentPortLike })
 
 /* c8 ignore start */
 if (parentPort) {
-  // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
-  // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
-  lowerHostPriority({ host: 'proc' })
-  // From here the console asks' lane may put it back to normal while one is in the host (see `lane`). Under the kill
-  // switch setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
-  hostLowered = true
+  // The first thing a forked host does: learn its role, and as the background host lower its OWN priority, once (never
+  // another process's, never main's). Inside this block, so main and the unit suite never run it.
+  hostRole = procHostRoleFromArgv(process.argv)
+  bootProcHostPriority(hostRole)
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on
