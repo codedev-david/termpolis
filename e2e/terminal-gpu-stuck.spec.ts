@@ -65,9 +65,14 @@ type Echo = {
   t0: number; remountAt: number; long: Array<[number, number]>; observer?: PerformanceObserver
   /** Polls that found no terminal to read the cursor of (a pane between two mounts). */
   unread: number
+  /** The text after the cursor (PSReadLine's inline prediction) once key 0 shows: `at` keys shown then. Read only from
+   *  the first poll that sees key 0 until key 1 shows, so the burst's later keys are polled exactly as before. */
+  pred0: { at: number; text: string } | null; pred0Closed: boolean
 }
 type EchoWin = Win & {
   __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[]
+  /** The cursor's whole logical line (TerminalPane.tsx's readCursorLine). */
+  __termpolis_cursor_line?: () => string
   /** The cursor's logical line up to the cursor, or null with no terminal (TerminalPane.tsx's readCursorPrefix). */
   __termpolis_cursor_prefix?: () => string | null
 }
@@ -103,6 +108,23 @@ async function keyDump(why: string): Promise<void> {
   console.log(KEY_DUMP_PREFIX + JSON.stringify(dump))
 }
 
+/** The PSReadLine the terminal's shell runs, asked of the shell with one command line; its output line is the one that
+ *  starts with the mark (the command's own line starts with the prompt). Null if no such line shows in 30 s. */
+async function readPsReadLine(): Promise<{ version: string; source: string; path: string } | null> {
+  const mark = '[tp-psrl]'
+  await page.keyboard.type(`Write-Host "${mark} v=$((Get-Module PSReadLine).Version) src=$((Get-PSReadLineOption).PredictionSource) path=$((Get-PSReadLineOption).HistorySavePath)"`)
+  await page.keyboard.press('Enter')
+  const re = /^\[tp-psrl\] v=(\S*) src=(\S*) path=(.*)$/
+  let found: RegExpMatchArray | null = null
+  await expect.poll(async () => {
+    const lines = await page.evaluate(() => (window as unknown as EchoWin).__termpolis_terminal_lines?.() ?? [])
+    for (const l of lines) { const m = l.trim().match(re); if (m) found = m }
+    return found !== null
+  }, { timeout: 30_000 }).toBe(true).catch(() => undefined)
+  const m = found as RegExpMatchArray | null
+  return m ? { version: m[1], source: m[2], path: m[3].trim() } : null
+}
+
 test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
   test.setTimeout(150_000)
   await createTerminal(page, 'Stuck typing', project)
@@ -122,7 +144,7 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // cursor stamps each key once the letters typed up to it end that text (the prompt never ends in a letter).
   await page.evaluate(() => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0 }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [], unread: 0, pred0: null, pred0Closed: false }
     w.__typeEcho = s
     // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
     try {
@@ -145,6 +167,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
       for (let n = s.keys.length; n > 0; n--) if (typed.endsWith(s.keys.slice(0, n))) { seen = n; break }
       const now = performance.now()
       for (let i = 0; i < seen; i++) if (Number.isNaN(s.echo[i])) s.echo[i] = now
+      // Key 0's prediction: what follows the cursor on its line, read from the first poll that shows key 0 until key 1
+      // shows (and then never again).
+      if (seen >= 1 && !s.pred0Closed) {
+        const line = w.__termpolis_cursor_line?.() ?? ''
+        if (line.startsWith(typed) && line.length > typed.length) { s.pred0 = { at: seen, text: line.slice(typed.length) }; s.pred0Closed = true }
+        if (seen > 1) s.pred0Closed = true
+      }
       setTimeout(poll, 1)
     }
     poll()
@@ -177,16 +206,21 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     const atEnd = (window as unknown as EchoWin).__termpolis_cursor_prefix?.() ?? null
-    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd }
+    return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys, unread: s.unread, atEnd, pred0: s.pred0 }
   })
   await keyDump('done')
   await page.keyboard.press('Enter')
+  // The shell's PSReadLine, as this run used it: its version, its PredictionSource and the history file it reads and
+  // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
+  const psrl = process.platform === 'win32' ? await readPsReadLine() : null
+  if (psrl) console.log(`[typing while the probe is pending] PSREADLINE v=${psrl.version} src=${psrl.source} path=${psrl.path}`)
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
   const lat = r.down.map((d, i) => r.echo[i] - d).sort((a, b) => a - b)
   const n = lat.length
   const p95 = lat[Math.min(n - 1, Math.ceil(n * 0.95) - 1)]
-  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}`
+  const pred = r.pred0 ? `at ${r.pred0.at} ${JSON.stringify(r.pred0.text)}` : 'none'
+  const summary = `samples=${n} of ${KEYS.length} keys sent, p50=${lat[Math.floor(n / 2)]?.toFixed(1)} ms p95=${p95?.toFixed(1)} ms max=${lat[n - 1]?.toFixed(1)} ms, cursor unread=${r.unread}, key 0 prediction ${pred}`
   console.log(`[typing while the probe is pending] ${summary}`)
   test.info().annotations.push({ type: 'typing-while-pending', description: summary })
   // At the end of the burst the text up to the cursor is the command typed: 'echo ' and then exactly the keys.
@@ -194,6 +228,12 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   const cmdAt = (r.atEnd ?? '').lastIndexOf('echo ')
   expect(cmdAt, `the command typed is up to the cursor: ${JSON.stringify(r.atEnd)}`).toBeGreaterThanOrEqual(0)
   expect((r.atEnd ?? '').slice(cmdAt + 'echo '.length), 'the text up to the cursor is the keys typed').toBe(r.keys)
+  if (process.platform === 'win32') {
+    // The realistic case, in every run: the history holds the line, so key 0 draws PSReadLine's prediction of the rest.
+    expect(psrl, 'the shell reports its PSReadLine').not.toBeNull()
+    expect(r.pred0, `key 0 draws a prediction from the history: ${summary}`).not.toBeNull()
+    expect(r.pred0?.text, 'the prediction is the rest of the line in the history').toBe(KEYS.slice(r.pred0?.at ?? 0))
+  }
   expect(n, `too few keys reached the terminal: ${summary}`).toBeGreaterThanOrEqual(MIN_SAMPLES)
   expect(p95, `p95 keystroke echo over budget while the probe is pending: ${summary}`).toBeLessThan(P95_BUDGET_MS)
 })
