@@ -17,15 +17,23 @@
  * end of the burst the text up to the cursor must be exactly the keys typed, so a shell with no prediction (Linux,
  * macOS, PSReadLine with prediction off) is measured the same way.
  *
+ * On Windows the app runs with USERPROFILE at a scratch home (helpers/shellHistory.ts), so its shells keep PSReadLine's
+ * history there and never in the runner user's own file. Each run seeds that history with the line it types, so key 0
+ * draws PSReadLine's prediction in every run, the first included: the realistic case, the same in every run whatever ran
+ * before. The test asserts the prediction, that the line typed is saved to the scratch file, and that the shell's own
+ * HistorySavePath is that file, and logs the shell's PSReadLine version and PredictionSource.
+ *
  * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
  * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
  * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
  */
+import fs from 'fs'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
 import { makeRepo, PROJECT_FILES, launchWorldApp, createTerminal, removeDirs } from './helpers/world'
 import { attachRendererLogOnFailure } from './helpers/rendererLog'
 import { GPU_STUCK, type Win } from './helpers/gpuStuck'
+import { makeScratchHome, seedShellHistory, assertScratchHome, psReadLineHistoryPath } from './helpers/shellHistory'
 
 attachRendererLogOnFailure()
 
@@ -39,16 +47,25 @@ const REMOUNT_AFTER = 4
 const KEY_GAP_MS = 30
 /** The fewest keys that must reach the terminal for the p95 to count. */
 const MIN_SAMPLES = 20
+/** The history each run starts from (Windows): the line this test types, then one that does not match it, so key 0
+ *  draws PSReadLine's prediction of the rest of the line in every run, the first included, and the line typed is
+ *  never a repeat of the newest entry (which PSReadLine might not save again). */
+const HISTORY = [`echo ${KEYS}`, 'cd .']
 
 let app: ElectronApplication
 let page: Page
 let userDataDir: string
 let project: string
+/** Windows: the app's USERPROFILE, a scratch home whose PSReadLine history is this spec's own (helpers/shellHistory.ts). */
+let home: string | undefined
+/** The size of the seeded history file, for this run. */
+let seeded = 0
 
 test.beforeAll(async () => {
   ensureE2eBuild()
   project = makeRepo('gpustuckterm', PROJECT_FILES)
-  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false })
+  if (process.platform === 'win32') home = makeScratchHome()
+  const launched = await launchWorldApp({ init: [GPU_STUCK], webglAnswer: false, ...(home ? { env: { USERPROFILE: home } } : {}) })
   app = launched.app
   page = launched.page
   userDataDir = launched.userDataDir
@@ -56,7 +73,12 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await quitApp(app)
-  removeDirs([userDataDir, project])
+  removeDirs([userDataDir, project, home])
+})
+
+// Every run starts from the same history: written afresh before the run opens its terminal (whose shell reads it).
+test.beforeEach(() => {
+  if (home) seeded = seedShellHistory(home, HISTORY)
 })
 
 type Echo = {
@@ -210,6 +232,14 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   })
   await keyDump('done')
   await page.keyboard.press('Enter')
+  if (home) {
+    // The shell saves the line typed to the scratch history: the run used the seeded file, not the user's own.
+    assertScratchHome(home)
+    const file = psReadLineHistoryPath(home)
+    await expect.poll(() => (fs.existsSync(file) ? fs.statSync(file).size : 0), {
+      timeout: 15_000, message: `the line typed is saved to the scratch history ${file}`,
+    }).toBeGreaterThan(seeded)
+  }
   // The shell's PSReadLine, as this run used it: its version, its PredictionSource and the history file it reads and
   // writes, asked of the shell itself once the burst is over, so a reading can be reproduced.
   const psrl = process.platform === 'win32' ? await readPsReadLine() : null
@@ -231,6 +261,8 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   if (process.platform === 'win32') {
     // The realistic case, in every run: the history holds the line, so key 0 draws PSReadLine's prediction of the rest.
     expect(psrl, 'the shell reports its PSReadLine').not.toBeNull()
+    expect(fs.realpathSync.native(psrl!.path).toLowerCase(), 'the shell keeps its history in the scratch home')
+      .toBe(fs.realpathSync.native(psReadLineHistoryPath(home!)).toLowerCase())
     expect(r.pred0, `key 0 draws a prediction from the history: ${summary}`).not.toBeNull()
     expect(r.pred0?.text, 'the prediction is the rest of the line in the history').toBe(KEYS.slice(r.pred0?.at ?? 0))
   }
