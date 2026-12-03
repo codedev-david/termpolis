@@ -46,12 +46,38 @@ export interface ProcOutcome {
   stdout: string
   stderr: string
   error?: SerializedProcError
+  /** OF6-DIAG (never for main): when this call was sent and answered, the host's times, and what else was in flight at send. */
+  diag?: Record<string, unknown>
 }
 
 interface Pending {
   resolve: (v: ProcOutcome) => void
   reject: (e: unknown) => void
   timer: ReturnType<typeof setTimeout>
+  sentAt?: number
+  desc?: string
+  others?: Array<Record<string, unknown>>
+}
+
+/** OF6E-DIAG arm A (never for main): helper flush lines as main received them. */
+export const of6WLate: Array<Record<string, unknown>> = []
+
+/** OF6G-DIAG (P5, never for main): the first-ask timeline, kept apart from the capped spawn log so nothing pushes it out:
+ *  window loaded (index.ts), each host forked, each host's boot line (its own clock and main's arrival), each host's
+ *  first answer, the prime sent and the first console ask sent. One entry per event and role, first time only. */
+export const of6Timeline: Array<Record<string, unknown>> = []
+const of6Seen = new Set<string>()
+export function of6Mark(ev: string, extra: Record<string, unknown> = {}): void {
+  const k = ev + ':' + String(extra.role ?? '')
+  if (of6Seen.has(k)) return
+  of6Seen.add(k)
+  of6Timeline.push({ ev, t: Date.now(), ...extra })
+}
+
+/** OF6-DIAG: a request's program and first argument, file names only. */
+function of6Desc(req: { kind: string; bin?: string; args?: string[]; cmd?: string }): string {
+  const base = (p: string | undefined): string => String(p ?? '').replace(/^.*[\\/]/, '').slice(0, 40)
+  return req.kind === 'exec' ? `${base(req.bin)} ${base(req.args?.[0])}` : `shell ${base(String(req.cmd ?? '').split(' ')[0])}`
 }
 
 // A crash loop must not turn into a fork bomb on the thread we are protecting. Past the budget the
@@ -247,8 +273,19 @@ function ensureTransport(ch: Channel): ProcTransport | null {
   if (ch.transport) return ch.transport
   if (!spawner) return null
   try {
+    of6Mark('fork', { role: ch.role })
     const t = spawner(ch.role)
     t.onMessage((msg) => {
+      // OF6E-DIAG arm A (never for main): the console-list helper's flush lines, kept for the e2e dump.
+      // OF6G-DIAG (P5): and every process either host starts (of6s), tagged with the host's role.
+      const of6k = (msg as { kind?: string } | undefined)?.kind
+      if (of6k === 'of6h') { of6Mark('hostUp', { role: ch.role, ht: (msg as unknown as { t?: number }).t }); return }
+      if (of6k === 'result') of6Mark('firstResult', { role: ch.role })
+      if (of6k === 'of6w' || of6k === 'of6l' || of6k === 'of6s') {
+        of6WLate.push({ ...(msg as unknown as Record<string, unknown>), marr: Date.now() })
+        if (of6WLate.length > 3000) of6WLate.shift()
+        return
+      }
       if (msg?.kind === 'tree') {
         if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
           const g: TrackedGroup = { pid: msg.pid, host: t }
@@ -270,6 +307,7 @@ function ensureTransport(ch: Channel): ProcTransport | null {
         stdout: msg.stdout ?? '',
         stderr: msg.stderr ?? '',
         ...(msg.ok ? {} : { error: msg.error ?? { message: 'proc host failed with no error' } }),
+        diag: { id: msg.id, sent: p.sentAt, arrive: Date.now(), host: (msg as { t?: unknown }).t, others: p.others },
       })
     })
     t.onExit((code) => onHostExit(ch, t, code))
@@ -286,6 +324,8 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
   // Cancelled before it was asked: nothing starts.
   if (signal?.aborted) return { stdout: '', stderr: '', error: serializeProcError(cancelledError()) }
   const ch = channels[procRouteOf(req)]
+  // OF6G-DIAG: the prime and the first console ask, as main sends them.
+  if (req.kind === 'exec' && req.opts.consoleList) of6Mark(req.opts.consoleList === 'ask' ? 'firstAskSent' : req.opts.consoleList + 'Sent', { role: ch.role })
   const t = ensureTransport(ch)
   if (!t) {
     // No host: do it here. This is the fallback, taken only while the host is down or after it has used up
@@ -297,9 +337,11 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
       ? await runExec(req.bin, req.args, req.opts, signal)
       : await runShell(req.cmd, req.opts)
     // Same shape either way, so a caller can never tell (or accidentally depend on) which path ran.
-    return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}) }
+    return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}), diag: { fallback: true } }
   }
   const id = nextId++
+  const sentAt = Date.now()
+  const others = [...ch.pending].map(([oid, op]) => ({ id: oid, desc: op.desc, age: op.sentAt === undefined ? -1 : sentAt - op.sentAt }))
   // A cancel is the host's to carry out: it ends the request's tree and answers it, so the call settles
   // once the tree is stopped (or by the host's backstop), never while the CLI still runs.
   const onAbort = (): void => { try { t.postMessage({ kind: 'cancel', id }) } catch { /* the host is gone, and the call with it */ } }
@@ -311,7 +353,7 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
       ch.pending.delete(id)
       reject(new Error(`proc host call timed out after ${limit}ms`))
     }, limit)
-    ch.pending.set(id, { resolve, reject, timer })
+    ch.pending.set(id, { resolve, reject, timer, sentAt, desc: of6Desc(req as { kind: string }), others })
     try {
       t.postMessage({ ...req, id } as ProcRequest)
     } catch (e) {

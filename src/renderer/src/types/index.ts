@@ -915,6 +915,7 @@ export interface TermpolisAPI {
   // NODE_ENV=test). Used by e2e/compaction-reprime.spec.ts.
   __testTerminalData?: (id: string, data: string) => Promise<IpcResponse<boolean>>
   __testTerminalWrites?: () => Promise<IpcResponse<Array<{ id: string; data: string }>>>
+  __of6Diag?: () => Promise<IpcResponse<unknown>>
 
   // Telemetry consent, owned by main. A tier left out of telemetrySetConsent keeps its value.
   telemetryGetConsent: () => Promise<IpcResponse<TelemetryConsentView>>

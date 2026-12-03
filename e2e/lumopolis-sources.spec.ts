@@ -306,7 +306,23 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
 
     // The agent terminal opened with the build prompt (typed on its launch line).
     // Nothing in it is dropped by the launcher's shell-safety pass: the gateway call arrives whole.
-    await expect.poll(terminalText, { timeout: 60_000 }).toContain('ReadtheLumopolisdesignfirst')
+    // OF6-DIAG (SHELLFLAKE, never for main): main's baseline events for every terminal (write kinds and lengths, no content).
+    const of6 = async (tag: string): Promise<void> => {
+      try { console.log('OF6-DIAG-' + tag + ' ' + JSON.stringify(await page.evaluate(async () => (await (window as any).termpolis.__of6Diag())?.data ?? null))) } catch (e) { console.log('OF6-DIAG-' + tag + ' error ' + String(e)) }
+    }
+    // OF6G-DIAG (P5, never for main): each proc host's working set (KiB) and creation time, told apart by serviceName.
+    const of6m = async (tag: string): Promise<void> => {
+      try { console.log('OF6-METRICS-' + tag + ' ' + JSON.stringify({ t: Date.now(), m: await app.evaluate(({ app: a }) => a.getAppMetrics().filter((m) => m.type === 'Utility').map((m) => ({ serviceName: m.serviceName, name: m.name, pid: m.pid, ws: m.memory.workingSetSize, peak: m.memory.peakWorkingSetSize, created: m.creationTime }))) })) } catch (e) { console.log('OF6-METRICS-' + tag + ' error ' + String(e)) }
+    }
+    try {
+      await expect.poll(terminalText, { timeout: 60_000 }).toContain('ReadtheLumopolisdesignfirst')
+    } catch (e) {
+      await of6('FAIL')
+      await of6m('FAIL')
+      throw e
+    }
+    await of6('PASS')
+    await of6m('PASS')
     expect(await terminalText()).toMatch(/callgateway_callwithtoollumopolis\/world_readandarguments\{designKey:design:[A-Za-z0-9._-]+\}/)
 
     const wireAt = await position('payments')
@@ -328,12 +344,33 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     expect(groundGap(builtAt, wireAt)).toBeLessThan(FOOTPRINT)
     expect(groundGap(builtAt, await position('d-src-payments'))).toBeLessThan(SLAB_REACH)
 
+    // SRCRACE-DIAG (SHELLFLAKE OF-6 ruling 1, never for main): every change of the drawn outlined/fading ids, timed in the
+    // renderer every 50 ms from just before the test file is written. Records only: no wait or assertion changes.
+    await page.evaluate(() => {
+      const w = window as unknown as { __termpolis_world?: { drawn(): { outlined: string[]; fading: string[] } }; __srcrace?: Array<[number, string]> }
+      const rec: Array<[number, string]> = (w.__srcrace = [])
+      let last = ''
+      const tick = (): void => {
+        let d: { outlined: string[]; fading: string[] } | undefined
+        try { d = w.__termpolis_world?.drawn() } catch { return }
+        const k = JSON.stringify(d ? { o: [...d.outlined].sort(), f: [...d.fading].sort() } : null)
+        if (k !== last && rec.length < 60) { rec.push([Date.now(), k]); last = k }
+      }
+      tick()
+      setInterval(tick, 50)
+    })
+    const srcrace = async (tag: string, extra: Record<string, unknown>): Promise<void> => {
+      try { console.log('SRCRACE-DIAG-' + tag + ' ' + JSON.stringify({ ...extra, rec: await page.evaluate(() => (window as unknown as { __srcrace?: unknown }).__srcrace ?? null) })) } catch (e) { console.log('SRCRACE-DIAG-' + tag + ' error ' + String(e)) }
+    }
     // The agent adds a test beside it. The world recompiles, and the outline stays: the build still falls short of the plan.
+    const srcWrite = Date.now()
     fs.writeFileSync(path.join(buildDir, 'src', 'payments', 'index.test.ts'), "import { charge } from './index'\nconsole.assert(charge(5))\n")
     // Give the watcher time to recompile with the new file.
     await page.waitForTimeout(8_000)
     // (The test joins the Payments building, which takes a new id; the one part is still outlined.)
+    const srcRead = Date.now()
     const outlined = (await drawnLists()).outlined
+    await srcrace('READ', { write: srcWrite, read: srcRead, outlined })
     expect(outlined).toHaveLength(1)
     const part = outlined[0]
     // ...and the new id keeps the spot: a recompile does not move the part away from where it rose.
@@ -349,7 +386,13 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
     await expect(page.locator('[data-testid="world-answer"]')).toContainText('Removed the Payments part.', { timeout: 60_000 })
     await page.getByRole('combobox', { name: 'Worlds' }).selectOption({ label: path.basename(buildDir) })
     await expect(projectName()).toHaveText(path.basename(buildDir), { timeout: 30_000 })
-    await expect.poll(async () => (await drawnLists()).fading, { timeout: 60_000 }).toEqual([part])
+    try {
+      await expect.poll(async () => (await drawnLists()).fading, { timeout: 60_000 }).toEqual([part])
+    } catch (e) {
+      await srcrace('FAIL', { write: srcWrite, read: srcRead, part })
+      throw e
+    }
+    await srcrace('END', { write: srcWrite, read: srcRead, part })
   })
 
   test('5. a folder with nothing to map says why, and the person goes on from there', async () => {
