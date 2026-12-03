@@ -416,6 +416,8 @@ export function createTypingTrace(deps: TypingTraceDeps = {}): TypingTrace {
       if (d > T2_EXPIRE_MS) { t2Expired++; return }
       addAcc(t2, d)
       addAcc(t2m, d)
+      // OF6T (measure only, never for main): each stamped key's T2 at microsecond resolution, on main's performance clock.
+      { const g = globalThis as unknown as { __of6tT2?: number[] }; const a = g.__of6tT2 ?? (g.__of6tT2 = []); if (a.length < 500) a.push(Math.round(d * 1000) / 1000) }
     } catch { /* output is never held up by its own trace */ }
   }
 
