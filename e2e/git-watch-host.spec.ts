@@ -23,8 +23,10 @@
  *      from the renderer from just before the kill, which is what the renderer sees when the new host is ready only
  *      after the rail has read the repository itself. The rail is opened after the write, so its own first read shows
  *      the file; main must still send git:tree-changed afterwards (the new host's resync, not suppressed because the
- *      rail already knows), and once it is let through the terminal's git dot, which has no read of its own inside
- *      the window (its timer poll is 15 s), shows the file too. Rail and dot each within CRASH_RAIL_MS of the kill.
+ *      rail already knows), and once it is let through the terminal's git dot reads the repository again within
+ *      DOT_READ_MS (main's git:change-counts, which only the dot asks for; its timer poll is 15 s) and shows the file.
+ *      The dot can show it before that from a read of its own (W-H3 47190080790: 16 of 16 did), so what it shows
+ *      alone proves nothing about the event. Rail and dot each within CRASH_RAIL_MS of the kill.
  */
 import path from 'path'
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
@@ -49,6 +51,8 @@ type Rec = {
   watch: Array<[number, string]>
   /** [performance.now(), root] per git:tree-changed main sent (once per change, not per window). */
   sends: Array<[number, string]>
+  /** [performance.now(), cwd] per git:change-counts request: only the sidebar git dot asks for it (the rail reads git:changes). */
+  counts: Array<[number, string]>
 }
 type HostRec = {
   attributed: boolean
@@ -78,7 +82,7 @@ type Glob = { __gwRec?: Rec; __gwCold?: ReturnType<typeof setInterval>; __gwHold
 async function record(app: ElectronApplication, coldFile?: string): Promise<void> {
   await app.evaluate(({ ipcMain, BrowserWindow }, [cold, everyMs]) => {
     const g = globalThis as unknown as Glob
-    const rec: Rec = { watch: [], sends: [] }
+    const rec: Rec = { watch: [], sends: [], counts: [] }
     g.__gwRec = rec
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents
@@ -95,6 +99,13 @@ async function record(app: ElectronApplication, coldFile?: string): Promise<void
       handlers.set('git:watch', (...a: unknown[]) => {
         rec.watch.push([performance.now(), String((a[1] as { cwd?: unknown } | undefined)?.cwd)])
         return watch(...a)
+      })
+    }
+    const counts = handlers?.get('git:change-counts')
+    if (handlers && counts) {
+      handlers.set('git:change-counts', (...a: unknown[]) => {
+        rec.counts.push([performance.now(), String((a[1] as { cwd?: unknown } | undefined)?.cwd)])
+        return counts(...a)
       })
     }
     if (cold) {
@@ -153,16 +164,21 @@ async function holdTreeChanged(app: ElectronApplication, tag: string): Promise<v
 const heldSends = (app: ElectronApplication): Promise<Array<[number, string]>> =>
   app.evaluate(() => JSON.parse(JSON.stringify((globalThis as unknown as Glob).__gwHold?.held ?? [])) as Array<[number, string]>)
 
-/** Stops holding and sends what was held, in order; answers how many. */
-const releaseHeld = (app: ElectronApplication): Promise<number> =>
+/** Stops holding and sends what was held, in order; answers how many, and main's performance.now() just before. */
+const releaseHeld = (app: ElectronApplication): Promise<{ n: number; at: number }> =>
   app.evaluate(() => {
+    const at = performance.now()
     const hold = (globalThis as unknown as Glob).__gwHold
-    if (!hold) return 0
+    if (!hold) return { n: 0, at }
     hold.on = false
     const q = hold.queued.splice(0)
     for (const f of q) f()
-    return q.length
+    return { n: q.length, at }
   })
+
+/** A git:change-counts read the git dot made because of a git:tree-changed lands this soon after it (renderer
+ *  listener to IPC, no timer in between); its own poll is 15 s, so one inside this window is not a coincidence. */
+const DOT_READ_MS = 1000
 
 const pct = (xs: number[], p: number): number => {
   const s = [...xs].sort((a, b) => a - b)
@@ -379,7 +395,14 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     await expect.poll(async () => (await heldSends(app!)).filter(([t]) => t >= crash.at).length, { timeout: CRASH_RAIL_MS }).toBeGreaterThan(0)
     const held = (await heldSends(app)).filter(([t]) => t >= crash.at)
     const dotAtRelease = await dot.getAttribute('title')
-    const released = await releaseHeld(app)
+    // The dot may already show the write from a read of its own (logged, so it is visible why): the dot's assertion is
+    // therefore on the read the released git:tree-changed makes it do, not only on what it shows.
+    const dotReadsHeld = (await take(app)).counts.filter(([t, c]) => t >= crash.at && c.includes(tag)).map(([t]) => (t - crash.at).toFixed(0))
+    const release = await releaseHeld(app)
+    const dotReadAfter = async (): Promise<[number, string] | undefined> =>
+      (await take(app!)).counts.find(([t, c]) => t >= release.at && c.includes(tag))
+    await expect.poll(dotReadAfter, { timeout: CRASH_RAIL_MS }).toBeDefined()
+    const dotRead = (await dotReadAfter())!
     await expect(dot).toHaveAttribute('title', /1 untracked/, { timeout: CRASH_RAIL_MS })
     const dotMs = Date.now() - killedAt
     await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)
@@ -396,7 +419,8 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     console.log(
       `GITWATCH-POLLFIRST ${process.platform}: rail showed the write ${railMs} ms after the kill (host up then: ${upAtRail}, ` +
         `git:tree-changed delivered before it ${deliveredAtRail}); main sent git:tree-changed ${(held[0][0] - crash.at).toFixed(1)} ms ` +
-        `after the kill (${held.length} held, ${released} released); dot before release "${dotAtRelease}", showed the write ${dotMs} ms ` +
+        `after the kill (${held.length} held, ${release.n} released); dot before release "${dotAtRelease}" (its reads while held, ms after the kill: ` +
+        `${dotReadsHeld.join(' ') || 'none'}), read again ${(dotRead[0] - release.at).toFixed(1)} ms after the release, showed the write ${dotMs} ms ` +
         `after the kill; host pid ${before.rec?.pid} -> ${after.rec?.pid}; spawns ${after.stats?.spawns}, exits ${after.stats?.exits}; ` +
         `new host registry handles ${mine.length}, never closed ${open.length}`,
     )
@@ -404,6 +428,7 @@ test('git watch host: when the rail reads a write before the new host is ready, 
     expect(deliveredAtRail, 'the rail showed the write from its own read: nothing from main had reached the renderer').toBe(0)
     expect(railMs, `the write reached the rail within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(held[0][0] - crash.at, `main sent git:tree-changed within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
+    expect(dotRead[0] - release.at, `the released git:tree-changed made the dot read again within ${DOT_READ_MS} ms`).toBeLessThan(DOT_READ_MS)
     expect(dotMs, `the write reached the git dot within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(after.stats!.spawns, 'one new host').toBe(2)
     expect(after.stats!.exits).toBe(1)
