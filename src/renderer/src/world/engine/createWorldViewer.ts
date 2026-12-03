@@ -112,6 +112,12 @@ export interface WorldViewer {
   loopState(): LoopState | null
   setBloom(on: boolean): void
   backdrop(): BackdropGeometry | null
+  /**
+   * TEST ONLY (the e2e world probe, under its flag; no product path calls it): what can step the drawn tier down
+   * besides the frame times, counted since the viewer was made: fits that left the buffer shrunk (shrinkFails, every
+   * one, including those a step since has forgiven), contexts lost (losses) and restored (restores).
+   */
+  tierSources(): TierSources
   /** The frame times, as drawn().perf gives them, without the rest of drawn() (what the frame-rate readout reads). */
   perf(): WorldPerf
   /**
@@ -177,6 +183,13 @@ const noVisual = (): WorldDrawnVisual => ({
 /** The 3D map's frame times (look spec §6.1), and whether its tier is chosen for you (the quality is 'auto'). */
 export interface WorldPerf extends RendererPerf {
   auto: boolean
+}
+
+/** WorldViewer.tierSources: the tier steps' sources other than the frame times, counted since the viewer was made. */
+export interface TierSources {
+  shrinkFails: number
+  losses: number
+  restores: number
 }
 
 /** What the 3D map draws (look spec §5): a tier, or 'auto' for the one its frame times pick. */
@@ -410,6 +423,9 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
   let lossPending = false
   /** Fits that left the drawing buffer shrunk after all its steps (onBufferShrunk). */
   let shrinkFails = 0
+  /** Every such fit, never forgiven, and the contexts restored: TEST ONLY readings (tierSources). */
+  let shrinksSeen = 0
+  let restores = 0
   /** The Quality menu's choice (setQuality). */
   let quality: WorldQuality = opts.quality ?? 'auto'
   /**
@@ -439,12 +455,13 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
         // loss goes on to the 2D map.
         onContextRestored: () => {
           lossPending = false
+          restores++
           if (!r3) return
           r3.setTier((gov as Governor).onContextRestored())
           graphics('restored')
         },
         // Twice the GPU could not hold even the smallest buffer: one tier down (onTierRequest).
-        onBufferShrunk: () => { if (++shrinkFails >= 2) onTierRequest('down') },
+        onBufferShrunk: () => { shrinksSeen++; if (++shrinkFails >= 2) onTierRequest('down') },
         // A regroup landed under a pointer held still: once the map is at rest, the hover is what is under it now.
         onRest: () => { if (hoverStale) hoverPick() },
         ...(opts.rightReserve !== undefined ? { rightReserve: opts.rightReserve } : {}),
@@ -1282,6 +1299,7 @@ export function createWorldViewer(container: HTMLElement, opts: WorldViewerOptio
       if (!disposed) r3?.setBloom(on)
     },
     backdrop: () => (disposed || !r3 ? null : r3.backdrop()),
+    tierSources: () => ({ shrinkFails: shrinksSeen, losses, restores }),
     perf: () => ({ ...(r3 ? r3.perf() : noPerf()), auto: quality === 'auto' }),
     setQuality(q) {
       if (disposed || q === quality) return
