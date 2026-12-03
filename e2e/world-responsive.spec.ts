@@ -36,7 +36,7 @@ import fs from 'fs'
 import os from 'os'
 import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
-import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
+import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, rigLook, rigRest, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
 import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
@@ -244,11 +244,14 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  wait scales by `slowness`: the city's moves run on the clock and end on time, but in the software-rendered 4K
  *  window each sample of the layout waits for a frame, and the label pass and the steady samples after a move take
  *  frames, not time. One wait takes at most a share of the test's time left (settleBudget), so a pane that never
- *  settles still leaves the test its other states. */
+ *  settles still leaves the test its other states. Only samples taken with the camera at rest count (rigRest: no flight,
+ *  and a frame drawn at its final pose): in software the city can show one picture for over a second in mid-flight
+ *  while its frames wait for the GPU, and the layout alone read that as settled (OPENDIFF (b) v2). */
 async function still(state: string): Promise<void> {
   const log: string[] = []
-  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
-  expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
+  const rest = async (): Promise<string | null> => rigRest(await page.evaluate(rigLook))
+  const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log, undefined, rest)
+  expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)}; camera: ${JSON.stringify(await page.evaluate(rigLook))})`}`).toBe(true)
 }
 
 /** Audits the pane (or `root`) as it is now, every problem a soft failure under `state`; returns the median font. */
