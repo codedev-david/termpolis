@@ -752,9 +752,11 @@ import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, 
 import { installDirectTyping } from './directTyping'
 import { createPtyHostTransport } from './ptyHostTransport'
 import { cachedGit, invalidateGitCache } from './gitCache'
-import { createGitWatcherRegistry, createCwdWatchTable } from './gitWatcher'
+import { createCwdWatchTable } from './gitWatcher'
+import { createWatchClient } from './watchClient'
+import { createWatchHostTransport } from './watchHostTransport'
 import { WATCH_MIN_INTERVAL_MS, setWatchGatesPaused } from './watchGuard'
-import { openScopedGitWatch, scopedTriggerWatch } from './scopedWatch'
+import { scopedTriggerWatch } from './scopedWatch'
 import { installApplicationMenu, globalHotkeys } from './appMenu'
 import { writeSecureFile } from './secureFile'
 import {
@@ -2332,21 +2334,21 @@ ipcMain.handle('git:find-root', async (_, { cwd }: { cwd: string }) => {
 
 // ── Watch the repo, instead of asking it every three seconds ─────────────────────────────────────
 //
-// See gitWatcher.ts for the shape. Main owns the handles (the renderer has no fs), resolves the cwd
-// the panel gave us to a repo ROOT so ten terminals in one repo share one watcher, drops the git
-// cache for that root on every change, and tells the renderer to repaint.
+// See gitWatcher.ts for the shape. Main resolves the cwd the panel gave us to a repo ROOT so ten
+// terminals in one repo share one watcher, drops the git cache for that root on every change, and
+// tells the renderer to repaint. The handles are the git watch host's (below).
 //
 // The renderer still polls, but at 15 s instead of 3 — a safety net for what a watcher cannot see
 // (network shares, an exhausted inotify budget, a platform without recursive watch), not the
 // mechanism. Nothing here is load-bearing for correctness: if every watcher on the box fails to
 // open, the app behaves exactly like v1.47 with a slower poll.
-const gitWatchers = createGitWatcherRegistry({
-  // Scoped (scopedWatch.ts): the working tree is watched directory by directory, .git for refs/index/HEAD
-  // only, so nothing in .worktrees, node_modules, objects/ ... is ever delivered to this thread.
-  watch: (target, opts, listener) => openScopedGitWatch(fsWatch, target, opts, listener, (msg) => console.warn(msg)),
-  // At most one repaint per 2 s per repo (each one costs the renderer three git processes), and a
-  // flood backs off. The module's own default stays 1 s because its tests pin it.
-  throttleMs: WATCH_MIN_INTERVAL_MS,
+//
+// GITUNWATCH: the watches themselves live in the git watch host (watchHost.ts), never on this thread: on macOS each
+// close of one rebuilds the process's FSEvents stream on the thread that closes it, 10-36 ms per pane remount here.
+// Main tells the host which roots it holds and the host tells main which one changed (watchClient.ts).
+const gitWatchHost = createWatchClient({
+  // The e2e recorder (watchHost.ts) only under NODE_ENV=test in an unpackaged build.
+  spawn: () => createWatchHostTransport({ record: process.env.NODE_ENV === 'test' && !app.isPackaged }),
   log: (msg) => console.warn(msg),
   onChange: (root) => {
     invalidateGitCache(root)
@@ -2360,7 +2362,7 @@ const gitWatchers = createGitWatcherRegistry({
  *  panel has since forgotten which repo it was in. One cwd's requests run in arrival order (gitWatcher.ts). */
 const gitCwdWatches = createCwdWatchTable({
   resolveRoot: async (cwd) => (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim(), // '' (no repository) holds nothing
-  registry: gitWatchers,
+  registry: gitWatchHost,
   log: (msg) => console.warn(msg),
 })
 
@@ -4466,6 +4468,14 @@ if (process.env.NODE_ENV === 'test') {
   // on from the main process (electronApp.evaluate) the way WP-GESTURE will.
   // Never in a packaged build, even one started with NODE_ENV=test.
   if (!app.isPackaged) Object.assign(globalThis, { __termpolisGestureCamera: setGestureCamera })
+  // The git watch host, for e2e (GITUNWATCH): its counters, its recorder's record, and a crash (this client kills its
+  // own child; nothing else is looked up or signalled).
+  if (!app.isPackaged) {
+    Object.assign(globalThis, {
+      // The client's methods close over its state (no `this`), so they are handed over as they are.
+      __termpolisWatchHost: { stats: gitWatchHost.stats, probe: gitWatchHost.probe, kill: gitWatchHost.killForTest },
+    })
+  }
   ipcMain.handle('agentActivity:__test_publish', async (_, { event }: { event?: Partial<AgentEvent> } = {}) => {
     try {
       if (!event || typeof event !== 'object') return err('event required')
@@ -5261,7 +5271,8 @@ async function semanticPoolOptions(
     // What SHED may pause in the other lanes' files (shedRegistrations.ts lists each and what is never paused). Arrows,
     // so a module a test mocks without these exports is only touched if SHED actually starts.
     registerShedTargets({
-      setWatchGatesPaused: (paused, opts) => setWatchGatesPaused(paused, opts),
+      // This process's gates, and the git watch host's (its gates are in its own process).
+      setWatchGatesPaused: (paused, opts) => { setWatchGatesPaused(paused, opts); gitWatchHost.setGatesPaused(paused, opts) },
       setMemoryRetryGovernor: (fn) => setMemoryRetryGovernor(fn),
       setClaudeLocatePaused: (paused) => setClaudeLocatePaused(paused),
       setTriggerGitChecksPaused: (paused) => setTriggerGitChecksPaused(paused),
@@ -6224,11 +6235,9 @@ async function semanticPoolOptions(
     try { clearSensitiveReadCount() } catch {}
     try { detachAllWatchers() } catch {}
     try { stopRepoWatches() } catch {}
-    // These are persistent:false, so they are not what holds the process open — the point is that
-    // they keep FIRING. Every event costs three git processes and a send() to a webContents that is
-    // being destroyed, right in the middle of teardown, and on Linux a recursive watch is one
-    // inotify watch PER DIRECTORY that nothing else releases.
-    try { gitWatchers.closeAll() } catch {}
+    // The git watch host is told to close its watches and killed; main never waits on it (watchClient.ts). Its
+    // events would otherwise keep FIRING into teardown: three git processes and a send() to a dying webContents each.
+    try { gitWatchHost.shutdown() } catch {}
     shutdownStep('watchers')
     try { shutdownEventBus() } catch {}
     try { stopIndexer() } catch {}
