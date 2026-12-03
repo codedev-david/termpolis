@@ -20,8 +20,11 @@
  * every OS (with cwd = root they would share one ref-count and the rail would never reach git:unwatch). The rail is
  * opened (Ctrl/Cmd+Shift+J) and closed (its close button): one git:unwatch while the dot still holds the
  * repository. Then the terminal cd's to a folder outside the repository: the dot lets the repository go, its last
- * holder, so its watches are closed (after main's release grace), and the terminal cd's back. Every cycle must
- * reach git:unwatch and close watches, so no cycle's timing is vacuous.
+ * holder, so its watches are closed (after main's release grace), and the terminal cd's back. Last, the pane
+ * remounts (Split View, then Tab View): on macOS the sidebar dot's cwd flips between /var and /private/var as it
+ * remounts, so the repository's last hold is let go and taken again within the same millisecond (the OPENHANG
+ * diagnosis 3 path; GITUNWATCH diag 47104108940). Every cycle must reach git:unwatch and close watches, so no
+ * cycle's timing is vacuous.
  */
 import fs from 'fs'
 import os from 'os'
@@ -37,6 +40,9 @@ const RELEASED_MS = 3500
 /** Past the time main keeps a released repository's watches open, and the turns it takes to close them. */
 const AFTER_CLOSE_MS = 4000
 const HELD_MS = 10
+/** Main's release grace (DEFAULT_RELEASE_GRACE_MS in src/main/gitWatcher.ts; written out, as the base build has no such
+ *  export): a hold taken again sooner than this after the last one was let go is taken before the parked release fires. */
+const RELEASE_GRACE_MS = 2000
 
 type Rec = {
   /** False when fs.FSWatcher has no start method to learn each watch's path from: every close is counted. */
@@ -141,6 +147,32 @@ const take = (app: ElectronApplication): Promise<Rec> =>
 /** Untagged (not the git registry's) handles on the repository still open. */
 const otherOpen = (r: Rec): number => r.watchers.filter((w) => !w.git && w.closes === 0).length
 
+/**
+ * The indexes in the IPC record of each git:unwatch that let go the repository root's last hold and was followed by a
+ * git:watch that took the root again within RELEASE_GRACE_MS, i.e. before a parked release would fire. Main holds a
+ * root once per distinct cwd string (each spelling of the same folder is its own cwd), so the holds are mirrored here
+ * from the requests: a cwd inside the repository is held from its git:watch to its git:unwatch.
+ */
+const retakes = (ipc: Array<[number, string, string]>, tag: string): number[] => {
+  const held = new Map<string, number>()
+  const holders = (): number => [...held.values()].filter((n) => n > 0).length
+  const out: number[] = []
+  let dropped: { at: number; t: number } | null = null
+  ipc.forEach(([t, op, c], i) => {
+    if (!c.includes(tag)) return
+    if (op === 'w') {
+      if (dropped && holders() === 0 && t - dropped.t < RELEASE_GRACE_MS) out.push(dropped.at)
+      dropped = null
+      held.set(c, (held.get(c) ?? 0) + 1)
+    } else {
+      const was = holders()
+      held.set(c, Math.max(0, (held.get(c) ?? 0) - 1))
+      if (was > 0 && holders() === 0) dropped = { at: i, t }
+    }
+  })
+  return out
+}
+
 /** The repository-relative key of a cwd, with either spelling of the temp folder (short or long, /var or /private/var). */
 const keyOf = (tag: string, c: string): string => c.split(tag).pop()!.replace(/\\/g, '/') || '/'
 
@@ -182,7 +214,7 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
 
     let firstOther = -1
     /** Per cycle: git:unwatch requests, closes of the git registry's handles, and the requests in order. */
-    const cycles: Array<{ unwatch: number; closes: number; ipc: string[] }> = []
+    const cycles: Array<{ unwatch: number; closes: number; retaken: number; ipc: string[] }> = []
     for (let i = 0; i < CYCLES; i++) {
       const before = await take(app)
       const closesBefore = before.closes.length
@@ -210,10 +242,18 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
       await expect.poll(async () => (await ipcSince(back)).includes('w/src'), { timeout: 30_000 }).toBe(true)
       await page.waitForTimeout(TOGGLE_MS)
 
+      // A remount: the pane goes to Split View and back to Tab View.
+      await page.locator('button[title="Split View"]').first().click()
+      await page.waitForTimeout(TOGGLE_MS)
+      await page.locator('button[title="Tab View"]').first().click()
+      await page.waitForTimeout(TOGGLE_MS)
+
       const after = await take(app)
+      const retaken = retakes(after.ipc, tag).filter((at) => at >= before.ipc.length).length
       cycles.push({
         unwatch: after.unwatch - before.unwatch,
         closes: after.closes.length - closesBefore,
+        retaken,
         ipc: after.ipc.slice(before.ipc.length).map(([, op, c]) => `${op}${keyOf(tag, c)}`),
       })
       if (i === 0) firstOther = otherOpen(after)
@@ -235,7 +275,7 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     const maxClose = r.closes.reduce((m, [, ms]) => Math.max(m, ms), 0)
     console.log(
       `GITUNWATCH ${process.platform}: attributed=${r.attributed}; git:unwatch calls ${cycled.unwatch} during ${CYCLES} cycles, ` +
-        `${r.unwatch} in all; per cycle unwatch/closes ${cycles.map((c) => `${c.unwatch}/${c.closes}`).join(' ')}; ` +
+        `${r.unwatch} in all; per cycle unwatch/closes/retaken ${cycles.map((c) => `${c.unwatch}/${c.closes}/${c.retaken}`).join(' ')}; ` +
         `watches opened ${r.watchers.length}; closes ${r.closes.length} (${afterClose} after the terminal closed) ` +
         `over ${r.turns.length} turns; max turn ${maxTurn.toFixed(1)} ms, max close ${maxClose.toFixed(1)} ms; ` +
         `turns >= ${HELD_MS} ms: ${held.map(([, ms, n]) => `${ms.toFixed(1)}ms/${n}`).join(' ') || 'none'}; ` +
@@ -248,6 +288,14 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     expect(cycles.map((c) => c.unwatch >= 1), 'every cycle reached git:unwatch (no cycle is vacuous)').toEqual(Array(CYCLES).fill(true))
     expect(cycled.unwatch, `the cycles reached git:unwatch at least ${CYCLES} times`).toBeGreaterThanOrEqual(CYCLES)
     expect(cycles.map((c) => c.closes >= 1), "every cycle closed the repository's watches (its timing is not vacuous)").toEqual(Array(CYCLES).fill(true))
+    // PATH guard. On macOS each cycle must let the repository's last hold go and take it again before the parked
+    // release fires (the OPENHANG diagnosis 3 path): base closes and reopens every watch inside that git:unwatch.
+    // Today the macOS remount's /var vs /private/var flip of the dot's cwd is what drives it. CWDSPELL removes that
+    // flip, so when CWDSPELL lands this guard goes red, and CWDSPELL must drive the path another way (not drop the
+    // guard). Windows and ubuntu have no such flip: there it is logged, not asserted.
+    if (process.platform === 'darwin') {
+      expect(cycles.map((c) => c.retaken >= 1), 'every cycle let the last hold go and took it again within the grace (PATH guard)').toEqual(Array(CYCLES).fill(true))
+    }
     expect(afterClose, 'closing the terminal let its watches go').toBeGreaterThan(0)
     expect(mine.length, "the git registry's handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
     expect(lastOther, 'other watches of the repository do not grow from one cycle to the next').toBe(firstOther)
