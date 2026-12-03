@@ -128,7 +128,7 @@ describe('memory_primer with a relay nonce', () => {
   })
 })
 
-describe('the pane's transcript, for the clean-point check', () => {
+describe("the pane's transcript, for the clean-point check", () => {
   it('the prompt hook names it with the pane, and only a string of sane length', () => {
     const env = { TERMPOLIS_TERMINAL_ID: 'term-1' }
     expect(hook.promptArgs('/r', 'q', 's1', env, '/p/s1.jsonl')).toMatchObject({ terminalId: 'term-1', sessionId: 's1', transcriptPath: '/p/s1.jsonl' })

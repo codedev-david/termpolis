@@ -1189,7 +1189,7 @@ describe('preload: accounts (Settings ▸ Accounts)', () => {
     }
   })
 
-  it('hands main the relay's calls with their arguments as they are, in order (AUTORELAY)', async () => {
+  it("hands main the relay's calls with their arguments as they are, in order (AUTORELAY)", async () => {
     const t = exposed.termpolis
     const cases: Array<[() => unknown, unknown[]]> = [
       [() => t.relayReady!('acc_1'), ['relay:ready', 'acc_1']],
