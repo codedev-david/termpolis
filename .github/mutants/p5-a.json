@@ -1,0 +1,84 @@
+[
+  {
+    "id": "ask-never-raises",
+    "file": "src/main/procHost.ts",
+    "find": "r = (deps.raise ?? (() => raiseHostPriority({ host: 'proc' })))()",
+    "replace": "r = 'raised'",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts",
+      "tests/electron/hostPriority.test.ts"
+    ]
+  },
+  {
+    "id": "ask-raises-on-every-os",
+    "file": "src/main/procHost.ts",
+    "find": "if ((deps.platform ?? process.platform) !== 'win32') return 'none'",
+    "replace": "",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "raise-throw-escapes",
+    "file": "src/main/procHost.ts",
+    "find": "try { r = (deps.raise ?? (() => raiseHostPriority({ host: 'proc' })))() } catch { r = 'failed' }",
+    "replace": "r = (deps.raise ?? (() => raiseHostPriority({ host: 'proc' })))()",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "failed-raise-not-logged",
+    "file": "src/main/procHost.ts",
+    "find": "if (r === 'failed') {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "warn-throw-escapes",
+    "file": "src/main/procHost.ts",
+    "find": "try { (deps.warn ?? ((m: string) => console.warn(m)))('[proc host] the ask host could not raise its own priority; it goes on at normal') } catch { /* never fatal */ }",
+    "replace": "(deps.warn ?? ((m: string) => console.warn(m)))('[proc host] the ask host could not raise its own priority; it goes on at normal')",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "raise-ignores-kill-switch-name",
+    "file": "src/main/procHost.ts",
+    "find": "raiseHostPriority({ host: 'proc' })",
+    "replace": "raiseHostPriority({})",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "background-raises",
+    "file": "src/main/procHost.ts",
+    "find": "if (role === 'background') return (deps.lower ?? (() => lowerHostPriority({ host: 'proc' })))()",
+    "replace": "if (role === 'background') return (deps.raise ?? (() => raiseHostPriority({ host: 'proc' })))()",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "ask-host-runs-background-work",
+    "file": "src/main/procHost.ts",
+    "find": "if (hostRole !== null && procRouteOf(msg) !== hostRole) {",
+    "replace": "if (false) {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  },
+  {
+    "id": "helper-runs-another-binary",
+    "file": "src/main/shellAlone.ts",
+    "find": "return execCaptureOffThread(process.execPath, [helper, String(pid), nodePtyLibDir()], {",
+    "replace": "return execCaptureOffThread('cmd.exe', [helper, String(pid), nodePtyLibDir()], {",
+    "tests": [
+      "tests/electron/procHostSplit.test.ts"
+    ]
+  }
+]
