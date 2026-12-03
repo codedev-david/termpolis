@@ -1,0 +1,530 @@
+[
+  {
+    "id": "gu-no-grace",
+    "file": "src/main/gitWatcher.ts",
+    "find": "w.grace = setTimer(() => release(root, w), graceMs)",
+    "replace": "release(root, w)",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "takes the root back"
+    ]
+  },
+  {
+    "id": "gu-grace-default-0",
+    "file": "src/main/gitWatcher.ts",
+    "find": "export const DEFAULT_RELEASE_GRACE_MS = 2000",
+    "replace": "export const DEFAULT_RELEASE_GRACE_MS = 0",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "defaults"
+    ]
+  },
+  {
+    "id": "gu-yield-sync",
+    "file": "src/main/gitWatcher.ts",
+    "find": "const yieldTurn = deps.yieldTurn ?? ((fn) => { setImmediate(fn) })",
+    "replace": "const yieldTurn = deps.yieldTurn ?? ((fn) => { fn() })",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "defaults"
+    ]
+  },
+  {
+    "id": "gu-close-all-in-one-turn",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (next) runQuietly(next)",
+    "replace": "if (next) { runQuietly(next); for (const c of closing.splice(0)) runQuietly(c) }",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "ONE handle per event-loop turn"
+    ]
+  },
+  {
+    "id": "gu-turn-per-root",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (turnQueued || closing.length === 0) return",
+    "replace": "if (closing.length === 0) return",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "GLOBAL"
+    ]
+  },
+  {
+    "id": "gu-parked-listens",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (w.refs === 0) return // parked or released: nobody is listening",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "asks the disk nothing"
+    ]
+  },
+  {
+    "id": "gu-revive-old-gate",
+    "file": "src/main/gitWatcher.ts",
+    "find": "existing.gate = makeGate(root)",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "takes the root back"
+    ]
+  },
+  {
+    "id": "gu-revive-keeps-grace",
+    "file": "src/main/gitWatcher.ts",
+    "find": "clearTimer(existing.grace!)",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "takes the root back"
+    ]
+  },
+  {
+    "id": "gu-release-keeps-entry",
+    "file": "src/main/gitWatcher.ts",
+    "find": "w.grace = null\n    repos.delete(root)",
+    "replace": "w.grace = null",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "FRESH watch"
+    ]
+  },
+  {
+    "id": "gu-detach-ignored",
+    "file": "src/main/gitWatcher.ts",
+    "find": "closing.push(...(h.detach?.() ?? [() => h.close()]))",
+    "replace": "closing.push(() => h.close())",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "can detach"
+    ]
+  },
+  {
+    "id": "gu-closeall-skips-queue",
+    "file": "src/main/gitWatcher.ts",
+    "find": "for (const close of closing.splice(0)) runQuietly(close)",
+    "replace": "closing.splice(0)",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "closeAll"
+    ]
+  },
+  {
+    "id": "gu-closeall-keeps-grace",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (w.grace !== null) clearTimer(w.grace)",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "closeAll"
+    ]
+  },
+  {
+    "id": "gu-watchedroots-parked",
+    "file": "src/main/gitWatcher.ts",
+    "find": ".filter(([, w]) => w.refs > 0)",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitWatcher.test.ts",
+      "-t",
+      "LAST one leaves"
+    ]
+  },
+  {
+    "id": "gu-iswatching-parked",
+    "file": "src/main/gitWatcher.ts",
+    "find": "return w !== undefined && w.refs > 0 && w.watchers.length > 0",
+    "replace": "return w !== undefined && w.watchers.length > 0",
+    "tests": [
+      "tests/electron/gitWatcher.test.ts",
+      "-t",
+      "LAST one leaves"
+    ]
+  },
+  {
+    "id": "gu-remove-parked-again",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (!w || w.refs === 0) return",
+    "replace": "if (!w) return",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "already parked"
+    ]
+  },
+  {
+    "id": "gu-close-throws",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { close() } catch { /* already closed, or its directory is gone */ }",
+    "replace": "close()",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "throws on close"
+    ]
+  },
+  {
+    "id": "gu-table-unordered",
+    "file": "src/main/gitWatcher.ts",
+    "find": "const run = (tails.get(cwd) ?? Promise.resolve()).then(op)",
+    "replace": "const run = Promise.resolve().then(op)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "still resolving, its unwatch"
+    ]
+  },
+  {
+    "id": "gu-table-tail-drop",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (tails.get(cwd) === tail) tails.delete(cwd)",
+    "replace": "tails.delete(cwd)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "SECOND answer"
+    ]
+  },
+  {
+    "id": "gu-table-no-count",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (cur) { cur.refs++; return cur.root }",
+    "replace": "if (cur) { return cur.root }",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "counts every watch"
+    ]
+  },
+  {
+    "id": "gu-table-held-first",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { deps.registry.add(root) } catch (e) { failed('add', root, e); return null } // nothing held\n        held.set(cwd, { refs: 1, root })",
+    "replace": "held.set(cwd, { refs: 1, root })\n        try { deps.registry.add(root) } catch (e) { failed('add', root, e); return null } // nothing held",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on add"
+    ]
+  },
+  {
+    "id": "gu-table-resolve-throws",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { root = await deps.resolveRoot(cwd) } catch { root = null }",
+    "replace": "root = await deps.resolveRoot(cwd)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "failed resolve"
+    ]
+  },
+  {
+    "id": "gu-table-remove-early",
+    "file": "src/main/gitWatcher.ts",
+    "find": "if (cur.refs === 0) {",
+    "replace": "if (true) {",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "counts every watch"
+    ]
+  },
+  {
+    "id": "gu-detach-closes-now",
+    "file": "src/main/scopedWatch.ts",
+    "find": "return handles.filter((h): h is ScopedFsWatcher => h !== null).map((h) => () => closeQuietly(h))",
+    "replace": "for (const h of handles) if (h) closeQuietly(h)\n    return []",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "closes nothing itself"
+    ]
+  },
+  {
+    "id": "gu-detach-stays-open",
+    "file": "src/main/scopedWatch.ts",
+    "find": "if (closed) return []\n    closed = true",
+    "replace": "if (closed) return []",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "closed from the moment"
+    ]
+  },
+  {
+    "id": "gu-ipc-unwatch-noop",
+    "file": "src/main/index.ts",
+    "find": "  return ok(await gitCwdWatches.unwatch(cwd))",
+    "replace": "  return ok(null)",
+    "tests": [
+      "tests/electron/mainIpcGit.test.ts",
+      "-t",
+      "two watches of one cwd"
+    ]
+  },
+  {
+    "id": "gu-ipc-watch-bypass",
+    "file": "src/main/index.ts",
+    "find": "return ok(await gitCwdWatches.watch(cwd)) // never rejects: the table answers null for any failure",
+    "replace": "try { const root = (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim() || null; if (root) gitWatchers.add(root); return ok(root) } catch { return ok(null) }",
+    "tests": [
+      "tests/electron/mainIpcGit.test.ts",
+      "-t",
+      "still resolving, its unwatch, then the next watch"
+    ]
+  },
+  {
+    "id": "gu-table-add-uncaught",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { deps.registry.add(root) } catch (e) { failed('add', root, e); return null } // nothing held",
+    "replace": "deps.registry.add(root)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on add"
+    ]
+  },
+  {
+    "id": "gu-table-remove-uncaught",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { deps.registry.remove(cur.root) } catch (e) { failed('remove', cur.root, e) } // let go either way",
+    "replace": "deps.registry.remove(cur.root)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on remove"
+    ]
+  },
+  {
+    "id": "gu-table-add-unlogged",
+    "file": "src/main/gitWatcher.ts",
+    "find": "failed('add', root, e); return null",
+    "replace": "return null",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on add"
+    ]
+  },
+  {
+    "id": "gu-table-remove-unlogged",
+    "file": "src/main/gitWatcher.ts",
+    "find": "catch (e) { failed('remove', cur.root, e) }",
+    "replace": "catch (e) { void e }",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on remove"
+    ]
+  },
+  {
+    "id": "gu-oncelog-repeats",
+    "file": "src/main/gitWatcher.ts",
+    "find": "    if (seen.has(key)) return\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "throws on add"
+    ]
+  },
+  {
+    "id": "gu-oncelog-log-throws",
+    "file": "src/main/gitWatcher.ts",
+    "find": "try { log?.(msg) } catch { /* a log that throws must not turn a handled failure into an unhandled one */ }",
+    "replace": "log?.(msg)",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "log that throws itself"
+    ]
+  },
+  {
+    "id": "gu-remove-timer-uncaught",
+    "file": "src/main/gitWatcher.ts",
+    "find": "      try {\n        w.grace = setTimer(() => release(root, w), graceMs)\n      } catch (e) {",
+    "replace": "      w.grace = setTimer(() => release(root, w), graceMs)\n      if (false) try {} catch (e) {",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "grace timer that cannot be set"
+    ]
+  },
+  {
+    "id": "gu-remove-timer-no-release",
+    "file": "src/main/gitWatcher.ts",
+    "find": "released at once`)\n        release(root, w)",
+    "replace": "released at once`)",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "grace timer that cannot be set"
+    ]
+  },
+  {
+    "id": "gu-remove-timer-unlogged",
+    "file": "src/main/gitWatcher.ts",
+    "find": "        warnOnce(`grace:${reasonOf(e)}`",
+    "replace": "        void warnOnce; void (`grace:${reasonOf(e)}`",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "grace timer that cannot be set"
+    ]
+  },
+  {
+    "id": "gu-submodules-uncaught",
+    "file": "src/main/gitWatcher.ts",
+    "find": "      } catch { /* no list: every nested repository is ignored */ }",
+    "replace": "      } finally { /* no list */ }",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "submodule list that throws"
+    ]
+  },
+  {
+    "id": "gu-table-real-timer-no-release",
+    "file": "src/main/gitWatcher.ts",
+    "find": "released at once`)\n        release(root, w)",
+    "replace": "released at once`)",
+    "tests": [
+      "tests/electron/gitWatcherRelease.test.ts",
+      "-t",
+      "through the cwd table"
+    ]
+  },
+  {
+    "id": "gu-tag-none",
+    "file": "src/main/scopedWatch.ts",
+    "find": "Object.defineProperty(h, GIT_WATCH_TAG, { value: true })",
+    "replace": "void h",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "tags every OS handle it opens"
+    ]
+  },
+  {
+    "id": "gu-tag-flat-untagged",
+    "file": "src/main/scopedWatch.ts",
+    "find": "if (!opts.recursive) return tagged(target, opts, listener)",
+    "replace": "if (!opts.recursive) return fsWatch(target, opts, listener)",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "tags every OS handle it opens"
+    ]
+  },
+  {
+    "id": "gu-tag-deep-untagged",
+    "file": "src/main/scopedWatch.ts",
+    "find": "return scopedRecursiveWatch(tagged, target, listener, {",
+    "replace": "return scopedRecursiveWatch(fsWatch, target, listener, {",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "tags every OS handle it opens"
+    ]
+  },
+  {
+    "id": "gu-tag-wrong-symbol",
+    "file": "src/main/scopedWatch.ts",
+    "find": "Symbol.for('termpolis.gitWatch')",
+    "replace": "Symbol('termpolis.gitWatch')",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "tags every OS handle it opens"
+    ]
+  },
+  {
+    "id": "gu-tag-uncaught",
+    "file": "src/main/scopedWatch.ts",
+    "find": "try { Object.defineProperty(h, GIT_WATCH_TAG, { value: true }) } catch { /* a handle that takes no tag stays untagged */ }",
+    "replace": "Object.defineProperty(h, GIT_WATCH_TAG, { value: true })",
+    "tests": [
+      "tests/electron/scopedWatch.test.ts",
+      "-t",
+      "a handle that cannot take the tag"
+    ]
+  },
+  {
+    "id": "gu-oncelog-no-bound",
+    "file": "src/main/gitWatcher.ts",
+    "find": "    if (seen.size >= 64) seen.clear()\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "after 64 distinct things"
+    ]
+  },
+  {
+    "id": "gu-oncelog-bound-late",
+    "file": "src/main/gitWatcher.ts",
+    "find": "seen.size >= 64",
+    "replace": "seen.size > 64",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "after 64 distinct things"
+    ]
+  },
+  {
+    "id": "gu-reason-nonerror",
+    "file": "src/main/gitWatcher.ts",
+    "find": "e instanceof Error ? e.message : e)",
+    "replace": "e instanceof Error ? e.message : '')",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "other than an Error"
+    ]
+  },
+  {
+    "id": "gu-ipc-table-log-silent",
+    "file": "src/main/index.ts",
+    "find": "  registry: gitWatchers,\n  log: (msg) => console.warn(msg),\n",
+    "replace": "  registry: gitWatchers,\n",
+    "tests": [
+      "tests/electron/mainIpcGit.test.ts",
+      "-t",
+      "a registry that refuses a root"
+    ]
+  },
+  {
+    "id": "gu-reason-unguarded",
+    "file": "src/main/gitWatcher.ts",
+    "find": "  try { return String(e instanceof Error ? e.message : e) } catch { return '[unprintable reason]' }\n",
+    "replace": "  return String(e instanceof Error ? e.message : e)\n",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "cannot be put into words"
+    ]
+  },
+  {
+    "id": "gu-reason-fallback-text",
+    "file": "src/main/gitWatcher.ts",
+    "find": "catch { return '[unprintable reason]' }",
+    "replace": "catch { return '' }",
+    "tests": [
+      "tests/electron/gitCwdWatchTable.test.ts",
+      "-t",
+      "cannot be put into words"
+    ]
+  }
+]
