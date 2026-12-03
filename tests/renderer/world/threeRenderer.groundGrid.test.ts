@@ -166,49 +166,67 @@ function observedResize(): (W: number, H: number) => void {
 
 describe('the ground grid at the overview', () => {
   it('reaches no line into either top corner at any audited size; a landscape view keeps the grid it had (4x the overview distance)', () => {
+    // The whole table is printed before anything is checked, so every size where the city's floor binds is listed.
     const rows: string[] = []
+    const seen: Array<{ at: string; W: number; H: number; o: Open; was: number }> = []
     for (const [name, model] of CITIES) {
       for (const [W, H] of AUDITED) {
         const o = openAt(model, W, H)
         const was = sizeFor(o.dist)
         rows.push(`${name} ${W}x${H} dist ${o.dist.toFixed(1)} was ${was} now ${o.size} floored ${o.floored} tl ${o.tl} tr ${o.tr}`)
-        expect(o.tl, `${name} ${W}x${H}: grid lines in the top left corner`).toBe(0)
-        expect(o.tr, `${name} ${W}x${H}: grid lines in the top right corner`).toBe(0)
-        expect(o.floored, `${name} ${W}x${H}: the city's floor won over the top rows' reach`).toBe(false)
-        expect(onCells(o.lines, o.size), `${name} ${W}x${H}: the lines stand on the cells`).toBe(true)
-        expect(o.size % 100).toBe(0)
-        if (W >= H) expect(o.size, `${name} ${W}x${H}: a landscape view's grid is c7915055's`).toBe(was)
-        else expect(o.size, `${name} ${W}x${H}: a portrait view's grid is never wider than c7915055's`).toBeLessThanOrEqual(was)
+        seen.push({ at: `${name} ${W}x${H}`, W, H, o, was })
       }
     }
     console.log(rows.map((r) => `[ODGRID] ${r}`).join('\n'))
+    for (const { at } of seen.filter((v) => v.o.floored)) console.log(`[ODGRID] FLOOR-BINDS ${at}`)
+    console.log(`[ODGRID] FLOOR-BINDS audited count ${seen.filter((v) => v.o.floored).length}`)
+    for (const { at, W, H, o, was } of seen) {
+      expect(o.tl, `${at}: grid lines in the top left corner`).toBe(0)
+      expect(o.tr, `${at}: grid lines in the top right corner`).toBe(0)
+      expect(o.floored, `${at}: the city's floor won over the top rows' reach`).toBe(false)
+      expect(onCells(o.lines, o.size), `${at}: the lines stand on the cells`).toBe(true)
+      expect(o.size % 100).toBe(0)
+      if (W >= H) expect(o.size, `${at}: a landscape view's grid is c7915055's`).toBe(was)
+      else expect(o.size, `${at}: a portrait view's grid is never wider than c7915055's`).toBeLessThanOrEqual(was)
+    }
   }, 900_000)
 
   it("a landscape view with the legend's room and the ask bar's keeps c7915055's grid", () => {
     const rows: string[] = []
+    const seen: Array<{ at: string; o: Open }> = []
     for (const [name, model] of CITIES) {
       for (const [W, H] of AUDITED.filter(([w, hh]) => w >= hh)) {
         const o = openAt(model, W, H, (r) => { r.setRightReserve(Math.min(320, W / 4), 640); r.setBottomReserve(Math.min(160, H / 4)) })
-        rows.push(`${name} ${W}x${H} panels dist ${o.dist.toFixed(1)} was ${sizeFor(o.dist)} now ${o.size} tl ${o.tl} tr ${o.tr}`)
-        expect(o.size, `${name} ${W}x${H} with the panels' room`).toBe(sizeFor(o.dist))
-        expect(o.tl + o.tr).toBe(0)
+        rows.push(`${name} ${W}x${H} panels dist ${o.dist.toFixed(1)} was ${sizeFor(o.dist)} now ${o.size} floored ${o.floored} tl ${o.tl} tr ${o.tr}`)
+        seen.push({ at: `${name} ${W}x${H} panels`, o })
       }
     }
     console.log(rows.map((r) => `[ODGRID] ${r}`).join('\n'))
+    for (const { at } of seen.filter((v) => v.o.floored)) console.log(`[ODGRID] FLOOR-BINDS ${at}`)
+    for (const { at, o } of seen) {
+      expect(o.size, `${at}: with the panels' room`).toBe(sizeFor(o.dist))
+      expect(o.floored, `${at}: the city's floor won`).toBe(false)
+      expect(o.tl + o.tr, `${at}: corner lines`).toBe(0)
+    }
   }, 900_000)
 
   it('a view barely open is fitted too, its grid bounded (prints its sizes)', () => {
     const rows: string[] = []
+    const seen: Array<{ at: string; o: Open; bound: number }> = []
     for (const [name, model] of CITIES) {
       const ref = openAt(model, 1280, 800, () => {}, false)
       for (const [W, H] of THIN) {
         const o = openAt(model, W, H)
-        rows.push(`${name} ${W}x${H} dist ${o.dist.toFixed(1)} was ${sizeFor(o.dist)} now ${o.size} floored ${o.floored} tl ${o.tl} tr ${o.tr}`)
-        expect(o.size).toBeLessThanOrEqual(sizeFor(8 * ref.dist) + 100)
-        expect(o.size).toBeGreaterThanOrEqual(300) // the city and a cell around it, at the least
+        rows.push(`${name} ${W}x${H} thin dist ${o.dist.toFixed(1)} was ${sizeFor(o.dist)} now ${o.size} floored ${o.floored} tl ${o.tl} tr ${o.tr}`)
+        seen.push({ at: `${name} ${W}x${H} thin`, o, bound: sizeFor(8 * ref.dist) + 100 })
       }
     }
     console.log(rows.map((r) => `[ODGRID] ${r}`).join('\n'))
+    for (const { at } of seen.filter((v) => v.o.floored)) console.log(`[ODGRID] FLOOR-BINDS (not audited, report only) ${at}`)
+    for (const { at, o, bound } of seen) {
+      expect(o.size, `${at}: bounded`).toBeLessThanOrEqual(bound)
+      expect(o.size, `${at}: the city and a cell around it, at the least`).toBeGreaterThanOrEqual(300)
+    }
   }, 900_000)
 
   it('a resize portrait, landscape, portrait ends at the grid a fresh open has at each size', () => {
