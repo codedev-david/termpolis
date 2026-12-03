@@ -41,12 +41,23 @@ export interface ProcOutcome {
   stdout: string
   stderr: string
   error?: SerializedProcError
+  /** OF6-DIAG (never for main): when this call was sent and answered, the host's times, and what else was in flight at send. */
+  diag?: Record<string, unknown>
 }
 
 interface Pending {
   resolve: (v: ProcOutcome) => void
   reject: (e: unknown) => void
   timer: ReturnType<typeof setTimeout>
+  sentAt?: number
+  desc?: string
+  others?: Array<Record<string, unknown>>
+}
+
+/** OF6-DIAG: a request's program and first argument, file names only. */
+function of6Desc(req: { kind: string; bin?: string; args?: string[]; cmd?: string }): string {
+  const base = (p: string | undefined): string => String(p ?? '').replace(/^.*[\\/]/, '').slice(0, 40)
+  return req.kind === 'exec' ? `${base(req.bin)} ${base(req.args?.[0])}` : `shell ${base(String(req.cmd ?? '').split(' ')[0])}`
 }
 
 // A crash loop must not turn into a fork bomb on the thread we are protecting. Past the budget the
@@ -238,6 +249,7 @@ function ensureTransport(): ProcTransport | null {
         stdout: msg.stdout ?? '',
         stderr: msg.stderr ?? '',
         ...(msg.ok ? {} : { error: msg.error ?? { message: 'proc host failed with no error' } }),
+        diag: { id: msg.id, sent: p.sentAt, arrive: Date.now(), host: (msg as { t?: unknown }).t, others: p.others },
       })
     })
     t.onExit((code) => onHostExit(t, code))
@@ -264,9 +276,11 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
       ? await runExec(req.bin, req.args, req.opts, signal)
       : await runShell(req.cmd, req.opts)
     // Same shape either way, so a caller can never tell (or accidentally depend on) which path ran.
-    return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}) }
+    return { stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: serializeProcError(r.error) } : {}), diag: { fallback: true } }
   }
   const id = nextId++
+  const sentAt = Date.now()
+  const others = [...pending].map(([oid, op]) => ({ id: oid, desc: op.desc, age: op.sentAt === undefined ? -1 : sentAt - op.sentAt }))
   // A cancel is the host's to carry out: it ends the request's tree and answers it, so the call settles
   // once the tree is stopped (or by the host's backstop), never while the CLI still runs.
   const onAbort = (): void => { try { t.postMessage({ kind: 'cancel', id }) } catch { /* the host is gone, and the call with it */ } }
@@ -278,7 +292,7 @@ async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'i
       pending.delete(id)
       reject(new Error(`proc host call timed out after ${limit}ms`))
     }, limit)
-    pending.set(id, { resolve, reject, timer })
+    pending.set(id, { resolve, reject, timer, sentAt, desc: of6Desc(req as { kind: string }), others })
     try {
       t.postMessage({ ...req, id } as ProcRequest)
     } catch (e) {

@@ -137,11 +137,18 @@ function consoleProcesses(pid: number, own: number): Promise<number[] | null> {
   return consoleLists.run(`shellAlone:${pid}`, CONSOLE_LIST_SHARE_MS, () => readConsole(pid), busy)
 }
 
+/** OF6-DIAG (never for main): each shell pid's last console read: its cause and times. */
+export const of6Console = new Map<number, Record<string, unknown>>()
+
 async function readConsole(pid: number): Promise<number[] | null> {
+  const rec: Record<string, unknown> = { ask: Date.now() }
+  of6Console.set(pid, rec)
   // A helper that cannot be found or written runs nothing: "cannot tell", counted (EDR2-2).
   const helper = await ensureConsoleListHelper().catch(() => null)
+  rec.helperAt = Date.now()
   if (!helper) {
     counters.missingHelper++
+    rec.cause = 'missing-helper'
     return null
   }
   // Termpolis run as Node (ELECTRON_RUN_AS_NODE) on the shipped script, by the proc host. A failure of any kind (the host is down, the
@@ -156,14 +163,24 @@ async function readConsole(pid: number): Promise<number[] | null> {
   } catch (err) {
     counters.failures++
     if (/timed out/.test(String(err))) counters.timeouts++
+    rec.cause = /timed out/.test(String(err)) ? 'client-timeout' : 'client-error'
+    rec.msg = String(err).slice(0, 120)
+    rec.resume = Date.now()
     return null
   }
+  Object.assign(rec, r.diag ?? {}, { resume: Date.now(), outLen: r.stdout.length, errText: r.stderr.slice(0, 160) })
   if (r.error) {
     counters.failures++
     if (r.error.killed || r.error.signal) counters.timeouts++
+    rec.cause = r.error.killed || r.error.signal ? 'helper-timeout' : 'helper-error'
+    rec.msg = String(r.error.message ?? '').slice(0, 120)
+    rec.code = (r.error as { code?: unknown }).code
     return null
   }
-  return parseConsoleList(r.stdout)
+  const list = parseConsoleList(r.stdout)
+  rec.cause = list === null ? 'bad-output' : list.length === 0 ? 'empty-list' : list.includes(pid) ? 'listed' : 'pid-absent'
+  rec.listLen = list?.length ?? -1
+  return list
 }
 
 /** The shells that give each program they run the terminal, in a process group of its own (job

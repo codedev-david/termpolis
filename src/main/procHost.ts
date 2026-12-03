@@ -113,6 +113,8 @@ export interface ProcResult {
   stdout: string
   stderr: string
   error?: SerializedProcError
+  /** OF6-DIAG (never for main): the host's own times for this request. */
+  t?: Record<string, number>
 }
 
 /** Structured-clone-safe: an Error does not survive postMessage. */
@@ -170,6 +172,9 @@ export interface RunExecDeps {
   endTree?: typeof endProcessTree
   /** macOS and Linux, `tree` only: told the pid of the process group just spawned. */
   onGroup?: (pid: number) => void
+  /** OF6-DIAG (never for main) */
+  onSpawn?: (t0: number, t1: number) => void
+  onExit?: (t: number) => void
 }
 
 /** macOS and Linux: the process groups `tree` runs lead, while their request is unanswered. They are
@@ -360,7 +365,10 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
     }
     // With `tree` the timeout is this module's, so it ends the tree too; execFile's own would end the child only.
     // And spawnTree, not execFile, which drops `detached` (see spawnTree).
+    const of6s0 = Date.now()
     const child = tree ? spawnTree(bin, args, base, !isWin, answer, endLiveTree) : execFile(bin, args, { ...base, shell: false }, answer)
+    deps.onSpawn?.(of6s0, Date.now())
+    child.on('exit', () => deps.onExit?.(Date.now()))
     // macOS and Linux: should the group answer ESRCH while this child runs, it never was made, and the
     // signal goes to the child through its own handle (processTree's `leader`). Only until it exits: the
     // handle signals nobody once node has reaped it, and a group whose leader has exited may still be
@@ -404,20 +412,23 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
     return null
   }
   if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell')) return null
+  const t: Record<string, number> = { recv: Date.now(), inflight: inFlight.size }
   let run: Promise<RunOutcome>
   if (msg.kind === 'exec') {
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
     const id = msg.id
     const onGroup = post ? (pid: number): void => post({ kind: 'tree', id, pid }) : undefined
-    run = runExec(msg.bin, msg.args, msg.opts, ctl.signal, onGroup ? { onGroup } : {}).finally(() => { inFlight.delete(id) })
+    const timing = { onSpawn: (a: number, b: number): void => { t.spawn0 = a; t.spawn1 = b }, onExit: (x: number): void => { t.exit = x } }
+    run = runExec(msg.bin, msg.args, msg.opts, ctl.signal, onGroup ? { onGroup, ...timing } : timing).finally(() => { inFlight.delete(id) })
   } else {
     run = runShell(msg.cmd, msg.opts)
   }
   const { stdout, stderr, error } = await run
+  t.done = Date.now()
   return error
-    ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error) }
-    : { kind: 'result', id: msg.id, ok: true, stdout, stderr }
+    ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error), t }
+    : { kind: 'result', id: msg.id, ok: true, stdout, stderr, t }
 }
 
 /** The part of `process` the host's exit handling needs. */

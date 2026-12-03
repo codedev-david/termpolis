@@ -393,6 +393,7 @@ const api: TermpolisAPI = {
   // exercise the compaction re-prime end to end through onTerminalData.
   __testTerminalData: (id: string, data: string) => ipcRenderer.invoke('terminal:__test_data', { id, data }),
   __testTerminalWrites: () => ipcRenderer.invoke('terminal:__test_writes'),
+  __of6Diag: () => ipcRenderer.invoke('terminal:__of6_diag'),
 
   // Telemetry consent — main owns it (it gates Sentry, updater reports, events
   // and the launch ping); the renderer reads it and sends the user's changes.
