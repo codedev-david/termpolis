@@ -110,7 +110,7 @@ test.describe.serial('a stuck GPU process', () => {
   // OF-8: the late yes is held. The 2D map on show stays, no context is made for the 3D map, and the toolbar offers
   // it; picked, it takes the 2D map's place. Then a green-side measurement (OF3-RESIDUAL): the main thread's own
   // context for the 3D map, made only once the user picks it. It needs test 2's open World.
-  test('3. once the GPU answers, the 2D map stays and the 3D map is offered; picked, it takes the 2D map's place, and the residual main-thread context time is recorded', async () => {
+  test("3. once the GPU answers, the 2D map stays and the 3D map is offered; picked, it takes the 2D map's place, and the residual main-thread context time is recorded", async () => {
     await page.evaluate(() => (window as unknown as Win).__gpuStuck!.release())
     const offer = page.locator('[data-testid="world-3d-ready"]')
     await expect(offer).toBeVisible({ timeout: 60_000 })
