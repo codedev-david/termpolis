@@ -456,8 +456,13 @@ const X = vi.hoisted(() => ({
   codeLocate: vi.fn<(issue: string, deps: any, opts: any) => unknown[]>(() => []),
   getProxyEnv: vi.fn<() => Record<string, string> | null>(() => null),
   // SHELLFLAKE P5: the ask host and its helper, started from index.ts (boot, then did-finish-load on Windows)
-  prepareShellAlone: vi.fn<() => Promise<void>>(async () => {}),
-  primeShellAlone: vi.fn<() => Promise<void>>(async () => {}),
+  // These two spies only count and order the calls. The promise index.ts gets comes from the wrapper in the
+  // vi.mock below, never through a spy: a vi.fn that returns a Promise attaches its own .then(ok, err) to record
+  // settledResults, which handles any rejection, so a missing .catch in index.ts could never surface.
+  prepareShellAlone: vi.fn<() => void>(),
+  primeShellAlone: vi.fn<() => void>(),
+  /** Arm one: the next call of that function returns a promise rejected with this error. */
+  shellAloneFails: {} as { prepare?: Error; prime?: Error },
   startProcAskHost: vi.fn<() => void>(),
 }))
 
@@ -517,7 +522,16 @@ vi.mock('../../src/main/headroomProxy/proxySupervisor', async (importOriginal) =
 // counted, ordered and made to fail. The rest of each module stays real.
 vi.mock('../../src/main/shellAlone', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/shellAlone')>()
-  return { ...actual, prepareShellAlone: X.prepareShellAlone, primeShellAlone: X.primeShellAlone }
+  const settle = (k: 'prepare' | 'prime'): Promise<void> => {
+    const e = X.shellAloneFails[k]
+    delete X.shellAloneFails[k]
+    return e ? Promise.reject(e) : Promise.resolve()
+  }
+  return {
+    ...actual,
+    prepareShellAlone: () => { X.prepareShellAlone(); return settle('prepare') },
+    primeShellAlone: () => { X.primeShellAlone(); return settle('prime') },
+  }
 })
 vi.mock('../../src/main/procClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/procClient')>()
@@ -1112,6 +1126,8 @@ describe('mneme distiller gate (fresh module with TERMPOLIS_MNEME_DISTILLER=1)',
 })
 
 describe('SHELLFLAKE P5: the ask host starts once the window has loaded (fresh module)', () => {
+  afterEach(() => { delete X.shellAloneFails.prepare; delete X.shellAloneFails.prime })
+
   /** Re-import index.ts with a webContents that records its once() listeners, and hand back the did-finish-load ones. */
   async function bootRecordingLoad(): Promise<Array<() => void>> {
     const wc = mockWebContents as unknown as Record<string, unknown>
@@ -1159,17 +1175,19 @@ describe('SHELLFLAKE P5: the ask host starts once the window has loaded (fresh m
 
   it.runIf(process.platform === 'win32')('Windows: a prime that fails at did-finish-load is swallowed (the first ask finds out), never an unhandled rejection', async () => {
     const loads = await bootRecordingLoad()
-    X.primeShellAlone.mockRejectedValueOnce(new Error('helper would not start'))
+    X.shellAloneFails.prime = new Error('helper would not start')
     const seen = await rejectionsDuring(async () => { loads[0]() })
     expect(X.primeShellAlone).toHaveBeenCalledTimes(1)
+    expect(X.shellAloneFails).toEqual({}) // control: the rejected promise really was handed to index.ts
     expect(seen).toEqual([])
   })
 
   it('a prepare that fails at boot is swallowed too: the boot goes on, no unhandled rejection', async () => {
-    X.prepareShellAlone.mockRejectedValueOnce(new Error('script folder not writable'))
+    X.shellAloneFails.prepare = new Error('script folder not writable')
     let loads: Array<() => void> = []
     const seen = await rejectionsDuring(async () => { loads = await bootRecordingLoad() })
     expect(X.prepareShellAlone).toHaveBeenCalledTimes(1)
+    expect(X.shellAloneFails).toEqual({}) // control: the rejected promise really was handed to index.ts
     expect(seen).toEqual([])
     // control: the boot carried on past it to the window
     expect(loads).toHaveLength(process.platform === 'win32' ? 1 : 0)
