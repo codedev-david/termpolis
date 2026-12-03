@@ -196,6 +196,19 @@ vi.mock('../../src/main/binPath', async (importOriginal) => {
   }
 })
 
+// The REAL git watcher registry, except that it refuses one root, so the cwd table's failure report in index.ts
+// (console.warn) can be seen: a registry failure must be heard, never swallowed (GITUNWATCH).
+vi.mock('../../src/main/gitWatcher', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/main/gitWatcher')>()
+  return {
+    ...real,
+    createGitWatcherRegistry: (deps: Parameters<typeof real.createGitWatcherRegistry>[0]) => {
+      const r = real.createGitWatcherRegistry(deps)
+      return { ...r, add: (root: string) => { if (root === '/add-refused') throw new Error('add refused'); r.add(root) } }
+    },
+  }
+})
+
 // ---------------------------------------------------------------------------
 // aiSecurity — REAL rule engine and REAL settings (so the shield toggle behaves exactly as it does
 // in production), with only the audit sink swapped for one we can inspect and make fail.
@@ -2053,6 +2066,21 @@ describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
     expect(opened.map((w) => w.close.mock.calls.length), 'nothing closed inside the handler').toEqual([0, 0])
     await settle(async () => {})
     expect(opened.map((w) => w.close.mock.calls.length), 'closed later, each exactly once').toEqual([1, 1])
+  })
+
+  it('a registry that refuses a root is reported on the console, and git:watch answers null with nothing held', async () => {
+    gitAsync((argv) => (argv[0] === 'rev-parse' ? '/add-refused\n' : ''))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const w = await invoke('git:watch', { cwd: '/add-refused' })
+      expect(w.success).toBe(true)
+      expect(w.data).toBeNull()
+      expect(warn.mock.calls.map((c) => c[0])).toContain('git watch: add /add-refused failed (add refused)')
+      const u = await invoke('git:unwatch', { cwd: '/add-refused' })
+      expect(u.data, 'the refused watch holds nothing').toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('two watches of one cwd hold two refs: the first unwatch closes nothing, the second closes every handle once', async () => {
