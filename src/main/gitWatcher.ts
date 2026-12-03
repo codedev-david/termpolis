@@ -319,7 +319,7 @@ export function createCwdWatchTable(deps: {
         let root: string | null
         try { root = await deps.resolveRoot(cwd) } catch { root = null }
         if (!root) return null
-        deps.registry.add(root)
+        try { deps.registry.add(root) } catch { return null } // nothing was watched, so nothing is held
         held.set(cwd, { refs: 1, root })
         return root
       })
@@ -331,7 +331,7 @@ export function createCwdWatchTable(deps: {
         cur.refs--
         if (cur.refs === 0) {
           held.delete(cwd)
-          deps.registry.remove(cur.root)
+          try { deps.registry.remove(cur.root) } catch { /* the cwd is let go either way */ }
         }
         return cur.root
       })
