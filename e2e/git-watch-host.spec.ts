@@ -31,6 +31,10 @@ const LAT_QUIET_MS = 2600
 /** Cold start writes: one every this many ms until the first git:tree-changed. */
 const COLD_WRITE_MS = 100
 const CRASH_RAIL_MS = 5000
+/** The rail's safety-net poll (pollingService, 1 s base tick) runs a new subscriber at its first tick, then every
+ *  CHANGES_POLL_MS (15 s). Waiting this long (its 1 s tick plus the rail resolving its root) after the rail opens puts that first poll behind the crash, so a rail
+ *  that shows the write within CRASH_RAIL_MS was told by main, not by its own poll. */
+const RAIL_FIRST_POLL_MS = 2500
 /** Past the release grace (2 s) and the turns it takes to close a released repository. */
 const AFTER_CLOSE_MS = 4000
 
@@ -210,6 +214,7 @@ test('git watch host: a crashed host is replaced, a write made meanwhile reaches
     await page.keyboard.press('ControlOrMeta+Shift+J')
     const rail = page.getByTestId('changes-panel')
     await expect(rail).toBeVisible()
+    await page.waitForTimeout(RAIL_FIRST_POLL_MS)
     await quiet(app, tag)
 
     // The crash, and a write while no host watches the repository.
@@ -225,7 +230,14 @@ test('git watch host: a crashed host is replaced, a write made meanwhile reaches
     expect(crash.killed, 'the seam killed the host it holds').toBe(true)
     await expect(rail).toContainText('gw-after-crash.txt', { timeout: CRASH_RAIL_MS })
     const railMs = Date.now() - killedAt
-    const sent = (await take(app)).sends.find(([t, root]) => t >= crash.at && root.includes(tag))
+    // Main's git:tree-changed and the new host's own answer are each waited for rather than read once at the moment
+    // the rail showed the write: in W-H2 (47172921506) 3 of 16 runs read them ~125 ms after the kill, before the new
+    // host was ready (no pid yet, so no resync yet), because the rail had been refreshed by its own first poll.
+    const sentAfter = async (): Promise<[number, string] | undefined> =>
+      (await take(app!)).sends.find(([t, root]) => t >= crash.at && root.includes(tag))
+    await expect.poll(sentAfter, { timeout: CRASH_RAIL_MS }).toBeDefined()
+    const sent = await sentAfter()
+    await expect.poll(async () => (await takeHost(app!)).rec !== null, { timeout: CRASH_RAIL_MS }).toBe(true)
     const after = await takeHost(app)
 
     // Let go: the rail, then the terminal. The new host must close every watch it opened.
@@ -246,9 +258,11 @@ test('git watch host: a crashed host is replaced, a write made meanwhile reaches
 
     expect(railMs, `the write reached the rail within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(sent, 'main told the renderer the repository changed').toBeDefined()
+    expect(sent![0] - crash.at, `main told the renderer within ${CRASH_RAIL_MS} ms of the kill`).toBeLessThan(CRASH_RAIL_MS)
     expect(after.stats!.spawns, 'one new host').toBe(2)
     expect(after.stats!.exits).toBe(1)
     expect(after.stats!.stopped).toBe(false)
+    expect(after.rec?.pid, 'the new host answered with its pid').toEqual(expect.any(Number))
     expect(after.rec?.pid, 'a new process').not.toBe(before.rec?.pid)
     expect(end.rec?.attributed).toBe(true)
     expect(mine.length, "the new host's registry handles are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
