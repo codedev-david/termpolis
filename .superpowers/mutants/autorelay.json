@@ -732,5 +732,291 @@
    "-t",
    "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
   ]
+ },
+ {
+  "id": "hk-pa-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-any",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    if (typeof transcriptPath === 'string' && transcriptPath.length < 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-unpaned",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.terminalId = terminalId\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.terminalId = terminalId\n  }\n  if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "  if ((source || 'startup') !== 'startup') return args\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source-default",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "(source || 'startup') !== 'startup'",
+  "replace": "source !== 'startup'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof terminalId === 'string' && /^[\\w-]{1,128}$/.test(terminalId) && typeof nonce",
+  "replace": "typeof terminalId === 'string' && typeof nonce",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[A-Za-z0-9]{16,65}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-chars",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[^ ]{16,64}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.relayNonce = nonce\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.terminalId = terminalId\n    args.relayNonce = nonce\n",
+  "replace": "    args.relayNonce = nonce\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof sessionId === 'string' && /^[\\w-]{1,128}$/.test(sessionId)",
+  "replace": "typeof sessionId === 'string'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      args.sessionId = sessionId\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4097) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-nosid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      args.sessionId = sessionId\n      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n    }\n",
+  "replace": "      args.sessionId = sessionId\n    }\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, undefined, process.env, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, {}, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-sid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-old",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "{ cwd, limit: LIMIT, source: 'session-start' }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, {}, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    process.stdout.write(buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart'))\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver-event",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart')",
+  "replace": "buildOutput(primer, 'UserPromptSubmit')",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-export",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "shouldPrime, sessionStartArgs, parseHookInput",
+  "replace": "shouldPrime, parseHookInput",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
  }
 ]
