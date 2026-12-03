@@ -28,7 +28,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
+import { CONSOLE_LIST_TIMEOUT_MS, hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -389,8 +389,9 @@ export function spawnTerminal(
   const own = (): void => {
     registerSpawn(id, spawnValue)
     promptFilters.set(id, marking)
-    // A new shell: nothing has written to its line yet (shellLine.ts).
+    // A new shell: nothing has written to its line yet (shellLine.ts), and no reading of its console is owed another.
     forgetForeignWrites(id)
+    baselineMissed.delete(id)
   }
   const args = launch.args
 
@@ -766,6 +767,10 @@ export function terminalInputHolder(id: string): Promise<InputHolder | null> {
 /** Terminals whose baseline ask is in flight, and those owed another once it ends (a prompt came meanwhile). */
 const baselineAsks = new Set<string>()
 const baselineAgain = new Set<string>()
+/** OF-6b: terminals whose last baseline ask came back "cannot tell" (null) at the prompt that is still current, the prompt's epoch
+ *  (agentProof.ts) and when it came back. A launch's wait asks again (terminalBaselineReady); a null a newer prompt superseded is
+ *  owed nothing, as that prompt has its own ask. */
+const baselineMissed = new Map<string, { at: number; epoch: number }>()
 
 /** Windows (HOLD-C R8 H8-7 (a)): at each verified prompt the console is read once, so an answer with the shell alone there becomes that
  *  prompt's baseline when its line is accepted. One ask per terminal at a time; prompts that come during it are owed one more. */
@@ -775,8 +780,11 @@ function askBaseline(id: string): void {
     return
   }
   baselineAsks.add(id)
-  void terminalInputHolder(id).catch(() => null).then(() => {
+  baselineMissed.delete(id)
+  const epoch = proofToken(id).epoch
+  void terminalInputHolder(id).catch(() => null).then((h) => {
     baselineAsks.delete(id)
+    if (h === null && proofToken(id).epoch === epoch) baselineMissed.set(id, { at: Date.now(), epoch })
     // A terminal gone meanwhile is asked nothing: terminalInputHolder answers null for it without asking the OS.
     if (baselineAgain.delete(id)) askBaseline(id)
   })
@@ -786,13 +794,17 @@ function askBaseline(id: string): void {
  *  (launchStall.ts), so the cap is a backstop and never leads to typing. */
 export const BASELINE_WAIT_MS = 10_000
 const BASELINE_POLL_MS = 50
+/** OF-6b: the least time between a reading that came back "cannot tell" and the wait's next ask, so a helper that fails at once is
+ *  not run again every poll. */
+export const BASELINE_REASK_GAP_MS = 1_000
 
 /** Windows (HOLD-C R8 H8-7 (e), Windows soak 46323573837): 'ready' once terminal `id` sits at a verified prompt printed after
  *  main's last write to it (the user's own keys included), whose console reading (askBaseline) showed the shell alone, with no line
  *  accepted there yet. A launch types into it only then, so the agent's announce has the baseline it is weighed against; typed
  *  earlier, as typeahead or before that one reading came back, the reading shows the agent and every announce is refused. Asks the
- *  OS nothing itself. 'ready' at once off Windows and for a shell given no nonce; 'gone' for no such terminal and for one ended or
- *  replaced meanwhile; 'timeout' after `capMs`, on which the launch types nothing. */
+ *  OS nothing itself, but for asking again where that reading came back "cannot tell" (OF-6b, below). 'ready' at once off Windows
+ *  and for a shell given no nonce; 'gone' for no such terminal and for one ended or replaced meanwhile; 'timeout' after `capMs`, on
+ *  which the launch types nothing. */
 export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS): Promise<'ready' | 'timeout' | 'gone'> {
   const proc = processes.get(id)
   const marking = proc ? promptFilters.get(id) : undefined
@@ -802,7 +814,14 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
   for (;;) {
     if (processes.get(id) !== proc) return 'gone'
     if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'
-    if (Date.now() >= until) return 'timeout'
+    const now = Date.now()
+    if (now >= until) return 'timeout'
+    // OF-6b: the prompt's reading came back "cannot tell". Asked again, never beside an ask still running (askBaseline holds one per
+    // terminal), not sooner than BASELINE_REASK_GAP_MS after the null, and only while what is left of the wait covers a whole helper
+    // run; past that the wait ends at its cap with 'timeout', as with no answer at all.
+    const missed = baselineMissed.get(id)
+    if (missed && marking.promptTyped === marking.typed && !baselineAsks.has(id) && missed.epoch === proofToken(id).epoch
+      && now - missed.at >= BASELINE_REASK_GAP_MS && until - now >= CONSOLE_LIST_TIMEOUT_MS) askBaseline(id)
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }
