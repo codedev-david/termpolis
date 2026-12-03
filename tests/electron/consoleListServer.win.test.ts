@@ -49,22 +49,27 @@ describe.runIf(process.platform === 'win32')('the kept console-list helper on a 
   const libDir = (): string => dirname(require.resolve('node-pty'))
   afterEach(async () => { _resetProcHostForTests(); await closeAll() })
 
-  it('R11: the proc host answers two asks for a real terminal, each listing its shell', async () => {
-    const { pty } = terminal(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'), ['/Q', '/D'])
+  it('R11: the proc host answers asks for two real terminals in turn, each listing its own shell and not the other', async () => {
+    const cmd = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+    const a = terminal(cmd, ['/Q', '/D']).pty
+    const b = terminal(cmd, ['/Q', '/D']).pty
     await sleep(1500)
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
-    const answers: Array<{ ms: number; ok: boolean; stdout: string; error?: unknown }> = []
-    for (let k = 1; k <= 2; k++) {
+    const answers: Array<{ shell: number; other: number; ms: number; ok: boolean; stdout: string; error?: unknown }> = []
+    const order: Array<[Pty, Pty]> = [[a, b], [b, a], [a, b], [b, a]]
+    for (const [k, [p, q]] of order.entries()) {
       const t0 = Date.now()
-      const r = await handleProcMessage({ kind: 'exec', id: k, bin: process.execPath, args: [SCRIPT, String(pty.pid), libDir()], opts: { env, timeout: 5_000, consoleList: 'ask' } })
-      answers.push({ ms: Date.now() - t0, ok: r!.ok, stdout: r!.stdout, error: (r as { error?: unknown }).error })
+      const r = await handleProcMessage({ kind: 'exec', id: k + 1, bin: process.execPath, args: [SCRIPT, String(p.pid), libDir()], opts: { env, timeout: 5_000, consoleList: 'ask' } })
+      answers.push({ shell: p.pid, other: q.pid, ms: Date.now() - t0, ok: r!.ok, stdout: r!.stdout, error: (r as { error?: unknown }).error })
     }
+    // Descriptive: whether one kept helper served every ask (P0 outcome A held across consoles) or R12 switched to spare.
     console.log('OF6-R11 ' + JSON.stringify(answers))
-    for (const a of answers) {
-      expect(a.ok, JSON.stringify(a)).toBe(true)
-      const { self, list } = JSON.parse(a.stdout)
-      expect(list).toContain(pty.pid)
+    for (const x of answers) {
+      expect(x.ok, JSON.stringify(x)).toBe(true)
+      const { self, list } = JSON.parse(x.stdout)
+      expect(list).toContain(x.shell)
       expect(list).toContain(self)
+      expect(list).not.toContain(x.other)
     }
   }, 60_000)
 
