@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio } from '../../../src/renderer/src/world/engine/viewMath'
+import { LABEL_HIDE_BELOW, LABEL_MIN_OPACITY, readableOpacity, easeShare, frameStep, MAX_FRAME_DT, SOFTWARE_LOOP_MS, SOFTWARE_FRAME_DT, SOFTWARE_LOOP_MAX_MS, SOFTWARE_LOOP_SHARE, softwareLoopGap, SOFTWARE_LOOP_HOLD_MS, SOFTWARE_LOOP_HOLD_FRAMES, SOFTWARE_LOOP_RESUME_MS, SOFTWARE_FENCE_MAX_MS, LOOP_PACE, softwareLoopPace, type LoopPace, softwareRenderer, FLOOR_RISE_RATE, FLOOR_TURN_RATE, CONTROLS_DAMPING_RATE, FOG_RATE, zoomTier, zoomTierAt, ZOOM_FAR, ZOOM_NEAR, backOffs, bottomInset, clampIntoView, inFreeArea, turnAcross, easeArea, freeArea, MIN_FREE_PX, sameArea, viewFrame, type FreeArea, districtNameHalf, OVERVIEW_DIR, overviewDir, PORTRAIT_DIR, PORTRAIT_HOLD, stretchFov, turnGround, TURN_RATIO, VERTICAL_NUDGES, LABEL_GLOW_PX, bufferRatio, busyness, BUSY_LINES, clamp, edgeLabelSize, fitDistance, fitView, fogDensity, FOG_REACH, LABEL_GAP, LABEL_KEEP_GAP, nameBudget, OPEN_FOG, NUDGES, placeLabels, rightInset, ZOOM_ALL_NAMES, nearestBox, PICK_TOLERANCE_PX, toleratedPick, type ScreenBox, type LabelCandidate, type Rect, type V3, SOFTWARE_MAX_PIXELS, pixelBudgetRatio, GRID_CELL, groundGridSize, groundReach, GROUND_RAY_MIN_FALL } from '../../../src/renderer/src/world/engine/viewMath'
 
 /** Where a point lands in the picture (-1..1 each way) for a camera at target + dir * dist. */
 function project(p: V3, target: V3, dir: V3, dist: number, fov: number, aspect: number): [number, number] {
@@ -1075,5 +1075,62 @@ describe('pixelBudgetRatio', () => {
     const r = pixelBudgetRatio(2, 3840, 2160, SOFTWARE_MAX_PIXELS)
     expect(3840 * r * 2160 * r).toBeCloseTo(SOFTWARE_MAX_PIXELS, 0)
     expect(pixelBudgetRatio(1.5, 0, 0, SOFTWARE_MAX_PIXELS)).toBe(1.5) // no area: the ratio as wanted
+  })
+})
+
+describe('groundReach', () => {
+  // A camera 10 above the ground at z = 50 looking along -z, a 90 degree field: the ray through (nx, ny) runs (nx, ny, -1).
+  const eye: V3 = [0, 10, 50]
+  const base: V3 = [0, 0, -1]
+  const across: V3 = [1, 0, 0]
+  const up: V3 = [0, 1, 0]
+  it('is Infinity for a band of the picture that sees no ground (above the horizon), or a camera not above the ground', () => {
+    expect(groundReach(eye, base, across, up, 0.5, 1, 0)).toBe(Infinity)
+    expect(groundReach(eye, base, across, up, GROUND_RAY_MIN_FALL / 2, 1, 0)).toBe(Infinity)
+    expect(groundReach([0, -1, 50], base, across, up, -1, -0.5, 0)).toBe(Infinity)
+    expect(groundReach([0, 0, 50], base, across, up, -1, -0.5, 0)).toBe(Infinity)
+  })
+  it('is how near the ground the band sees comes, by the larger of |x| and |z|', () => {
+    // ny -1 meets the ground 10 ahead (z 40, x -10..10), ny -0.5 20 ahead (z 30, x -20..20): nearest (0, 30).
+    expect(groundReach(eye, base, across, up, -1, -0.5, 0)).toBeCloseTo(30, 9)
+    // The ground at y = -2 is 12 below: ny -0.5 meets it 24 ahead, at z 26.
+    expect(groundReach(eye, base, across, up, -1, -0.5, -2)).toBeCloseTo(26, 9)
+    // A band across the horizon: its rays that meet the ground are kept, the nearest is the same.
+    expect(groundReach(eye, base, across, up, -0.5, 0.5, 0)).toBeCloseTo(30, 9)
+  })
+  it('is 0 when the band sees the ground under the centre', () => {
+    expect(groundReach([0, 10, 10], base, across, up, -1, -0.5, 0)).toBe(0)
+    expect(groundReach([0, 10, 15], base, across, up, -1, -0.5, 0)).toBe(0)
+  })
+  it('finds the nearest point where it lies on the diagonal, inside an edge', () => {
+    // Looking toward the centre along the diagonal from (35, 10, 35): ny -0.5 meets the ground on the line x + z = 30, from (-5, 35)
+    // to (35, -5); its nearest point by the larger of |x| and |z| is (15, 15), not an end and not on an axis.
+    expect(groundReach([35, 10, 35], [-1, 0, -1], [1, 0, -1], up, -1, -0.5, 0)).toBeCloseTo(15, 9)
+    // Its other edge, ny -1, runs from (15, 35) to (35, 15), nearest (25, 25): the band [-1, -1] is that edge alone.
+    expect(groundReach([35, 10, 35], [-1, 0, -1], [1, 0, -1], up, -1, -1, 0)).toBeCloseTo(25, 9)
+  })
+})
+
+describe('groundGridSize', () => {
+  it("is the overview's own width when nothing caps it", () => {
+    expect(groundGridSize(800, Infinity, Infinity, 100)).toEqual({ size: 800, floored: false })
+    expect(groundGridSize(800, 1000, 5000, 100)).toEqual({ size: 800, floored: false })
+  })
+  it("keeps its edge a cell short of the top rows' reach, in hundreds", () => {
+    expect(GRID_CELL).toBe(5)
+    expect(groundGridSize(800, 305, 5000, 100)).toEqual({ size: 600, floored: false })
+    expect(groundGridSize(800, 304.9, 5000, 100)).toEqual({ size: 500, floored: false })
+    expect(groundGridSize(800, 355, 5000, 100)).toEqual({ size: 700, floored: false })
+  })
+  it('is never wider than the bound', () => {
+    expect(groundGridSize(800, Infinity, 700, 100)).toEqual({ size: 700, floored: false })
+    expect(groundGridSize(9e7, Infinity, 5100, 100)).toEqual({ size: 5100, floored: false })
+  })
+  it("never brings its edge within a cell of the city, and says when the city's floor won", () => {
+    expect(groundGridSize(800, 100, 5000, 100)).toEqual({ size: 300, floored: true })
+    expect(groundGridSize(800, 305, 5000, 145)).toEqual({ size: 600, floored: false })
+    expect(groundGridSize(800, 155, 5000, 145)).toEqual({ size: 300, floored: false })
+    expect(groundGridSize(800, 155, 5000, 145.1)).toEqual({ size: 400, floored: true })
+    expect(groundGridSize(800, 0, 0, 0)).toEqual({ size: 100, floored: true })
   })
 })
