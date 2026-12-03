@@ -164,6 +164,8 @@ exit $LASTEXITCODE
   })
   recordRenderer(app)
   page = await app.firstWindow()
+  // ODINSTR diagnostic only (never lands): the renderer's camera and refit events, to the job log.
+  page.on('console', (m) => { const t = m.text(); if (t.startsWith('[ODINSTR]')) console.log(t) })
   await page.waitForLoadState('domcontentloaded')
   // The session stays attached: Chromium drops a session's emulation when it detaches.
   cdp = await page.context().newCDPSession(page)
@@ -1060,6 +1062,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         const seeded = seedEvidence()
         const logFrom = askLog().total
         const askT0 = Date.now()
+        await page.evaluate((s) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + s); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + s })) }, `ask ${tag}`)
         await askBox.fill('How does the memory search work?')
         await askBox.press('Enter')
         // The answer comes from a mock agent started through PowerShell, which can take a while to start on a busy
@@ -1085,11 +1088,14 @@ test.describe.serial('Lumopolis at every screen size', () => {
         }
         expect.soft(retries, `the map was read for the ask at ${tag} with at most one retry`).toBeLessThanOrEqual(1)
         await expect(answer).toBeVisible({ timeout: ASK_MS })
+        await page.evaluate((s) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + s); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + s })) }, `answer-visible ${tag}`)
         const asked = askLog(logFrom).lines
         test.info().annotations.push({ type: 'ask time', description: `${Math.round((Date.now() - askT0) / 1000)} s at ${tag}${asked.length > 0 ? `; ${asked.join(' | ')}` : ''}` })
         // The answer reads without a scroll: its heading and the two pieces of evidence it cites.
         await softly.poll(answerProblems, { message: `the answer's heading and its E1 and E2 read without a scroll at ${tag} (${seeded} buildings given evidence)`, timeout: 10_000 }).toEqual([])
+        await page.evaluate((s) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + s); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + s })) }, `check-answer ${tag}`)
         await check(`answer at ${tag}`)
+        await page.evaluate((s) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + s); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + s })) }, `check-answer-done ${tag}`)
         // The answer's card reads without a scroll even with the answer's taller ask bar under it.
         await softly.poll(cardShowsTwoItems, { message: `the answer's card shows its first heading and two items under it at ${tag}`, timeout: 10_000 }).toBe(true)
         expect.soft(await cardEdgeProblems(), `the answer's card cuts no line at its bottom edge outside its fade at ${tag}`).toEqual([])
@@ -1100,6 +1106,7 @@ test.describe.serial('Lumopolis at every screen size', () => {
         })
         test.info().annotations.push({ type: 'answer heights', description: `${tag}: ${heights}` })
         await shoot(`app-answer-${name}`)
+        await page.evaluate((s) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + s); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + s })) }, `shot-answer-done ${tag}`)
         await click(page.getByRole('button', { name: 'Close answer' }))
         await expect(page.locator('[data-testid="world-answer"]')).toHaveCount(0)
         // An answer shows its first part in the map, with that part's card open: shut it, so the next size starts

@@ -33,6 +33,8 @@ export interface CameraRigDeps<F> {
   now(): number
   /** Reduced motion: every flight and glide lands at once. */
   reduced: boolean
+  /** ODINSTR diagnostic only (never lands). */
+  trace?: (ev: string, pose?: Pose | null) => void
 }
 
 export interface CameraRig<F> {
@@ -118,16 +120,19 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
     handCard = card
     mode = m
     framing = f
+    deps.trace?.('mode:' + m)
     deps.onMode()
   }
   const stop = (): void => {
     const f = flight
+    if (f) deps.trace?.('flight-end', f.to)
     flight = null
     f?.done()
   }
   const fly = (to: Pose, instant: boolean, seconds: number): Promise<void> => {
     stop()
     own(deps.halt)
+    deps.trace?.(instant || deps.reduced ? 'fly-instant' : 'fly', to)
     if (instant || deps.reduced) {
       put({ pos: [...to.pos], target: [...to.target] })
       return Promise.resolve()
@@ -138,9 +143,10 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
   }
   /** The camera moves to `to` without a new flight: one under way is re-aimed, a still camera glides. */
   const glide = (to: Pose): void => {
-    if (flight) { flight.to = to; return }
+    if (flight) { deps.trace?.('glide-reaim', to); flight.to = to; return }
     const now = deps.current()
-    if (near(now.pos, to.pos) && near(now.target, to.target)) return
+    if (near(now.pos, to.pos) && near(now.target, to.target)) { deps.trace?.('glide-near', to); return }
+    deps.trace?.('glide', to)
     void fly(to, false, GLIDE_S)
   }
   /** The pose the camera belongs at now: the overview's, the framing's, or none (moved by hand). */
@@ -184,9 +190,11 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
     // once a resize's size has held, checks the re-aimed look and searches once when it fails there.
     refit() {
       const to = goal()
+      deps.trace?.('refit', to)
       if (to) glide(to)
     },
     resized() {
+      deps.trace?.('resized')
       if (mode === 'overview' && !flight) { put(deps.home()); return }
       const to = goal()
       if (to) glide(to)

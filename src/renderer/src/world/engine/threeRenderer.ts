@@ -636,7 +636,20 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * from the same side, when a panel opens, closes or changes size, or the view is resized), or left
    * where a hand moved it. Its deps are only called once the camera and controls exist.
    */
+  // ODINSTR diagnostic only (never lands): one console line per event, read by e2e/world-responsive.spec.ts.
+  const r1 = (n: number): number => Math.round(n * 10) / 10
+  const odlog = (ev: string, extra: Record<string, unknown> = {}): void => {
+    let cam: unknown = null
+    try { cam = { pos: [r1(camera.position.x), r1(camera.position.y), r1(camera.position.z)], target: [r1(controls.target.x), r1(controls.target.y), r1(controls.target.z)] } } catch { cam = 'n/a' }
+    let mode: unknown = null
+    try { mode = rig.mode() + (rig.flying() ? '+flying' : '') } catch { mode = 'n/a' }
+    let od: unknown = null
+    try { od = r1(overviewDist) } catch { od = 'n/a' }
+    console.log('[ODINSTR] ' + JSON.stringify({ t: r1(performance.now()), ev, W: width, H: height, mode, od, cam, ...extra }))
+  }
+  ;(window as unknown as { __odlog?: (ev: string) => void }).__odlog = (ev: string) => odlog(ev)
   const rig = createCameraRig<Framing>({
+    trace: (ev, pose) => odlog('rig:' + ev, pose ? { to: { pos: pose.pos.map(r1), target: pose.target.map(r1) } } : {}),
     home: () => ({ pos: v3(overviewPos), target: v3(overviewTarget) }),
     shot: (f) => {
       const s = shotFor(f.ids, f.around, f.from)
@@ -1493,6 +1506,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       cam.near = far * NEAR_PER_FAR
       cam.updateProjectionMatrix()
     }
+    odlog('fitOverview', { viewH: height, overviewDist: r1(overviewDist), portrait, grid: grid?.userData.size ?? null })
   }
 
   /** A district name's own half width (measured; the constant when it cannot be) and the height under its point. */
@@ -1808,12 +1822,15 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     const from = camera.position.clone().sub(controls.target)
     lineShots.clear() // a new framing looks from the camera's side as it is now: a line is searched again
     endTurn() // a flight ends the idle turn
+    odlog('frame-start', { ids, instant, around: around ?? null, from: [r1(from.x), r1(from.y), r1(from.z)], autoRotate: controls.autoRotate, labelScale, cardBox, reserve, lowReserve })
     const flight = rig.frame({ ids: [...ids], around, from }, instant)
     wake()
+    void flight.then(() => odlog('frame-landed', { ids }))
     return flight
   }
   /** A panel opened, closed or changed size: the picture eases to the new free area and the camera follows. */
   function reframe(): void {
+    odlog('reframe', { labelScale, cardBox, reserve, lowReserve })
     wake()
     applyView(false)
     if (!lastModel) return
@@ -2631,6 +2648,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
    * (lineShot). The overview's camera is already home (resized put it there) and a camera moved by hand has no goal.
    */
   const settleCheck = (): void => {
+    odlog('settleCheck')
     recheck = true
     try {
       rig.refit()
@@ -2640,7 +2658,9 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   }
   const resizeNow = (drawn: boolean): void => {
     solids = null
+    const wasWH = [width, height]
     ;[width, height] = size()
+    odlog('resize', { was: wasWH, drawn })
     applyView()
     const held = fitBufferFor(drawn)
     labelRenderer.setSize(width, height)
@@ -3444,18 +3464,21 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     draw,
     setRightReserve(px, from) {
       if (px === reserve && from === reserveFrom) return
+      odlog('setRightReserve', { px, from, was: reserve })
       reserve = px
       reserveFrom = from
       reframe() // the city is fitted again to the part the legend leaves free
     },
     setBottomReserve(px) {
       if (px === lowReserve) return
+      odlog('setBottomReserve', { px, was: lowReserve })
       lowReserve = px
       reframe() // the city is fitted again to the part above the ask bar (the answer included)
     },
     setCardReserve(w, h) {
       const box: [number, number] | null = w > 0 && h > 0 ? [w, h] : null
       if (box?.[0] === cardBox?.[0] && box?.[1] === cardBox?.[1]) return
+      odlog('setCardReserve', { box, was: cardBox })
       const closed = cardBox !== null && box === null
       cardBox = box
       // A closed card drops the framing where it is: the camera never flies back into its close-up.
@@ -3481,6 +3504,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       for (const el of panels) ro?.observe(el)
     },
     setLabelScale(v) {
+      odlog('setLabelScale', { v, was: labelScale })
       if (!(v > 0) || v === labelScale) return
       labelScale = v
       labelRenderer.domElement.style.setProperty('--lw-s', String(v))
@@ -3520,6 +3544,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     frame,
     // The home view (its free area has no card), from wherever the camera is: any framing is dropped.
     overview(instant) {
+      odlog('overview', { instant })
       endTurn() // a flight ends the idle turn
       const flight = rig.overview(instant)
       wake()
