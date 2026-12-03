@@ -269,15 +269,16 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
   // card over the 2D map is opaque as well. A GPU user who picks the 2D map keeps the glass.
   const solid = software || !webgl
   // WebGL missing at the start (a GPU blocked for a while, a driver update) is looked for again when the window comes
-  // back to the front, so the 3D map appears without reopening the pane. Only while it is missing: a live map's own
+  // back to the front, so the 3D map can be had without reopening the pane. Only while it is missing: a live map's own
   // context is never crowded by a test context, and a map that loses its graphics says so itself (onGraphics).
-  // In the app the worker is asked again (its yes comes as a late one, so the 3D map takes the 2D map's place in place).
+  // In the app the worker is asked again. Its yes comes as a late one, held on the 2D map and offered (OF-8); once
+  // held, nothing is asked again.
   useEffect(() => {
-    if (webglFound !== false || glGone) return
+    if (webglFound !== false || glGone || held3d) return
     const recheck = (): void => {
       if (document.visibilityState === 'hidden') return
       if (asksInWorker()) askAnyWebglAgain()
-      else if (hasWebGL()) setWebglFound(true)
+      else if (hasWebGL()) setLateYes(true)
     }
     window.addEventListener('focus', recheck)
     document.addEventListener('visibilitychange', recheck)
@@ -285,7 +286,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       window.removeEventListener('focus', recheck)
       document.removeEventListener('visibilitychange', recheck)
     }
-  }, [webglFound, glGone])
+  }, [webglFound, glGone, held3d])
   /** The window is on screen (not minimised or hidden): the 3D map draws nothing while it is not. */
   const [shown, setShown] = useState(true)
   useEffect(() => window.windowControls?.onShown?.(setShown), [])
