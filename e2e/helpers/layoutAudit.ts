@@ -475,25 +475,74 @@ export function settleBudget(want: number, timeout: number, startedAt: number, n
  * and whether it moved, and what was moving at the third sample that moved. `beforeSample`, when given, is awaited
  * before each sample: for a page that can hold its next frame back while frames still come (a city drawn in software
  * waits for the GPU to finish the last one), it waits until the page can draw again, so samples taken while the page
- * held a frame back do not read as settled.
+ * held a frame back do not read as settled. `rest`, when given, is asked before each sample and says why the page is
+ * not at rest (null when it is, rigRest): a sample taken while it is not at rest counts as moved, so the samples that
+ * settle are all taken at rest. A city drawn in software can show the same picture for a second and more in the middle
+ * of a flight, its frames held back while the GPU draws (OPENDIFF (b) v2), and the layout alone read that as settled.
  */
 const STEADY_EVERY_MS = 250
 const STEADY_SAMPLES = 4
-export async function steady(page: Evaluates, root: string | null = null, timeout = 15_000, log?: string[], beforeSample?: () => Promise<void>): Promise<boolean> {
+export async function steady(page: Evaluates, root: string | null = null, timeout = 15_000, log?: string[], beforeSample?: () => Promise<void>, rest?: () => Promise<string | null>): Promise<boolean> {
   const start = Date.now()
   const end = start + timeout
-  await beforeSample?.()
-  let last = await page.evaluate(layoutSignature, root)
+  const sample = async (): Promise<SettleSample> => {
+    await beforeSample?.()
+    const why = rest ? await rest() : null
+    return { signature: await page.evaluate(layoutSignature, root), rest: why }
+  }
+  let last = await sample()
   let same = 0
   while (Date.now() < end) {
     await new Promise((resolve) => setTimeout(resolve, STEADY_EVERY_MS))
-    await beforeSample?.()
-    const now = await page.evaluate(layoutSignature, root)
-    log?.push(`${Date.now() - start}ms ${now.startsWith('no frame') ? 'no frame' : now === last ? 'same' : 'moved'}`)
-    if (log && now !== last && log.length === 3) log.push(`moving then: ${(await page.evaluate(movers, root)).join('; ') || 'nothing'}`)
-    same = now === last ? same + 1 : 0
+    const now = await sample()
+    log?.push(`${Date.now() - start}ms ${now.signature.startsWith('no frame') ? 'no frame' : now.signature === last.signature ? 'same' : 'moved'}${now.rest === null ? '' : ` (${now.rest})`}`)
+    if (log && now.signature !== last.signature && log.length === 3) log.push(`moving then: ${(await page.evaluate(movers, root)).join('; ') || 'nothing'}`)
+    same = sameRun(last, now, same)
     if (same >= STEADY_SAMPLES - 1) return true
     last = now
   }
   return false
+}
+
+/** One of steady()'s samples: the layout's signature and why the page was not at rest when it was taken (null: at rest). */
+export interface SettleSample { signature: string; rest: string | null }
+
+/**
+ * steady()'s count of samples in a row that held still: one more when `now` has the same layout as `prev` and both were
+ * taken at rest; otherwise none.
+ */
+export function sameRun(prev: SettleSample, now: SettleSample, same: number): number {
+  return prev.rest === null && now.rest === null && now.signature === prev.signature ? same + 1 : 0
+}
+
+/** A camera as the world probe gives it (cameraState(), drawn().drawnCamera). */
+export interface ProbeCamera { pos: number[]; target: number[] }
+/**
+ * What the world probe (window.__termpolis_world, under the e2e harness's worldProbe flag) says of the camera: whether
+ * the rig flies (drawn().visual.flight.active), the camera now (cameraState()), and the camera the last presented frame
+ * showed (drawn().drawnCamera).
+ */
+export interface RigLook { flying: boolean; camera: ProbeCamera | null; drawn: ProbeCamera | null }
+
+/**
+ * Why the world's camera is not at rest, or null when it is (steady()'s `rest`). At rest: the rig is idle (no flight),
+ * and the last frame presented showed the camera where it is now, so a frame was drawn after the last motion ended, at
+ * the final pose. A page with no world probe up (null) or no 3D camera (2D) has no camera to wait for.
+ */
+export function rigRest(look: RigLook | null): string | null {
+  if (look === null || look.camera === null) return null
+  if (look.flying) return 'the camera is flying'
+  if (look.drawn === null) return 'no frame drawn yet'
+  const at = (a: number[], b: number[]): boolean => a.length === b.length && a.every((v, i) => v === b[i])
+  if (!at(look.camera.pos, look.drawn.pos) || !at(look.camera.target, look.drawn.target)) return "the last frame drawn is not at the camera's pose"
+  return null
+}
+
+/** The world probe's camera now (rigRest's look), read in the page; null with no probe up. */
+export function rigLook(): RigLook | null {
+  type P = { drawn(): { visual: { flight: { active: boolean } }; drawnCamera: ProbeCamera | null }; cameraState(): ProbeCamera | null }
+  const p = (window as unknown as { __termpolis_world?: P }).__termpolis_world
+  if (!p) return null
+  const d = p.drawn()
+  return { flying: d.visual.flight.active, camera: p.cameraState(), drawn: d.drawnCamera }
 }
