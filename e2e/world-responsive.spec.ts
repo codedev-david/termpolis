@@ -29,7 +29,7 @@
  */
 import { test, expect, type ElectronApplication, type Page, type CDPSession, type Locator } from '@playwright/test'
 import { _electron as electron } from 'playwright'
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { PNG } from 'pngjs'
 import path from 'path'
 import fs from 'fs'
@@ -38,7 +38,7 @@ import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, rigLook, rigRest, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
-import { CORNER_MAX_LEVELS, cornerPatches, drawnBackground, levelsApart, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics } from './worldPixels'
+import { BACKGROUND_MIN, CORNER_MAX_LEVELS, cornerBackground, cornerPatchPixels, drawnBackground, hexRgb, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Backdrop } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 
@@ -1129,9 +1129,20 @@ test.describe.serial('Lumopolis at every screen size', () => {
   })
 
   test('the canvas is painted, never blank or white, at 3840x2160 and 5120x2880', async () => {
-    // Look spec §5.3: a 4K or 5K drawing buffer the GPU cannot hold must not leave a blank or white canvas. Each tier
-    // draws inside its pixel budget, and the theme's background sits behind the canvas. The reduced run (software-drawn
-    // macOS) checks 3840x2160 only, as it does for its other checks.
+    // Look spec §5.3 item 4 (amended, OPENDIFF painted check P and its Amendment A): a 4K or 5K drawing buffer the GPU
+    // cannot hold must not leave a blank or white canvas. Each tier draws inside its pixel budget, and the theme's
+    // background sits behind the canvas. Per size, with the looping motions held at one phase (the world probe's TEST
+    // ONLY holdLoops: their clock stops, nothing drawn changes) and the camera at rest:
+    //   shot 1, the frame as shipped: the city is lit, not whited out, and no pixel of a corner patch is white or the
+    //     page's own backdrop showing through;
+    //   shot 2, the same frame drawn without bloom (TEST ONLY setBloom(false); the composer's other passes run): the
+    //     background nearest each corner that the frame's geometry leaves empty (backdrop(): the ground grid, the stars,
+    //     the dust, the layers) is the theme background as drawn, each pixel within CORNER_MAX_LEVELS, at least
+    //     BACKGROUND_MIN of them a corner (no fallback); its pixels must differ from shot 1's (the bloom was off);
+    //   shot 3, bloom back on: byte for byte shot 1 (no tolerance).
+    // Bloom is restored, then the loops released, in one finally; the release's next frame moves the loops' clock
+    // exactly when softwareLoopPace's own hold did not hold that frame. The reduced run (software-drawn macOS) checks
+    // 3840x2160 only, as it does for its other checks.
     test.setTimeout(1_800_000)
     const names = process.env.RESPONSIVE_REDUCED === '1' ? ['3840x2160'] : ['3840x2160', '5120x2880']
     const sizes = VIEWPORTS.filter((v) => names.includes(v.name))
@@ -1143,6 +1154,21 @@ test.describe.serial('Lumopolis at every screen size', () => {
       await openPane()
     }
     await settled(180_000)
+    type Loops = { loopTime: number; dustY: number; turnAngle: number; held: boolean; paced: boolean }
+    type Painted = Probe & { holdLoops(held: boolean): void; loopState(): Loops | null; setBloom(on: boolean): void; backdrop(): (Backdrop & { css: [number, number]; buffer: [number, number] }) | null }
+    const probe = <T,>(fn: (p: Painted) => T): Promise<T> => page.evaluate(`(${fn.toString()})(window.__termpolis_world)`) as Promise<T>
+    const framesNow = (): Promise<number> => probe((p) => p.drawn().frames)
+    /** A frame drawn after `since`, then the loop asleep (no frame for 1.5 s: a software 5K frame can take a second), the
+     *  camera at rest. */
+    const drawnThenQuiet = async (since: number, what: string): Promise<void> => {
+      await expect.poll(framesNow, { message: `${what}: a frame is drawn`, timeout: 120_000 }).toBeGreaterThan(since)
+      let last = -1
+      await expect.poll(async () => { const n = await framesNow(); const same = n === last; last = n; return same }, { message: `${what}: the loop stops drawing`, timeout: 120_000, intervals: [1_500] }).toBe(true)
+      expect(rigRest(await page.evaluate(rigLook)), `${what}: the camera is at rest (no flight, the last frame at its pose)`).toBeNull()
+    }
+    const pixelsHash = (buf: Buffer): string => createHash('sha256').update(PNG.sync.read(buf).data).digest('hex')
+    /** Sizes whose release frame ran the loops' clock (softwareLoopPace not holding it): the per-run summary. */
+    let freeReleases = 0
     for (const v of sizes) {
       await setViewport(v)
       await settled()
@@ -1153,29 +1179,101 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const style = await page.addStyleTag({
         content: '.lw-labels, [data-testid="world-stage"] > :not([data-testid="world-canvas-host"]) { visibility: hidden !important }',
       })
-      let buf: Buffer
-      try {
+      const shoot = async (n: number): Promise<Buffer> => {
         await page.waitForTimeout(300)
         // A clip of the page at CSS scale, as litShare takes it: an element shot of a 5K software frame can run out its time.
         const box = await host.locator('canvas').first().boundingBox()
         expect(box, `the map has a canvas at ${v.name}`).not.toBeNull()
-        buf = await page.screenshot({ clip: box!, scale: 'css', timeout: 120_000, path: path.join(SHOTS, `app-painted-${v.name}.png`) })
+        const buf = await page.screenshot({ clip: box!, scale: 'css', timeout: 120_000, path: path.join(SHOTS, `app-painted-${v.name}-${n}.png`) })
         await reEmulate()
+        return buf
+      }
+      let held: Loops | null = null
+      const shots: Buffer[] = []
+      let backdrop: Awaited<ReturnType<Painted['backdrop']>> = null
+      let release: { frames: number; moved: boolean; paced: boolean; held: boolean } | null = null
+      try {
+        let since = await framesNow()
+        await probe((p) => p.holdLoops(true))
+        await drawnThenQuiet(since, `the loops held at ${v.name}`)
+        held = await probe((p) => p.loopState())
+        expect(held, `the loops are held at ${v.name}`).toMatchObject({ held: true })
+        /** Before each shot: the loops exactly where shot 1 had them, the camera at rest. */
+        const atHeld = async (n: number): Promise<void> => {
+          expect(await probe((p) => p.loopState()), `shot ${n} at ${v.name}: the loops' clock, dust and turn exactly as held`).toEqual(held)
+          expect(rigRest(await page.evaluate(rigLook)), `shot ${n} at ${v.name}: the camera at rest`).toBeNull()
+        }
+        await atHeld(1)
+        shots.push(await shoot(1))
+        backdrop = await probe((p) => p.backdrop())
+        since = await framesNow()
+        await probe((p) => p.setBloom(false))
+        await drawnThenQuiet(since, `bloom off at ${v.name}`)
+        await atHeld(2)
+        shots.push(await shoot(2))
+        since = await framesNow()
+        await probe((p) => p.setBloom(true))
+        await drawnThenQuiet(since, `bloom back on at ${v.name}`)
+        await atHeld(3)
+        shots.push(await shoot(3))
       } finally {
+        // One finally: the bloom back first, then the loops let go, then the panels shown.
+        await probe((p) => p.setBloom(true))
+        // The release check, in the page: the release's own frame, read in the screen frame it is drawn in (one renderer
+        // frame per screen frame, the renderer's callback before this one), so `paced` is what that frame read.
+        release = await page.evaluate(() => new Promise<{ frames: number; moved: boolean; paced: boolean; held: boolean } | null>((resolve) => {
+          const p = (window as unknown as { __termpolis_world: Painted }).__termpolis_world
+          const f0 = p.drawn().frames
+          const t0 = p.loopState()?.loopTime ?? NaN
+          p.holdLoops(false)
+          const start = performance.now()
+          const tick = (): void => {
+            const f = p.drawn().frames
+            if (f !== f0) {
+              const s = p.loopState()
+              resolve(s && { frames: f - f0, moved: s.loopTime !== t0, paced: s.paced, held: s.held })
+            } else if (performance.now() - start > 60_000) resolve(null)
+            else requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+        }))
         await style.evaluate((el) => (el as Element).remove())
       }
-      const m = pngMetrics(buf)
+      expect(release, `the loops let go at ${v.name}: a frame is drawn after the release`).not.toBeNull()
+      expect(release!.held, `the loops let go at ${v.name}`).toBe(false)
+      expect(release!.frames, `the release check at ${v.name} reads the release's own frame`).toBe(1)
+      expect(release!.moved, `the release's frame at ${v.name} ${release!.paced ? 'was held by the software pace: the clock stands' : 'was not paced: the clock moves'}`).toBe(!release!.paced)
+      if (!release!.paced) freeReleases++
+      const [one, two, three] = shots
+      // Shot 1, the shipped frame: lit, not whited out, its corner patches neither white nor the page's backdrop.
+      const m = pngMetrics(one)
       const why = m.lit > MIN_LIT_FRACTION ? '' : ` (${await mapCanvasState()})`
       softly(m.lit, `the city is drawn at ${v.name}: ${(m.lit * 100).toFixed(2)}% lit${why}`).toBeGreaterThan(MIN_LIT_FRACTION)
       softly(m.white, `the canvas is not whited out at ${v.name}: ${(m.white * 100).toFixed(3)}% white`).toBeLessThan(MAX_WHITE_FRACTION)
-      // The corners are the theme background as the frame draws it (tone mapped, drawnBackground), not blank or white.
-      const corners = cornerPatches(buf)
+      const css = hexRgb(bg)
+      for (const [i, patch] of cornerPatchPixels(one).entries()) {
+        const white = patch.filter((c) => Math.min(...c) >= WHITE_MIN)
+        const through = patch.filter((c) => c.every((x, k) => x === css[k]))
+        softly(white.length, `corner patch ${i} at ${v.name}: no pixel white (min channel ${WHITE_MIN} or more; ${white.slice(0, 3).map((c) => c.join(',')).join(' / ')})`).toBe(0)
+        softly(through.length, `corner patch ${i} at ${v.name}: no pixel the page's backdrop ${bg} showing through the canvas`).toBe(0)
+      }
+      // Shot 2 (no bloom): the background nearest each corner that the geometry leaves empty.
+      const h1 = pixelsHash(one), h2 = pixelsHash(two), h3 = pixelsHash(three)
+      softly(h2, `shot 2 at ${v.name} is drawn without bloom: its pixels differ from shot 1's`).not.toBe(h1)
+      softly(h3, `shot 3 at ${v.name} (bloom back on, the same held frame) is shot 1 byte for byte`).toBe(h1)
+      expect(backdrop, `the probe says where the backdrop falls at ${v.name}`).not.toBeNull()
+      const b = backdrop!
+      const margin = 1.5 * (b.css[0] / b.buffer[0]) + 1
       const theme = drawnBackground(bg)
-      console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, corners ${corners.map((c) => c.join(',')).join(' / ')}`)
+      const { excluded, corners } = cornerBackground(two, b, b.css[0], margin, theme)
+      console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${b.css.join('x')} buffer ${b.buffer.join('x')} margin ${margin.toFixed(2)} css px, ${b.lines.length} lines ${b.discs.length} discs ${b.boxes.length} boxes${b.all ? ' (a layer through the near plane)' : ''}, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; shot 2 ${h2 === h1 ? 'SAME AS' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
       for (const [i, c] of corners.entries()) {
-        softly(levelsApart(c, theme), `corner ${i} at ${v.name} is the theme background ${bg} (drawn rgb ${theme.join(',')}), not blank or white (it is rgb ${c.join(',')})`).toBeLessThanOrEqual(CORNER_MAX_LEVELS)
+        softly(c.count, `corner ${i} at ${v.name}: at least ${BACKGROUND_MIN} background pixels the geometry leaves empty (${c.available} free in its quadrant)`).toBeGreaterThanOrEqual(BACKGROUND_MIN)
+        softly(c.worst?.levels ?? Infinity, `corner ${i} at ${v.name}: each background pixel within ${CORNER_MAX_LEVELS} levels of the drawn background ${theme.join(',')} (${bg}); worst ${c.worst ? `rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none found'}`).toBeLessThanOrEqual(CORNER_MAX_LEVELS)
       }
     }
+    console.log(`[world-responsive] painted release check: ${freeReleases} of ${sizes.length} sizes released free (the clock-moves branch), ${sizes.length - freeReleases} paced`)
+    test.info().annotations.push({ type: 'painted release', description: `${freeReleases} of ${sizes.length} free` })
   })
 
   test('an answer made while memory is locked, or with no saved notes matching, says so, and fits with that note at 768x1024 and the largest size the run checks (WPA fix M8, WPA2 M8)', async () => {

@@ -616,7 +616,7 @@ function fakeRenderer(host: HTMLElement, start: TierName | 'auto' = 'auto') {
     motionState: vi.fn(() => ({ ...MOTION })),
     keepGhosts: vi.fn(), animateChanges: vi.fn(), stopChanges: vi.fn(), setPaused: vi.fn(), setReducedMotion: vi.fn(), requestFrame: vi.fn(), stopFlight: vi.fn(),
     holdLoops: vi.fn(), setBloom: vi.fn(),
-    loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true })),
+    loopState: vi.fn(() => ({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })),
     backdrop: vi.fn(() => ({ css: [800, 600] as [number, number], buffer: [800, 600] as [number, number], lines: [], discs: [], boxes: [], all: false })),
     dispose: vi.fn(() => { canvas.remove() }),
   } satisfies ThreeRenderer
@@ -2276,7 +2276,7 @@ describe('WP2: the canvas has a text alternative (R11), frames on request, and t
     viewer.setBloom(false)
     expect(r.holdLoops).toHaveBeenCalledWith(true)
     expect(r.setBloom).toHaveBeenCalledWith(false)
-    expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true })
+    expect(viewer.loopState()).toEqual({ loopTime: 1.5, dustY: 2, turnAngle: 0.25, held: true, paced: false })
     expect(viewer.backdrop()?.css).toEqual([800, 600])
     viewer.dispose()
     viewer.holdLoops(false)
