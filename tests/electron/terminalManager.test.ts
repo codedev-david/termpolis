@@ -74,7 +74,7 @@ const {
   noteLaunch,
   BASELINE_WAIT_MS,
 } = await import('../../src/main/terminalManager')
-const { shellAlone, inputHolder, CONSOLE_LIST_TIMEOUT_MS } = await import('../../src/main/shellAlone')
+const { shellAlone, inputHolder } = await import('../../src/main/shellAlone')
 // The record terminalManager writes to: the instance it loaded, taken before test 4's vi.resetModules would hand a fresh one.
 const { lastForeignWrite } = await import('../../src/main/shellLine')
 const { observeHolder, announceClaim, proofView, TERMINAL_SPAWN_ENV } = await import('../../src/main/agentProof')
@@ -1087,8 +1087,9 @@ describe('terminalManager', () => {
 
       // OF-6b (SHELLFLAKE, diag soak 47042004569 copy (3,5)): the prompt's one reading came back "cannot tell" (null) and nothing asked
       // again, so the launch timed out at its stall card with the shell sitting at its prompt. A launch's wait now asks again after a
-      // null: one ask in flight per terminal, the next only once the last has settled, and only while what is left of the wait covers
-      // a whole helper run (CONSOLE_LIST_TIMEOUT_MS); the cap stays BASELINE_WAIT_MS. Fake clocks: the wait is the real 10 s one.
+      // null: one ask in flight per terminal, the next only once the last has settled and not sooner than 1 s after the null. The cap
+      // stays BASELINE_WAIT_MS: an ask that can't finish before it ends the wait in 'timeout' at the same moment, and its late answer
+      // changes nothing and starts nothing. Fake clocks: the wait is the real 10 s one.
       describe('OF-6b: a reading that cannot tell is asked again within the wait', () => {
         const fake = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) }
         const step = (ms: number): Promise<void> => vi.advanceTimersByTimeAsync(ms)
@@ -1131,7 +1132,7 @@ describe('terminalManager', () => {
           }
         })
 
-        it('null every time: asked again only while a whole helper run fits, and the wait still ends at its 10 s cap with timeout', async () => {
+        it('null every time: asked again, never sooner than 1 s after the null, and the wait still ends at its 10 s cap with timeout', async () => {
           const held = heldAnswers()
           try {
             const { out, nonce } = pwsh('bl-n2')
@@ -1149,13 +1150,44 @@ describe('terminalManager', () => {
             }
             await step(100)
             expect(done).toBe('timeout')
-            const again = held.asks.slice(1)
-            expect(again.length).toBeGreaterThanOrEqual(1)
-            for (const a of again) expect(start + BASELINE_WAIT_MS - a.at).toBeGreaterThanOrEqual(CONSOLE_LIST_TIMEOUT_MS)
+            // Each null is answered within 50 ms of its ask, so a 1 s gap gives a re-ask about every 1.05-1.1 s: at least 8 in the 10 s.
+            expect(held.asks.length).toBeGreaterThanOrEqual(9)
+            for (let i = 1; i < held.asks.length; i++) expect(held.asks[i].at - held.asks[i - 1].at).toBeGreaterThanOrEqual(1_000)
+            expect(held.asks.every((a) => a.at < start + BASELINE_WAIT_MS)).toBe(true)
             expect(held.maxInFlight()).toBe(1)
           } finally {
             vi.useRealTimers()
             killTerminal('bl-n2')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a re-ask still out when the cap comes: timeout at the cap, and its late answer changes nothing and starts nothing', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n5')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            const start = Date.now()
+            void terminalBaselineReady('bl-n5').then((v) => { done = v })
+            await step(8_500)
+            held.asks[0].answer(null)
+            await step(1_200)
+            // The re-ask went out about 9.5 s in, with less of the wait left than a helper run takes: asked all the same.
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBeNull()
+            await step(Math.max(0, start + BASELINE_WAIT_MS - Date.now()) + 100)
+            expect(done).toBe('timeout')
+            held.asks[1].answer(null)
+            await step(5_000)
+            expect(held.asks).toHaveLength(2)
+            expect(done).toBe('timeout')
+            expect(held.maxInFlight()).toBe(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n5')
             vi.mocked(inputHolder).mockReset()
           }
         })
