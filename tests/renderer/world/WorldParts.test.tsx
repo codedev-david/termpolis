@@ -958,6 +958,31 @@ describe('WorldToolbar in a narrow pane', () => {
     expect(screen.queryByTestId('world-export-menu')).toBeNull()
   })
 
+  it('the Show 3D map offer (OF-8): only with offer3d, quiet, kept in the row when the rest folds into More, and disabled when told', () => {
+    const r = render(<WorldToolbar {...props()} />)
+    expect(screen.queryByTestId('world-3d-ready')).toBeNull()
+    const offer3d = vi.fn()
+    r.rerender(<WorldToolbar {...props({ offer3d })} />)
+    const wide = screen.getByTestId('world-3d-ready')
+    expect(wide).toHaveTextContent('Show 3D map')
+    expect(wide).toHaveAttribute('type', 'button')
+    expect(wide).toHaveAttribute('title', 'The graphics are ready now: show the 3D city in place of the 2D map')
+    expect(wide.querySelector('i.fa-cube')).not.toBeNull()
+    expect(wide).toHaveClass('text-[#4fc1ff]', 'border-[#0078d4]')
+    // Right after the 2D switch it answers.
+    expect(screen.getByTestId('world-map2d').nextElementSibling).toBe(wide)
+    r.rerender(<WorldToolbar {...props({ offer3d, compact: true })} />)
+    expect(screen.queryByTestId('world-more-menu')).toBeNull()
+    expect(screen.queryByTestId('world-map2d')).toBeNull()
+    const folded = screen.getByTestId('world-3d-ready')
+    fireEvent.click(folded)
+    expect(offer3d).toHaveBeenCalledTimes(1)
+    r.rerender(<WorldToolbar {...props({ offer3d, compact: true, offer3dDisabled: true })} />)
+    expect(screen.getByTestId('world-3d-ready')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('world-3d-ready'))
+    expect(offer3d).toHaveBeenCalledTimes(1)
+  })
+
   it('puts the close button in the top right corner, out of the rows, which keep clear of it', () => {
     render(<WorldToolbar {...props()} />)
     expect(screen.getByTestId('world-close')).toHaveStyle({ position: 'absolute', top: '8px', right: '8px' })

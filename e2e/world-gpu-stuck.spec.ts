@@ -11,7 +11,8 @@
  *   context waits on the same GPU process.
  * TERMPOLIS_TEST_WORLD_HANG=1 also holds the World chunk's first load, so the slow line and Try again must appear and
  * work while the GPU is stuck. The page must answer at once throughout, terminals must stay typeable, and no context
- * may be made on the main thread while stuck. Once the GPU is let go, the 2D map gives way to the 3D map in place,
+ * may be made on the main thread while stuck. Once the GPU is let go, the 2D map on show stays (OF-8: the World's
+ * view never changes under the user) and the toolbar offers the 3D map; picked, the 3D map takes the 2D map's place,
  * and the spec records the residual risk: how long the main thread's own context took then (OF-3 condition 3).
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
@@ -106,11 +107,24 @@ test.describe.serial('a stuck GPU process', () => {
     expect(s.stuck).toBe(true)
   })
 
-  // Not a red: a green-side measurement (OF3-RESIDUAL) and a check of the in-place upgrade. At base the 2D-then-3D
-  // upgrade does not exist and the renderer's timing line is not logged, so it could only fail on their absence;
-  // WorldViewGpu.test.tsx's late-yes tests pin the upgrade at the component level. It needs test 2's open World.
-  test('3. once the GPU answers, the 3D map takes the 2D map\'s place, and the residual main-thread context time is recorded', async () => {
+  // OF-8: the late yes is held. The 2D map on show stays, no context is made for the 3D map, and the toolbar offers
+  // it; picked, it takes the 2D map's place. Then a green-side measurement (OF3-RESIDUAL): the main thread's own
+  // context for the 3D map, made only once the user picks it. It needs test 2's open World.
+  test('3. once the GPU answers, the 2D map stays and the 3D map is offered; picked, it takes the 2D map's place, and the residual main-thread context time is recorded', async () => {
     await page.evaluate(() => (window as unknown as Win).__gpuStuck!.release())
+    const offer = page.locator('[data-testid="world-3d-ready"]')
+    await expect(offer).toBeVisible({ timeout: 60_000 })
+    await expect(offer).toHaveText('Show 3D map')
+    await expect(offer).toBeEnabled()
+    // Held: the 2D map stays and nothing is made for the 3D map, a while after the yes too.
+    await page.waitForTimeout(2_000)
+    await expect(page.locator('[data-testid="world-fallback"]')).toBeVisible()
+    await expect(page.locator('[data-testid="world-canvas-host"] canvas')).toHaveCount(0)
+    expect((await stuckState())!.calls, 'no main-thread WebGL context before the 3D map is picked').toEqual([])
+    await answersAtOnce('the 3D map was offered')
+
+    await offer.click()
+    await expect(offer).toHaveCount(0)
     const host = page.locator('[data-testid="world-canvas-host"]')
     await expect(host).toHaveCSS('visibility', 'visible', { timeout: 60_000 })
     await expect(page.locator('[data-testid="world-fallback"]')).toHaveCount(0)
@@ -119,8 +133,8 @@ test.describe.serial('a stuck GPU process', () => {
     await noContextWhileStuck('the 3D map showed')
     await terminalTypes('gpu-stuck-three')
 
-    // The residual risk (OF-3 condition 3): the main thread still makes the 3D map's own context once the worker said
-    // yes. Every main-thread WebGL context made, and the renderer's own line for the 3D renderer.
+    // The residual risk (OF-3 condition 3): the main thread still makes the 3D map's own context once the 3D map is
+    // picked. Every main-thread WebGL context made, and the renderer's own line for the 3D renderer.
     const s = (await stuckState())!
     const mainMs = s.calls.map((c) => c.ms)
     const rendererLines = rendererLog().filter((l) => l.includes('[lumopolis] 3D renderer made in'))
@@ -128,7 +142,7 @@ test.describe.serial('a stuck GPU process', () => {
     const line = `OF3-RESIDUAL ${process.platform}: main-thread WebGL contexts ${JSON.stringify(s.calls)} max ${mainMs.length ? Math.max(...mainMs) : 'none'} ms; 3D renderer made in ${rendererMs.join(', ') || 'none'} ms; probe replies held ${s.held}`
     console.log(line)
     test.info().annotations.push({ type: 'of3-residual', description: line })
-    expect(mainMs.length, 'the 3D map made its context on the main thread after the yes').toBeGreaterThan(0)
+    expect(mainMs.length, 'the 3D map made its context on the main thread once picked').toBeGreaterThan(0)
     expect(rendererMs.length).toBeGreaterThan(0)
   })
 })
