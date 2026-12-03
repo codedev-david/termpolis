@@ -51,6 +51,8 @@ export interface ConsoleListServerDeps {
   mode?: Exclude<ConsoleListMode, 'oneshot'>
   /** OF6E-DIAG arm A (never for main): the helper's flush line for an answer, when it arrives. */
   of6OnW?: (w: Record<string, number>) => void
+  /** OF6F-DIAG (never for main): each kept helper spawned, with the time just before its spawn call. */
+  of6OnSpawn?: (child: ChildProcess, s0: number) => void
 }
 
 interface Helper {
@@ -130,12 +132,14 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   function start(bin: string, args: string[], opts: ProcOptions): Helper | null {
     if (disposed || mode === 'oneshot' || now() < nextStartAt) return null
     let child: ChildProcess
+    const of6s0 = Date.now()
     try {
       child = spawnFn(bin, [args[0], args[2]], { env: { ...(opts.env ?? process.env), [CONSOLE_LIST_SERVE_ENV]: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
     } catch {
       fail()
       return null
     }
+    deps.of6OnSpawn?.(child, of6s0)
     let readyRes!: (v: boolean) => void
     const h: Helper = {
       child, key: keyOf(bin, args), startedAt: now(), ready: false, answered: 0, released: false, gone: false,

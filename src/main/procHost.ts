@@ -26,7 +26,8 @@
 import { execFile, exec, spawn, type ChildProcess } from 'child_process'
 import { getSystemErrorName } from 'util'
 import { withoutEnv } from './gitSafety'
-import { lowerHostPriority } from './hostPriority'
+import { lowerHostPriority, setLanePriority } from './hostPriority'
+import { createProcLane } from './procLane'
 import { createConsoleListServer, type ConsoleListServer } from './consoleListServer'
 import { endProcessTree, signalProcessGroup, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, type KillTreeDeps, type LeaderKill } from './processTree'
 
@@ -379,6 +380,7 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
     const of6s0 = Date.now()
     const child = tree ? spawnTree(bin, args, base, !isWin, answer, endLiveTree) : execFile(bin, args, { ...base, shell: false }, answer)
     deps.onSpawn?.(of6s0, Date.now())
+    of6NoteSpawn(`${baseName(bin)} ${baseName(args[0] ?? '')}`, child, of6s0)
     child.on('exit', () => deps.onExit?.(Date.now()))
     // macOS and Linux: should the group answer ESRCH while this child runs, it never was made, and the
     // signal goes to the child through its own handle (processTree's `leader`). Only until it exits: the
@@ -407,9 +409,11 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
  *  login-shell PATH dump, and Windows `.cmd` shims which CreateProcess cannot launch directly. */
 export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
   return new Promise((resolve) => {
-    exec(cmd, baseOptions(opts), (err, stdout, stderr) => {
+    const of6s0 = Date.now()
+    const child = exec(cmd, baseOptions(opts), (err, stdout, stderr) => {
       resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(err ? { error: err } : {}) })
     })
+    of6NoteSpawn(`shell ${baseName(cmd.split(' ')[0] ?? '')}`, child, of6s0)
   })
 }
 
@@ -424,6 +428,7 @@ function consoleListServer(): ConsoleListServer {
     oneShot: (bin, args, opts) => runExec(bin, args, { ...opts, consoleList: undefined }),
     // OF6E-DIAG arm A (never for main): each helper flush line, posted to main as it arrives (no answer waits for it).
     of6OnW: (w) => { try { parentPort?.postMessage({ kind: 'of6w', ...w } as unknown as ProcTreeMsg) } catch { /* diag only */ } },
+    of6OnSpawn: (child, s0) => of6NoteSpawn('console-helper', child, s0),
   })
   return consoleLists
 }
@@ -431,6 +436,38 @@ function consoleListServer(): ConsoleListServer {
 /** OF6-DIAG (never for main): when this host was primed, and how many console asks it has had. */
 let of6PrimeAt = 0
 let of6Asks = 0
+/** The console asks' interactive lane (procLane.ts): while an ask is in the host, a host that lowered itself puts itself
+ *  back to normal (Windows only). Only a host that lowered itself does: main and the unit suite import this module, and
+ *  must never have their own priority changed by it. */
+let hostLowered = false
+const setLane = (on: boolean): void => {
+  if (!hostLowered) return
+  const r = setLanePriority(on, { host: 'proc' })
+  of6Post({ kind: 'of6l', on: on ? 1 : 0, r, t: Date.now() }) // OF6F-DIAG (never for main): each lane change and its result
+}
+let lane = createProcLane({ setLane })
+
+// OF6F-DIAG (never for main): cost (i) of the lane, measured. Every process this host starts while the lane is up (held
+// > 0) is posted to main at its spawn and again at its exit: what (program and first argument, file names only), pid,
+// the spawn call's start and end, the holds at spawn, and the exit time. Only counts are kept for the rest.
+let of6SpawnSeq = 0
+let of6SpawnsTotal = 0
+let of6SpawnsInLane = 0
+function of6Post(o: Record<string, unknown>): void {
+  try { parentPort?.postMessage(o as unknown as ProcTreeMsg) } catch { /* diag only */ }
+}
+function baseName(p: string): string {
+  return String(p).split(/[\\/]/).pop() ?? ''
+}
+function of6NoteSpawn(what: string, child: ChildProcess | undefined, s0: number): void {
+  of6SpawnsTotal++
+  const held = lane.held()
+  if (held === 0) return
+  of6SpawnsInLane++
+  const rec = { kind: 'of6s', sq: ++of6SpawnSeq, what, pid: child?.pid ?? -1, s0, s1: Date.now(), held, tot: of6SpawnsTotal, inl: of6SpawnsInLane }
+  of6Post(rec)
+  child?.once?.('exit', () => of6Post({ kind: 'of6s', sq: rec.sq, ph: 'exit', pid: rec.pid, t: Date.now(), heldAtExit: lane.held() }))
+}
 
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
 export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
@@ -451,7 +488,10 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
     t.n = ++of6Asks
     t.mode = ['persistent', 'spare', 'oneshot'].indexOf(consoleListServer().mode())
     t.sincePrime = of6PrimeAt === 0 ? -1 : t.recv - of6PrimeAt
-    run = consoleListServer().ask(msg.bin, msg.args, msg.opts)
+    // Held from its arrival until it is answered, whatever the answer (a list, an error, the timeout, a helper that went),
+    // and no longer than its own deadline, which the server counts from here too.
+    const release = lane.hold(msg.opts.timeout ?? 5_000)
+    run = consoleListServer().ask(msg.bin, msg.args, msg.opts).finally(release)
   } else if (msg.kind === 'exec') {
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
@@ -528,6 +568,7 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   const leave = (): void => {
     if (leaving) return
     leaving = true
+    lane.dropAll()
     if (groupsInFlight.size === 0) return proc.exit(0)
     for (const [pid, leader] of groupsInFlight) {
       if (signalProcessGroup(pid, 'SIGTERM', deps, leader) !== 'gone') termed.set(pid, leader)
@@ -537,6 +578,7 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
   proc.on('SIGTERM', leave)
   proc.on('SIGINT', leave)
   proc.on('exit', () => {
+    lane.dropAll()
     for (const [pid, leader] of new Map([...termed, ...groupsInFlight])) signalProcessGroup(pid, 'SIGKILL', deps, leader)
     termed.clear()
     groupsInFlight.clear()
@@ -549,6 +591,21 @@ export function _resetProcHostForTests(): void {
   inFlight.clear()
   consoleLists?.dispose()
   consoleLists = null
+  lane.dropAll()
+  hostLowered = false
+}
+
+/** Tests only: act as a host that lowered itself (or not), so the console asks' lane calls setLanePriority (procLane.ts),
+ *  on the platform named (the lane acts on Windows only). */
+export function __setProcHostLoweredForTests(on: boolean, platform?: NodeJS.Platform): void {
+  lane.dropAll()
+  hostLowered = on
+  lane = createProcLane({ setLane, ...(platform ? { platform } : {}) })
+}
+
+/** Tests only: the console asks held in the lane now. */
+export function __procLaneHeldForTests(): number {
+  return lane.held()
 }
 
 interface ParentPortLike {
@@ -566,6 +623,9 @@ if (parentPort) {
   // The first thing a forked host does: lower its OWN priority (never another process's, never main's).
   // Kill switch TERMPOLIS_NO_HOST_PRIORITY=1. Inside this block, so main and the unit suite never run it.
   lowerHostPriority({ host: 'proc' })
+  // From here the console asks' lane may put it back to normal while one is in the host (see `lane`). Under the kill
+  // switch setLanePriority is switched off by the same switch, so a host that stayed normal stays normal.
+  hostLowered = true
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on

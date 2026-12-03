@@ -232,9 +232,11 @@ function ensureTransport(): ProcTransport | null {
     const t = spawner()
     t.onMessage((msg) => {
       // OF6E-DIAG arm A (never for main): the console-list helper's flush lines, kept for the e2e dump.
-      if ((msg as { kind?: string } | undefined)?.kind === 'of6w') {
+      // OF6F-DIAG: and the lane's changes (of6l) and the processes started while it was up (of6s).
+      const of6k = (msg as { kind?: string } | undefined)?.kind
+      if (of6k === 'of6w' || of6k === 'of6l' || of6k === 'of6s') {
         of6WLate.push({ ...(msg as unknown as Record<string, unknown>), marr: Date.now() })
-        if (of6WLate.length > 400) of6WLate.shift()
+        if (of6WLate.length > 3000) of6WLate.shift()
         return
       }
       if (msg?.kind === 'tree') {
