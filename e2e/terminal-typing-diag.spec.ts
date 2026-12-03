@@ -39,7 +39,6 @@ type DiagWin = {
 }
 type MainHops = { recv: Array<[number, string, number]>; pw: Array<[number, string]>; raw: Array<[number, string]>; out: Array<[number, string, boolean]>; clear(): void }
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()#][A-Za-z0-9]|\x1b[=>78DEHMNOZc]|[\x00-\x07\x08\x0b-\x1f\x7f]/g
 
 /** For each key i, the first chunk time at which the chunks' text so far (escapes stripped) holds keys 0..i. */
