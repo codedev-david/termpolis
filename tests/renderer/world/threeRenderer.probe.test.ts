@@ -284,6 +284,62 @@ describe("backdrop's layer boxes hold everything the layers draw (OPENDIFF build
     return Array.isArray(look) ? m.geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true) : look.visible
   }
 
+  it('DIAG NEVER LANDS: per pose, the tier, backdrop all, and what reaches through the near plane', () => {
+    const poses: Array<[string, number, boolean]> = [['1', 1, false], ['0.5', 0.5, false], ['0.3', 0.3, false], ['0.2', 0.2, false], ['top 0.3', 0.3, true], ['top 0.2', 0.2, true], ['top 0.1', 0.1, true]]
+    const out: string[] = []
+    for (const [name, ratio, top] of poses) {
+      const city = smallCity()
+      city.orbs = [orb('x', [30, 0, 40], true)]
+      const r = opened(city)
+      if (top) {
+        void r.overview(true)
+        const { pos, target } = r.getCamera()
+        const d = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]) * ratio
+        void r.flyTo({ pos: [target[0] + d * 1e-3, target[1] + d, target[2]], target }, true)
+        h.frames.step()
+      } else if (ratio < 1) atRatio(r, h.frames, ratio)
+      r.holdLoops(true)
+      h.frames.run(2, 20)
+      const b = r.backdrop()
+      const cam = cameraOf()
+      const why: string[] = []
+      const depth = (v: THREE.Vector3): number => -v.applyMatrix4(cam.matrixWorldInverse).z
+      for (const layer of sceneOf().children.filter((c) => (c as THREE.Group).isGroup)) {
+        layer.traverse((o) => {
+          if (!drawn(o, cam) || (o as THREE.Points).isPoints) return
+          const label = `${o.type}:${o.name || '-'}(${o.parent?.name || o.parent?.type || '-'})`
+          if ((o as THREE.Sprite).isSprite) {
+            const m = (o as THREE.Sprite).material
+            if (!m.isSpriteMaterial || !m.sizeAttenuation) why.push(`${label} fixed-size sprite`)
+            return
+          }
+          const pos = (o as THREE.Mesh).geometry.getAttribute('position')
+          const im = o as THREE.InstancedMesh
+          const at = new THREE.Matrix4()
+          let straddles = 0
+          let minD = Infinity
+          const runs = im.isInstancedMesh ? im.count : 1
+          for (let k = 0; k < runs; k++) {
+            if (im.isInstancedMesh) { im.getMatrixAt(k, at); at.premultiply(o.matrixWorld) } else at.copy(o.matrixWorld)
+            let behind = 0
+            for (let i = 0; i < pos.count; i++) {
+              const dd = depth(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(at))
+              minD = Math.min(minD, dd)
+              if (dd <= cam.near) behind++
+            }
+            if (behind > 0 && behind < pos.count) straddles++
+          }
+          if (straddles) why.push(`${label} ${straddles}/${runs} straddle (min depth ${minD.toFixed(2)}, near ${cam.near})`)
+        })
+      }
+      const c = r.getCamera()
+      out.push(`${name}: tier ${r.drawnCounts().tier} all ${b.all} boxes ${b.boxes.length} cam ${c.pos.map((x) => x.toFixed(1))} -> ${c.target.map((x) => x.toFixed(1))}; ${why.length ? why.join(' | ') : 'nothing through the near plane'}`)
+      r.dispose()
+    }
+    console.log(['[probediag]', ...out].join(String.fromCharCode(10)))
+    expect(out.length).toBe(poses.length)
+  })
+
   /**
    * At the overview the city is drawn as district slabs, with no box batches; nearer, its blocks and floors are box-batch
    * instances. So the check runs at poses from the overview to the floors tier (a fresh renderer each), and must have
