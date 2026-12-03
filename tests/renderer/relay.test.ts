@@ -6,7 +6,7 @@ const ID = 'mem-1762600000000-3-a1b2c3'
 let t0 = 0
 
 /** A fake terminal: a clock that moves with every sleep, scripted output and shellAlone answers. */
-function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolean | null>; aborted?: () => boolean } = {}): RelayIO & { writes: string[] } {
+function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolean | null>; aborted?: () => boolean; busy?: boolean | null } = {}): RelayIO & { writes: string[] } {
   let t = 0
   let polls = 0
   const alone = [...(opts.alone ?? [])]
@@ -20,10 +20,17 @@ function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolea
     outputSince: async () => opts.output?.(++polls) ?? '',
     shellAlone: async () => (alone.length > 1 ? alone.shift()! : alone[0] ?? null),
     aborted: opts.aborted,
+    backgroundWork: async () => (opts.busy === undefined ? false : opts.busy),
   }
 }
 
 describe('handoffIdFrom', () => {
+  it('AUTORELAY: finds the id when the spinner word is drawn straight after it, and never a longer hex run', () => {
+    expect(handoffIdFrom(`${ID}Bloviating…`)).toBe(ID)
+    expect(handoffIdFrom(`${ID}0`)).toBeNull()
+    expect(handoffIdFrom(`${ID}abc`)).toBeNull()
+  })
+
   it('takes the last memory id in the output, through ANSI colour', () => {
     expect(handoffIdFrom(`saw mem-1700000000000-1-ffffff earlier\n\x1b[32m${ID}\x1b[0m`)).toBe(ID)
     expect(handoffIdFrom('no id here')).toBeNull()
@@ -97,7 +104,7 @@ describe('requestHandoff', () => {
 
 describe('launchFromHandoff', () => {
   it('startRelay launches with the routed model and the handoff id once the OS says the agent quit', async () => {
-    const io = fakeIo({ alone: [false, true] })
+    const io = fakeIo({ alone: [false, false, false, true] })
     expect(await launchFromHandoff(io, ID, 'sonnet', null, 'claude --model opus')).toEqual({ started: true, id: ID })
     expect(io.writes.slice(0, 3)).toEqual(['\x03', '\x03', '\x03'])
     expect(io.writes[3]).toBe(`claude --model sonnet "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
@@ -107,10 +114,46 @@ describe('launchFromHandoff', () => {
     const stuck = fakeIo({ alone: [false] })
     const res = await launchFromHandoff(stuck, ID, 'sonnet', null, 'claude')
     expect(res).toEqual({ started: false, reason: expect.stringContaining(ID) })
-    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03'])
+    // Esc after the presses: Stay, if Claude's exit dialog is what held it.
+    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
     const bad = fakeIo({ alone: [true] })
     expect((await launchFromHandoff(bad, ID, 'nope' as never, null, 'claude')).started).toBe(false)
     expect(bad.writes).toEqual([])
+  })
+
+  it('AUTORELAY: stops pressing once the OS says Claude has gone (two presses exit an idle prompt)', async () => {
+    const io = fakeIo({ alone: [false, true] })
+    expect(await launchFromHandoff(io, ID, null, null, 'claude')).toEqual({ started: true, id: ID })
+    expect(io.writes.filter((w) => w === '\x03')).toHaveLength(2)
+    expect(io.writes).toHaveLength(3)
+  })
+
+  it('AUTORELAY: unknown background work counts as busy, as does a probe that fails or is missing', async () => {
+    for (const busy of [null, true]) {
+      const io = fakeIo({ alone: [true], busy })
+      expect(await launchFromHandoff(io, ID, null, null, 'claude')).toEqual({ started: false, reason: expect.stringMatching(/background work.*mem-/) })
+      expect(io.writes).toEqual([])
+    }
+    const failing = { ...fakeIo({ alone: [true] }), backgroundWork: async (): Promise<boolean | null> => { throw new Error('gone') } }
+    expect((await launchFromHandoff(failing, ID, null, null, 'claude')).started).toBe(false)
+    expect(failing.writes).toEqual([])
+    const missing = { ...fakeIo({ alone: [true] }), backgroundWork: undefined }
+    expect((await launchFromHandoff(missing, ID, null, null, 'claude')).started).toBe(false)
+    expect(missing.writes).toEqual([])
+  })
+
+  it('AUTORELAY: the exit dialog on screen stops the presses at once and is answered with Stay, and the reason names it', async () => {
+    const io = fakeIo({ alone: [false], output: () => 'Background work is running · The following will stop when you exit: shell' })
+    const res = await launchFromHandoff(io, ID, null, null, 'claude')
+    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*mem-/i) })
+    expect(io.writes).toEqual(['\x03', '\x1b'])
+  })
+
+  it('AUTORELAY: output that cannot be read is not taken for the dialog', async () => {
+    const io = { ...fakeIo({ alone: [false, false, false, true] }), outputSince: async (): Promise<string | null> => { throw new Error('gone') } }
+    expect(await launchFromHandoff(io, ID, null, null, 'claude')).toEqual({ started: true, id: ID })
+    const noMark = { ...fakeIo({ alone: [false, false, false, true] }), outputMark: async () => null, outputSince: async () => 'Background work is running' }
+    expect(await launchFromHandoff(noMark, ID, null, null, 'claude')).toEqual({ started: true, id: ID })
   })
 })
 

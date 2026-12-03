@@ -283,8 +283,9 @@ export function terminalRelaunchIo(terminalId: string): Omit<RelaunchIO, 'write'
       // read: not conclusive, so report it as unreadable.
       if (mark !== null && res.data.missed > 0) return null
       // A cursor-forward is how a TUI draws a space: keep it as one, or the words of the exit
-      // line run together.
-      return stripAnsi(res.data.output.replace(/\x1b\[\d*C/g, ' '))
+      // line run together. A jump to another place on the screen starts new text: keep it as a line
+      // break, or what is drawn there runs into what came before (Claude's spinner word after its reply).
+      return stripAnsi(res.data.output.replace(/\x1b\[\d*C/g, ' ').replace(/\x1b\[\d*(?:;\d*)?[Hf]/g, '\n'))
     },
   }
 }

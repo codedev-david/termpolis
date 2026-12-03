@@ -24,8 +24,12 @@ export const RELAY_SUBMIT_SETTLE_MS = 150
 
 const BP_START = '\x1b[200~'
 const BP_END = '\x1b[201~'
-// swarmMemory.ts writes ids as mem-<ms>-<seq>-<6 hex>.
-const MEMORY_ID = /\bmem-\d{10,}-\d+-[0-9a-f]{6}\b/g
+// swarmMemory.ts writes ids as mem-<ms>-<seq>-<6 hex>. The end is "no further hex digit", not \b: Claude
+// draws its spinner word straight after the id ("…abcdefBloviating"), and \b missed 2 of 6 real captures.
+const MEMORY_ID = /\bmem-\d{10,}-\d+-[0-9a-f]{6}(?![0-9a-f])/g
+/** Claude Code's exit dialog when background work (a shell, an agent) is still running (2.1.33x). */
+const BACKGROUND_DIALOG = /Background work is running/i
+const ESC = '\x1b'
 
 /** The last memory id in `text`, or null. The last one: the agent's reply comes after anything it echoed. */
 export function handoffIdFrom(text: string | null): string | null {
@@ -64,7 +68,14 @@ export type RelayResult = { started: true; id: string } | { started: false; reas
 export interface RelayIO extends RelaunchIO {
   /** Set when the user cancels; checked between polls. */
   aborted?: () => boolean
+  /** Whether Claude has background work open (a background shell, agent or monitor), from its own
+   *  transcript: true or false, null when it can't be told. Absent or failing reads as null, and null
+   *  counts as busy: quitting then would meet Claude's "Background work is running" dialog. */
+  backgroundWork?: () => Promise<boolean | null>
 }
+
+const BUSY_REASON = (id: string) =>
+  `Claude has background work running, so it was not quit; the handoff is saved as ${id}.`
 
 /** Phase 1: ask for the handoff and wait for its id. Nothing is quit here. */
 export async function requestHandoff(io: RelayIO): Promise<RelayResult> {
@@ -89,15 +100,43 @@ export async function requestHandoff(io: RelayIO): Promise<RelayResult> {
   return { started: false, reason: 'No handoff id appeared within 2 minutes, so nothing was restarted; this session keeps running.' }
 }
 
-/** Phase 2: quit the agent and start the new session on the handoff. */
-export async function launchFromHandoff(io: RelaunchIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand?: string | null): Promise<RelayResult> {
+async function read<T>(f: (() => Promise<T>) | undefined): Promise<T | null> {
+  try { return f ? await f() : null } catch { return null }
+}
+
+/**
+ * Phase 2: quit the agent and start the new session on the handoff.
+ *
+ * Quit method (AUTORELAY, measured on Claude Code 2.1.335 through a real ConPTY): nothing is pressed while
+ * Claude has background work open, because the press that would exit then opens "Background work is
+ * running · 1. Exit and stop tasks 2. Stay" and Claude never exits. Otherwise Ctrl+C is pressed until the OS
+ * says only the shell is left, at most three times 400 ms apart (two exit an idle prompt; a turn still
+ * finishing takes three). If Claude has not exited within the ceiling, or the dialog shows anyway (work that
+ * started after the check), Esc answers it with Stay, nothing else is typed, and the session keeps running.
+ * Enter is never pressed there: it would stop the user's tasks.
+ */
+export async function launchFromHandoff(io: RelayIO, id: string, model: ClaudeModelWord | null, catalog: ModelCatalog | null | undefined, launchCommand?: string | null): Promise<RelayResult> {
   const line = relayLaunchLine(model, catalog, launchCommand, id)
   if (!line) return { started: false, reason: `That model can't be started here; the handoff is saved as ${id}.` }
+  if ((await read(io.backgroundWork)) !== false) return { started: false, reason: BUSY_REASON(id) }
+  const mark = await read(io.outputMark)
+  const dialogShown = async (): Promise<boolean> =>
+    mark !== null && BACKGROUND_DIALOG.test((await read(io.outputSince ? () => io.outputSince!(mark) : undefined)) ?? '')
+  let exited = false
   for (let i = 0; i < QUIT_PRESSES; i++) {
-    if (i > 0) await io.sleep(QUIT_PRESS_GAP_MS)
+    if (i > 0) {
+      await io.sleep(QUIT_PRESS_GAP_MS)
+      if (await dialogShown()) break
+      if ((await read(io.shellAlone)) === true) { exited = true; break }
+    }
     io.write('\x03')
   }
-  if (!(await waitForExit(io, true))) return { started: false, reason: `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
+  if (!exited && !(await dialogShown())) exited = await waitForExit(io, true)
+  if (!exited) {
+    // Stay: the one answer to Claude's exit dialog that keeps the user's work. Harmless at a plain prompt.
+    io.write(ESC)
+    return { started: false, reason: (await dialogShown()) ? BUSY_REASON(id) : `Claude did not quit, so nothing was typed; the handoff is saved as ${id}.` }
+  }
   await io.sleep(PROMPT_SETTLE_MS)
   io.write(`${line}\r`)
   return { started: true, id }
