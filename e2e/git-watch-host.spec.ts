@@ -204,10 +204,16 @@ const DOT_READ_MS = 1000
 /** The dot's timer poll (gitCountsCache COUNTS_POLL_MS); its first tick comes within ~1 s of the dot subscribing. */
 const DOT_POLL_MS = 15000
 
-/** Names what led to the dot's read at `t` of `cwd`, from main's record: a resubscribe (git:watch of that cwd just
- *  before; the dot reads at once on subscribing), a git:tree-changed let through just before, its timer poll (15 s
- *  after its last read, or the first tick after subscribing), or other. Each with the gaps and the renderer's
- *  channels in the second before, so an "other" can be traced. */
+/** An event-driven read is immediate (renderer listener to IPC, no timer): it lands this soon after the delivered
+ *  git:tree-changed. Also the slack allowed around a timer tick when ruling a read out as the poll's. */
+const EVENT_READ_MS = 150
+
+/** Names what led to the dot's read at `t` of `cwd`, from main's record. "tree-changed" only when the read lands
+ *  within EVENT_READ_MS after a delivered git:tree-changed AND is not where a timer read would also land: not at the
+ *  subscribe (git:watch of that cwd < 250 ms before), not 1000 +/- 150 ms after it (the first 1 s tick), not 15 or 16 s
+ *  +/- 150 ms after an earlier read of that cwd (the 15 s poll on the 1 s tick grid). If only the timing rule holds it
+ *  is "ambiguous". Otherwise resubscribe, poll (first tick after subscribing), poll, or other. Each with the gaps and
+ *  the renderer's channels in the second before, so an "other" can be traced. */
 function readTrigger(rec: Rec, t: number, cwd: string, tag: string): string {
   const gap = (xs: Array<[number, string]>, keep: (c: string) => boolean): number =>
     xs.reduce((m, [x, c]) => (x < t && keep(c) ? Math.min(m, t - x) : m), Number.POSITIVE_INFINITY)
@@ -215,19 +221,28 @@ function readTrigger(rec: Rec, t: number, cwd: string, tag: string): string {
   const u = gap(rec.unwatch, (c) => c === cwd)
   const s = gap(rec.sends, (r) => r.includes(tag))
   const p = gap(rec.counts, (c) => c === cwd)
+  const near = (x: number, at: number): boolean => Math.abs(x - at) <= EVENT_READ_MS
+  const firstTick = near(w, 1000)
+  const pollPhase = rec.counts.some(([x, c]) => x < t && c === cwd && (near(t - x, DOT_POLL_MS) || near(t - x, DOT_POLL_MS + 1000)))
+  const timerCould = w < 250 || firstTick || pollPhase
   const label =
-    w < 250
-      ? 'resubscribe'
-      : s < DOT_READ_MS
-        ? 'tree-changed'
-        : w < 1300
+    s <= EVENT_READ_MS
+      ? timerCould
+        ? 'ambiguous'
+        : 'tree-changed'
+      : w < 250
+        ? 'resubscribe'
+        : firstTick
           ? 'poll (first tick after subscribing this cwd)'
-          : Math.abs(p - DOT_POLL_MS) < 1200
+          : pollPhase
             ? 'poll'
             : 'other'
   const f = (x: number): string => (Number.isFinite(x) ? x.toFixed(0) : '-')
   const chans = [...new Set(rec.ipc.filter(([x]) => x < t && t - x < 1000).map(([, ch]) => ch))].slice(0, 12)
-  return `${label} (last read ${f(p)}, watch ${f(w)}, unwatch ${f(u)}, tree-changed ${f(s)} ms before; ipc ${chans.join(',') || 'none'})`
+  return (
+    `${label} (gap to the delivered git:tree-changed ${Number.isFinite(s) ? s.toFixed(1) : '-'} ms; last read ${f(p)}, ` +
+    `watch ${f(w)}, unwatch ${f(u)} ms before; poll phase ${pollPhase}; ipc ${chans.join(',') || 'none'})`
+  )
 }
 
 const pct = (xs: number[], p: number): number => {
