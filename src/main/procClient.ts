@@ -253,6 +253,8 @@ function ensureTransport(): ProcTransport | null {
 async function send(req: Omit<ProcExecRequest, 'id'> | Omit<ProcShellRequest, 'id'>, timeout: number, signal?: AbortSignal): Promise<ProcOutcome> {
   // Cancelled before it was asked: nothing starts.
   if (signal?.aborted) return { stdout: '', stderr: '', error: serializeProcError(cancelledError()) }
+  // OF6W (measure only, never for main): when main sends each console ask, on main's performance clock. Same line in both arms.
+  if ((req as { opts?: { consoleList?: string } }).opts?.consoleList === 'ask') { try { const g = globalThis as unknown as { __of6wAsk?: number[] }; const a = g.__of6wAsk ?? (g.__of6wAsk = []); if (a.length < 500) a.push(Math.round(globalThis.performance.now() * 1000) / 1000) } catch { /* measure only */ } }
   const t = ensureTransport()
   if (!t) {
     // No host: do it here. This is the fallback, taken only while the host is down or after it has used up

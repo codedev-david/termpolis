@@ -183,6 +183,10 @@ test.describe.serial('Typing trace on the path through main', () => {
   })
 
   test('2b. stamped keys are timed (1 in 10), the echo is timed, and every key reached main', async () => {
+    // OF6W-TYPING (measure only, never for main): test 2b's window, each stamped key's send time and T2, and every console ask's
+    // send time, all on main's performance clock. Reads only: no wait or assertion touched.
+    const of6wNow = (): Promise<number> => app.evaluate(() => Math.round(performance.now() * 1000) / 1000)
+    const of6wS = await of6wNow()
     await createTerminal(page, 'TraceMain')
     const before = await typing(page)
     const marker = 'TRACE-' + 'x'.repeat(30) // 36 printable characters after "echo ": the 10th, 20th, 30th... are stamped
@@ -190,6 +194,11 @@ test.describe.serial('Typing trace on the path through main', () => {
     await page.keyboard.press('Enter')
     await expect.poll(() => terminalText(page), { timeout: 20_000 }).toContain(marker)
     const after = await typing(page)
+    try {
+      const of6wE = await of6wNow()
+      const of6w = await app.evaluate(() => { const g = globalThis as unknown as { __of6wK?: number[][]; __of6wAsk?: number[] }; return { keys: (g.__of6wK ?? []).slice(), asks: (g.__of6wAsk ?? []).slice() } })
+      console.log('OF6W-TYPING ' + JSON.stringify({ s: of6wS, e: of6wE, keys: of6w.keys, asks: of6w.asks, t2b: before.t2, t2a: after.t2 }))
+    } catch (e) { console.log('OF6W-TYPING error ' + String(e)) }
     const writes = after.ipc['terminal:write'].count - (before.ipc['terminal:write']?.count ?? 0)
     expect(writes).toBeGreaterThanOrEqual(41) // one write per key: 41 printable keys and the Enter
     const t1 = after.t1.n - before.t1.n
