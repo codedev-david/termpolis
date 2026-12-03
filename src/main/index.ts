@@ -149,7 +149,7 @@ import { isAnswerPalette, TERMINAL_ANSWERS_IPC } from '../shared/terminalQueries
 import { bootAnswerHost, shutdownAnswerHost } from './answerHostClient'
 import { inProcessAnswers } from './answerFallback'
 import { createAnswerHostTransport } from './answerHostTransport'
-import { primeShellAlone, consoleListCounters } from './shellAlone'
+import { prepareShellAlone, primeShellAlone, consoleListCounters } from './shellAlone'
 import { getRecentEgress, recordEgress, clearEgress, pollAgentEgress, type EgressEndpoint } from './egressAudit'
 import { refreshAllowedIps, attributeEgress } from './egressAttribute'
 import {
@@ -4622,6 +4622,10 @@ if (!gotTheLock) {
     // asking it there means three CreateProcess calls on the main thread while the user waits for
     // the terminal to open. Answered here instead, long before the first terminal.
     void primeBundledToolsCheck()
+    // Windows: node-pty's folder and the console-list helper script, found and written now, so the first submit to an agent
+    // and the first close of a terminal make no file call on this thread, even one that comes before the window has loaded.
+    // It starts no process: the ask host and its kept helper wait for did-finish-load (below).
+    void prepareShellAlone().catch(() => { /* the first ask finds out */ })
     // The shells installed here, probed once (on the thread pool), so a workflow step that opens a terminal
     // reads them from memory instead of probing the disk on the main thread.
     void Promise.resolve().then(() => detectAvailableShells()).catch(() => { /* none found: the next terminal asks again */ })
@@ -4640,9 +4644,8 @@ if (!gotTheLock) {
     createWindow()
     // Windows, once the window has loaded (so neither costs the first paint): the proc host that serves console asks,
     // started now so the first submit to an agent does not wait for a utility process to start (SHELLFLAKE OF-6, P5);
-    // then node-pty's folder and the console-list helper script, found and written, and that host's kept helper started,
-    // so the first submit and the first close of a terminal make no file call on this thread. If the window never loads,
-    // the first ask starts both.
+    // then that host's kept helper started (the prime), so the first ask finds it loaded. If the window never loads, the
+    // first ask starts both.
     if (process.platform === 'win32') {
       mainWindow?.webContents?.once?.('did-finish-load', () => {
         startProcAskHost()
