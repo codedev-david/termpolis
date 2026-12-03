@@ -1097,6 +1097,29 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       windowsPty: window.termpolis?.platformInfo?.windowsPty ?? null,
     }))
 
+    // MACTYPE gate diag6 (wip/mactype-gate only, from OPENHANG diagnosis 3): every string write into this xterm while the spec records, stamped
+    // on the shared clock when it is handed (term.write called), parsed (xterm's own callback), when term.write
+    // returned, and painted (the first animation frame after the parse). [handed, text, parsed, returned, painted, id].
+    {
+      type OhWrite = [number, string, number, number, number, string]
+      const ohWin = window as unknown as { __ohWrites?: { on: boolean; list: OhWrite[] } }
+      const ohWall = (): number => performance.timeOrigin + performance.now()
+      const ohWrite = term.write.bind(term)
+      term.write = ((data: string | Uint8Array, cb?: () => void): void => {
+        const rec = ohWin.__ohWrites
+        if (!rec?.on || typeof data !== 'string') return ohWrite(data, cb)
+        // The tail of a long write (a replay ends on the line being typed), the whole of a short one.
+        const e: OhWrite = [ohWall(), data.length > 200 ? data.slice(-200) : data, Number.NaN, Number.NaN, Number.NaN, terminalId]
+        if (rec.list.length < 8000) rec.list.push(e)
+        ohWrite(data, () => {
+          e[2] = ohWall()
+          requestAnimationFrame(() => { e[4] = ohWall() })
+          cb?.()
+        })
+        e[3] = ohWall()
+      }) as typeof term.write
+    }
+
     // TERMQUERY: the pane answers no query. A model beside the pty answers each one once, whether or not a pane shows
     // the terminal (terminalAnswerer.ts); an answer from here would be a second one, and an answer to a query replayed
     // from history would reach the program as typing. So xterm never sees them: a cursor, device, mode, status or
