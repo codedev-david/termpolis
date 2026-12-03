@@ -1577,6 +1577,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     clearWorld()
     solids = null
     if (grid) { scene.remove(grid); grid.geometry.dispose(); ([] as THREE.Material[]).concat(grid.material).forEach((m) => m.dispose()); grid = null }
+    // A draw's picture at rest (reduced motion) is a function of (model, text, viewport, theme) alone; the loop phase (loopTime), pace.held and turnEnded are the renderer's motion state and are kept across draws on purpose: never reset them here (OPENDIFF, ruled).
     // Each draw starts from the side a new view would take: the portrait hold (overviewDir's wasPortrait) is for a
     // resize within one open, so a divider dragged through the band does not flip the city, and never carries the
     // side of the open before into this one.
