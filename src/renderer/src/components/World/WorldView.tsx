@@ -143,6 +143,10 @@ export interface WorldProbe {
   loopState(): ReturnType<WorldViewer['loopState']>
   setBloom(on: boolean): void
   backdrop(): ReturnType<WorldViewer['backdrop']>
+  /** The painted check's frame asked for with nothing changed (WorldViewer's requestFrame), and what besides the frame
+   *  times can step the tier (WorldViewer's TEST ONLY tierSources). */
+  requestFrame(): void
+  tierSources(): ReturnType<WorldViewer['tierSources']>
 }
 
 /** The e2e harness's frame-time window on window.__worldPerf (look spec §6.1): the counted frames between begin() and end(). */
@@ -999,6 +1003,7 @@ export function WorldView({ root, onClose, askSlot, buildIt, width = DEFAULT_WID
       cameraState: () => viewer.cameraState(), position: (id) => positions[id] ?? null, apply: (a) => viewer.apply(a),
       selection: () => viewer.getSelection(), hovered: () => probeHoverRef.current,
       holdLoops: (held) => viewer.holdLoops(held), loopState: () => viewer.loopState(), setBloom: (on) => viewer.setBloom(on), backdrop: () => viewer.backdrop(),
+      requestFrame: () => viewer.requestFrame(), tierSources: () => viewer.tierSources(),
     }
     w.__termpolis_world = probe
     return () => { if (w.__termpolis_world === probe) delete w.__termpolis_world }
