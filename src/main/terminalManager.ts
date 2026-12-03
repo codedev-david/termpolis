@@ -10,6 +10,7 @@ import type { ShellType } from './types'
 import { createOutputCoalescer, type OutputCoalescer } from './ptyCoalescer'
 import { flushBeforeResize } from './ptyResizeFlush'
 import { focusOnly, forgetForeignWrites, noteForeignWrite } from './shellLine'
+import { isTerminalAnswer } from '../shared/terminalAnswers'
 import { sudoAskpassEnv } from './sudoAskpass'
 import {
   byteLength, integrationFileBusy, integrationScriptState, isRenameRefused, keptVerdict, logRenameRefusal, notWhole, RENAME_RETRIES, RENAME_RETRY_MS,
@@ -28,7 +29,7 @@ export interface SyncWholeFileIo {
 }
 import { lumopolisNonce } from './world/lumopolisOpen'
 import { LUMOPOLIS_NONCE_ENV } from '../shared/world/lumopolisCommand'
-import { hasJobControl, inputHolder, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
+import { hasJobControl, inputHolder, of6Console, shellAlone, readConsoleProcessList, type InputHolder } from './shellAlone'
 import { consoleListInProc } from './consoleListInProc'
 import { gateHostPty, isHostPty, ptyHostReady, setHostPtyPalette, setPtyHostAppMouse, spawnInPtyHost, type HostPty } from './ptyHostClient'
 import { openAnswers, setAnswersAppMouse, type AnswerSink } from './answerHostClient'
@@ -378,6 +379,7 @@ export function spawnTerminal(
   // and accepted lines move the agent proof on (agentProof.ts), this spawn's only: a late mark from a shell gone since is no one's.
   const marks = createPromptMarkFilter(promptNonce, (kind) => {
     if (!spawnMatches(id, spawnValue)) return
+    of6(id, { ev: kind, typed: marking.typed })
     if (kind === 'prompt') {
       promptSeen(id)
       marking.promptTyped = marking.typed
@@ -604,7 +606,7 @@ function killHosted(p: HostPty, endTree: TerminalTreeKiller | null): void {
 /** Every write main makes to a terminal's PTY. All but a switch's own (`own`) are recorded as the last write to the shell's line
  *  (shellLine.ts): a switch types at the prompt only where that line is proven empty (1.63.4). */
 export function writeToTerminal(id: string, data: string, own = false): void {
-  noteTerminalWritten(id, data)
+  noteTerminalWritten(id, data, own ? 'own' : 'main')
   if (!own) noteForeignWrite(id, data)
   try { processes.get(id)?.pty.write(data) } catch {}
 }
@@ -613,10 +615,41 @@ export function writeToTerminal(id: string, data: string, own = false): void {
  *  of only after the host wrote it): counted, so a prompt printed before it is not taken for the prompt a launch's line lands at
  *  (terminalBaselineReady). The launch's own Enter goes that way on Windows, and was not counted (HOLD-C R8, Windows soak 46326630435).
  *  `data` is what was written: focus reports alone are not counted (shellLine.ts focusOnly, OF-6), as they draw no prompt. */
-export function noteTerminalWritten(id: string, data: unknown): void {
-  if (focusOnly(data)) return
+export function noteTerminalWritten(id: string, data: unknown, src = 'host'): void {
+  if (focusOnly(data)) {
+    const m = processes.has(id) ? promptFilters.get(id) : undefined
+    if (m) of6(id, { ev: 'w', k: of6Kind(data), n: typeof data === 'string' ? data.length : -1, src, typed: m.typed, uncounted: true })
+    return
+  }
   const marking = processes.has(id) ? promptFilters.get(id) : undefined
-  if (marking) marking.typed++
+  if (marking) {
+    marking.typed++
+    of6(id, { ev: 'w', k: of6Kind(data), n: typeof data === 'string' ? data.length : -1, src, typed: marking.typed })
+  }
+}
+
+// OF6-DIAG (SHELLFLAKE, never for main): each terminal's last events (prompt marks, writes by kind and length, never content,
+// baseline reads), dumped when a baseline wait times out.
+const of6Log = new Map<string, Array<Record<string, unknown>>>()
+export const of6Timeouts: Array<Record<string, unknown>> = []
+function of6(id: string, ev: Record<string, unknown>): void {
+  let l = of6Log.get(id)
+  if (!l) { l = []; of6Log.set(id, l) }
+  l.push({ t: Date.now(), ...ev })
+  if (l.length > 80) l.shift()
+}
+function of6Kind(data: unknown): string {
+  if (data === undefined) return 'unknown'
+  if (typeof data !== 'string') return 'nonstring'
+  if (data.length === 0) return 'empty'
+  if (/^(?:\x1b\[[IO])+$/.test(data)) return /\x1b\[I/.test(data) ? (/\x1b\[O/.test(data) ? 'focus-io' : 'focus-in') : 'focus-out'
+  if (isTerminalAnswer(data)) return 'answer'
+  return 'line'
+}
+export function of6Diag(): { timeouts: Array<Record<string, unknown>>; logs: Record<string, unknown> } {
+  const logs: Record<string, unknown> = {}
+  for (const [k, v] of of6Log) logs[k] = v
+  return { timeouts: of6Timeouts, logs }
 }
 
 /** A relaunch holds terminal `id` until `until` (0: no longer): what the renderer types straight to the pty host must go
@@ -779,7 +812,10 @@ function askBaseline(id: string): void {
   baselineAsks.add(id)
   const marking = promptFilters.get(id)
   if (marking) marking.missed = null
+  of6(id, { ev: 'ask' })
+  const of6Pid = processes.get(id)?.pty.pid
   void terminalInputHolder(id).catch(() => null).then((h) => {
+    of6(id, { ev: 'read', got: h === null ? 'null' : (h.shell ? 'shell' : 'program'), pids: h?.pids?.length ?? -1, own: h?.own ?? -1, base: baselineReady(id), con: of6Pid === undefined ? null : { ...(of6Console.get(of6Pid) ?? {}) } })
     baselineAsks.delete(id)
     // OF-6b: "cannot tell" is kept for a launch's wait to ask again (terminalBaselineReady). A null a newer prompt superseded is
     // cleared at once below, as that prompt's own ask starts.
@@ -810,15 +846,21 @@ export async function terminalBaselineReady(id: string, capMs = BASELINE_WAIT_MS
   if (!marking) return 'gone'
   if (process.platform !== 'win32' || !marking.marked) return 'ready'
   const until = Date.now() + capMs
+  of6(id, { ev: 'wait', typed: marking.typed, promptTyped: marking.promptTyped })
   for (;;) {
     if (processes.get(id) !== proc) return 'gone'
     if (marking.promptTyped === marking.typed && baselineReady(id)) return 'ready'
     const now = Date.now()
-    if (now >= until) return 'timeout'
+    if (now >= until) {
+      const rec = { id, at: now, typed: marking.typed, promptTyped: marking.promptTyped, base: baselineReady(id), events: [...(of6Log.get(id) ?? [])] }
+      of6Timeouts.push(rec)
+      try { console.log('OF6-DIAG ' + JSON.stringify(rec)) } catch {}
+      return 'timeout'
+    }
     // OF-6b: the prompt's reading came back "cannot tell". Asked again while the shell is still at that prompt, not sooner than
     // BASELINE_REASK_GAP_MS after the null, however little of the wait is left: the cap still ends it with 'timeout' at the same
     // moment, and an answer after that is weighed by no wait and starts no ask (only a wait asks again).
-    if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) askBaseline(id)
+    if (marking.missed !== null && marking.promptTyped === marking.typed && now - marking.missed >= BASELINE_REASK_GAP_MS) { of6(id, { ev: 'reask' }); askBaseline(id) }
     await new Promise<void>((r) => setTimeout(r, BASELINE_POLL_MS))
   }
 }

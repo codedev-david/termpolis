@@ -303,7 +303,17 @@ test.describe.serial('Lumopolis sources, design and Build it in the real app', (
 
     // The agent terminal opened with the build prompt (typed on its launch line).
     // Nothing in it is dropped by the launcher's shell-safety pass: the gateway call arrives whole.
-    await expect.poll(terminalText, { timeout: 60_000 }).toContain('ReadtheLumopolisdesignfirst')
+    // OF6-DIAG (SHELLFLAKE, never for main): main's baseline events for every terminal (write kinds and lengths, no content).
+    const of6 = async (tag: string): Promise<void> => {
+      try { console.log('OF6-DIAG-' + tag + ' ' + JSON.stringify(await page.evaluate(async () => (await (window as any).termpolis.__of6Diag())?.data ?? null))) } catch (e) { console.log('OF6-DIAG-' + tag + ' error ' + String(e)) }
+    }
+    try {
+      await expect.poll(terminalText, { timeout: 60_000 }).toContain('ReadtheLumopolisdesignfirst')
+    } catch (e) {
+      await of6('FAIL')
+      throw e
+    }
+    await of6('PASS')
     expect(await terminalText()).toMatch(/callgateway_callwithtoollumopolis\/world_readandarguments\{designKey:design:[A-Za-z0-9._-]+\}/)
 
     const wireAt = await position('payments')
