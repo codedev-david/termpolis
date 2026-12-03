@@ -244,9 +244,16 @@ test.beforeEach(() => { testStarted = Date.now() })
  *  window each sample of the layout waits for a frame, and the label pass and the steady samples after a move take
  *  frames, not time. One wait takes at most a share of the test's time left (settleBudget), so a pane that never
  *  settles still leaves the test its other states. */
+/** ODINSTR v2 (never lands): a marker in the renderer's console relay. */
+async function odmark(s: string): Promise<void> {
+  await page.evaluate((m) => { const w = window as unknown as { __odlog?: (ev: string) => void }; if (w.__odlog) w.__odlog('e2e:' + m); else console.log('[ODINSTR] ' + JSON.stringify({ t: Math.round(performance.now() * 10) / 10, ev: 'e2e:' + m })) }, s)
+}
+
 async function still(state: string): Promise<void> {
   const log: string[] = []
+  await odmark(`still ${state}`)
   const settled = await steady(page, PANE, settleBudget(15_000 * slowness, test.info().timeout, testStarted), log)
+  await odmark(`still-done ${state} settled=${settled} samples=${log.join(',')}`)
   expect.soft(settled, `${state}: the pane settled${settled ? '' : ` (samples: ${log.join(', ')}; still moving: ${await stillMoving(page, PANE)})`}`).toBe(true)
 }
 
@@ -256,6 +263,7 @@ async function check(state: string, opts: AuditOptions = WORLD): Promise<number>
   if (current) expect(await sizeNow(current), `${state}: the window is at ${current.name}`).toBe('ok')
   await still(state)
   const r = await page.evaluate(layoutAudit, opts)
+  await odmark(`audit-done ${state} problems=${auditProblems(r).length}`)
   expect.soft(r.texts, `${state}: the audit measured no text`).toBeGreaterThan(0)
   expect.soft(auditProblems(r), state).toEqual([])
   return medianFont(r)

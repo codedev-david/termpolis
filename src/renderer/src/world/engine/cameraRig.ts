@@ -34,7 +34,7 @@ export interface CameraRigDeps<F> {
   /** Reduced motion: every flight and glide lands at once. */
   reduced: boolean
   /** ODINSTR diagnostic only (never lands). */
-  trace?: (ev: string, pose?: Pose | null) => void
+  trace?: (ev: string, pose?: Pose | null, extra?: Record<string, unknown>) => void
 }
 
 export interface CameraRig<F> {
@@ -139,6 +139,7 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
     }
     return new Promise<void>((resolve) => {
       flight = { from: deps.current(), to, start: deps.now(), dur: seconds * 1000, done: resolve }
+      deps.trace?.('flight-start', to, { start: Math.round(flight.start * 10) / 10, dur: flight.dur, from: flight.from.pos.map((v) => Math.round(v * 10) / 10) })
     })
   }
   /** The camera moves to `to` without a new flight: one under way is re-aimed, a still camera glides. */
@@ -214,7 +215,9 @@ export function createCameraRig<F>(deps: CameraRigDeps<F>): CameraRig<F> {
     step() {
       const f = flight
       if (!f) return
-      const k = Math.min(1, (deps.now() - f.start) / f.dur)
+      const n = deps.now()
+      const k = Math.min(1, (n - f.start) / f.dur)
+      deps.trace?.('step', null, { now: Math.round(n * 10) / 10, start: Math.round(f.start * 10) / 10, k: Math.round(k * 1000) / 1000 })
       put(poseAlong(f.from, f.to, k))
       if (k >= 1) stop()
     },
