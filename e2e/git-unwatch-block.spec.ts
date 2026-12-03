@@ -50,6 +50,7 @@ async function record(app: ElectronApplication, tag: string): Promise<void> {
     ;(globalThis as unknown as Glob).__gitUnwatchRec = rec
     ;(globalThis as unknown as Glob).__gitUnwatchHandles = handles
     const t0 = Date.now()
+    ;(globalThis as unknown as { __guT0?: number }).__guT0 = t0
     // node:fs does not export FSWatcher: take its prototype from a watch opened (and closed) for the purpose.
     const fsm = process.getBuiltinModule('node:fs') as typeof import('node:fs')
     const osm = process.getBuiltinModule('node:os') as typeof import('node:os')
@@ -146,7 +147,22 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
     const page: Page = launched.page
     await record(app, tag)
 
-    await createTerminal(page, 'Unwatch', path.join(project, 'src'))
+    // DIAG (not for landing): the terminal at the repository root, as in OPENHANG diag3; DOM adds/removals of the
+    // sidebar git dot on main's clock, and marks at each click, so each git:unwatch is attributed by raw arg and time.
+    await page.evaluate(() => {
+      const w = window as unknown as { __dot?: Array<[number, string]> }
+      w.__dot = []
+      const has = (n: Node): boolean => n instanceof Element && (n.matches('[data-testid^="git-dot-"]') || !!n.querySelector('[data-testid^="git-dot-"]'))
+      new MutationObserver((ms) => { for (const m of ms) { m.removedNodes.forEach((n) => { if (has(n)) w.__dot!.push([Date.now(), '-']) }); m.addedNodes.forEach((n) => { if (has(n)) w.__dot!.push([Date.now(), '+']) }) } })
+        .observe(document.body, { childList: true, subtree: true })
+    })
+    const mark = (l: string): Promise<void> => app!.evaluate((_e, l) => {
+      const g = globalThis as unknown as { __gitUnwatchRec: { ipc: Array<[number, string, string]> }; __guT0: number }
+      g.__gitUnwatchRec.ipc.push([Date.now() - g.__guT0, 'm', l])
+    }, l)
+    await mark('create')
+    await createTerminal(page, 'Unwatch', project)
+    await mark('created')
     // The terminal's repository is watched by the git registry (its sidebar dot asks for it).
     await expect.poll(async () => { const r = await take(app!); return !r.attributed || r.watchers.some((w) => w.git) }, { timeout: 30_000 }).toBe(true)
     // Other watches of the repository (the code-graph watch, opened when it is indexed) settle before the remounts,
@@ -161,8 +177,10 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
 
     let firstOther = -1
     for (let i = 0; i < CYCLES; i++) {
+      await mark(`split${i + 1}`)
       await page.locator('button[title="Split View"]').first().click()
       await page.waitForTimeout(TOGGLE_MS)
+      await mark(`tab${i + 1}`)
       await page.locator('button[title="Tab View"]').first().click()
       await page.waitForTimeout(TOGGLE_MS)
       if (i === 0) firstOther = otherOpen(await take(app))
@@ -170,6 +188,7 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
     const remounted = await take(app)
     const lastOther = otherOpen(remounted)
 
+    await mark('close')
     const closedAt = Date.now()
     await page.locator('aside button[aria-label="Close Unwatch"]').first().click()
     await page.waitForTimeout(AFTER_CLOSE_MS)
@@ -192,6 +211,11 @@ test('git:unwatch: remounting and closing a terminal never holds the main loop c
         `(settled before remounts: ${settled}, open after remount 1: ${firstOther}, after remount ${CYCLES}: ${lastOther}); ` +
         `ipc ${r.ipc.map(([t, op, c]) => `${op}${key(c)}@${t}`).join(' ')}`,
     )
+    const t0m = await app.evaluate(() => (globalThis as unknown as { __guT0: number }).__guT0)
+    const dots = await page.evaluate(() => (window as unknown as { __dot?: Array<[number, string]> }).__dot ?? [])
+    console.log(`GITUNWATCH-DIAG ${process.platform}: tag=${JSON.stringify(tag)} project=${JSON.stringify(project)}`)
+    console.log(`GITUNWATCH-DIAG ${process.platform}: raw ${r.ipc.map(([t, op, c]) => `${op}${op === 'm' ? c : JSON.stringify(c)}@${t}`).join(' ')}`)
+    console.log(`GITUNWATCH-DIAG ${process.platform}: dot ${dots.map(([t, op]) => `${op}@${t - t0m}`).join(' ') || 'none'}`)
 
     expect(r.attributed, 'each watch is told by its path and call site (fs.FSWatcher has its start method)').toBe(true)
     expect(remounted.unwatch, 'the remounts unwatched the repository (the measurement is not vacuous)').toBeGreaterThan(0)
