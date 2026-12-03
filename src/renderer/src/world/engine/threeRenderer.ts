@@ -981,7 +981,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let themeName: ThemeName = 'neon'
   let theme: Theme = { background: '#03050a', district: '#0a0f1c', conduit: '#60a5fa', glow: '#22d3ee', text: '#e2e8f0', fogDensity: 0.006 }
   let extras = EXTRAS.neon
-  scene.background = new THREE.Color(theme.background)
+  scene.background = new THREE.Color(0xffffff) /* E2E RED (never lands): white background */
   const fog = new THREE.FogExp2(theme.background, theme.fogDensity)
   scene.fog = fog
   let fogTarget = theme.fogDensity
@@ -1627,7 +1627,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     scale = worldScale(model) // the world's own size sizes the lines, packets and pulses below
     busy = busyness(model.conduits.length)
     tubeOpacity = clamp(0.38 * busy, MIN_TUBE_OPACITY, 0.38)
-    scene.background = new THREE.Color(theme.background)
+    scene.background = new THREE.Color(0xffffff) /* E2E RED (never lands): white background */
     fog.color.set(theme.background)
     bloomStrength = extras.bloom * Math.max(MIN_BLOOM, busy) // a busy city glows less
     if (bloom) bloom.strength = bloomStrength
@@ -3610,7 +3610,7 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
       fogTarget = fogFor()
       fog.density = fogTarget
       if (lastModel && lastText) draw(lastModel, lastText, allLabels)
-      else { scene.background = new THREE.Color(th.background); fog.color.set(th.background); wake() }
+      else { scene.background = new THREE.Color(0xffffff) /* E2E RED (never lands) */; fog.color.set(th.background); wake() }
     },
     setFocus(f) {
       focus = f
