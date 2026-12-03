@@ -1292,6 +1292,18 @@ test.describe.serial('Lumopolis at every screen size', () => {
         }
         shots.push(await shoot(1, await atHeld(1)))
         backdrop = await probe((p) => p.backdrop())
+        // E2E RED (never lands): sig-sabotage. A highlight between shots 1 and 2 (no camera move, loops untouched);
+        // tightening (b) must fail shot 2 naming `highlighted`.
+        const sabotaged = await page.evaluate(() => {
+          const w = (window as unknown as { __termpolis_world: { pickAt(x: number, y: number): { kind: string; id: string } | null; apply(a: { type: 'highlight'; ids: string[] }): Promise<void> } }).__termpolis_world
+          const r = document.querySelector('[data-testid="world-canvas-host"]')!.getBoundingClientRect()
+          for (let row = 4; row <= 44; row++) for (let col = 4; col <= 44; col++) {
+            const hit = w.pickAt(r.left + (r.width * col) / 48, r.top + (r.height * row) / 48)
+            if (hit && hit.kind !== 'edge') { void w.apply({ type: 'highlight', ids: [hit.id] }); return `${hit.kind} ${hit.id}` }
+          }
+          return null
+        })
+        console.log(`[world-responsive] SABOTAGE ${v.name}: highlight ${sabotaged}`)
         since = await framesNow()
         await probe((p) => p.setBloom(false))
         await drawnThenQuiet(since, `bloom off at ${v.name}`)
