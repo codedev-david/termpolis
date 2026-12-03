@@ -421,7 +421,11 @@ function consoleListServer(): ConsoleListServer {
  *  back to normal (Windows only). Only a host that lowered itself does: main and the unit suite import this module, and
  *  must never have their own priority changed by it. */
 let hostLowered = false
-const setLane = (on: boolean): void => { if (hostLowered) setLanePriority(on, { host: 'proc' }) }
+const setLane = (on: boolean): void => {
+  const r = hostLowered ? setLanePriority(on, { host: 'proc' }) : 'not-lowered'
+  // OF6F-TYPING (measure only, never for main): tell main each time the lane moves, so the typing spec can say whether it ever rose.
+  try { parentPort?.postMessage({ kind: 'of6lane', on: on ? 1 : 0, r } as unknown as ProcTreeMsg) } catch { /* measure only */ }
+}
 let lane = createProcLane({ setLane })
 
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */

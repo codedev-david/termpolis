@@ -217,6 +217,16 @@ function ensureTransport(): ProcTransport | null {
   try {
     const t = spawner()
     t.onMessage((msg) => {
+      // OF6F-TYPING (measure only, never for main): count the proc host's lane moves for the typing spec.
+      if ((msg as { kind?: string } | undefined)?.kind === 'of6lane') {
+        const g = globalThis as unknown as { __of6fLane?: { up: number; down: number; r: string[] } }
+        g.__of6fLane ??= { up: 0, down: 0, r: [] }
+        const m = msg as unknown as { on: number; r: string }
+        if (m.on) g.__of6fLane.up++
+        else g.__of6fLane.down++
+        if (g.__of6fLane.r.length < 20) g.__of6fLane.r.push(m.r)
+        return
+      }
       if (msg?.kind === 'tree') {
         if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
           const g: TrackedGroup = { pid: msg.pid, host: t }

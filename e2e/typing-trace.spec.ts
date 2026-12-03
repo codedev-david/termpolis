@@ -110,6 +110,9 @@ test.describe.serial('Typing trace in the real app', () => {
   })
 
   test.afterAll(async () => {
+    // OF6F-TYPING (measure only, never for main): did the proc host's console-ask lane ever rise in this app?
+    const lane = await app.evaluate(() => (globalThis as unknown as { __of6fLane?: unknown }).__of6fLane ?? null).catch((e: Error) => 'ERR ' + e.message)
+    console.log('OF6F-LANE ' + JSON.stringify({ lane }))
     await quitApp(app)
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   })
@@ -178,6 +181,9 @@ test.describe.serial('Typing trace on the path through main', () => {
   })
 
   test.afterAll(async () => {
+    // OF6F-TYPING (measure only, never for main): did the proc host's console-ask lane ever rise in this app?
+    const lane = await app.evaluate(() => (globalThis as unknown as { __of6fLane?: unknown }).__of6fLane ?? null).catch((e: Error) => 'ERR ' + e.message)
+    console.log('OF6F-LANE ' + JSON.stringify({ lane }))
     await quitApp(app)
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   })
@@ -214,6 +220,9 @@ test.describe.serial('Typing trace switched off', () => {
   })
 
   test.afterAll(async () => {
+    // OF6F-TYPING (measure only, never for main): did the proc host's console-ask lane ever rise in this app?
+    const lane = await app.evaluate(() => (globalThis as unknown as { __of6fLane?: unknown }).__of6fLane ?? null).catch((e: Error) => 'ERR ' + e.message)
+    console.log('OF6F-LANE ' + JSON.stringify({ lane }))
     await quitApp(app)
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   })
