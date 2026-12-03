@@ -752,7 +752,7 @@ import { setPtyHostSpawner, startPtyHost, shutdownPtyHost, connectRendererPort, 
 import { installDirectTyping } from './directTyping'
 import { createPtyHostTransport } from './ptyHostTransport'
 import { cachedGit, invalidateGitCache } from './gitCache'
-import { createGitWatcherRegistry } from './gitWatcher'
+import { createGitWatcherRegistry, createCwdWatchTable } from './gitWatcher'
 import { WATCH_MIN_INTERVAL_MS, setWatchGatesPaused } from './watchGuard'
 import { openScopedGitWatch, scopedTriggerWatch } from './scopedWatch'
 import { installApplicationMenu, globalHotkeys } from './appMenu'
@@ -2356,27 +2356,19 @@ const gitWatchers = createGitWatcherRegistry({
   },
 })
 
-/** cwd -> resolved repo root, so unwatch can undo exactly what watch did even if the panel has since
- *  forgotten which repo it was in. */
-const watchedCwds = new Map<string, string>()
+/** cwd -> resolved repo root and how many watches hold it, so unwatch undoes exactly what watch did even if the
+ *  panel has since forgotten which repo it was in. One cwd's requests run in arrival order (gitWatcher.ts). */
+const gitCwdWatches = createCwdWatchTable({
+  resolveRoot: async (cwd) => (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim() || null,
+  registry: gitWatchers,
+})
 
 ipcMain.handle('git:watch', async (_, { cwd }: { cwd: string }) => {
-  try {
-    if (!cwd || watchedCwds.has(cwd)) return ok(watchedCwds.get(cwd) ?? null)
-    const root = (await cachedGit(['rev-parse', '--show-toplevel'], { cwd, timeout: 3000 }, 60_000)).trim()
-    if (!root) return ok(null)
-    watchedCwds.set(cwd, root)
-    gitWatchers.add(root)
-    return ok(root)
-  } catch { return ok(null) }
+  try { return ok(await gitCwdWatches.watch(cwd)) } catch { return ok(null) }
 })
 
 ipcMain.handle('git:unwatch', async (_, { cwd }: { cwd: string }) => {
-  const root = watchedCwds.get(cwd)
-  if (!root) return ok(null)
-  watchedCwds.delete(cwd)
-  gitWatchers.remove(root)
-  return ok(root)
+  try { return ok(await gitCwdWatches.unwatch(cwd)) } catch { return ok(null) }
 })
 
 // ── Changes rail + the per-terminal git dot ───────────────────────────────────
