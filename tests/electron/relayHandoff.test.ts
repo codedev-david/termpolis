@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { promises as fsp, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
@@ -143,6 +143,20 @@ describe('consumePending', () => {
     expect(files()).toEqual([`term-1.${NA}.json`])
   })
 
+  it('still hands the note over when the claimed copy cannot be removed afterwards', async () => {
+    const rm = vi.spyOn(fsp, 'rm').mockRejectedValue(new Error('EBUSY'))
+    try {
+      const p = await consumePending(dir, 'term-1', NA, T0 + 1000)
+      expect(p?.note).toBe('the note')
+      expect(rm).toHaveBeenCalledTimes(1)
+      expect(String(rm.mock.calls[0][0])).toContain(`term-1.${NA}.json.claimed-`)
+    } finally { rm.mockRestore() }
+    // the claimed copy is all that is left: the next session with that nonce gets nothing
+    expect(files()).toHaveLength(1)
+    expect(files()[0].startsWith(`term-1.${NA}.json.claimed-`)).toBe(true)
+    expect(await consumePending(dir, 'term-1', NA, T0 + 2000)).toBeNull()
+  })
+
   it('lets exactly one of two racing sessions claim it', async () => {
     const got = await Promise.all([consumePending(dir, 'term-1', NA, T0), consumePending(dir, 'term-1', NA, T0), consumePending(dir, 'term-1', NA, T0)])
     expect(got.filter(Boolean)).toHaveLength(1)
@@ -170,6 +184,16 @@ describe('dropPending', () => {
     writeFileSync(join(dir, 't1.notes.txt'), '')
     await dropPending(dir, 't1')
     expect(files()).toEqual(['t1.notes.txt', `t2.${NA}.json`])
+  })
+
+  it('a note that cannot be removed is left as it is, and the drop still finishes', async () => {
+    await createPending(dir, { terminalId: 't1', note: 'a', oldSessionId: null }, T0, NA)
+    const rm = vi.spyOn(fsp, 'rm').mockRejectedValue(new Error('EPERM'))
+    try {
+      await expect(dropPending(dir, 't1')).resolves.toBeUndefined()
+      expect(rm).toHaveBeenCalledTimes(1)
+    } finally { rm.mockRestore() }
+    expect(files()).toEqual([`t1.${NA}.json`])
   })
 })
 

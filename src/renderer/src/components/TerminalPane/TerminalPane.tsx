@@ -596,8 +596,8 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   const [relayOffer, setRelayOffer] = useState<{ savingPct?: number } | null>(null)
   const relayView = useSyncExternalStore(subscribeRelayViews, () => relayViewOf(terminalId))
   // The latest render's offer handler: the IPC listeners below are bound once per agent, and the relay must start on
-  // the model, flags and account the pane has now.
-  const offerRelayRef = useRef<(savingPct: number | undefined) => void>(() => {})
+  // the model, flags and account the pane has now. It starts as this render's own handler (a hoisted declaration).
+  const offerRelayRef = useRef(offerRelay)
   // The saving of a depth offer the user closed: one no bigger stays closed. Main sends one offer per band, but a nested
   // `claude -p` in this terminal resets its count, and that offer would otherwise come straight back.
   const relayDismissedPctRef = useRef(0)
@@ -2198,7 +2198,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
       }, fn),
       model: runningClaudeModel({ liveModel, routed, agentCommand }),
       catalog: modelCatalog,
-      launchCommand: relayLaunch() ?? null,
+      launchCommand: relayLaunch(),
       draft: unsubmittedLine,
     }
   }
@@ -2223,12 +2223,13 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
   }
 
   // Claude only, never in a swarm or conductor pane, and only where the line Claude was started with can be typed again.
-  offerRelayRef.current = (savingPct) => {
+  function offerRelay(savingPct: number | undefined): void {
     const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
     if (relayLaunch() === undefined || info?.isConductor || info?.isSwarm || relayRunning(terminalId)) return
     setRelayOffer({ savingPct })
     if (autoRelayOn()) runRelay(savingPct, true, null)
   }
+  offerRelayRef.current = offerRelay
 
   const relayGoBack = (resume: RelayResume): void => {
     const d = relayDeps()

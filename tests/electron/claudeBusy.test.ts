@@ -85,6 +85,11 @@ describe('background work is closed by Claude\'s own record of its end', () => {
     expect(ids(t)).toEqual(['b1', 'b2'])
   })
 
+  it('a user line with no content, or content of another shape, closes nothing', () => {
+    const t = feed(open(), { type: 'user' }, { type: 'user', message: {} }, { type: 'user', message: { content: { text: note('b1', 'completed') } } })
+    expect(ids(t)).toEqual(['b1', 'b2'])
+  })
+
   it('a task-notification in a tool_result\'s text and several in one message', () => {
     const t = feed(open(), { type: 'user', message: { content: [{ type: 'tool_result', content: `${note('b1', 'completed')} ${note('b2', 'killed')}` }] } })
     expect(t.busy(T0)).toBe(false)
