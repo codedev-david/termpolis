@@ -38,7 +38,7 @@ import { quitApp, ensureE2eBuild, e2eShimEnv } from './helpers/launch'
 import { waitWebglAnswer } from './helpers/world'
 import { auditProblems, layoutAudit, medianFont, paneWidths, responsiveViewports, REDUCED_SPLIT_AT, rigLook, rigRest, settleBudget, stillMoving, steady, VIEWPORTS, type AuditOptions, type Viewport } from './helpers/layoutAudit'
 import { uiScale } from '../src/shared/world/uiScale'
-import { BACKGROUND_MIN, CORNER_MAX_LEVELS, cornerBackground, cornerPatchPixels, drawnBackground, hexRgb, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Backdrop } from './worldPixels'
+import { cornerBackground, cornerPatchPixels, cornerVerdict, drawnBackground, hexRgb, MAX_WHITE_FRACTION, MIN_LIT_FRACTION, pngMetrics, WHITE_MIN, type Backdrop } from './worldPixels'
 import { fakeHelperConfig, fixtureSkipReason, startGitHttps, type GitHttps } from '../tests/fixtures/gitHttps/server'
 import { attachRendererLogOnFailure, recordRenderer } from './helpers/rendererLog'
 
@@ -1344,9 +1344,10 @@ test.describe.serial('Lumopolis at every screen size', () => {
       const theme = drawnBackground(bg)
       const { excluded, corners } = cornerBackground(two, b, b.css[0], margin, theme)
       console.log(`[world-responsive] painted ${v.name}: lit ${(m.lit * 100).toFixed(2)}%, white ${(m.white * 100).toFixed(3)}%, theme ${bg} drawn rgb ${theme.join(',')}, canvas ${b.css.join('x')} buffer ${b.buffer.join('x')} margin ${margin.toFixed(2)} css px, ${b.lines.length} lines ${b.discs.length} discs ${b.boxes.length} boxes${b.all ? ' (a layer through the near plane)' : ''}, excluded ${(excluded * 100).toFixed(2)}%; corners ${corners.map((c, i) => `${i}: ${c.count} of ${c.available} free, farthest ${c.farthest.toFixed(1)} px, worst ${c.worst ? `${c.worst.levels} levels rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none'}`).join('; ')}; shot 2 ${h2 === h1 ? 'SAME AS' : 'differs from'} shot 1, shot 3 ${h3 === h1 ? 'equals' : 'DIFFERS FROM'} shot 1; release ${release!.paced ? 'paced (clock stands)' : 'free (clock moves)'}`)
+      // Each corner judged (cornerVerdict): fewer than BACKGROUND_MIN free pixels fails as "cannot be judged", never passes.
       for (const [i, c] of corners.entries()) {
-        softly(c.count, `corner ${i} at ${v.name}: at least ${BACKGROUND_MIN} background pixels the geometry leaves empty (${c.available} free in its quadrant)`).toBeGreaterThanOrEqual(BACKGROUND_MIN)
-        softly(c.worst?.levels ?? Infinity, `corner ${i} at ${v.name}: each background pixel within ${CORNER_MAX_LEVELS} levels of the drawn background ${theme.join(',')} (${bg}); worst ${c.worst ? `rgb ${c.worst.rgb.join(',')} at ${c.worst.x},${c.worst.y}` : 'none found'}`).toBeLessThanOrEqual(CORNER_MAX_LEVELS)
+        const verdict = cornerVerdict(c, theme, `corner ${i} at ${v.name} (${bg})`)
+        softly(verdict.pass, verdict.why).toBe(true)
       }
     }
     console.log(`[world-responsive] painted release check: ${freeReleases} of ${sizes.length} sizes released free (the clock-moves branch), ${sizes.length - freeReleases} paced`)
