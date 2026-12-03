@@ -13,7 +13,8 @@
  *      - latency: LAT_SAMPLES writes, each once the repository has been quiet LAT_QUIET_MS (past the 2 s repaint
  *        throttle, so each is a leading-edge change), each to its git:tree-changed.
  *      Logged as GITWATCH-LAT with the host's boot time and resident set.
- *   2. Crash (skipped on a build without the host's test seam): the host is killed (its own child handle, as a crash
+ *   2. Crash (skipped on a build without the host's test seam, which main exposes only to an unpackaged NODE_ENV=test
+ *      build started with TERMPOLIS_E2E=1): the host is killed (its own child handle, as a crash
  *      would end it) and a file is written at once. Main forks a new host, gives it back every repository it holds
  *      and tells the renderer each may have changed, so the file reaches the open Changes rail within CRASH_RAIL_MS
  *      (its timer poll is 15 s: only the watch path is that fast). The new host lets every watch go when the rail and
@@ -133,7 +134,7 @@ test('git watch host: the first change and each later change reach main as fast 
   let app: ElectronApplication | null = null
   let userDataDir: string | undefined
   try {
-    const launched = await launchWorldApp()
+    const launched = await launchWorldApp({ env: { TERMPOLIS_E2E: '1' } })
     app = launched.app
     userDataDir = launched.userDataDir
     const page: Page = launched.page
@@ -189,7 +190,7 @@ test('git watch host: a crashed host is replaced, a write made meanwhile reaches
   let app: ElectronApplication | null = null
   let userDataDir: string | undefined
   try {
-    const launched = await launchWorldApp()
+    const launched = await launchWorldApp({ env: { TERMPOLIS_E2E: '1' } })
     app = launched.app
     userDataDir = launched.userDataDir
     const page: Page = launched.page
