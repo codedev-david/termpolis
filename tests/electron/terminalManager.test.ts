@@ -1089,7 +1089,8 @@ describe('terminalManager', () => {
       // again, so the launch timed out at its stall card with the shell sitting at its prompt. A launch's wait now asks again after a
       // null: one ask in flight per terminal, the next only once the last has settled and not sooner than 1 s after the null. The cap
       // stays BASELINE_WAIT_MS: an ask that can't finish before it ends the wait in 'timeout' at the same moment, and its late answer
-      // changes nothing and starts nothing. Fake clocks: the wait is the real 10 s one.
+      // changes nothing and starts nothing. Only a null at the prompt still current is asked again: not after a counted write, an
+      // answer that tells, or for a shell spawned since. Fake clocks: the wait is the real 10 s one.
       describe('OF-6b: a reading that cannot tell is asked again within the wait', () => {
         const fake = (): void => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) }
         const step = (ms: number): Promise<void> => vi.advanceTimersByTimeAsync(ms)
@@ -1188,6 +1189,81 @@ describe('terminalManager', () => {
           } finally {
             vi.useRealTimers()
             killTerminal('bl-n5')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a counted write after the null: not asked again, as the shell is no longer at its prompt, and timeout at the cap', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n6')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n6').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(200)
+            writeToTerminal('bl-n6', 'x')
+            await step(3_000)
+            expect(held.asks).toHaveLength(1)
+            expect(done).toBeNull()
+            await step(7_000)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n6')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('a shell spawned again under the id owes the last one's null nothing: not asked before its own first prompt', async () => {
+          const held = heldAnswers()
+          try {
+            const first = pwsh('bl-n7')
+            fake()
+            first.out(markOf(first.nonce, ';H'))
+            await step(0)
+            held.asks[0].answer(null)
+            await step(0)
+            pwsh('bl-n7')
+            let done: string | null = null
+            void terminalBaselineReady('bl-n7').then((v) => { done = v })
+            await step(3_000)
+            expect(held.asks).toHaveLength(1)
+            expect(done).toBeNull()
+            await step(7_100)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(1)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n7')
+            vi.mocked(inputHolder).mockReset()
+          }
+        })
+
+        it('an answer that tells (the shell not alone) is not asked again: only a null is', async () => {
+          const held = heldAnswers()
+          try {
+            const { out, nonce } = pwsh('bl-n8')
+            fake()
+            out(markOf(nonce, ';H'))
+            await step(0)
+            let done: string | null = null
+            void terminalBaselineReady('bl-n8').then((v) => { done = v })
+            held.asks[0].answer(null)
+            await step(1_500)
+            expect(held.asks).toHaveLength(2)
+            held.asks[1].answer({ shell: true, pids: [12345, 777], own: 1 })
+            await step(3_000)
+            expect(held.asks).toHaveLength(2)
+            await step(6_000)
+            expect(done).toBe('timeout')
+            expect(held.asks).toHaveLength(2)
+          } finally {
+            vi.useRealTimers()
+            killTerminal('bl-n8')
             vi.mocked(inputHolder).mockReset()
           }
         })
