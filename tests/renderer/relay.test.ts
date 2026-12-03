@@ -198,7 +198,7 @@ describe('quitClaude', () => {
   it('AUTORELAY: exited once the OS says only the shell is left', async () => {
     const io = fakeIo({ alone: [false, true] })
     expect(await quitClaude(io)).toBe('exited')
-    expect(io.writes).toEqual(['', ''])
+    expect(io.writes).toEqual(['\x03', '\x03'])
   })
 
   it('AUTORELAY: busy, with nothing pressed, while background work is open or unknown', async () => {
@@ -212,10 +212,10 @@ describe('quitClaude', () => {
   it('AUTORELAY: busy when the exit dialog shows (answered with Stay); stuck when Claude simply never exits', async () => {
     const dialog = fakeIo({ alone: [false], output: () => 'Background work is running' })
     expect(await quitClaude(dialog)).toBe('busy')
-    expect(dialog.writes).toEqual(['', ''])
+    expect(dialog.writes).toEqual(['\x03', '\x1b'])
     const stuck = fakeIo({ alone: [false] })
     expect(await quitClaude(stuck)).toBe('stuck')
-    expect(stuck.writes).toEqual(['', '', '', ''])
+    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
   })
 })
 
@@ -225,10 +225,10 @@ describe('resumeOld (Go back)', () => {
   it('quits the fresh session and resumes the old one with its flags and model', async () => {
     const io = fakeIo({ alone: [false, true] })
     expect(await resumeOld(io, 'claude --permission-mode plan', OLD, 'sonnet')).toEqual({ started: true })
-    expect(io.writes).toEqual(['', '', `claude --permission-mode plan --model sonnet --resume ${OLD}`])
+    expect(io.writes).toEqual(['\x03', '\x03', `claude --permission-mode plan --model sonnet --resume ${OLD}\r`])
     const bare = fakeIo({ alone: [true] })
     expect(await resumeOld(bare, null, OLD)).toEqual({ started: true })
-    expect(bare.writes.at(-1)).toBe(`claude --resume ${OLD}`)
+    expect(bare.writes.at(-1)).toBe(`claude --resume ${OLD}\r`)
   })
 
   it('types nothing for an id it cannot type, and nothing after a quit that did not happen', async () => {

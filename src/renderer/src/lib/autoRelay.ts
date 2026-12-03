@@ -347,9 +347,14 @@ export function subscribeRelayViews(cb: () => void): () => void {
   return () => { listeners.delete(cb) }
 }
 
-/** Clears the badge (its ×), unless a relay is running there. */
+// The views a run ends on. Once one is shown the run types nothing more, so its × clears it even in the moment before
+// the run has returned (a not-ready check that needs no await shows and returns within one click).
+const FINAL_PHASES: ReadonlySet<RelayView['phase']> = new Set(['not-ready', 'done', 'failed', 'back'])
+
+/** Clears the badge (its ×), unless a relay is running there and has not yet shown how it ended. */
 export function clearRelayView(terminalId: string): void {
-  if (!running.has(terminalId)) show(terminalId, null)
+  const v = views.get(terminalId)
+  if (!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))) show(terminalId, null)
 }
 
 export function relayRunning(terminalId: string): boolean {

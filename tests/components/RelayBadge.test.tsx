@@ -9,7 +9,11 @@ import type { RelayView } from '../../src/renderer/src/lib/autoRelay'
 const RESUME = { id: 'mem-1-2-abc', oldSessionId: 'old-session-1', askedAt: 5 }
 const BUTTONS = ['model-relay-notnow', 'model-relay-retry', 'model-relay-goback', 'model-relay-dismiss'] as const
 
-function show(view: RelayView | null, savingPct: number | undefined = 55, offeredOff = false) {
+// `savingPct` is passed through as given, undefined included (a compaction): a default parameter would turn an
+// explicit undefined into 55.
+function show(view: RelayView | null, ...rest: [savingPct?: number | undefined, offeredOff?: boolean]) {
+  const savingPct = rest.length > 0 ? rest[0] : 55
+  const offeredOff = rest[1] ?? false
   const h = { onNotNow: vi.fn(), onRetry: vi.fn(), onGoBack: vi.fn(), onDismiss: vi.fn() }
   const outer = vi.fn()
   const r = render(<div onClick={outer}><RelayBadge view={view} savingPct={savingPct} offeredOff={offeredOff} {...h} /></div>)

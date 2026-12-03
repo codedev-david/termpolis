@@ -547,6 +547,46 @@ describe('the terminal store', () => {
     expect(relayViewOf('t1')?.phase).toBe('done')
   })
 
+  it('× clears a view the run ended on at once, even before that run has returned', async () => {
+    // A listener that presses × the moment the view reaches `phase`, while the run still holds the terminal.
+    const closeOn = (phase: RelayView['phase']) => {
+      const seen = { running: undefined as boolean | undefined, after: undefined as RelayView | null | undefined }
+      const off = subscribeRelayViews(() => {
+        if (seen.running !== undefined || relayViewOf('t1')?.phase !== phase) return
+        seen.running = relayRunning('t1')
+        clearRelayView('t1')
+        seen.after = relayViewOf('t1')
+      })
+      return { seen, off }
+    }
+    const x = rig()
+    const { relayReady: _r, ...noReady } = x.deps().api
+    const notReady = closeOn('not-ready')
+    expect(await startAutoRelay({ ...storeDeps(x), api: noReady })).toBe('not-ready')
+    notReady.off()
+    expect(notReady.seen).toEqual({ running: true, after: null })
+
+    const done = closeOn('done')
+    expect(await startAutoRelay(storeDeps(rig()))).toBe('done')
+    done.off()
+    expect(done.seen).toEqual({ running: true, after: null })
+
+    const y = rig()
+    y.hold.mockImplementation(async () => ({ refused: 'held' }))
+    const failed = closeOn('failed')
+    expect(await startAutoRelay(storeDeps(y))).toBe('failed')
+    failed.off()
+    expect(failed.seen).toEqual({ running: true, after: null })
+
+    const z = rig()
+    const { countdown: _c, family: _f, accountId: _a, resume: _re, ...rest } = storeDeps(z)
+    const back = closeOn('back')
+    expect(await startGoBack(rest, { id: ID, oldSessionId: OLD, askedAt: T0 })).toBe('back')
+    back.off()
+    expect(back.seen).toEqual({ running: true, after: null })
+    expect(relayViewOf('t1')).toBeNull()
+  })
+
   it('Go back runs through the store, once per terminal', async () => {
     const x = rig()
     const resume: RelayResume = { id: ID, oldSessionId: OLD, askedAt: T0 }
