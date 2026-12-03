@@ -86,13 +86,23 @@ const keptHelper = (): boolean => process.env[CONSOLE_LIST_KEPT_ENV] !== '0'
 /**
  * Start-up, Windows: find node-pty's folder and the helper script now, so the first submit to an agent (and the
  * first close of a terminal) makes no file call on the main thread: finding a module's folder walks the file system with
- * synchronous calls. Then the proc host starts its kept helper (SHELLFLAKE OF-6), so the first ask finds it loaded
- * instead of paying Termpolis's start as Node and node-pty's load. Not counted as a run: it reads no console.
+ * synchronous calls. Starts no process (P5: the ask host is started once the window has loaded, and primeShellAlone
+ * starts the kept helper then), so it runs at boot, before any terminal can ask. Resolves to the helper's path: null
+ * without one, or off Windows.
+ */
+export async function prepareShellAlone(): Promise<string | null> {
+  if (process.platform !== 'win32') return null
+  try { nodePtyLibDir() } catch { /* the first ask finds out */ }
+  return ensureConsoleListHelper()
+}
+
+/**
+ * Once the window has loaded, Windows: prepareShellAlone's work (done at boot already, so nothing again), then the proc
+ * host starts its kept helper (SHELLFLAKE OF-6), so the first ask finds it loaded instead of paying Termpolis's start as
+ * Node and node-pty's load. Not counted as a run: it reads no console.
  */
 export async function primeShellAlone(): Promise<void> {
-  if (process.platform !== 'win32') return
-  try { nodePtyLibDir() } catch { /* the first ask finds out */ }
-  const helper = await ensureConsoleListHelper()
+  const helper = await prepareShellAlone()
   if (!helper || !keptHelper()) return
   try { await runHelper(helper, 0, 'prime') } catch { /* the first ask starts it */ }
 }
