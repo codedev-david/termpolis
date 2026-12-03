@@ -282,8 +282,8 @@
  {
   "id": "ar-clear-running",
   "file": "src/renderer/src/lib/autoRelay.ts",
-  "find": "  if (!running.has(terminalId)) show(terminalId, null)",
-  "replace": "  show(terminalId, null)",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES",
+  "replace": "true || (v && FINAL_PHASES",
   "tests": [
    "tests/renderer/autoRelay.test.ts"
   ]
@@ -365,6 +365,51 @@
   "file": "src/renderer/src/lib/autoRelay.ts",
   "find": "if (!ready || !ready.ok) {",
   "replace": "if (!ready) {",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-guard",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))",
+  "replace": "!running.has(terminalId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-notready",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['done', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-done",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-failed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-back",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'failed'])",
   "tests": [
    "tests/renderer/autoRelay.test.ts"
   ]
