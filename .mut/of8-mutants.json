@@ -1,0 +1,324 @@
+[
+ {
+  "id": "of8-no-withdraw",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "        setWebglFound(false)\n        // A no after a held yes (a context lost elsewhere in the page asked again): there is no 3D map to offer.\n        setHeld3d(false)\n",
+  "replace": "        setWebglFound(false)\n",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-refocus-asks-while-held",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "if (webglFound !== false || glGone || held3d) return",
+  "replace": "if (webglFound !== false || glGone) return",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-refocus-page-swaps",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "else if (hasWebGL()) setLateYes(true)",
+  "replace": "else if (hasWebGL()) setWebglFound(true)",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-no-waited",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "if (doc && (waited || webglFound === false)) {",
+  "replace": "if (doc && (webglFound === false)) {",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-no-missing",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "if (doc && (waited || webglFound === false)) {",
+  "replace": "if (doc && (waited)) {",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-no-doc",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "if (doc && (waited || webglFound === false)) {",
+  "replace": "if ((waited || webglFound === false)) {",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-always",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "if (doc && (waited || webglFound === false)) {",
+  "replace": "if (doc) {",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-keeps-late",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      setLateYes(false)\n      setHeld3d(true)\n      return",
+  "replace": "      setHeld3d(true)\n      return",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-held-not-set",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "      setLateYes(false)\n      setHeld3d(true)\n      return",
+  "replace": "      setLateYes(false)\n      return",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-pick-keeps-held",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "    setHeld3d(false)\n    setUpgrading(true)\n    setWebglFound(true)\n  }",
+  "replace": "    setUpgrading(true)\n    setWebglFound(true)\n  }",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-pick-no-behind",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "    setHeld3d(false)\n    setUpgrading(true)\n    setWebglFound(true)\n  }",
+  "replace": "    setHeld3d(false)\n    setWebglFound(true)\n  }",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-pick-no-3d",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "    setHeld3d(false)\n    setUpgrading(true)\n    setWebglFound(true)\n  }",
+  "replace": "    setHeld3d(false)\n    setUpgrading(true)\n  }",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-switch-no-pick",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "    if (held3d && !on) pick3d()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-switch-picks-unheld",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "    if (held3d && !on) pick3d()",
+  "replace": "    if (!on) pick3d()",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-switch-not-shown-held",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "map2d={shows2d || held3d}",
+  "replace": "map2d={shows2d}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-switch-plain",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "onMap2d={onMap2dSwitch}",
+  "replace": "onMap2d={onMap2d}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-unheld",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3d={held3d && doc && !map2d ? pick3d : undefined}",
+  "replace": "offer3d={doc && !map2d ? pick3d : undefined}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-no-doc",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3d={held3d && doc && !map2d ? pick3d : undefined}",
+  "replace": "offer3d={held3d && !map2d ? pick3d : undefined}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-with-map2d",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3d={held3d && doc && !map2d ? pick3d : undefined}",
+  "replace": "offer3d={held3d && doc ? pick3d : undefined}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-never",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3d={held3d && doc && !map2d ? pick3d : undefined}",
+  "replace": "offer3d={undefined}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-busy-only",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3dDisabled={askBusy || tour2d !== null}",
+  "replace": "offer3dDisabled={askBusy}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-tour-only",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3dDisabled={askBusy || tour2d !== null}",
+  "replace": "offer3dDisabled={tour2d !== null}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-offer-never-disabled",
+  "file": "src/renderer/src/components/World/WorldView.tsx",
+  "find": "offer3dDisabled={askBusy || tour2d !== null}",
+  "replace": "offer3dDisabled={false}",
+  "tests": [
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-tb-never-disabled",
+  "file": "src/renderer/src/components/World/WorldToolbar.tsx",
+  "find": "disabled={props.offer3dDisabled === true}",
+  "replace": "disabled={false}",
+  "tests": [
+   "tests/renderer/world/WorldParts.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-tb-always",
+  "file": "src/renderer/src/components/World/WorldToolbar.tsx",
+  "find": "{props.offer3d && (\n        <button",
+  "replace": "{(\n        <button",
+  "tests": [
+   "tests/renderer/world/WorldParts.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-tb-no-click",
+  "file": "src/renderer/src/components/World/WorldToolbar.tsx",
+  "find": "onClick={props.offer3d}",
+  "replace": "onClick={undefined}",
+  "tests": [
+   "tests/renderer/world/WorldParts.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-tb-no-title",
+  "file": "src/renderer/src/components/World/WorldToolbar.tsx",
+  "find": "title=\"The graphics are ready now: show the 3D city in place of the 2D map\"",
+  "replace": "",
+  "tests": [
+   "tests/renderer/world/WorldParts.test.tsx",
+   "tests/renderer/world/WorldViewGpu.test.tsx",
+   "tests/renderer/world/WorldView.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-tb-plain-style",
+  "file": "src/renderer/src/components/World/WorldToolbar.tsx",
+  "find": "className={`${btn} text-[#4fc1ff] border-[#0078d4] inline-flex items-center gap-1.5`}",
+  "replace": "className={btn}",
+  "tests": [
+   "tests/renderer/world/WorldParts.test.tsx"
+  ]
+ },
+ {
+  "id": "of8-ws-forget-keeps-at",
+  "file": "src/renderer/src/lib/webglSupport.ts",
+  "find": "  anyKnown = null\n  anyAt = null\n",
+  "replace": "  anyKnown = null\n",
+  "tests": [
+   "tests/renderer/webglSupport.test.ts"
+  ]
+ },
+ {
+  "id": "of8-ws-no-at",
+  "file": "src/renderer/src/lib/webglSupport.ts",
+  "find": "  anyAt = performance.now()\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/webglSupport.test.ts"
+  ]
+ },
+ {
+  "id": "of8-ws-answer-at-null",
+  "file": "src/renderer/src/lib/webglSupport.ts",
+  "find": "return { any: anyKnown, atMs: anyAt }",
+  "replace": "return { any: anyKnown, atMs: null }",
+  "tests": [
+   "tests/renderer/webglSupport.test.ts"
+  ]
+ },
+ {
+  "id": "of8-main-always-exposed",
+  "file": "src/renderer/src/main.tsx",
+  "find": "if (exposesWorldProbe()) {",
+  "replace": "if (true) {",
+  "tests": [
+   "tests/renderer/mainEntry.test.ts"
+  ]
+ },
+ {
+  "id": "of8-main-never-exposed",
+  "file": "src/renderer/src/main.tsx",
+  "find": "if (exposesWorldProbe()) {",
+  "replace": "if (false) {",
+  "tests": [
+   "tests/renderer/mainEntry.test.ts"
+  ]
+ }
+]
