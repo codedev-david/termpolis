@@ -465,6 +465,39 @@ describe('OPENHANG: the World pane waits for the worker, never for the GPU', () 
     expect(h.viewers).toHaveLength(0)
   })
 
+  it('a late yes with no world open yet is no held one: there is no 2D map to keep, so the world opens on the 3D map (OF-8)', async () => {
+    let finish: ((r: Res<WorldDoc>) => void) | null = null
+    Object.assign((window as any).termpolis, {
+      worldGet: vi.fn(async (): Promise<Res<WorldDoc | null>> => ok(null)),
+      worldCompile: vi.fn(() => new Promise<Res<WorldDoc>>((r) => { finish = r })),
+    })
+    await open()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    expect(fallback()).toBeNull()
+    last().answer(YES)
+    await settle()
+    expect(offer()).toBeNull()
+    await act(async () => { finish?.(ok(minimal())) })
+    await settle()
+    expect(h.viewers).toHaveLength(1)
+    expect(fallback()).toBeNull()
+    expect(host()?.style.visibility).toBe('visible')
+    expect(offer()).toBeNull()
+    expect(getContext).not.toHaveBeenCalled()
+  })
+
+  it('a held yes is offered only with a world on show: none on the home (OF-8)', async () => {
+    await open()
+    await advance(webglSupport.HARDWARE_WEBGL_DEADLINE_MS)
+    last().answer(YES)
+    await settle()
+    expect(offer()).not.toBeNull()
+    fireEvent.change(screen.getByTestId('world-switcher'), { target: { value: '__home' } })
+    await settle()
+    expect(offer()).toBeNull()
+    expect(h.viewers).toHaveLength(0)
+  })
+
   it('with no WebGL, the window coming back to the front asks the worker again; its yes is held on the 2D map and offered, and picked it takes the 2D map\'s place (OF-8)', async () => {
     await open()
     last().answer(NO)
