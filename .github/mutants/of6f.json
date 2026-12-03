@@ -1,0 +1,299 @@
+[
+  {
+    "id": "lane-raise-every-hold",
+    "file": "src/main/procLane.ts",
+    "find": "if (holds.size === 1) set(true)",
+    "replace": "set(true)",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-raise-every-hold-host",
+    "file": "src/main/procLane.ts",
+    "find": "if (holds.size === 1) set(true)",
+    "replace": "set(true)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-lower-every-release",
+    "file": "src/main/procLane.ts",
+    "find": "if (holds.size === 0) set(false)",
+    "replace": "set(false)",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-lower-every-release-host",
+    "file": "src/main/procLane.ts",
+    "find": "if (holds.size === 0) set(false)",
+    "replace": "set(false)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-not-idempotent",
+    "file": "src/main/procLane.ts",
+    "find": "        if (done) return\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-never-forgets-hold",
+    "file": "src/main/procLane.ts",
+    "find": "        holds.delete(release)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-never-forgets-hold-host",
+    "file": "src/main/procLane.ts",
+    "find": "        holds.delete(release)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-count-plus-one",
+    "file": "src/main/procLane.ts",
+    "find": "held: () => holds.size,",
+    "replace": "held: () => holds.size + 1,",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-every-platform",
+    "file": "src/main/procLane.ts",
+    "find": "(deps.platform ?? process.platform) === 'win32'",
+    "replace": "true",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-every-platform-host",
+    "file": "src/main/procLane.ts",
+    "find": "(deps.platform ?? process.platform) === 'win32'",
+    "replace": "true",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-no-platform",
+    "file": "src/main/procLane.ts",
+    "find": "(deps.platform ?? process.platform) === 'win32'",
+    "replace": "false",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "lane-no-platform-host",
+    "file": "src/main/procLane.ts",
+    "find": "(deps.platform ?? process.platform) === 'win32'",
+    "replace": "false",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-never-releases",
+    "file": "src/main/procLane.ts",
+    "find": "dropped`)\n        release()",
+    "replace": "dropped`)",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-never-releases-host",
+    "file": "src/main/procLane.ts",
+    "find": "dropped`)\n        release()",
+    "replace": "dropped`)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-not-cleared",
+    "file": "src/main/procLane.ts",
+    "find": "        clearTimeout(cap)\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-no-grace",
+    "file": "src/main/procLane.ts",
+    "find": "}, deadlineMs + PROC_LANE_CAP_GRACE_MS)",
+    "replace": "}, deadlineMs)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-fixed-60s",
+    "file": "src/main/procHost.ts",
+    "find": "lane.hold(msg.opts.timeout ?? 5_000)",
+    "replace": "lane.hold(60_000)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "cap-default-60s",
+    "file": "src/main/procHost.ts",
+    "find": "lane.hold(msg.opts.timeout ?? 5_000)",
+    "replace": "lane.hold(msg.opts.timeout ?? 60_000)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "dropall-nothing",
+    "file": "src/main/procLane.ts",
+    "find": "      for (const release of [...holds]) release()\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/procLane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-answer-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts).then((r) => { if (r.error) release(); return r })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-error-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts).then((r) => { if (!r.error || /timed out|exited/.test(r.error.message)) release(); return r })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-timeout-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts).then((r) => { if (!/timed out/.test(String(r.error?.message))) release(); return r })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-gone-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts).then((r) => { if (!/exited with the ask/.test(String(r.error?.message))) release(); return r })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-notready-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts).then((r) => { if (!/before it was ready/.test(String(r.error?.message))) release(); return r })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-no-release",
+    "file": "src/main/procHost.ts",
+    "find": ".ask(msg.bin, msg.args, msg.opts).finally(release)",
+    "replace": ".ask(msg.bin, msg.args, msg.opts)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-leave-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": "    leaving = true\n    lane.dropAll()\n",
+    "replace": "    leaving = true\n",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-exit-keeps-lane",
+    "file": "src/main/procHost.ts",
+    "find": "  proc.on('exit', () => {\n    lane.dropAll()\n",
+    "replace": "  proc.on('exit', () => {\n",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-gone-never-answers",
+    "file": "src/main/consoleListServer.ts",
+    "find": "onGone = () => r('gone')",
+    "replace": "onGone = () => {}",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "exit-timeout-never-answers",
+    "file": "src/main/consoleListServer.ts",
+    "find": "timer = setTimeout(() => r('timeout'), Math.max(0, a.deadline - t0))",
+    "replace": "timer = undefined",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "lowered-ignored",
+    "file": "src/main/procHost.ts",
+    "find": "{ if (hostLowered) setLanePriority(",
+    "replace": "{ if (true) setLanePriority(",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "killswitch-wrong-host",
+    "file": "src/main/procHost.ts",
+    "find": "setLanePriority(on, { host: 'proc' })",
+    "replace": "setLanePriority(on, { host: 'memory' })",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "killswitch-no-host",
+    "file": "src/main/procHost.ts",
+    "find": "setLanePriority(on, { host: 'proc' })",
+    "replace": "setLanePriority(on)",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  },
+  {
+    "id": "hold-on-every-exec",
+    "file": "src/main/procHost.ts",
+    "find": "  } else if (msg.kind === 'exec') {\n    const ctl",
+    "replace": "  } else if (msg.kind === 'exec') {\n    lane.hold(5_000)\n    const ctl",
+    "tests": [
+      "tests/electron/procHost.lane.test.ts"
+    ]
+  }
+]
