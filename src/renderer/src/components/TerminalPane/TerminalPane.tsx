@@ -2227,7 +2227,7 @@ function TerminalPaneInner({ terminalId, terminalName, shellType, cwd, isVisible
     const info = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
     if (relayLaunch() === undefined || info?.isConductor || info?.isSwarm || relayRunning(terminalId)) return
     setRelayOffer({ savingPct })
-    if (autoRelayOn()) runRelay(savingPct, true, null)
+    void autoRelayOn // RED: the automatic start is cut
   }
 
   const relayGoBack = (resume: RelayResume): void => {
