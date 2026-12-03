@@ -27,6 +27,7 @@ import { execFile, exec, spawn, type ChildProcess } from 'child_process'
 import { getSystemErrorName } from 'util'
 import { withoutEnv } from './gitSafety'
 import { lowerHostPriority } from './hostPriority'
+import { createConsoleListServer, type ConsoleListServer } from './consoleListServer'
 import { endProcessTree, signalProcessGroup, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, type KillTreeDeps, type LeaderKill } from './processTree'
 
 export interface ProcExecMsg {
@@ -66,6 +67,11 @@ export interface ProcOptions {
    *  ended; see runExec's stop); on Windows taskkill /T runs while the child is still alive and ours. A
    *  cancelled request answers with no output and a `cancelled` error (code ABORT_ERR). */
   tree?: boolean
+  /** argv form only, Windows: an ask of shellAlone's console-list helper (args [script, pid, node-pty lib]). In the proc
+   *  host 'ask' is served by its kept helper (consoleListServer.ts) and 'prime' starts that helper ahead of the first ask,
+   *  answering at once with no output. Elsewhere (procClient's in-process fallback) 'ask' runs the helper once, as
+   *  without it, and 'prime' runs nothing. */
+  consoleList?: 'ask' | 'prime'
 }
 
 export type ProcRequest = ProcExecMsg | ProcShellMsg
@@ -300,6 +306,7 @@ export function cancelledError(): Error {
 /** argv form: no shell, so a file name full of metacharacters is one literal argument. With
  *  `opts.tree`, `signal` cancels it, and a cancel or the timeout ends its whole tree. */
 export function runExec(bin: string, args: string[], opts: ProcOptions, signal?: AbortSignal, deps: RunExecDeps = {}): Promise<RunOutcome> {
+  if (opts.consoleList === 'prime') return Promise.resolve({ stdout: '', stderr: '' })
   return new Promise((resolve) => {
     const tree = opts.tree === true
     const base = baseOptions(opts)
@@ -397,6 +404,14 @@ export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
 /** The exec requests in flight, by id, so a cancel can reach the one it names. */
 const inFlight = new Map<number, AbortController>()
 
+/** The host's kept console-list helper, made on the first request for it (only ever in the proc host: main never calls
+ *  handleProcMessage). An ask it cannot serve from a kept helper runs the helper once, as runExec always did. */
+let consoleLists: ConsoleListServer | null = null
+function consoleListServer(): ConsoleListServer {
+  consoleLists ??= createConsoleListServer({ oneShot: (bin, args, opts) => runExec(bin, args, { ...opts, consoleList: undefined }) })
+  return consoleLists
+}
+
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
 export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
   if (msg?.kind === 'cancel') {
@@ -405,7 +420,12 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
   }
   if (!msg || (msg.kind !== 'exec' && msg.kind !== 'shell')) return null
   let run: Promise<RunOutcome>
-  if (msg.kind === 'exec') {
+  if (msg.kind === 'exec' && msg.opts?.consoleList === 'prime') {
+    void consoleListServer().prime(msg.bin, msg.args, msg.opts)
+    run = Promise.resolve({ stdout: '', stderr: '' })
+  } else if (msg.kind === 'exec' && msg.opts?.consoleList === 'ask') {
+    run = consoleListServer().ask(msg.bin, msg.args, msg.opts)
+  } else if (msg.kind === 'exec') {
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
     const id = msg.id
@@ -494,6 +514,8 @@ export function installHostExitHandlers(proc: HostProcessLike, deps: HostExitDep
 export function _resetProcHostForTests(): void {
   groupsInFlight.clear()
   inFlight.clear()
+  consoleLists?.dispose()
+  consoleLists = null
 }
 
 interface ParentPortLike {
