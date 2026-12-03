@@ -4598,7 +4598,7 @@ if (!gotTheLock) {
     // dump, swarm test runs — now goes to the procHost utilityProcess instead. CreateProcess blocks
     // the thread that calls it, and this thread is the one pumping every PTY; that is where the ten
     // seconds of typing lag came from. See procHost.ts for the measurements. Two hosts from one file: the background
-    // host, lowered, for all of that, and (Windows) the ask host, at normal, for the console-list helper alone.
+    // host, lowered, for all of that, and (Windows) the ask host, raised above normal, for the console-list helper alone.
     setProcSpawner((role) => createProcHostTransport(role))
     // Closing a terminal ends the process tree under its shell too (terminalTreeKill.ts): on Windows a taskkill /T
     // the proc host runs, on macOS and Linux the shell's process group. Quit keeps its own path (killAll).

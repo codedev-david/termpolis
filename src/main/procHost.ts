@@ -21,11 +21,14 @@
 //    shell's PATH dump, tree runs, a terminal's tree kill. It lowers its own priority once, at boot, and never raises
 //    it, so the git it starts inherits below normal and never competes with a typing echo.
 //  - the ASK host (Windows) runs the console-list helper alone: the requests marked `consoleList` (procRouteOf). It
-//    stays at normal and never changes its priority, because a person is waiting on each answer.
+//    raises its OWN priority to above normal once, at boot, like the pty host, and never changes it again: a person is
+//    waiting on each answer, and at normal its read of the helper's answer woke hundreds of ms late on a saturated
+//    machine (P5 diag x16: the whole hd->answer tail in the pipe read, host CPU 0). It runs nothing else (a request
+//    for the background host is refused there), and Windows does not hand above normal down to the helper it starts.
 // One lowered host used to do both. An ask then queued behind a synchronous CreateProcess run at below normal, and
 // the interactive lane that raised it for each ask starved the answer's own post when it lowered the host again (OF6F
 // diag x16: arrival p95 1031 ms, answer to lane-off p95 2699 ms, max 5995 ms). With one host per role, nothing on an
-// ask's path is below normal and no priority ever changes after boot.
+// ask's path is below normal and no priority changes after boot.
 //
 // Constraints, same shape as memoryHost:
 //  1. NOTHING heavy at import. This child exists to be cheap; pulling in the memory store or the
@@ -37,7 +40,7 @@
 import { execFile, exec, spawn, type ChildProcess } from 'child_process'
 import { getSystemErrorName } from 'util'
 import { withoutEnv } from './gitSafety'
-import { lowerHostPriority } from './hostPriority'
+import { lowerHostPriority, raiseHostPriority } from './hostPriority'
 import { createConsoleListServer, type ConsoleListServer } from './consoleListServer'
 import { endProcessTree, signalProcessGroup, TASKKILL_TIMEOUT_MS, TREE_KILL_GRACE_MS, type KillTreeDeps, type LeaderKill } from './processTree'
 
@@ -118,11 +121,28 @@ export function procRouteOf(req: { kind: ProcRequest['kind']; opts?: ProcOptions
   return c === 'ask' || c === 'prime' || c === 'once' ? 'ask' : 'background'
 }
 
-/** A forked host's priority, set once at boot: the background host lowers ITSELF (pid 0; never another process, never
- *  main) and the ask host leaves itself at normal. Neither changes it again. Kill switch TERMPOLIS_NO_HOST_PRIORITY=1
- *  (or a list naming `proc`) keeps the background host at normal too. */
-export function bootProcHostPriority(role: ProcHostRole, lower: () => unknown = () => lowerHostPriority({ host: 'proc' })): void {
-  if (role === 'background') lower()
+/** What bootProcHostPriority uses; a test passes its own. */
+export interface ProcHostPriorityBoot {
+  lower?: () => string
+  raise?: () => string
+  platform?: NodeJS.Platform
+  warn?: (msg: string) => void
+}
+
+/** A forked host's priority, set once at boot, each host on ITSELF only (pid 0; never another process, never main):
+ *  the background host lowers itself; the ask host raises itself to above normal on Windows (the only OS it is forked
+ *  on; anywhere else it leaves itself alone). Neither changes it again. A raise that fails is logged and the host goes
+ *  on at normal. Kill switch TERMPOLIS_NO_HOST_PRIORITY=1 (or a list naming `proc`) leaves both at normal. Returns
+ *  what happened, for the boot log and the tests. */
+export function bootProcHostPriority(role: ProcHostRole, deps: ProcHostPriorityBoot = {}): string {
+  if (role === 'background') return (deps.lower ?? (() => lowerHostPriority({ host: 'proc' })))()
+  if ((deps.platform ?? process.platform) !== 'win32') return 'none'
+  let r: string
+  try { r = (deps.raise ?? (() => raiseHostPriority({ host: 'proc' })))() } catch { r = 'failed' }
+  if (r === 'failed') {
+    try { (deps.warn ?? ((m: string) => console.warn(m)))('[proc host] the ask host could not raise its own priority; it goes on at normal') } catch { /* never fatal */ }
+  }
+  return r
 }
 
 /** macOS and Linux: the host tells main the process group a `tree` exec leads, as soon as it is spawned.
