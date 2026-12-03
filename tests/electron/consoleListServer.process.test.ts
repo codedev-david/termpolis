@@ -74,11 +74,13 @@ describe('the script in serve mode', () => {
   })
 
   it('R6: exits 0 when its stdin ends, which is how it goes with the proc host', async () => {
-    const s = serve(fakeLib('(pid) => [pid]'))
+    // The fake node-pty leaves a timer running, as anything loaded could leave a handle: the helper must still go
+    // when its stdin ends, not wait for Node to run out of things to do.
+    const s = serve(fakeLib('(pid) => [pid]', 'setInterval(() => undefined, 1000)'))
     spawned.push(s.child)
     await s.waitLines(1)
     s.child.stdin!.end()
-    expect(await s.exited).toBe(0)
+    expect(await Promise.race([s.exited, sleep(3_000).then(() => 'still running')])).toBe(0)
   })
 
   it('exits 1, printing nothing, when node-pty cannot be loaded', async () => {
