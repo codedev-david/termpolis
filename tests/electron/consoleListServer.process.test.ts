@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { tmpdir } from 'os'
 import { handleProcMessage, runExec, _resetProcHostForTests } from '../../src/main/procHost'
-import { CONSOLE_LIST_SERVE_ENV, CONSOLE_LIST_DEFAULT_MODE } from '../../src/main/consoleListServer'
+import { CONSOLE_LIST_SERVE_ENV, CONSOLE_LIST_DEFAULT_MODE, CONSOLE_LIST_CRASH_LIMIT, CONSOLE_LIST_BACKOFF_MS } from '../../src/main/consoleListServer'
 
 const SCRIPT = resolve(__dirname, '..', '..', 'src', 'mcp-adapter', 'termpolis-console-list.cjs')
 const root = mkdtempSync(join(tmpdir(), 'termpolis-cls-'))
@@ -81,6 +81,31 @@ describe('the script in serve mode', () => {
     await s.waitLines(1)
     s.child.stdin!.end()
     expect(await Promise.race([s.exited, sleep(3_000).then(() => 'still running')])).toBe(0)
+  })
+
+  it('an error on its stdin ends it with 0, as its end does', async () => {
+    // A broken pipe shows as an 'error' on stdin rather than an 'end'. The fake node-pty raises one once the script has
+    // set up its handlers (a timer runs after the script's own first pass).
+    const s = serve(fakeLib('(pid) => [pid]', "setTimeout(() => process.stdin.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), 200)"))
+    spawned.push(s.child)
+    await s.waitLines(1)
+    expect(s.lines[0]).toEqual({ ready: true, self: s.child.pid })
+    expect(await Promise.race([s.exited, sleep(3_000).then(() => 'still running')])).toBe(0)
+  })
+
+  it('a read that throws something not an Error is answered with it as text, null too, and it keeps going', async () => {
+    const s = serve(fakeLib('(pid) => { if (pid === 2) throw "no console"; if (pid === 3) throw null; return [pid] }'))
+    spawned.push(s.child)
+    await s.waitLines(1)
+    s.child.stdin!.write('1 2\n2 3\n3 4\n')
+    await s.waitLines(4)
+    expect(s.lines.slice(1)).toEqual([
+      { seq: 1, error: 'no console' },
+      { seq: 2, error: 'null' },
+      { seq: 3, self: s.child.pid, list: [4] },
+    ])
+    s.child.stdin!.end()
+    expect(await s.exited).toBe(0)
   })
 
   it('exits 1, printing nothing, when node-pty cannot be loaded', async () => {
@@ -171,6 +196,21 @@ describe('the proc host serves consoleList asks with its kept helper', () => {
     const r2 = await runExec(process.execPath, [SCRIPT, '6', lib], { env, consoleList: 'ask' })
     expect(JSON.parse(r1.stdout).list[0]).toBe(6)
     expect(JSON.parse(r2.stdout).self).not.toBe(JSON.parse(r1.stdout).self)
+  })
+
+  it('a kept helper that cannot start: after 3 failures the proc host\'s own one-shot answers each ask', async () => {
+    // node-pty loads in a one-shot run but not in a kept one, so a kept helper exits before it is ready.
+    const lib = fakeLib('(pid) => [pid, process.pid]', `if (process.env.${CONSOLE_LIST_SERVE_ENV} === '1') throw new Error('no kept read here')`)
+    const ask = (id: number, pid: number) => handleProcMessage({ kind: 'exec', id, bin: process.execPath, args: [SCRIPT, String(pid), lib], opts: { env, timeout: 20_000, consoleList: 'ask' } })
+    for (let i = 0; i < CONSOLE_LIST_CRASH_LIMIT; i++) {
+      // Past each backoff (250 ms, then 1 s), so each of these asks starts a kept helper.
+      if (i > 0) await sleep(CONSOLE_LIST_BACKOFF_MS[i - 1] + 100)
+      const r = await ask(10 + i, 1)
+      expect(r).toMatchObject({ ok: false, error: { message: 'console-list helper exited before it was ready' } })
+    }
+    const r = await ask(20, 99)
+    expect(r).toMatchObject({ kind: 'result', id: 20, ok: true, stderr: '' })
+    expect(JSON.parse(r!.stdout).list[0]).toBe(99)
   })
 
   it('a reset lets the helper go: it exits on its own', async () => {
