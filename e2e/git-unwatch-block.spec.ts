@@ -184,10 +184,14 @@ const takeHost = (app: ElectronApplication): Promise<{ rec: HostRec | null; stat
 /** The host's closes of the repository's watches. */
 const hostCloses = (h: HostRec | null, tag: string): Array<[number, number, string]> => (h?.closes ?? []).filter(([, , p]) => p.includes(tag))
 
-/** Main's watches of a path inside the repository's `.git` directory. Only the git registry watches there (the code-graph
- *  watch skips `.git`), so this tells its handles on main without the tag, on a build that predates the tag as well. */
-const inGitDir = (r: Rec, tag: string): Rec['watchers'] =>
-  r.watchers.filter((w) => /^[\\/]?\.git([\\/]|$)/.test(w.path.split(tag).pop() ?? ''))
+/** Is a watched path inside the repository's `.git` directory? Only the git registry watches there (the code-graph watch
+ *  skips `.git`), so this tells its handles without the tag, on a build that predates the tag as well. */
+const isInGitDir = (p: string, tag: string): boolean => /^[\\/]?\.git([\\/]|$)/.test(p.split(tag).pop() ?? '')
+
+/** Main's watches inside the repository's `.git`, over EVERY watch main opened since record() (the list only grows: a
+ *  watch closed again stays in it), and record() runs before the app is ever told the repository's path, so "none" means
+ *  main never opened one at any point, not just that none is open at the moment of the check. */
+const inGitDir = (r: Rec, tag: string): Rec['watchers'] => r.watchers.filter((w) => isInGitDir(w.path, tag))
 
 /** Untagged (not the git registry's) handles on the repository still open. */
 const otherOpen = (r: Rec): number => r.watchers.filter((w) => !w.git && w.closes === 0).length
@@ -330,6 +334,9 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     const afterClose = h ? hc.filter(([t]) => h.t0 + t >= closedAt).length : 0
     const mine = (h?.watchers ?? []).filter((w) => w.git && w.path.includes(tag))
     const open = mine.filter((w) => w.closes === 0)
+    // The other half of the structural check: the registry's `.git` watch exists, in the host (so "main opened none" is
+    // not vacuous on a build where nobody watches `.git`).
+    const hostGitDir = mine.filter((w) => isInGitDir(w.path, tag))
     const twice = mine.filter((w) => w.closes > 1)
     const hostTurns = h?.turns ?? []
     const hostMaxTurn = hostTurns.reduce((m, [, ms]) => Math.max(m, ms), 0)
@@ -341,7 +348,7 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
         `max turn ${maxTurn.toFixed(1)} ms, max close ${maxClose.toFixed(1)} ms, turns >= ${HELD_MS} ms: ${held.map(([, ms, n]) => `${ms.toFixed(1)}ms/${n}`).join(' ') || 'none'}, ` +
         `close ms ${r.closes.map(([, ms]) => ms.toFixed(1)).join(' ') || 'none'}; ` +
         `HOST: attributed=${h?.attributed}, spawns ${stats?.spawns}, exits ${stats?.exits}, bootMs ${stats?.bootMs}, rss ${stats?.rss}; ` +
-        `registry handles ${mine.length}, closes ${hc.length} (${afterClose} after the terminal closed), max close ${hostMaxClose.toFixed(1)} ms, ` +
+        `registry handles ${mine.length} (inside its .git ${hostGitDir.length}), closes ${hc.length} (${afterClose} after the terminal closed), max close ${hostMaxClose.toFixed(1)} ms, ` +
         `max turn ${hostMaxTurn.toFixed(1)} ms; never closed ${open.length}; closed more than once ${twice.length}; ` +
         `main others (settled before cycles: ${settled}, open after cycle 1: ${firstOther}, after cycle ${CYCLES}: ${lastOther}); ` +
         `ipc ${r.ipc.map(([t, op, c]) => `${op}${keyOf(tag, c)}@${t}`).join(' ')}`,
@@ -369,6 +376,7 @@ test('git:unwatch: closing the Changes rail and leaving the repository never hol
     }
     expect(afterClose, 'closing the terminal let its watches go').toBeGreaterThan(0)
     expect(mine.length, "the git registry's handles in the host are told apart (the leak check is not vacuous)").toBeGreaterThan(0)
+    expect(hostGitDir.length, "the git registry's .git watch is the host's (main's none-inside-.git check is not vacuous)").toBeGreaterThan(0)
     expect(lastOther, 'other watches of the repository do not grow from one cycle to the next').toBe(firstOther)
     expect(open.map((w) => w.path), 'every handle the git registry opened on the repository was closed (in the host)').toEqual([])
     expect(held.map(([, ms, n]) => `${ms.toFixed(1)} ms over ${n} closes`), `no turn of MAIN's loop spent ${HELD_MS} ms or more closing watches`).toEqual([])
