@@ -1,0 +1,155 @@
+[
+  {
+    "id": "ob-packets-move-held",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "    if (!still) {\n      for (const e of edges.values()) {",
+    "replace": "    if (!reduced) {\n      for (const e of edges.values()) {",
+    "tests": [
+      "tests/renderer/world/threeRenderer.probe.test.ts"
+    ]
+  },
+  {
+    "id": "ob-skip-inverted",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "    if (drawsItself(o, cameraLayers)) visit(o)",
+    "replace": "    if (!drawsItself(o, cameraLayers)) visit(o)",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-hidden-not-pruned",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "    if (!o.visible) return\n    if (drawsItself",
+    "replace": "    if (drawsItself",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-masked-subtree-pruned",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "    if (!o.visible) return\n    if (drawsItself",
+    "replace": "    if (!o.visible || !o.layers.test(cameraLayers)) return\n    if (drawsItself",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-layers-ignored",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "  if (!o.layers.test(cameraLayers)) return false\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-groups-ignored",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "return (o as THREE.Mesh).geometry.groups.some((g) => look[g.materialIndex as number]?.visible === true)",
+    "replace": "return look.some((m) => m.visible)",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-material-visible-ignored",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "  return look.visible\n}",
+    "replace": "  return true\n}",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-ancestor-unchecked",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "  for (let p = root.parent; p; p = p.parent) if (!p.visible) return\n",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-sprite-center-ignored",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "Math.hypot((pos.getX(i) - (o.center.x - 0.5)) * s.x, (pos.getY(i) - (o.center.y - 0.5)) * s.y)",
+    "replace": "Math.hypot(pos.getX(i) * s.x, pos.getY(i) * s.y)",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-sprite-unturned",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "Math.hypot((pos.getX(i) - (o.center.x - 0.5)) * s.x, (pos.getY(i) - (o.center.y - 0.5)) * s.y)",
+    "replace": "Math.abs((pos.getX(i) - (o.center.x - 0.5)) * s.x), Math.abs((pos.getY(i) - (o.center.y - 0.5)) * s.y)",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-sprite-fixed-size-boxed",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "if (!look.isSpriteMaterial || !look.sizeAttenuation) { geometry.all = true; return }",
+    "replace": "if (!look.isSpriteMaterial) { geometry.all = true; return }",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-instances-past-count",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "for (let i = 0; i < im.count; i++) {",
+    "replace": "for (let i = 0; i < im.instanceMatrix.count; i++) {",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-instance-world-dropped",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "vertices(cube, inst.premultiply(im.matrixWorld))",
+    "replace": "vertices(cube, inst)",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-near-straddle-boxed",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "    if (behind === pos.count) return // wholly behind the near plane: clipped, not drawn\n    if (behind > 0) { geometry.all = true; return }",
+    "replace": "    if (behind === pos.count) return // wholly behind the near plane: clipped, not drawn",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-shader-points-discs",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "if (Array.isArray(look) || !look.isPointsMaterial) { geometry.all = true; return }",
+    "replace": "if (Array.isArray(look)) { geometry.all = true; return }",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-skinned-boxed",
+    "file": "src/renderer/src/world/engine/backdropGeometry.ts",
+    "find": "if ((o as THREE.SkinnedMesh).isSkinnedMesh || Object.keys((o as THREE.Mesh).geometry.morphAttributes).length > 0) { geometry.all = true; return }",
+    "replace": "",
+    "tests": [
+      "tests/renderer/world/backdropGeometry.test.ts"
+    ]
+  },
+  {
+    "id": "ob-layer-batch-dropped",
+    "file": "src/renderer/src/world/engine/threeRenderer.ts",
+    "find": "for (const layer of [world, changeLayer, batchLayer]) out.layer(layer)",
+    "replace": "for (const layer of [world, changeLayer]) out.layer(layer)",
+    "tests": [
+      "tests/renderer/world/threeRenderer.probe.test.ts"
+    ]
+  }
+]
