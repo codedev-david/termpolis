@@ -517,6 +517,25 @@ describe('lifecycle', () => {
     s.dispose()
   })
 
+  it('an ask made after dispose runs the one-shot at once, not queued behind an ask still in flight', async () => {
+    const s = server('persistent')
+    const a1 = s.ask(BIN, askArgs(1), OPTS)
+    await flush()
+    helpers[0].ready()
+    await flush()
+    expect(helpers[0].written).toEqual(['1 1\n'])
+    s.dispose()
+    let second: ConsoleListOutcome | null = null
+    void s.ask(BIN, askArgs(2), OPTS).then((o) => { second = o })
+    await flush()
+    expect(second).toBe(ONE_SHOT)
+    expect(oneShot).toHaveBeenCalledTimes(1)
+    expect(helpers[0].written).toEqual(['1 1\n'])
+    helpers[0].exit(0)
+    expect((await a1).error?.message).toMatch(/exited with the ask in flight/)
+    expect(spawn).toHaveBeenCalledTimes(1)
+  })
+
   it('a pid sent after a restart goes to the new helper, never the old one', async () => {
     const s = server('persistent')
     void s.prime(BIN, [SCRIPT, '0', LIB], OPTS)

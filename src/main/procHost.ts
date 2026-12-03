@@ -156,8 +156,12 @@ function baseOptions(opts: ProcOptions): {
 export interface RunOutcome {
   stdout: string
   stderr: string
-  error?: unknown
+  error?: ExecError
 }
+
+/** A failed run's error: always an Error. execFile's and exec's own, spawnTree's (made as execFile makes it), a
+ *  maxBuffer RangeError, a timeout (killed, SIGTERM) or cancelledError(). */
+export type ExecError = Error & { killed?: boolean; signal?: string; code?: string | number | null }
 
 /** How long a stopped tree has to close its pipes before its request is answered anyway: a process
  *  outside the tree (one that broke away) can hold them open for good. Counted from the kill being
