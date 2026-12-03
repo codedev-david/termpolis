@@ -28,7 +28,7 @@
  * The launch adds the software GL switches, as world-view.spec.ts does.
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
-import { expectPaneOpens } from './helpers/world'
+import { expectPaneOpens, waitWebglAnswer } from './helpers/world'
 import { closeMore, toolbarControl } from './helpers/worldToolbar'
 import { _electron as electron } from 'playwright'
 import { execFileSync } from 'child_process'
@@ -187,6 +187,8 @@ async function launchApp(): Promise<void> {
     await page.locator('button:has-text("Skip tour")').first().click({ force: true }).catch(() => {})
     await onboardDialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   }
+  // OF-8: worlds open after the page's WebGL answer, so each opens on the 3D map at once (helpers/world.ts).
+  await waitWebglAnswer(page)
 }
 
 test.afterAll(async () => {
