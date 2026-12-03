@@ -2679,7 +2679,15 @@ describe('the direct typing line, main side', () => {
     M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'review this' })
     expect(M.writeToTerminal).not.toHaveBeenCalled()
     // Each is counted as typed all the same (HOLD-C R8, Windows soak 46326630435): a launch's wait for its prompt reads the count.
-    expect(M.noteTerminalWritten.mock.calls).toEqual([['dt-1'], ['dt-1']])
+    expect(M.noteTerminalWritten.mock.calls).toEqual([['dt-1', 'claude '], ['dt-1', 'review this']])
+    // OF-6: what the host wrote goes with it, so a focus report alone (the pane losing focus, which ConPTY takes itself) is told
+    // apart from typing (shellLine.ts focusOnly) and leaves the launch's prompt current.
+    M.noteTerminalWritten.mockClear()
+    M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: '\x1b[O' })
+    expect(M.noteTerminalWritten.mock.calls).toEqual([['dt-1', '\x1b[O']])
+    M.noteTerminalWritten.mockClear()
+    M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'claude ' })
+    M.hostInput!({ kind: 'typed', key: 1, id: 'dt-1', data: 'review this' })
     // What the host wrote is the last write to the shell's line, stamped where the output ended (shellLine.ts, 1.63.4): text with no
     // Enter after it, so a switch types nothing there.
     const { lastForeignWrite } = await import('../../src/main/shellLine')

@@ -1014,13 +1014,13 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
         const writes = mockPty.write.mock.calls.length
-        noteTerminalWritten('bl-5')
+        noteTerminalWritten('bl-5', '\r')
         expect(mockPty.write.mock.calls.length).toBe(writes)
         expect(await terminalBaselineReady('bl-5', 150)).toBe('timeout')
         out(markOf(nonce, ';H'))
         await tick()
         expect(await terminalBaselineReady('bl-5', 150)).toBe('ready')
-        noteTerminalWritten('no-such-terminal')
+        noteTerminalWritten('no-such-terminal', '\r')
         killTerminal('bl-5')
       })
 
@@ -1031,7 +1031,7 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
         // The user types a half line, by the direct typing line and by main's: no prompt since, so no reading for it.
-        noteTerminalWritten('bl-6')
+        noteTerminalWritten('bl-6', 'd')
         writeToTerminal('bl-6', 'dir')
         expect(await terminalBaselineReady('bl-6', 150)).toBe('timeout')
         // They run it: the shell answers and prints its prompt, read with the shell alone.
@@ -1041,6 +1041,48 @@ describe('terminalManager', () => {
         await tick()
         expect(await terminalBaselineReady('bl-6', 150)).toBe('ready')
         killTerminal('bl-6')
+      })
+
+      // OF-6 (GROUPCAP-3 CI-1 47011836744, e2e-windows (2)): the pane's focus report as the user clicks away while an agent starts. On
+      // Windows ConPTY turns focus reporting on in every terminal and takes the reports itself, so the shell prints no prompt after one;
+      // counted, the prompt after the launch's Enter was stale for good and the launch timed out at its stall card. Every other write
+      // still waits for a new prompt: a report with text, an answer-shaped key (Shift+F3), the Enter, a write that is not a string.
+      it('a focus report alone, by main or by the pty host, leaves the prompt current; anything else written waits for the next prompt', async () => {
+        vi.mocked(inputHolder).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE).mockResolvedValueOnce(ALONE)
+        // A red must not leak: the terminal and any answer left queued are cleared whatever fails (vitest 4's mockReset puts
+        // back the factory's own answer).
+        try {
+          const { out, nonce } = pwsh('bl-f')
+          out(markOf(nonce, ';H'))
+          await tick()
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          mockPty.write.mockClear()
+          writeToTerminal('bl-f', '\x1b[O')
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          writeToTerminal('bl-f', '\x1b[I\x1b[O')
+          noteTerminalWritten('bl-f', '\x1b[I')
+          noteTerminalWritten('bl-f', '')
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          // The reports still reach the pty: nothing is withheld, only not counted.
+          expect(mockPty.write.mock.calls.map((c) => c[0])).toEqual(['\x1b[O', '\x1b[I\x1b[O'])
+          const counted: Array<[(id: string, d: string) => void, string]> = [
+            [writeToTerminal, '\x1b[Ols'],
+            [noteTerminalWritten, '\x1b[1;2R'],
+            [writeToTerminal, '\r'],
+          ]
+          for (const [write, data] of counted) {
+            write('bl-f', data)
+            expect(await terminalBaselineReady('bl-f', 150)).toBe('timeout')
+            out(markOf(nonce, ';H'))
+            await tick()
+            expect(await terminalBaselineReady('bl-f', 150)).toBe('ready')
+          }
+          noteTerminalWritten('bl-f', undefined)
+          expect(await terminalBaselineReady('bl-f', 150)).toBe('timeout')
+        } finally {
+          killTerminal('bl-f')
+          vi.mocked(inputHolder).mockReset()
+        }
       })
 
       // HOLD-C's baseline (v1.63.4 draft protection), the base's way: an answer to a query written through main (as the pane's was before
