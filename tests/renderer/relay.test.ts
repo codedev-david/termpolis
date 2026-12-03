@@ -1,12 +1,17 @@
 // v1.55.0 Task 10: the relay hands a session on through a memory handoff note.
 import { describe, it, expect } from 'vitest'
-import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { HANDOFF_PROMPT, HANDOFF_WAIT_MS, SHORTEN_PROMPT, handoffIdFrom, relayLaunchLine, requestHandoff, claudeLaunchIn, launchFromHandoff, resumeLine, resumeOld, quitClaude, type RelayIO } from '../../src/renderer/src/lib/relay'
+import { RELAY_FIRST_PROMPT, RELAY_NOTE_MAX_CHARS } from '../../src/shared/relayLaunch'
+import { QUIT_PRESS_GAP_MS } from '../../src/renderer/src/lib/modelRelaunch'
 
 const ID = 'mem-1762600000000-3-a1b2c3'
+const NONCE = 'a1'.repeat(16)
+const TICKET = { nonce: NONCE, family: 'posix' as const }
+const FIRST = `"${RELAY_FIRST_PROMPT}"`
 let t0 = 0
 
 /** A fake terminal: a clock that moves with every sleep, scripted output and shellAlone answers. */
-function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolean | null>; aborted?: () => boolean } = {}): RelayIO & { writes: string[] } {
+function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolean | null>; aborted?: () => boolean; busy?: boolean | null } = {}): RelayIO & { writes: string[] } {
   let t = 0
   let polls = 0
   const alone = [...(opts.alone ?? [])]
@@ -20,10 +25,17 @@ function fakeIo(opts: { output?: (polls: number) => string; alone?: Array<boolea
     outputSince: async () => opts.output?.(++polls) ?? '',
     shellAlone: async () => (alone.length > 1 ? alone.shift()! : alone[0] ?? null),
     aborted: opts.aborted,
+    backgroundWork: async () => (opts.busy === undefined ? false : opts.busy),
   }
 }
 
 describe('handoffIdFrom', () => {
+  it('AUTORELAY: finds the id when the spinner word is drawn straight after it, and never a longer hex run', () => {
+    expect(handoffIdFrom(`${ID}Bloviating…`)).toBe(ID)
+    expect(handoffIdFrom(`${ID}0`)).toBeNull()
+    expect(handoffIdFrom(`${ID}abc`)).toBeNull()
+  })
+
   it('takes the last memory id in the output, through ANSI colour', () => {
     expect(handoffIdFrom(`saw mem-1700000000000-1-ffffff earlier\n\x1b[32m${ID}\x1b[0m`)).toBe(ID)
     expect(handoffIdFrom('no id here')).toBeNull()
@@ -32,32 +44,57 @@ describe('handoffIdFrom', () => {
 })
 
 describe('relayLaunchLine', () => {
-  it('keeps the launch flags, sets the model and asks the new session to read the handoff first', () => {
-    const line = relayLaunchLine('haiku', null, 'claude --permission-mode plan --model opus', ID)
+  it('keeps the launch flags, sets the model, and puts the nonce in the environment with the fixed first prompt', () => {
+    const line = relayLaunchLine('haiku', null, 'claude --permission-mode plan --model opus', TICKET)
     expect(line).toContain('--permission-mode plan')
     expect(line).toContain('--model haiku')
     expect(line).not.toContain('--model opus')
-    expect(line.endsWith(`"Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`)).toBe(true)
+    expect(line.startsWith(`TERMPOLIS_RELAY_NONCE=${NONCE} claude `)).toBe(true)
+    expect(line.endsWith(FIRST)).toBe(true)
   })
 
-  it('1.63.3: the first prompt asks for the handoff by id, to carry on with its next step, and to say so when the id is not found, word for word', () => {
-    const line = relayLaunchLine(null, null, 'claude', ID)
-    expect(line).toBe(`claude "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."`)
+  it('AUTORELAY: the first prompt is a fixed sentence with no memory id and no search', () => {
+    expect(relayLaunchLine(null, null, 'claude', TICKET)).toBe(`TERMPOLIS_RELAY_NONCE=${NONCE} claude ${FIRST}`)
+    expect(RELAY_FIRST_PROMPT).not.toMatch(/mem-|memory_search/)
   })
 
-  it('1.63.3: the first prompt stays shell-safe in bash, PowerShell and cmd: no quote, $, backtick, ! or % inside it', () => {
-    const line = relayLaunchLine('haiku', null, 'claude --permission-mode plan', ID)
+  it('AUTORELAY: PowerShell and cmd set the nonce for the launch and clear it after', () => {
+    expect(relayLaunchLine(null, null, 'claude', { nonce: NONCE, family: 'powershell' }))
+      .toBe(`$env:TERMPOLIS_RELAY_NONCE='${NONCE}'; claude ${FIRST}; Remove-Item Env:TERMPOLIS_RELAY_NONCE -ErrorAction SilentlyContinue`)
+    expect(relayLaunchLine(null, null, 'claude', { nonce: NONCE, family: 'cmd' }))
+      .toBe(`set TERMPOLIS_RELAY_NONCE=${NONCE}&& claude ${FIRST} & set TERMPOLIS_RELAY_NONCE=`)
+  })
+
+  it('the first prompt stays shell-safe in bash, PowerShell and cmd: no quote, $, backtick, ! or % inside it', () => {
+    const line = relayLaunchLine('haiku', null, 'claude --permission-mode plan', TICKET)
     const prompt = /"([^"]*)"$/.exec(line)?.[1] ?? ''
-    expect(prompt).toContain(ID)
-    expect(prompt).toContain('carry on with its next step')
-    expect(prompt).toContain('If that id is not found, say so before doing anything else.')
+    expect(prompt).toBe(RELAY_FIRST_PROMPT)
     for (const ch of ['"', "'", '$', '`', '!', '%', '^']) expect(prompt).not.toContain(ch)
     expect(line.split('"')).toHaveLength(3) // exactly one quoted argument
   })
 
-  it('with no known model keeps the bare agent, and refuses a model that is not offered', () => {
-    expect(relayLaunchLine(null, null, 'claude --model opus', ID).startsWith('claude "Continue')).toBe(true)
-    expect(relayLaunchLine('nope' as never, null, 'claude', ID)).toBe('')
+  it('with no known model keeps the bare agent; refuses a model that is not offered, and a nonce that is not one', () => {
+    expect(relayLaunchLine(null, null, 'claude --model opus --verbose', TICKET)).toBe(`TERMPOLIS_RELAY_NONCE=${NONCE} claude --verbose ${FIRST}`)
+    expect(relayLaunchLine('nope' as never, null, 'claude', TICKET)).toBe('')
+    expect(relayLaunchLine(null, null, 'claude', { nonce: 'x; rm -rf /', family: 'posix' })).toBe('')
+  })
+})
+
+describe('resumeLine', () => {
+  it('resumes the old session with the flags Claude was started with, and never a resume it carried', () => {
+    expect(resumeLine('claude --permission-mode plan --resume older', 'abc-123')).toBe('claude --permission-mode plan --resume abc-123')
+    expect(resumeLine(null, 'abc-123')).toBe('claude --resume abc-123')
+  })
+
+  it('on the model the relay used, when one is known; nothing for a model that is not offered', () => {
+    const uuid = '0b0e0f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    expect(resumeLine('claude --model opus --verbose', uuid, 'sonnet')).toBe(`claude --verbose --model sonnet --resume ${uuid}`)
+    expect(resumeLine('claude', uuid, 'nope' as never)).toBe('')
+  })
+
+  it('types nothing for an id that is not a session id', () => {
+    for (const bad of ['', 'a b', 'x;y', 'a'.repeat(129), '$(x)']) expect(resumeLine('claude', bad)).toBe('')
+    expect(resumeLine('claude', 'a'.repeat(128))).toBe(`claude --resume ${'a'.repeat(128)}`)
   })
 })
 
@@ -66,6 +103,13 @@ describe('requestHandoff', () => {
     const io = fakeIo({ output: (n) => (n < 3 ? 'thinking…' : `Saved. ${ID}`) })
     expect(await requestHandoff(io)).toEqual({ started: true, id: ID })
     expect(io.writes).toEqual([`\x1b[200~${HANDOFF_PROMPT}\x1b[201~`, '\r'])
+  })
+
+  it('AUTORELAY: asks with the prompt it is given (the one request for a shorter note), which names the limit', async () => {
+    const io = fakeIo({ output: () => `Saved. ${ID}` })
+    expect(await requestHandoff(io, SHORTEN_PROMPT)).toEqual({ started: true, id: ID })
+    expect(io.writes[0]).toBe(`\x1b[200~${SHORTEN_PROMPT}\x1b[201~`)
+    expect(SHORTEN_PROMPT).toContain(String(RELAY_NOTE_MAX_CHARS))
   })
 
   it('relay aborts cleanly if no id appears: nothing is quit, and one line says why', async () => {
@@ -97,20 +141,122 @@ describe('requestHandoff', () => {
 
 describe('launchFromHandoff', () => {
   it('startRelay launches with the routed model and the handoff id once the OS says the agent quit', async () => {
-    const io = fakeIo({ alone: [false, true] })
-    expect(await launchFromHandoff(io, ID, 'sonnet', null, 'claude --model opus')).toEqual({ started: true, id: ID })
+    const io = fakeIo({ alone: [false, false, false, true] })
+    expect(await launchFromHandoff(io, ID, 'sonnet', null, 'claude --model opus', TICKET)).toEqual({ started: true, id: ID })
     expect(io.writes.slice(0, 3)).toEqual(['\x03', '\x03', '\x03'])
-    expect(io.writes[3]).toBe(`claude --model sonnet "Continue from handoff ${ID}: call memory_search for that id first, then carry on with its next step. If that id is not found, say so before doing anything else."\r`)
+    expect(io.writes[3]).toBe(`TERMPOLIS_RELAY_NONCE=${NONCE} claude --model sonnet ${FIRST}\r`)
+    expect(io.writes).toHaveLength(4)
   })
 
   it('types nothing when the agent never quits, or the model cannot start', async () => {
     const stuck = fakeIo({ alone: [false] })
-    const res = await launchFromHandoff(stuck, ID, 'sonnet', null, 'claude')
+    const res = await launchFromHandoff(stuck, ID, 'sonnet', null, 'claude', TICKET)
     expect(res).toEqual({ started: false, reason: expect.stringContaining(ID) })
-    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03'])
+    // Esc after the presses: Stay, if Claude's exit dialog is what held it.
+    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
     const bad = fakeIo({ alone: [true] })
-    expect((await launchFromHandoff(bad, ID, 'nope' as never, null, 'claude')).started).toBe(false)
+    expect((await launchFromHandoff(bad, ID, 'nope' as never, null, 'claude', TICKET)).started).toBe(false)
     expect(bad.writes).toEqual([])
+  })
+
+  it('AUTORELAY: stops pressing once the OS says Claude has gone (two presses exit an idle prompt)', async () => {
+    const io = fakeIo({ alone: [false, true] })
+    expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: true, id: ID })
+    expect(io.writes.filter((w) => w === '\x03')).toHaveLength(2)
+    expect(io.writes).toHaveLength(3)
+  })
+
+  it('AUTORELAY: unknown background work counts as busy, as does a probe that fails or is missing', async () => {
+    for (const busy of [null, true]) {
+      const io = fakeIo({ alone: [true], busy })
+      expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: false, reason: expect.stringMatching(/background work.*mem-/) })
+      expect(io.writes).toEqual([])
+    }
+    const failing = { ...fakeIo({ alone: [true] }), backgroundWork: async (): Promise<boolean | null> => { throw new Error('gone') } }
+    expect((await launchFromHandoff(failing, ID, null, null, 'claude', TICKET)).started).toBe(false)
+    expect(failing.writes).toEqual([])
+    const missing = { ...fakeIo({ alone: [true] }), backgroundWork: undefined }
+    expect((await launchFromHandoff(missing, ID, null, null, 'claude', TICKET)).started).toBe(false)
+    expect(missing.writes).toEqual([])
+  })
+
+  it('AUTORELAY: the exit dialog on screen stops the presses at once and is answered with Stay, and the reason names it', async () => {
+    const io = fakeIo({ alone: [false], output: () => 'Background work is running · The following will stop when you exit: shell' })
+    const res = await launchFromHandoff(io, ID, null, null, 'claude', TICKET)
+    expect(res).toEqual({ started: false, reason: expect.stringMatching(/background work running.*mem-/i) })
+    expect(io.writes).toEqual(['\x03', '\x1b'])
+  })
+
+  it('AUTORELAY: output that cannot be read is not taken for the dialog', async () => {
+    const io = { ...fakeIo({ alone: [false, false, false, true] }), outputSince: async (): Promise<string | null> => { throw new Error('gone') } }
+    expect(await launchFromHandoff(io, ID, null, null, 'claude', TICKET)).toEqual({ started: true, id: ID })
+    const noMark = { ...fakeIo({ alone: [false, false, false, true] }), outputMark: async () => null, outputSince: async () => 'Background work is running' }
+    expect(await launchFromHandoff(noMark, ID, null, null, 'claude', TICKET)).toEqual({ started: true, id: ID })
+  })
+})
+
+describe('quitClaude', () => {
+  it('AUTORELAY: exited once the OS says only the shell is left', async () => {
+    const io = fakeIo({ alone: [false, true] })
+    expect(await quitClaude(io)).toBe('exited')
+    expect(io.writes).toEqual(['\x03', '\x03'])
+  })
+
+  it('AUTORELAY: busy, with nothing pressed, while background work is open or unknown', async () => {
+    for (const busy of [true, null]) {
+      const io = fakeIo({ alone: [true], busy })
+      expect(await quitClaude(io)).toBe('busy')
+      expect(io.writes).toEqual([])
+    }
+  })
+
+  it('AUTORELAY: busy when the exit dialog shows (answered with Stay); stuck when Claude simply never exits', async () => {
+    const dialog = fakeIo({ alone: [false], output: () => 'Background work is running' })
+    expect(await quitClaude(dialog)).toBe('busy')
+    expect(dialog.writes).toEqual(['\x03', '\x1b'])
+    // answered at once, with no wait for an exit the dialog is holding back
+    expect(dialog.now?.()).toBe(QUIT_PRESS_GAP_MS)
+    const stuck = fakeIo({ alone: [false] })
+    expect(await quitClaude(stuck)).toBe('stuck')
+    expect(stuck.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
+  })
+
+  it('AUTORELAY: an IO that cannot read output since a mark sees no dialog, and the OS decides', async () => {
+    const io = fakeIo({ alone: [false, true], output: () => 'Background work is running' })
+    delete (io as Partial<RelayIO>).outputSince
+    expect(await quitClaude(io)).toBe('exited')
+    expect(io.writes).toEqual(['\x03', '\x03'])
+  })
+
+  it('AUTORELAY: an OS that cannot say whether Claude is gone never counts as an exit', async () => {
+    const io = fakeIo({ alone: [null] })
+    expect(await quitClaude(io)).toBe('stuck')
+    expect(io.writes).toEqual(['\x03', '\x03', '\x03', '\x1b'])
+  })
+})
+
+describe('resumeOld (Go back)', () => {
+  const OLD = '0b0e0f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+
+  it('quits the fresh session and resumes the old one with its flags and model', async () => {
+    const io = fakeIo({ alone: [false, true] })
+    expect(await resumeOld(io, 'claude --permission-mode plan', OLD, 'sonnet')).toEqual({ started: true })
+    expect(io.writes).toEqual(['\x03', '\x03', `claude --permission-mode plan --model sonnet --resume ${OLD}\r`])
+    const bare = fakeIo({ alone: [true] })
+    expect(await resumeOld(bare, null, OLD)).toEqual({ started: true })
+    expect(bare.writes.at(-1)).toBe(`claude --resume ${OLD}\r`)
+  })
+
+  it('types nothing for an id it cannot type, and nothing after a quit that did not happen', async () => {
+    const bad = fakeIo({ alone: [true] })
+    expect(await resumeOld(bad, 'claude', 'x;y')).toEqual({ started: false, reason: expect.stringContaining("can't be typed") })
+    expect(bad.writes).toEqual([])
+    const busy = fakeIo({ alone: [true], busy: true })
+    expect(await resumeOld(busy, 'claude', OLD)).toEqual({ started: false, reason: expect.stringContaining('background work') })
+    expect(busy.writes).toEqual([])
+    const stuck = fakeIo({ alone: [false] })
+    expect(await resumeOld(stuck, 'claude', OLD)).toEqual({ started: false, reason: expect.stringContaining('did not quit') })
+    expect(stuck.writes.some((w) => w.includes('--resume'))).toBe(false)
   })
 })
 

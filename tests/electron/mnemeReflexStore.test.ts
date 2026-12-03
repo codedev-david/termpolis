@@ -47,8 +47,8 @@ describe('Mneme reflex — real-store end-to-end', () => {
     initCompetence(tmp)
     _setEmbeddingsAvailable(false)
   })
-  afterEach(async () => {
-    await _resetForTests() // waits for the store's writes still on the thread pool, so the rm below never races one
+  afterEach(() => {
+    _resetForTests()
     _resetCompetenceForTests()
     fs.rmSync(tmp, { recursive: true, force: true })
   })

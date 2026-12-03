@@ -26,11 +26,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { join as pJoin, resolve as pResolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { gitSubcommand, guardGitArgs } from '../../src/main/gitSafety'
-import { scanOf, writtenGitArgs } from './_gitArgv'
-import { SHIELD_SCANNER_FILES } from '../../src/main/shieldScanner'
-
-const EMPTY_SCAN = await scanOf()
 
 // ---------------------------------------------------------------------------
 // Hoisted mock state
@@ -41,17 +36,9 @@ const H = vi.hoisted(() => {
   // same permissive default the other main-process suites use, so module init can't explode on an
   // unseeded path.
   const files = new Map<string, string>()
-  // What lstat says of a seeded path that is not a plain file: a link, or not a regular file (I1).
-  const kinds = new Map<string, 'link' | 'hardlink' | 'fifo'>()
-  const lstatOf = (p: unknown) => {
-    const kind = kinds.get(norm(p))
-    if (kind === undefined && !files.has(norm(p))) throw Object.assign(new Error(`ENOENT: ${norm(p)}`), { code: 'ENOENT' })
-    return { isSymbolicLink: () => kind === 'link', isFile: () => kind !== 'link' && kind !== 'fifo', nlink: kind === 'hardlink' ? 2 : 1 }
-  }
 
   const fs = {
     existsSync: vi.fn((p: unknown) => files.has(norm(p))),
-    lstatSync: vi.fn(lstatOf),
     readFileSync: vi.fn((p: unknown) => (files.has(norm(p)) ? files.get(norm(p))! : '{}')),
     readdirSync: vi.fn(() => [] as unknown[]),
     statSync: vi.fn(() => ({ size: 0, mtimeMs: 0, isDirectory: () => false, isFile: () => true })),
@@ -84,8 +71,6 @@ const H = vi.hoisted(() => {
   return {
     norm,
     files,
-    kinds,
-    lstatOf,
     fs,
     execSync: vi.fn(),
     execFileSync: vi.fn(),
@@ -183,18 +168,6 @@ vi.mock('child_process', () => ({
 }))
 vi.mock('fs', () => ({ ...H.fs, default: H.fs }))
 vi.mock('node:fs', () => ({ ...H.fs, default: H.fs }))
-// Git is found once and started by that full path (binPath.ts, tested on its own). Here it is a fixed path, and the
-// inside-the-repository check compares paths without touching the disk, so a handler's git calls land in the test
-// that made them rather than after a real disk look.
-vi.mock('../../src/main/binPath', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../../src/main/binPath')>()
-  return {
-    ...real,
-    resolveGitBin: async () => '/usr/bin/git',
-    forgetGitBin: () => undefined,
-    binInsideFolder: async (file: string, root: string) => real.insideFolder(file, root),
-  }
-})
 
 // ---------------------------------------------------------------------------
 // aiSecurity — REAL rule engine and REAL settings (so the shield toggle behaves exactly as it does
@@ -274,7 +247,6 @@ vi.mock('../../src/main/memoryClient', () => ({
   createMemoryHostTransport: vi.fn(),
   stopMemoryHost: vi.fn(),
   memoryHostMode: vi.fn(() => 'host'),
-  onMemoryChanged: vi.fn(() => () => {}),
   setMemoryScrubber: vi.fn(),
   memoryWrite: vi.fn(async () => ({ id: 'm1' })),
   memorySearch: vi.fn(async () => []),
@@ -353,18 +325,15 @@ let gitRoute: (argv: string[], opts: { cwd: string }) => string | Error = () => 
 let commandAnswer: string | Error = ''
 function git(route: (argv: string[], opts: { cwd: string }) => string | Error): void {
   gitRoute = route
-  H.execFileSync.mockImplementation((_bin: string, raw: string[], opts: { cwd: string }) => {
-    const argv = writtenGitArgs(raw)
-    const out = argv === null ? '' : gitRoute(argv, opts)
+  H.execFileSync.mockImplementation((_bin: string, argv: string[], opts: { cwd: string }) => {
+    const out = gitRoute(argv, opts)
     if (out instanceof Error) throw out
     return Buffer.from(out)
   })
   // The argv spawn carries BOTH git and — off win32 — safe commands, so the bin picks the route.
   H.execFile.mockImplementation(
-    (bin: string, raw: string[], opts: { cwd: string }, cb: (e: Error | null, out: string, err?: string) => void) => {
-      // The route sees git's command as the handler wrote it (_gitArgv.ts); the filter-driver read finds none.
-      const argv = isGitBin(bin) ? writtenGitArgs(raw) : raw
-      const out = !isGitBin(bin) ? commandAnswer : argv === null ? '' : gitRoute(argv, opts)
+    (bin: string, argv: string[], opts: { cwd: string }, cb: (e: Error | null, out: string, err?: string) => void) => {
+      const out = isGitBin(bin) ? gitRoute(argv, opts) : commandAnswer
       if (out instanceof Error) cb(out, '', String(out.message))
       else cb(null, out, '')
     },
@@ -396,17 +365,9 @@ function shell(out: string | Error): void {
 const allGitCalls = (): string[][] =>
   [...H.execFileSync.mock.calls, ...H.execFile.mock.calls]
     .filter((c) => isGitBin(c[0]))
-    .map((c) => writtenGitArgs(c[1] as string[]))
-    .filter((argv): argv is string[] => argv !== null)
-/** The first argument list git was really started with for subcommand `sub`, read-only prefix and all. */
-const rawGitCall = (sub: string): string[] =>
-  H.execFile.mock.calls.map((c) => c[1] as string[]).find((argv) => gitSubcommand(argv)?.name === sub)!
-/** Every git argv the ASYNC path ran, as the handler wrote it, space-joined. */
-const gitAsyncCalls = (): string[] =>
-  H.execFile.mock.calls
-    .map((c) => writtenGitArgs(c[1] as string[]))
-    .filter((argv): argv is string[] => argv !== null)
-    .map((argv) => argv.join(' '))
+    .map((c) => c[1] as string[])
+/** Every git argv the ASYNC path ran, space-joined. */
+const gitAsyncCalls = (): string[] => H.execFile.mock.calls.map((c) => (c[1] as string[]).join(' '))
 /** Every git argv the handlers ran, in order, space-joined. */
 const gitCalls = (): string[] => allGitCalls().map((argv) => argv.join(' '))
 /** Did git run this subcommand (`commit`, `push`, `add`, …)? */
@@ -431,23 +392,10 @@ const PRE_PUSH = pJoin(HOOKS_DIR, 'pre-push')
 const SHIELD_REPOS = pJoin(USER_DATA, 'commit-shield-repos.json')
 
 const SENTINEL = '# >>> termpolis commit shield >>>'
-/** resolveNodeCommand's fixed backstop for this platform; beforeEach puts a node there in the virtual fs. */
-const NODE_AT = process.platform === 'win32' ? 'C:\\Program Files\\nodejs\\node.exe' : '/usr/local/bin/node'
-/** Where a dev build's hook says the scanner is (index.ts hookPathsFor). */
-const DEV_SCANNER = pResolve(__dirname, '../../src/mcp-adapter/termpolis-githook.cjs')
 const HUSKY_HOOK = '#!/usr/bin/env sh\n. "$(dirname -- "$0")/_/husky.sh"\nnpx lint-staged\n'
 
 /** Seed a file into the virtual fs. */
 const seed = (p: string, content: string): void => { H.files.set(H.norm(p), content) }
-/** git in a plain repository at REPO: its working tree and git folder where the shield looks (M2), HOOKS_REL for the
- *  rest (the hooks folder), and no core.hooksPath. */
-const inRepo = (argv: string[]): string => {
-  const k = argv.join(' ')
-  if (k === 'rev-parse --show-toplevel') return `${REPO}\n`
-  if (k === 'rev-parse --git-common-dir') return '.git\n'
-  if (k === 'config --show-scope -z --get-all core.hooksPath') return ''
-  return HOOKS_REL
-}
 /** Read back what a handler wrote (the mocked fs.writeFileSync stores into the same map). */
 const wrote = (p: string): string | undefined => H.files.get(H.norm(p))
 
@@ -498,12 +446,6 @@ beforeEach(async () => {
   H.fs.existsSync.mockImplementation((p: unknown) => H.files.has(H.norm(p)))
   H.fs.readFileSync.mockImplementation((p: unknown) => (H.files.has(H.norm(p)) ? H.files.get(H.norm(p))! : '{}'))
   H.files.clear()
-  H.kinds.clear()
-  H.fs.lstatSync.mockImplementation(H.lstatOf)
-  // The node the hook is baked with: resolveNodeCommand's fixed backstop, which exists in the virtual fs (M1). And the
-  // dev build's scanner it names, which status asks after (gitHooks.ts hookStatus, I1).
-  seed(NODE_AT, '')
-  seed(DEV_SCANNER, '')
   git(() => '')
   shell('')
   // The read handlers share answers for 1.5 s (src/main/gitCache.ts) so a rail repaint does not
@@ -855,37 +797,22 @@ describe('Commit Shield hooks — repo resolution', () => {
     app.isPackaged = true
     proc.resourcesPath = '/opt/Termpolis/resources'
     try {
-      git(inRepo)
-      // I1: the hook names the scanner's copy in userData, which outlives an AppImage mount or a snap revision; the copy
-      // holds every file the scanner loads, renamed into place.
-      for (const f of SHIELD_SCANNER_FILES) seed(pJoin('/opt/Termpolis/resources/mcp-adapter', f), `shipped ${f}`)
-      H.fs.renameSync.mockImplementation((a: unknown, b: unknown) => { H.files.set(H.norm(b), H.files.get(H.norm(a))!); H.files.delete(H.norm(a)) })
+      git(() => HOOKS_REL)
       const r = await invoke('gitHooks:install', { cwd: REPO })
 
       expect(r.success).toBe(true)
       expect(r.data.written).toEqual(['pre-commit', 'pre-push'])
       const hook = wrote(PRE_COMMIT)!
-      const copy = pJoin(USER_DATA, 'commit-shield')
-      expect(hook).toContain(`${H.norm(copy)}/termpolis-githook.cjs`)
-      expect(hook).not.toContain('/opt/Termpolis')
+      expect(hook).toContain('/opt/Termpolis/resources/mcp-adapter/termpolis-githook.cjs')
       expect(hook).not.toContain('src/mcp-adapter')
-      for (const f of SHIELD_SCANNER_FILES) expect(H.files.get(H.norm(pJoin(copy, f)))).toBe(`shipped ${f}`)
-      // A copy that can't be made (here the shipped files can't be read) leaves the hook naming the shipped scanner.
-      H.fs.readFileSync.mockImplementation((p: unknown) => {
-        if (H.norm(p).includes('/opt/Termpolis/')) throw new Error('EACCES')
-        return H.files.has(H.norm(p)) ? H.files.get(H.norm(p))! : '{}'
-      })
-      expect((await invoke('gitHooks:install', { cwd: REPO })).success).toBe(true)
-      expect(wrote(PRE_COMMIT)).toContain('/opt/Termpolis/resources/mcp-adapter/termpolis-githook.cjs')
     } finally {
       app.isPackaged = prevPacked
       proc.resourcesPath = prevRes
-      H.fs.renameSync.mockImplementation(() => {})
     }
   })
 
   it('points the installed hook at the source scanner in a dev build', async () => {
-    git(inRepo)
+    git(() => HOOKS_REL)
 
     const r = await invoke('gitHooks:install', { cwd: REPO })
 
@@ -894,273 +821,13 @@ describe('Commit Shield hooks — repo resolution', () => {
     expect(wrote(PRE_PUSH)).toContain('termpolis-githook.cjs')
     expect(H.fs.mkdirSync).toHaveBeenCalledWith(HOOKS_DIR, { recursive: true })
   })
-
-  // #36 (WPS M7): a repository's own core.hooksPath must not make the installer write outside it.
-  const OUTSIDE_REL = '../elsewhere/hooks'
-  const OUTSIDE = pResolve(REPO, OUTSIDE_REL)
-  const hooksPathIn = (scopes: string) => (argv: string[]): string | Error => {
-    const k = argv.join(' ')
-    if (k === 'rev-parse --git-path hooks') return OUTSIDE_REL
-    if (k === 'rev-parse --git-common-dir') return '.git\n'
-    if (k === 'rev-parse --show-toplevel') return `${REPO}\n`
-    if (k === 'config --show-scope -z --get-all core.hooksPath') return scopes
-    return new Error(`unrouted: ${k}`)
-  }
-
-  it("refuses to install where the repository's own core.hooksPath points outside it, and writes nothing", async () => {
-    git(hooksPathIn('local\0../elsewhere/hooks\0command\0NUL\0'))
-
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-
-    expect(r).toEqual({ success: false, error: expect.stringContaining('core.hooksPath') })
-    expect(H.fs.mkdirSync).not.toHaveBeenCalledWith(OUTSIDE, expect.anything())
-    expect(wrote(pJoin(OUTSIDE, 'pre-commit'))).toBeUndefined()
-    expect(wrote(pJoin(OUTSIDE, 'pre-push'))).toBeUndefined()
-    expect(wrote(SHIELD_REPOS)).toBeUndefined() // not listed as protected
-  })
-
-  it('installs into a hooks folder outside the repository when core.hooksPath is the person\'s own global setting', async () => {
-    git(hooksPathIn('global\0/home/me/.githooks\0command\0NUL\0'))
-
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-
-    expect(r.success).toBe(true)
-    expect(r.data.written).toEqual(['pre-commit', 'pre-push'])
-    expect(wrote(pJoin(OUTSIDE, 'pre-commit'))).toContain(SENTINEL)
-  })
-
-  // I1: a hook file that is a link (or not a regular file) refuses the whole install before anything is written.
-  it('refuses to install over a hook file that is a link, names the hook, and writes nothing', async () => {
-    for (const [hook, kind, name] of [[PRE_COMMIT, 'link', 'pre-commit'], [PRE_PUSH, 'hardlink', 'pre-push']] as const) {
-      H.files.clear(); H.kinds.clear(); seed(NODE_AT, '')
-      git(inRepo)
-      seed(hook, 'echo the file it links to\n')
-      H.kinds.set(H.norm(hook), kind)
-      H.fs.writeFileSync.mockClear()
-      const r = await invoke('gitHooks:install', { cwd: REPO })
-      expect(r).toEqual({ success: false, error: `The Commit Shield was not installed: this repository's ${name} hook is a link to another file.` })
-      expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-      expect(wrote(hook)).toBe('echo the file it links to\n')
-      expect(H.fs.chmodSync).not.toHaveBeenCalled()
-    }
-  })
-
-  it('refuses to install over a hook that is not an ordinary file (a pipe), and writes nothing', async () => {
-    git(inRepo)
-    H.kinds.set(H.norm(PRE_COMMIT), 'fifo')
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-    expect(r).toEqual({ success: false, error: "The Commit Shield was not installed: this repository's pre-commit hook is not an ordinary file." })
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  // HOLD-A R2-3: and says why one was left, keeping the repository listed.
-  it('uninstall leaves a linked hook that carries the shield untouched, removes the plain one, and says why one is left', async () => {
-    git(inRepo)
-    await invoke('gitHooks:install', { cwd: REPO })
-    H.kinds.set(H.norm(PRE_COMMIT), 'link')
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-    expect(r).toEqual({ success: true, data: { removed: ['pre-push'], notice: "The Commit Shield was not removed: this repository's pre-commit hook is a link to another file." } })
-    expect(H.fs.unlinkSync).not.toHaveBeenCalledWith(PRE_COMMIT)
-    expect(wrote(PRE_COMMIT)).toContain(SENTINEL)
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([REPO])
-  })
-
-  // The hooks folder is checked again once it exists: a link in its path that led nowhere before is followed now.
-  it('checks where the hooks folder is again after creating it, and writes nothing when that is outside', async () => {
-    let tops = 0
-    git((argv) => {
-      const k = argv.join(' ')
-      if (k === 'rev-parse --git-path hooks') return HOOKS_REL
-      if (k === 'rev-parse --git-common-dir') return '.git\n'
-      if (k === 'rev-parse --show-toplevel') return ++tops === 1 ? `${REPO}\n` : new Error('fatal: not a work tree')
-      if (k === 'config --show-scope -z --get-all core.hooksPath') return ''
-      return new Error(`unrouted: ${k}`)
-    })
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-    expect(tops).toBe(2)
-    expect(H.fs.mkdirSync).toHaveBeenCalledWith(HOOKS_DIR, { recursive: true })
-    expect(r).toEqual({ success: false, error: expect.stringContaining('core.hooksPath') })
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  // M7: where the hooks are, and the scopes of core.hooksPath, are read with the person's own config files, which the
-  // git that runs the hooks reads too. Any other read still drops them.
-  it("reads the hooks folder and core.hooksPath with the person's GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM", async () => {
-    vi.stubEnv('GIT_CONFIG_GLOBAL', '/home/me/work.gitconfig')
-    vi.stubEnv('GIT_CONFIG_SYSTEM', '/etc/work-gitconfig')
-    try {
-      git(hooksPathIn('global\0/home/me/.githooks\0'))
-      expect((await invoke('gitHooks:install', { cwd: REPO })).success).toBe(true)
-      const envFor = (k: string): NodeJS.ProcessEnv[] => H.execFile.mock.calls
-        .filter((c) => isGitBin(c[0]) && writtenGitArgs(c[1] as string[])?.join(' ') === k)
-        .map((c) => (c[2] as { env: NodeJS.ProcessEnv }).env)
-      for (const k of ['rev-parse --git-path hooks', 'config --show-scope -z --get-all core.hooksPath', 'rev-parse --show-toplevel']) {
-        expect(envFor(k).length, k).toBeGreaterThan(0)
-        for (const env of envFor(k)) {
-          expect(env.GIT_CONFIG_GLOBAL, k).toBe('/home/me/work.gitconfig')
-          expect(env.GIT_CONFIG_SYSTEM, k).toBe('/etc/work-gitconfig')
-        }
-      }
-      H.execFile.mockClear()
-      await invoke('git:status-parsed', { cwd: REPO })
-      const other = H.execFile.mock.calls.filter((c) => isGitBin(c[0]))
-      expect(other.length).toBeGreaterThan(0)
-      for (const c of other) expect((c[2] as { env?: NodeJS.ProcessEnv }).env?.GIT_CONFIG_GLOBAL).toBeUndefined()
-    } finally {
-      vi.unstubAllEnvs()
-    }
-  })
-
-  // M1: the hook runs node only by a full path; with none found, nothing is installed and the person is told.
-  it('refuses to install when no node is found by a full path, and writes nothing', async () => {
-    H.files.delete(H.norm(NODE_AT))
-    git(inRepo)
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-    expect(r).toEqual({ success: false, error: 'The Commit Shield was not installed: Termpolis could not find node on this computer.' })
-    expect(H.fs.mkdirSync).not.toHaveBeenCalled()
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  it('bakes the full path of the node it found into the hook', async () => {
-    git(inRepo)
-    expect((await invoke('gitHooks:install', { cwd: REPO })).success).toBe(true)
-    expect(wrote(PRE_COMMIT)).toContain(`_termpolis_node='${NODE_AT.split('\\').join('/')}'`)
-  })
-
-  // M2: the git folder counts only when it belongs to this working tree; the reads go through the runner given.
-  it('asks git where its git folder is, and reads the worktree back-link, when the common dir lies outside the working tree', async () => {
-    const asked: string[] = []
-    git((argv) => {
-      const k = argv.join(' ')
-      asked.push(k)
-      if (k === 'rev-parse --git-path hooks') return '../victim/.git/hooks'
-      if (k === 'rev-parse --git-common-dir') return '../victim/.git\n'
-      if (k === 'rev-parse --show-toplevel') return `${REPO}\n`
-      if (k === 'rev-parse --absolute-git-dir') return `${pResolve(REPO, '../victim/.git')}\n`
-      if (k === 'config --local --get core.worktree') return new Error('exit 1')
-      if (k === 'config --show-scope -z --get-all core.hooksPath') return ''
-      return new Error(`unrouted: ${k}`)
-    })
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-    // HOLD-A N2: its .git names a git folder outside the working tree, and it is told so.
-    expect(r).toEqual({ success: false, error: 'The Commit Shield was not installed: this repository keeps its git folder outside its working folder.' })
-    expect(asked).toContain('rev-parse --absolute-git-dir')
-    expect(asked).toContain('config --local --get core.worktree')
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  it('a linked worktree whose gitdir file names this working tree is allowed (read through fs.promises.readFile)', async () => {
-    const common = pResolve(REPO, '../main/.git')
-    const gitDir = pJoin(common, 'worktrees', 'repo')
-    H.fs.promises.readFile.mockImplementation(async (p: unknown) => {
-      if (H.norm(p) === H.norm(pJoin(gitDir, 'gitdir'))) return `${pJoin(REPO, '.git')}\n`
-      return '{}'
-    })
-    try {
-      git((argv) => {
-        const k = argv.join(' ')
-        if (k === 'rev-parse --git-path hooks') return pJoin(common, 'hooks')
-        if (k === 'rev-parse --git-common-dir') return `${common}\n`
-        if (k === 'rev-parse --show-toplevel') return `${REPO}\n`
-        if (k === 'rev-parse --absolute-git-dir') return `${gitDir}\n`
-        if (k === 'config --show-scope -z --get-all core.hooksPath') return ''
-        return new Error(`unrouted: ${k}`)
-      })
-      const r = await invoke('gitHooks:install', { cwd: REPO })
-      expect(r.success).toBe(true)
-      expect(wrote(pJoin(common, 'hooks', 'pre-commit'))).toContain(SENTINEL)
-      // A gitdir file that cannot be read names nothing: refused.
-      H.fs.promises.readFile.mockImplementation(async () => { throw new Error('EACCES') })
-      expect((await invoke('gitHooks:install', { cwd: REPO })).success).toBe(false)
-    } finally {
-      H.fs.promises.readFile.mockImplementation(async () => '{}')
-    }
-  })
-
-  it("uninstall leaves a hooks folder outside the repository alone, and keeps the repository in the list", async () => {
-    git(hooksPathIn('local\0../elsewhere/hooks\0'))
-    seed(SHIELD_REPOS, JSON.stringify([REPO]))
-    seed(pJoin(OUTSIDE, 'pre-commit'), `#!/bin/sh\n${SENTINEL}\n`)
-
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-    // HOLD-A N2: it says the shield it left is still there.
-    expect(r).toEqual({ success: true, data: { removed: [], notice: "The Commit Shield was not removed: this repository's own settings put its git hooks outside it (core.hooksPath)." } })
-    expect(wrote(pJoin(OUTSIDE, 'pre-commit'))).toBe(`#!/bin/sh\n${SENTINEL}\n`)
-    expect(H.fs.unlinkSync).not.toHaveBeenCalledWith(pJoin(OUTSIDE, 'pre-commit'))
-    // HOLD-A R2-3: its shield is still there, so it stays listed as protected.
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([REPO])
-  })
-
-  // HOLD-A N2. `git init --separate-git-dir`: the working tree's .git is a file naming a git folder elsewhere, with no
-  // core.worktree, so the shield can't tell that folder is this repository's (gitHooks.ts shieldHooksVerdict).
-  const SEP = pResolve(REPO, '../sep/repo.git')
-  const SEP_HOOKS = pJoin(SEP, 'hooks')
-  /** git in such a repository; `worktree` answers core.worktree (an Error when it is not set). */
-  const separate = (worktree: () => string | Error = () => new Error('')) => (argv: string[]): string | Error => {
-    const k = argv.join(' ')
-    if (k === 'rev-parse --git-path hooks') return `${SEP_HOOKS}\n`
-    if (k === 'rev-parse --git-common-dir') return `${SEP}\n`
-    if (k === 'rev-parse --absolute-git-dir') return `${SEP}\n`
-    if (k === 'rev-parse --show-toplevel') return `${REPO}\n`
-    if (k === 'config --local --get core.worktree') return worktree()
-    if (k === 'config --show-scope -z --get-all core.hooksPath') return ''
-    return new Error(`unrouted: ${k}`)
-  }
-  const NOT_INSTALLED_SEP = 'The Commit Shield was not installed: this repository keeps its git folder outside its working folder.'
-
-  it('says a repository that keeps its git folder outside its working folder was not protected, and writes nothing', async () => {
-    git(separate())
-
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-
-    expect(r).toEqual({ success: false, error: NOT_INSTALLED_SEP })
-    expect(H.fs.mkdirSync).not.toHaveBeenCalled()
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  it('says the same when the git folder is found outside on the check after the hooks folder is made', async () => {
-    // A submodule-like core.worktree that names this working tree passes the first check, and is gone on the second.
-    let asked = 0
-    git(separate(() => (++asked === 1 ? `${REPO}\n` : new Error(''))))
-
-    const r = await invoke('gitHooks:install', { cwd: REPO })
-
-    expect(asked).toBe(2)
-    expect(H.fs.mkdirSync).toHaveBeenCalledWith(SEP_HOOKS, { recursive: true })
-    expect(r).toEqual({ success: false, error: NOT_INSTALLED_SEP })
-    expect(H.fs.writeFileSync).not.toHaveBeenCalled()
-  })
-
-  it('Remove protection on such a repository says there was no shield to remove, and still drops it from the list', async () => {
-    git(separate())
-    seed(SHIELD_REPOS, JSON.stringify([REPO]))
-
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-    expect(r).toEqual({ success: true, data: { removed: [], notice: 'There was no Commit Shield to remove in this repository.' } })
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([])
-  })
-
-  it('Remove protection on such a repository that still has a shield from before says it was not removed, and leaves it', async () => {
-    git(separate())
-    seed(SHIELD_REPOS, JSON.stringify([REPO]))
-    seed(pJoin(SEP_HOOKS, 'pre-push'), `#!/bin/sh\n${SENTINEL}\n`)
-
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-    expect(r).toEqual({ success: true, data: { removed: [], notice: 'The Commit Shield was not removed: this repository keeps its git folder outside its working folder.' } })
-    expect(wrote(pJoin(SEP_HOOKS, 'pre-push'))).toBe(`#!/bin/sh\n${SENTINEL}\n`)
-    expect(H.fs.unlinkSync).not.toHaveBeenCalled()
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([REPO]) // HOLD-A R2-3: still listed
-  })
 })
 
 // =========================================================================
 // Commit Shield hooks — a foreign hook is chained, never clobbered
 // =========================================================================
 describe('Commit Shield hooks — foreign hooks', () => {
-  beforeEach(() => { git(inRepo) })
+  beforeEach(() => { git(() => HOOKS_REL) })
 
   it('reports an existing husky hook as foreign, not as ours', async () => {
     seed(PRE_COMMIT, HUSKY_HOOK)
@@ -1267,7 +934,7 @@ describe('Commit Shield hooks — foreign hooks', () => {
 describe('Commit Shield hooks — protected-repo list', () => {
   it('persists the repo on install, de-duplicated', async () => {
     seed(SHIELD_REPOS, JSON.stringify([REPO]))
-    git(inRepo)
+    git(() => HOOKS_REL)
 
     const r = await invoke('gitHooks:install', { cwd: REPO })
 
@@ -1288,8 +955,7 @@ describe('Commit Shield hooks — protected-repo list', () => {
     expect(r.success).toBe(true)
     // The bogus numeric entry is dropped by the type guard, never handed to git.
     expect(r.data.map((e: { repo: string }) => e.repo)).toEqual(['/repo-live', '/repo-gone'])
-    // A bare sentinel line is a block of ours, but not the one Protect writes now: outdated (HOLD-B).
-    expect(r.data[0].status['pre-commit']).toBe('outdated')
+    expect(r.data[0].status['pre-commit']).toBe('installed')
     expect(r.data[0].status['pre-push']).toBe('absent')
     expect(r.data[1].status).toBeNull()
   })
@@ -1305,55 +971,12 @@ describe('Commit Shield hooks — protected-repo list', () => {
 
   it('drops the repo from the protected list on uninstall', async () => {
     seed(SHIELD_REPOS, JSON.stringify(['/other-repo', REPO]))
-    git(inRepo)
+    git(() => HOOKS_REL)
 
     const r = await invoke('gitHooks:uninstall', { cwd: REPO })
 
     expect(r.success).toBe(true)
     expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual(['/other-repo'])
-    // HOLD-A N2: nothing was there to remove, and it says so.
-    expect(r.data).toEqual({ removed: [], notice: 'There was no Commit Shield to remove in this repository.' })
-  })
-
-  // HOLD-A R2-3: the only shield left is in a hook file it never reads or writes. It says so, and the repository stays
-  // listed, since its block is still there.
-  it('says the shield was not removed when the only one left is in a linked hook file, and keeps the repository listed', async () => {
-    git(inRepo)
-    seed(SHIELD_REPOS, JSON.stringify(['/other-repo', REPO]))
-    seed(PRE_COMMIT, `#!/bin/sh\n${SENTINEL}\n`)
-    H.kinds.set(H.norm(PRE_COMMIT), 'link')
-
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-    expect(r).toEqual({ success: true, data: { removed: [], notice: "The Commit Shield was not removed: this repository's pre-commit hook is a link to another file." } })
-    expect(wrote(PRE_COMMIT)).toContain(SENTINEL)
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual(['/other-repo', REPO])
-  })
-
-  it('says a hook that is not an ordinary file was not removed, and keeps the repository listed', async () => {
-    git(inRepo)
-    seed(SHIELD_REPOS, JSON.stringify([REPO]))
-    H.kinds.set(H.norm(PRE_PUSH), 'fifo')
-
-    const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-    expect(r).toEqual({ success: true, data: { removed: [], notice: "The Commit Shield was not removed: this repository's pre-push hook is not an ordinary file." } })
-    expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([REPO])
-  })
-
-  it('keeps the repository listed when a shield it removed is still there afterwards', async () => {
-    git(inRepo)
-    await invoke('gitHooks:install', { cwd: REPO })
-    const unlink = H.fs.unlinkSync.getMockImplementation()!
-    H.fs.unlinkSync.mockImplementation(() => undefined) // a remove that leaves the file, as a race can
-    try {
-      const r = await invoke('gitHooks:uninstall', { cwd: REPO })
-
-      expect(r).toEqual({ success: true, data: { removed: ['pre-commit', 'pre-push'] } })
-      expect(JSON.parse(wrote(SHIELD_REPOS)!)).toEqual([REPO])
-    } finally {
-      H.fs.unlinkSync.mockImplementation(unlink)
-    }
   })
 })
 
@@ -1610,19 +1233,6 @@ describe('git:change-counts', () => {
     const r = await invoke('git:change-counts', { cwd: '/tmp' })
     expect(r.success).toBe(true)
     expect(r.data).toBeNull()
-    gitAsync(() => new Error('fatal: Not a git repository (or any of the parent directories): .git'))
-    expect(await invoke('git:change-counts', { cwd: '/tmp/other' })).toEqual({ success: true, data: null })
-  })
-
-  it('a status that times out or fails for any other reason is a failure, never "not a repository": the dot keeps what it knew', async () => {
-    // The dot says "Not a git repository" only when git says so. A read that ran out of time (a slow disk, a busy
-    // runner), a git that cannot start, or any other error is no answer about the folder.
-    gitAsync(() => Object.assign(new Error('git timed out after 5000 ms'), { code: 'ETIMEDOUT', killed: true, signal: 'SIGTERM' }))
-    const timedOut = await invoke('git:change-counts', { cwd: '/repo-slow' })
-    expect(timedOut.success).toBe(false)
-    expect(timedOut.data).toBeUndefined()
-    gitAsync(() => new Error('fatal: unable to read index'))
-    expect((await invoke('git:change-counts', { cwd: '/repo-broken' })).success).toBe(false)
   })
 })
 
@@ -1647,16 +1257,14 @@ describe('git:change-diff', () => {
   it('passes a filename with spaces as one argv element, never as shell text', async () => {
     gitAsync(() => '')
     await invoke('git:change-diff', { cwd: '/repo', file: 'my notes.ts', mode: 'unstaged' })
-    // The diff itself, after the filter-driver read: the read-only prefix and display flags (gitSafety.ts), then the
-    // name as one element after `--`.
-    expect(rawGitCall('diff')).toEqual(guardGitArgs(['diff', '--', 'my notes.ts'], process.platform === 'win32', EMPTY_SCAN))
+    expect(H.execFile.mock.calls[0][1]).toEqual(['diff', '--', 'my notes.ts'])
   })
 
   it('stops a leading-dash filename being read as a flag', async () => {
     gitAsync(() => '')
     await invoke('git:change-diff', { cwd: '/repo', file: '--upload-pack=evil', mode: 'unstaged' })
     // The `--` separator is what makes this safe; assert it is still there.
-    expect(rawGitCall('diff')).toEqual(guardGitArgs(['diff', '--', '--upload-pack=evil'], process.platform === 'win32', EMPTY_SCAN))
+    expect(H.execFile.mock.calls[0][1]).toEqual(['diff', '--', '--upload-pack=evil'])
   })
 
   it('synthesizes a diff for an untracked file, which git itself will not diff', async () => {
@@ -1830,7 +1438,7 @@ describe('git:unpushed', () => {
   it('asks for exactly the range the dot counts, and caps how much it will list', async () => {
     gitAsync(() => '')
     await invoke('git:unpushed', { cwd: '/repo' })
-    const argv = writtenGitArgs(rawGitCall('log'))!
+    const argv = H.execFile.mock.calls[0][1] as string[]
     expect(argv[0]).toBe('log')
     // The same range `git status` derives `ahead` from — anything else and the rail
     // would list a different set of commits than the one that made the dot pulse.

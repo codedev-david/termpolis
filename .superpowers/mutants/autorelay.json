@@ -1,0 +1,1022 @@
+[
+ {
+  "id": "ar-typing-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.io.now() - d.keyAt() < TYPING_QUIET_MS",
+  "replace": "d.io.now() - d.keyAt() < 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-typing-draft",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.draft().replace(CONTROL, '').trim() !== ''\n}",
+  "replace": "false\n}",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-control-strip",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "replace(CONTROL, '')",
+  "replace": "replace(/$^/, '')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ],
+  "occurrence": 1
+ },
+ {
+  "id": "ar-unknown-clean",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe || !probe.known || !probe.sessionId",
+  "replace": "!probe || !probe.sessionId",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-session-clean",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe || !probe.known || !probe.sessionId",
+  "replace": "!probe || !probe.known",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-live",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "probe.live.length > 0",
+  "replace": "probe.live.length > 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-queued",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "probe.queued > 0",
+  "replace": "probe.queued > 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-turn",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe.turnEnded || probe.busy",
+  "replace": "probe.busy",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-busy",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!probe.turnEnded || probe.busy",
+  "replace": "!probe.turnEnded",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-stop",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (stop()) return null\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-limit",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (d.io.now() >= until) return null",
+  "replace": "if (false) return null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-show-waiting",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (show) d.view({ phase: 'waiting', why })",
+  "replace": "void show",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-key",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.cancelled() || d.keyAt() !== keyAtStart",
+  "replace": "d.cancelled()",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-notnow",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "d.cancelled() || d.keyAt() !== keyAtStart",
+  "replace": "d.keyAt() !== keyAtStart",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-recheck",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!again.why) { probe = again.probe; break }",
+  "replace": "{ probe = again.probe; break }",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-countdown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "      if (!d.countdown) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-countdown-s",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "export const COUNTDOWN_S = 10",
+  "replace": "export const COUNTDOWN_S = 9",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-shorten-on-retry",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "prep.reason === 'too-long' && !d.resume",
+  "replace": "prep.reason === 'too-long'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-no-shorten",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "prep.reason === 'too-long' && !d.resume",
+  "replace": "false",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-settle-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "const idle = await waitClean(d, SETTLE_WAIT_MS, typed, !!d.resume)",
+  "replace": "const idle = await waitClean(d, SETTLE_WAIT_MS, () => false, !!d.resume)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-bg-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (typed()) return true\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-bg-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p.known ? p.busy : null\n  }\n  const res",
+  "replace": "return p.busy\n  }\n  const res",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-failed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'failed')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-refused",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'refused')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-drop-notquit",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, 'not-quit')",
+  "replace": "void 0",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (last.state === 'unknown') break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-keep",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "))) ?? last",
+  "replace": "))) ?? { state: 'unknown' as const }",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-reason",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "await dropPending(d, `receipt-${last.state}`)",
+  "replace": "await dropPending(d, 'receipt')",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-receipt-resume",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "Retry starts a fresh one from the same note (${id}).`, resume)",
+  "replace": "Retry starts a fresh one from the same note (${id}).`, null)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-owned",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (running.has(terminalId)) return busy\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cancel-clears",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "    if (out === 'cancelled') show(id, null)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-clear-running",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES",
+  "replace": "true || (v && FINAL_PHASES",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cancel-norun",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (running.has(terminalId)) cancels.add(terminalId)",
+  "replace": "  cancels.add(terminalId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-cpr",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "[?>]?[\\d;]*[cRn]",
+  "replace": "[?>]?[\\d;]*[cn]",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-setting-default",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "localStorage.getItem(AUTO_RELAY_KEY) !== 'off'",
+  "replace": "localStorage.getItem(AUTO_RELAY_KEY) === 'on'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-setting-write",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "on ? 'on' : 'off'",
+  "replace": "on ? 'on' : 'no'",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-goback-typed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (d.keyAt() !== fromKey || d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "replace": "if (d.draft().replace(CONTROL, '').trim() !== '') return true",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-goback-unknown",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "return p && p.known ? p.busy : null",
+  "replace": "return p ? p.busy : null",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-not-ready-api",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!api.relayReady || !api.relayBusy || ",
+  "replace": "!api.relayBusy || ",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-not-ready-family",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "  if (!d.family) {\n",
+  "replace": "  if (false) {\n",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-ready",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "if (!ready || !ready.ok) {",
+  "replace": "if (!ready) {",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-guard",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))",
+  "replace": "!running.has(terminalId)",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-notready",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['done', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-done",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'failed', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-failed",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'back'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-final-back",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "new Set(['not-ready', 'done', 'failed', 'back'])",
+  "replace": "new Set(['not-ready', 'done', 'failed'])",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts"
+  ]
+ },
+ {
+  "id": "ar-x-red-prefix",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "// The views a run ends on. Once one is shown the run types nothing more, so its \u00d7 clears it even in the moment before\n// the run has returned (a not-ready check that needs no await shows and returns within one click).\nconst FINAL_PHASES: ReadonlySet<RelayView['phase']> = new Set(['not-ready', 'done', 'failed', 'back'])\n\n/** Clears the badge (its \u00d7), unless a relay is running there and has not yet shown how it ended. */\nexport function clearRelayView(terminalId: string): void {\n  const v = views.get(terminalId)\n  if (!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))) show(terminalId, null)\n}",
+  "replace": "/** Clears the badge (its \u00d7), unless a relay is running there. */\nexport function clearRelayView(terminalId: string): void {\n  if (!running.has(terminalId)) show(terminalId, null)\n}",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts",
+   "-t",
+   "clears a view the run ended on"
+  ]
+ },
+ {
+  "id": "rb-notnow-waiting",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "phase === 'waiting' || phase === 'countdown'",
+  "replace": "phase === 'countdown'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-close-back",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": " || phase === 'back'",
+  "replace": "",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-close-notready",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "!view || phase === 'not-ready' || ",
+  "replace": "!view || ",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-retry-from",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "failed && failed.from === 'relay' && (",
+  "replace": "failed && (",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-tone",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "failed || phase === 'not-ready' ? ",
+  "replace": "failed ? ",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onNotNow()",
+  "replace": "onNotNow()",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-retry",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onRetry(",
+  "replace": "onRetry(",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-back",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onGoBack(",
+  "replace": "onGoBack(",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-stop-dismiss",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "e.stopPropagation(); onDismiss()",
+  "replace": "onDismiss()",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-phase-off",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "phase ?? 'off'",
+  "replace": "phase ?? 'none'",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-offered",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": "if (!view && !offeredOff) return null",
+  "replace": "if (!view) return null",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rb-resume-failed",
+  "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
+  "find": ": failed?.resume ?? null",
+  "replace": ": null",
+  "tests": [
+   "tests/components/RelayBadge.test.tsx"
+  ]
+ },
+ {
+  "id": "rl-busy-unknown",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "(await read(io.backgroundWork)) !== false",
+  "replace": "(await read(io.backgroundWork)) === true",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-dialog-break",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "      if (await dialogShown()) break\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-shell-alone",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "(await read(io.shellAlone)) === true",
+  "replace": "(await read(io.shellAlone)) !== false",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-esc",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  io.write(ESC)\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-dialog-wait",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "if (!exited && !(await dialogShown()))",
+  "replace": "if (!exited)",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-mark",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (mark === null) return { started: false",
+  "replace": "  if (false) return { started: false",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-aborted",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "    if (io.aborted?.()) return { started: false, reason: 'The fresh session was cancelled",
+  "replace": "    if (false) return { started: false, reason: 'The fresh session was cancelled",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-id-end",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "[0-9a-f]{6}(?![0-9a-f])",
+  "replace": "[0-9a-f]{6}\\b",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "rl-session-id",
+  "file": "src/renderer/src/lib/relay.ts",
+  "find": "  if (!SESSION_ID.test(oldSessionId)) return ''\n",
+  "replace": "",
+  "tests": [
+   "tests/renderer/relay.test.ts",
+   "tests/renderer/relayRealClaude.test.ts"
+  ]
+ },
+ {
+  "id": "tp-compact-reset",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      if (p.afterCompact) relayDismissedPctRef.current = 0\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-band-equal",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "p.savingPct <= relayDismissedPctRef.current",
+  "replace": "p.savingPct < relayDismissedPctRef.current",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-done-reset",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      relayDismissedPctRef.current = 0\n      setReroute(null)",
+  "replace": "      setReroute(null)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-cancel-keeps",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "        if (savingPct !== undefined) relayDismissedPctRef.current = Math.max(relayDismissedPctRef.current, savingPct)\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-conductor",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isSwarm",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-swarm",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": " || info?.isConductor || info?.isSwarm",
+  "replace": " || info?.isConductor",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-auto-off",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (autoRelayOn()) runRelay(savingPct, true, null)",
+  "replace": "runRelay(savingPct, true, null)",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-close-keeps",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "    if (!view) relayDismissedPctRef.current = Math.max(",
+  "replace": "    if (false) relayDismissedPctRef.current = Math.max(",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-key-cancels",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "      if (isUserKey(data)) noteRelayKey(terminalId)\n",
+  "replace": "",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "tp-not-claude",
+  "file": "src/renderer/src/components/TerminalPane/TerminalPane.tsx",
+  "find": "if (relayLaunch() === undefined || ",
+  "replace": "if (",
+  "tests": [
+   "tests/components/TerminalPane.test.tsx",
+   "-t",
+   "fresh session|relay|Not now|never asked|background work|band|Retry|depth offer"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-any",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    if (typeof transcriptPath === 'string' && transcriptPath.length < 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-pa-tp-unpaned",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.terminalId = terminalId\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  }\n  return args",
+  "replace": "    args.terminalId = terminalId\n  }\n  if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n  return args",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "  if ((source || 'startup') !== 'startup') return args\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-source-default",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "(source || 'startup') !== 'startup'",
+  "replace": "source !== 'startup'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof terminalId === 'string' && /^[\\w-]{1,128}$/.test(terminalId) && typeof nonce",
+  "replace": "typeof terminalId === 'string' && typeof nonce",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[A-Za-z0-9]{16,65}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-chars",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "/^[A-Za-z0-9]{16,64}$/.test(nonce)",
+  "replace": "/^[^ ]{16,64}$/.test(nonce)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-nonce-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.relayNonce = nonce\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    args.terminalId = terminalId\n    args.relayNonce = nonce\n",
+  "replace": "    args.relayNonce = nonce\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-regex",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "typeof sessionId === 'string' && /^[\\w-]{1,128}$/.test(sessionId)",
+  "replace": "typeof sessionId === 'string'",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-sid-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      args.sessionId = sessionId\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-drop",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-len",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "replace": "      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4097) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-ss-tp-nosid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "      args.sessionId = sessionId\n      if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n    }\n",
+  "replace": "      args.sessionId = sessionId\n    }\n    if (typeof transcriptPath === 'string' && transcriptPath.length <= 4096) args.transcriptPath = transcriptPath\n",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-source",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, undefined, process.env, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, {}, hook.session_id, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-sid",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-ss-old",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "sessionStartArgs(cwd, hook.source, process.env, hook.session_id, hook.transcript_path)",
+  "replace": "{ cwd, limit: LIMIT, source: 'session-start' }",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-tp",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, process.env)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-pa-env",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "promptArgs(cwd, query, hook.session_id, process.env, hook.transcript_path)",
+  "replace": "promptArgs(cwd, query, hook.session_id, {}, hook.transcript_path)",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "    process.stdout.write(buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart'))\n",
+  "replace": "",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-main-deliver-event",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "buildOutput(primer, onPrompt ? 'UserPromptSubmit' : 'SessionStart')",
+  "replace": "buildOutput(primer, 'UserPromptSubmit')",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ },
+ {
+  "id": "hk-export",
+  "file": "src/mcp-adapter/memory-primer-hook.cjs",
+  "find": "shouldPrime, sessionStartArgs, parseHookInput",
+  "replace": "shouldPrime, parseHookInput",
+  "tests": [
+   "tests/electron/relayPrimerDelivery.test.ts",
+   "tests/electron/relayHookMain.test.ts",
+   "tests/electron/memoryPrimerHook.test.ts"
+  ]
+ }
+]
