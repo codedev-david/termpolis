@@ -237,6 +237,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
               dt.eidle = Math.round(e.idle)
               dt.eact = Math.round(e.active)
               dt.hcpu = Math.round((c.user + c.system) / 1000)
+              const ct = process.cpuUsage()
+              dt.hcpuT = Math.round((ct.user + ct.system) / 1000) // (a) A/B: this host's total CPU since it started, ms
               const tot = s.tot - of6s0.s.tot
               dt.sysbusy = tot > 0 ? Math.round(1000 * (1 - (s.idle - of6s0.s.idle) / tot)) : -1
               dt.syswin = Math.round(tot / Math.max(1, s.n))

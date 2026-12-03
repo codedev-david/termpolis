@@ -511,7 +511,8 @@ function baseName(p: string): string {
   return String(p).split(/[\/]/).pop() ?? ''
 }
 function of6NoteSpawn(what: string, child: ChildProcess | undefined, s0: number): void {
-  const rec = { kind: 'of6s', role: hostRole ?? 'none', sq: ++of6SpawnSeq, what, pid: child?.pid ?? -1, s0, s1: Date.now(), asksIn: of6AsksIn }
+  const cu = process.cpuUsage()
+  const rec = { kind: 'of6s', role: hostRole ?? 'none', sq: ++of6SpawnSeq, what, pid: child?.pid ?? -1, s0, s1: Date.now(), asksIn: of6AsksIn, cpuT: Math.round((cu.user + cu.system) / 1000) }
   of6Post(rec)
   child?.once?.('exit', () => of6Post({ kind: 'of6s', role: rec.role, sq: rec.sq, ph: 'exit', pid: rec.pid, t: Date.now() }))
 }
