@@ -12,6 +12,7 @@ import { join, sep } from 'path'
 import {
   scopedRecursiveWatch,
   openScopedGitWatch,
+  GIT_WATCH_TAG,
   scopedTriggerWatch,
   GIT_DIR_SKIP,
   TRIGGER_SKIP_NAMES,
@@ -1018,6 +1019,28 @@ describe('defaults (the real async readdir and lstat)', () => {
 })
 
 describe('openScopedGitWatch', () => {
+  it('tags every OS handle it opens, recursive or not, and only those (the e2e seam)', async () => {
+    const handles: object[] = []
+    const fsWatch: ScopedFsWatchFn = () => { const h = { close() {} }; handles.push(h); return h }
+    const other = fsWatch('/repo', {}, () => {})
+    const flat = openScopedGitWatch(fsWatch, join('/repo', 'x'), { recursive: false }, () => {})
+    const deep = openScopedGitWatch(fsWatch, '/repo', { recursive: true }, () => {}, undefined,
+      { listDirs: async () => ['src'], statDir: async (p) => p, yieldToLoop: async () => {} })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(handles.length, 'the root, x, and the scoped root and src').toBeGreaterThanOrEqual(4)
+    const tags = handles.map((h) => (h as Record<symbol, unknown>)[GIT_WATCH_TAG])
+    expect(tags).toEqual([undefined, ...handles.slice(1).map(() => true)])
+    expect(GIT_WATCH_TAG).toBe(Symbol.for('termpolis.gitWatch'))
+    void other; flat.close(); deep.close()
+  })
+
+  it('a handle that cannot take the tag is still returned, untagged (the e2e seam never breaks a watch)', () => {
+    const frozen = Object.freeze({ close() {} })
+    const h = openScopedGitWatch(() => frozen, join('/repo', 'x'), { recursive: false }, () => {})
+    expect(h).toBe(frozen)
+    expect((h as unknown as Record<symbol, unknown>)[GIT_WATCH_TAG]).toBeUndefined()
+  })
+
   function gitWorld() {
     const opened: Array<{ path: string; opts: { recursive?: boolean; persistent?: boolean }; listener: Listener }> = []
     const fsWatch: ScopedFsWatchFn = (p, o, l) => { opened.push({ path: p, opts: o, listener: l }); return { close() {} } }
