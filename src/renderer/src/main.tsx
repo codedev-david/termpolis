@@ -14,7 +14,8 @@ import { ErrorBoundary } from './components/ErrorBoundary/ErrorBoundary'
 import App from './App'
 import { seedAutoDefault } from './lib/autoModel'
 import { applyRouterSettings } from './lib/messageRoute'
-import { warmHardwareWebgl } from './lib/webglSupport'
+import { anyWebglAnswer, warmHardwareWebgl } from './lib/webglSupport'
+import { exposesWorldProbe } from './lib/testAgents'
 // Vite's `?worker` suffix bundles the probe as its own worker file, as monaco-bootstrap.ts does for Monaco's.
 import WebglProbeWorker from './lib/webglProbe.worker?worker'
 
@@ -55,4 +56,8 @@ function startApp(): void {
   // The terminals' GPU check, asked once at start in a worker, off this thread: on this thread it froze the page for
   // seconds whenever the GPU was busy (lib/webglSupport.ts).
   warmHardwareWebgl(WebglProbeWorker as unknown as new () => Worker)
+  // E2E only: the World's WebGL answer and when it came, so a test can wait for it (world-platform, OF-8).
+  if (exposesWorldProbe()) {
+    (window as unknown as { __termpolis_webgl_answer?: typeof anyWebglAnswer }).__termpolis_webgl_answer = anyWebglAnswer
+  }
 }

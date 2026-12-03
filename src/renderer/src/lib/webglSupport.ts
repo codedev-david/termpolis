@@ -47,6 +47,8 @@
 let known: boolean | null = null
 /** Whether the page can make any WebGL context at all (the World's 3D map): null until the worker answers. */
 let anyKnown: boolean | null = null
+/** When the World's answer came (performance.now(), ms since the page started): null until it does. */
+let anyAt: number | null = null
 let lossWatched = false
 let ProbeWorker: (new () => Worker) | null = null
 /**
@@ -141,6 +143,7 @@ function stopAsking(): void {
 export function forgetHardwareWebgl(): void {
   known = null
   anyKnown = null
+  anyAt = null
   stopAsking()
   if (watchers.size > 0 || waiters.length > 0 || anyWatchers.size > 0) startAsking()
 }
@@ -188,6 +191,7 @@ function settleHardware(renderer: string | null, why?: string): void {
 /** The World's answer: kept and given to everyone waiting for it. */
 function settleAny(any: boolean): void {
   anyKnown = any
+  anyAt = performance.now()
   for (const watcher of [...anyWatchers]) {
     try { watcher(any) } catch { /* one watcher's failure is its own */ }
   }
@@ -276,6 +280,14 @@ export function anyWebglNow(): boolean | null {
   if (anyKnown !== null || !ProbeWorker) return anyKnown
   startAsking()
   return anyKnown
+}
+
+/**
+ * E2E only (OF-8, exposed as window.__termpolis_webgl_answer by main.tsx under the World probe flag): the World's
+ * answer for this generation and when it came, in ms since the page started; both null while it is asked.
+ */
+export function anyWebglAnswer(): { any: boolean | null; atMs: number | null } {
+  return { any: anyKnown, atMs: anyAt }
 }
 
 /** Whether the page asks in its probe worker (the app), so nothing on the page need make a context to ask. */
