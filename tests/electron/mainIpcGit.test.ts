@@ -2008,16 +2008,12 @@ describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
       .map((c, i) => ({ path: H.norm(c[0]), close: results[i].value.close }))
       .filter((w) => w.path === root || w.path === `${root}/.git`)
   }
-  /** Let every timer main set run (a release that waits for a grace period, then closes on later turns). */
+  /** Run `fn`, then wait (real time: main's module has timers of its own that fake timers would catch) past
+   *  any grace period main keeps a released root's handles open for, and the turns it closes them on. */
   async function settle(fn: () => Promise<unknown>): Promise<void> {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] })
-    try {
-      await fn()
-      await vi.advanceTimersByTimeAsync(10_000)
-      await vi.runAllTimersAsync()
-    } finally {
-      vi.useRealTimers()
-    }
+    await fn()
+    await new Promise<void>((r) => setTimeout(r, 2400))
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r))
   }
 
   it('a watch still resolving, its unwatch, then the next watch leave ONE ref: the last unwatch closes every handle exactly once', async () => {
@@ -2034,25 +2030,17 @@ describe('git:watch / git:unwatch ordering (GITUNWATCH)', () => {
     expect(opened.map((w) => w.close.mock.calls.length), 'every handle opened is closed exactly once').toEqual(opened.map(() => 1))
   })
 
-  it('git:unwatch closes no OS handle while it runs: the handles close later, one per event-loop turn', async () => {
+  it('git:unwatch closes no OS handle while it runs: the handles close later (one per turn: gitWatcherRelease.test.ts)', async () => {
     // On macOS each close waits on the main thread for fseventsd (GITUNWATCH: 10-36 ms per pane remount).
     gitAsync((argv) => (argv[0] === 'rev-parse' ? '/no-block\n' : ''))
     H.fs.watch.mockClear()
     await invoke('git:watch', { cwd: '/no-block' })
     const opened = handlesOf('/no-block')
     expect(opened).toHaveLength(2)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] })
-    try {
-      await invoke('git:unwatch', { cwd: '/no-block' })
-      expect(opened.map((w) => w.close.mock.calls.length), 'nothing closed inside the handler').toEqual([0, 0])
-      await vi.advanceTimersByTimeAsync(2000)
-      await vi.advanceTimersToNextTimerAsync()
-      expect(opened.reduce((n, w) => n + w.close.mock.calls.length, 0), 'one close on the first turn').toBe(1)
-      await vi.runAllTimersAsync()
-      expect(opened.map((w) => w.close.mock.calls.length)).toEqual([1, 1])
-    } finally {
-      vi.useRealTimers()
-    }
+    await invoke('git:unwatch', { cwd: '/no-block' })
+    expect(opened.map((w) => w.close.mock.calls.length), 'nothing closed inside the handler').toEqual([0, 0])
+    await settle(async () => {})
+    expect(opened.map((w) => w.close.mock.calls.length), 'closed later, each exactly once').toEqual([1, 1])
   })
 
   it('two watches of one cwd hold two refs: the first unwatch closes nothing, the second closes every handle once', async () => {
