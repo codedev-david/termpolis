@@ -1,0 +1,123 @@
+[
+  {
+    "id": "focusOnly-never",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-never-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "false",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-any-type",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "(String(data).length === 0 || FOCUS_ONLY.test(String(data)))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-empty-counted-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (FOCUS_ONLY.test(data))",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-is-writeEnds-null-tm",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "writeEnds(data) === null",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "focusOnly-unanchored",
+    "file": "src/main/shellLine.ts",
+    "find": "typeof data === 'string' && (data.length === 0 || FOCUS_ONLY.test(data))",
+    "replace": "typeof data === 'string' && (data.length === 0 || /\u001b\\[[IO]/.test(data))",
+    "tests": [
+      "tests/electron/switchLineHeld.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-gone",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "note-guard-inverted",
+    "file": "src/main/terminalManager.ts",
+    "find": "  if (focusOnly(data)) return\n",
+    "replace": "  if (!focusOnly(data)) return\n",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "write-site-no-data",
+    "file": "src/main/terminalManager.ts",
+    "find": "  noteTerminalWritten(id, data)\n  if (!own)",
+    "replace": "  noteTerminalWritten(id, undefined)\n  if (!own)",
+    "tests": [
+      "tests/electron/terminalManager.test.ts"
+    ]
+  },
+  {
+    "id": "host-site-no-data",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "  else noteTerminalWritten(id, undefined)\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  },
+  {
+    "id": "host-site-gone",
+    "file": "src/main/index.ts",
+    "find": "  else noteTerminalWritten(id, data)\n",
+    "replace": "\n",
+    "tests": [
+      "tests/electron/cov-main-index.test.ts",
+      "-t",
+      "the direct typing line, main side"
+    ]
+  }
+]
