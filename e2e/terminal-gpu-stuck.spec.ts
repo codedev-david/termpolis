@@ -9,6 +9,10 @@
  * Split View switch mounts every terminal pane again, on the same shell). Each key is timed from the moment it was
  * sent (its event's timeStamp, which a frozen page does not move) to its echo on the terminal's line, and the p95
  * must stay within world-view.spec.ts's typing bound.
+ *
+ * Each run also logs every key as one KEYS line (keyDump below), so a slow key can be read from a CI log: when it was
+ * sent, taken and echoed, when Split View was clicked, and the page's long tasks. It only reads clocks the test
+ * already handles and a passive long-task observer: no frame loop, no extra timer, and the keys go out as before.
  */
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { quitApp, ensureE2eBuild } from './helpers/launch'
@@ -48,8 +52,43 @@ test.afterAll(async () => {
   removeDirs([userDataDir, project])
 })
 
-type Echo = { down: number[]; echo: number[]; keys: string; done: boolean }
+type Echo = {
+  down: number[]; taken: number[]; echo: number[]; keys: string; done: boolean
+  /** performance.now() when the typing began and when Split View was clicked (NaN until then); the long tasks seen. */
+  t0: number; remountAt: number; long: Array<[number, number]>; observer?: PerformanceObserver
+}
 type EchoWin = Win & { __typeEcho?: Echo; __termpolis_terminal_lines?: () => string[] }
+
+/**
+ * The dump: per key (in the order of `keys`) when it was sent (`down`, its event's timeStamp), taken (`taken`, the
+ * listener ran) and echoed (`echo`, null if never), all on the page's performance.now() clock; plus the Split View
+ * click (`remountAt`), the terminal renderer at the end, and the page's long tasks since `t0` as [start, duration].
+ */
+type KeyDump = {
+  v: 1; why: string; budgetMs: number; keys: string; t0: number; remountAt: number | null; renderer: 'webgl' | 'dom'
+  down: number[]; taken: number[]; echo: Array<number | null>; long: Array<[number, number]>
+}
+/** The prefix of the dump's console line; the rest of the line is the KeyDump as JSON. */
+const KEY_DUMP_PREFIX = '[typing while the probe is pending] KEYS '
+
+/** Reads the page's record once (no timer, no frame loop) and logs it as one KEYS line. */
+async function keyDump(why: string): Promise<void> {
+  const d = await page.evaluate(() => {
+    const s = (window as unknown as EchoWin).__typeEcho
+    if (!s) return null
+    for (const e of s.observer?.takeRecords() ?? []) s.long.push([e.startTime, e.duration])
+    const r1 = (x: number): number => Math.round(x * 10) / 10
+    return {
+      keys: s.keys, t0: r1(s.t0), remountAt: Number.isNaN(s.remountAt) ? null : r1(s.remountAt),
+      renderer: (document.querySelector('.xterm .xterm-screen canvas') ? 'webgl' : 'dom') as 'webgl' | 'dom',
+      down: s.down.map(r1), taken: s.taken.map(r1), echo: s.echo.map((t) => (Number.isNaN(t) ? null : r1(t))),
+      long: s.long.filter(([start, dur]) => start + dur >= s.t0).map(([start, dur]) => [r1(start), r1(dur)] as [number, number]),
+    }
+  }).catch(() => null)
+  if (!d) return
+  const dump: KeyDump = { v: 1, why, budgetMs: P95_BUDGET_MS, ...d }
+  console.log(KEY_DUMP_PREFIX + JSON.stringify(dump))
+}
 
 test('a terminal pane mounted while the probe is pending takes typing within the typing bound', async () => {
   test.setTimeout(150_000)
@@ -67,12 +106,18 @@ test('a terminal pane mounted while the probe is pending takes typing within the
   // last line stamps each key once the letters typed up to it end the line (the prompt never ends in a letter).
   await page.evaluate(() => {
     const w = window as unknown as EchoWin
-    const s: Echo = { down: [], echo: [], keys: '', done: false }
+    const s: Echo = { down: [], taken: [], echo: [], keys: '', done: false, t0: performance.now(), remountAt: Number.NaN, long: [] }
     w.__typeEcho = s
+    // Passive: the browser hands over the long tasks it times anyway; keyDump reads them back once.
+    try {
+      s.observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) s.long.push([e.startTime, e.duration]) })
+      s.observer.observe({ type: 'longtask', buffered: true })
+    } catch { /* no long-task timing here: the dump's long is [] */ }
     window.addEventListener('keydown', (e) => {
       if (!/^[a-z]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return
       if (!(e.target instanceof Element) || !e.target.closest('.xterm')) return
       s.down.push(e.timeStamp)
+      s.taken.push(performance.now())
       s.echo.push(Number.NaN)
       s.keys += e.key
     }, true)
@@ -96,7 +141,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     sent.push(page.keyboard.press(KEYS[i]))
     if (i === REMOUNT_AFTER - 1) {
       // Split View mounts every terminal pane afresh, on the same shell; clicked from the page so the focus stays put.
-      await page.evaluate(() => { setTimeout(() => document.querySelector<HTMLElement>('button[title="Split View"]')?.click(), 0) })
+      await page.evaluate(() => {
+        setTimeout(() => {
+          const s = (window as unknown as EchoWin).__typeEcho
+          if (s) s.remountAt = performance.now()
+          document.querySelector<HTMLElement>('button[title="Split View"]')?.click()
+        }, 0)
+      })
     }
     await new Promise((resolve) => setTimeout(resolve, KEY_GAP_MS))
   }
@@ -105,11 +156,13 @@ test('a terminal pane mounted while the probe is pending takes typing within the
     const s = (window as unknown as EchoWin).__typeEcho!
     return s.echo.filter((t) => Number.isNaN(t)).length
   }), { timeout: 60_000, message: 'every key that reached the terminal shows on its line' }).toBe(0)
+    .catch(async (err: unknown) => { await keyDump('unechoed'); throw err })
   const r = await page.evaluate(() => {
     const s = (window as unknown as EchoWin).__typeEcho!
     s.done = true
     return { down: s.down.slice(), echo: s.echo.slice(), keys: s.keys }
   })
+  await keyDump('done')
   await page.keyboard.press('Enter')
   await page.evaluate(() => { document.querySelector<HTMLElement>('button[title="Tab View"]')?.click() })
 
