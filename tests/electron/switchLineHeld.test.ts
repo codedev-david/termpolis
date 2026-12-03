@@ -2,7 +2,7 @@
 // but the switch made to each terminal; accountSwitch.ts lineHeld reads it with what the shell printed after it.
 import { describe, it, expect, beforeEach } from 'vitest'
 import { LINE_HELD_WHY, lineHeld, type SwitchIO } from '../../src/main/accountSwitch'
-import { forgetForeignWrites, lastForeignWrite, noteForeignWrite, setLineOutputEnd, writeEnds } from '../../src/main/shellLine'
+import { focusOnly, forgetForeignWrites, lastForeignWrite, noteForeignWrite, setLineOutputEnd, writeEnds } from '../../src/main/shellLine'
 
 const E = '\x1b'
 const REPORT = `${E}]7;file://host/tmp${E}\\`
@@ -168,6 +168,41 @@ describe('shellLine: the last write to each terminal but a switch\'s', () => {
     expect(writeEnds(`${E}[?1;2c`)).toBeNull()
     expect(writeEnds('ls')).toBe(false)
     expect(writeEnds('ls\r')).toBe(true)
+  })
+
+  // OF-6: what a launch's wait for its prompt leaves uncounted (terminalManager.ts noteTerminalWritten). Only nothing and focus reports
+  // alone: anything that can reach the shell's line needs a new prompt after it. Answer-shaped writes count: none reaches the two
+  // counting places since TERMQUERY (pinned by terminalManagerAnswers, ptyHostAnswers and TerminalPane's swallow test), so there one is
+  // a key or a paste.
+  it('focusOnly: only nothing and focus reports alone are left uncounted; every write that can reach the line is counted', () => {
+    expect(focusOnly('')).toBe(true)
+    expect(focusOnly(`${E}[I`)).toBe(true)
+    expect(focusOnly(`${E}[O`)).toBe(true)
+    expect(focusOnly(`${E}[O${E}[I${E}[O`)).toBe(true)
+    // A report with text in the same chunk, either side.
+    expect(focusOnly(`${E}[Ols`)).toBe(false)
+    expect(focusOnly(`x${E}[I`)).toBe(false)
+    // An ESC [ cut off from its letter, or a letter alone.
+    expect(focusOnly(`${E}[`)).toBe(false)
+    expect(focusOnly('O')).toBe(false)
+    // The launch's own Enter, and a key.
+    expect(focusOnly('\r')).toBe(false)
+    expect(focusOnly('\x03')).toBe(false)
+    // A bracketed paste.
+    expect(focusOnly(`${E}[200~echo hi${E}[201~`)).toBe(false)
+    // Answer-shaped: Shift+F3 (xterm sends ESC [ 1 ; 2 R, a cursor report's shape), a device answer, an OSC colour reply; alone and
+    // with text. writeEnds calls the first no input; here they count.
+    expect(writeEnds(`${E}[1;2R`)).toBeNull()
+    expect(focusOnly(`${E}[1;2R`)).toBe(false)
+    expect(focusOnly(`${E}[?1;2c`)).toBe(false)
+    expect(focusOnly(`${E}]11;rgb:0000/0000/0000${E}\\`)).toBe(false)
+    expect(focusOnly(`${E}[1;12Rls`)).toBe(false)
+    expect(focusOnly(`${E}[O${E}[1;2R`)).toBe(false)
+    // Not a string: counted, whatever it is.
+    expect(focusOnly(undefined)).toBe(false)
+    expect(focusOnly(null)).toBe(false)
+    expect(focusOnly(42)).toBe(false)
+    expect(focusOnly([`${E}[O`])).toBe(false)
   })
 
   it('stamps 0 where the output\'s end can\'t be read: any output is after it', () => {
