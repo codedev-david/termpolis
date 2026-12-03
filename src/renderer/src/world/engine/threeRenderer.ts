@@ -591,11 +591,12 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
   let software = readSoftware()
   /**
    * Drawn in software: the fence put in after the last frame drawn (signalled once the GPU has finished drawing it),
-   * when it was put in, whether the loop slept since that frame (fenceSlept: the fence's wait is then the sleep's, not
-   * the frame's), and the looping motions' pace (softwareLoopPace of the frames' costs: the time they wait from one
-   * frame to the next, and whether they are held). A context with no fences (WebGL 1) keeps LOOP_PACE. A settled buffer
-   * fit puts one in too, so the frame after it waits for the GPU to finish the new buffer rather than blocking the page
-   * on it (that frame is a change's, drawn once the fence signals, and its own fence sets the pace again).
+   * when it was put in, whether it timed something other than that frame (fenceSlept: the loop slept since, so its
+   * wait is the sleep's, or a settled buffer fit put it in), and the looping motions' pace (softwareLoopPace of the
+   * frames' costs: the time they wait from one frame to the next, and whether they are held). A context with no fences
+   * (WebGL 1) keeps LOOP_PACE. A settled buffer fit puts one in too, so the frame after it waits for the GPU to finish
+   * the new buffer rather than blocking the page on it (that frame is a change's, drawn once the fence signals, and its
+   * own fence sets the pace again: the fit's timed the fit, not a frame, and sets nothing).
    */
   let fence: WebGLSync | null = null
   /** When the fence was put in (performance.now). */
@@ -830,9 +831,16 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
     // once (less than one dear frame's step of the turn), and quietly (drawing it out would take frames the hold is
     // there to save). With nothing else to draw, one frame shows where the turn stopped; a change's frames show it
     // anyway, and keep their settle frames.
+    // The frame that shows it finds the camera still (stillWatch keyed where it stopped): the step spent is the turn's,
+    // not a move of its own, so it brings no settle frames.
+    // No poseSet here, on purpose: it would be an equivalent mutant. All poseSet could change is whether ownerCheck
+    // calls the rig's taken (takeOver: stop(), then setMode('free') if not free). The turn was running, so it never
+    // ended (endTurn), so no flight was ever made (every flight ends it) and the rig is still in its first mode, free,
+    // with nothing to stop: taken changes nothing, and no test could tell the two apart.
     controls.removeEventListener('change', onControlChange)
     spendGlide()
     controls.addEventListener('change', onControlChange)
+    cameraMoved({ pos: camera.position, target: controls.target, turn: camera.quaternion, zoom: camera.zoom })
     if (loopOnly && !changed) {
       changed = true
       idleLeft = 1
@@ -3534,7 +3542,10 @@ function buildThreeRenderer(host: HTMLElement, opts: RendererOptions, undo: Arra
         // Drawn in software, the first frame into the new buffer would wait for the GPU process to make it, with the
         // frames it still has to draw, inside the page's own frame (150 to 190 ms on the Linux runners, right after the
         // fit's task): it waits for this fence instead, held back as any frame is while the GPU is busy (animate).
-        if (software) putFence()
+        if (software) {
+          putFence()
+          fenceSlept = true // it times the fit, not a frame: it sets no pace (lastDrawn)
+        }
       }
       arm('settle', () => {
         const [w, h] = size()
