@@ -611,6 +611,8 @@ if (parentPort) {
   const post = (m: ProcTreeMsg): void => parentPort.postMessage(m)
   parentPort.on('message', (e) => {
     const msg = e?.data
+    // OF6G (measure only, never for main): this host's OWN cpuUsage on request; nothing else is read.
+    if ((msg as unknown as { kind?: string })?.kind === 'of6gcpu') { try { const u = process.cpuUsage(); (parentPort as unknown as { postMessage(m: unknown): void }).postMessage({ kind: 'of6gcpu', role: process.argv.includes('--termpolis-proc-role=ask') ? 'ask' : 'background', user: u.user, system: u.system, rss: process.memoryUsage().rss }) } catch { /* measure only */ } return }
     const id = (msg as ProcRequest)?.id
     void handleProcMessage(msg, post)
       .then((res) => { if (res) parentPort.postMessage(res) })

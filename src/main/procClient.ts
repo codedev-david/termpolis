@@ -242,12 +242,46 @@ function onHostExit(ch: Channel, host: ProcTransport, code: number): void {
   ch.restartTimes.push(now)
 }
 
+// OF6G (measure only, never for main): every proc-channel message in each direction, by host, on main's clock, and each
+// host's own process.cpuUsage() on request (the probe's own messages are not logged). Identical in both arms.
+interface Of6gHost { post: (m: unknown) => void; dead: boolean; cpu: Array<(v: unknown) => void> }
+function of6gWrap(t: ProcTransport): void {
+  try {
+    const g = globalThis as unknown as { __of6g?: { hosts: Of6gHost[]; log: unknown[][] }; __of6gProbe?: () => Promise<unknown[]> }
+    const st = g.__of6g ?? (g.__of6g = { hosts: [], log: [] })
+    const now = (): number => Math.round(globalThis.performance.now() * 1000) / 1000
+    const post = t.postMessage.bind(t) as (m: unknown) => void
+    const h: Of6gHost = { post, dead: false, cpu: [] }
+    const idx = st.hosts.push(h) - 1
+    const rec = (dir: string, m: unknown): void => {
+      const x = m as { kind?: string; id?: number; opts?: { consoleList?: string } }
+      if (st.log.length < 5000) st.log.push([now(), dir, idx, x?.kind ?? '?', x?.opts?.consoleList ?? '', x?.id ?? -1])
+    }
+    t.postMessage = (m) => { rec('out', m); post(m) }
+    const on = t.onMessage.bind(t)
+    t.onMessage = (cb) => on((m) => {
+      if ((m as unknown as { kind?: string })?.kind === 'of6gcpu') { const w = h.cpu.shift(); if (w) w(m); return }
+      rec('in', m)
+      cb(m)
+    })
+    const onExit = t.onExit.bind(t)
+    t.onExit = (cb) => onExit((c) => { h.dead = true; rec('exit', { kind: 'exit' }); cb(c) })
+    g.__of6gProbe ??= () => Promise.all(st.hosts.map((x, i) => x.dead ? Promise.resolve<unknown>({ i, dead: true }) : new Promise<unknown>((res) => {
+      const w = (v: unknown): void => { clearTimeout(tm); res({ i, t: now(), ...(v as object) }) }
+      const tm = setTimeout(() => { const k = x.cpu.indexOf(w); if (k >= 0) x.cpu.splice(k, 1); res({ i, timeout: true }) }, 3000)
+      x.cpu.push(w)
+      try { x.post({ kind: 'of6gcpu' }) } catch { clearTimeout(tm); res({ i, error: true }) }
+    })))
+  } catch { /* measure only */ }
+}
+
 function ensureTransport(ch: Channel): ProcTransport | null {
   if (ch.disabled) return null
   if (ch.transport) return ch.transport
   if (!spawner) return null
   try {
     const t = spawner(ch.role)
+    of6gWrap(t)
     t.onMessage((msg) => {
       if (msg?.kind === 'tree') {
         if (typeof msg.id === 'number' && Number.isInteger(msg.pid) && msg.pid > 1) {
