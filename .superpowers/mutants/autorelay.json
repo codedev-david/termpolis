@@ -415,6 +415,17 @@
   ]
  },
  {
+  "id": "ar-x-red-prefix",
+  "file": "src/renderer/src/lib/autoRelay.ts",
+  "find": "// The views a run ends on. Once one is shown the run types nothing more, so its \u00d7 clears it even in the moment before\n// the run has returned (a not-ready check that needs no await shows and returns within one click).\nconst FINAL_PHASES: ReadonlySet<RelayView['phase']> = new Set(['not-ready', 'done', 'failed', 'back'])\n\n/** Clears the badge (its \u00d7), unless a relay is running there and has not yet shown how it ended. */\nexport function clearRelayView(terminalId: string): void {\n  const v = views.get(terminalId)\n  if (!running.has(terminalId) || (v && FINAL_PHASES.has(v.phase))) show(terminalId, null)\n}",
+  "replace": "/** Clears the badge (its \u00d7), unless a relay is running there. */\nexport function clearRelayView(terminalId: string): void {\n  if (!running.has(terminalId)) show(terminalId, null)\n}",
+  "tests": [
+   "tests/renderer/autoRelay.test.ts",
+   "-t",
+   "clears a view the run ended on"
+  ]
+ },
+ {
   "id": "rb-notnow-waiting",
   "file": "src/renderer/src/components/TerminalPane/RelayBadge.tsx",
   "find": "phase === 'waiting' || phase === 'countdown'",
