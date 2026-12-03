@@ -158,6 +158,8 @@ export interface ProcResult {
   stdout: string
   stderr: string
   error?: SerializedProcError
+  /** OF6-DIAG (never for main): the host's own times for this request. */
+  t?: Record<string, number>
 }
 
 /** Structured-clone-safe: an Error does not survive postMessage. */
@@ -219,6 +221,9 @@ export interface RunExecDeps {
   endTree?: typeof endProcessTree
   /** macOS and Linux, `tree` only: told the pid of the process group just spawned. */
   onGroup?: (pid: number) => void
+  /** OF6-DIAG (never for main) */
+  onSpawn?: (t0: number, t1: number) => void
+  onExit?: (t: number) => void
 }
 
 /** macOS and Linux: the process groups `tree` runs lead, while their request is unanswered. They are
@@ -410,7 +415,11 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
     }
     // With `tree` the timeout is this module's, so it ends the tree too; execFile's own would end the child only.
     // And spawnTree, not execFile, which drops `detached` (see spawnTree).
+    const of6s0 = Date.now()
     const child = tree ? spawnTree(bin, args, base, !isWin, answer, endLiveTree) : execFile(bin, args, { ...base, shell: false }, answer)
+    deps.onSpawn?.(of6s0, Date.now())
+    of6NoteSpawn(`${baseName(bin)} ${baseName(args[0] ?? '')}`, child, of6s0)
+    child.on('exit', () => deps.onExit?.(Date.now()))
     // macOS and Linux: should the group answer ESRCH while this child runs, it never was made, and the
     // signal goes to the child through its own handle (processTree's `leader`). Only until it exits: the
     // handle signals nobody once node has reaped it, and a group whose leader has exited may still be
@@ -438,9 +447,11 @@ export function runExec(bin: string, args: string[], opts: ProcOptions, signal?:
  *  login-shell PATH dump, and Windows `.cmd` shims which CreateProcess cannot launch directly. */
 export function runShell(cmd: string, opts: ProcOptions): Promise<RunOutcome> {
   return new Promise((resolve) => {
-    exec(cmd, baseOptions(opts), (err, stdout, stderr) => {
+    const of6s0 = Date.now()
+    const child = exec(cmd, baseOptions(opts), (err, stdout, stderr) => {
       resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(err ? { error: err } : {}) })
     })
+    of6NoteSpawn(`shell ${baseName(cmd.split(' ')[0] ?? '')}`, child, of6s0)
   })
 }
 
@@ -451,13 +462,39 @@ const inFlight = new Map<number, AbortController>()
  *  handleProcMessage). An ask it cannot serve from a kept helper runs the helper once, as runExec always did. */
 let consoleLists: ConsoleListServer | null = null
 function consoleListServer(): ConsoleListServer {
-  consoleLists ??= createConsoleListServer({ oneShot: (bin, args, opts) => runExec(bin, args, { ...opts, consoleList: undefined }) })
+  consoleLists ??= createConsoleListServer({
+    oneShot: (bin, args, opts) => runExec(bin, args, { ...opts, consoleList: undefined }),
+    // OF6E-DIAG arm A (never for main): each helper flush line, posted to main as it arrives (no answer waits for it).
+    of6OnW: (w) => { try { parentPort?.postMessage({ kind: 'of6w', ...w } as unknown as ProcTreeMsg) } catch { /* diag only */ } },
+    of6OnSpawn: (child, s0) => of6NoteSpawn('console-helper', child, s0),
+  })
   return consoleLists
 }
 
 /** This process's role once it booted as a forked host; null where it is only imported (main, the unit suite), which
  *  never serves a request from another process. */
 let hostRole: ProcHostRole | null = null
+/** OF6-DIAG (never for main): when this host was primed, and how many console asks it has had. */
+let of6PrimeAt = 0
+let of6Asks = 0
+
+// OF6G-DIAG (P5 PROCLAG, never for main): every process this host starts is posted to main at its spawn and again at
+// its exit, tagged with the host's role: what (program and first argument, file names only), pid, the spawn call's
+// start and end (a sync CreateProcess is s0 -> s1), and the asks in this host at the spawn. Set against the ask host's
+// ask windows, it shows whether any background spawn sits in an ask's path.
+let of6SpawnSeq = 0
+let of6AsksIn = 0
+function of6Post(o: Record<string, unknown>): void {
+  try { parentPort?.postMessage(o as unknown as ProcTreeMsg) } catch { /* diag only */ }
+}
+function baseName(p: string): string {
+  return String(p).split(/[\/]/).pop() ?? ''
+}
+function of6NoteSpawn(what: string, child: ChildProcess | undefined, s0: number): void {
+  const rec = { kind: 'of6s', role: hostRole ?? 'none', sq: ++of6SpawnSeq, what, pid: child?.pid ?? -1, s0, s1: Date.now(), asksIn: of6AsksIn }
+  of6Post(rec)
+  child?.once?.('exit', () => of6Post({ kind: 'of6s', role: rec.role, sq: rec.sq, ph: 'exit', pid: rec.pid, t: Date.now() }))
+}
 
 /** `post` carries the host's other messages to main: the process group of a `tree` run, once spawned. */
 export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTreeMsg) => void): Promise<ProcResult | null> {
@@ -471,26 +508,41 @@ export async function handleProcMessage(msg: ProcHostMessage, post?: (m: ProcTre
   if (hostRole !== null && procRouteOf(msg) !== hostRole) {
     return { kind: 'result', id: msg.id, ok: false, stdout: '', stderr: '', error: { message: `proc host: a request for the ${procRouteOf(msg)} host reached the ${hostRole} host` } }
   }
+  const t: Record<string, number> = { recv: Date.now(), inflight: inFlight.size }
   let run: Promise<RunOutcome>
   if (msg.kind === 'exec' && msg.opts?.consoleList === 'prime') {
+    of6PrimeAt = t.recv
     void consoleListServer().prime(msg.bin, msg.args, msg.opts)
     run = Promise.resolve({ stdout: '', stderr: '' })
   } else if (msg.kind === 'exec' && msg.opts?.consoleList === 'ask') {
-    run = consoleListServer().ask(msg.bin, msg.args, msg.opts)
+    // OF6-DIAG (never for main): the host-side gating numbers (RULING 2): recv -> done for an ask, its order on this host, the mode, time since the prime.
+    t.cl = 1
+    t.n = ++of6Asks
+    t.mode = ['persistent', 'spare', 'oneshot'].indexOf(consoleListServer().mode())
+    t.sincePrime = of6PrimeAt === 0 ? -1 : t.recv - of6PrimeAt
+    // OF6G-DIAG: the asks in this host, so each spawn record says whether it landed inside one.
+    of6AsksIn++
+    run = consoleListServer().ask(msg.bin, msg.args, msg.opts).finally(() => { of6AsksIn-- })
   } else if (msg.kind === 'exec') {
     // Every other exec, and 'once': the helper run once, as runExec runs anything.
     const ctl = new AbortController()
     inFlight.set(msg.id, ctl)
     const id = msg.id
     const onGroup = post ? (pid: number): void => post({ kind: 'tree', id, pid }) : undefined
-    run = runExec(msg.bin, msg.args, msg.opts, ctl.signal, onGroup ? { onGroup } : {}).finally(() => { inFlight.delete(id) })
+    const timing = { onSpawn: (a: number, b: number): void => { t.spawn0 = a; t.spawn1 = b }, onExit: (x: number): void => { t.exit = x } }
+    run = runExec(msg.bin, msg.args, msg.opts, ctl.signal, onGroup ? { onGroup, ...timing } : timing).finally(() => { inFlight.delete(id) })
   } else {
     run = runShell(msg.cmd, msg.opts)
   }
-  const { stdout, stderr, error } = await run
+  const out = await run
+  const { stdout, stderr, error } = out
+  t.done = Date.now()
+  // OF6C-DIAG (never for main): the console-list server's own split of this ask, prefixed s_.
+  const st = (out as unknown as { t?: Record<string, number> }).t
+  if (st) for (const [k, v] of Object.entries(st)) t['s_' + k] = v
   return error
-    ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error) }
-    : { kind: 'result', id: msg.id, ok: true, stdout, stderr }
+    ? { kind: 'result', id: msg.id, ok: false, stdout, stderr, error: serializeProcError(error), t }
+    : { kind: 'result', id: msg.id, ok: true, stdout, stderr, t }
 }
 
 /** The part of `process` the host's exit handling needs. */
@@ -593,6 +645,8 @@ if (parentPort) {
   // another process's, never main's). Inside this block, so main and the unit suite never run it.
   hostRole = procHostRoleFromArgv(process.argv)
   bootProcHostPriority(hostRole)
+  // OF6G-DIAG (never for main): the host is up and running JS; main stamps the arrival (the first-ask timeline).
+  of6Post({ kind: 'of6h', role: hostRole, t: Date.now() })
   // Every git this host starts skips git's OPTIONAL locks. `git status` otherwise takes .git/index.lock to refresh
   // the index, and the git dot polls status every few seconds: a person's own `git commit` or `git add` landing in
   // that window failed with "Unable to create '.git/index.lock': File exists" (the git-dot e2e hit it in CI on

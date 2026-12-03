@@ -24,6 +24,8 @@
 
 import { spawn as nodeSpawn, type ChildProcess } from 'child_process'
 import type { ProcOptions } from './procHost'
+import { cpus } from 'os'
+import { performance } from 'perf_hooks'
 
 export type ConsoleListMode = 'persistent' | 'spare' | 'oneshot'
 
@@ -48,6 +50,10 @@ export interface ConsoleListServerDeps {
   now?: () => number
   log?: (msg: string) => void
   mode?: Exclude<ConsoleListMode, 'oneshot'>
+  /** OF6E-DIAG arm A (never for main): the helper's flush line for an answer, when it arrives. */
+  of6OnW?: (w: Record<string, number>) => void
+  /** OF6F-DIAG (never for main): each kept helper spawned, with the time just before its spawn call. */
+  of6OnSpawn?: (child: ChildProcess, s0: number) => void
 }
 
 interface Helper {
@@ -61,11 +67,11 @@ interface Helper {
   /** Let go by this server (stdin ended or killed): its exit is no failure. */
   released: boolean
   gone: boolean
-  lines: Map<number, (line: { error?: string; self?: number; list?: unknown }) => void>
+  lines: Map<number, (line: { error?: string; self?: number; list?: unknown }, arr?: number, pre?: number) => void>
   onGone: Set<() => void>
 }
 
-interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void }
+interface Ask { bin: string; args: string[]; opts: ProcOptions; deadline: number; resolve: (o: ConsoleListOutcome) => void; t?: Record<string, number> }
 
 const failed = (message: string, extra: { killed?: boolean; signal?: string } = {}): ConsoleListOutcome =>
   ({ stdout: '', stderr: '', error: Object.assign(new Error(message), extra) })
@@ -127,12 +133,14 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   function start(bin: string, args: string[], opts: ProcOptions): Helper | null {
     if (disposed || mode === 'oneshot' || now() < nextStartAt) return null
     let child: ChildProcess
+    const of6s0 = Date.now()
     try {
       child = spawnFn(bin, [args[0], args[2]], { env: { ...(opts.env ?? process.env), [CONSOLE_LIST_SERVE_ENV]: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
     } catch {
       fail()
       return null
     }
+    deps.of6OnSpawn?.(child, of6s0)
     let readyRes!: (v: boolean) => void
     const h: Helper = {
       child, key: keyOf(bin, args), startedAt: now(), ready: false, answered: 0, released: false, gone: false,
@@ -144,13 +152,20 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     let buf = ''
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
+      const arr = Date.now()
       buf += chunk
       let i: number
       while ((i = buf.indexOf('\n')) >= 0) {
         const raw = buf.slice(0, i)
         buf = buf.slice(i + 1)
         let line: { ready?: boolean; seq?: number; error?: string; self?: number; list?: unknown }
+        const pre = Date.now()
         try { line = JSON.parse(raw) } catch { continue }
+        const wl = line as unknown as Record<string, number>
+        if (wl.w === 1 && typeof wl.seq === 'number') {
+          deps.of6OnW?.({ seq: wl.seq, hw: wl.hw, wl0: wl.wl0, wl1: wl.wl1, wq: wl.wq, pt: wl.pt, tk: wl.tk, warr: arr, wpre: pre })
+          continue
+        }
         if (line.ready === true && !h.ready) {
           h.ready = true
           clearTimeout(readyTimer)
@@ -158,7 +173,7 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
         } else if (typeof line.seq === 'number') {
           const cb = h.lines.get(line.seq)
           h.lines.delete(line.seq)
-          cb?.(line)
+          cb?.(line, arr, pre)
         }
       }
     })
@@ -189,6 +204,8 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
   async function serve(a: Ask): Promise<ConsoleListOutcome> {
     const pid = Number(a.args[1])
     const timeout = a.opts.timeout ?? 5_000
+    // OF6C-DIAG (never for main): serve = taken off the queue, ready = helper ready, written = line written, answer = its line read back.
+    const dt: Record<string, number> = (a.t = { serve: Date.now() })
     const h = helperFor(a.bin, a.args, a.opts)
     if (!h) return deps.oneShot(a.bin, a.args, a.opts)
     const t0 = now()
@@ -201,14 +218,44 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       if (ready === 'timeout') return failed(`console list timed out after ${timeout} ms`, { killed: true, signal: 'SIGTERM' })
       if (!ready) return failed('console-list helper exited before it was ready')
       const id = ++seq
+      dt.seq = id
+      // OF6E-DIAG arm A: host loop (ELU), host process CPU and whole-machine CPU over [written, answer]; no timer is armed.
+      let of6s0: { e: ReturnType<typeof performance.eventLoopUtilization>; c: NodeJS.CpuUsage; s: { idle: number; tot: number; n: number } } | undefined
       let onGone!: () => void
+      dt.ready = Date.now()
       const answer = new Promise<{ error?: string; self?: number; list?: unknown } | 'gone'>((r) => {
-        h.lines.set(id, r)
+        h.lines.set(id, (line, arr, pre) => {
+          dt.answer = Date.now()
+          if (arr !== undefined) { dt.arr = arr; dt.pre = pre as number }
+          const l = line as unknown as { hr?: number; hd?: number }
+          if (l.hr !== undefined) { dt.hr = l.hr; dt.hd = l.hd as number }
+          if (of6s0) {
+            try {
+              const e = performance.eventLoopUtilization(of6s0.e)
+              const c = process.cpuUsage(of6s0.c)
+              const s = of6Sys()
+              dt.eidle = Math.round(e.idle)
+              dt.eact = Math.round(e.active)
+              dt.hcpu = Math.round((c.user + c.system) / 1000)
+              const tot = s.tot - of6s0.s.tot
+              dt.sysbusy = tot > 0 ? Math.round(1000 * (1 - (s.idle - of6s0.s.idle) / tot)) : -1
+              dt.syswin = Math.round(tot / Math.max(1, s.n))
+              dt.sysn = s.n
+            } catch { dt.snaperr = 1 }
+            dt.snapc = Date.now() - dt.answer
+          }
+          r(line)
+        })
         onGone = () => r('gone')
         h.onGone.add(onGone)
       })
+      // OF6E-DIAG arm A: the window's start snapshot is taken BEFORE the write, so its cost lands in ready->written, not in the helper time.
+      const of6c0 = Date.now()
+      try { of6s0 = { e: performance.eventLoopUtilization(), c: process.cpuUsage(), s: of6Sys() } } catch { dt.snaperr = 1 }
+      dt.snap0 = Date.now() - of6c0
       try {
         h.child.stdin!.write(`${id} ${pid}\n`)
+        dt.written = Date.now()
       } catch {
         h.lines.delete(id)
         h.onGone.delete(onGone)
@@ -258,7 +305,7 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
     if (busy || queue.length === 0) return
     busy = true
     const a = queue.shift()!
-    void serve(a).then(a.resolve, (e) => a.resolve(failed(String((e as Error)?.message ?? e)))).finally(() => {
+    void serve(a).then((o) => a.resolve(a.t ? Object.assign(o, { t: a.t }) : o), (e) => a.resolve(failed(String((e as Error)?.message ?? e)))).finally(() => {
       busy = false
       pump()
     })
@@ -283,4 +330,17 @@ export function createConsoleListServer(deps: ConsoleListServerDeps): ConsoleLis
       if (helper) release(helper)
     },
   }
+}
+
+/** OF6E-DIAG arm A (never for main): summed CPU times over every logical CPU (ms). */
+function of6Sys(): { idle: number; tot: number; n: number } {
+  const cs = cpus()
+  let idle = 0
+  let tot = 0
+  for (const c of cs) {
+    const t = c.times
+    idle += t.idle
+    tot += t.user + t.nice + t.sys + t.idle + t.irq
+  }
+  return { idle, tot, n: cs.length }
 }
