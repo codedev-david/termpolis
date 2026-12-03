@@ -1,0 +1,12 @@
+[
+  {
+    "id": "load-hook-on-every-os",
+    "file": "src/main/index.ts",
+    "find": "if (process.platform === 'win32') {",
+    "replace": "if (true) {",
+    "occurrence": 2,
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  }
+]

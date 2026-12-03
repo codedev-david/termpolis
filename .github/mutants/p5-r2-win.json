@@ -1,0 +1,47 @@
+[
+  {
+    "id": "load-starts-no-ask-host",
+    "file": "src/main/index.ts",
+    "find": "        startProcAskHost()",
+    "replace": "        void 0",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  },
+  {
+    "id": "load-ask-host-after-prime",
+    "file": "src/main/index.ts",
+    "find": "        startProcAskHost()",
+    "replace": "        queueMicrotask(startProcAskHost)",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  },
+  {
+    "id": "load-no-prime",
+    "file": "src/main/index.ts",
+    "find": "void primeShellAlone().catch(() => { /* the first ask finds out */ })",
+    "replace": "void 0",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  },
+  {
+    "id": "load-prime-catch-dropped",
+    "file": "src/main/index.ts",
+    "find": "void primeShellAlone().catch(() => { /* the first ask finds out */ })",
+    "replace": "void primeShellAlone()",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  },
+  {
+    "id": "ask-host-at-boot",
+    "file": "src/main/index.ts",
+    "find": "mainWindow?.webContents?.once?.('did-finish-load'",
+    "replace": "startProcAskHost(); mainWindow?.webContents?.once?.('did-finish-load'",
+    "tests": [
+      "tests/electron/mainIndexBranchesA.test.ts"
+    ]
+  }
+]
