@@ -429,6 +429,11 @@ export function scopedTriggerWatch(
  *  `packed-refs`, MERGE/REBASE state, `modules/**`) stays subscribed. */
 export const GIT_DIR_SKIP: readonly string[] = ['objects', 'logs', 'worktrees']
 
+/** Set (true) on every OS handle opened for the git registry, by its call site (openScopedGitWatch). A test seam that
+ *  changes no behaviour: e2e/git-unwatch-block.spec.ts tells the registry's handles from other watches of the same
+ *  repository (the code-graph watch) by it, so "every handle was closed" is about this registry and nothing else. */
+export const GIT_WATCH_TAG: unique symbol = Symbol.for('termpolis.gitWatch')
+
 /**
  * Open a watch the way the git rail wants it: a recursive watch of a repository's working tree is scoped
  * (see above); a recursive watch of its `.git` directory is scoped to what matters inside it; anything
@@ -443,9 +448,14 @@ export function openScopedGitWatch(
   /** Hooks for tests (directory listing, lstat, yielding, case rule). */
   extra: ScopedWatchOptions = {},
 ): ScopedFsWatcher {
-  if (!opts.recursive) return fsWatch(target, opts, listener)
+  const tagged: ScopedFsWatchFn = (p, o, l) => {
+    const h = fsWatch(p, o, l)
+    try { Object.defineProperty(h, GIT_WATCH_TAG, { value: true }) } catch { /* a handle that takes no tag stays untagged */ }
+    return h
+  }
+  if (!opts.recursive) return tagged(target, opts, listener)
   const isGitDir = /(^|[\\/])\.git[\\/]?$/.test(target)
-  return scopedRecursiveWatch(fsWatch, target, listener, {
+  return scopedRecursiveWatch(tagged, target, listener, {
     ...extra,
     persistent: opts.persistent,
     skipNames: isGitDir ? GIT_DIR_SKIP : undefined,
