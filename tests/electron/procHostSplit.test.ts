@@ -15,8 +15,9 @@
 // ask host's lifecycle the same as the background host's (crash and restart, restart budget, quit); boot priorities.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { existsSync, readFileSync } from 'fs'
-import { join } from 'path'
+import { existsSync, readFileSync, readdirSync } from 'fs'
+import { join, relative, sep } from 'path'
+import ts from 'typescript'
 
 const H = vi.hoisted(() => ({ execFile: vi.fn(), exec: vi.fn(), spawn: vi.fn() }))
 vi.mock('child_process', () => ({
@@ -42,6 +43,7 @@ const srcText = (file: string): string => readFileSync(file, 'utf8').replace(/\r
 
 const NORMAL = 0
 const BELOW = 10
+const ABOVE = -7
 const BIN = '/app/Termpolis'
 const SCRIPT = '/app/resources/mcp-adapter/termpolis-console-list.cjs'
 const LIB = '/app/node_modules/node-pty/lib'
@@ -119,23 +121,25 @@ class FakeHelper extends EventEmitter {
   answer(list: number[]) { this.say({ seq: this.seq(), self: this.pid, list: [this.pid, ...list] }) }
 }
 
-describe('the host that serves console asks never changes its priority', () => {
+describe('the host that serves console asks sets its priority at boot and never again while it serves', () => {
   let helpers: FakeHelper[]
   let prio: Array<[number, number]>
   let id = 100
   const flush = async () => { for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0) }
 
-  /** The host as forked to serve console asks on Windows, booted with the priority calls counted. */
+  /** The host as forked to serve console asks on Windows, booted with the priority calls counted: its one boot call,
+   *  above normal on itself (P5 (a)), is checked, then cleared, so each test sees only the calls made while serving. */
   function askHostBooted(): void {
     __setHostPriorityDepsForTests({
-      os: { setPriority: (pid: number, p: number) => { prio.push([pid, p]) }, constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW, PRIORITY_NORMAL: NORMAL } } },
+      os: { setPriority: (pid: number, p: number) => { prio.push([pid, p]) }, constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW, PRIORITY_NORMAL: NORMAL, PRIORITY_ABOVE_NORMAL: ABOVE } } },
       env: {},
     } as Parameters<typeof __setHostPriorityDepsForTests>[0])
     // As procHost.ts's boot block boots it: its role from the argv procHostTransport forks it with, then its priority.
     // (At the red, d7bbc624, there was one proc host, booted lowered: __setProcHostLoweredForTests(true, 'win32').)
     const role = procHostRoleFromArgv(['Termpolis.exe', 'procHost.js', PROC_HOST_ASK_ARG])
     __setProcHostRoleForTests(role)
-    bootProcHostPriority(role)
+    bootProcHostPriority(role, { platform: 'win32' })
+    expect(prio, "the ask host's boot: one raise, on itself").toEqual([[0, ABOVE]])
     prio.length = 0
   }
 
@@ -201,7 +205,7 @@ describe('the route table: only the console-list helper goes to the ask host', (
   })
 
   it('is decided in one place, which a change to has to change this test too', () => {
-    // Anything routed to the ask host runs at normal priority ahead of every ask. A new value of `consoleList`, or a new
+    // Anything routed to the ask host runs above normal priority ahead of every ask. A new value of `consoleList`, or a new
     // reason to route there, must not slip in unnoticed.
     const src = srcText(join(__dirname, '../../src/main/procHost.ts'))
     expect(src).toContain("consoleList?: 'ask' | 'prime' | 'once'\n")
@@ -273,6 +277,83 @@ describe('each host runs only what is routed to it', () => {
     expect(H.execFile.mock.calls.map((c) => c[0])).toEqual(['git', BIN])
     // 'once' runs the helper once, never the kept helper.
     expect(H.spawn).not.toHaveBeenCalled()
+  })
+})
+
+// ---- the ask host stays short work -------------------------------------------------------------------------------
+
+/** Every object-literal property named `consoleList` in a source file that gives it a value other than `undefined`,
+ *  as `file:enclosing function`. Only such a request is routed to the ask host (procRouteOf). */
+function consoleListSetters(file: string, text: string): string[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  const found: string[] = []
+  const fnName = (n: ts.Node): string => {
+    for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+      if ((ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) && p.name) return p.name.getText()
+      if (ts.isVariableDeclaration(p)) return p.name.getText()
+    }
+    return '(top level)'
+  }
+  const visit = (n: ts.Node): void => {
+    if (ts.isShorthandPropertyAssignment(n) && n.name.text === 'consoleList') found.push(`${file}:${fnName(n)}`)
+    if (ts.isPropertyAssignment(n) && n.name.getText().replace(/['"]/g, '') === 'consoleList' && n.initializer.getText() !== 'undefined') found.push(`${file}:${fnName(n)}`)
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return found
+}
+
+function sourceFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) out.push(...sourceFiles(p))
+    else if (/\.tsx?$/.test(e.name) && !e.name.endsWith('.d.ts')) out.push(p)
+  }
+  return out
+}
+
+describe('the ask host stays short work: the console-list helper is all it ever runs (it runs above normal, P5 (a))', () => {
+  const SRC = join(__dirname, '../../src')
+
+  it('control: the finder sees a consoleList set by name or by shorthand, and skips one cleared to undefined', () => {
+    const text = [
+      "function a() { run({ consoleList: 'ask' }) }",
+      'const b = (consoleList) => run({ consoleList })',
+      'function c() { run({ ...o, consoleList: undefined }) }',
+    ].join('\n')
+    expect(consoleListSetters('x.ts', text)).toEqual(['x.ts:a', 'x.ts:b'])
+  })
+
+  it('one place in all of src asks for the ask host: shellAlone.ts runHelper, which runs the shipped helper script', () => {
+    const all = sourceFiles(SRC).flatMap((f) => consoleListSetters(relative(SRC, f).split(sep).join('/'), srcText(f)))
+    expect(all).toEqual(['main/shellAlone.ts:runHelper'])
+    const sa = srcText(join(SRC, 'main/shellAlone.ts'))
+    const at = sa.indexOf('function runHelper(')
+    expect(at).toBeGreaterThan(-1)
+    const fn = sa.slice(at, sa.indexOf('\n}\n', at))
+    // Node (Electron as node) on the helper script that prepareShellAlone found, with the pid to read: nothing else.
+    expect(fn).toContain('return execCaptureOffThread(process.execPath, [helper, String(pid), nodePtyLibDir()], {')
+  })
+
+  it('a request that is not the helper\'s never runs there: every kind of background work is refused and spawns nothing', async () => {
+    _resetProcHostForTests()
+    H.execFile.mockReset(); H.exec.mockReset(); H.spawn.mockReset()
+    __setProcHostRoleForTests('ask')
+    try {
+      const reqs: ProcRequest[] = [
+        BG_EXEC,
+        { ...BG_EXEC, id: 2, bin: process.execPath, args: ['-e', '1'] },
+        { ...BG_EXEC, id: 3, opts: { tree: true, timeout: 5_000 } },
+        { kind: 'shell', id: 4, cmd: 'where git', opts: {} },
+      ]
+      for (const r of reqs) expect((await handleProcMessage(r))?.ok).toBe(false)
+      expect(H.execFile).not.toHaveBeenCalled()
+      expect(H.exec).not.toHaveBeenCalled()
+      expect(H.spawn).not.toHaveBeenCalled()
+    } finally {
+      _resetProcHostForTests()
+    }
   })
 })
 
@@ -424,37 +505,82 @@ describe('the ask host lives and dies by the same rules as the background host',
 
 // ---- boot priorities -----------------------------------------------------------------------------------------------
 
-describe('boot: the background host lowers itself once, the ask host never changes its priority', () => {
+describe('boot: the background host lowers itself once, the ask host raises itself once (Windows)', () => {
   let prio: Array<[number, number]>
-  const boot = (role: ProcHostRole, env: NodeJS.ProcessEnv = {}) => {
+  let result: string
+  let warned: string[]
+  const boot = (role: ProcHostRole, env: NodeJS.ProcessEnv = {}, platform: NodeJS.Platform = 'win32', setPriority?: (pid: number, p: number) => void) => {
     prio = []
+    warned = []
     __setHostPriorityDepsForTests({
-      os: { setPriority: (pid: number, p: number) => { prio.push([pid, p]) }, constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW, PRIORITY_NORMAL: NORMAL } } },
+      os: {
+        setPriority: setPriority ?? ((pid: number, p: number) => { prio.push([pid, p]) }),
+        constants: { priority: { PRIORITY_BELOW_NORMAL: BELOW, PRIORITY_NORMAL: NORMAL, PRIORITY_ABOVE_NORMAL: ABOVE } },
+      },
       env,
     } as Parameters<typeof __setHostPriorityDepsForTests>[0])
-    bootProcHostPriority(role)
+    result = bootProcHostPriority(role, { platform, warn: (m) => { warned.push(m) } })
     return prio
   }
   afterEach(() => __setHostPriorityDepsForTests(null))
 
-  it('background: one call, on itself (pid 0), to below normal', () => {
-    expect(boot('background')).toEqual([[0, BELOW]])
+  it.each<[NodeJS.Platform]>([['win32'], ['linux'], ['darwin']])('background on %s: one call, on itself (pid 0), to below normal', (os) => {
+    expect(boot('background', {}, os)).toEqual([[0, BELOW]])
+    expect(result).toBe('lowered')
   })
-  it('ask: no call at all', () => {
-    expect(boot('ask')).toEqual([])
+  it('ask on Windows: one call, on itself (pid 0), to above normal, and nothing logged', () => {
+    expect(boot('ask')).toEqual([[0, ABOVE]])
+    expect(result).toBe('raised')
+    expect(warned).toEqual([])
   })
-  it.each([['1'], ['true'], ['proc'], ['memory, proc']])('TERMPOLIS_NO_HOST_PRIORITY=%s keeps the background host at normal', (v) => {
+  it.each<[NodeJS.Platform]>([['linux'], ['darwin']])('ask on %s: no call at all', (os) => {
+    expect(boot('ask', {}, os)).toEqual([])
+    expect(result).toBe('none')
+  })
+  it.each([['1'], ['true'], ['proc'], ['memory, proc']])('TERMPOLIS_NO_HOST_PRIORITY=%s keeps both hosts at normal, with nothing logged', (v) => {
     expect(boot('background', { TERMPOLIS_NO_HOST_PRIORITY: v })).toEqual([])
+    expect(boot('ask', { TERMPOLIS_NO_HOST_PRIORITY: v })).toEqual([])
+    expect(result).toBe('disabled')
+    expect(warned).toEqual([])
   })
-  it('a kill switch naming another host leaves the background host lowered', () => {
+  it('a kill switch naming another host leaves both hosts set', () => {
     expect(boot('background', { TERMPOLIS_NO_HOST_PRIORITY: 'memory' })).toEqual([[0, BELOW]])
+    expect(boot('ask', { TERMPOLIS_NO_HOST_PRIORITY: 'pty' })).toEqual([[0, ABOVE]])
   })
-  it('the proc hosts have no way left to raise themselves: the lane is gone', () => {
+  it('a raise the OS refuses is logged once and is not fatal: the ask host goes on at normal', () => {
+    expect(boot('ask', {}, 'win32', () => { throw new Error('EACCES') })).toEqual([])
+    expect(result).toBe('failed')
+    expect(warned).toEqual(['[proc host] the ask host could not raise its own priority; it goes on at normal'])
+  })
+  it('a raise that throws on its own, or a log that throws, still never stops the boot', () => {
+    expect(bootProcHostPriority('ask', { platform: 'win32', raise: () => { throw new Error('x') }, warn: () => { throw new Error('y') } })).toBe('failed')
+  })
+  it('a failed raise goes to console.warn when no log is given; an unsupported one is not logged', () => {
+    const w = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(bootProcHostPriority('ask', { platform: 'win32', raise: () => 'failed' })).toBe('failed')
+      expect(w).toHaveBeenCalledTimes(1)
+      expect(w.mock.calls[0][0]).toMatch(/ask host could not raise its own priority/)
+      expect(bootProcHostPriority('ask', { platform: 'win32', raise: () => 'unsupported' })).toBe('unsupported')
+      expect(w).toHaveBeenCalledTimes(1)
+    } finally {
+      w.mockRestore()
+    }
+  })
+  it('the ask host raises with the proc kill switch name, and the background host never raises', () => {
+    const calls: string[] = []
+    bootProcHostPriority('background', { platform: 'win32', lower: () => { calls.push('lower'); return 'lowered' }, raise: () => { calls.push('raise'); return 'raised' } })
+    bootProcHostPriority('ask', { platform: 'win32', lower: () => { calls.push('lower'); return 'lowered' }, raise: () => { calls.push('raise'); return 'raised' } })
+    expect(calls).toEqual(['lower', 'raise'])
+  })
+  it('the proc hosts set their priority only at boot: one lower, one raise, and the lane is gone', () => {
     const src = srcText(join(__dirname, '../../src/main/procHost.ts'))
-    expect(src).not.toMatch(/setLanePriority|raiseHostPriority|PRIORITY_NORMAL|procLane/)
+    expect(src).not.toMatch(/setLanePriority|PRIORITY_NORMAL|PRIORITY_ABOVE_NORMAL|procLane/)
     expect(existsSync(join(__dirname, '../../src/main/procLane.ts'))).toBe(false)
     // The boot block sets the role from argv and the priority from the role, and nothing else touches priority.
     expect(src).toContain('  hostRole = procHostRoleFromArgv(process.argv)\n  bootProcHostPriority(hostRole)\n')
     expect(src.match(/lowerHostPriority\(/g)).toHaveLength(1)
+    expect(src.match(/raiseHostPriority\(/g)).toHaveLength(1)
+    expect(src).toContain("raiseHostPriority({ host: 'proc' })")
   })
 })
