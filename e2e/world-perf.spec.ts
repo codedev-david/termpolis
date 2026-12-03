@@ -192,6 +192,16 @@ let userDataDir: string
 let bigDir: string
 let warmDir: string
 let coldFirstFrameMs: number | null = null
+/** OF-8 world-perf diag (never lands): when each open began, in the page's ms (performance.now()). */
+const openAt = new Map<string, number>()
+/** OF-8 world-perf diag (never lands): one line per first frame, with the page's WebGL answer and when it came. */
+async function logOf8(label: string, firstFrameMs: number | null): Promise<void> {
+  const page_ = await page.evaluate(() => ({
+    now: performance.now(),
+    answer: (window as unknown as { __termpolis_webgl_answer?: () => { any: boolean | null; atMs: number | null } }).__termpolis_webgl_answer?.() ?? null,
+  }))
+  console.log(`[of8 perf] ${JSON.stringify({ os: process.platform, label, firstFrameMs, warmUpMs: coldFirstFrameMs, ratio: firstFrameMs !== null && coldFirstFrameMs ? +(firstFrameMs / coldFirstFrameMs).toFixed(3) : null, openAtMs: openAt.get(label) ?? null, nowMs: +page_.now.toFixed(1), answerAny: page_.answer ? page_.answer.any : 'no hook', answerAtMs: page_.answer && page_.answer.atMs !== null ? +page_.answer.atMs.toFixed(1) : null })}`)
+}
 /** The runner's speed timed before the warm-up, the unit of FIRST_FRAME_PER_GL. */
 let warmUpSpeed: { jsMs: number; glMs: number } | null = null
 /** Each world's first frame (ms) and whether it was drawn in software. */
@@ -218,6 +228,7 @@ test.beforeAll(async () => {
   console.log(`world-perf runner speed before warm-up: ${JSON.stringify(warmUpSpeed)}`)
   await openOn('warm-up', warmDir)
   coldFirstFrameMs = (await drawn()).perf.firstFrameMs
+  await logOf8('warm-up', coldFirstFrameMs)
   console.log(`world-perf cold first frame (warm-up world): ${coldFirstFrameMs} ms`)
 })
 
@@ -258,6 +269,7 @@ async function openOn(label: string, dir: string): Promise<void> {
     await page.locator('[data-testid="world-close"]').click()
     await expect(pane()).toHaveCount(0)
   }
+  openAt.set(label, await page.evaluate(() => +performance.now().toFixed(1)))
   await createTerminal(page, `Perf ${label}`, dir)
   await paletteType(page, 'Open Lumopolis')
   await page.getByRole('button', { name: /^Open Lumopolis\s*See your project as a 3D world/ }).click()
@@ -391,6 +403,7 @@ test.describe.serial('Lumopolis frame times (look spec 6.2)', () => {
       await openOn(fx.label, fx.dir())
       const d = await drawn()
       const ms = d.perf.firstFrameMs
+      await logOf8(fx.label, ms)
       const ratio = ms !== null && coldFirstFrameMs ? ms / coldFirstFrameMs : null
       console.log(
         `world-perf first frame ${fx.label}: ${ms} ms, ${ratio?.toFixed(2)} x the warm-up's ${coldFirstFrameMs} ms ` +
