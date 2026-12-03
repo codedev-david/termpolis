@@ -12,7 +12,7 @@
 // Timers and turns are injected: nothing here waits on a clock.
 
 import { describe, it, expect, vi } from 'vitest'
-import { createGitWatcherRegistry, type GitWatcherDeps, type WatchHandle } from '../../src/main/gitWatcher'
+import { createGitWatcherRegistry, createCwdWatchTable, type GitWatcherDeps, type WatchHandle } from '../../src/main/gitWatcher'
 
 type Listener = (event: string, filename: string | Buffer | null) => void
 interface Opened { path: string; listener: Listener; closed: number; handle: WatchHandle }
@@ -234,6 +234,59 @@ describe('releasing a root off the main loop (GITUNWATCH)', () => {
     expect(r.graces()).toHaveLength(1)
     r.fireGraces(); r.drain()
     expect(r.opened.map((o) => o.closed)).toEqual([1, 1])
+  })
+
+  it('a grace timer that cannot be set releases the root at once: logged once, each handle closed once, a re-add gets events', () => {
+    const log = vi.fn()
+    let id = 0
+    const setTimer = (_fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+      if (ms !== 400) throw new Error('no timers left')
+      return ++id as unknown as ReturnType<typeof setTimeout>
+    }
+    const r = rig({ extra: { setTimer, clearTimer: () => {}, log } })
+    r.reg.add('/repo'); r.reg.add('/other')
+    expect(() => r.reg.remove('/repo')).not.toThrow()
+    expect(r.closes(), 'still nothing closed on the calling turn').toBe(0)
+    expect(r.reg.watchedRoots()).toEqual(['/other'])
+    r.drain()
+    expect(r.of('/repo').map((o) => o.closed), 'each handle closed exactly once').toEqual([1, 1])
+    r.reg.remove('/other'); r.drain()
+    expect(log.mock.calls, 'one line for the one cause').toEqual([[expect.stringMatching(/no grace timer for \/repo \(no timers left\)/)]])
+    r.reg.add('/repo')
+    const fresh = r.of('/repo').slice(2)
+    expect(fresh, 'a fresh watch').toHaveLength(2)
+    fresh[1].listener('change', 'src/a.ts')
+    expect(r.onChange.mock.calls).toEqual([['/repo']])
+    expect(r.opened.filter((o) => o.closed > 1)).toEqual([])
+  })
+
+  it('a submodule list that throws at once does not fail add: the root is watched, and released normally', () => {
+    const r = rig({ extra: { readSubmodulePaths: () => { throw new Error('bad .gitmodules') } } })
+    expect(() => r.reg.add('/repo')).not.toThrow()
+    expect(r.reg.isWatching('/repo')).toBe(true)
+    r.reg.remove('/repo'); r.fireGraces(); r.drain()
+    expect(r.opened.map((o) => o.closed)).toEqual([1, 1])
+    expect(r.reg.watchedRoots()).toEqual([])
+  })
+
+  it('through the cwd table: a failed grace timer still closes every handle once, and the cwd watched again gets events', async () => {
+    const log = vi.fn()
+    let failTimer = true
+    const setTimer = (_fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+      if (ms !== 400 && failTimer) { failTimer = false; throw new Error('no timers left') }
+      return 1 as unknown as ReturnType<typeof setTimeout>
+    }
+    const r = rig({ extra: { setTimer, clearTimer: () => {}, log } })
+    const t = createCwdWatchTable({ resolveRoot: async () => '/repo', registry: r.reg, log })
+    expect(await t.watch('/repo/src')).toBe('/repo')
+    expect(await t.unwatch('/repo/src')).toBe('/repo')
+    r.drain()
+    expect(r.opened.map((o) => o.closed)).toEqual([1, 1])
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(await t.watch('/repo/src')).toBe('/repo')
+    expect(r.opened).toHaveLength(4)
+    r.opened[3].listener('change', 'src/a.ts')
+    expect(r.onChange.mock.calls).toEqual([['/repo']])
   })
 
   it('defaults: a 2 s grace on the real timers, then one close per setImmediate turn', async () => {
